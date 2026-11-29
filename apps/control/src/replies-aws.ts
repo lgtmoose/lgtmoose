@@ -16,6 +16,43 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
       .set({ status, updatedAt: now() })
       .where(and(inArray(pendingReplies.id, [...ids]), eq(pendingReplies.status, "pending")));
   };
+  /** The PR's pending replies (or explains), each finding's latest; and the older ones. */
+  const waiting = async (
+    pullRequestId: string,
+    what: "reply" | "explain",
+  ): Promise<{ kept: PendingReply[]; superseded: string[] }> => {
+    const rows = await db
+      .select()
+      .from(pendingReplies)
+      .where(
+        and(
+          eq(pendingReplies.pullRequestId, pullRequestId),
+          eq(pendingReplies.status, "pending"),
+          what === "reply"
+            ? eq(pendingReplies.kind, "reply")
+            : inArray(pendingReplies.kind, ["explain", "explain_pr"]),
+        ),
+      )
+      .orderBy(asc(pendingReplies.createdAt));
+    // Each finding's latest reply only: the earlier ones on it are answered by answering it.
+    const latest = new Map<string, (typeof rows)[number]>();
+    for (const row of rows) latest.set(row.findingId, row);
+    const ids = new Set([...latest.values()].map((row) => row.id));
+    return {
+      kept: rows
+        .filter((row) => ids.has(row.id))
+        .map((row): PendingReply => ({
+          id: row.id,
+          findingId: row.findingId,
+          commentId: row.githubCommentId,
+          author: row.author,
+          body: row.body,
+          attempts: row.attempts,
+          ...(row.kind === "reply" ? {} : { kind: row.kind }),
+        })),
+      superseded: rows.filter((row) => !ids.has(row.id)).map((row) => row.id),
+    };
+  };
   return {
     async add({ repo, prNumber, findingId, commentId, author, body, kind = "reply" }) {
       const [pull] = await db
@@ -46,37 +83,12 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
       return rows.length > 0;
     },
     async take(pullRequestId, limit, what = "reply") {
-      const rows = await db
-        .select()
-        .from(pendingReplies)
-        .where(
-          and(
-            eq(pendingReplies.pullRequestId, pullRequestId),
-            eq(pendingReplies.status, "pending"),
-            what === "reply"
-              ? eq(pendingReplies.kind, "reply")
-              : inArray(pendingReplies.kind, ["explain", "explain_pr"]),
-          ),
-        )
-        .orderBy(asc(pendingReplies.createdAt));
-      // Each finding's latest reply only: the earlier ones on it are answered by answering it.
-      const latest = new Map<string, (typeof rows)[number]>();
-      for (const row of rows) latest.set(row.findingId, row);
-      const kept = new Set([...latest.values()].map((row) => row.id));
-      const superseded = rows.filter((row) => !kept.has(row.id)).map((row) => row.id);
+      const { kept, superseded } = await waiting(pullRequestId, what);
       if (superseded.length > 0) await finish(superseded, "skipped");
-      return rows
-        .filter((row) => kept.has(row.id))
-        .slice(0, limit)
-        .map((row): PendingReply => ({
-          id: row.id,
-          findingId: row.findingId,
-          commentId: row.githubCommentId,
-          author: row.author,
-          body: row.body,
-          attempts: row.attempts,
-          ...(row.kind === "reply" ? {} : { kind: row.kind }),
-        }));
+      return kept.slice(0, limit);
+    },
+    async pending(pullRequestId, limit, what = "reply") {
+      return (await waiting(pullRequestId, what)).kept.slice(0, limit);
     },
     finish,
     async failed(ids) {

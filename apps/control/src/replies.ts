@@ -126,6 +126,15 @@ export interface ReplyStore {
    * finding are marked skipped here.
    */
   take(pullRequestId: string, limit: number, what?: "reply" | "explain"): Promise<PendingReply[]>;
+  /**
+   * What `take` would return, changing nothing: older replies on a finding aren't marked skipped
+   * (NIC-1204). For a run that reads the replies another run is answering.
+   */
+  pending?(
+    pullRequestId: string,
+    limit: number,
+    what?: "reply" | "explain",
+  ): Promise<PendingReply[]>;
   /** Marks replies judged (acted on) or skipped. */
   finish(ids: readonly string[], status: "judged" | "skipped"): Promise<void>;
   /** Counts a failed judging; a reply past `MAX_JUDGE_ATTEMPTS` is skipped. */

@@ -93,6 +93,25 @@ describe("drizzleReplyStore", () => {
     expect(await replies.take(prId, 1)).toHaveLength(1);
   });
 
+  it("reads what take hands out without marking older replies skipped (NIC-1204)", async () => {
+    const prId = await pull(76);
+    const a = await finding(prId, 7601);
+    const base = { repo: "acme/shop", prNumber: 76, author: "dev", findingId: a };
+    await replies.add({ ...base, commentId: 761, body: "first" });
+    await replies.add({ ...base, commentId: 762, body: "second" });
+    await replies.add({ ...base, commentId: 763, body: "explain", kind: "explain" });
+    const read = await replies.pending?.(prId, 10);
+    expect(read?.map((reply) => reply.commentId)).toEqual([762]);
+    expect((await replies.pending?.(prId, 10, "explain"))?.map((x) => x.commentId)).toEqual([763]);
+    const statuses = await db
+      .select({ status: pendingReplies.status })
+      .from(pendingReplies)
+      .where(eq(pendingReplies.pullRequestId, prId));
+    expect(statuses.map((row) => row.status)).toEqual(["pending", "pending", "pending"]);
+    // `take` hands out the same, and marks the older one skipped.
+    expect((await replies.take(prId, 10)).map((reply) => reply.commentId)).toEqual([762]);
+  });
+
   it("marks replies judged, and skips one after too many failed runs", async () => {
     const prId = await pull(71);
     const a = await finding(prId, 7101);

@@ -1,5 +1,5 @@
 {
-  "id": "cdab00b2-7a54-4a98-a432-984a05d6e56a",
+  "id": "d4302f0c-33ef-475d-8b04-1e4ef5834ea6",
   "prevId": "f93cbdab-63f5-40c8-bec2-4ef6bd23d084",
   "version": "7",
   "dialect": "postgresql",
@@ -162,6 +162,18 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true
+        },
+        "request": {
+          "name": "request",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "merged_request": {
+          "name": "merged_request",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
         },
         "stopped_at": {
           "name": "stopped_at",
@@ -681,30 +693,6 @@
         "fix_claim_checked_sha": {
           "name": "fix_claim_checked_sha",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "blocker": {
-          "name": "blocker",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "blocker_detail": {
-          "name": "blocker_detail",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "blocker_sha": {
-          "name": "blocker_sha",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "blocker_at": {
-          "name": "blocker_at",
-          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
@@ -1964,6 +1952,18 @@
           "primaryKey": false,
           "notNull": true
         },
+        "last_event_head": {
+          "name": "last_event_head",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "command_deliveries": {
+          "name": "command_deliveries",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": false
+        },
         "closed_at": {
           "name": "closed_at",
           "type": "timestamp with time zone",
@@ -2015,6 +2015,12 @@
         "checks_wait_state": {
           "name": "checks_wait_state",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "checks_wait_request": {
+          "name": "checks_wait_request",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -2277,6 +2283,12 @@
         "event_at": {
           "name": "event_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reviews_code": {
+          "name": "reviews_code",
+          "type": "boolean",
           "primaryKey": false,
           "notNull": false
         },

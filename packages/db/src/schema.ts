@@ -160,6 +160,12 @@ export const reviewRuns = pgTable(
      */
     eventAt: timestamp("event_at", { withTimezone: true }),
     /**
+     * Whether the run reviews the code (NIC-1204), set as its prepare step plans it: false for one
+     * that only judges replies or answers explains because its trigger kept it from the code.
+     * Null until planned.
+     */
+    reviewsCode: boolean("reviews_code"),
+    /**
      * Whether the run wrote PR-level state (summary, label, the PR's record): set when it
      * succeeds, and when a covered run writes the PR's outputs. Older runs defer to such a run.
      */
@@ -541,6 +547,18 @@ export const pullRequestDispatches = pgTable(
     number: integer("number").notNull(),
     /** The newest event time (the PR's `updated_at`) the dispatcher has acted on. */
     lastEventAt: timestamp("last_event_at", { withTimezone: true }).notNull(),
+    /**
+     * The PR's head as of that event, when the event had one (NIC-1204): a command that reaches
+     * the dispatcher after it runs on this head.
+     */
+    lastEventHead: text("last_event_head"),
+    /**
+     * The delivery IDs of the newest commands the dispatcher handled for the PR (NIC-1204), at
+     * most 50: a redelivered command that reaches it after a newer event stays stale. The 50 are
+     * the dedupe horizon: queue redeliveries and redrives come within the queue's retention, far
+     * fewer commands than that on one PR.
+     */
+    commandDeliveries: text("command_deliveries").array(),
     /** Set while the newest event closed the PR. */
     closedAt: timestamp("closed_at", { withTimezone: true }),
     /**
@@ -577,6 +595,12 @@ export const pullRequestDispatches = pgTable(
      */
     checksWaitState: text("checks_wait_state"),
     /**
+     * The review someone asked for that waits for CI (NIC-1204), if the waiting run was one: a
+     * command's kind and asker, or a label's name and who added it. A push that supersedes the
+     * wait carries it to its own run.
+     */
+    checksWaitRequest: jsonb("checks_wait_request"),
+    /**
      * When the PR's one-time hint that commands here use the App's real handle, not `@lgtmoose`
      * (NIC-1119), was claimed, by which comment or review, and whether it was then posted. An
      * unposted claim can be claimed again by the same claimant's retry once it's over two
@@ -606,6 +630,17 @@ export const dispatchedExecutions = pgTable(
     headSha: text("head_sha").notNull(),
     /** The event time of the job that started it. */
     eventAt: timestamp("event_at", { withTimezone: true }).notNull(),
+    /**
+     * The review someone asked for that its job is (NIC-1204), its own or one it carries: a
+     * command's kind and asker, or a label's name and who added it. A push that stops it while
+     * it runs carries it to its own run.
+     */
+    request: jsonb("request"),
+    /**
+     * What jobs that were duplicates of it while it ran asked for (NIC-1204), merged: its run
+     * doesn't do them, but a push that stops it carries them on.
+     */
+    mergedRequest: jsonb("merged_request"),
     /** When the dispatcher stopped it, or found it had already ended. */
     stoppedAt: timestamp("stopped_at", { withTimezone: true }),
     createdAt: createdAt(),

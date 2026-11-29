@@ -317,7 +317,13 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
     async setPlan(runId, plan) {
       await db
         .update(reviewRuns)
-        .set({ filesTotal: plan.filesTotal, kind: plan.kind, fromSha: plan.fromSha ?? null })
+        .set({
+          filesTotal: plan.filesTotal,
+          kind: plan.kind,
+          fromSha: plan.fromSha ?? null,
+          // A run kept from the code (one for replies or `explain`) doesn't review it (NIC-1204).
+          reviewsCode: plan.reviewsCode ?? true,
+        })
         .where(eq(reviewRuns.id, runId));
     },
     async reviewedFiles(pullRequestId) {
