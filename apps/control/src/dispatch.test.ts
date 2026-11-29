@@ -56,7 +56,7 @@ const nameOf = (sha: string, retryFor?: string) => executionName("acme/shop", 12
 function fakeDeps() {
   const executions = new Map<string, { input: WorkflowInput; status: string }>();
   const recorded = new Map<string, DispatchedExecution & { pr: string; stopped: boolean }>();
-  const latest = new Map<string, { eventAt: Date; closed: boolean }>();
+  const latest = new Map<string, { eventAt: Date; closed: boolean; headSha?: string }>();
   /** Run status by execution ARN, as `review_runs` would have it. */
   const runs = new Map<string, string>();
   const reviewedHeads = new Set<string>();
@@ -99,13 +99,30 @@ function fakeDeps() {
         if (failing.has(repo)) throw new Error("database unavailable");
         return latest.get(pr(repo, n));
       },
-      async advance(repo, n, eventAt, closed) {
-        latest.set(pr(repo, n), { eventAt, closed });
+      async advance(repo, n, eventAt, closed, headSha) {
+        const head = headSha ?? latest.get(pr(repo, n))?.headSha;
+        latest.set(pr(repo, n), {
+          eventAt,
+          closed,
+          ...(head === undefined ? {} : { headSha: head }),
+        });
       },
       async record(repo, n, execution) {
-        if (!recorded.has(execution.executionArn)) {
+        const known = recorded.get(execution.executionArn);
+        if (known === undefined) {
           recorded.set(execution.executionArn, { ...execution, pr: pr(repo, n), stopped: false });
+        } else if (execution.request !== undefined) {
+          known.request = execution.request;
         }
+      },
+      async startedFor(repo, n, deliveryId) {
+        return [...recorded.values()].some(
+          (r) => r.pr === pr(repo, n) && r.deliveryId === deliveryId,
+        );
+      },
+      async prepared(executionArn) {
+        const status = runs.get(executionArn);
+        return status !== undefined && status !== "queued";
       },
       async unstopped(repo, n) {
         return [...recorded.values()]
@@ -116,11 +133,6 @@ function fakeDeps() {
             eventAt,
             ...(request === undefined ? {} : { request }),
           }));
-      },
-      async recorded(repo, n) {
-        return [...recorded.values()]
-          .filter((r) => r.pr === pr(repo, n))
-          .map(({ headSha, eventAt }) => ({ headSha, eventAt }));
       },
       async supersedeRun(executionArn) {
         calls.push(`supersede ${executionArn}`);

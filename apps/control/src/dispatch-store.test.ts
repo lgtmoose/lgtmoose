@@ -21,6 +21,7 @@ const db = drizzle(client);
 const store = drizzleDispatchStore(db);
 const T1 = new Date("2026-11-14T00:00:01.000Z");
 const T2 = new Date("2026-11-14T00:00:02.000Z");
+const T3 = new Date("2026-11-14T00:00:03.000Z");
 
 /** Rows as JSON, for an order-independent comparison. */
 const byJson = (a: unknown, b: unknown) => JSON.stringify(a).localeCompare(JSON.stringify(b));
@@ -256,31 +257,32 @@ describe("the wait for CI (NIC-1078)", () => {
   const B = "b".repeat(40);
 
   it("keeps the request waiting on a head when a run without one waits there too (NIC-1204)", async () => {
-    await store.advance("acme/shop", 72, T1, false);
+    await store.advance("acme/shop", 172, T1, false);
     const request = { origin: "command", kind: "full_review", actor: "lead" } as const;
-    await waits.wait("acme/shop", 72, A, "pending", T1, request);
+    await waits.wait("acme/shop", 172, A, "pending", T1, request);
     // A run for replies on the same head waits, asking for nothing itself.
-    await waits.wait("acme/shop", 72, A, "failed:test", T2);
-    expect((await waits.get("acme/shop", 72))?.request).toEqual(request);
+    await waits.wait("acme/shop", 172, A, "failed:test", T2);
+    expect((await waits.get("acme/shop", 172))?.request).toEqual(request);
+    await waits.clear("acme/shop", 172);
   });
 
   it("keeps the request that waits, until the wait is cleared (NIC-1204)", async () => {
-    await store.advance("acme/shop", 71, T1, false);
+    await store.advance("acme/shop", 171, T1, false);
     const request = { origin: "command", kind: "full_review", actor: "lead" } as const;
-    await waits.wait("acme/shop", 71, A, "pending", T1, request);
-    expect(await waits.get("acme/shop", 71)).toEqual({
+    await waits.wait("acme/shop", 171, A, "pending", T1, request);
+    expect(await waits.get("acme/shop", 171)).toEqual({
       headSha: A,
       since: T1,
       state: "pending",
       request,
     });
     // A wait recorded without one has none.
-    await waits.wait("acme/shop", 71, B, "pending", T2);
-    expect((await waits.get("acme/shop", 71))?.request).toBeUndefined();
-    await waits.wait("acme/shop", 71, B, "pending", T2, request);
-    await waits.clear("acme/shop", 71);
-    await waits.wait("acme/shop", 71, B, "pending", T2);
-    expect((await waits.get("acme/shop", 71))?.request).toBeUndefined();
+    await waits.wait("acme/shop", 171, B, "pending", T2);
+    expect((await waits.get("acme/shop", 171))?.request).toBeUndefined();
+    await waits.wait("acme/shop", 171, B, "pending", T2, request);
+    await waits.clear("acme/shop", 171);
+    await waits.wait("acme/shop", 171, B, "pending", T2);
+    expect((await waits.get("acme/shop", 171))?.request).toBeUndefined();
   });
 
   it("keeps when a head’s wait began, starts it again for a new head, and clears it", async () => {
@@ -299,7 +301,6 @@ describe("the wait for CI (NIC-1078)", () => {
       state: "failed:test",
     });
 
-    const T3 = new Date("2026-11-14T00:00:03.000Z");
     expect(await waits.wait("acme/shop", 70, B, "pending", T3)).toBeUndefined();
     expect(await waits.get("acme/shop", 70)).toMatchObject({ headSha: B, since: T3 });
 

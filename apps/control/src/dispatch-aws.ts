@@ -9,7 +9,7 @@ import {
   pullRequests,
   reviewRuns,
 } from "@lgtmoose/db";
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { reviewRequestSchema, type ReviewRequest } from "./job.js";
 import type { Db } from "./database.js";
 import { describeStatus, errorName } from "./sfn.js";
@@ -121,10 +121,19 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         );
       return row === undefined
         ? undefined
-        : { eventAt: row.lastEventAt, closed: row.closedAt !== null };
+        : {
+            eventAt: row.lastEventAt,
+            closed: row.closedAt !== null,
+            ...(row.lastEventHead === null ? {} : { headSha: row.lastEventHead }),
+          };
     },
-    async advance(repo, number, eventAt, closed) {
-      const values = { lastEventAt: eventAt, closedAt: closed ? eventAt : null };
+    async advance(repo, number, eventAt, closed, headSha) {
+      const values = {
+        lastEventAt: eventAt,
+        closedAt: closed ? eventAt : null,
+        // An event without a head (a close, say) leaves the head the PR had.
+        ...(headSha === undefined ? {} : { lastEventHead: headSha }),
+      };
       await db
         .insert(pullRequestDispatches)
         .values({ repo: lower(repo), number, ...values })
@@ -137,7 +146,37 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
       await db
         .insert(dispatchedExecutions)
         .values({ repo: lower(repo), number, ...execution })
-        .onConflictDoNothing();
+        // Recorded again (a job whose start is a duplicate of it): a request the job is stays on
+        // the row (NIC-1204), so a push that stops the execution carries it. Nothing else changes.
+        .onConflictDoUpdate({
+          target: dispatchedExecutions.executionArn,
+          set: {
+            request: sql`coalesce(excluded.request, ${dispatchedExecutions.request})`,
+            deliveryId: sql`coalesce(${dispatchedExecutions.deliveryId}, excluded.delivery_id)`,
+          },
+        });
+    },
+    async startedFor(repo, number, deliveryId) {
+      const [row] = await db
+        .select({ arn: dispatchedExecutions.executionArn })
+        .from(dispatchedExecutions)
+        .where(
+          and(
+            eq(dispatchedExecutions.repo, lower(repo)),
+            eq(dispatchedExecutions.number, number),
+            eq(dispatchedExecutions.deliveryId, deliveryId),
+          ),
+        )
+        .limit(1);
+      return row !== undefined;
+    },
+    async prepared(executionArn) {
+      const [row] = await db
+        .select({ id: reviewRuns.id })
+        .from(reviewRuns)
+        .where(and(eq(reviewRuns.executionArn, executionArn), ne(reviewRuns.status, "queued")))
+        .limit(1);
+      return row !== undefined;
     },
     async unstopped(repo, number) {
       return db
@@ -160,14 +199,6 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
             const read = readRequest(request);
             return read === undefined ? execution : { ...execution, request: read };
           }),
-        );
-    },
-    async recorded(repo, number) {
-      return db
-        .select({ headSha: dispatchedExecutions.headSha, eventAt: dispatchedExecutions.eventAt })
-        .from(dispatchedExecutions)
-        .where(
-          and(eq(dispatchedExecutions.repo, lower(repo)), eq(dispatchedExecutions.number, number)),
         );
     },
     async supersedeRun(executionArn) {
@@ -320,6 +351,7 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
             headSha: pullRequestDispatches.checksWaitSha,
             since: pullRequestDispatches.checksWaitSince,
             state: pullRequestDispatches.checksWaitState,
+            request: pullRequestDispatches.checksWaitRequest,
           })
           .from(pullRequestDispatches)
           .where(where(repo, number))
@@ -334,7 +366,9 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
             checksWaitSha: headSha,
             checksWaitSince: before?.since ?? now,
             checksWaitState: state,
-            checksWaitRequest: request ?? null,
+            // A run without a request waiting on the same head (one for replies, say) leaves the
+            // request that waits there (NIC-1204).
+            checksWaitRequest: request ?? (before === undefined ? null : (row?.request ?? null)),
             updatedAt: now,
           })
           .where(where(repo, number));

@@ -86,7 +86,11 @@ function strength(request: ReviewRequest): number {
   return request.kind === "full_review" ? 3 : 2;
 }
 
-/** The strongest of `requests` (a command beats a label of the same kind); the last on a tie. */
+/**
+ * The strongest of `requests`: a full review, then a `review` command, then any label. Of two as
+ * strong, the later in `requests` wins, so a caller lists them oldest first and the one it trusts
+ * most last (the dispatcher puts a wait for CI's request last: its label passed the gate).
+ */
 export function strongest(
   requests: readonly (ReviewRequest | undefined)[],
 ): ReviewRequest | undefined {

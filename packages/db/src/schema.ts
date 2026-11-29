@@ -527,6 +527,11 @@ export const pullRequestDispatches = pgTable(
     number: integer("number").notNull(),
     /** The newest event time (the PR's `updated_at`) the dispatcher has acted on. */
     lastEventAt: timestamp("last_event_at", { withTimezone: true }).notNull(),
+    /**
+     * The PR's head as of that event, when the event had one (NIC-1204): a command that reaches
+     * the dispatcher after it runs on this head.
+     */
+    lastEventHead: text("last_event_head"),
     /** Set while the newest event closed the PR. */
     closedAt: timestamp("closed_at", { withTimezone: true }),
     /**
@@ -604,6 +609,8 @@ export const dispatchedExecutions = pgTable(
      * it runs carries it to its own run.
      */
     request: jsonb("request").$type<Record<string, unknown>>(),
+    /** The delivery of the job that started it, so a redelivered command starts nothing more. */
+    deliveryId: text("delivery_id"),
     /** When the dispatcher stopped it, or found it had already ended. */
     stoppedAt: timestamp("stopped_at", { withTimezone: true }),
     createdAt: createdAt(),
