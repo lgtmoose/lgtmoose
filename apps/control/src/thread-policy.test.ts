@@ -1,12 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  authorMayClear,
-  declineHint,
-  declineStanding,
-  needsTrustedResolver,
-  resolutionHeld,
-  toPermission,
-} from "./thread-policy.js";
+import { needsTrustedResolver, resolutionHeld, toPermission } from "./thread-policy.js";
 
 const blocking = { severity: "blocking" as const, ruleCategory: "correctness" };
 const shouldFix = { severity: "should_fix" as const, ruleCategory: "correctness" };
@@ -21,10 +14,47 @@ describe("needsTrustedResolver", () => {
 });
 
 describe("resolutionHeld", () => {
-  it("holds the PR's author resolving a blocking finding, without asking GitHub", async () => {
-    const permission = vi.fn(async () => "admin" as const);
-    expect(await resolutionHeld(blocking, "Dev", "dev", permission)).toBe("author");
-    expect(permission).not.toHaveBeenCalled();
+  it("holds the PR's author resolving a blocking finding", async () => {
+    expect(await resolutionHeld(blocking, "Dev", "dev", async () => "admin")).toBe("author");
+  });
+
+  it("checks write access before the author list, and asks for the list only then (NIC-1203)", async () => {
+    // Without write access: that's why, and the list isn't read at all.
+    const list = vi.fn(async () => true);
+    expect(await resolutionHeld(blocking, "dev", "dev", async () => "read", list)).toBe(
+      "no_write_access",
+    );
+    expect(list).not.toHaveBeenCalled();
+    // With it, a listed author clears a blocking finding.
+    expect(await resolutionHeld(blocking, "dev", "dev", async () => "write", list)).toBeUndefined();
+    expect(list).toHaveBeenCalledTimes(1);
+    // Someone else isn't asked about.
+    list.mockClear();
+    expect(
+      await resolutionHeld(blocking, "lead", "dev", async () => "write", list),
+    ).toBeUndefined();
+    expect(list).not.toHaveBeenCalled();
+    // Not listed: held.
+    expect(
+      await resolutionHeld(
+        blocking,
+        "dev",
+        "dev",
+        async () => "write",
+        async () => false,
+      ),
+    ).toBe("author");
+  });
+
+  it("never lets the author clear a protected or prompt_injection finding, listed or not", async () => {
+    const list = vi.fn(async () => true);
+    const write = async () => "write" as const;
+    const money = { severity: "blocking" as const, ruleCategory: "money" };
+    const injected = { severity: "blocking" as const, ruleCategory: "prompt_injection" };
+    for (const finding of [protectedNit, money, injected]) {
+      expect(await resolutionHeld(finding, "dev", "dev", write, list)).toBe("author");
+    }
+    expect(list).not.toHaveBeenCalled();
   });
 
   it("counts someone else with write access or higher", async () => {
@@ -40,40 +70,6 @@ describe("resolutionHeld", () => {
     expect(await resolutionHeld(protectedNit, undefined, "dev", async () => "admin")).toBe(
       "unknown_resolver",
     );
-  });
-
-  it("lets a listed author clear a blocking finding, never a protected one (NIC-1203)", async () => {
-    const write = async () => "write" as const;
-    // Listed (lowercased, as the repo config stores it), whatever case GitHub reports.
-    expect(await resolutionHeld(blocking, "Dev", "Dev", write, ["dev"])).toBeUndefined();
-    // Still needs write access.
-    expect(await resolutionHeld(blocking, "dev", "dev", async () => "read", ["dev"])).toBe(
-      "no_write_access",
-    );
-    // A protected category needs someone else, whatever the list says.
-    expect(await resolutionHeld(protectedNit, "dev", "dev", write, ["dev"])).toBe("author");
-    const protectedBlocking = { severity: "blocking" as const, ruleCategory: "money" };
-    expect(await resolutionHeld(protectedBlocking, "dev", "dev", write, ["dev"])).toBe("author");
-    // Someone else on the list changes nothing for the author.
-    expect(await resolutionHeld(blocking, "dev", "dev", write, ["lead"])).toBe("author");
-    expect(authorMayClear(blocking, "DEV", ["dev"])).toBe(true);
-    expect(authorMayClear(protectedNit, "dev", ["dev"])).toBe(false);
-    // Nor a prompt_injection finding: the detector's, grouped with the protected ones.
-    const injected = { severity: "blocking" as const, ruleCategory: "prompt_injection" };
-    expect(authorMayClear(injected, "dev", ["dev"])).toBe(false);
-    expect(await resolutionHeld(injected, "dev", "dev", write, ["dev"])).toBe("author");
-  });
-
-  it("says where the author stands with decline.blocking_by, and hints only where it helps", () => {
-    expect(declineStanding("Dev", true, ["dev"])).toBe("listed");
-    expect(declineStanding("dev", true, ["lead"])).toBe("unlisted");
-    expect(declineStanding("dev", false, ["dev"])).toBe("other_base");
-    expect(declineStanding("dev", null, ["dev"])).toBe("unknown_base");
-    expect(declineStanding("dev", true, undefined)).toBe("unread");
-    expect(declineHint("listed")).toBeUndefined();
-    expect(declineHint("unread")).toBeUndefined();
-    expect(declineHint("other_base")).toContain("based on the default branch");
-    expect(declineHint("unknown_base")).toContain("isn't known yet");
   });
 
   it("lets anyone resolve a should_fix finding, the author included", async () => {

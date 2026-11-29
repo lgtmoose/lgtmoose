@@ -1,13 +1,11 @@
 import { isProtectedCategory, type Judgement } from "@lgtmoose/core";
 import { inline, paragraphs } from "@lgtmoose/summary";
+import { declineRefusal, type AuthorDecline } from "./author-decline.js";
 import {
   authorNeverClears,
-  declineHint,
-  declineStanding,
   needsTrustedResolver,
   resolutionHeld,
   withHint,
-  type DeclineStanding,
   type Permission,
 } from "./thread-policy.js";
 
@@ -43,36 +41,31 @@ export const DEFAULT_MAX_REPLY_JUDGEMENTS = 10;
 export const MAX_JUDGE_ATTEMPTS = 3;
 
 /** What we reply when the PR's author declines a finding they can't (NIC-1203). */
-function authorHeldReply(ruleCategory: string, standing: DeclineStanding): string {
+function authorHeldReply(ruleCategory: string, check: AuthorDecline | undefined): string {
   if (authorNeverClears(ruleCategory)) {
     return "This finding is in a protected category, so the pull request's author can't decline it. Someone else with write access can resolve this thread.";
   }
   return withHint(
     "This finding holds the merge, so the pull request's author can't decline it. Someone else with write access can resolve this thread.",
-    declineHint(standing),
+    check === undefined ? undefined : declineRefusal(check),
   );
 }
 
 /**
  * Who may clear a finding that holds the merge, for a reply that leaves it open: someone other
- * than the author, or the author too when the repository lists them (NIC-1203).
+ * than the author, or the author too when the repository lets them (NIC-1203).
  */
-function whoMayClear(ruleCategory: string, standing: DeclineStanding): string {
+function whoMayClear(ruleCategory: string, check: AuthorDecline | undefined): string {
   if (authorNeverClears(ruleCategory)) {
     return "It's in a protected category, so it still counts until someone other than the pull request's author, with write access, resolves this thread.";
   }
-  if (standing === "listed") {
+  if (check?.allowed === true) {
     return "It holds the merge, so it still counts until someone with write access resolves this thread. The repository lists the pull request's author in `decline.blocking_by`, so they may.";
   }
   return withHint(
     "It holds the merge, so it still counts until someone other than the pull request's author, with write access, resolves this thread.",
-    declineHint(standing),
+    check === undefined ? undefined : declineRefusal(check),
   );
-}
-
-/** Where the reply's PR author stands with `decline.blocking_by`. */
-function standingOf(context: ReplyContext): DeclineStanding {
-  return declineStanding(context.prAuthor, context.baseIsDefault, context.declineBlockingBy);
 }
 
 /**
@@ -138,13 +131,11 @@ export interface ReplyContext {
   /** The PR's author, from GitHub. */
   prAuthor: string;
   /**
-   * Who may decline a blocking finding on their own PR (`decline.blocking_by`, NIC-1203), from
-   * the repo config at the default branch's tip, lowercased; only for a PR based on it. Left
-   * out, nobody.
+   * Whether the PR's author may decline a blocking finding on it (`decline.blocking_by`,
+   * NIC-1203), checked live from GitHub when asked (`authorMayDeclineBlocking`). Left out,
+   * nobody.
    */
-  declineBlockingBy?: readonly string[];
-  /** Whether the PR is based on the default branch; left out, not known. Only for wording. */
-  baseIsDefault?: boolean;
+  authorDecline?: () => Promise<AuthorDecline>;
   /** The finding's file changed between the commit it was raised at and head (from git). */
   fileChanged: boolean;
   /** We already answered a dispute on this finding. */
@@ -218,12 +209,19 @@ export async function decideReply(
       };
     }
     case "declined": {
+      let check: AuthorDecline | undefined;
+      const ask = context.authorDecline;
       const held = await resolutionHeld(
         finding,
         context.author,
         context.prAuthor,
         context.permission,
-        context.declineBlockingBy,
+        ask === undefined
+          ? undefined
+          : async () => {
+              check = await ask();
+              return check.allowed;
+            },
       );
       if (held === undefined) {
         const learning = judgement.learning?.trim() ?? "";
@@ -247,7 +245,7 @@ export async function decideReply(
         resolveThread: false,
         reply:
           held === "author"
-            ? authorHeldReply(finding.ruleCategory, standingOf(context))
+            ? authorHeldReply(finding.ruleCategory, check)
             : "This finding holds the merge, so only someone with write access can decline it.",
         replyEvent: "replied",
         reason: `decline held: ${held}`,
@@ -261,9 +259,16 @@ export async function decideReply(
         return { status: "disputed", resolveThread: true, reason: "dispute upheld" };
       }
       if (judgement.still_valid === false) {
+        // Who may clear it: the author list is asked about only where it could apply.
+        const check =
+          context.authorDecline === undefined ||
+          authorNeverClears(finding.ruleCategory) ||
+          finding.severity !== "blocking"
+            ? undefined
+            : await context.authorDecline();
         return {
           resolveThread: false,
-          reply: `Checked again: this may be wrong.${said(judgement.text)}\n\n${whoMayClear(finding.ruleCategory, standingOf(context))}`,
+          reply: `Checked again: this may be wrong.${said(judgement.text)}\n\n${whoMayClear(finding.ruleCategory, check)}`,
           replyEvent: "dispute_answered",
           reason: "dispute plausible, finding guarded",
         };

@@ -323,12 +323,11 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
     };
     const claim = (id: string, login: string) =>
       dashboard.query<{ at: Date | null }>("select lgtmoose_claim_fix($1, $2) as at", [id, login]);
-    const decline = (id: string, login: string, reason: string) =>
-      dashboard.query<{ done: boolean }>("select lgtmoose_decline_finding($1, $2, $3) as done", [
-        id,
-        login,
-        reason,
-      ]);
+    const decline = (id: string, login: string, reason: string, authorAllowed = false) =>
+      dashboard.query<{ done: boolean }>(
+        "select lgtmoose_decline_finding($1, $2, $3, $4) as done",
+        [id, login, reason, authorAllowed],
+      );
 
     const nit = await seed({});
     expect((await claim(nit, "erin")).rows[0]?.at).toBeInstanceOf(Date);

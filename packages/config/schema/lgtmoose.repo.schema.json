@@ -208,7 +208,7 @@
       "type": "object",
       "properties": {
         "blocking_by": {
-          "description": "GitHub logins that may decline a blocking finding on their own pull request. Protected categories (authz, tenant_scoping, money, secrets) still need someone else.",
+          "description": "GitHub logins that may decline a blocking finding on their own pull request. Read at the tip of the default branch, and only for pull requests based on it. Protected categories (authz, tenant_scoping, money, secrets) and prompt_injection findings still need someone else.",
           "default": [],
           "maxItems": 20,
           "type": "array",

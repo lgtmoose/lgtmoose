@@ -1,5 +1,6 @@
 import type { Judgement } from "@lgtmoose/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { AuthorDecline } from "./author-decline.js";
 import { decideReply, isTrivialReply, type ReplyContext } from "./replies.js";
 import type { Permission } from "./thread-policy.js";
 
@@ -121,78 +122,82 @@ describe("decideReply", () => {
     expect(action.reply).toContain("author can't decline it");
   });
 
-  it("takes a blocking decline from an author the repository lists, not a protected one", async () => {
-    // decline.blocking_by, from the repo config at the PR's base (NIC-1203).
+  it("takes a blocking decline from an author the repository lists, checked live (NIC-1203)", async () => {
+    const allowed = vi.fn(async () => ({ allowed: true as const }));
     expect(
       await decideReply(
         { kind: "declined" },
-        context({ finding: blocking, declineBlockingBy: ["dev"], baseIsDefault: true }, "admin"),
+        context({ finding: blocking, authorDecline: allowed }, "admin"),
       ),
     ).toMatchObject({ status: "declined", resolveThread: true });
-    const secrets = { ...blocking, ruleCategory: "secrets" };
-    const held = await decideReply(
-      { kind: "declined" },
-      context({ finding: secrets, declineBlockingBy: ["dev"], baseIsDefault: true }, "admin"),
+    expect(allowed).toHaveBeenCalledTimes(1);
+    // A protected or prompt_injection finding is never the author's, and the list isn't asked.
+    allowed.mockClear();
+    for (const ruleCategory of ["secrets", "prompt_injection"]) {
+      const held = await decideReply(
+        { kind: "declined" },
+        context({ finding: { ...blocking, ruleCategory }, authorDecline: allowed }, "admin"),
+      );
+      expect(held.status).toBeUndefined();
+      expect(held.reply).toContain("protected category");
+      expect(held.reply).not.toContain("decline.blocking_by");
+    }
+    expect(allowed).not.toHaveBeenCalled();
+  });
+
+  it("says why decline.blocking_by didn't let the author, only where it could (NIC-1203)", async () => {
+    const declined = { kind: "declined" as const };
+    const refusedFor = async (check: AuthorDecline) =>
+      (
+        await decideReply(
+          declined,
+          context({ finding: blocking, authorDecline: async () => check }, "admin"),
+        )
+      ).reply ?? "";
+    expect(await refusedFor({ allowed: false, reason: "unlisted" })).toContain(
+      "can also name its author in `decline.blocking_by`",
     );
-    expect(held.status).toBeUndefined();
-    expect(held.reply).toContain("protected category");
-    // Unlisted, the reply says how a repository can allow it.
-    const unlisted = await decideReply(
-      { kind: "declined" },
-      context({ finding: blocking, declineBlockingBy: ["lead"], baseIsDefault: true }, "admin"),
+    const elsewhere = await refusedFor({ allowed: false, reason: "other_base" });
+    expect(elsewhere).toContain("only applies to pull requests based on the default branch");
+    expect(elsewhere).not.toContain("can also name");
+    expect(await refusedFor({ allowed: false, reason: "unread" })).toContain("try again");
+    expect(
+      await refusedFor({ allowed: false, reason: "invalid", keys: ["decline.blocking_by[0]"] }),
+    ).toContain("is invalid (`decline.blocking_by[0]`)");
+    // Without write access, that's the reason, and the list isn't read.
+    const list = vi.fn(async () => ({ allowed: true as const }));
+    const noWrite = await decideReply(
+      declined,
+      context({ finding: blocking, authorDecline: list }),
     );
-    expect(unlisted.status).toBeUndefined();
-    expect(unlisted.reply).toContain("decline.blocking_by");
+    expect(noWrite.reply).toContain("only someone with write access");
+    expect(list).not.toHaveBeenCalled();
   });
 
   it("words a plausible dispute on a blocking finding by who may clear it (NIC-1203)", async () => {
     const disputed = { kind: "disputed" as const, still_valid: false, text: "It's guarded." };
     const listed = await decideReply(
       disputed,
-      context({ finding: blocking, declineBlockingBy: ["dev"], baseIsDefault: true }, "admin"),
+      context({ finding: blocking, authorDecline: async () => ({ allowed: true }) }, "admin"),
     );
     expect(listed.reply).toContain("lists the pull request's author");
-    const unlisted = await decideReply(disputed, context({ finding: blocking }, "admin"));
-    expect(unlisted.reply).toContain("decline.blocking_by");
-    const money = await decideReply(
-      disputed,
-      context({ finding: { ...blocking, ruleCategory: "money" }, declineBlockingBy: ["dev"] }),
-    );
-    expect(money.reply).toContain("protected category");
-    expect(money.reply).not.toContain("decline.blocking_by");
-  });
-
-  it("suggests decline.blocking_by only where it could help (NIC-1203)", async () => {
-    const declined = { kind: "declined" as const };
-    // Not based on the default branch: the list can't apply, and the reply says so.
-    const elsewhere = await decideReply(
-      declined,
-      context({ finding: blocking, baseIsDefault: false }, "admin"),
-    );
-    expect(elsewhere.status).toBeUndefined();
-    expect(elsewhere.reply).toContain("applies only to pull requests based on the default branch");
-    expect(elsewhere.reply).not.toContain("can also name");
-    // Unlisted on the default branch: how to list them.
     const unlisted = await decideReply(
-      declined,
-      context({ finding: blocking, declineBlockingBy: [], baseIsDefault: true }, "admin"),
-    );
-    expect(unlisted.reply).toContain("can also name its author in `decline.blocking_by`");
-    // A prompt_injection finding is never the author's to clear, listed or not.
-    const injected = await decideReply(
-      declined,
+      disputed,
       context(
-        {
-          finding: { ...blocking, ruleCategory: "prompt_injection" },
-          declineBlockingBy: ["dev"],
-          baseIsDefault: true,
-        },
+        { finding: blocking, authorDecline: async () => ({ allowed: false, reason: "unlisted" }) },
         "admin",
       ),
     );
-    expect(injected.status).toBeUndefined();
-    expect(injected.reply).toContain("protected category");
-    expect(injected.reply).not.toContain("decline.blocking_by");
+    expect(unlisted.reply).toContain("decline.blocking_by");
+    const money = await decideReply(
+      disputed,
+      context({
+        finding: { ...blocking, ruleCategory: "money" },
+        authorDecline: async () => ({ allowed: true }),
+      }),
+    );
+    expect(money.reply).toContain("protected category");
+    expect(money.reply).not.toContain("decline.blocking_by");
   });
 
   it("holds a decline of a blocking finding by someone without write access", async () => {

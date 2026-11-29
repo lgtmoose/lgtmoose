@@ -957,7 +957,7 @@ describe("handleConversation", () => {
     expect(retargeted.declined).toEqual([]);
     expect(retargeted.asked.some((line) => line.startsWith("decline@"))).toBe(false);
     expect(retargeted.replies[0]?.body).toContain(
-      "applies only to pull requests based on the default branch",
+      "only applies to pull requests based on the default branch",
     );
   });
 

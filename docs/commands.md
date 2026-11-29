@@ -145,15 +145,16 @@ decline:
   blocking_by: [nickm] # GitHub logins, up to 20; compared ignoring case
 ```
 
-- It's read at the tip of the repository's **default branch**, as it is when it's read: never at a PR's own base or head, so a PR can't add its own author and an old PR can't go by an old list.
-- It counts only for a PR based on the default branch. A PR based on any other branch gets nothing, so retargeting a PR to a branch of one's own that lists oneself grants nothing. LGTMoose notes a retarget when it happens, with no review.
-- A protected category, or a `prompt_injection` finding, still needs someone other than the author, whatever the list says, and every decline still needs write access.
-- It applies to resolving a thread, `ignore`, a reply the judge reads as declining, and the CLI and dashboard:
-  - GitHub replies and resolved threads go by the list the run read when it started.
-  - `ignore` reads the list when it's used. If the config can't be read, or is invalid, it refuses the author and says which.
-  - The CLI and dashboard, which answer with no clone, go by the list kept for the repository. Each run that posts on a PR based on the default branch keeps what it read, and a list read earlier never replaces one read later. So a change to the list (taking someone off, say) applies there from the next posted run anywhere in the repository; until then the previous list counts.
-  - A PR with no run since this setting arrived has no known base yet: the CLI and dashboard refuse its author, and say so, until its next review.
-- A refusal mentions `decline.blocking_by` only where it could help: not on a protected or `prompt_injection` finding, not when the author is listed already, and on a PR based elsewhere it says the setting applies only to PRs based on the default branch.
+- It's checked live every time it matters, and nothing about it is stored. GitHub is asked for the PR's base branch and the repository's default branch, and `.lgtmoose.yaml` is read at the default branch by name, so at its tip as it is then (kept a minute at most). It's never read at a PR's own base or head, so a PR can't add its own author.
+- It counts only for a PR based on the default branch, as GitHub says when it's checked. Retargeting a PR to a branch of one's own that lists oneself grants nothing, and a renamed default branch is followed at once.
+- A protected category, or a `prompt_injection` finding, still needs someone other than the author, whatever the list says, and every decline still needs write access. Write access is checked first.
+- If the config can't be read, or is invalid, the author is refused, and the reply says which: try again, or the keys that are invalid.
+- It applies to:
+  - resolving a thread and a reply the judge reads as declining, checked when the run posts, with the App's token;
+  - `@lgtmoose ignore`, checked when it's used, with the App's token;
+  - `lgtmoose findings ack <id> declined --reason "…"`, checked with your own token.
+- The dashboard's Decline has no GitHub token to check with, so it refuses the PR's author on a blocking finding and points to the CLI command or `@lgtmoose ignore`.
+- A refusal mentions `decline.blocking_by` only where it could help: not on a protected or `prompt_injection` finding. On a PR based elsewhere, it says the setting only applies to PRs based on the default branch.
 
 ## When LGTMoose's threads are resolved
 

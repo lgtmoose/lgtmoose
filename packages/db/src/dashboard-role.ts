@@ -5,9 +5,8 @@ import pg from "pg";
  * reads the database as the owner and the feedback report through an IAM grant on that one S3
  * key; here it gets a role with only what the dashboard store and the learning policy use:
  *
- * - reads of pull requests, findings, review runs, provider use and cooldowns, learnings, the
- *   spend ledger (NIC-1079, for the Usage page's spend against the caps) and `repo_settings`
- *   (NIC-1203: who may decline a blocking finding on their own PR);
+ * - reads of pull requests, findings, review runs, provider use and cooldowns, learnings and the
+ *   spend ledger (NIC-1079, for the Usage page's spend against the caps);
  * - its own sessions in `dashboard_sessions` (create, read, delete);
  * - asking for a bootstrap from review history: INSERT and SELECT on `learning_bootstraps`, and
  *   reading `learning_bootstrap_items` (NIC-1080);
@@ -40,8 +39,6 @@ const READS = [
   // A bootstrap's proposed learnings and their sources (NIC-1080).
   "learning_bootstrap_items",
   "spend_ledger",
-  // Who may decline a blocking finding on their own PR (`decline.blocking_by`, NIC-1203).
-  "repo_settings",
 ] as const;
 
 export async function ensureDashboardRole(
@@ -86,12 +83,12 @@ export async function ensureDashboardRole(
     `grant select (finding_id, type, human, created_at) on table finding_events to ${name}`,
   );
   await client.query(`grant select on table ${DASHBOARD_REPORT_VIEW} to ${name}`);
-  // Answering a finding (NIC-1140): only through these two functions (migration 0026), which
+  // Answering a finding (NIC-1140): only through these two functions (migrations 0026 and 0028), which
   // allow one transition each on LGTMoose's own open or outdated findings and write its event.
   // No write on `findings` or `finding_events` itself. Whether a person may answer is decided
   // from GitHub before they're called.
   await client.query(`grant execute on function lgtmoose_claim_fix(uuid, text) to ${name}`);
   await client.query(
-    `grant execute on function lgtmoose_decline_finding(uuid, text, text) to ${name}`,
+    `grant execute on function lgtmoose_decline_finding(uuid, text, text, boolean) to ${name}`,
   );
 }

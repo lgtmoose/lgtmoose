@@ -7,6 +7,7 @@ import {
   type RepliedFinding,
   type ReplyStore,
 } from "./replies.js";
+import type { AuthorDecline } from "./author-decline.js";
 import type { Permission } from "./thread-policy.js";
 
 /**
@@ -84,10 +85,8 @@ export interface SettleDeps {
   /** A review thread's GraphQL node ID, by its first comment's ID. */
   threadId(firstCommentId: number): string | undefined;
   prAuthor: string;
-  /** `decline.blocking_by` at the default branch's tip, for a PR based on it (NIC-1203). */
-  declineBlockingBy?: readonly string[];
-  /** Whether the PR is based on the default branch; left out, not known. */
-  baseIsDefault?: boolean;
+  /** Whether the PR's author may decline a blocking finding, checked live (NIC-1203). */
+  authorDecline?: () => Promise<AuthorDecline>;
   permission: (login: string) => Promise<Permission>;
   /** The App's slug, for the `remember` offer on a decline (NIC-1081). */
   slug?: string;
@@ -152,10 +151,7 @@ export async function settleReplies(
       finding,
       author: reply.author,
       prAuthor: deps.prAuthor,
-      ...(deps.declineBlockingBy === undefined
-        ? {}
-        : { declineBlockingBy: deps.declineBlockingBy }),
-      ...(deps.baseIsDefault === undefined ? {} : { baseIsDefault: deps.baseIsDefault }),
+      ...(deps.authorDecline === undefined ? {} : { authorDecline: deps.authorDecline }),
       fileChanged: reply.fileChanged,
       disputeAnswered: answered.has(finding.id),
       permission: deps.permission,

@@ -62,7 +62,6 @@ export const reviewJobSchema = workflowJobSchema.extend({
   reviewId: z.number().int().positive().optional(),
   threadNodeId: z.string().min(1).optional(),
   label: z.string().min(1).max(100).optional(),
-  baseIsDefault: z.boolean().optional(),
   botActor: z.literal(true).optional(),
   receivedAt: z.iso.datetime(),
   // Required: the dispatcher orders a PR's jobs by it. A job without one is invalid.
@@ -211,12 +210,6 @@ export interface DispatchStore {
     resolved: boolean,
     actor: string,
   ): Promise<{ changed: number; held: number }>;
-  /**
-   * Records whether a known PR is now based on the default branch, after it was retargeted
-   * (NIC-1203): the CLI, dashboard and `lgtmoose_decline_finding` grant `decline.blocking_by`
-   * only when it is. Returns whether the PR was known; one with no run has nothing to decline.
-   */
-  recordBase(repo: string, prNumber: number, baseIsDefault: boolean): Promise<boolean>;
 }
 
 export interface DispatchDeps {
@@ -251,7 +244,6 @@ export type DispatchResult =
   | { action: "paused" }
   | { action: "resolved" | "unresolved"; changed: number; held: number }
   | { action: "fanned"; count: number }
-  | { action: "retargeted"; baseIsDefault: boolean }
   | { action: "ignored"; reason: string };
 
 /**
@@ -540,25 +532,6 @@ async function threadJob(deps: DispatchDeps, job: ReviewJob): Promise<DispatchRe
   return { action: resolved ? "resolved" : "unresolved", changed, held };
 }
 
-/**
- * A PR's base changed: record whether it's still the default branch, with no review run
- * (NIC-1203). Retargeting a PR off the default branch takes away `decline.blocking_by` on the
- * CLI and dashboard at once, not only at its next run.
- */
-async function retargetJob(deps: DispatchDeps, job: ReviewJob): Promise<DispatchResult> {
-  if (job.baseIsDefault === undefined) {
-    return { action: "ignored", reason: "the new base isn't in the event" };
-  }
-  const known = await deps.store.recordBase(job.repo, job.prNumber, job.baseIsDefault);
-  if (!known) return { action: "ignored", reason: "a pull request with no run yet" };
-  deps.log("pull request retargeted", {
-    repo: job.repo,
-    prNumber: job.prNumber,
-    baseIsDefault: job.baseIsDefault,
-  });
-  return { action: "retargeted", baseIsDefault: job.baseIsDefault };
-}
-
 /** Handles one job. Throws when it should be retried (and, in the end, dead-lettered). */
 export async function dispatch(
   deps: DispatchDeps,
@@ -575,8 +548,6 @@ export async function dispatch(
       return threadJob(deps, job);
     case "pr_checks":
       return checksJob(deps, job);
-    case "pr_retargeted":
-      return retargetJob(deps, job);
     case "pr_opened":
     case "pr_ready":
     case "pr_updated":

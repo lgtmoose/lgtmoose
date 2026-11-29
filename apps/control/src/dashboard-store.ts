@@ -5,7 +5,6 @@ import {
   providerCooldowns,
   providerUsage,
   pullRequests,
-  repoSettings,
   reviewRuns,
 } from "@lgtmoose/db";
 import {
@@ -108,17 +107,6 @@ export interface AnswerTarget {
   source: "self" | "bot" | "human";
   /** The pull request's author. */
   prAuthor: string;
-  /**
-   * Who may decline a blocking finding on this PR although they wrote it (`decline.blocking_by`,
-   * NIC-1203), lowercased: the repository's list as the newest observation of its default
-   * branch's tip by a run that posted, and empty unless the PR is known to be based on it.
-   */
-  declineBlockingBy: readonly string[];
-  /**
-   * Whether the PR is based on the default branch, as its last run or retarget recorded; null
-   * when not known yet. Only for what a refusal says: `declineBlockingBy` already follows it.
-   */
-  baseIsDefault: boolean | null;
   /**
    * Whether the recheck can take it, so a fix claim means something: on a line (`path` and
    * `line`) of the new side (RIGHT).
@@ -261,9 +249,16 @@ export interface DashboardStore {
   /**
    * Declines an open or outdated finding of ours for `login`, with their reason (NIC-1140), as an
    * accepted decline on its thread would: closed, with a `declined` event that outcome learning
-   * reads later. False when it isn't open or outdated.
+   * reads later. False when it isn't open or outdated. `authorAllowed`: the caller checked live
+   * that the PR's author may decline a blocking finding (`decline.blocking_by`, NIC-1203); never
+   * a protected or `prompt_injection` one, which the database refuses whatever it says.
    */
-  declineFinding(id: string, login: string, reason: string): Promise<boolean>;
+  declineFinding(
+    id: string,
+    login: string,
+    reason: string,
+    authorAllowed?: boolean,
+  ): Promise<boolean>;
   /**
    * The newest review runs in `repos`, at most `limit`. With a pull request `number` (NIC-1145),
    * only that PR's.
@@ -432,28 +427,18 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
           ruleCategory: findings.ruleCategory,
           source: findings.source,
           prAuthor: pullRequests.author,
-          baseIsDefault: pullRequests.baseIsDefault,
-          declineBlockingBy: repoSettings.declineBlockingBy,
           side: findings.side,
           path: findings.path,
           line: findings.line,
         })
         .from(findings)
         .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
-        .leftJoin(repoSettings, eq(repoSettings.repo, sql`lower(${pullRequests.repo})`))
         // Live, one the list hides (an unposted shadow finding) isn't there to answer either.
         .where(and(eq(findings.id, id), visible))
         .limit(1);
       if (row === undefined) return undefined;
-      const { side, path, line, baseIsDefault, declineBlockingBy, ...target } = row;
-      return {
-        ...target,
-        // The default branch's list, and only for a PR known to be based on it (as
-        // `lgtmoose_decline_finding`): null, not known yet, grants nothing.
-        declineBlockingBy: baseIsDefault === true ? (declineBlockingBy ?? []) : [],
-        baseIsDefault,
-        recheckable: recheckable(side, path, line),
-      };
+      const { side, path, line, ...target } = row;
+      return { ...target, recheckable: recheckable(side, path, line) };
     },
     async claimFix(id, login) {
       // Through `lgtmoose_claim_fix` (migration 0026): the dashboard's login may call it, not
@@ -463,14 +448,16 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
       )) as unknown as { rows: { at: unknown }[] };
       return result.rows[0]?.at !== null && result.rows[0]?.at !== undefined;
     },
-    async declineFinding(id, login, reason) {
-      // Through `lgtmoose_decline_finding` (migration 0026), which also writes the `declined`
+    async declineFinding(id, login, reason, authorAllowed = false) {
+      // Through `lgtmoose_decline_finding` (migrations 0026, 0028), which also writes the `declined`
       // event with the reason and `learn_pending`, for the reconciler's outcome learning. The
       // reason is kept as a reply's body is, with secrets redacted, then capped to what the
       // function takes: redaction can make it longer.
       const stored = redactSensitive(reason).text.slice(0, MAX_DECLINE_REASON).trim();
       const result = (await answerCall(() =>
-        db.execute(sql`select lgtmoose_decline_finding(${id}::uuid, ${login}, ${stored}) as done`),
+        db.execute(
+          sql`select lgtmoose_decline_finding(${id}::uuid, ${login}, ${stored}, ${authorAllowed}::boolean) as done`,
+        ),
       )) as unknown as { rows: { done: unknown }[] };
       return result.rows[0]?.done === true;
     },

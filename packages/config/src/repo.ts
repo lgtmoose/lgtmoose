@@ -202,9 +202,11 @@ export const repoConfigSchema = z
      * Who may decline a blocking finding on a pull request they wrote (NIC-1203). By default the
      * pull request's author can't: a finding that holds the merge needs someone else with write
      * access. On a repository with one maintainer there's nobody else, so it can name logins
-     * here. Read at the PR's base, like the rest of this file, so a PR can't add its own author.
-     * A protected category (authz, tenant_scoping, money, secrets) still needs someone other
-     * than the author, and declining still needs write access. Stored lowercased.
+     * here. Unlike the rest of this file, it's read live at the tip of the default branch each
+     * time it's checked, and applies only to pull requests based on that branch, so a PR can't
+     * add its own author. A protected category (authz, tenant_scoping, money, secrets) or a
+     * prompt_injection finding still needs someone other than the author, and declining still
+     * needs write access. Stored lowercased.
      */
     decline: z
       .object({
@@ -214,7 +216,7 @@ export const repoConfigSchema = z
           .default([])
           .transform((logins) => [...new Set(logins.map((login) => login.toLowerCase()))])
           .describe(
-            "GitHub logins that may decline a blocking finding on their own pull request. Protected categories (authz, tenant_scoping, money, secrets) still need someone else.",
+            "GitHub logins that may decline a blocking finding on their own pull request. Read at the tip of the default branch, and only for pull requests based on it. Protected categories (authz, tenant_scoping, money, secrets) and prompt_injection findings still need someone else.",
           ),
       })
       .strict()

@@ -8,9 +8,7 @@ import {
   runKeys,
   type BatchInput,
   type PreparedReview,
-  type PullReader,
   type PullRequest,
-  type PullTarget,
   type ResumedWork,
 } from "@lgtmoose/pipeline";
 import {
@@ -108,45 +106,6 @@ export interface RunManifest {
    * else. No review, check run, summary or label, and the PR's last reviewed head stays put.
    */
   conversationOnly?: true;
-  /**
-   * `decline.blocking_by` (NIC-1203), only when the PR is based on the repository's default
-   * branch: the list from the repo config at that branch's tip as this run found it (`atSha`),
-   * lowercased, and when the run looked (`observedAt`, ISO 8601, taken before the read). Never
-   * the PR's own base or head. Left out (another base, the default branch unknown, or the config
-   * unreadable), nobody: retargeting a PR to a branch of one's own that lists oneself grants
-   * nothing.
-   */
-  declineBlockingBy?: { logins: string[]; atSha: string; observedAt: string };
-}
-
-/**
- * The manifest's `declineBlockingBy`: `decline.blocking_by` read at the default branch's tip now,
- * only for a PR based on that branch. The time is taken before the tip is resolved, so a later
- * observation never sorts before an earlier one's read. A failed or invalid read is logged and
- * lists nobody.
- */
-export async function readDefaultBranchDecline(
-  reader: Pick<PullReader, "branchTip" | "fileAt">,
-  target: PullTarget,
-  pr: Pick<PullRequest, "baseRef" | "defaultBranch">,
-  log: (message: string, fields?: Record<string, unknown>) => void,
-  clock: () => Date = () => new Date(),
-): Promise<Pick<RunManifest, "declineBlockingBy">> {
-  if (pr.defaultBranch === undefined || pr.baseRef !== pr.defaultBranch) return {};
-  if (reader.branchTip === undefined || reader.fileAt === undefined) return {};
-  const observedAt = clock().toISOString();
-  try {
-    const tip = await reader.branchTip(target, pr.defaultBranch);
-    const config = parseRepoConfigYaml(await reader.fileAt(target, tip, ".lgtmoose.yaml"));
-    const logins = config.decline.blocking_by.map((login) => login.toLowerCase());
-    return { declineBlockingBy: { logins, atSha: tip, observedAt } };
-  } catch (error) {
-    log("decline.blocking_by unread", {
-      repo: `${target.owner}/${target.repo}`,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return {};
-  }
 }
 
 /** What a ticket a spend cap kept from being checked says instead of its checklist. */
@@ -692,7 +651,6 @@ export async function prepare(
     baseSha: pr.baseSha,
     executionArn,
     ...(job.eventAt === undefined ? {} : { eventAt: new Date(job.eventAt) }),
-    ...(pr.defaultBranch === undefined ? {} : { baseIsDefault: pr.baseRef === pr.defaultBranch }),
   });
   if (job.headSha !== undefined && job.headSha !== pr.headSha) {
     // A newer push has its own execution; this one reviews nothing.
@@ -1124,9 +1082,6 @@ export async function prepare(
             },
           }),
       ...(conversationOnly ? { conversationOnly: true as const } : {}),
-      ...(await readDefaultBranchDecline(github.reader, target, pr, (message, fields) =>
-        deps.log(message, fields),
-      )),
       ...(notices === undefined ? {} : { notices }),
     };
     await deps.store.putText(keys.prepared, JSON.stringify(manifest));

@@ -22,9 +22,8 @@ export interface PullReader {
    */
   fileAt?(target: PullTarget, sha: string, path: string): Promise<string | undefined>;
   /**
-   * The commit a branch points at now (its tip), for reading `decline.blocking_by` on the
-   * default branch as it is, not as a PR's base was (NIC-1203). Optional: without it, nobody is
-   * listed.
+   * The commit a branch points at now (its tip), for reading `decline.blocking_by` at the
+   * default branch as it is when it's checked (NIC-1203). Optional: without it, nobody is listed.
    */
   branchTip?(target: PullTarget, branch: string): Promise<string>;
   /**

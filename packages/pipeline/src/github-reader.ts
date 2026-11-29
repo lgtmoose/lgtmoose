@@ -69,10 +69,10 @@ const branchSchema = z.object({
 /** Pages of check runs read for one commit: 300 is far more than any repo's CI runs. */
 const CHECK_RUN_PAGES = 3;
 
-/** One file from the contents API: base64 for a file, an array for a directory. */
 /** A git ref (`GET /git/ref/heads/<branch>`): the commit it points at. */
 const refSchema = z.object({ object: z.object({ sha: SHA }) });
 
+/** One file from the contents API: base64 for a file, an array for a directory. */
 const contentsSchema = z.object({
   type: z.literal("file"),
   encoding: z.literal("base64"),

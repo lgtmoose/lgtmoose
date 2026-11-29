@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { findingEvents, findings, pullRequests, repoSettings, reviewRuns } from "@lgtmoose/db";
+import { findingEvents, findings, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { eq } from "drizzle-orm";
@@ -9,7 +9,6 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { drizzleFindingStore, drizzleRunStore } from "./aws.js";
 import { CALLBACK_PATH, handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
-import { drizzleDispatchStore } from "./dispatch-aws.js";
 import { TOKEN_HEADER, clearTokenCache } from "./dashboard-findings.js";
 import { DashboardGitHubError, type DashboardGitHub, type RepoAccess } from "./dashboard-github.js";
 import { SESSION_COOKIE, SIGN_IN_COOKIE, type DashboardRequest } from "./dashboard-http.js";
@@ -72,6 +71,17 @@ const people: Record<string, { login: string; access: RepoAccess }> = {
 
 const lookups: string[] = [];
 
+/** acme/api#232 on GitHub now, for `decline.blocking_by` (NIC-1203), and what was read. */
+function freshRepo() {
+  return {
+    baseRef: "main",
+    defaultBranch: "main",
+    configs: {} as Record<string, string | undefined>,
+    reads: [] as string[],
+  };
+}
+const repoState = freshRepo();
+
 const github: DashboardGitHub = {
   exchangeCode: async () => ({ token: "gho_user", expiresInSeconds: 28_800 }),
   async login(token) {
@@ -102,6 +112,14 @@ const github: DashboardGitHub = {
       throw new DashboardGitHubError("reading a repository", 403, false, true);
     }
     return repo === "acme/api" ? (people[token]?.access ?? "none") : "none";
+  },
+  async pullBase(token, repo, number) {
+    repoState.reads.push(`pull:${token}:${repo}#${number}`);
+    return { baseRef: repoState.baseRef, defaultBranch: repoState.defaultBranch };
+  },
+  async configAt(token, _repo, branch) {
+    repoState.reads.push(`config:${token}:${branch}`);
+    return repoState.configs[branch];
   },
 };
 
@@ -169,7 +187,7 @@ beforeEach(async () => {
   lookups.length = 0;
   logged.length = 0;
   await db.delete(pullRequests);
-  await db.delete(repoSettings);
+  Object.assign(repoState, freshRepo());
   const [pull] = await db
     .insert(pullRequests)
     .values({
@@ -728,40 +746,11 @@ describe("answering a finding with a token", () => {
     expect((await ack(blocking, WRITER, why)).status).toBe(200);
   });
 
-  /**
-   * A run on the PR (based on the default branch, unless `baseIsDefault` says otherwise) that
-   * kept `logins` as the repository's `decline.blocking_by`, read at the default branch's tip at
-   * `observedAt`, as a posted run's post step does.
-   */
-  async function keptList(
-    logins: string[],
-    options: { observedAt?: Date; baseIsDefault?: boolean; tip?: string } = {},
-  ): Promise<void> {
-    const runs = drizzleRunStore(db);
-    await runs.startRun({
-      installationId: 1,
-      repo: "acme/api",
-      number: 232,
-      author: "bob",
-      headSha: "a".repeat(40),
-      baseSha: "b".repeat(40),
-      executionArn: `arn:keep:${Math.random()}`,
-      eventAt: NOW,
-      baseIsDefault: options.baseIsDefault ?? true,
-    });
-    await runs.recordDeclineBlockingBy?.(
-      "Acme/API",
-      logins,
-      options.tip ?? "c".repeat(40),
-      options.observedAt ?? NOW,
-    );
-  }
-
   const errorOf = (response: { body: string }) =>
     (JSON.parse(response.body) as { error: string }).error;
 
   it("lets an author the repository lists decline a blocking finding, not a protected one (NIC-1203)", async () => {
-    await keptList(["Bob"]);
+    repoState.configs.main = "decline:\n  blocking_by: [Bob]\n";
     const blocking = await finding({ severity: "blocking", fingerprint: "b" });
     const money = await finding({ severity: "blocking", ruleCategory: "money", fingerprint: "m" });
     const injected = await finding({
@@ -773,91 +762,80 @@ describe("answering a finding with a token", () => {
     expect((await ack(blocking, AUTHOR, why)).status).toBe(200);
     const [row] = await db.select().from(findings).where(eq(findings.id, blocking));
     expect(row?.status).toBe("declined");
+    // Read live with the person's own token, at the default branch by name.
+    expect(repoState.reads).toEqual([`pull:${AUTHOR}:acme/api#232`, `config:${AUTHOR}:main`]);
     // A protected or prompt_injection finding: never the author, and no hint about the list.
     for (const id of [money, injected]) {
       const refused = await ack(id, AUTHOR, why);
       expect(refused.status).toBe(403);
       expect(errorOf(refused)).toContain("protected");
       expect(errorOf(refused)).not.toContain("decline.blocking_by");
-      // The database's function holds the same rule if the API is bypassed.
-      await expect(deps.store.declineFinding(id, "bob", "a reason")).rejects.toBeInstanceOf(
-        AnswerRefusedError,
-      );
     }
   });
 
-  it("refuses an unlisted author in the database too", async () => {
-    await keptList(["carol"]);
+  it("refuses an unlisted author, saying how to list them", async () => {
+    repoState.configs.main = "decline:\n  blocking_by: [carol]\n";
     const blocking = await finding({ severity: "blocking", fingerprint: "b" });
     const refused = await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" });
     expect(refused.status).toBe(403);
     expect(errorOf(refused)).toContain("can also name its author in `decline.blocking_by`");
-    await expect(deps.store.declineFinding(blocking, "bob", "a reason")).rejects.toBeInstanceOf(
-      AnswerRefusedError,
-    );
-    // A listed login that isn't the author changes nothing for the author; Carol may anyway.
-    expect(await deps.store.declineFinding(blocking, "carol", "a reason")).toBe(true);
+    // Someone else with write access may anyway.
+    expect((await ack(blocking, WRITER, { outcome: "declined", reason: "fine" })).status).toBe(200);
   });
 
-  it("grants nothing on a PR not based on the default branch, and says the list can't help", async () => {
-    // The list is the default branch's; the PR is based on another branch.
-    await keptList(["bob"], { baseIsDefault: false });
+  it("refuses a listed author once the PR is retargeted off the default branch, live", async () => {
+    repoState.configs.main = "decline:\n  blocking_by: [bob]\n";
+    repoState.configs.mine = "decline:\n  blocking_by: [bob]\n";
+    repoState.baseRef = "mine";
     const blocking = await finding({ severity: "blocking", fingerprint: "b" });
     const refused = await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" });
     expect(refused.status).toBe(403);
-    expect(errorOf(refused)).toContain("applies only to pull requests based on the default branch");
-    await expect(deps.store.declineFinding(blocking, "bob", "a reason")).rejects.toBeInstanceOf(
-      AnswerRefusedError,
-    );
-  });
-
-  it("refuses a listed author once the PR is retargeted off the default branch (NIC-1203)", async () => {
-    await keptList(["bob"]);
-    const blocking = await finding({ severity: "blocking", fingerprint: "b" });
-    // `pull_request.edited` with a new base: the dispatcher records it, with no run.
-    const dispatchStore = drizzleDispatchStore(db);
-    expect(await dispatchStore.recordBase("acme/api", 232, false)).toBe(true);
-    const refused = await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" });
-    expect(refused.status).toBe(403);
-    expect(errorOf(refused)).toContain("based on the default branch");
-    await expect(deps.store.declineFinding(blocking, "bob", "a reason")).rejects.toBeInstanceOf(
-      AnswerRefusedError,
-    );
-    // Back on the default branch, the list applies again.
-    await dispatchStore.recordBase("acme/api", 232, true);
+    expect(errorOf(refused)).toContain("only applies to pull requests based on the default branch");
+    // Back on the default branch, the next answer sees it.
+    repoState.baseRef = "main";
     expect((await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" })).status).toBe(200);
   });
 
-  it("says a PR's base isn't known yet when no run has recorded it (NIC-1203)", async () => {
-    // The PR's row predates base_is_default (null), though the repository lists its author.
-    await keptList(["bob"]);
-    await db.update(pullRequests).set({ baseIsDefault: null });
+  it("follows a renamed default branch live", async () => {
+    repoState.configs.main = "decline:\n  blocking_by: []\n";
+    repoState.configs.trunk = "decline:\n  blocking_by: [bob]\n";
+    repoState.baseRef = "trunk";
+    repoState.defaultBranch = "trunk";
+    const blocking = await finding({ severity: "blocking", fingerprint: "b" });
+    expect((await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" })).status).toBe(200);
+    expect(repoState.reads).toContain(`config:${AUTHOR}:trunk`);
+  });
+
+  it("refuses on an invalid config, naming its keys", async () => {
+    repoState.configs.main = 'decline:\n  blocking_by: ["not a login"]\n';
     const blocking = await finding({ severity: "blocking", fingerprint: "b" });
     const refused = await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" });
     expect(refused.status).toBe(403);
-    expect(errorOf(refused)).toContain("base isn't known yet");
+    expect(errorOf(refused)).toContain("is invalid (`decline.blocking_by[0]`)");
+  });
+
+  it("refuses the author in the database whatever the API says, for a protected finding", async () => {
+    const money = await finding({ severity: "blocking", ruleCategory: "money", fingerprint: "m" });
+    const injected = await finding({
+      severity: "blocking",
+      ruleCategory: "prompt_injection",
+      fingerprint: "i",
+    });
+    const blocking = await finding({ severity: "blocking", fingerprint: "b" });
+    // A caller passing p_author_allowed = true still can't decline a protected one.
+    for (const id of [money, injected]) {
+      await expect(deps.store.declineFinding(id, "bob", "a reason", true)).rejects.toBeInstanceOf(
+        AnswerRefusedError,
+      );
+    }
+    // Without the flag, not a blocking one either; with it, a blocking one.
     await expect(deps.store.declineFinding(blocking, "bob", "a reason")).rejects.toBeInstanceOf(
       AnswerRefusedError,
     );
-  });
-
-  it("keeps only a newer observation of the tip: a late run never puts back a removed login", async () => {
-    const at = (time: string) => new Date(`2026-11-20T${time}:00Z`);
-    await keptList(["bob"], { observedAt: at("10:00"), tip: "1".repeat(40) });
-    // A newer run saw the tip after Bob was taken off.
-    await keptList([], { observedAt: at("12:00"), tip: "2".repeat(40) });
-    // An old PR's run that looked earlier, when Bob was still listed, posts late.
-    await keptList(["bob"], { observedAt: at("11:00"), tip: "1".repeat(40) });
-    // Or one that looked at the same moment: not newer, so it doesn't count either.
-    await keptList(["bob"], { observedAt: at("12:00"), tip: "1".repeat(40) });
-    const [kept] = await db.select().from(repoSettings);
-    expect(kept).toMatchObject({
-      repo: "acme/api",
-      declineBlockingBy: [],
-      readAtSha: "2".repeat(40),
-    });
-    const blocking = await finding({ severity: "blocking", fingerprint: "b" });
-    expect((await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" })).status).toBe(403);
+    expect(await deps.store.declineFinding(blocking, "bob", "a reason", true)).toBe(true);
+    // Someone other than the author needs no flag.
+    const other = await finding({ severity: "blocking", fingerprint: "o" });
+    expect(await deps.store.declineFinding(other, "carol", "a reason")).toBe(true);
   });
 
   it("answers only open or outdated findings of ours", async () => {
@@ -1067,6 +1045,27 @@ describe("answering a finding with the dashboard's session", () => {
     );
     const body = JSON.parse(listed.body) as { findings: { id: string; fixClaimedBy?: string }[] };
     expect(body.findings).toMatchObject([{ id, fixClaimedBy: "Alice" }]);
+  });
+
+  it("refuses the PR's author a blocking decline, pointing to the CLI and GitHub (NIC-1203)", async () => {
+    // Alice wrote the PR and is listed, but a session has no GitHub token to check that with.
+    await db.update(pullRequests).set({ author: "alice" });
+    repoState.configs.main = "decline:\n  blocking_by: [alice]\n";
+    const id = await finding({ severity: "blocking", fingerprint: "b" });
+    const cookies = await signIn();
+    const refused = await handleDashboardRequest(
+      deps,
+      request("POST", `/api/findings/${id}/ack`, {
+        cookies,
+        headers: { origin: ORIGIN },
+        body: JSON.stringify({ outcome: "declined", reason: "fine" }),
+      }),
+    );
+    expect(refused.status).toBe(403);
+    const { error } = JSON.parse(refused.body) as { error: string };
+    expect(error).toContain(`lgtmoose findings ack ${id} declined --reason`);
+    expect(error).toContain("`@lgtmoose ignore`");
+    expect(repoState.reads).toEqual([]);
   });
 });
 

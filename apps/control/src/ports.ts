@@ -245,12 +245,6 @@ export interface RunStore {
     executionArn: string;
     /** When the job's event happened, which orders the PR's runs. */
     eventAt?: Date;
-    /**
-     * Whether the PR is based on the repository's default branch, as GitHub said when the run
-     * started (NIC-1203): `decline.blocking_by` applies only then. Left out (GitHub didn't say),
-     * a new PR's is unknown and a known PR's stays as it was.
-     */
-    baseIsDefault?: boolean;
   }): Promise<RunRecord>;
   getRun(runId: string): Promise<RunRecord | undefined>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
@@ -348,18 +342,6 @@ export interface RunStore {
    * once the review is out, no attempt calls it again.
    */
   recordShadow?(runId: string, shadow: boolean): Promise<void>;
-  /**
-   * Keeps `decline.blocking_by`, read at the default branch's tip `atSha`, for its repository
-   * (NIC-1203): the CLI and dashboard, which answer findings with no clone, go by it. Kept only
-   * when `observedAt` (when the run resolved the tip) is after the stored one's: every reader
-   * reads the tip, so the latest observation is the latest truth.
-   */
-  recordDeclineBlockingBy?(
-    repo: string,
-    logins: readonly string[],
-    atSha: string,
-    observedAt: Date,
-  ): Promise<void>;
   /**
    * Succeeded automatic reviews of the pull request (`first` or `incremental`, not a full review
    * and not one a spend cap stopped) that started after `resume` or a review someone asked for.

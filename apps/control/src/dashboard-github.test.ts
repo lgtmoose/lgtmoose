@@ -291,3 +291,30 @@ describe("repoAccess", () => {
     });
   });
 });
+
+describe("decline.blocking_by reads (NIC-1203)", () => {
+  it("reads the PR's base and the config at the default branch by name, with the person's token", async () => {
+    const config = Buffer.from("decline:\n  blocking_by: [bob]\n").toString("base64");
+    const { fetch, calls } = fakeFetch({
+      "/repos/acme/app/pulls/7": {
+        body: { base: { ref: "main", repo: { default_branch: "main" } } },
+      },
+      "/repos/acme/app/contents/.lgtmoose.yaml?ref=main": {
+        body: { content: config, encoding: "base64" },
+      },
+    });
+    const github = githubDashboard({ fetch });
+    expect(await github.pullBase?.("ghp_person", "acme/app", 7)).toEqual({
+      baseRef: "main",
+      defaultBranch: "main",
+    });
+    expect(await github.configAt?.("ghp_person", "acme/app", "main")).toContain("blocking_by");
+    expect(calls.map(({ init }) => new Headers(init.headers).get("authorization"))).toEqual([
+      "Bearer ghp_person",
+      "Bearer ghp_person",
+    ]);
+    // No config: none. A PR it can't read: an error, so the author isn't allowed.
+    expect(await github.configAt?.("ghp_person", "acme/app", "trunk")).toBeUndefined();
+    await expect(github.pullBase?.("ghp_person", "acme/app", 8)).rejects.toThrow();
+  });
+});

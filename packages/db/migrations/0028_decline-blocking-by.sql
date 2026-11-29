@@ -1,18 +1,11 @@
-CREATE TABLE "repo_settings" (
-	"repo" text PRIMARY KEY NOT NULL,
-	"decline_blocking_by" text[] DEFAULT '{}'::text[] NOT NULL,
-	"read_at_sha" text NOT NULL,
-	"observed_at" timestamp with time zone NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
-);
---> statement-breakpoint
-ALTER TABLE "pull_requests" ADD COLUMN "base_is_default" boolean;--> statement-breakpoint
--- `decline.blocking_by` (NIC-1203): the PR's author may decline a blocking finding when the
--- repository lists them, in the list read at its default branch's tip (`repo_settings`), and the
--- PR is known to be based on the default branch (null, not known yet, grants nothing). A
--- protected category or a `prompt_injection` finding still needs someone else, whatever the list
--- says. Same signature as in 0026, so the dashboard login's EXECUTE grant still applies.
-CREATE OR REPLACE FUNCTION "lgtmoose_decline_finding"("p_finding" uuid, "p_login" text, "p_reason" text)
+-- `decline.blocking_by` (NIC-1203): the API decides live, from GitHub, whether the PR's author
+-- is listed at the default branch's tip and the PR is based on it, and says so with
+-- `p_author_allowed`. Nothing about it is stored. Whatever the flag says, the author can't
+-- decline a protected or `prompt_injection` finding; the flag only lets them decline another
+-- blocking one. The three-argument function goes: a caller that doesn't pass the flag can't
+-- call it by mistake.
+DROP FUNCTION IF EXISTS "lgtmoose_decline_finding"(uuid, text, text);--> statement-breakpoint
+CREATE FUNCTION "lgtmoose_decline_finding"("p_finding" uuid, "p_login" text, "p_reason" text, "p_author_allowed" boolean)
 RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
@@ -25,19 +18,13 @@ BEGIN
   IF "p_reason" IS NULL OR length(btrim("p_reason")) = 0 OR length("p_reason") > 2000 THEN
     RAISE EXCEPTION 'a decline needs a reason of at most 2000 characters';
   END IF;
-  -- The thread rule: the PR's author can't decline a protected finding, or a blocking one unless
-  -- the default branch lists them in decline.blocking_by, the PR is based on it, and it isn't a
-  -- prompt_injection finding.
+  -- The thread rule: the PR's author can't decline a protected or prompt_injection finding, nor
+  -- another blocking one unless the caller checked decline.blocking_by and allows it.
   SELECT lower("p"."author") = lower("p_login")
-         AND ("f"."rule_category" IN ('authz', 'tenant_scoping', 'money', 'secrets')
-              OR ("f"."severity" = 'blocking'
-                  AND NOT (coalesce("p"."base_is_default", false)
-                           AND "f"."rule_category" <> 'prompt_injection'
-                           AND lower("p_login") = ANY (coalesce("s"."decline_blocking_by", '{}'::text[])))))
+         AND ("f"."rule_category" IN ('authz', 'tenant_scoping', 'money', 'secrets', 'prompt_injection')
+              OR ("f"."severity" = 'blocking' AND NOT coalesce("p_author_allowed", false)))
     INTO "v_held"
-    FROM "findings" "f"
-    JOIN "pull_requests" "p" ON "p"."id" = "f"."pull_request_id"
-    LEFT JOIN "repo_settings" "s" ON "s"."repo" = lower("p"."repo")
+    FROM "findings" "f" JOIN "pull_requests" "p" ON "p"."id" = "f"."pull_request_id"
    WHERE "f"."id" = "p_finding";
   IF "v_held" THEN
     RAISE EXCEPTION 'the pull request''s author can''t decline a blocking or protected finding';
@@ -50,4 +37,4 @@ BEGIN
     VALUES ("p_finding", 'declined', 'human', "p_login", "v_sha", btrim("p_reason"), true);
   RETURN true;
 END $$;--> statement-breakpoint
-REVOKE ALL ON FUNCTION "lgtmoose_decline_finding"(uuid, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION "lgtmoose_decline_finding"(uuid, text, text, boolean) FROM PUBLIC;

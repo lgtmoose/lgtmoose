@@ -71,9 +71,6 @@ function fakeDeps() {
   const failing = new Set<string>();
   const logs: { message: string; fields?: Record<string, unknown> }[] = [];
   const pr = (repo: string, n: number) => `${repo.toLowerCase()}#${n}`;
-  /** PRs with a row, and whether each is based on the default branch (NIC-1203). */
-  const knownPrs = new Set<string>();
-  const bases = new Map<string, boolean>();
   const deps: DispatchDeps = {
     executions: {
       arnOf: arn,
@@ -143,11 +140,6 @@ function fakeDeps() {
         }
         return { changed: 0, held: 0 };
       },
-      async recordBase(repo, n, baseIsDefault) {
-        if (!knownPrs.has(pr(repo, n))) return false;
-        bases.set(pr(repo, n), baseIsDefault);
-        return true;
-      },
     },
     async deadLetter(record, reason) {
       deadLettered.push({ messageId: record.messageId, reason });
@@ -174,8 +166,6 @@ function fakeDeps() {
     status,
     deadLettered,
     failing,
-    knownPrs,
-    bases,
   };
 }
 
@@ -646,23 +636,6 @@ describe("dispatch: review threads", () => {
       await dispatch(f.deps, job({ kind: "thread_unresolved", commentId: 901 })),
     ).toMatchObject({ action: "ignored" });
     expect(f.threadFindings.get(901)).toBe("declined");
-  });
-
-  it("records a retargeted PR's base without starting a review (NIC-1203)", async () => {
-    const f = fakeDeps();
-    f.knownPrs.add("acme/shop#7");
-    const off = job({ kind: "pr_retargeted", prNumber: 7, baseIsDefault: false });
-    expect(await dispatch(f.deps, off)).toEqual({ action: "retargeted", baseIsDefault: false });
-    expect(f.bases.get("acme/shop#7")).toBe(false);
-    expect(f.executions.size).toBe(0);
-    // A PR with no run yet has nothing to record; an event without the base, nothing to do.
-    expect(
-      await dispatch(f.deps, job({ kind: "pr_retargeted", prNumber: 8, baseIsDefault: true })),
-    ).toMatchObject({ action: "ignored" });
-    expect(await dispatch(f.deps, job({ kind: "pr_retargeted", prNumber: 7 }))).toMatchObject({
-      action: "ignored",
-    });
-    expect(f.bases.get("acme/shop#7")).toBe(false);
   });
 });
 

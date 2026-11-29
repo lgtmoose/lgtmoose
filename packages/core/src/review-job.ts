@@ -11,7 +11,6 @@ export const PULL_REQUEST_JOB_KINDS = [
   "pr_updated",
   "pr_ready",
   "pr_closed",
-  "pr_retargeted",
   "pr_labeled",
   "pr_checks",
   "comment",
@@ -66,11 +65,6 @@ export interface ReviewJob {
   threadNodeId?: string;
   /** For `pr_labeled`: the label that was added. Whether it starts a review is the repo's call. */
   label?: string;
-  /**
-   * For `pr_retargeted`: whether the PR's new base is the repository's default branch, from the
-   * payload. The dispatcher records it for `decline.blocking_by` (NIC-1203) and starts no review.
-   */
-  baseIsDefault?: boolean;
   /**
    * The actor is a bot. Bots' events are ignored, except a label added or a comment that may
    * ask for a review, which a repo may trust from the bots it lists (`review.trusted_bots`,
@@ -133,9 +127,6 @@ const KINDS: Record<string, Record<string, PullRequestJobKind>> = {
     labeled: "pr_labeled",
     // Closed PRs become jobs so the dispatcher can cancel runs and clean up.
     closed: "pr_closed",
-    // Only a changed base (`changes.base`), checked below: whether the PR is still based on the
-    // default branch decides `decline.blocking_by` (NIC-1203). It starts no review.
-    edited: "pr_retargeted",
   },
   issue_comment: { created: "comment" },
   pull_request_review: { submitted: "review" },
@@ -343,23 +334,8 @@ export function toReviewJob(
   const allowed = options.allowedOrgs.some((org) => org.toLowerCase() === owner.toLowerCase());
   if (!allowed) return { ignored: `owner not allowed: ${owner}` };
 
-  // An edit matters only when it moved the base. Like closing, it's bookkeeping: a bot, a draft
-  // or the skip label doesn't change which branch the PR is based on.
-  let baseIsDefault: boolean | undefined;
-  if (kind === "pr_retargeted") {
-    if (record(record(body.changes)?.base) === undefined) {
-      return { ignored: "edited without a base change" };
-    }
-    const baseRef = str(record(pr.base)?.ref);
-    const defaultBranch = str(repository?.default_branch);
-    if (baseRef === undefined || defaultBranch === undefined) {
-      return { ignored: "retargeted without the base or default branch" };
-    }
-    baseIsDefault = baseRef === defaultBranch;
-  }
-
   const bot = isBot(sender);
-  if (kind !== "pr_closed" && kind !== "pr_retargeted") {
+  if (kind !== "pr_closed") {
     if (bot && !botTrigger(kind, body)) return { ignored: `bot sender: ${actor}` };
     // ready_for_review arrives with draft already false, so it passes this check by itself.
     if (pr.draft === true) return { ignored: "draft pull request" };
@@ -387,10 +363,7 @@ export function toReviewJob(
     actor,
     ...trigger(kind, body),
     ...(label === undefined ? {} : { label }),
-    ...(baseIsDefault === undefined ? {} : { baseIsDefault }),
-    ...(bot && kind !== "pr_closed" && kind !== "pr_checks" && kind !== "pr_retargeted"
-      ? { botActor: true as const }
-      : {}),
+    ...(bot && kind !== "pr_closed" && kind !== "pr_checks" ? { botActor: true as const } : {}),
     receivedAt: options.receivedAt.toISOString(),
     ...(eventAt === undefined ? {} : { eventAt }),
   };

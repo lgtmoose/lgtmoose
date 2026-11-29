@@ -1,4 +1,4 @@
-import { DASHBOARD_TOKEN_HEADER } from "@lgtmoose/config";
+import { DASHBOARD_TOKEN_HEADER, parseRepoConfigYaml } from "@lgtmoose/config";
 import { answerRequestSchema, plainLine } from "@lgtmoose/core";
 import { DashboardGitHubError, type RepoAccess } from "./dashboard-github.js";
 import {
@@ -10,12 +10,13 @@ import {
 import type { DashboardDeps } from "./dashboard.js";
 import { AnswerRefusedError, decisionReply, type AnswerTarget } from "./dashboard-store.js";
 import {
-  authorNeverClears,
-  declineHint,
-  declineStanding,
-  resolutionHeld,
-  withHint,
-} from "./thread-policy.js";
+  authorMayDeclineBlocking,
+  declineListCache,
+  declineRefusal,
+  type AuthorDecline,
+  type DeclineSource,
+} from "./author-decline.js";
+import { authorNeverClears, resolutionHeld, withHint } from "./thread-policy.js";
 
 /**
  * Listing a pull request's findings and answering them (NIC-1140), for the CLI with the person's
@@ -87,6 +88,12 @@ export type AskerAccess = RepoAccess | "membership-unreadable";
 export interface Asker {
   login: string;
   access(repo: string): Promise<AskerAccess>;
+  /**
+   * Reads `decline.blocking_by` live with the person's own token (NIC-1203): the CLI's. A
+   * dashboard session has no GitHub token, so it has none, and the author exception isn't
+   * offered there.
+   */
+  declineSource?: DeclineSource;
 }
 
 /** An asker from what GitHub said about the session's person at sign-in. */
@@ -113,6 +120,28 @@ const cache = new Map<string, { value: string; at: number; ttl: number }>();
 /** Clears the token cache (tests). */
 export function clearTokenCache(): void {
   cache.clear();
+  declineLists = declineListCache();
+}
+
+/** `decline.blocking_by` by repository, kept a minute at most (NIC-1203). */
+let declineLists = declineListCache();
+
+/** `decline.blocking_by` read live with the person's token, when the GitHub port can. */
+function tokenDeclineSource(deps: DashboardDeps, token: string): DeclineSource | undefined {
+  const { github } = deps;
+  if (github.pullBase === undefined || github.configAt === undefined) return undefined;
+  return {
+    pullBase: async (repo, number) => {
+      if (github.pullBase === undefined) throw new Error("The pull request can't be read.");
+      return github.pullBase(token, repo, number);
+    },
+    declineList: (repo, branch) =>
+      declineLists(repo, branch, async () => {
+        if (github.configAt === undefined) throw new Error("The repo config can't be read.");
+        const config = parseRepoConfigYaml(await github.configAt(token, repo, branch));
+        return config.decline.blocking_by.map((login) => login.toLowerCase());
+      }),
+  };
 }
 
 function remember(key: string, value: string, now: number, ttl: number): void {
@@ -210,8 +239,10 @@ async function tokenAsker(deps: DashboardDeps, token: string): Promise<Asker | D
     remember(cacheKey, value, now, ACCESS_TTL_MS);
     return value;
   };
+  const declineSource = tokenDeclineSource(deps, token);
   return {
     login,
+    ...(declineSource === undefined ? {} : { declineSource }),
     async access(repo) {
       if (!ownerAllowed(deps, repo)) return "none";
       // What sign-in asks for: an active member of the allowed org that owns the repository (or
@@ -302,16 +333,23 @@ async function runsForToken(
 
 /**
  * Why the PR's author can't decline this finding (NIC-1203), saying what `decline.blocking_by`
- * could do only where it could: not on a PR based elsewhere, and not when they're listed.
+ * could do only where it could. A dashboard session has no GitHub token to check it with, so it
+ * points to the CLI and GitHub, where it's checked.
  */
-function authorRefusal(target: AnswerTarget): string {
+function authorRefusal(
+  target: AnswerTarget,
+  asker: Asker,
+  check: AuthorDecline | undefined,
+): string {
   if (authorNeverClears(target.ruleCategory)) {
     return "a protected finding can't be declined by the pull request's author; someone else with write access can";
   }
-  return withHint(
-    "a blocking finding can't be declined by the pull request's author; someone else with write access can.",
-    declineHint(declineStanding(target.prAuthor, target.baseIsDefault, target.declineBlockingBy)),
-  );
+  const base =
+    "a blocking finding can't be declined by the pull request's author; someone else with write access can.";
+  if (asker.declineSource === undefined) {
+    return `${base} If the repository lists the author in \`decline.blocking_by\`, they can decline it with \`lgtmoose findings ack ${target.id} declined --reason "…"\`, or with \`@lgtmoose ignore\` in its thread on GitHub.`;
+  }
+  return withHint(base, check === undefined ? undefined : declineRefusal(check));
 }
 
 /** `POST /api/findings/:id/ack`: answers one of our findings for `asker`. */
@@ -354,17 +392,32 @@ export async function answerFinding(
         "a recheck can't check this finding (it isn't on a line of the pull request's new code): decline it with a reason, or leave it for a review to raise again",
     });
   }
+  // Whether the PR's author may decline it anyway (`decline.blocking_by`, NIC-1203): checked
+  // live, with the person's own token, and only when it could make the difference.
+  let check: AuthorDecline | undefined;
   if (answer.outcome === "declined") {
     // The rule a resolved thread or `ignore` follows: one that holds a merge isn't self-service.
+    const source = asker.declineSource;
     const held = await resolutionHeld(
       target,
       asker.login,
       target.prAuthor,
       async () => "write",
-      target.declineBlockingBy,
+      source === undefined
+        ? undefined
+        : async () => {
+            check = await authorMayDeclineBlocking(
+              source,
+              target.repo,
+              target.number,
+              target.prAuthor,
+              (message, fields) => deps.log(message, fields),
+            );
+            return check.allowed;
+          },
     );
     if (held !== undefined) {
-      return json(403, { error: authorRefusal(target) });
+      return json(403, { error: authorRefusal(target, asker, check) });
     }
   }
   let done: boolean;
@@ -372,7 +425,12 @@ export async function answerFinding(
     done =
       answer.outcome === "fixed"
         ? await deps.store.claimFix(target.id, asker.login)
-        : await deps.store.declineFinding(target.id, asker.login, answer.reason);
+        : await deps.store.declineFinding(
+            target.id,
+            asker.login,
+            answer.reason,
+            check?.allowed === true,
+          );
   } catch (error) {
     // The database's own checks refused it: the request was invalid, not the server.
     if (error instanceof AnswerRefusedError) return json(400, { error: error.message });

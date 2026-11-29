@@ -61,6 +61,11 @@ import { JUDGE_REPLY_MARKER } from "./replies.js";
 import { ticketReview } from "./tickets.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { commandHandle, readManifest, type RunManifest } from "./prepare.js";
+import {
+  authorMayDeclineBlocking,
+  readerDeclineSource,
+  type AuthorDecline,
+} from "./author-decline.js";
 import { resolutionHeld, type Permission } from "./thread-policy.js";
 import { GraphQlError } from "./threads.js";
 
@@ -133,6 +138,7 @@ async function postConversation(
   }
   const replied = await settleRunReplies(deps, runId, manifest, {
     prAuthor: pr.author,
+    authorDecline: liveAuthorDecline(deps, github.reader, target, pr.author),
     permission,
     threadId: (firstCommentId) =>
       threads.find((thread) => thread.firstCommentId === firstCommentId)?.id,
@@ -412,78 +418,6 @@ export function coveringReviews(
   return [...done, ...(complete ? [] : incomplete)];
 }
 
-/** The shape `readDefaultBranchDecline` writes; a manifest is JSON, so it's checked on reading. */
-const declineReadSchema = z.object({
-  logins: z.array(z.string()),
-  atSha: z.string().min(1),
-  observedAt: z.iso.datetime(),
-});
-
-/**
- * The run's `decline.blocking_by` read (NIC-1203), as the prepare step wrote it at the default
- * branch's tip (`readDefaultBranchDecline`), or undefined when there's none or it's malformed: a
- * PR based elsewhere, a failed read, or a manifest from before the setting. Undefined means
- * nobody.
- */
-export function declineRead(
-  manifest: RunManifest,
-): { logins: string[]; atSha: string; observedAt: string } | undefined {
-  const parsed = declineReadSchema.safeParse(manifest.declineBlockingBy);
-  return parsed.success
-    ? { ...parsed.data, logins: parsed.data.logins.map((login) => login.toLowerCase()) }
-    : undefined;
-}
-
-/** Who may decline a blocking finding on their own PR: `declineRead`'s logins, or nobody. */
-export function declineBlockingBy(manifest: RunManifest): readonly string[] | undefined {
-  return declineRead(manifest)?.logins;
-}
-
-/**
- * `decline.blocking_by` for the reply judge's decisions: the list when the run read one, and
- * whether the PR is based on the default branch (for what a refusal says), when GitHub said.
- */
-function decliners(manifest: RunManifest): {
-  declineBlockingBy?: readonly string[];
-  baseIsDefault?: boolean;
-} {
-  const logins = declineBlockingBy(manifest);
-  const { pr } = manifest.review;
-  return {
-    ...(logins === undefined ? {} : { declineBlockingBy: logins }),
-    ...(pr.defaultBranch === undefined ? {} : { baseIsDefault: pr.baseRef === pr.defaultBranch }),
-  };
-}
-
-/**
- * Keeps the run's `decline.blocking_by` for its repository, for the CLI and dashboard (NIC-1203):
- * only from a run that posted, only a well-formed read of the default branch's tip, and the store
- * keeps it only when it was observed after the stored one. A failed write leaves the stored list
- * as it was: it never widens on error.
- */
-async function keepDeclineBlockingBy(
-  deps: ControlDeps,
-  runId: string,
-  manifest: RunManifest,
-): Promise<void> {
-  const read = declineRead(manifest);
-  if (read === undefined || deps.runs.recordDeclineBlockingBy === undefined) return;
-  const { target } = manifest.review;
-  try {
-    await deps.runs.recordDeclineBlockingBy(
-      `${target.owner}/${target.repo}`,
-      read.logins,
-      read.atSha,
-      new Date(read.observedAt),
-    );
-  } catch (error) {
-    deps.log("decline.blocking_by not kept", {
-      runId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
 /**
  * The run's judged replies, settled (`settleReplies`): decided and their findings closed, with
  * what to write saved once to `replies.json`, which a retried attempt reads back instead. Undefined
@@ -495,6 +429,8 @@ async function settleRunReplies(
   manifest: RunManifest,
   context: {
     prAuthor: string;
+    /** Whether the PR's author may decline a blocking finding, checked live (NIC-1203). */
+    authorDecline?: () => Promise<AuthorDecline>;
     permission: (login: string) => Promise<Permission>;
     threadId: (firstCommentId: number) => string | undefined;
     pullRequestId: string;
@@ -534,7 +470,7 @@ async function settleRunReplies(
     findings: await findings.trackedFindings(context.pullRequestId),
     threadId: context.threadId,
     prAuthor: context.prAuthor,
-    ...decliners(manifest),
+    ...(context.authorDecline === undefined ? {} : { authorDecline: context.authorDecline }),
     permission: context.permission,
     ...(context.slug === undefined ? {} : { slug: context.slug }),
     close,
@@ -821,6 +757,29 @@ async function saveReplyWrites(
 function once<T>(read: () => Promise<T>): () => Promise<T> {
   let result: Promise<T> | undefined;
   return () => (result ??= read());
+}
+
+/**
+ * Whether the PR's author may decline a blocking finding (`decline.blocking_by`, NIC-1203),
+ * checked live with the App's token when first asked, then shared by the run's thread sync and
+ * reply judge: the PR's base and the default branch as GitHub says now, and the config at that
+ * branch's tip now. Never the manifest's: the PR may have been retargeted since it was prepared.
+ */
+function liveAuthorDecline(
+  deps: ControlDeps,
+  reader: Parameters<typeof readerDeclineSource>[0],
+  target: { owner: string; repo: string; number: number },
+  prAuthor: string,
+): () => Promise<AuthorDecline> {
+  return once(() =>
+    authorMayDeclineBlocking(
+      readerDeclineSource(reader, target),
+      `${target.owner}/${target.repo}`,
+      target.number,
+      prAuthor,
+      (message, fields) => deps.log(message, fields),
+    ),
+  );
 }
 
 /** `read` per key, called once for each key. */
@@ -1515,6 +1474,7 @@ export async function post(
   // Our blocking or protected findings whose thread is resolved, but not by someone it counts
   // for (`resolutionHeld`): they stay open, and the summary says so.
   let heldResolutions = 0;
+  const authorDecline = liveAuthorDecline(deps, github.reader, target, pr.author);
   try {
     threads = await github.threads.reviewThreads(target);
     const before = await deps.findings.trackedFindings(run.pullRequestId);
@@ -1537,7 +1497,7 @@ export async function post(
               thread.resolvedBy,
               pr.author,
               permission,
-              declineBlockingBy(manifest) ?? [],
+              async () => (await authorDecline()).allowed,
             )
           : undefined;
       if (held === undefined) {
@@ -1560,6 +1520,7 @@ export async function post(
   // claim, below.
   const replied = await settleRunReplies(deps, runId, manifest, {
     prAuthor: pr.author,
+    authorDecline,
     permission: memo(async (login: string) =>
       github.permission === undefined ? "none" : github.permission(target, login),
     ),
@@ -2516,7 +2477,6 @@ export async function post(
   }
 
   await record();
-  await keepDeclineBlockingBy(deps, runId, manifest);
   await releaseLogged(headClaim, head.etag);
   deps.log("posted", {
     runId,

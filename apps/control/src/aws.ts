@@ -14,7 +14,6 @@ import {
   postgresSpend,
   pullRequestDispatches,
   pullRequests,
-  repoSettings,
   reviewRuns,
 } from "@lgtmoose/db";
 import { budgetsSchema, type Budgets } from "@lgtmoose/config";
@@ -278,7 +277,6 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           author: input.author,
           headSha: input.headSha,
           baseSha: input.baseSha,
-          baseIsDefault: input.baseIsDefault ?? null,
         })
         .onConflictDoUpdate({
           target: [pullRequests.repo, pullRequests.number],
@@ -287,7 +285,6 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             author: input.author,
             headSha: input.headSha,
             baseSha: input.baseSha,
-            ...(input.baseIsDefault === undefined ? {} : { baseIsDefault: input.baseIsDefault }),
             updatedAt: now(),
           },
         })
@@ -448,28 +445,6 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
     },
     async recordShadow(runId, shadow) {
       await db.update(reviewRuns).set({ shadow }).where(eq(reviewRuns.id, runId));
-    },
-    async recordDeclineBlockingBy(repo, logins, atSha, observedAt) {
-      const values = {
-        repo: repo.toLowerCase(),
-        declineBlockingBy: [...new Set(logins.map((login) => login.toLowerCase()))],
-        readAtSha: atSha,
-        observedAt,
-      };
-      // Only a newer observation of the tip: a late run that looked earlier keeps out.
-      await db
-        .insert(repoSettings)
-        .values(values)
-        .onConflictDoUpdate({
-          target: repoSettings.repo,
-          set: {
-            declineBlockingBy: values.declineBlockingBy,
-            readAtSha: atSha,
-            observedAt,
-            updatedAt: now(),
-          },
-          setWhere: sql`${repoSettings.observedAt} < ${observedAt}`,
-        });
     },
     async supersedeRun(runId) {
       // A run that already finished (or failed) keeps its status.

@@ -20,6 +20,7 @@ import type {
   StoredFinding,
 } from "./conversation.js";
 import { collaboratorPermission, orgRole } from "./github-access.js";
+import { declineListCache } from "./author-decline.js";
 import { repoConfigAt } from "./repo-config.js";
 
 type Log = (message: string, fields?: Record<string, unknown>) => void;
@@ -62,6 +63,9 @@ const commentPath = (kind: ReactableKind, repo: string, id: number) =>
   `${repoPath(split(repo))}/${kind === "comment" ? "issues" : "pulls"}/comments/${id}`;
 
 /** GitHub for one installation, as the conversation handler uses it. */
+/** `decline.blocking_by` by repository, shared by the Lambda's warm invocations (NIC-1203). */
+const declineLists = declineListCache();
+
 export function githubConversation(
   client: Pick<GitHubClient, "request" | "list">,
   slug: () => Promise<string>,
@@ -125,8 +129,13 @@ export function githubConversation(
       return (await repoConfigAt(client, repo, baseSha)).review.trusted_bots;
     },
     async declineBlockingBy(repo, defaultBranch) {
-      // By branch name: the contents API reads its tip as it is now (NIC-1203).
-      return (await repoConfigAt(client, repo, defaultBranch)).decline.blocking_by;
+      // By branch name: the contents API reads its tip as it is now (NIC-1203), kept a minute
+      // at most across this Lambda's invocations.
+      return declineLists(
+        repo,
+        defaultBranch,
+        async () => (await repoConfigAt(client, repo, defaultBranch)).decline.blocking_by,
+      );
     },
     async files(repo, number) {
       const rows = fileReply.parse(
