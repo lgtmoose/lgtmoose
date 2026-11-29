@@ -25,7 +25,10 @@ describe("blockerText", () => {
 
   it("says nothing related changed, and to push a fix to a related file", () => {
     const { why, unblock } = blockerText({ reason: "no_related_change" });
-    expect(why).toBe("Not rechecked: nothing related to it changed since it was raised.");
+    // Accurate on either review, and for one no run looked at: what changed since the last one.
+    expect(why).toBe(
+      "Not rechecked: nothing related to it changed in the commits the latest review looked at (since the review before it, or on a full review since it was raised).",
+    );
     expect(unblock).toContain("push a fix to its file or a related one");
   });
 

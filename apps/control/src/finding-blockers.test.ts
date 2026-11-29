@@ -19,6 +19,8 @@ describe("runBlockers", () => {
     authorDeclined: none,
     reraised: new Set<string>(),
     posted: [],
+    // When this run read the findings.
+    readAt: "2026-11-28T12:00:00.000Z",
   };
 
   it("takes the recheck's verdict for a target, and prepare's reason for the rest", () => {
@@ -37,16 +39,43 @@ describe("runBlockers", () => {
     ]);
   });
 
-  it("keeps a reason when this run didn't consider the finding", () => {
+  it("carries a reason when this run didn't consider the finding, without making it its own", () => {
     expect(
       runBlockers({
         ...empty,
         records: [record("a", { blocker: { reason: "fix_not_named", detail: "protected" } })],
       }),
-    ).toEqual([{ fingerprint: "fp-a", blocker: { reason: "fix_not_named", detail: "protected" } }]);
+    ).toEqual([
+      // Shown, but kept with the run that said it: not re-stamped as this run's.
+      {
+        fingerprint: "fp-a",
+        blocker: { reason: "fix_not_named", detail: "protected" },
+        carried: true,
+      },
+    ]);
   });
 
-  it("says a held decline by the PR's author first, and keeps saying it", () => {
+  // Marked fixed after this run read the findings: no reason, as the dashboard waits too.
+  it("gives no reason for one marked fixed after the run read the findings", () => {
+    expect(
+      runBlockers({
+        ...empty,
+        records: [
+          record("a", { fixClaimedAt: "2026-11-28T12:00:01.000Z" }),
+          // In the same millisecond: it may have come after, so it counts as newer.
+          record("b", { fixClaimedAt: "2026-11-28T12:00:00.000Z" }),
+          record("c", { fixClaimedAt: "2026-11-28T11:59:59.999Z" }),
+        ],
+        prepared: new Map([
+          ["a", { reason: "no_related_change" }],
+          ["b", { reason: "no_related_change" }],
+          ["c", { reason: "no_related_change" }],
+        ]),
+      }),
+    ).toEqual([{ fingerprint: "fp-c", blocker: { reason: "no_related_change" } }]);
+  });
+
+  it("says a held decline by the PR's author first, only while the hold still applies", () => {
     const held = { reason: "needs_other_decline" as const, detail: "blocking" };
     expect(
       runBlockers({
@@ -56,14 +85,29 @@ describe("runBlockers", () => {
         authorDeclined: new Map([["a", held]]),
       }),
     ).toEqual([{ fingerprint: "fp-a", blocker: held }]);
-    // A later run with nothing new to say about it keeps it.
+    // The next run keeps one a held `ignore` wrote between runs (no run's head on it)...
     expect(
       runBlockers({
         ...empty,
         records: [record("a", { blocker: held })],
-        prepared: new Map([["a", { reason: "no_related_change" }]]),
+        prepared: new Map([["a", { reason: "recheck_limit" }]]),
       }),
     ).toEqual([{ fingerprint: "fp-a", blocker: held }]);
+    // ...but not one a run derived: unless this run sees the hold again (the thread was
+    // unresolved since, say), what's underneath shows.
+    expect(
+      runBlockers({
+        ...empty,
+        records: [record("a", { blocker: held, blockerSha: "c".repeat(40) })],
+        prepared: new Map([["a", { reason: "recheck_limit" }]]),
+      }),
+    ).toEqual([{ fingerprint: "fp-a", blocker: { reason: "recheck_limit" } }]);
+    expect(
+      runBlockers({
+        ...empty,
+        records: [record("a", { blocker: held, blockerSha: "c".repeat(40) })],
+      }),
+    ).toEqual([{ fingerprint: "fp-a", blocker: { reason: "no_related_change" } }]);
     // A recheck's verdict, or a fix claim since, is newer.
     expect(
       runBlockers({
@@ -75,6 +119,7 @@ describe("runBlockers", () => {
     expect(
       runBlockers({
         ...empty,
+        // The claim came before this run read the findings.
         records: [record("a", { blocker: held, fixClaimedAt: "2026-11-28T10:00:00.000Z" })],
         prepared: new Map([["a", { reason: "no_related_change" }]]),
       }),

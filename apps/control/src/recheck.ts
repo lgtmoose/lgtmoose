@@ -131,6 +131,8 @@ export const recheckEntrySchema = z.object({
    * no file counts for its fix (`related` is empty), so no verdict closes it.
    */
   historyGone: z.boolean().optional(),
+  /** As `historyGone`, but git couldn't say where its commit is: a later run may (NIC-1202). */
+  historyUnknown: z.boolean().optional(),
 });
 
 export type RecheckEntry = z.infer<typeof recheckEntrySchema>;
@@ -984,14 +986,17 @@ async function checkedRecheckJob(input: {
     inHistory.get(record.raisedAtSha) !== true &&
     theirs !== undefined &&
     !strict(record);
+  // A protected waited one whose commit isn't in head's history. On a full review, known gone, it
+  // can't close on any fix; on an incremental one it still can, on a related change since the
+  // last review, so it goes by the rules for any finding. When git couldn't say where its commit
+  // is, it keeps its place at the front. A held claim keeps its own reason.
   for (const record of open) {
-    if (
-      waited(record) &&
-      record.raisedAtSha !== headSha &&
-      inHistory.get(record.raisedAtSha) !== true &&
-      strict(record)
-    ) {
+    if (!waited(record) || record.raisedAtSha === headSha || !strict(record)) continue;
+    if (held.has(record.id)) continue;
+    if (mode === "full" && inHistory.get(record.raisedAtSha) === false) {
       note(record, { reason: "history_gone" });
+    } else if (!inHistory.has(record.raisedAtSha)) {
+      note(record, { reason: "recheck_limit" });
     }
   }
   // What changed since a waited one was raised (NIC-1202), or since the merge base for one whose
@@ -1166,19 +1171,24 @@ async function checkedRecheckJob(input: {
   // (`fixedByRecheck`).
   // Unclaimed protected ones on a full review whose commit isn't in head's history: no file
   // counts for their fix, so their reason says that, not "name the fix" (NIC-1202).
-  const historyGone = (record: FindingRecord) =>
+  // Known gone, or git couldn't say: only the first is for good.
+  const protectedOffHistory = (record: FindingRecord) =>
     !claimed(record) &&
     !waitedChosen.includes(record) &&
     picked !== undefined &&
     inHistory.get(record.raisedAtSha) !== true &&
     isProtectedCategory(record.ruleCategory);
+  const historyGone = (record: FindingRecord) =>
+    protectedOffHistory(record) && inHistory.get(record.raisedAtSha) === false;
+  const historyUnknown = (record: FindingRecord) =>
+    protectedOffHistory(record) && !inHistory.has(record.raisedAtSha);
   const relatedOf = (record: FindingRecord) => {
     if (claimed(record)) return claimFiles(record);
     if (waitedChosen.includes(record)) return waitedFiles(record);
     let from: readonly string[] = changed;
     if (picked !== undefined && inHistory.get(record.raisedAtSha) === true) {
       from = sinceRaised(record);
-    } else if (historyGone(record)) {
+    } else if (protectedOffHistory(record)) {
       input.log("protected finding can't close on this run: its commit isn't in head's history", {
         findingId: record.id,
         raisedAtSha: record.raisedAtSha,
@@ -1344,6 +1354,7 @@ async function checkedRecheckJob(input: {
           : { githubCommentId: record.githubCommentId }),
         related,
         ...(historyGone(record) ? { historyGone: true } : {}),
+        ...(historyUnknown(record) ? { historyUnknown: true } : {}),
         ...(lineGone(record, lines) && record.side === "RIGHT" ? { outdated: true } : {}),
         ...(record.fixClaimedAt === undefined ? {} : { fixClaimedAt: record.fixClaimedAt }),
         ...(reviewedBefore.length === 0 ? {} : { reviewedBefore }),
@@ -1747,6 +1758,11 @@ export function recheckBlockers(
     closed: ReadonlySet<string>;
     /** The files the plan skipped. */
     skipped: ReadonlySet<string>;
+    /**
+     * Whether a plan decided which targets close (`recheckOutcome`). False: a "gone" one not
+     * closed may count, so it says its fix wasn't applied. Left out: true.
+     */
+    decided?: boolean;
   },
 ): Map<string, FindingBlocker> {
   const { reraised, closed, skipped } = context;
@@ -1768,7 +1784,7 @@ export function recheckBlockers(
     else if (entry.claimHeldAt !== undefined) {
       set({ reason: "claim_unverifiable", detail: "commit_not_in_history" });
     } else {
-      set(goneButOpen(entry, verdict.reason, skipped));
+      set(goneButOpen(entry, verdict.reason, skipped, context.decided !== false));
     }
   }
   return blockers;
@@ -1782,11 +1798,14 @@ function goneButOpen(
   entry: RecheckEntry,
   reason: string,
   skipped: ReadonlySet<string>,
+  decided: boolean,
 ): FindingBlocker {
   const named = namesRelatedFile(reason, entry.related ?? []);
   const claim = entry.fixClaimedAt !== undefined;
   // No file counts for its fix: naming one couldn't help.
   if (entry.historyGone === true) return { reason: "history_gone" };
+  // Git couldn't say where its commit is: a later run may.
+  if (entry.historyUnknown === true) return { reason: "not_rechecked", detail: "unreadable" };
   if (claim && entry.historyUnread === true && !named) {
     return { reason: "claim_unverifiable", detail: "history_unread" };
   }
@@ -1804,7 +1823,25 @@ function goneButOpen(
   if (!claim && skipped.has(entry.path)) {
     return { reason: "fix_not_reviewed", detail: "skipped" };
   }
-  return { reason: "fix_not_reviewed" };
+  // Nothing decided what closes (no plan): the fix may well count, it just wasn't applied.
+  return decided ? { reason: "fix_not_reviewed" } : { reason: "fix_not_applied" };
+}
+
+/**
+ * A built recheck that doesn't run after all (NIC-1202): a spend cap, a capped review, or a plan
+ * that came out differently (`detail`). Its targets say so; so do those its limit kept out, which
+ * took nobody's place and so aren't owed the front of the next run. In place.
+ */
+export function recheckNotRun(
+  blockers: Map<string, FindingBlocker>,
+  job: Pick<RecheckJob, "targets"> | undefined,
+  detail: string,
+): void {
+  const notRun: FindingBlocker = { reason: "not_rechecked", detail };
+  for (const [id, blocker] of blockers) {
+    if (blocker.reason === "recheck_limit") blockers.set(id, notRun);
+  }
+  for (const target of job?.targets ?? []) blockers.set(target.findingId, notRun);
 }
 
 /** What the post step decided about the run's recheck, saved once so a retry writes the same. */

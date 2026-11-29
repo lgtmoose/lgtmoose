@@ -729,6 +729,42 @@ describe("drizzleFindingStore", () => {
     ]);
   });
 
+  // Round 2: the database's clock has microseconds; a claim is kept to the millisecond. One in
+  // the same millisecond as the read may have come after it, so it counts as newer.
+  it("compares a claim with the read time at the database's precision", async () => {
+    const run = await start("arn:exec:findings:blocker-precision", 1204);
+    await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+      { finding: finding("Same ms"), fingerprint: "fpp:same" },
+      { finding: finding("Before"), fingerprint: "fpp:before" },
+    ]);
+    const readAt = await findingStore.clock?.();
+    if (readAt === undefined) throw new Error("no clock");
+    // Kept to the microsecond, not cut to a JavaScript Date's millisecond.
+    expect(readAt).toMatch(/\.\d{6}Z$/);
+    await db.execute(
+      sql`update findings set fix_claimed_at = date_trunc('milliseconds', ${readAt}::timestamptz) where fingerprint = 'fpp:same'`,
+    );
+    await db.execute(
+      sql`update findings set fix_claimed_at = date_trunc('milliseconds', ${readAt}::timestamptz) - interval '1 millisecond' where fingerprint = 'fpp:before'`,
+    );
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      ["fpp:same", "fpp:before"].map((fingerprint) => ({
+        fingerprint,
+        blocker: { reason: "no_related_change" as const },
+      })),
+      sha("2"),
+      readAt,
+    );
+    const rows = await db.execute(
+      sql`select fingerprint, blocker, blocker_at = ${readAt}::timestamptz as exact from findings where pull_request_id = ${run.pullRequestId} order by fingerprint`,
+    );
+    expect(rows.rows).toEqual([
+      { fingerprint: "fpp:before", blocker: "no_related_change", exact: true },
+      { fingerprint: "fpp:same", blocker: null, exact: null },
+    ]);
+  });
+
   it("keeps the comment ID and never lowers severity when a finding is saved again", async () => {
     const run = await start("arn:exec:findings:3", 42);
     const save = (severity: Finding["severity"], githubCommentId?: number) =>

@@ -190,6 +190,9 @@ describe("drizzleDashboardStore", () => {
         .set({ fixClaimedAt: new Date(at.getTime() + 1000) })
         .where(eq(findings.id, id));
       expect((await listed())?.blocker).toBeUndefined();
+      // In the same millisecond: it may have come after, as `setBlockers` reads it.
+      await db.update(findings).set({ fixClaimedAt: at }).where(eq(findings.id, id));
+      expect((await listed())?.blocker).toBeUndefined();
       // One this version doesn't know isn't given.
       await db
         .update(findings)

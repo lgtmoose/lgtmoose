@@ -13,6 +13,7 @@ import {
   rankRechecks,
   recheckBlockers,
   recheckJob,
+  recheckNotRun,
   recheckOutcome,
   recheckReply,
   relativeImports,
@@ -198,6 +199,26 @@ describe("fixedByRecheck", () => {
     expect(
       fixedByRecheck(old, verdict("src/pay/PaymentSection.tsx line 4 checks it."), context),
     ).toEqual([]);
+  });
+});
+
+// Partake 3: a recheck that doesn't run took nobody's place, so nobody waits on its limit.
+describe("recheckNotRun (NIC-1202)", () => {
+  it("says why its targets weren't rechecked, and turns its limit into the same", () => {
+    const blockers = new Map<string, FindingBlocker>([
+      ["past", { reason: "recheck_limit" }],
+      ["quiet", { reason: "no_related_change" }],
+    ]);
+    recheckNotRun(blockers, { targets: [entry({ findingId: "t1" })] }, "plan");
+    expect(Object.fromEntries(blockers)).toEqual({
+      t1: { reason: "not_rechecked", detail: "plan" },
+      past: { reason: "not_rechecked", detail: "plan" },
+      quiet: { reason: "no_related_change" },
+    });
+    // With no job at all, its limit still took nobody's place.
+    const none = new Map<string, FindingBlocker>([["past", { reason: "recheck_limit" }]]);
+    recheckNotRun(none, undefined, "spend_cap");
+    expect(none.get("past")).toEqual({ reason: "not_rechecked", detail: "spend_cap" });
   });
 });
 
@@ -1012,6 +1033,7 @@ describe("claimed findings (NIC-1201)", () => {
       records: FindingRecord[],
       options: Parameters<typeof fakeRepo>[0] = {},
       limit?: number,
+      mode?: "incremental" | "full",
     ) => {
       const blockers = new Map<string, FindingBlocker>();
       const job = await recheckJob({
@@ -1023,6 +1045,7 @@ describe("claimed findings (NIC-1201)", () => {
         baseSha: BASE,
         index: 0,
         ...(limit === undefined ? {} : { limit }),
+        ...(mode === undefined ? {} : { mode }),
         blockers,
         log: () => {},
       });
@@ -1074,10 +1097,94 @@ describe("claimed findings (NIC-1201)", () => {
       expect(job?.targets[0]?.related).toEqual([ROUTE, HANDLER]);
       expect(job?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
       expect(blockers).toEqual({});
-      // A protected one can't be dated against the merge base: it says so, not "nothing changed".
+      // A protected one can't be dated against the merge base. On an incremental run it can still
+      // close on a related fix since the last review, so it says nothing changed, as any would.
       const guarded = { ...waited, ruleCategory: "authz" };
       expect((await considered([guarded], { inHistory: false })).blockers).toEqual({
-        w1: { reason: "history_gone" },
+        w1: { reason: "no_related_change" },
+      });
+    });
+
+    // Round 2: history_gone only on a full review, only when the commit is known gone, and never
+    // over a held claim's own reason.
+    describe("a protected waited one whose commit isn't in head's history", () => {
+      const guarded = {
+        ...handlerFinding,
+        ruleCategory: "authz",
+        blocker: { reason: "recheck_limit" as const },
+      };
+      // Nothing related changed since it was raised, so a full review doesn't take it.
+      const quiet = { sinceRaised: [UNRELATED] };
+
+      it("says history_gone on a full review when the commit is known gone", async () => {
+        const { blockers } = await considered(
+          [guarded],
+          { ...quiet, inHistory: false },
+          10,
+          "full",
+        );
+        expect(blockers).toEqual({ w1: { reason: "history_gone" } });
+      });
+
+      it("keeps recheck_limit when git couldn't say where the commit is", async () => {
+        const { blockers } = await considered(
+          [guarded],
+          { ...quiet, inHistory: "error" },
+          10,
+          "full",
+        );
+        expect(blockers).toEqual({ w1: { reason: "recheck_limit" } });
+      });
+
+      it("keeps a held claim's commit_not_in_history", async () => {
+        const claim = {
+          ...rightClaim,
+          ruleCategory: "authz",
+          blocker: { reason: "recheck_limit" as const },
+        };
+        const { blockers } = await considered([claim], { ...quiet, inHistory: false }, 10, "full");
+        expect(blockers).toEqual({
+          c1: { reason: "claim_unverifiable", detail: "commit_not_in_history" },
+        });
+      });
+    });
+
+    it("says a full-review target whose history couldn't be read can't close yet", async () => {
+      const guard = record({
+        id: "p2",
+        fingerprint: "fp-p2",
+        ruleCategory: "authz",
+        path: ROUTE,
+        line: 2,
+        raisedAtSha: RAISED,
+      });
+      const { job } = await considered([guard], { inHistory: "error" }, 10, "full");
+      expect(job?.targets).toMatchObject([{ findingId: "p2", related: [], historyUnknown: true }]);
+      expect(job?.targets[0]?.historyGone).toBeUndefined();
+      const blockers = recheckBlockers(
+        { targets: job?.targets ?? [] },
+        [{ id: "F1", confirmed: false, reason: `Fixed in ${HANDLER}.` }],
+        { reraised: new Set(), closed: new Set(), skipped: new Set() },
+      );
+      expect(Object.fromEntries(blockers)).toEqual({
+        p2: { reason: "not_rechecked", detail: "unreadable" },
+      });
+    });
+
+    // Partake 8: with no plan to say what closes, a "gone" verdict wasn't applied.
+    it("says a fix wasn't applied when no plan decided what closes", () => {
+      const target = { ...entry({ findingId: "u1" }), related: ["src/pay/fix.ts"] };
+      const gone = [{ id: "F1", confirmed: false, reason: "Fixed in src/pay/fix.ts." }];
+      const context = {
+        reraised: new Set<string>(),
+        closed: new Set<string>(),
+        skipped: new Set<string>(),
+      };
+      expect(
+        recheckBlockers({ targets: [target] }, gone, { ...context, decided: false }).get("u1"),
+      ).toEqual({ reason: "fix_not_applied" });
+      expect(recheckBlockers({ targets: [target] }, gone, context).get("u1")).toEqual({
+        reason: "fix_not_reviewed",
       });
     });
 

@@ -99,7 +99,8 @@ export interface OpenFinding {
 
 /**
  * A finding's stored reason it can't close yet (NIC-1202), unless a fix claim came after the run
- * that recorded it: no run has looked at that claim yet.
+ * that recorded it (one in the same millisecond may have, so it counts): no run has looked at
+ * that claim yet.
  */
 function currentBlocker(row: {
   blocker: string | null;
@@ -109,7 +110,7 @@ function currentBlocker(row: {
 }): { blocker?: FindingBlocker } {
   const blocker = readBlocker(row.blocker, row.blockerDetail);
   if (blocker === undefined) return {};
-  if (row.fixClaimedAt !== null && (row.blockerAt === null || row.fixClaimedAt > row.blockerAt)) {
+  if (row.fixClaimedAt !== null && (row.blockerAt === null || row.fixClaimedAt >= row.blockerAt)) {
     return {};
   }
   return { blocker };

@@ -55,6 +55,7 @@ async function finding(
     startLine?: number;
     status?: "open" | "declined";
     source?: "self" | "bot";
+    fixClaimedAt?: Date;
   } = {},
 ) {
   const [row] = await db
@@ -74,6 +75,7 @@ async function finding(
       source: options.source ?? "self",
       status: options.status ?? "open",
       githubCommentId: commentId,
+      fixClaimedAt: options.fixClaimedAt ?? null,
     })
     .returning({ id: findings.id });
   if (row === undefined) throw new Error("no finding");
@@ -147,7 +149,9 @@ describe("drizzleConversationStore", () => {
     const id = await pull(1202);
     const open = await finding(id, 821);
     const closed = await finding(id, 822, { status: "declined" });
-    for (const findingId of [open, closed]) {
+    // Marked fixed and waiting for a recheck: that's its state, not the author's decline.
+    const claimed = await finding(id, 823, { fixClaimedAt: new Date("2026-11-28T10:00:00Z") });
+    for (const findingId of [open, closed, claimed]) {
       await store.heldDecline?.(findingId, { reason: "needs_other_decline", detail: "protected" });
     }
     const rows = await db
@@ -159,6 +163,7 @@ describe("drizzleConversationStore", () => {
       detail: "protected",
     });
     expect(rows.find((row) => row.id === closed)).toMatchObject({ blocker: null });
+    expect(rows.find((row) => row.id === claimed)).toMatchObject({ blocker: null });
   });
 
   it("says whether a head was reviewed", async () => {

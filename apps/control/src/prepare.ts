@@ -19,7 +19,13 @@ import {
   buildReplyJudgePrompt,
 } from "@lgtmoose/roles";
 import { EXPLAIN_TIMEOUT_MS, explainJobs, type ExplainJob } from "./explain.js";
-import { RECHECK_TIMEOUT_MS, recheckJob, type RecheckJob, type RecheckMode } from "./recheck.js";
+import {
+  RECHECK_TIMEOUT_MS,
+  recheckJob,
+  recheckNotRun,
+  type RecheckJob,
+  type RecheckMode,
+} from "./recheck.js";
 import { asksFor, carriedOf, jobTarget, withoutConversation, type WorkflowJob } from "./job.js";
 import { TICKET_TIMEOUT_MS, prepareTickets, type TicketsManifest } from "./tickets.js";
 import { reviewGate, waitingCheckRun } from "./trigger.js";
@@ -843,11 +849,9 @@ export async function prepare(
     let rechecking = firstBuild?.job;
     // The reasons of the build that stands, and those its targets get should it not run.
     let waiting = firstBuild?.blockers ?? new Map<string, FindingBlocker>();
-    const notRunNow = (job: RecheckJob | undefined, detail: string) => {
-      for (const target of job?.targets ?? []) {
-        waiting.set(target.findingId, { reason: "not_rechecked", detail });
-      }
-    };
+    // A built recheck that doesn't run: its targets, and those its limit kept out, say why.
+    const notRunNow = (job: RecheckJob | undefined, detail: string) =>
+      recheckNotRun(waiting, job, detail);
     const fixedIds = (await deps.findings.fixedCommentIds?.(run.pullRequestId)) ?? [];
     const commentsOf = (job: RecheckJob | undefined) =>
       job?.targets.flatMap((target) =>
@@ -907,8 +911,9 @@ export async function prepare(
           deps.log("full-review recheck left out: the plan came out differently", {
             runId: run.runId,
           });
-          notRunNow(fullJob, "plan");
         }
+        // No recheck runs: none of its reasons can be its limit.
+        notRunNow(fullJob, "plan");
         rechecking = undefined;
       }
     }

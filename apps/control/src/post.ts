@@ -67,7 +67,7 @@ import {
   type AuthorDecline,
 } from "./author-decline.js";
 import { authorDeclineDetail, resolutionHeld, type Permission } from "./thread-policy.js";
-import { runBlockers } from "./finding-blockers.js";
+import { runBlockers, type RunBlocker } from "./finding-blockers.js";
 import { GraphQlError } from "./threads.js";
 
 /** The App's slug, for the `remember` offer; none when it can't be read (no offer then). */
@@ -1507,7 +1507,7 @@ export async function post(
   const authorDeclined = new Map<string, FindingBlocker>();
   // Why each open finding can't close yet (NIC-1202): for the summary, by fingerprint, and saved
   // with the findings.
-  let blockers: { fingerprint: string; blocker: FindingBlocker }[] = [];
+  let blockers: RunBlocker[] = [];
   // When they were read, which they're stamped with: prepare's read, or for a run prepared
   // before it was kept, this step's, before anything below reads them.
   const findingsReadAt =
@@ -1806,6 +1806,8 @@ export async function post(
                   .filter((id) => !openNow.has(id)),
               ),
               skipped: new Set(manifest.review.plan.skipped.map((entry) => entry.file.path)),
+              // No plan: nothing decided what closes, so a "gone" one says it wasn't applied.
+              decided: recheckPlan !== undefined,
             },
           );
     const reportAt = report;
@@ -1832,6 +1834,7 @@ export async function post(
         authorDeclined: declinedNow,
         reraised: new Set(reportAt.reraised),
         posted: reportAt.posted,
+        readAt: findingsReadAt,
       });
     };
     // Made again with the reasons in the summary; as it was when there are none. The one that
@@ -2080,8 +2083,15 @@ export async function post(
     );
     // Why each open one can't close yet (NIC-1202), new ones included: by fingerprint, after the
     // new ones are saved. One closed meanwhile is left as it is.
-    if (blockers.length > 0) {
-      await deps.findings.setBlockers?.(run.pullRequestId, blockers, pr.headSha, findingsReadAt);
+    // A carried one keeps the head and time it was said at.
+    const said = blockers.filter((entry) => entry.carried !== true);
+    if (said.length > 0) {
+      await deps.findings.setBlockers?.(
+        run.pullRequestId,
+        said.map(({ fingerprint, blocker }) => ({ fingerprint, blocker })),
+        pr.headSha,
+        findingsReadAt,
+      );
     }
     // A failed batch's files have no record at this head, so the next run reviews them however
     // far the incremental range has moved on.

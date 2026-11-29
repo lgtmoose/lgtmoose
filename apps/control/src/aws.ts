@@ -637,6 +637,9 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                   : { fixClaimCheckedSha: row.fixClaimCheckedSha }),
                 ...(row.unpostedShadow === true ? { unpostedShadow: true } : {}),
                 ...blockerOf(row),
+                ...(row.blocker === null || row.blockerSha === null
+                  ? {}
+                  : { blockerSha: row.blockerSha }),
               },
             ],
       );
@@ -645,7 +648,8 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
       // NIC-1202: one update per reason and detail, each by fingerprint, open or outdated only,
       // stamped when the run read them. One marked fixed or given a reason since keeps what it
       // has: the run never saw that.
-      const at = new Date(asOf);
+      // At the database's precision: never through a JavaScript Date, which keeps milliseconds.
+      const at = sql`${asOf}::timestamptz`;
       const groups = Map.groupBy(
         blockers,
         ({ blocker }) => `${blocker.reason}\u0000${blocker.detail ?? ""}`,
@@ -669,17 +673,19 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 findings.fingerprint,
                 group.map((entry) => entry.fingerprint),
               ),
-              sql`coalesce(${findings.fixClaimedAt} <= ${at}, true) and coalesce(${findings.blockerAt} <= ${at}, true)`,
+              // A claim is kept to the millisecond: one in the read's millisecond may have come
+              // after the read, so it counts as newer. A reason is compared exactly.
+              sql`coalesce(${findings.fixClaimedAt} < date_trunc('milliseconds', ${at}), true) and coalesce(${findings.blockerAt} <= ${at}, true)`,
             ),
           );
       }
     },
     async clock() {
-      const result = (await db.execute(sql`select now() as at`)) as unknown as {
-        rows: { at: unknown }[];
-      };
-      const at = result.rows[0]?.at;
-      return (at instanceof Date ? at : new Date(String(at))).toISOString();
+      // ISO, to the microsecond, in UTC: what JavaScript and Postgres both read.
+      const result = (await db.execute(
+        sql`select to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at`,
+      )) as unknown as { rows: { at: unknown }[] };
+      return String(result.rows[0]?.at);
     },
     async saveFindings(pullRequestId, runId, headSha, posted) {
       if (posted.length === 0) return;

@@ -317,7 +317,14 @@ export function drizzleConversationStore(
           blockerSha: null,
           blockerAt: sql`now()`,
         })
-        .where(and(eq(findings.id, findingId), inArray(findings.status, ["open", "outdated"])));
+        .where(
+          and(
+            eq(findings.id, findingId),
+            inArray(findings.status, ["open", "outdated"]),
+            // Marked fixed and waiting for a recheck: that's what it shows, not this.
+            isNull(findings.fixClaimedAt),
+          ),
+        );
     },
     async declineReason(findingId) {
       const [row] = await db

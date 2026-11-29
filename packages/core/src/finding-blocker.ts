@@ -10,7 +10,7 @@
 export const BLOCKER_REASONS = [
   /** Raised by the latest review. */
   "new",
-  /** Not rechecked: nothing related to it changed since it was raised (or since the last review). */
+  /** Not rechecked: nothing related to it changed in what the latest review looked at. */
   "no_related_change",
   /** Not rechecked: the run's recheck limit was reached first. The next run takes it first. */
   "recheck_limit",
@@ -105,7 +105,7 @@ const TEXT: Record<
     unblock: `Whoever can push: fix it and push, and the next review checks it again; ${DECLINE}.`,
   },
   no_related_change: {
-    why: "Not rechecked: nothing related to it changed since it was raised.",
+    why: "Not rechecked: nothing related to it changed in the commits the latest review looked at (since the review before it, or on a full review since it was raised).",
     unblock: `Whoever can push: push a fix to its file or a related one (in its folder, or one that imports it or its package), and the next review checks it again; ${DECLINE}.`,
   },
   recheck_limit: {

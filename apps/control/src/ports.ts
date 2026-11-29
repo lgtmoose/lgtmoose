@@ -134,6 +134,11 @@ export interface FindingRecord {
    * that waited on the recheck limit (`recheck_limit`) first. Left out when no run has.
    */
   blocker?: FindingBlocker;
+  /**
+   * The head of the run that recorded `blocker`. Left out when a person's held `ignore` did,
+   * between runs, or there's no reason.
+   */
+  blockerSha?: string;
 }
 
 /** A finding to record, with its inline comment's ID when it was posted inline. */
