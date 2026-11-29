@@ -107,7 +107,7 @@ describe("authorMayDeclineBlocking (NIC-1203)", () => {
       lists: { main: new Error("GitHub answered 502") },
     });
     const unread = await authorMayDeclineBlocking(down, "acme/shop", 1, "dev");
-    expect(unread).toEqual({ allowed: false, reason: "unread" });
+    expect(unread).toEqual({ allowed: false, reason: "unread", step: "config" });
     expect(declineRefusal(unread)).toContain("couldn't be read");
     expect(declineRefusal({ allowed: false, reason: "other_base" })).toContain(
       "only applies to pull requests based on the default branch",
@@ -187,7 +187,12 @@ describe("why a read failed", () => {
       1,
       "dev",
     );
-    expect(forbidden).toEqual({ allowed: false, reason: "unread", cause: "forbidden" });
+    expect(forbidden).toEqual({
+      allowed: false,
+      reason: "unread",
+      step: "config",
+      cause: "forbidden",
+    });
     expect(declineRefusal(forbidden)).toContain("The token can't read the repository's");
     const sso = await authorMayDeclineBlocking(
       failing(Object.assign(new Error("HTTP 403"), { status: 403, sso: true })),
@@ -227,5 +232,100 @@ describe("declineListCache", () => {
     await expect(cache("acme/other", "main", failing)).rejects.toThrow("down");
     await expect(cache("acme/other", "main", failing)).rejects.toThrow("down");
     expect(failing).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("which read failed (NIC-1203)", () => {
+  const failingAt = (step: "pull" | "branch" | "config", error: unknown): DeclineSource => ({
+    pullBase: async () => {
+      if (step === "pull") throw error;
+      return { baseRef: "main", defaultBranch: "main" };
+    },
+    branchTip: async () => {
+      if (step === "branch") throw error;
+      return "1".repeat(40);
+    },
+    declineList: async () => {
+      throw error;
+    },
+  });
+  const status = (code: number, extra: Record<string, unknown> = {}) =>
+    Object.assign(new Error(`HTTP ${code}`), { status: code, ...extra });
+
+  it("names the read GitHub refused, and says only the config's refusal is about the config", async () => {
+    const pull = await authorMayDeclineBlocking(failingAt("pull", status(403)), "a/b", 1, "dev");
+    expect(pull).toEqual({ allowed: false, reason: "unread", step: "pull", cause: "forbidden" });
+    expect(declineRefusal(pull)).toContain("The token can't read this pull request");
+    const branch = await authorMayDeclineBlocking(
+      failingAt("branch", status(401)),
+      "a/b",
+      1,
+      "dev",
+    );
+    expect(declineRefusal(branch)).toContain(
+      "The token can't read the repository's default branch",
+    );
+  });
+
+  it("says a missing pull request or branch is missing, not to try again", async () => {
+    const gone = await authorMayDeclineBlocking(failingAt("branch", status(404)), "a/b", 1, "dev");
+    expect(gone).toMatchObject({ step: "branch", cause: "not_found" });
+    expect(declineRefusal(gone)).toContain("GitHub didn't find the repository's default branch");
+    expect(declineRefusal(gone)).not.toContain("try again");
+  });
+
+  it("reads a rate-limited 403 as transient: try again", async () => {
+    const limited = await authorMayDeclineBlocking(
+      failingAt("config", status(403, { rateLimited: true })),
+      "a/b",
+      1,
+      "dev",
+    );
+    expect(limited).toEqual({ allowed: false, reason: "unread", step: "config" });
+    expect(declineRefusal(limited)).toContain("try again");
+  });
+});
+
+describe("the list, validated on its own (NIC-1203)", () => {
+  const reader = (text: string): Pick<PullReader, "pull" | "branchTip" | "fileAt"> => ({
+    pull: async () => ({ baseRef: "main", defaultBranch: "main" }) as PullRequest,
+    branchTip: async () => "1".repeat(40),
+    fileAt: async () => text,
+  });
+  const target = { owner: "acme", repo: "shop", number: 1 };
+
+  it("allows a listed author although another key is invalid, and names an invalid list", async () => {
+    const elsewhere = readerDeclineSource(
+      reader("decline:\n  blocking_by: [dev]\nnot_a_key: 1\n"),
+      target,
+    );
+    expect((await authorMayDeclineBlocking(elsewhere, "acme/shop", 1, "dev")).allowed).toBe(true);
+    const bad = readerDeclineSource(reader("decline:\n  blocking_by: ['@dev']\n"), target);
+    expect(await authorMayDeclineBlocking(bad, "acme/shop", 1, "dev")).toEqual({
+      allowed: false,
+      reason: "invalid",
+      keys: ["decline.blocking_by[0]"],
+    });
+  });
+});
+
+describe("declineListCache, its size", () => {
+  it("drops expired entries and keeps at most its cap, oldest first", async () => {
+    let now = 0;
+    const cache = declineListCache(60_000, () => now, 2);
+    const read = vi.fn(async () => ["dev"]);
+    await cache("a/b", "1", read);
+    await cache("a/b", "2", read);
+    await cache("a/b", "3", read);
+    // Over the cap: the oldest (1) went, the rest are kept.
+    await cache("a/b", "3", read);
+    await cache("a/b", "2", read);
+    expect(read).toHaveBeenCalledTimes(3);
+    await cache("a/b", "1", read);
+    expect(read).toHaveBeenCalledTimes(4);
+    // Expired: read again.
+    now = 60_000;
+    await cache("a/b", "1", read);
+    expect(read).toHaveBeenCalledTimes(5);
   });
 });

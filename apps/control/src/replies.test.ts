@@ -160,7 +160,9 @@ describe("decideReply", () => {
     const elsewhere = await refusedFor({ allowed: false, reason: "other_base" });
     expect(elsewhere).toContain("only applies to pull requests based on the default branch");
     expect(elsewhere).not.toContain("can also name");
-    expect(await refusedFor({ allowed: false, reason: "unread" })).toContain("try again");
+    expect(await refusedFor({ allowed: false, reason: "unread", step: "config" })).toContain(
+      "try again",
+    );
     expect(
       await refusedFor({ allowed: false, reason: "invalid", keys: ["decline.blocking_by[0]"] }),
     ).toContain("is invalid (`decline.blocking_by[0]`)");

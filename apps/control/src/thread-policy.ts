@@ -6,6 +6,11 @@ import { INJECTION_CATEGORY, isProtectedCategory, type Severity } from "@lgtmoos
  * finding, or one in a protected category, counts as resolved only when someone other than
  * the PR's author, with write access or higher on the repository, resolved it. Anyone may
  * resolve a should_fix or nit finding, the author included.
+ *
+ * One exception (NIC-1203): a repository may name authors in `decline.blocking_by`, checked
+ * live (`author-decline.ts`), who may then clear a blocking finding on their own PR, with write
+ * access, when the PR is based on the default branch. Never a protected category or a
+ * `prompt_injection` finding (`authorNeverClears`), whatever the list says.
  */
 
 /** A login's permission on a repository, as GitHub's collaborators API reports it. */
@@ -70,9 +75,9 @@ export function withHint(text: string, hint: string | undefined): string {
  * Whether a resolution by `resolver` counts for this finding: always for one that doesn't need
  * a trusted resolver; otherwise only for someone known with write access or higher, and other
  * than the PR's author, unless `authorAllowed` says the repository lets them clear a blocking
- * finding (`decline.blocking_by`, NIC-1203; never one `authorNeverClears`). Write access is
- * checked first, so the author list is asked for only when it could make the difference. Both
- * are read only when needed (GitHub logins are case-insensitive).
+ * finding (`decline.blocking_by`, NIC-1203). One `authorNeverClears` is held for the author
+ * before anything is read; then write access is checked, then the author list, so each is asked
+ * for only when it could make the difference (GitHub logins are case-insensitive).
  */
 export async function resolutionHeld(
   finding: { severity: Severity; ruleCategory: string },
@@ -84,10 +89,11 @@ export async function resolutionHeld(
   if (!needsTrustedResolver(finding)) return undefined;
   if (resolver === undefined || resolver === "") return "unknown_resolver";
   const isAuthor = resolver.toLowerCase() === prAuthor.toLowerCase();
+  // Never the author's, whoever they are: no need to ask GitHub about them.
+  if (isAuthor && authorNeverClears(finding.ruleCategory)) return "author";
   if (RANK[await permission(resolver)] < RANK.write) {
     return isAuthor ? "author_without_write_access" : "no_write_access";
   }
   if (!isAuthor) return undefined;
-  if (authorNeverClears(finding.ruleCategory)) return "author";
   return authorAllowed !== undefined && (await authorAllowed()) ? undefined : "author";
 }

@@ -1,3 +1,4 @@
+import { parseDeclineList } from "@lgtmoose/config";
 import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
 import { reviewJobGroupId } from "@lgtmoose/core";
 import {
@@ -21,7 +22,7 @@ import type {
 } from "./conversation.js";
 import { collaboratorPermission, orgRole } from "./github-access.js";
 import { declineListCache } from "./author-decline.js";
-import { repoConfigAt } from "./repo-config.js";
+import { repoConfigAt, repoConfigTextAt } from "./repo-config.js";
 
 type Log = (message: string, fields?: Record<string, unknown>) => void;
 
@@ -141,10 +142,8 @@ export function githubConversation(
     },
     async declineBlockingBy(repo, sha) {
       // At the commit the branch was resolved to, kept a minute at most across invocations.
-      return declineLists(
-        repo,
-        sha,
-        async () => (await repoConfigAt(client, repo, sha)).decline.blocking_by,
+      return declineLists(repo, sha, async () =>
+        parseDeclineList(await repoConfigTextAt(client, repo, sha)),
       );
     },
     async files(repo, number) {

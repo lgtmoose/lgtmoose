@@ -2,7 +2,7 @@ import { parse as parseYaml, YAMLParseError } from "yaml";
 import { z } from "zod";
 import { repoBudgetsSchema } from "./budgets.js";
 import { GITHUB_LOGIN } from "./deploy.js";
-import { ConfigError, toConfigError } from "./errors.js";
+import { ConfigError, formatPath, toConfigError } from "./errors.js";
 
 export const DEFAULT_CONVENTIONS = [
   "CLAUDE.md",
@@ -22,6 +22,23 @@ export type ReviewTrigger = (typeof REVIEW_TRIGGERS)[number];
 
 /** The label that starts a review with `review.trigger: label`, unless the config names another. */
 export const DEFAULT_TRIGGER_LABEL = "lgtmoose:review";
+
+/**
+ * `decline` (NIC-1203): who may decline a blocking finding on a pull request they wrote. See the
+ * field's comment in `repoConfigSchema`.
+ */
+const declineSchema = z
+  .object({
+    blocking_by: z
+      .array(z.string().regex(GITHUB_LOGIN, "decline.blocking_by holds GitHub logins"))
+      .max(20)
+      .default([])
+      .transform((logins) => [...new Set(logins.map((login) => login.toLowerCase()))])
+      .describe(
+        "GitHub logins that may decline a blocking finding on their own pull request. Read at the tip of the default branch, and only for pull requests based on it. Protected categories (authz, tenant_scoping, money, secrets) and prompt_injection findings still need someone else.",
+      ),
+  })
+  .strict();
 
 export const repoConfigSchema = z
   .object({
@@ -208,19 +225,11 @@ export const repoConfigSchema = z
      * prompt_injection finding still needs someone other than the author, and declining still
      * needs write access. Stored lowercased.
      */
-    decline: z
-      .object({
-        blocking_by: z
-          .array(z.string().regex(GITHUB_LOGIN, "decline.blocking_by holds GitHub logins"))
-          .max(20)
-          .default([])
-          .transform((logins) => [...new Set(logins.map((login) => login.toLowerCase()))])
-          .describe(
-            "GitHub logins that may decline a blocking finding on their own pull request. Read at the tip of the default branch, and only for pull requests based on it. Protected categories (authz, tenant_scoping, money, secrets) and prompt_injection findings still need someone else.",
-          ),
-      })
-      .strict()
+    // Validated on its own too (`parseDeclineList`): an invalid list here never fails the
+    // review; it's empty, and declining says the config is invalid.
+    decline: declineSchema
       .prefault({})
+      .catch({ blocking_by: [] })
       .describe("Who may decline findings that hold the merge."),
     labels: z
       .object({
@@ -265,14 +274,10 @@ export function parseRepoConfig(input: unknown, source = ".lgtmoose.yaml"): Repo
   return result.data;
 }
 
-/** Parses the text of a .lgtmoose.yaml file. A missing or empty file gives the defaults. */
-export function parseRepoConfigYaml(
-  text: string | undefined,
-  source = ".lgtmoose.yaml",
-): RepoConfig {
-  let data: unknown;
+/** The YAML in a .lgtmoose.yaml file; a `ConfigError` when it isn't YAML. */
+function readYaml(text: string | undefined, source: string): unknown {
   try {
-    data = text === undefined ? undefined : parseYaml(text);
+    return text === undefined ? undefined : parseYaml(text);
   } catch (error) {
     if (error instanceof YAMLParseError) {
       const line = error.linePos?.[0]?.line;
@@ -282,7 +287,40 @@ export function parseRepoConfigYaml(
     }
     throw error;
   }
-  return parseRepoConfig(data, source);
+}
+
+/** Parses the text of a .lgtmoose.yaml file. A missing or empty file gives the defaults. */
+export function parseRepoConfigYaml(
+  text: string | undefined,
+  source = ".lgtmoose.yaml",
+): RepoConfig {
+  return parseRepoConfig(readYaml(text, source), source);
+}
+
+/**
+ * `decline.blocking_by` from the text of a .lgtmoose.yaml file, validated on its own (NIC-1203):
+ * lowercased, empty when there's none. Throws a `ConfigError` naming its keys when the list is
+ * invalid, or the file isn't YAML. The rest of the file isn't looked at, so a problem elsewhere
+ * doesn't refuse the author, and an invalid list never fails a review (`repoConfigSchema` reads
+ * it as empty).
+ */
+export function parseDeclineList(text: string | undefined, source = ".lgtmoose.yaml"): string[] {
+  const data = readYaml(text, source);
+  const raw =
+    typeof data === "object" && data !== null && !Array.isArray(data)
+      ? (data as Record<string, unknown>).decline
+      : undefined;
+  const result = declineSchema.safeParse(raw ?? {});
+  if (!result.success) {
+    throw new ConfigError(
+      source,
+      result.error.issues.map((issue) => ({
+        path: formatPath(["decline", ...issue.path]),
+        message: issue.message,
+      })),
+    );
+  }
+  return result.data.blocking_by;
 }
 
 /** The three status labels (pending, changes, approved), so callers never hard-code them. */

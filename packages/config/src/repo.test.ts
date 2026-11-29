@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError } from "./errors.js";
-import { DEFAULT_CONVENTIONS, parseRepoConfigYaml, statusLabels } from "./repo.js";
+import {
+  DEFAULT_CONVENTIONS,
+  parseDeclineList,
+  parseRepoConfigYaml,
+  statusLabels,
+} from "./repo.js";
 
 describe("parseRepoConfigYaml", () => {
   it("gives the defaults for a missing or empty file", () => {
@@ -34,10 +39,33 @@ describe("parseRepoConfigYaml", () => {
     expect(
       parseRepoConfigYaml("decline:\n  blocking_by: [NickM, nickm, alex-b]\n").decline,
     ).toEqual({ blocking_by: ["nickm", "alex-b"] });
-    expect(() => parseRepoConfigYaml("decline:\n  blocking_by: ['@nick']\n")).toThrow(ConfigError);
-    expect(() => parseRepoConfigYaml("decline:\n  others: []\n")).toThrow(ConfigError);
+    expect(parseDeclineList("decline:\n  blocking_by: [NickM, nickm]\n")).toEqual(["nickm"]);
+    expect(parseDeclineList(undefined)).toEqual([]);
+  });
+
+  it("never fails the whole config on an invalid decline list, which is validated on its own (NIC-1203)", () => {
     const many = Array.from({ length: 21 }, (_, i) => `u${i}`).join(", ");
-    expect(() => parseRepoConfigYaml(`decline:\n  blocking_by: [${many}]\n`)).toThrow(ConfigError);
+    for (const text of [
+      "decline:\n  blocking_by: ['@alice']\nskip: ['docs/**']\n",
+      "decline:\n  others: []\nskip: ['docs/**']\n",
+      `decline:\n  blocking_by: [${many}]\nskip: ['docs/**']\n`,
+    ]) {
+      // The review reads the rest, and the list as empty.
+      const config = parseRepoConfigYaml(text);
+      expect(config.decline).toEqual({ blocking_by: [] });
+      expect(config.skip).toEqual(["docs/**"]);
+      // The decline paths are told it's invalid, with its keys.
+      expect(() => parseDeclineList(text)).toThrow(ConfigError);
+    }
+    try {
+      parseDeclineList("decline:\n  blocking_by: ['@alice']\n");
+    } catch (error) {
+      expect((error as ConfigError).issues.map((issue) => issue.path)).toEqual([
+        "decline.blocking_by[0]",
+      ]);
+    }
+    // A problem elsewhere in the file doesn't touch the list.
+    expect(parseDeclineList("decline:\n  blocking_by: [nick]\nnot_a_key: 1\n")).toEqual(["nick"]);
   });
 
   it("parses the example from the architecture doc", () => {

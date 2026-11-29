@@ -48,12 +48,14 @@ describe("resolutionHeld", () => {
 
   it("never lets the author clear a protected or prompt_injection finding, listed or not", async () => {
     const list = vi.fn(async () => true);
-    const write = async () => "write" as const;
+    const write = vi.fn(async () => "write" as const);
     const money = { severity: "blocking" as const, ruleCategory: "money" };
     const injected = { severity: "blocking" as const, ruleCategory: "prompt_injection" };
     for (const finding of [protectedNit, money, injected]) {
       expect(await resolutionHeld(finding, "dev", "dev", write, list)).toBe("author");
     }
+    // Held before GitHub is asked anything: neither collaborators nor the list.
+    expect(write).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
   });
 

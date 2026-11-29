@@ -854,6 +854,7 @@ describe("answering a finding with a token", () => {
     expect(errorOf(forbidden)).toContain("The token can't read the repository's `.lgtmoose.yaml`");
     repoState.configRefused = 502;
     const down = await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" });
+    expect(down.status).toBe(503);
     expect(errorOf(down)).toContain("try again");
   });
 

@@ -1,4 +1,4 @@
-import { DASHBOARD_TOKEN_HEADER, parseRepoConfigYaml } from "@lgtmoose/config";
+import { DASHBOARD_TOKEN_HEADER, parseDeclineList } from "@lgtmoose/config";
 import { answerRequestSchema, plainLine } from "@lgtmoose/core";
 import { DashboardGitHubError, type RepoAccess } from "./dashboard-github.js";
 import {
@@ -148,8 +148,7 @@ function tokenDeclineSource(deps: DashboardDeps, token: string): DeclineSource |
     declineList: (repo, sha) =>
       declineLists(repo, sha, async () => {
         if (github.configAt === undefined) throw new Error("The repo config can't be read.");
-        const config = parseRepoConfigYaml(await github.configAt(token, repo, sha));
-        return config.decline.blocking_by.map((login) => login.toLowerCase());
+        return parseDeclineList(await github.configAt(token, repo, sha));
       }),
   };
 }
@@ -427,7 +426,13 @@ export async function answerFinding(
           },
     );
     if (held !== undefined) {
-      return json(403, { error: authorRefusal(target, asker, check) });
+      // GitHub couldn't be read just now (not a refusal): worth trying again, so 503, not 403.
+      const transient =
+        check !== undefined &&
+        !check.allowed &&
+        check.reason === "unread" &&
+        check.cause === undefined;
+      return json(transient ? 503 : 403, { error: authorRefusal(target, asker, check) });
     }
   }
   let done: boolean;
