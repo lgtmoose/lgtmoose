@@ -102,13 +102,22 @@ describe("programOf (NIC-1201)", () => {
     expect(programOf(["cross-env", "FOO=1", "curl", "-o", "x.json"])).toBe("curl");
     expect(programOf(["env", "-i", "A=1", "wget", "x"])).toBe("wget");
     expect(programOf(["./node_modules/.bin/quicktype"])).toBe("quicktype");
-    // Runner flags that take a value.
-    for (const flag of ["--filter", "-F", "-C", "--dir", "-w", "--workspace", "--cwd"]) {
+    // Runner flags that take a value, by runner.
+    for (const flag of ["--filter", "-F", "-C", "--dir"]) {
       expect(programOf(["pnpm", flag, "api", "exec", "openapi-typescript", "a.json"])).toBe(
         "openapi-typescript",
       );
     }
     expect(programOf(["pnpm", "--filter=api", "exec", "curl"])).toBe("curl");
+    expect(programOf(["npm", "-w", "api", "exec", "curl"])).toBe("curl");
+    expect(programOf(["npm", "--workspace", "api", "exec", "curl"])).toBe("curl");
+    expect(programOf(["npm", "--prefix", "api", "exec", "curl"])).toBe("curl");
+    expect(programOf(["yarn", "--cwd", "api", "curl"])).toBe("curl");
+    expect(programOf(["npx", "-p", "openapi-typescript", "openapi-typescript"])).toBe(
+      "openapi-typescript",
+    );
+    // pnpm's -w is --workspace-root, a switch: what follows is the program.
+    expect(programOf(["pnpm", "-w", "curl", "-o", "openapi.json"])).toBe("curl");
   });
 });
 

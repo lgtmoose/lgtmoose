@@ -37,8 +37,16 @@ const DASH_O_PROGRAMS = new Set([
 /** Runners that start the program named after them: `npx x`, `pnpm exec x`, `yarn x`. */
 const RUNNERS = new Set(["npx", "pnpx", "bunx", "yarn", "exec", "dlx", "pnpm", "bun", "npm"]);
 
-/** Runner flags that take a value as the next word: `pnpm --filter api exec x`. */
-const RUNNER_VALUE_FLAGS = new Set(["--filter", "-F", "-C", "--dir", "-w", "--workspace", "--cwd"]);
+/**
+ * Each runner's flags that take the next word as a value (`pnpm --filter api exec x`). Per
+ * runner: pnpm's `-w` is a switch (`--workspace-root`), npm's takes a workspace.
+ */
+const RUNNER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  npm: new Set(["-w", "--workspace", "--prefix"]),
+  pnpm: new Set(["--filter", "-F", "-C", "--dir"]),
+  yarn: new Set(["--cwd"]),
+  npx: new Set(["-p", "--package"]),
+};
 
 /** Wrappers that set the environment, then run the program after them. */
 const ENV_WRAPPERS = new Set(["env", "cross-env", "dotenv", "dotenv-cli"]);
@@ -48,14 +56,20 @@ const ENV_WRAPPERS = new Set(["env", "cross-env", "dotenv", "dotenv-cli"]);
  * their flags, by its base name without a version (`openapi-typescript@7`, `@scope/cli@1`).
  */
 export function programOf(parts: readonly string[]): string | undefined {
+  // The runner whose flags come next, if any.
+  let runner: string | undefined;
   for (let i = 0; i < parts.length; i++) {
     const word = parts[i] as string;
-    if (RUNNER_VALUE_FLAGS.has(word)) {
+    if (runner !== undefined && RUNNER_VALUE_FLAGS[runner]?.has(word) === true) {
       i++;
       continue;
     }
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) || word.startsWith("-")) continue;
-    if (RUNNERS.has(word)) continue;
+    if (RUNNERS.has(word)) {
+      // `pnpm exec`, `npm exec`: the runner whose flags still count is the first.
+      if (runner === undefined || RUNNER_VALUE_FLAGS[word] !== undefined) runner = word;
+      continue;
+    }
     if (ENV_WRAPPERS.has(word)) {
       // `dotenv -e .env -- cmd`: the program follows `--` when there is one.
       const end = parts.indexOf("--", i + 1);

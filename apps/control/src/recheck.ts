@@ -99,6 +99,12 @@ export const recheckEntrySchema = z.object({
    * names a fix file a review read.
    */
   fromMergeBase: z.boolean().optional(),
+  /**
+   * With `fromMergeBase`: git couldn't say on this run where its commit is (it isn't fetched, or
+   * listing or comparing commits failed). Its claim isn't marked checked: a later run at this head
+   * may read the history.
+   */
+  historyUnread: z.boolean().optional(),
 });
 
 export type RecheckEntry = z.infer<typeof recheckEntrySchema>;
@@ -649,7 +655,8 @@ export async function recheckJob(input: {
         .map((record) => record.raisedAtSha),
     ),
   ];
-  // When git can't say which commits are here, nothing is known about them: their claims wait.
+  // When git can't say which commits are here, nothing is known about them: their claims are
+  // checked against the merge base, and not marked checked (`historyUnread`).
   let present: Set<string>;
   let presentKnown = true;
   try {
@@ -657,7 +664,7 @@ export async function recheckJob(input: {
   } catch (error) {
     presentKnown = false;
     present = new Set();
-    input.log("findings' commits can't be listed: their claims wait for the next run", {
+    input.log("findings' commits can't be listed: claims are checked against the merge base", {
       error: error instanceof Error ? error.message : String(error),
     });
   }
@@ -685,9 +692,20 @@ export async function recheckJob(input: {
   // A claim is never dropped or held over history (NIC-1201). One whose commit isn't known to be
   // in head's history (a force-push or rebase took it, it isn't here, or git couldn't say) is
   // checked against the PR's merge base, and closes only on a named fix file a review read
-  // (`RecheckEntry.fromMergeBase`); a protected or prompt-injection one gets no candidates then,
-  // so it waits, unpicked, for a head that has its commit.
-  const open = candidates;
+  // (`RecheckEntry.fromMergeBase`). A protected or prompt-injection one can't be dated against
+  // the merge base at all: this run sees it as unclaimed, so the finding is still rechecked by
+  // the rules for any finding, and its claim stays for a head that has its commit.
+  const strict = (record: FindingRecord) =>
+    isProtectedCategory(record.ruleCategory) || record.ruleCategory === INJECTION_CATEGORY;
+  const open = candidates.flatMap((record) => {
+    if (!claimed(record) || !strict(record) || inHistory.get(record.raisedAtSha) === true) {
+      return [record];
+    }
+    const unclaimed = { ...record };
+    delete unclaimed.fixClaimedAt;
+    delete unclaimed.fixClaimCheckedSha;
+    return lines.has(record.id) && tier(unclaimed, lines) !== undefined ? [unclaimed] : [];
+  });
   const fromMergeBase = new Set(
     open
       .filter((record) => claimed(record) && inHistory.get(record.raisedAtSha) !== true)
@@ -765,9 +783,7 @@ export async function recheckJob(input: {
   // A protected or prompt-injection one whose commit isn't in head's history gets none: against
   // the merge base, a file that already had the fix would look like one, as for an unclaimed one.
   const claimFiles = (record: FindingRecord) => {
-    const strict =
-      isProtectedCategory(record.ruleCategory) || record.ruleCategory === INJECTION_CATEGORY;
-    if (strict && inHistory.get(record.raisedAtSha) !== true) return [];
+    if (strict(record) && inHistory.get(record.raisedAtSha) !== true) return [];
     return claimCandidates(record, claimSince(record), (path) => related(record.path, path)).filter(
       shown,
     );
@@ -914,11 +930,17 @@ export async function recheckJob(input: {
       else if (picked !== undefined) want("main", path, 3);
     }
   }
+  // A claim whose diff starts where the main diff does is read in the main diff, not a section
+  // of its own: the two would show the same commits.
+  const inMain = (from: string) => mainDiff && from === changedFrom;
   for (const record of claimedChosen) {
     const from = claimFrom.get(record.id);
     if (from === undefined) continue;
-    if (claimSince(record).includes(record.path)) want(from, record.path, 0);
-    for (const path of claimFiles(record)) want(from, path, related(record.path, path) ? 1 : 2);
+    const section = inMain(from) ? "main" : from;
+    if (claimSince(record).includes(record.path)) want(section, record.path, 0);
+    for (const path of claimFiles(record)) {
+      want(section, path, related(record.path, path) ? 1 : 2);
+    }
   }
   const order = wanted.map((w, i) => ({ ...w, i })).sort((a, b) => a.rank - b.rank || a.i - b.i);
   const read = new Map<string, Map<string, string>>();
@@ -1025,6 +1047,9 @@ export async function recheckJob(input: {
         ...(reviewedBefore.length === 0 ? {} : { reviewedBefore }),
         ...(record.side === "LEFT" ? { oldSide: true } : {}),
         ...(fromMergeBase.has(record.id) ? { fromMergeBase: true } : {}),
+        ...(fromMergeBase.has(record.id) && !inHistory.has(record.raisedAtSha)
+          ? { historyUnread: true }
+          : {}),
       },
     });
   }
@@ -1037,11 +1062,16 @@ export async function recheckJob(input: {
   });
   // A claimed finding's own section, one per commit its diff starts at.
   const idOf = new Map(targets.map((target) => [target.entry.findingId, target.id]));
-  const claimDiffs = [...new Set(claimFrom.values())].map((from) => ({
-    sinceSha: from,
-    ids: claimedChosen
+  const idsFrom = (from: string) =>
+    claimedChosen
       .filter((record) => claimFrom.get(record.id) === from)
-      .map((record) => idOf.get(record.id) as string),
+      .map((record) => idOf.get(record.id) as string);
+  // Those whose diff is the main one: the prompt says so there.
+  const claimsInMain = changedFrom !== undefined && inMain(changedFrom) ? idsFrom(changedFrom) : [];
+  const sections = [...new Set(claimFrom.values())].filter((from) => !inMain(from));
+  const claimDiffs = sections.map((from) => ({
+    sinceSha: from,
+    ids: idsFrom(from),
     fromMergeBase: claimedChosen.some(
       (record) => claimFrom.get(record.id) === from && fromMergeBase.has(record.id),
     ),
@@ -1073,6 +1103,7 @@ export async function recheckJob(input: {
       diff: main,
       ...(mainDiff ? {} : { noMainDiff: true }),
       ...(claimDiffs.length === 0 ? {} : { claimDiffs }),
+      ...(claimsInMain.length === 0 ? {} : { claimsInMain }),
       // A full review (NIC-1123): the main diff runs from the oldest chosen finding's commit.
       ...(picked !== undefined
         ? {
@@ -1297,7 +1328,7 @@ export function checkedFixClaims(
   return targets.flatMap((entry) => {
     const verdict = byId.get(entry.id);
     if (entry.fixClaimedAt === undefined || verdict === undefined) return [];
-    if (settled.has(entry.findingId)) return [];
+    if (settled.has(entry.findingId) || entry.historyUnread === true) return [];
     const related = entry.related ?? [];
     if (related.some((path) => unreviewed.has(path))) return [];
     const read = (path: string) =>

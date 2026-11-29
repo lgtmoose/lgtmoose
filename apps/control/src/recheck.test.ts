@@ -770,6 +770,8 @@ describe("claimed findings (NIC-1201)", () => {
       hasCommitsFails?: boolean;
       /** Every file's diff is larger than the whole budget. */
       bigDiffs?: boolean;
+      /** What changed since the last review (LAST). */
+      sinceLast?: string[];
     } = {},
   ) {
     const sinceRaised = options.sinceRaised ?? [ROUTE, HANDLER, UNRELATED, MERGED];
@@ -806,7 +808,9 @@ describe("claimed findings (NIC-1201)", () => {
           // The PR's own files: a merge of main brought in MERGED.
           if (args.some((arg) => arg.includes("...")))
             return [ROUTE, HANDLER, UNRELATED].join("\n");
-          return (args.includes(RAISED) ? sinceRaised : [UNRELATED]).join("\n");
+          return (args.includes(RAISED) ? sinceRaised : (options.sinceLast ?? [UNRELATED])).join(
+            "\n",
+          );
         }
         if (args[0] === "diff") {
           const body = options.bigDiffs === true ? "+x\n".repeat(25_000) : "";
@@ -1013,6 +1017,52 @@ describe("claimed findings (NIC-1201)", () => {
     // Only one file fits: the claim's own.
     expect(prompt).toContain(`diff --git a/${ROUTE}`);
     expect(prompt).not.toContain(`diff --git a/${UNRELATED}`);
+  });
+
+  it("rechecks a protected claim it can't date as an unclaimed finding once its file changes", async () => {
+    const protectedClaim = { ...rightClaim, ruleCategory: "authz" };
+    // Its commit was force-pushed away; a later push changes its own file.
+    const recheck = await run([protectedClaim], { inHistory: false, sinceLast: [ROUTE] });
+    const target = recheck?.targets.find((entry) => entry.findingId === "c1");
+    expect(target).toBeDefined();
+    // As an unclaimed finding: no claim to settle, and only the unclaimed rules close it.
+    expect(target?.fixClaimedAt).toBeUndefined();
+    expect(target?.fromMergeBase).toBeUndefined();
+  });
+
+  it("shows a claim raised at the last review its diff, in the main diff", async () => {
+    // Incremental: the claim and an unclaimed finding next to it, both raised at LAST, so every
+    // file of the claim's is in the main diff too.
+    const claim = { ...rightClaim, raisedAtSha: LAST };
+    const unclaimed = record({ id: "u1", path: HANDLER, line: 1, raisedAtSha: LAST });
+    const recheck = await run([claim, unclaimed], { sinceLast: [ROUTE, HANDLER] });
+    expect(recheck?.targets.map((target) => target.findingId).sort()).toEqual(["c1", "u1"]);
+    const prompt = recheck?.prompt ?? "";
+    expect(prompt).toContain(`diff --git a/${HANDLER}`);
+    expect(prompt).not.toContain("No diff is available.");
+  });
+
+  it("doesn't spend a claim's check at this head when its history couldn't be read", async () => {
+    for (const options of [{ inHistory: "error" as const }, { inHistory: "missing" as const }]) {
+      const recheck = await run([rightClaim], options);
+      expect(recheck?.targets[0]?.historyUnread).toBe(true);
+      const outcome = recheckOutcome(
+        recheck ?? { targets: [] },
+        [{ id: "F1", confirmed: false, reason: "Gone." }],
+        {
+          reraised: new Set(),
+          open: new Set(["c1"]),
+          counts: () => true,
+          reviewed: new Set([ROUTE, HANDLER, UNRELATED]),
+          unreviewed: new Set(),
+          skipped: new Set(),
+        },
+      );
+      expect(outcome.checkedClaims).toEqual([]);
+    }
+    // One force-pushed away but here: history read, so its check is spent.
+    const gone = await run([rightClaim], { inHistory: false });
+    expect(gone?.targets[0]?.historyUnread).toBeUndefined();
   });
 
   it("shows no empty main diff when every chosen finding is claimed", async () => {

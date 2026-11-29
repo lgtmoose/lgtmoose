@@ -107,6 +107,8 @@ export interface RecheckPromptInput {
   claimDiffs?: readonly ClaimDiff[];
   /** No main diff: only claimed findings, nothing new since the last review. */
   noMainDiff?: boolean;
+  /** Claimed findings raised where the main diff starts (`F1`, …): their diff is the main one. */
+  claimsInMain?: readonly string[];
 }
 
 const OUTPUT_SCHEMA = JSON.stringify(z.toJSONSchema(recheckOutputSchema), null, 2);
@@ -276,6 +278,11 @@ export function buildRecheckPrompt(input: RecheckPromptInput): string {
       : [
           [
             diffHeading(input),
+            ...((input.claimsInMain ?? []).length > 0
+              ? [
+                  `${(input.claimsInMain ?? []).join(", ")} ${(input.claimsInMain ?? []).length === 1 ? "was" : "were"} raised where this diff starts: its diff is here, and only a change in it can be the fix.`,
+                ]
+              : []),
             ...(input.fixAfterRaised === true
               ? [
                   "Each finding says the commit it was raised at (`when raised at`). For a finding whose commit is still in the branch's history, only a change made after that commit can be its fix: code that was already there when it was raised, or a change from before, doesn't count. For one marked as no longer in the history, judge only from the code at the latest commit.",
