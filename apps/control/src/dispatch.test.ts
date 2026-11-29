@@ -6,6 +6,7 @@ import {
 import type { SendMessageCommand } from "@aws-sdk/client-sqs";
 import { describe, expect, it, vi } from "vitest";
 import { executionArnOf, sfnExecutions, sqsDeadLetter } from "./dispatch-aws.js";
+import type { CarriedReview } from "./ports.js";
 import {
   PUSH_DEBOUNCE_SECONDS,
   dispatch,
@@ -61,6 +62,8 @@ function fakeDeps() {
   const reviewedHeads = new Set<string>();
   /** PRs whose automatic reviews are paused. */
   const pausedPrs = new Set<string>();
+  /** Requests held for the execution that runs them (NIC-1204), in order. */
+  const held: { pr: string; request: CarriedReview; executionArn: string }[] = [];
   /** Jobs forwarded to the conversation queue. */
   const forwarded: string[] = [];
   /** Our findings' status by their inline comment's ID, as `findings` would have it. */
@@ -126,6 +129,9 @@ function fakeDeps() {
       async paused(repo, n) {
         return pausedPrs.has(pr(repo, n));
       },
+      async holdRequest(repo, n, request, executionArn) {
+        held.push({ pr: pr(repo, n), request, executionArn });
+      },
       async followThread(_repo, _n, commentId, resolved, actor) {
         calls.push(`thread ${commentId} ${resolved ? "resolved" : "unresolved"} by ${actor}`);
         const status = threadFindings.get(commentId);
@@ -159,6 +165,7 @@ function fakeDeps() {
     runs,
     reviewedHeads,
     pausedPrs,
+    held,
     forwarded,
     threadFindings,
     calls,
@@ -539,6 +546,52 @@ describe("dispatch: pause and requested reviews", () => {
     must(f.executions.get(nameOf(NEW, "command-8-full"))).status = "SUCCEEDED";
     expect(await dispatch(f.deps, full)).toMatchObject({ action: "duplicate" });
     expect(f.executions.size).toBe(2);
+  });
+
+  it("holds a review someone asked for by the execution it starts, and nothing else (NIC-1204)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job({ requested: "review", actor: "lead", deliveryId: "c-1" }));
+    expect(f.held).toEqual([
+      {
+        pr: "acme/shop#12",
+        request: { origin: "command", kind: "review", actor: "lead" },
+        executionArn: arn(nameOf(NEW)),
+      },
+    ]);
+    // A full review on a reviewed head: held by the new execution it starts.
+    f.reviewedHeads.add(NEW);
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    await dispatch(f.deps, job({ requested: "full_review", actor: "lead", deliveryId: "c-2" }));
+    expect(f.held[1]).toMatchObject({
+      request: { origin: "command", kind: "full_review" },
+      executionArn: arn(nameOf(NEW, "c-2")),
+    });
+    // A person's label, any label (the prepare step checks it), but not a bot's.
+    await dispatch(
+      f.deps,
+      job({ kind: "pr_labeled", label: "lgtmoose:review", headSha: OLD, eventAt: T3 }),
+    );
+    expect(f.held[2]).toMatchObject({
+      request: { origin: "label", label: "lgtmoose:review", actor: "dev" },
+    });
+    await dispatch(
+      f.deps,
+      job({
+        kind: "pr_labeled",
+        label: "lgtmoose:review",
+        actor: "claude[bot]",
+        botActor: true,
+        headSha: "c".repeat(40),
+        eventAt: "2026-11-14T00:00:04.000Z",
+      }),
+    );
+    // A plain push and a duplicate hold nothing.
+    await dispatch(f.deps, job({ headSha: "d".repeat(40), eventAt: "2026-11-14T00:00:05.000Z" }));
+    await dispatch(
+      f.deps,
+      job({ requested: "review", headSha: "d".repeat(40), eventAt: "2026-11-14T00:00:06.000Z" }),
+    );
+    expect(f.held).toHaveLength(3);
   });
 
   it("starts a run for replies at a reviewed head, but not on a paused PR", async () => {

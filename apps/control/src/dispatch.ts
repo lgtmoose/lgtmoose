@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { PULL_REQUEST_JOB_KINDS, type CommitStatusJob, type ReviewJob } from "@lgtmoose/core";
 import { z } from "zod";
 import { workflowJobSchema } from "./job.js";
-import type { ChecksWaitStore } from "./ports.js";
+import type { CarriedReview, ChecksWaitStore } from "./ports.js";
 
 /**
  * The dispatcher: reads review jobs from the FIFO queue and turns them into review workflow
@@ -194,6 +194,19 @@ export interface DispatchStore {
   /** Whether automatic reviews of the PR are paused (`@lgtmoose pause`). */
   paused(repo: string, prNumber: number): Promise<boolean>;
   /**
+   * A review someone asked for, held by the execution that will run it (NIC-1204), from the
+   * moment the dispatcher accepts it: a push that stops that execution before its prepare step
+   * runs doesn't lose it. A command's replaces what's held; a label's (any label: the dispatcher
+   * can't read the repo's config, and the prepare step checks it) replaces only another label's.
+   * Nothing is held for a closed PR.
+   */
+  holdRequest(
+    repo: string,
+    prNumber: number,
+    request: CarriedReview,
+    executionArn: string,
+  ): Promise<void>;
+  /**
    * Follows `actor` resolving or unresolving one of our review threads, by the thread's first
    * comment (the one the finding records). Unresolved: one resolved that way is open again.
    * Resolved: an open or outdated finding becomes `resolved_by_human`, unless it's blocking or
@@ -333,12 +346,34 @@ async function review(
     ({ started, executionArn } = await startExecution(deps, job, name, eventAt));
     action = "retried";
   }
+  // A review someone asked for is held by the execution that runs it, so a push that stops it
+  // before it prepares doesn't lose it. A duplicate holds nothing: its head was reviewed, or is
+  // being, and an execution that already finished would never release it.
+  const request = askedFor(job);
+  if (started && request !== undefined) {
+    await deps.store.holdRequest(job.repo, job.prNumber, request, executionArn);
+  }
   // This job is the PR's newest, so what older jobs started for other heads can go, duplicate
   // or not. Those for this head (this one, or a retry still running) are its review.
   const stopped = await stopOlder(deps, unstopped, `Superseded by ${job.headSha}.`, eventAt, {
     keepHead: job.headSha,
   });
   return started ? { action, executionArn, stopped } : { action: "duplicate", name, stopped };
+}
+
+/**
+ * The review this job asks for, to hold (NIC-1204): a person's `review` or `full review`, or a
+ * label a person added. A bot's label, and runs for replies or `explain`, ask for none.
+ */
+function askedFor(job: ReviewJob): CarriedReview | undefined {
+  const actor = job.actor === undefined ? {} : { actor: job.actor };
+  if (job.requested === "review" || job.requested === "full_review") {
+    return { origin: "command", kind: job.requested, ...actor };
+  }
+  if (job.kind === "pr_labeled" && job.botActor !== true && job.label !== undefined) {
+    return { origin: "label", kind: "review", label: job.label, ...actor };
+  }
+  return undefined;
 }
 
 /**
@@ -363,6 +398,10 @@ async function fullReview(
   });
   if (statuses.includes("RUNNING")) return { action: "duplicate", name, stopped };
   const { started, executionArn } = await startExecution(deps, job, name, eventAt);
+  const request = askedFor(job);
+  if (started && request !== undefined) {
+    await deps.store.holdRequest(job.repo, job.prNumber, request, executionArn);
+  }
   return started
     ? { action: "retried", executionArn, stopped }
     : { action: "duplicate", name, stopped };

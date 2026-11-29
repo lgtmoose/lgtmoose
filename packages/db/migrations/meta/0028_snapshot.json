@@ -1,5 +1,5 @@
 {
-  "id": "f12b8f83-8131-4910-a1d5-ee0440f29395",
+  "id": "fb7f15fa-f995-4651-80fc-0665edcdf506",
   "prevId": "50bff3a6-bbfe-4526-b79a-14b99c4d2136",
   "version": "7",
   "dialect": "postgresql",
@@ -1970,14 +1970,26 @@
           "primaryKey": false,
           "notNull": false
         },
+        "carried_review_origin": {
+          "name": "carried_review_origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "carried_review_label": {
+          "name": "carried_review_label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "carried_review_actor": {
           "name": "carried_review_actor",
           "type": "text",
           "primaryKey": false,
           "notNull": false
         },
-        "carried_review_run_id": {
-          "name": "carried_review_run_id",
+        "carried_review_execution": {
+          "name": "carried_review_execution",
           "type": "text",
           "primaryKey": false,
           "notNull": false

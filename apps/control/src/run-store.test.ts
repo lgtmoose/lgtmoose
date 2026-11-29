@@ -3,9 +3,15 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import type { Finding } from "@lgtmoose/core";
-import { findingEvents, findings, pullRequests, reviewRuns } from "@lgtmoose/db";
+import {
+  findingEvents,
+  findings,
+  pullRequestDispatches,
+  pullRequests,
+  reviewRuns,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -102,51 +108,113 @@ describe("drizzleRunStore", () => {
     expect(await store.automaticReviews("acme/shop", 91)).toBe(1);
   });
 
-  it("carries a review someone asked for until the run that holds it finishes (NIC-1204)", async () => {
-    const done = {
+  describe("a review someone asked for, carried past a push (NIC-1204)", () => {
+    const done = (headSha = "a".repeat(40)) => ({
       filesDone: 1,
       costUsd: undefined,
-      headSha: "a".repeat(40),
+      headSha,
       statusLabel: undefined,
       summaryCommentId: undefined,
       review: undefined,
-    };
-    expect(await store.carriedReview("acme/shop", 92)).toBeUndefined();
-    const asked = await start("arn:exec:carry-1", 92);
-    await store.holdRequestedReview(
-      "Acme/Shop",
-      92,
-      { kind: "full_review", actor: "lead" },
-      asked.runId,
-    );
-    expect(await store.carriedReview("acme/shop", 92)).toEqual({
-      kind: "full_review",
-      actor: "lead",
     });
-    // A push supersedes it, and the next run takes the request.
-    await store.supersedeRun(asked.runId);
-    const pushed = await start("arn:exec:carry-2", 92, "c".repeat(40));
-    await store.holdRequestedReview(
-      "acme/shop",
-      92,
-      { kind: "full_review", actor: "lead" },
-      pushed.runId,
-    );
-    // The superseded run finishing later (it was posting) releases nothing: it no longer holds it.
-    await store.succeedRun(asked.runId, done);
-    expect(await store.carriedReview("acme/shop", 92)).toEqual({
-      kind: "full_review",
-      actor: "lead",
-    });
-    await store.succeedRun(pushed.runId, { ...done, headSha: "c".repeat(40) });
-    expect(await store.carriedReview("acme/shop", 92)).toBeUndefined();
+    const full = { origin: "command", kind: "full_review", actor: "lead" } as const;
+    const dispatch = (number: number) =>
+      db
+        .select()
+        .from(pullRequestDispatches)
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, "acme/shop"),
+            eq(pullRequestDispatches.number, number),
+          ),
+        );
+    const setDispatch = (number: number, values: { pausedAt?: Date | null; closedAt?: Date }) =>
+      db
+        .update(pullRequestDispatches)
+        .set(values)
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, "acme/shop"),
+            eq(pullRequestDispatches.number, number),
+          ),
+        );
 
-    // A covered run releases it too: another run reviewed that head.
-    const covered = await start("arn:exec:carry-3", 92, "d".repeat(40));
-    await store.holdRequestedReview("acme/shop", 92, { kind: "review" }, covered.runId);
-    expect(await store.carriedReview("acme/shop", 92)).toEqual({ kind: "review" });
-    await store.coverRun(covered.runId, { filesDone: 0, costUsd: undefined });
-    expect(await store.carriedReview("acme/shop", 92)).toBeUndefined();
+    it("is held by one execution until its run finishes, and never by a superseded one", async () => {
+      expect(await store.carriedReview("acme/shop", 92)).toBeUndefined();
+      const asked = await start("arn:exec:carry-1", 92);
+      await store.holdRequestedReview("Acme/Shop", 92, full, "arn:exec:carry-1");
+      expect(await store.carriedReview("acme/shop", 92)).toEqual({
+        ...full,
+        holder: "arn:exec:carry-1",
+      });
+      // A row the hold made never moves the dispatcher's event watermark.
+      expect((await dispatch(92))[0]?.lastEventAt).toEqual(new Date(0));
+      // A push supersedes it: holding it again from that run does nothing now.
+      await store.supersedeRun(asked.runId);
+      const pushed = await start("arn:exec:carry-2", 92, "c".repeat(40));
+      await store.holdRequestedReview("acme/shop", 92, full, "arn:exec:carry-2");
+      await store.holdRequestedReview("acme/shop", 92, full, "arn:exec:carry-1");
+      expect(await store.carriedReview("acme/shop", 92)).toMatchObject({
+        holder: "arn:exec:carry-2",
+      });
+      // The superseded run finishing later (it was posting) releases nothing: it no longer holds it.
+      await store.succeedRun(asked.runId, done());
+      expect(await store.carriedReview("acme/shop", 92)).toMatchObject({
+        holder: "arn:exec:carry-2",
+      });
+      await store.succeedRun(pushed.runId, done("c".repeat(40)));
+      expect(await store.carriedReview("acme/shop", 92)).toBeUndefined();
+    });
+
+    it("keeps a command's request from a label's, and a full review from a plain cover", async () => {
+      await start("arn:exec:carry-3", 93, "d".repeat(40));
+      await store.holdRequestedReview("acme/shop", 93, full, "arn:exec:carry-3");
+      await start("arn:exec:carry-4", 93, "e".repeat(40));
+      await store.holdRequestedReview(
+        "acme/shop",
+        93,
+        { origin: "label", kind: "review", label: "lgtmoose:review", actor: "dev" },
+        "arn:exec:carry-4",
+      );
+      expect(await store.carriedReview("acme/shop", 93)).toMatchObject({ origin: "command" });
+      // The full review's run is covered by a plain review at that head: still owed.
+      const covered = await start("arn:exec:carry-5", 93, "f".repeat(40));
+      await store.holdRequestedReview("acme/shop", 93, full, "arn:exec:carry-5");
+      await store.coverRun(covered.runId, { filesDone: 0, costUsd: undefined });
+      expect(await store.carriedReview("acme/shop", 93)).toMatchObject({ kind: "full_review" });
+      // A full review of that head succeeded: covered by it, the request is done.
+      const fullRun = await start("arn:exec:carry-6", 93, "f".repeat(40));
+      await db.update(reviewRuns).set({ kind: "full" }).where(eq(reviewRuns.id, fullRun.runId));
+      await store.succeedRun(fullRun.runId, done("f".repeat(40)));
+      const again = await start("arn:exec:carry-7", 93, "f".repeat(40));
+      await store.holdRequestedReview("acme/shop", 93, full, "arn:exec:carry-7");
+      await store.coverRun(again.runId, { filesDone: 0, costUsd: undefined });
+      expect(await store.carriedReview("acme/shop", 93)).toBeUndefined();
+    });
+
+    it("is released by a failed run and by its own release, and isn't carried while closed or paused", async () => {
+      await start("arn:exec:carry-8", 94);
+      await store.holdRequestedReview("acme/shop", 94, full, "arn:exec:carry-8");
+      await store.failRun("arn:exec:carry-8", "States.TaskFailed");
+      expect(await store.carriedReview("acme/shop", 94)).toBeUndefined();
+
+      await start("arn:exec:carry-9", 94, "c".repeat(40));
+      await store.holdRequestedReview("acme/shop", 94, full, "arn:exec:carry-9");
+      // Only the execution that holds it releases it.
+      await store.releaseRequestedReview("acme/shop", 94, "arn:exec:other");
+      expect(await store.carriedReview("acme/shop", 94)).toBeDefined();
+      await setDispatch(94, { pausedAt: new Date() });
+      expect(await store.carriedReview("acme/shop", 94)).toBeUndefined();
+      await setDispatch(94, { pausedAt: null });
+      await store.releaseRequestedReview("acme/shop", 94, "arn:exec:carry-9");
+      expect(await store.carriedReview("acme/shop", 94)).toBeUndefined();
+
+      // A prepare still in flight when the PR closed holds nothing.
+      await setDispatch(94, { closedAt: new Date() });
+      await start("arn:exec:carry-10", 94, "d".repeat(40));
+      await store.holdRequestedReview("acme/shop", 94, full, "arn:exec:carry-10");
+      expect((await dispatch(94))[0]?.carriedReview).toBeNull();
+    });
   });
 
   it("records a running run with its execution ARN, once per execution", async () => {

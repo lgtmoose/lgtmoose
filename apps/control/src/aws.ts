@@ -20,6 +20,7 @@ import { budgetsSchema, type Budgets } from "@lgtmoose/config";
 import { cloneAtSha, githubCloneUrl } from "@lgtmoose/git";
 import { githubPullReader } from "@lgtmoose/pipeline";
 import { graphQlThreadReader, resolveReviewThread } from "./threads.js";
+import { carriedColumns, carriedFrom, NO_CARRIED_REVIEW } from "./carried-review.js";
 import {
   GitHubClient,
   GitHubLabelClient,
@@ -158,19 +159,34 @@ async function newerRunPosted(
 }
 
 /**
- * The review someone asked for that `runId` took is done (NIC-1204): nothing is carried any more.
- * Only when `runId` still holds it: a newer run that took it since holds it until it finishes.
+ * The review someone asked for that the execution held is done (NIC-1204), or won't be: nothing
+ * is carried any more. Only while that execution still holds it: a newer one that took it since
+ * holds it until its own run finishes. `covering`, for a run that was covered rather than
+ * reviewing itself, releases it only when the run that covered it covers what was asked: a
+ * full review covers both kinds, any other run only a plain review.
  */
-async function releaseCarriedReview(tx: Pick<Db, "update">, runId: string): Promise<void> {
+async function releaseCarriedReview(
+  tx: Pick<Db, "update">,
+  executionArn: string,
+  at: Date,
+  covering?: { kind: string | null },
+): Promise<void> {
+  if (covering !== undefined && covering.kind !== "full") {
+    await tx
+      .update(pullRequestDispatches)
+      .set({ ...NO_CARRIED_REVIEW, updatedAt: at })
+      .where(
+        and(
+          eq(pullRequestDispatches.carriedReviewExecution, executionArn),
+          eq(pullRequestDispatches.carriedReview, "review"),
+        ),
+      );
+    return;
+  }
   await tx
     .update(pullRequestDispatches)
-    .set({
-      carriedReview: null,
-      carriedReviewActor: null,
-      carriedReviewRunId: null,
-      updatedAt: new Date(),
-    })
-    .where(eq(pullRequestDispatches.carriedReviewRunId, runId));
+    .set({ ...NO_CARRIED_REVIEW, updatedAt: at })
+    .where(eq(pullRequestDispatches.carriedReviewExecution, executionArn));
 }
 
 /**
@@ -418,13 +434,17 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             finishedAt: sql`now()`,
           })
           .where(eq(reviewRuns.id, runId))
-          .returning({ runId: reviewRuns.id, pullRequestId: reviewRuns.pullRequestId });
+          .returning({
+            runId: reviewRuns.id,
+            pullRequestId: reviewRuns.pullRequestId,
+            executionArn: reviewRuns.executionArn,
+          });
         if (run === undefined) throw new Error(`No review run ${runId}.`);
         // The PR's record is the newest posted run's: an older run that finished posting later
         // (stopped mid-post, say) leaves it to the newer one.
         await recordOnPr(tx, run, result, now);
         // The review someone asked for that this run took is done (NIC-1204).
-        await releaseCarriedReview(tx, runId);
+        if (run.executionArn !== null) await releaseCarriedReview(tx, run.executionArn, now());
       });
     },
     async coverRun(runId, result) {
@@ -441,11 +461,33 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             finishedAt: now(),
           })
           .where(eq(reviewRuns.id, runId))
-          .returning({ runId: reviewRuns.id, pullRequestId: reviewRuns.pullRequestId });
+          .returning({
+            runId: reviewRuns.id,
+            pullRequestId: reviewRuns.pullRequestId,
+            executionArn: reviewRuns.executionArn,
+            headSha: reviewRuns.headSha,
+          });
         if (run === undefined) throw new Error(`No review run ${runId}.`);
         if (result.pr !== undefined) await recordOnPr(tx, run, result.pr, now);
-        // Covered: another run reviewed this head, so what was asked for is there (NIC-1204).
-        await releaseCarriedReview(tx, runId);
+        // Covered: another run reviewed this head. What was asked for is there if that run did
+        // as much: a full review someone asked for stays held unless a full review covered it.
+        const [full] = await tx
+          .select({ id: reviewRuns.id })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.pullRequestId, run.pullRequestId),
+              eq(reviewRuns.headSha, run.headSha),
+              eq(reviewRuns.status, "succeeded"),
+              eq(reviewRuns.kind, "full"),
+            ),
+          )
+          .limit(1);
+        if (run.executionArn !== null) {
+          await releaseCarriedReview(tx, run.executionArn, now(), {
+            kind: full === undefined ? null : "full",
+          });
+        }
       });
     },
     async newerRunPosted(run) {
@@ -462,6 +504,9 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             inArray(reviewRuns.status, ["queued", "running"]),
           ),
         );
+      // The review someone asked for ran and failed (NIC-1204): it isn't carried on to every
+      // later push. The summary or check run says it failed; asking again starts another.
+      await releaseCarriedReview(db, executionArn, now());
     },
     async recordShadow(runId, shadow) {
       await db.update(reviewRuns).set({ shadow }).where(eq(reviewRuns.id, runId));
@@ -540,25 +585,49 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           ),
         );
     },
-    async holdRequestedReview(repo, number, request, runId) {
-      const values = {
-        carriedReview: request.kind,
-        carriedReviewActor: request.actor ?? null,
-        carriedReviewRunId: runId,
-      };
+    async holdRequestedReview(repo, number, request, executionArn) {
+      const values = carriedColumns(request, executionArn);
+      // Only for a run still under way: a prepare in flight when the PR closed, or whose run a
+      // push already superseded and stopped, mustn't hold a request again.
+      const live = sql`exists (select 1 from ${reviewRuns} where ${reviewRuns.executionArn} = ${executionArn} and ${reviewRuns.status} in ('queued', 'running'))`;
+      const [running] = await db
+        .select({ one: sql<number>`1` })
+        .from(reviewRuns)
+        .where(
+          and(
+            eq(reviewRuns.executionArn, executionArn),
+            inArray(reviewRuns.status, ["queued", "running"]),
+          ),
+        );
+      if (running === undefined) return;
       await db
         .insert(pullRequestDispatches)
-        .values({ repo: repo.toLowerCase(), number, lastEventAt: now(), ...values })
+        // A row made here never moves the dispatcher's event watermark (as `writeReviewCount`).
+        .values({ repo: repo.toLowerCase(), number, lastEventAt: new Date(0), ...values })
         .onConflictDoUpdate({
           target: [pullRequestDispatches.repo, pullRequestDispatches.number],
           set: { ...values, updatedAt: now() },
+          // A label's request never replaces a command's another execution holds: a full review
+          // someone asked for stays one.
+          setWhere: sql`${and(
+            isNull(pullRequestDispatches.closedAt),
+            live,
+            request.origin === "command"
+              ? undefined
+              : sql`(coalesce(${pullRequestDispatches.carriedReviewOrigin}, 'label') = 'label' or ${pullRequestDispatches.carriedReviewExecution} = ${executionArn})`,
+          )}`,
         });
     },
     async carriedReview(repo, number) {
       const [row] = await db
         .select({
           kind: pullRequestDispatches.carriedReview,
+          origin: pullRequestDispatches.carriedReviewOrigin,
+          label: pullRequestDispatches.carriedReviewLabel,
           actor: pullRequestDispatches.carriedReviewActor,
+          closedAt: pullRequestDispatches.closedAt,
+          pausedAt: pullRequestDispatches.pausedAt,
+          holder: pullRequestDispatches.carriedReviewExecution,
         })
         .from(pullRequestDispatches)
         .where(
@@ -567,8 +636,24 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             eq(pullRequestDispatches.number, number),
           ),
         );
-      if (row?.kind !== "review" && row?.kind !== "full_review") return undefined;
-      return row.actor === null ? { kind: row.kind } : { kind: row.kind, actor: row.actor };
+      // Never carried while the PR is closed or paused: a paused PR's pushes start nothing.
+      if (row === undefined || row.closedAt !== null || row.pausedAt !== null) return undefined;
+      const request = carriedFrom(row);
+      return request === undefined || row.holder === null
+        ? undefined
+        : { ...request, holder: row.holder };
+    },
+    async releaseRequestedReview(repo, number, executionArn) {
+      await db
+        .update(pullRequestDispatches)
+        .set({ ...NO_CARRIED_REVIEW, updatedAt: now() })
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, repo.toLowerCase()),
+            eq(pullRequestDispatches.number, number),
+            eq(pullRequestDispatches.carriedReviewExecution, executionArn),
+          ),
+        );
     },
     async noteRequestedRun(repo, number, runId) {
       await db

@@ -233,13 +233,17 @@ export interface FindingStore {
 }
 
 /**
- * A review someone asked for that a run has taken (NIC-1204): its kind (a full review stays
- * full) and who asked, whose access the carried run reads as the original run's would.
+ * A review someone asked for that a run has taken (NIC-1204).
+ *
+ * - `command` (`@lgtmoose review` or `full review`): the carried run is that request, with the
+ *   asker's access (skipping the wait for CI, lifting the PR's spend caps) for that run only.
+ * - `label` (the review label, `label`): the carried run is a label run, with a label run's
+ *   privileges and its gate. The label must still be on the pull request, and `label_once`
+ *   still takes it off.
  */
-export interface CarriedReview {
-  kind: "review" | "full_review";
-  actor?: string;
-}
+export type CarriedReview =
+  | { origin: "command"; kind: "review" | "full_review"; actor?: string }
+  | { origin: "label"; kind: "review"; label: string; actor?: string };
 
 /** `review_runs` and `pull_requests` in the database. */
 export interface RunStore {
@@ -371,18 +375,31 @@ export interface RunStore {
   /** `runId` is the review someone asked for, so it does not count as an automatic one. */
   noteRequestedRun(repo: string, number: number, runId: string): Promise<void>;
   /**
-   * `runId` takes a review someone asked for (NIC-1204): it holds the request until it succeeds
-   * (`succeedRun` clears it). If a push supersedes it first, the pull request's next run carries
-   * the request (`carriedReview`) and takes it in turn. The newest run to take it holds it.
+   * The execution `executionArn` takes a review someone asked for (NIC-1204), and holds it until
+   * its run finishes: succeeded, covered by a run of the same kind or more, or failed. If a push
+   * supersedes it first, the pull request's next run carries the request (`carriedReview`) and
+   * takes it in turn. Written only while the pull request is open and the execution's run is
+   * queued or running, so a prepare still in flight can't hold a request after a close.
    */
   holdRequestedReview(
     repo: string,
     number: number,
     request: CarriedReview,
-    runId: string,
+    executionArn: string,
   ): Promise<void>;
-  /** A review someone asked for that no run has finished: the next run reviews as asked. */
-  carriedReview(repo: string, number: number): Promise<CarriedReview | undefined>;
+  /**
+   * A review someone asked for that no run has finished: the next run reviews as asked. None
+   * while the pull request is closed or paused.
+   */
+  carriedReview(
+    repo: string,
+    number: number,
+  ): Promise<(CarriedReview & { holder: string }) | undefined>;
+  /**
+   * The execution's run won't do what was asked (the trigger turned it away, or a spend cap
+   * stopped it quietly): the request is dropped, if this execution still holds it.
+   */
+  releaseRequestedReview(repo: string, number: number, executionArn: string): Promise<void>;
 }
 
 /** Step Functions task tokens, for the prepare step (`waitForTaskToken`). */

@@ -63,33 +63,52 @@ describe("drizzleDispatchStore", () => {
     expect(await store.latest("acme/shop", 2)).toBeUndefined();
   });
 
-  it("drops a carried review when the PR closes, and keeps it for any other event (NIC-1204)", async () => {
+  it("holds a request from the dispatcher, and drops it when the PR closes (NIC-1204)", async () => {
     const carried = async () =>
       (
         await db
           .select({
             kind: pullRequestDispatches.carriedReview,
+            origin: pullRequestDispatches.carriedReviewOrigin,
+            label: pullRequestDispatches.carriedReviewLabel,
             actor: pullRequestDispatches.carriedReviewActor,
-            runId: pullRequestDispatches.carriedReviewRunId,
+            holder: pullRequestDispatches.carriedReviewExecution,
           })
           .from(pullRequestDispatches)
           .where(
             and(eq(pullRequestDispatches.repo, "acme/shop"), eq(pullRequestDispatches.number, 5)),
           )
       )[0];
+    const label = { origin: "label", kind: "review", label: "bug", actor: "dev" } as const;
     await store.advance("acme/shop", 5, T1, false);
-    await db
-      .update(pullRequestDispatches)
-      .set({
-        carriedReview: "full_review",
-        carriedReviewActor: "lead",
-        carriedReviewRunId: "run-1",
-      })
-      .where(and(eq(pullRequestDispatches.repo, "acme/shop"), eq(pullRequestDispatches.number, 5)));
+    // Any label is held while nothing else is: the prepare step decides whether it counts.
+    await store.holdRequest("acme/shop", 5, label, "arn:label");
+    expect(await carried()).toEqual({ ...label, holder: "arn:label" });
+    // A command's replaces it; a label's then doesn't replace the command's.
+    await store.holdRequest(
+      "Acme/Shop",
+      5,
+      { origin: "command", kind: "full_review", actor: "lead" },
+      "arn:full",
+    );
+    await store.holdRequest("acme/shop", 5, { ...label, label: "lgtmoose:review" }, "arn:label-2");
+    const held = {
+      kind: "full_review",
+      origin: "command",
+      label: null,
+      actor: "lead",
+      holder: "arn:full",
+    };
+    expect(await carried()).toEqual(held);
+    // Other events keep it; a close drops it, and nothing is held while closed.
     await store.advance("acme/shop", 5, T2, false);
-    expect(await carried()).toEqual({ kind: "full_review", actor: "lead", runId: "run-1" });
+    expect(await carried()).toEqual(held);
+    expect((await store.latest("acme/shop", 5))?.eventAt).toEqual(T2);
     await store.advance("acme/shop", 5, T2, true);
-    expect(await carried()).toEqual({ kind: null, actor: null, runId: null });
+    const none = { kind: null, origin: null, label: null, actor: null, holder: null };
+    expect(await carried()).toEqual(none);
+    await store.holdRequest("acme/shop", 5, { origin: "command", kind: "review" }, "arn:late");
+    expect(await carried()).toEqual(none);
   });
 
   it("lists a PR's executions until they're marked stopped; recording twice is a no-op", async () => {

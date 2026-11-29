@@ -27,6 +27,7 @@ import type {
   FileRecord,
   FindingRecord,
   FindingStore,
+  CarriedReview,
   RunRecord,
   RunStore,
 } from "./ports.js";
@@ -175,8 +176,8 @@ function memoryRuns(): RunStore & {
     resets: number;
     arms: string[];
     noted: string[];
-    /** The review someone asked for that a run holds (NIC-1204), and which run. */
-    carried: { kind: "review" | "full_review"; actor?: string; runId: string } | undefined;
+    /** The review someone asked for that an execution holds (NIC-1204), and which one. */
+    carried: (CarriedReview & { holder: string }) | undefined;
   };
 } {
   const runs = new Map<string, Run>();
@@ -188,7 +189,7 @@ function memoryRuns(): RunStore & {
     resets: number;
     arms: string[];
     noted: string[];
-    carried: { kind: "review" | "full_review"; actor?: string; runId: string } | undefined;
+    carried: (CarriedReview & { holder: string }) | undefined;
   } = {
     reviews: 0,
     head: undefined,
@@ -197,9 +198,12 @@ function memoryRuns(): RunStore & {
     noted: [],
     carried: undefined,
   };
-  // As the drizzle store does: the run that holds the request releases it as it finishes.
-  const release = (runId: string) => {
-    if (pause.carried?.runId === runId) pause.carried = undefined;
+  // As the drizzle store does: the execution that holds the request releases it as its run
+  // finishes. A cover releases a full review only when a full review covered it.
+  const release = (executionArn: string | undefined, covered = false) => {
+    if (executionArn === undefined || pause.carried?.holder !== executionArn) return;
+    if (covered && pause.carried.kind === "full_review") return;
+    pause.carried = undefined;
   };
   const pr: Partial<RunRecord> = { summaryCommentId: 41 };
   const current = (run: Run): Run =>
@@ -222,7 +226,7 @@ function memoryRuns(): RunStore & {
     async coverRun(runId, result) {
       const run = runs.get(runId);
       if (run) Object.assign(run, { status: "covered", covered: true, coverResult: result });
-      release(runId);
+      release(run?.executionArn, true);
     },
     async startRun(input) {
       for (const run of runs.values())
@@ -284,7 +288,7 @@ function memoryRuns(): RunStore & {
       const run = runs.get(id);
       if (!run) return;
       Object.assign(run, { status: "succeeded", result, finishedAt: tick() });
-      release(id);
+      release(run.executionArn);
       // A shadow run's review was never on GitHub (NIC-1141): changed only with a review, as the
       // drizzle store does.
       if (result.review !== undefined) {
@@ -306,6 +310,7 @@ function memoryRuns(): RunStore & {
           Object.assign(run, { status: "failed", error });
         }
       }
+      release(executionArn);
     },
     async automaticReviews() {
       return pause.reviews;
@@ -326,13 +331,20 @@ function memoryRuns(): RunStore & {
     async forgetRequestedReview() {
       pause.head = undefined;
     },
-    async holdRequestedReview(_repo, _number, request, runId) {
-      pause.carried = { ...request, runId };
+    async holdRequestedReview(_repo, _number, request, executionArn) {
+      const live = [...runs.values()].some(
+        (run) => run.executionArn === executionArn && run.status === "running",
+      );
+      if (!live) return;
+      const others = pause.carried !== undefined && pause.carried.holder !== executionArn;
+      if (request.origin === "label" && others && pause.carried?.origin === "command") return;
+      pause.carried = { ...request, holder: executionArn };
     },
     async carriedReview() {
-      if (pause.carried === undefined) return undefined;
-      const { kind, actor } = pause.carried;
-      return actor === undefined ? { kind } : { kind, actor };
+      return pause.carried;
+    },
+    async releaseRequestedReview(_repo, _number, executionArn) {
+      release(executionArn);
     },
     async noteRequestedRun(_repo, _number, runId) {
       pause.noted.push(runId);
@@ -971,6 +983,7 @@ describe("prepare", () => {
 
     describe("a review someone asked for, carried past a push (NIC-1204)", () => {
       const MANUAL = "review:\n  on_push: manual\n";
+      const LABEL_MANUAL = `${LABEL_CONFIG}  on_push: manual\n`;
       /** A PR reviewed before, so a push under on_push: manual waits for a trigger. */
       function reviewedBefore(config = MANUAL, labels?: string[]) {
         const h = harness({ config, ...(labels === undefined ? {} : { labels }) });
@@ -978,6 +991,14 @@ describe("prepare", () => {
         return h;
       }
       const nthRun = (h: ReturnType<typeof harness>, n: number) => [...h.runs.runs.values()][n];
+      const exec = (n: number) => `${EXECUTION}-${n}`;
+      const command = { origin: "command", kind: "review", actor: "lead" } as const;
+      const label = {
+        origin: "label",
+        kind: "review",
+        label: "lgtmoose:review",
+        actor: "lead",
+      } as const;
 
       it("carries a requested full review to the run of the push that superseded it", async () => {
         const h = reviewedBefore();
@@ -985,22 +1006,44 @@ describe("prepare", () => {
         expect(await prepare(h.deps, asked, EXECUTION, SETTINGS)).toMatchObject({
           superseded: false,
         });
-        expect(h.runs.pause.carried).toEqual({ kind: "full_review", actor: "lead", runId: RUN_ID });
+        expect(h.runs.pause.carried).toEqual({
+          origin: "command",
+          kind: "full_review",
+          actor: "lead",
+          holder: EXECUTION,
+        });
         // A push supersedes it before it posts: the dispatcher marks the run superseded.
         await h.runs.supersedeRun(RUN_ID);
+        const resets = h.runs.pause.arms.length;
 
-        const pushed = await prepare(h.deps, push, `${EXECUTION}-2`, SETTINGS);
+        const pushed = await prepare(h.deps, push, exec(2), SETTINGS);
 
         expect(pushed).toMatchObject({ superseded: false, batches: [{ index: 0 }] });
         expect(h.logs).toContain("carrying a requested review");
-        const second = nthRun(h, 1);
-        // Still a full review, and the asker's: it holds the request now.
-        expect(second?.kind).toBe("full");
-        expect(h.runs.pause.carried).toEqual({
-          kind: "full_review",
+        // Still a full review, and the asker's: this execution holds the request now.
+        expect(nthRun(h, 1)?.kind).toBe("full");
+        expect(h.runs.pause.carried).toMatchObject({ kind: "full_review", holder: exec(2) });
+        // Carrying it doesn't start the automatic-review count over again.
+        expect(h.runs.pause.arms).toHaveLength(resets);
+      });
+
+      it("holds a command whose run a push superseded before it prepared", async () => {
+        const h = reviewedBefore();
+        // Queued for an older head: the PR's head moved before this run got to prepare.
+        const asked = {
+          ...push,
+          requested: "review" as const,
           actor: "lead",
-          runId: second?.runId,
+          headSha: "c".repeat(40),
+        };
+        expect(await prepare(h.deps, asked, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: true,
         });
+        expect(h.runs.pause.carried).toMatchObject({ origin: "command", holder: EXECUTION });
+        expect(await prepare(h.deps, push, exec(2), SETTINGS)).toMatchObject({
+          superseded: false,
+        });
+        expect(h.clones.count).toBe(1);
       });
 
       it("carries one review across pushes, and none once a run of it has finished", async () => {
@@ -1008,18 +1051,17 @@ describe("prepare", () => {
         await prepare(h.deps, { ...push, requested: "review", actor: "lead" }, EXECUTION, SETTINGS);
         await h.runs.supersedeRun(RUN_ID);
         // Two pushes in a row: each supersedes the run before it, and the newest takes the request.
-        await prepare(h.deps, push, `${EXECUTION}-2`, SETTINGS);
+        await prepare(h.deps, push, exec(2), SETTINGS);
         await h.runs.supersedeRun(nthRun(h, 1)?.runId ?? "");
-        expect(await prepare(h.deps, push, `${EXECUTION}-3`, SETTINGS)).toMatchObject({
+        expect(await prepare(h.deps, push, exec(3), SETTINGS)).toMatchObject({
           superseded: false,
         });
-        const third = nthRun(h, 2)?.runId ?? "";
-        expect(h.runs.pause.carried).toMatchObject({ kind: "review", runId: third });
+        expect(h.runs.pause.carried).toMatchObject({ kind: "review", holder: exec(3) });
 
         // That run finishes, so what was asked for is done: the next push waits again.
-        await h.runs.coverRun(third, { filesDone: 0, costUsd: undefined });
+        await h.runs.coverRun(nthRun(h, 2)?.runId ?? "", { filesDone: 0, costUsd: undefined });
         expect(h.runs.pause.carried).toBeUndefined();
-        expect(await prepare(h.deps, push, `${EXECUTION}-4`, SETTINGS)).toMatchObject({
+        expect(await prepare(h.deps, push, exec(4), SETTINGS)).toMatchObject({
           superseded: true,
         });
         expect(h.clones.count).toBe(3);
@@ -1035,32 +1077,68 @@ describe("prepare", () => {
         expect(h.logs).not.toContain("carrying a requested review");
       });
 
-      it("holds the review label's request, and carries it once label_once took the label", async () => {
+      it("carries a label's request as a label run: the label must still be there, and comes off", async () => {
         const labels = ["lgtmoose:review"];
-        const h = reviewedBefore(`${LABEL_CONFIG}  on_push: manual\n  label_once: true\n`, labels);
-        await prepare(
-          h.deps,
-          { ...push, kind: "pr_labeled", label: "lgtmoose:review" },
-          EXECUTION,
-          SETTINGS,
-        );
-        expect(h.removedLabels).toEqual(["lgtmoose:review"]);
-        expect(h.runs.pause.carried).toEqual({ kind: "review", actor: "dev", runId: RUN_ID });
-        await h.runs.supersedeRun(RUN_ID);
-        labels.splice(0, labels.length);
-        // The label is gone, yet the push's run reviews: someone asked, and nothing finished it.
-        expect(await prepare(h.deps, push, `${EXECUTION}-2`, SETTINGS)).toMatchObject({
+        const h = reviewedBefore(`${LABEL_MANUAL}  label_once: true\n`, labels);
+        // The dispatcher held the label's request; a push stopped its run before it prepared.
+        h.runs.pause.carried = { ...label, holder: exec(9) };
+
+        expect(await prepare(h.deps, push, EXECUTION, SETTINGS)).toMatchObject({
           superseded: false,
         });
+        expect(h.logs).toContain("carrying a requested review");
+        // label_once still takes the label off as the carried run starts.
+        expect(h.removedLabels).toEqual(["lgtmoose:review"]);
+        expect(h.runs.pause.carried).toMatchObject({ origin: "label", holder: EXECUTION });
+        // A label run, not a command: the review count isn't started over.
+        expect(h.runs.pause.arms).toEqual([]);
       });
 
-      it("leaves a run for replies to judge them, without taking the request", async () => {
+      it("drops a label's request once the label is off, and an unrelated label's", async () => {
+        for (const [held, labels] of [
+          [label, []],
+          [{ ...label, label: "bug" }, ["bug"]],
+        ] as const) {
+          const h = reviewedBefore(LABEL_MANUAL, [...labels]);
+          h.runs.pause.carried = { ...held, holder: exec(9) };
+          expect(await prepare(h.deps, push, EXECUTION, SETTINGS)).toMatchObject({
+            superseded: true,
+          });
+          expect(h.clones.count).toBe(0);
+          expect(h.runs.pause.carried).toBeUndefined();
+          expect(h.logs).not.toContain("carrying a requested review");
+        }
+      });
+
+      it("gives a carried label run a label run's privileges, a command's the asker's", async () => {
+        const config = `${LABEL_MANUAL}  wait_for_checks: [build]\n`;
+        const running: HeadChecks = {
+          runs: [{ name: "build", status: "in_progress", conclusion: undefined }],
+          statuses: [],
+        };
+        for (const [held, waits] of [
+          [label, true],
+          [command, false],
+        ] as const) {
+          const h = harness({ config, labels: ["lgtmoose:review"], checks: () => running });
+          h.runs.pr.lastReviewedSha = "a".repeat(40);
+          h.deps.checksWaits = memoryChecksWaits().store;
+          h.runs.pause.carried = { ...held, holder: exec(9) };
+          const result = await prepare(h.deps, push, EXECUTION, SETTINGS);
+          // The label's waits for CI like any label run; the maintainer's command skips it.
+          expect(result.superseded).toBe(waits);
+          // Waiting, it still holds the request for the run the checks start.
+          expect(h.runs.pause.carried).toMatchObject({ holder: EXECUTION });
+        }
+      });
+
+      it("leaves runs for replies, and label runs, to their own request", async () => {
         const h = reviewedBefore();
-        await prepare(h.deps, { ...push, requested: "review", actor: "lead" }, EXECUTION, SETTINGS);
-        await h.runs.supersedeRun(RUN_ID);
-        await prepare(h.deps, { ...push, requested: "replies" }, `${EXECUTION}-2`, SETTINGS);
+        h.runs.pause.carried = { ...command, holder: exec(9) };
+        await prepare(h.deps, { ...push, requested: "replies" }, exec(2), SETTINGS);
+        await prepare(h.deps, { ...push, kind: "pr_labeled", label: "bug" }, exec(3), SETTINGS);
         expect(h.logs).not.toContain("carrying a requested review");
-        expect(h.runs.pause.carried).toMatchObject({ runId: RUN_ID });
+        expect(h.runs.pause.carried).toMatchObject({ holder: exec(9) });
       });
     });
 

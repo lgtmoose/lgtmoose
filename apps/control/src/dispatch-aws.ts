@@ -10,6 +10,7 @@ import {
   reviewRuns,
 } from "@lgtmoose/db";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { carriedColumns, NO_CARRIED_REVIEW } from "./carried-review.js";
 import type { Db } from "./database.js";
 import { describeStatus, errorName } from "./sfn.js";
 import type { DispatchDeps, DispatchStore, Executions } from "./dispatch.js";
@@ -121,9 +122,7 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         lastEventAt: eventAt,
         closedAt: closed ? eventAt : null,
         // A closed pull request carries no review someone asked for (NIC-1204): its runs stop.
-        ...(closed
-          ? { carriedReview: null, carriedReviewActor: null, carriedReviewRunId: null }
-          : {}),
+        ...(closed ? NO_CARRIED_REVIEW : {}),
       };
       await db
         .insert(pullRequestDispatches)
@@ -131,6 +130,24 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         .onConflictDoUpdate({
           target: [pullRequestDispatches.repo, pullRequestDispatches.number],
           set: { ...values, updatedAt: now() },
+        });
+    },
+    async holdRequest(repo, number, request, executionArn) {
+      const values = carriedColumns(request, executionArn);
+      // A label's request never replaces a command's: the dispatcher can't tell the review label
+      // from any other, so it holds a label only where nothing someone asked for is held.
+      const mayReplace =
+        request.origin === "command"
+          ? sql`${pullRequestDispatches.closedAt} is null`
+          : sql`${pullRequestDispatches.closedAt} is null and coalesce(${pullRequestDispatches.carriedReviewOrigin}, 'label') = 'label'`;
+      await db
+        .insert(pullRequestDispatches)
+        // A row made here never moves the event watermark: `advance` runs first anyway.
+        .values({ repo: lower(repo), number, lastEventAt: new Date(0), ...values })
+        .onConflictDoUpdate({
+          target: [pullRequestDispatches.repo, pullRequestDispatches.number],
+          set: { ...values, updatedAt: now() },
+          setWhere: mayReplace,
         });
     },
     async record(repo, number, execution) {
