@@ -97,6 +97,8 @@ describe("settleReplies", () => {
       { findingId: "f1", threadRootId: 100, replyEvent: "replied" },
     ]);
     expect(writes.writes[0]?.threadId).toBeUndefined();
+    // NIC-1202: the held decline is the blocking finding's reason it can't close yet.
+    expect(writes.authorDeclined).toEqual([{ findingId: "f2", detail: "blocking" }]);
     expect(replyWritesSchema.parse(JSON.parse(JSON.stringify(writes)))).toEqual(writes);
   });
 

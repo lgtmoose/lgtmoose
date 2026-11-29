@@ -20,6 +20,7 @@ import {
   type BootstrapCandidate,
   type Explanation,
   type Finding,
+  type FindingBlocker,
   type HoldReason,
   type Judgement,
   type Verdict,
@@ -266,6 +267,11 @@ export interface FinishOptions {
    * for.
    */
   shadowRetired?: readonly string[];
+  /**
+   * Why each of our open findings can't close yet (NIC-1202), by fingerprint: the summary's
+   * findings list says so, and who can unblock it. Left out: it says nothing of the kind.
+   */
+  blockers?: ReadonlyMap<string, FindingBlocker>;
 }
 
 /** What a batch a spend cap kept from running reports as its error. */
@@ -1453,6 +1459,17 @@ export async function finishReview(
   const others = options.others ?? [];
   const ownOpen = [...keptOf(inline), ...keptOf(body), ...earlier];
   const open = [...ownOpen, ...others.map((entry) => entry.finding)];
+  // Why each of ours can't close yet (NIC-1202), by the finding the summary lists.
+  const blockerOf = new Map<Finding, FindingBlocker>();
+  if (options.blockers !== undefined) {
+    const by = options.blockers;
+    const add = (finding: Finding | undefined, fingerprint: string) => {
+      const blocker = by.get(fingerprint);
+      if (finding !== undefined && blocker !== undefined) blockerOf.set(finding, blocker);
+    };
+    for (const entry of posted) add(entry.finding, entry.fingerprint);
+    ours.forEach((entry, i) => add(earlier[i], entry.fingerprint));
+  }
 
   const unreviewed = unreviewedReasons(plan.skipped);
   const cappedBatches = batches.filter((batch) => batch.error === SPEND_CAP_ERROR).length;
@@ -1533,6 +1550,7 @@ export async function finishReview(
         : { notices: options.notices }),
       ...(options.commandHandle === undefined ? {} : { commandHandle: options.commandHandle }),
       ...(shadowRetired > 0 ? { shadowRetired } : {}),
+      ...(blockerOf.size === 0 ? {} : { blockers: blockerOf }),
     },
     { maxLength: GITHUB_COMMENT_LIMIT - SUMMARY_MARKER_ROOM },
   );

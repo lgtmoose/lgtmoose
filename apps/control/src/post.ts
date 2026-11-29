@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { effectiveCaps, statusLabels } from "@lgtmoose/config";
-import type { Finding, ReviewEvent, Verdict } from "@lgtmoose/core";
+import type { Finding, FindingBlocker, ReviewEvent, Verdict } from "@lgtmoose/core";
 import {
   changedPaths,
   diffCommits,
@@ -50,6 +50,7 @@ import { learningIdsFor } from "./outcome-learning.js";
 import { readJudgement, readOutcome } from "./outcomes.js";
 import {
   readVerdicts,
+  recheckBlockers,
   recheckOutcome,
   recheckReply,
   recheckWritesSchema,
@@ -65,7 +66,8 @@ import {
   readerDeclineSource,
   type AuthorDecline,
 } from "./author-decline.js";
-import { resolutionHeld, type Permission } from "./thread-policy.js";
+import { authorDeclineDetail, resolutionHeld, type Permission } from "./thread-policy.js";
+import { runBlockers, type RunBlocker } from "./finding-blockers.js";
 import { GraphQlError } from "./threads.js";
 
 /** The App's slug, for the `remember` offer; none when it can't be read (no offer then). */
@@ -1501,6 +1503,17 @@ export async function post(
   // Our blocking or protected findings whose thread is resolved, but not by someone it counts
   // for (`resolutionHeld`): they stay open, and the summary says so.
   let heldResolutions = 0;
+  // Those the PR's author declined or resolved this run, which didn't count (NIC-1202).
+  const authorDeclined = new Map<string, FindingBlocker>();
+  // Why each open finding can't close yet (NIC-1202): for the summary, by fingerprint, and saved
+  // with the findings.
+  let blockers: RunBlocker[] = [];
+  // When they were read, which they're stamped with: prepare's read, or for a run prepared
+  // before it was kept, this step's, before anything below reads them.
+  const findingsReadAt =
+    manifest.findingsReadAt ?? (await deps.findings.clock?.()) ?? new Date().toISOString();
+  // Works them out again for the recheck's closes that go through (set once the plan is made).
+  let blockersFor: (applied: ReadonlySet<string>) => typeof blockers = () => blockers;
   const authorDecline = liveAuthorDecline(deps, github.reader, target, pr.author);
   try {
     threads = await github.threads.reviewThreads(target);
@@ -1532,6 +1545,12 @@ export async function post(
       } else {
         heldResolutions += 1;
         deps.log("review thread resolution held", { runId, findingId: record?.id, reason: held });
+        // The PR's author resolved it, which didn't count (NIC-1202): it needs someone else.
+        const detail =
+          record === undefined ? undefined : authorDeclineDetail(record.ruleCategory, held);
+        if (record !== undefined && detail !== undefined) {
+          authorDeclined.set(record.id, { reason: "needs_other_decline", detail });
+        }
       }
     }
     const synced = await deps.findings.syncThreads(run.pullRequestId, counted, pr.headSha);
@@ -1724,6 +1743,12 @@ export async function post(
         others,
         heldResolutions,
         ...(github.appId === undefined ? {} : { ourAppId: github.appId }),
+        // NIC-1202: worked out below, once the recheck's verdicts are read.
+        ...(blockers.length === 0
+          ? {}
+          : {
+              blockers: new Map(blockers.map((entry) => [entry.fingerprint, entry.blocker])),
+            }),
       });
     report = await finish(earlier.open);
     // Fixes the judge saw are checked against this run's review, which read their files without
@@ -1761,11 +1786,71 @@ export async function post(
       ].filter((id) => !judgedFixed.has(id)),
     );
     recheckPlan = await planRecheck(deps, runId, manifest, report, stillOpen, outdatedNow);
-    reportOpen = report;
     const recheckClosed = new Set(recheckPlan?.writes.fixed.map((fixed) => fixed.findingId));
-    if (recheckClosed.size > 0) {
-      report = await finish(stillOpen.filter((entry) => !recheckClosed.has(entry.id)));
-    }
+    // Why each one left open can't close yet (NIC-1202), from what this run saw: the summary
+    // shows it, and it's saved with the findings.
+    const openNow = new Set([...stillOpen.map((entry) => entry.id), ...outdatedNow]);
+    // The targets' reasons, with none left out for a close this plan makes: whether a close is
+    // applied is known only later (the run may go stale, or another attempt's saved list stands).
+    const targetReasons =
+      manifest.recheck === undefined
+        ? new Map<string, FindingBlocker>()
+        : recheckBlockers(
+            manifest.recheck,
+            await readVerdicts(deps.store, runId, manifest.recheck.index),
+            {
+              reraised: new Set(report.reraised),
+              closed: new Set(
+                manifest.recheck.targets
+                  .map((target) => target.findingId)
+                  .filter((id) => !openNow.has(id)),
+              ),
+              skipped: new Set(manifest.review.plan.skipped.map((entry) => entry.file.path)),
+              // No plan: nothing decided what closes, so a "gone" one says it wasn't applied.
+              decided: recheckPlan !== undefined,
+            },
+          );
+    const reportAt = report;
+    // A reply's held decline is said once, so it stands until something newer applies; a
+    // thread's is seen again while the thread stays resolved.
+    const repliedNow = new Map(
+      (replied?.writes.authorDeclined ?? []).map(
+        ({ findingId, detail }) =>
+          [findingId, { reason: "needs_other_decline", detail }] as [string, FindingBlocker],
+      ),
+    );
+    // Each open finding's reason when the recheck's closes in `applied` go through: one the
+    // recheck showed fixed that isn't closed after all says its fix wasn't applied.
+    blockersFor = (applied) => {
+      const targets = new Map(targetReasons);
+      for (const id of recheckClosed) {
+        if (!applied.has(id)) targets.set(id, { reason: "fix_not_applied" });
+      }
+      return runBlockers({
+        records: records.filter((record) => openNow.has(record.id) && !applied.has(record.id)),
+        targets,
+        prepared: new Map(
+          (manifest.blockers ?? []).map(({ findingId, ...blocker }) => [findingId, blocker]),
+        ),
+        authorDeclined,
+        heldDeclines: repliedNow,
+        reraised: new Set(reportAt.reraised),
+        posted: reportAt.posted,
+        readAt: findingsReadAt,
+        headSha: pr.headSha,
+        // Unread, a thread hold can't be seen again: it's carried.
+        threadsRead: threads !== undefined,
+      });
+    };
+    // Made again with the reasons in the summary; as it was when there are none. The one that
+    // counts the recheck's fixes open says theirs weren't applied.
+    blockers = blockersFor(new Set());
+    reportOpen = blockers.length === 0 ? report : await finish(stillOpen);
+    blockers = blockersFor(recheckClosed);
+    report =
+      recheckClosed.size > 0
+        ? await finish(stillOpen.filter((entry) => !recheckClosed.has(entry.id)))
+        : reportOpen;
     if (report.others > 0 || report.misses.length > 0) {
       deps.log("other reviewers' findings", {
         runId,
@@ -1827,6 +1912,7 @@ export async function post(
       savedIds.size === plannedIds.size && [...savedIds].every((id) => plannedIds.has(id));
     if (!same && finishWith !== undefined) {
       deps.log("recheck saved by another attempt differs; deciding again from it", { runId });
+      blockers = blockersFor(savedIds);
       report = await finishWith(stillOpen.filter((entry) => !savedIds.has(entry.id)));
     }
   });
@@ -1914,7 +2000,11 @@ export async function post(
       reason: recheckStale,
     });
     recheckPlan = undefined;
-    if (reportOpen !== undefined) report = reportOpen;
+    // Their fixes weren't applied (NIC-1202): the reasons the summary and the store get say so.
+    if (reportOpen !== undefined) {
+      blockers = blockersFor(new Set());
+      report = reportOpen;
+    }
   }
   const { decision } = report;
   const fresh = report.inline.length + report.body.length;
@@ -1996,6 +2086,22 @@ export async function post(
         };
       }),
     );
+    // Why each open one can't close yet (NIC-1202), new ones included: by fingerprint, after the
+    // new ones are saved. One closed meanwhile is left as it is.
+    // A carried one keeps the head and time it was said at.
+    const said = blockers.filter((entry) => entry.carried !== true);
+    if (said.length > 0) {
+      await deps.findings.setBlockers?.(
+        run.pullRequestId,
+        said.map(({ fingerprint, blocker, headless }) => ({
+          fingerprint,
+          blocker,
+          ...(headless === true ? { headless } : {}),
+        })),
+        pr.headSha,
+        findingsReadAt,
+      );
+    }
     // A failed batch's files have no record at this head, so the next run reviews them however
     // far the incremental range has moved on.
     await deps.runs.recordFiles(runId, report.reviewedFiles);

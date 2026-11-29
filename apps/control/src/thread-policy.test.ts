@@ -1,5 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
-import { needsTrustedResolver, resolutionHeld, toPermission } from "./thread-policy.js";
+import {
+  authorDeclineDetail,
+  needsTrustedResolver,
+  resolutionHeld,
+  toPermission,
+} from "./thread-policy.js";
+
+// NIC-1202: which rule a held decline by the PR's author ran into, for its reason.
+describe("authorDeclineDetail", () => {
+  it("names the rule that held the PR's author, and nothing for anyone else", () => {
+    expect(authorDeclineDetail("correctness", "author")).toBe("blocking");
+    expect(authorDeclineDetail("money", "author")).toBe("protected");
+    expect(authorDeclineDetail("prompt_injection", "author")).toBe("protected");
+    expect(authorDeclineDetail("correctness", "author_without_write_access")).toBe(
+      "no_write_access",
+    );
+    expect(authorDeclineDetail("secrets", "author_without_write_access")).toBe("protected");
+    expect(authorDeclineDetail("correctness", "no_write_access")).toBeUndefined();
+    expect(authorDeclineDetail("correctness", "unknown_resolver")).toBeUndefined();
+  });
+});
 
 const blocking = { severity: "blocking" as const, ruleCategory: "correctness" };
 const shouldFix = { severity: "should_fix" as const, ruleCategory: "correctness" };

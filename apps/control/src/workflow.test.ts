@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { budgetsSchema } from "@lgtmoose/config";
-import { severityRank, type Finding } from "@lgtmoose/core";
+import { blockerText, severityRank, type Finding } from "@lgtmoose/core";
 import { cloneAtSha } from "@lgtmoose/git";
 import {
   headKeys,
@@ -466,6 +466,19 @@ function memoryFindings(
           row.severity = severity;
         }
       }
+    },
+    async setBlockers(_pr, blockers, _sha, asOf) {
+      for (const { fingerprint, blocker } of blockers) {
+        const row = rows.find((known) => known.fingerprint === fingerprint);
+        // Marked fixed after the run read it: left as it is, as the database does.
+        if (row?.fixClaimedAt !== undefined && row.fixClaimedAt > asOf) continue;
+        if (row !== undefined && (row.status === "open" || row.status === "outdated")) {
+          row.blocker = blocker;
+        }
+      }
+    },
+    async clock() {
+      return new Date().toISOString();
     },
   };
 }
@@ -4806,6 +4819,87 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     });
   });
 
+  // NIC-1202: the run that considered each open finding records why it can't close yet, and the
+  // summary says so.
+  it("records why each open finding can't close yet, and shows it in the summary", async () => {
+    const { h } = rechecking();
+    const { prepared: first } = await run(h, 1, [finding()]);
+    expect(h.findings.rows).toMatchObject([{ status: "open", blocker: { reason: "new" } }]);
+    expect(h.objects.get(runKeys(first.runId).posted) ?? "").toContain(
+      "Raised by the latest review.",
+    );
+
+    // The recheck finds it still there.
+    await fixElsewhere();
+    await run(
+      h,
+      2,
+      [],
+      [{ id: "F1", confirmed: true, reason: "src/total.ts line 3 still stops one short." }],
+    );
+    expect(h.findings.rows).toMatchObject([
+      { status: "open", blocker: { reason: "still_present", detail: "recheck" } },
+    ]);
+
+    // A protected one the recheck says is gone, naming no file: it needs the fix named.
+    const authz = finding({ rule_category: "authz", title: "Total is computed for any caller" });
+    const { h: h2 } = rechecking();
+    await run(h2, 1, [authz]);
+    headSha = await commit({ "src/checkout.ts": "export const guarded = 1;\n" }, "guard");
+    const { prepared } = await run(
+      h2,
+      2,
+      [],
+      [{ id: "F1", confirmed: false, reason: "This looks handled now." }],
+    );
+    expect(h2.findings.rows).toMatchObject([
+      { status: "open", blocker: { reason: "fix_not_named", detail: "protected" } },
+    ]);
+    const summary = h2.objects.get(runKeys(prepared.runId).posted) ?? "";
+    expect(summary).toContain("| Still open because |");
+    expect(summary).toContain("a finding in a protected category");
+
+    // Nothing related changed in the next push: prepare says so, the reason stays per run.
+    headSha = await commit({ "docs/notes.md": "Notes.\n" }, "docs");
+    const { manifest: third } = await run(h2, 3);
+    expect(third.blockers).toEqual([
+      { findingId: h2.findings.rows[0]?.id, reason: "no_related_change" },
+    ]);
+    expect(h2.findings.rows).toMatchObject([
+      { status: "open", blocker: { reason: "no_related_change" } },
+    ]);
+  });
+
+  it("leaves the reason of a finding marked fixed while the run was going", async () => {
+    const { h } = rechecking();
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    const prepared = await prepare(h.deps, JOB, exec(2), SETTINGS);
+    const manifest = readManifest(h.objects.get(runKeys(prepared.runId).prepared) ?? "");
+    expect(manifest.findingsReadAt).toEqual(expect.any(String));
+    // `lgtmoose findings ack <id> fixed` after prepare read the findings, before post.
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    row.fixClaimedAt = new Date(Date.parse(manifest.findingsReadAt ?? "") + 1000).toISOString();
+    for (const batch of prepared.batches) {
+      const key = runKeys(prepared.runId).batchOutput(batch.index);
+      h.objects.set(
+        key,
+        batch.index === manifest.recheck?.index
+          ? JSON.stringify({
+              version: 1,
+              index: batch.index,
+              verdicts: [{ id: "F1", confirmed: true, reason: "Still short." }],
+              transcriptKeys: [],
+            })
+          : JSON.stringify(output({ index: batch.index, findings: [] })),
+      );
+    }
+    await post(h.deps, prepared.runId);
+    // The run never saw that claim: its reason stays as it was, for the next run to replace.
+    expect(row.blocker).toEqual({ reason: "new" });
+  });
+
   it("keeps a finding the recheck still finds, or gave no verdict for, open", async () => {
     const { h, writes } = rechecking();
     await run(h, 1, [finding()]);
@@ -5263,6 +5357,13 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       labelTarget?: string;
     };
     expect(progress.summaryBody).toContain("Loop skips the last item");
+    // NIC-1202: their fix wasn't applied, and both the summary and the store say so.
+    expect(h.findings.rows.map((row) => row.blocker)).toEqual([
+      { reason: "fix_not_applied" },
+      { reason: "fix_not_applied" },
+    ]);
+    expect(progress.summaryBody).toContain(blockerText({ reason: "fix_not_applied" }).why);
+    expect(progress.summaryBody).not.toMatch(/\| — \|$/m);
     expect(h.runs.runs.get(prepared.runId)?.result).toMatchObject({
       statusLabel: progress.labelTarget,
     });
@@ -5481,6 +5582,15 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(h.logs).toContain("recheck saved by another attempt differs; deciding again from it");
     // Only the saved one is closed, and the decision still counts the other one open.
     expect(h.findings.rows.map((row) => row.status)).toEqual(["fixed", "open"]);
+    // NIC-1202: the one this plan meant to close and didn't says so, in the store and summary.
+    expect(h.findings.rows[1]?.blocker).toEqual({ reason: "fix_not_applied" });
+    const summary =
+      (
+        JSON.parse(h.objects.get(runKeys(prepared.runId).posted) ?? "{}") as {
+          summaryBody?: string;
+        }
+      ).summaryBody ?? "";
+    expect(summary).toContain(blockerText({ reason: "fix_not_applied" }).why);
     expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
     expect(replies(writes).map((write) => write.slice(0, 10))).toEqual(["reply 1000"]);
   });

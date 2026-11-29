@@ -9,7 +9,9 @@ import {
 } from "@lgtmoose/db";
 import {
   MAX_DECLINE_REASON,
+  readBlocker,
   runOutcomes,
+  type FindingBlocker,
   type RunDecision,
   type RunHold,
   type RunOutcome,
@@ -88,6 +90,30 @@ export interface OpenFinding {
   createdAt: string;
   /** Whether it can take a fix claim: on a line of a file, either side (`recheckable`). */
   recheckable: boolean;
+  /**
+   * Why it can't close yet, as the run that last considered it recorded (NIC-1202). Left out
+   * when no run has, or someone has said it's fixed since: then it waits for the next run.
+   */
+  blocker?: FindingBlocker;
+}
+
+/**
+ * A finding's stored reason it can't close yet (NIC-1202), unless a fix claim came after the run
+ * that recorded it (one in the same millisecond may have, so it counts): no run has looked at
+ * that claim yet.
+ */
+function currentBlocker(row: {
+  blocker: string | null;
+  blockerDetail: string | null;
+  blockerAt: Date | null;
+  fixClaimedAt: Date | null;
+}): { blocker?: FindingBlocker } {
+  const blocker = readBlocker(row.blocker, row.blockerDetail);
+  if (blocker === undefined) return {};
+  if (row.fixClaimedAt !== null && (row.blockerAt === null || row.fixClaimedAt >= row.blockerAt)) {
+    return {};
+  }
+  return { blocker };
 }
 
 /**
@@ -389,6 +415,9 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
           fixClaimedBy: findings.fixClaimedBy,
           createdAt: findings.createdAt,
           side: findings.side,
+          blocker: findings.blocker,
+          blockerDetail: findings.blockerDetail,
+          blockerAt: findings.blockerAt,
         })
         .from(findings)
         .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
@@ -407,7 +436,7 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         )
         .orderBy(SEVERITY_ORDER, desc(findings.createdAt))
         .limit(limit);
-      return rows.map(({ side, ...row }) => ({
+      return rows.map(({ side, blocker, blockerDetail, blockerAt, ...row }) => ({
         ...row,
         // The rule `answerTarget` holds a fix claim to.
         recheckable: recheckable(side, row.path, row.line),
@@ -418,6 +447,7 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         fixClaimedAt: iso(row.fixClaimedAt),
         fixClaimedBy: row.fixClaimedBy ?? undefined,
         createdAt: row.createdAt.toISOString(),
+        ...currentBlocker({ blocker, blockerDetail, blockerAt, fixClaimedAt: row.fixClaimedAt }),
       }));
     },
     async answerTarget(id) {

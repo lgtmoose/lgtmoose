@@ -1,3 +1,4 @@
+import type { FindingBlocker } from "@lgtmoose/core";
 import { describe, expect, it } from "vitest";
 import type { FindingRecord } from "./ports.js";
 import { workspaceLayout } from "./workspaces.js";
@@ -10,7 +11,9 @@ import {
   isRelated,
   namesRelatedFile,
   rankRechecks,
+  recheckBlockers,
   recheckJob,
+  recheckNotRun,
   recheckOutcome,
   recheckReply,
   relativeImports,
@@ -196,6 +199,40 @@ describe("fixedByRecheck", () => {
     expect(
       fixedByRecheck(old, verdict("src/pay/PaymentSection.tsx line 4 checks it."), context),
     ).toEqual([]);
+  });
+});
+
+// Partake 3: a recheck that doesn't run took nobody's place, so nobody waits on its limit.
+describe("recheckNotRun (NIC-1202)", () => {
+  it("says why its targets weren't rechecked, and turns its own limit into the same", () => {
+    const blockers = new Map<string, FindingBlocker>([
+      ["past", { reason: "recheck_limit" }],
+      // Kept from an earlier wait (git couldn't say where its commit is): still owed its place.
+      ["kept", { reason: "recheck_limit" }],
+      ["quiet", { reason: "no_related_change" }],
+    ]);
+    recheckNotRun(blockers, { targets: [entry({ findingId: "t1" })], pastLimit: ["past"] }, "plan");
+    expect(Object.fromEntries(blockers)).toEqual({
+      t1: { reason: "not_rechecked", detail: "plan" },
+      past: { reason: "not_rechecked", detail: "plan" },
+      kept: { reason: "recheck_limit" },
+      quiet: { reason: "no_related_change" },
+    });
+    // A target it put first because it waited last run keeps its place: it still wasn't checked.
+    const waitedFirst = new Map<string, FindingBlocker>();
+    recheckNotRun(
+      waitedFirst,
+      { targets: [entry({ findingId: "w1", waited: true }), entry({ findingId: "t2" })] },
+      "spend_cap",
+    );
+    expect(Object.fromEntries(waitedFirst)).toEqual({
+      w1: { reason: "recheck_limit" },
+      t2: { reason: "not_rechecked", detail: "spend_cap" },
+    });
+    // No recheck built: nothing it planned didn't run.
+    const none = new Map<string, FindingBlocker>([["kept", { reason: "recheck_limit" }]]);
+    recheckNotRun(none, undefined, "plan");
+    expect(none.get("kept")).toEqual({ reason: "recheck_limit" });
   });
 });
 
@@ -506,12 +543,14 @@ describe("partake-app#282: findings on generated files, fixed in another package
     changedSinceRaised: string[],
     changedSinceLast: string[],
     sinceSha: string = FIXED_AT,
+    blockers?: Map<string, FindingBlocker>,
   ) =>
     recheckJob({
       repo: fakeRepo(changedSinceRaised, changedSinceLast) as unknown as Parameters<
         typeof recheckJob
       >[0]["repo"],
       records,
+      ...(blockers === undefined ? {} : { blockers }),
       skip: new Set(),
       sinceSha,
       headSha: HEAD,
@@ -645,6 +684,95 @@ describe("partake-app#282: findings on generated files, fixed in another package
     expect(
       await job([claim(onTypes), claim(onSpec)], ["README.md"], ["README.md"]),
     ).toBeUndefined();
+  });
+
+  // NIC-1202: each stuck finding says why, from the run that considered it.
+  describe("why they're still open (NIC-1202)", () => {
+    it("says the unclaimed pair can't be rechecked, and why each", async () => {
+      const blockers = new Map<string, FindingBlocker>();
+      expect(await job([onTypes, onSpec], since, last, FIXED_AT, blockers)).toBeUndefined();
+      expect(Object.fromEntries(blockers)).toEqual({
+        // On the old side: only a fix claim gets it checked again.
+        "4435809a": { reason: "not_rechecked", detail: "old_side" },
+        // Only the README changed since the last review.
+        "4d7098c6": { reason: "no_related_change" },
+      });
+    });
+
+    it("leaves the claimed pair's reason to their verdicts, which say what each lacks", async () => {
+      const blockers = new Map<string, FindingBlocker>();
+      const recheck = await job([claim(onTypes), claim(onSpec)], since, last, FIXED_AT, blockers);
+      expect(blockers.size).toBe(0);
+      const skipped = new Set([GENERATED, SPEC]);
+      const blockersFor = (reasons: [string, string]) =>
+        Object.fromEntries(
+          recheckBlockers(
+            { targets: recheck?.targets ?? [] },
+            reasons.map((reason, i) => ({ id: `F${i + 1}`, confirmed: false, reason })),
+            { reraised: new Set(), closed: new Set(), skipped },
+          ),
+        );
+      // "Gone", naming no changed file: neither can close.
+      expect(blockersFor(["The types match the API now.", "Both fields are optional."])).toEqual({
+        "4435809a": { reason: "fix_not_named", detail: "old_side" },
+        "4d7098c6": { reason: "fix_not_named", detail: "claim" },
+      });
+      // Naming the regenerated files names no fix: they're skipped, never where one is named.
+      expect(blockersFor([`Regenerated in ${GENERATED}.`, `Re-exported in ${SPEC}.`])).toEqual({
+        "4435809a": { reason: "fix_not_named", detail: "old_side" },
+        "4d7098c6": { reason: "fix_not_named", detail: "claim" },
+      });
+      // Still there, and no verdict at all.
+      expect(
+        Object.fromEntries(
+          recheckBlockers(
+            { targets: recheck?.targets ?? [] },
+            [{ id: "F1", confirmed: true, reason: "startTime is still required." }],
+            { reraised: new Set(), closed: new Set(), skipped },
+          ),
+        ),
+      ).toEqual({
+        "4435809a": { reason: "still_present", detail: "recheck" },
+        "4d7098c6": { reason: "recheck_failed" },
+      });
+      // A closed one gets none; a batch that gave no verdicts says so for every one.
+      expect(
+        Object.fromEntries(
+          recheckBlockers({ targets: recheck?.targets ?? [] }, undefined, {
+            reraised: new Set(["fp-4d7098c6"]),
+            closed: new Set(["4435809a"]),
+            skipped,
+          }),
+        ),
+      ).toEqual({ "4d7098c6": { reason: "still_present", detail: "reraised" } });
+    });
+
+    it("says a claim past the recheck limit waits for the next run", async () => {
+      const blockers = new Map<string, FindingBlocker>();
+      const recheck = await recheckJob({
+        repo: fakeRepo(since, last) as unknown as Parameters<typeof recheckJob>[0]["repo"],
+        records: [claim(onTypes), claim(onSpec)],
+        skip: new Set(),
+        sinceSha: FIXED_AT,
+        headSha: HEAD,
+        baseSha: BASE,
+        index: 0,
+        limit: 1,
+        blockers,
+        log: () => {},
+      });
+      expect(recheck?.targets.map((target) => target.findingId)).toEqual(["4435809a"]);
+      expect(Object.fromEntries(blockers)).toEqual({ "4d7098c6": { reason: "recheck_limit" } });
+      // The job says which its limit kept out, should it not run after all.
+      expect(recheck?.pastLimit).toEqual(["4d7098c6"]);
+    });
+
+    it("keeps the reason a claim's check at this head gave, when it isn't taken again", async () => {
+      const blockers = new Map<string, FindingBlocker>();
+      const checked = { ...claim(onSpec), fixClaimCheckedSha: HEAD };
+      expect(await job([checked], since, last, FIXED_AT, blockers)).toBeUndefined();
+      expect(blockers.has("4d7098c6")).toBe(false);
+    });
   });
 
   it("isn't checked again at a head it was already checked at", async () => {
@@ -914,6 +1042,262 @@ describe("claimed findings (NIC-1201)", () => {
     raisedAtSha: RAISED,
     fixClaimedAt: claimed,
   });
+
+  // NIC-1202: why each one this run considered and didn't take can't close yet.
+  describe("why they're still open (NIC-1202)", () => {
+    const considered = async (
+      records: FindingRecord[],
+      options: Parameters<typeof fakeRepo>[0] = {},
+      limit?: number,
+      mode?: "incremental" | "full",
+    ) => {
+      const blockers = new Map<string, FindingBlocker>();
+      const job = await recheckJob({
+        repo: fakeRepo(options).repo,
+        records,
+        skip: new Set(),
+        sinceSha: LAST,
+        headSha: HEAD,
+        baseSha: BASE,
+        index: 0,
+        ...(limit === undefined ? {} : { limit }),
+        ...(mode === undefined ? {} : { mode }),
+        blockers,
+        log: () => {},
+      });
+      return { job, blockers: Object.fromEntries(blockers) };
+    };
+    // Open on the handler: the route next to it changed since it was raised, not since the
+    // last review (only the theme did).
+    const handlerFinding = record({
+      id: "w1",
+      fingerprint: "fp-w1",
+      severity: "should_fix",
+      path: HANDLER,
+      line: 1,
+      raisedAtSha: RAISED,
+    });
+
+    it("says nothing related changed since the last review", async () => {
+      expect(await considered([handlerFinding])).toEqual({
+        job: undefined,
+        blockers: { w1: { reason: "no_related_change" } },
+      });
+    });
+
+    it("checks one the limit kept out last run first, by the change since it was raised", async () => {
+      const waited = { ...handlerFinding, blocker: { reason: "recheck_limit" as const } };
+      const { job, blockers } = await considered([waited]);
+      expect(job?.targets.map((target) => target.findingId)).toEqual(["w1"]);
+      expect(job?.targets[0]?.related).toEqual([ROUTE, HANDLER]);
+      expect(job?.prompt).toContain(`# What changed since F1 was raised (${RAISED}..${HEAD})`);
+      expect(blockers).toEqual({});
+      // Ahead of an open blocking finding the new commits touched, which waits instead.
+      const blocking = record({
+        id: "b1",
+        fingerprint: "fp-b1",
+        path: ROUTE,
+        line: 2,
+        raisedAtSha: RAISED,
+      });
+      const capped = await considered([blocking, waited], { sinceLast: [ROUTE] }, 1);
+      expect(capped.job?.targets.map((target) => target.findingId)).toEqual(["w1"]);
+      expect(capped.blockers).toEqual({ b1: { reason: "recheck_limit" } });
+    });
+
+    it("checks a waited one against the merge base once a rebase took its commit", async () => {
+      const waited = { ...handlerFinding, blocker: { reason: "recheck_limit" as const } };
+      const { job, blockers } = await considered([waited], { inHistory: false });
+      expect(job?.targets.map((target) => target.findingId)).toEqual(["w1"]);
+      // The PR's own files related to it, from its merge base: the change it waited with.
+      expect(job?.targets[0]?.related).toEqual([ROUTE, HANDLER]);
+      expect(job?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
+      expect(blockers).toEqual({});
+      // A protected one can't be dated against the merge base. On an incremental run it can still
+      // close on a related fix since the last review, so it says nothing changed, as any would.
+      const guarded = { ...waited, ruleCategory: "authz" };
+      expect((await considered([guarded], { inHistory: false })).blockers).toEqual({
+        w1: { reason: "no_related_change" },
+      });
+    });
+
+    // Round 2: history_gone only on a full review, only when the commit is known gone, and never
+    // over a held claim's own reason.
+    describe("a protected waited one whose commit isn't in head's history", () => {
+      const guarded = {
+        ...handlerFinding,
+        ruleCategory: "authz",
+        blocker: { reason: "recheck_limit" as const },
+      };
+      // Nothing related changed since it was raised, so a full review doesn't take it.
+      const quiet = { sinceRaised: [UNRELATED] };
+
+      it("says history_gone on a full review when the commit is known gone", async () => {
+        const { blockers } = await considered(
+          [guarded],
+          { ...quiet, inHistory: false },
+          10,
+          "full",
+        );
+        expect(blockers).toEqual({ w1: { reason: "history_gone" } });
+      });
+
+      // Partake 2: recheck_limit only when the limit kept it out this run, or it would promise
+      // the front of the next run for ever.
+      it("says the history couldn't be read when git couldn't say where the commit is", async () => {
+        for (const failure of [{ inHistory: "error" as const }, { fetchFails: true }]) {
+          const { blockers } = await considered([guarded], { ...quiet, ...failure }, 10, "full");
+          expect(blockers).toEqual({ w1: { reason: "not_rechecked", detail: "unreadable" } });
+        }
+      });
+
+      // Partake 1: a commit that's simply not here (force-pushed away) is gone, not unread.
+      it("says history_gone for a commit that isn't here at all", async () => {
+        const { blockers } = await considered(
+          [guarded],
+          { ...quiet, inHistory: "missing" },
+          10,
+          "full",
+        );
+        expect(blockers).toEqual({ w1: { reason: "history_gone" } });
+        // Incremental: the usual rules.
+        expect((await considered([guarded], { inHistory: "missing" })).blockers).toEqual({
+          w1: { reason: "no_related_change" },
+        });
+      });
+
+      it("keeps a held claim's commit_not_in_history", async () => {
+        const claim = {
+          ...rightClaim,
+          ruleCategory: "authz",
+          blocker: { reason: "recheck_limit" as const },
+        };
+        const { blockers } = await considered([claim], { ...quiet, inHistory: false }, 10, "full");
+        expect(blockers).toEqual({
+          c1: { reason: "claim_unverifiable", detail: "commit_not_in_history" },
+        });
+      });
+    });
+
+    it("says a full-review target whose history couldn't be read can't close yet", async () => {
+      const guard = record({
+        id: "p2",
+        fingerprint: "fp-p2",
+        ruleCategory: "authz",
+        path: ROUTE,
+        line: 2,
+        raisedAtSha: RAISED,
+      });
+      const { job } = await considered([guard], { inHistory: "error" }, 10, "full");
+      expect(job?.targets).toMatchObject([{ findingId: "p2", related: [], historyUnknown: true }]);
+      expect(job?.targets[0]?.historyGone).toBeUndefined();
+      // A commit that isn't here at all is gone for good.
+      const missing = await considered([guard], { inHistory: "missing" }, 10, "full");
+      expect(missing.job?.targets).toMatchObject([{ findingId: "p2", historyGone: true }]);
+      expect(missing.job?.targets[0]?.historyUnknown).toBeUndefined();
+      const blockers = recheckBlockers(
+        { targets: job?.targets ?? [] },
+        [{ id: "F1", confirmed: false, reason: `Fixed in ${HANDLER}.` }],
+        { reraised: new Set(), closed: new Set(), skipped: new Set() },
+      );
+      expect(Object.fromEntries(blockers)).toEqual({
+        p2: { reason: "not_rechecked", detail: "unreadable" },
+      });
+    });
+
+    // Partake 8: with no plan to say what closes, a "gone" verdict wasn't applied.
+    it("says a fix wasn't applied when no plan decided what closes", () => {
+      const target = { ...entry({ findingId: "u1" }), related: ["src/pay/fix.ts"] };
+      const gone = [{ id: "F1", confirmed: false, reason: "Fixed in src/pay/fix.ts." }];
+      const context = {
+        reraised: new Set<string>(),
+        closed: new Set<string>(),
+        skipped: new Set<string>(),
+      };
+      expect(
+        recheckBlockers({ targets: [target] }, gone, { ...context, decided: false }).get("u1"),
+      ).toEqual({ reason: "fix_not_applied" });
+      expect(recheckBlockers({ targets: [target] }, gone, context).get("u1")).toEqual({
+        reason: "fix_not_reviewed",
+      });
+    });
+
+    // Partake: a build that cut some and then gave up ran no recheck, so its cuts wait on nothing.
+    it("doesn't leave recheck_limit on those it cut when it then can't build a recheck", async () => {
+      const route = record({ id: "r1", fingerprint: "fp-r1", path: ROUTE, line: 2 });
+      const handler = { ...handlerFinding, raisedAtSha: RAISED };
+      // Neither finding's commit is in head's history, and the merge base can't be read: no
+      // commit to measure the full review's change from.
+      const { job, blockers } = await considered(
+        [record({ ...route, raisedAtSha: RAISED }), handler],
+        { inHistory: false, mergeBaseFails: true },
+        1,
+        "full",
+      );
+      expect(job).toBeUndefined();
+      expect(Object.values(blockers)).toEqual([
+        { reason: "not_rechecked", detail: "unreadable" },
+        { reason: "not_rechecked", detail: "unreadable" },
+      ]);
+    });
+
+    it("says a protected one on a full review can't close once its commit is gone", async () => {
+      const guard = record({
+        id: "p1",
+        fingerprint: "fp-p1",
+        ruleCategory: "authz",
+        path: ROUTE,
+        line: 2,
+        raisedAtSha: RAISED,
+      });
+      const job = await recheckJob({
+        repo: fakeRepo({ inHistory: false }).repo,
+        records: [guard],
+        skip: new Set(),
+        sinceSha: LAST,
+        headSha: HEAD,
+        baseSha: BASE,
+        index: 0,
+        mode: "full",
+        log: () => {},
+      });
+      expect(job?.targets).toMatchObject([{ findingId: "p1", related: [], historyGone: true }]);
+      // "Put the fix in a related file" could never help: no file counts for it.
+      const blockers = recheckBlockers(
+        { targets: job?.targets ?? [] },
+        [{ id: "F1", confirmed: false, reason: `Fixed in ${HANDLER}.` }],
+        { reraised: new Set(), closed: new Set(), skipped: new Set() },
+      );
+      expect(Object.fromEntries(blockers)).toEqual({ p1: { reason: "history_gone" } });
+    });
+
+    it("says a protected claim waits for a head with its commit", async () => {
+      expect((await considered([removedCheck], { inHistory: false })).blockers).toEqual({
+        authz1: { reason: "claim_unverifiable", detail: "commit_not_in_history" },
+      });
+    });
+
+    it("says a claim waits for its merge base to be read", async () => {
+      const { job, blockers } = await considered([rightClaim], {
+        inHistory: "missing",
+        mergeBaseFails: true,
+      });
+      expect(job).toBeUndefined();
+      expect(blockers).toEqual({
+        c1: { reason: "claim_unverifiable", detail: "merge_base_unread" },
+      });
+    });
+
+    it("says why a nit and a finding with no place at head aren't taken", async () => {
+      const nit = record({ id: "n1", fingerprint: "fp-n1", severity: "nit", path: ROUTE, line: 2 });
+      const unplaced = record({ id: "x1", fingerprint: "fp-x1", path: "apps/gone.ts", line: 2 });
+      expect((await considered([nit, unplaced], { sinceLast: [ROUTE] })).blockers).toEqual({
+        n1: { reason: "not_rechecked", detail: "nit" },
+        x1: { reason: "not_rechecked", detail: "unplaced" },
+      });
+    });
+  });
+
   /** Closes by the post step's rules: the handler was read this run, the route wasn't. */
   const closes = (job: Awaited<ReturnType<typeof run>>, reason: string) =>
     recheckOutcome(job ?? { targets: [] }, [{ id: "F1", confirmed: false, reason }], {

@@ -1,5 +1,6 @@
 import {
   agentFindingsMarkdown,
+  blockerText,
   countsNote,
   decisionCounts,
   decisionLine,
@@ -451,6 +452,8 @@ async function renderFindings(
     // As the API records it: the claim is now this person's.
     finding.fixClaimedAt = new Date().toISOString();
     finding.fixClaimedBy = login;
+    // No run has looked at this claim yet (NIC-1202): the API gives no reason until one has.
+    delete finding.blocker;
   };
   const copied = el("div", { role: "status", class: "muted" });
   let heading = "Open findings";
@@ -505,10 +508,24 @@ async function renderFindings(
           ["Severity", "Pull request", "Where", "Finding", "Raised by", ""],
           findings.map((finding) => {
             const said = answerState(finding);
+            // Why it can't close yet, and who can unblock it (NIC-1202): the CLI's words.
+            const blocker =
+              finding.blocker === undefined ? undefined : blockerText(finding.blocker);
             const state = el(
               "div",
               {},
               said === undefined ? undefined : el("p", { class: "muted" }, said),
+              blocker === undefined
+                ? undefined
+                : el(
+                    "p",
+                    { class: "blocker" },
+                    el("strong", {}, "Still open: "),
+                    blocker.why,
+                    " ",
+                    el("strong", {}, "Who can unblock it: "),
+                    blocker.unblock,
+                  ),
             );
             return [
               el("span", { class: `sev-${finding.severity}` }, severityLabel(finding.severity)),

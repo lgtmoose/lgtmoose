@@ -55,6 +55,8 @@ async function finding(
     startLine?: number;
     status?: "open" | "declined";
     source?: "self" | "bot";
+    fixClaimedAt?: Date;
+    fixClaimCheckedSha?: string;
   } = {},
 ) {
   const [row] = await db
@@ -74,6 +76,8 @@ async function finding(
       source: options.source ?? "self",
       status: options.status ?? "open",
       githubCommentId: commentId,
+      fixClaimedAt: options.fixClaimedAt ?? null,
+      fixClaimCheckedSha: options.fixClaimCheckedSha ?? null,
     })
     .returning({ id: findings.id });
   if (row === undefined) throw new Error("no finding");
@@ -140,6 +144,46 @@ describe("drizzleConversationStore", () => {
         githubCommentId: 9001,
       }),
     ]);
+  });
+
+  // NIC-1202: a held `ignore` by the PR's author is the open finding's reason it can't close yet.
+  it("records a held decline on an open finding only", async () => {
+    const id = await pull(1202);
+    const open = await finding(id, 821);
+    const closed = await finding(id, 822, { status: "declined" });
+    // Marked fixed and waiting for a recheck: that's its state, not the author's decline.
+    const claimed = await finding(id, 823, { fixClaimedAt: new Date("2026-11-28T10:00:00Z") });
+    // A claim a recheck already checked at its head isn't waiting: the decline is its reason.
+    const checked = await finding(id, 824, {
+      fixClaimedAt: new Date("2026-11-28T10:00:00Z"),
+      fixClaimCheckedSha: "c".repeat(40),
+    });
+    // Checked at an older head: a push since makes it waiting for a recheck again.
+    const stale = await finding(id, 825, {
+      fixClaimedAt: new Date("2026-11-28T10:00:00Z"),
+      fixClaimCheckedSha: "b".repeat(40),
+    });
+    for (const findingId of [open, closed, claimed, checked, stale]) {
+      await store.heldDecline?.(
+        findingId,
+        { reason: "needs_other_decline", detail: "protected" },
+        "c".repeat(40),
+      );
+    }
+    const rows = await db
+      .select({ id: findings.id, blocker: findings.blocker, detail: findings.blockerDetail })
+      .from(findings)
+      .where(eq(findings.pullRequestId, id));
+    expect(rows.find((row) => row.id === open)).toMatchObject({
+      blocker: "needs_other_decline",
+      detail: "protected",
+    });
+    expect(rows.find((row) => row.id === closed)).toMatchObject({ blocker: null });
+    expect(rows.find((row) => row.id === claimed)).toMatchObject({ blocker: null });
+    expect(rows.find((row) => row.id === checked)).toMatchObject({
+      blocker: "needs_other_decline",
+    });
+    expect(rows.find((row) => row.id === stale)).toMatchObject({ blocker: null });
   });
 
   it("says whether a head was reviewed", async () => {

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { MAX_DECLINE_REASON, agentFindingsMarkdown as cliMarkdown } from "@lgtmoose/core";
 import {
   agentFindingsMarkdown as browserMarkdown,
+  blockerText,
   type AgentFinding,
 } from "@lgtmoose/core/agent-markdown";
 import { describe, expect, it } from "vitest";
@@ -249,6 +250,33 @@ describe("numbers and refusals", () => {
     expect(answerState({ fixClaimedAt: "2026-11-23T10:00:00.000Z" })).toBe(
       "Fixed: waiting for recheck",
     );
+  });
+
+  // NIC-1202: a run looked at the claim, and its reason says what it waits for.
+  it("says who said it's fixed, without the wait, once a run has given its reason", () => {
+    const blocker = { reason: "fix_not_named" as const, detail: "claim" };
+    expect(
+      answerState({ fixClaimedAt: "2026-11-23T10:00:00.000Z", fixClaimedBy: "octocat", blocker }),
+    ).toBe("Fixed by octocat");
+    expect(answerState({ fixClaimedAt: "2026-11-23T10:00:00.000Z", blocker })).toBe("Marked fixed");
+    expect(answerState({ blocker })).toBeUndefined();
+  });
+
+  it("shows the same reason as the CLI's markdown", () => {
+    const blocker = { reason: "recheck_limit" as const };
+    const finding: AgentFinding = {
+      id: "0b61857d-3dc4-43e5-9bb2-6eafd3446db7",
+      repo: "acme/app",
+      number: 7,
+      severity: "blocking",
+      ruleCategory: "correctness",
+      title: "t",
+      body: "b",
+      blocker,
+    };
+    const md = browserMarkdown({ repo: "acme/app", number: 7, findings: [finding] });
+    expect(md).toContain(`- Still open: ${blockerText(blocker).why}`);
+    expect(md).toBe(cliMarkdown({ repo: "acme/app", number: 7, findings: [finding] }));
   });
 
   it("says why a learning wasn't changed", () => {

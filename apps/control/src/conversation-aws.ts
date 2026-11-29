@@ -305,6 +305,29 @@ export function drizzleConversationStore(
         return true;
       });
     },
+    async heldDecline(findingId, blocker, headSha) {
+      // NIC-1202: only while it's open or outdated; the next run keeps it unless it knows better.
+      await db
+        .update(findings)
+        .set({
+          blocker: blocker.reason,
+          blockerDetail: blocker.detail ?? null,
+          // No run's head: a person said this, between runs. On the database's clock, as a run's
+          // read time and a fix claim are, so a run that read the findings earlier leaves it.
+          blockerSha: null,
+          blockerAt: sql`now()`,
+        })
+        .where(
+          and(
+            eq(findings.id, findingId),
+            inArray(findings.status, ["open", "outdated"]),
+            // Marked fixed and waiting for a recheck: that's what it shows, not this. One a
+            // recheck already checked at the PR's head now isn't waiting, and the decline is its
+            // reason; checked at an older head, a recheck takes it again.
+            or(isNull(findings.fixClaimedAt), eq(findings.fixClaimCheckedSha, headSha)),
+          ),
+        );
+    },
     async declineReason(findingId) {
       const [row] = await db
         .select({

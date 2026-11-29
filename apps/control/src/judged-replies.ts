@@ -8,7 +8,7 @@ import {
   type ReplyStore,
 } from "./replies.js";
 import type { AuthorDecline } from "./author-decline.js";
-import type { Permission } from "./thread-policy.js";
+import { authorDeclineDetail, type Permission } from "./thread-policy.js";
 
 /**
  * The post step's two halves of acting on judged replies (`decideReply` has the policy):
@@ -68,6 +68,18 @@ export const replyWritesSchema = z.object({
     .optional(),
   fixed: z
     .array(z.object({ findingId: z.string(), commentId: z.number().int().positive() }))
+    .optional(),
+  /**
+   * Findings the PR's author declined in a reply that didn't count (NIC-1202), and which rule
+   * held it: their reason they can't close yet. Left out by runs before it.
+   */
+  authorDeclined: z
+    .array(
+      z.object({
+        findingId: z.string(),
+        detail: z.enum(["blocking", "protected", "no_write_access"]),
+      }),
+    )
     .optional(),
 });
 
@@ -190,6 +202,14 @@ export async function settleReplies(
           (result.rejected ??= []).push({ findingId: finding.id, commentId: reply.commentId });
         }
       }
+    }
+    // The PR's author declined it and that didn't count (NIC-1202): it needs someone else's.
+    const detail =
+      action.declineHeld === undefined
+        ? undefined
+        : authorDeclineDetail(finding.ruleCategory, action.declineHeld);
+    if (detail !== undefined) {
+      (result.authorDeclined ??= []).push({ findingId: finding.id, detail });
     }
     const resolve = changed && action.resolveThread && threadId !== undefined;
     const reply_ = root === undefined ? undefined : action.reply;

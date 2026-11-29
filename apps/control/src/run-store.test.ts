@@ -634,6 +634,154 @@ describe("drizzleFindingStore", () => {
     ]);
   });
 
+  // NIC-1202: why each open finding can't close yet, as the run that last considered it saw it.
+  it("records why open findings can't close yet, by fingerprint, and reads it back", async () => {
+    const run = await start("arn:exec:findings:blocker", 1202);
+    await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+      { finding: finding("Waits"), fingerprint: "fpb:a" },
+      { finding: finding("Closed"), fingerprint: "fpb:b" },
+    ]);
+    const [, closed] = await findingStore.trackedFindings(run.pullRequestId);
+    await db
+      .update(findings)
+      .set({ status: "declined" })
+      .where(eq(findings.id, closed?.id ?? ""));
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      [
+        { fingerprint: "fpb:a", blocker: { reason: "fix_not_named", detail: "claim" } },
+        // Closed meanwhile: left as it is.
+        { fingerprint: "fpb:b", blocker: { reason: "recheck_limit" } },
+      ],
+      sha("2"),
+      new Date().toISOString(),
+    );
+    expect(await findingStore.trackedFindings(run.pullRequestId)).toMatchObject([
+      { fingerprint: "fpb:a", blocker: { reason: "fix_not_named", detail: "claim" } },
+    ]);
+    const rows = await db
+      .select({
+        fingerprint: findings.fingerprint,
+        blocker: findings.blocker,
+        sha: findings.blockerSha,
+        at: findings.blockerAt,
+      })
+      .from(findings)
+      .where(eq(findings.pullRequestId, run.pullRequestId))
+      .orderBy(findings.fingerprint);
+    expect(rows.map(({ at, ...row }) => ({ ...row, at: at instanceof Date }))).toEqual([
+      { fingerprint: "fpb:a", blocker: "fix_not_named", sha: sha("2"), at: true },
+      { fingerprint: "fpb:b", blocker: null, sha: null, at: false },
+    ]);
+    // A later run's reason replaces it, detail and all.
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      [{ fingerprint: "fpb:a", blocker: { reason: "still_present" } }],
+      sha("3"),
+      new Date().toISOString(),
+    );
+    const [again] = await findingStore.trackedFindings(run.pullRequestId);
+    expect(again?.blocker).toEqual({ reason: "still_present" });
+    expect(again).toMatchObject({ blockerSha: sha("3"), blockerAt: expect.any(String) });
+    // A person's decline said once is saved with no run's head, so later runs carry it.
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      [
+        {
+          fingerprint: "fpb:a",
+          blocker: { reason: "needs_other_decline", detail: "blocking" },
+          headless: true,
+        },
+      ],
+      sha("4"),
+      new Date().toISOString(),
+    );
+    const [held] = await findingStore.trackedFindings(run.pullRequestId);
+    expect(held?.blocker).toEqual({ reason: "needs_other_decline", detail: "blocking" });
+    expect(held?.blockerSha).toBeUndefined();
+  });
+
+  it("stamps a run's reasons with when it read the findings, and leaves newer answers", async () => {
+    const run = await start("arn:exec:findings:blocker-at", 1203);
+    await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+      { finding: finding("Plain"), fingerprint: "fpt:plain" },
+      { finding: finding("Claimed"), fingerprint: "fpt:claimed" },
+      { finding: finding("Held"), fingerprint: "fpt:held" },
+    ]);
+    // The run read them at `readAt`, by the database's clock.
+    const readAt = await findingStore.clock?.();
+    if (readAt === undefined) throw new Error("no clock");
+    const after = new Date(new Date(readAt).getTime() + 60_000);
+    // Meanwhile someone marked one fixed, and `ignore` recorded another's reason.
+    await db
+      .update(findings)
+      .set({ fixClaimedAt: after })
+      .where(eq(findings.fingerprint, "fpt:claimed"));
+    await db
+      .update(findings)
+      .set({ blocker: "needs_other_decline", blockerDetail: "blocking", blockerAt: after })
+      .where(eq(findings.fingerprint, "fpt:held"));
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      ["fpt:plain", "fpt:claimed", "fpt:held"].map((fingerprint) => ({
+        fingerprint,
+        blocker: { reason: "no_related_change" as const },
+      })),
+      sha("2"),
+      readAt,
+    );
+    const rows = await db
+      .select({
+        fingerprint: findings.fingerprint,
+        blocker: findings.blocker,
+        at: findings.blockerAt,
+      })
+      .from(findings)
+      .where(eq(findings.pullRequestId, run.pullRequestId))
+      .orderBy(findings.fingerprint);
+    expect(rows).toEqual([
+      { fingerprint: "fpt:claimed", blocker: null, at: null },
+      { fingerprint: "fpt:held", blocker: "needs_other_decline", at: after },
+      { fingerprint: "fpt:plain", blocker: "no_related_change", at: new Date(readAt) },
+    ]);
+  });
+
+  // Round 2: the database's clock has microseconds; a claim is kept to the millisecond. One in
+  // the same millisecond as the read may have come after it, so it counts as newer.
+  it("compares a claim with the read time at the database's precision", async () => {
+    const run = await start("arn:exec:findings:blocker-precision", 1204);
+    await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+      { finding: finding("Same ms"), fingerprint: "fpp:same" },
+      { finding: finding("Before"), fingerprint: "fpp:before" },
+    ]);
+    const readAt = await findingStore.clock?.();
+    if (readAt === undefined) throw new Error("no clock");
+    // Kept to the microsecond, not cut to a JavaScript Date's millisecond.
+    expect(readAt).toMatch(/\.\d{6}Z$/);
+    await db.execute(
+      sql`update findings set fix_claimed_at = date_trunc('milliseconds', ${readAt}::timestamptz) where fingerprint = 'fpp:same'`,
+    );
+    await db.execute(
+      sql`update findings set fix_claimed_at = date_trunc('milliseconds', ${readAt}::timestamptz) - interval '1 millisecond' where fingerprint = 'fpp:before'`,
+    );
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      ["fpp:same", "fpp:before"].map((fingerprint) => ({
+        fingerprint,
+        blocker: { reason: "no_related_change" as const },
+      })),
+      sha("2"),
+      readAt,
+    );
+    const rows = await db.execute(
+      sql`select fingerprint, blocker, blocker_at = ${readAt}::timestamptz as exact from findings where pull_request_id = ${run.pullRequestId} order by fingerprint`,
+    );
+    expect(rows.rows).toEqual([
+      { fingerprint: "fpp:before", blocker: "no_related_change", exact: true },
+      { fingerprint: "fpp:same", blocker: null, exact: null },
+    ]);
+  });
+
   it("keeps the comment ID and never lowers severity when a finding is saved again", async () => {
     const run = await start("arn:exec:findings:3", 42);
     const save = (severity: Finding["severity"], githubCommentId?: number) =>

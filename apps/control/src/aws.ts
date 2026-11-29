@@ -6,7 +6,13 @@ import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedroc
 import { S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SendTaskFailureCommand, SendTaskSuccessCommand, SFNClient } from "@aws-sdk/client-sfn";
-import { SEVERITIES, severityRank, type ReviewEvent } from "@lgtmoose/core";
+import {
+  SEVERITIES,
+  readBlocker,
+  severityRank,
+  type FindingBlocker,
+  type ReviewEvent,
+} from "@lgtmoose/core";
 import {
   filesReviewed,
   findingEvents,
@@ -543,6 +549,14 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
 /** Rows per insert, to stay well under Postgres's limit on bound parameters. */
 const INSERT_CHUNK = 500;
 
+/** A row's stored reason it can't close yet (NIC-1202), when it has one this version reads. */
+function blockerOf(row: { blocker: string | null; blockerDetail: string | null }): {
+  blocker?: FindingBlocker;
+} {
+  const blocker = readBlocker(row.blocker, row.blockerDetail);
+  return blocker === undefined ? {} : { blocker };
+}
+
 /** Our own findings in `findings`, with a `finding_events` row for each change. */
 export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()): FindingStore {
   return {
@@ -622,9 +636,61 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                   ? {}
                   : { fixClaimCheckedSha: row.fixClaimCheckedSha }),
                 ...(row.unpostedShadow === true ? { unpostedShadow: true } : {}),
+                ...blockerOf(row),
+                ...(row.blocker === null || row.blockerSha === null
+                  ? {}
+                  : { blockerSha: row.blockerSha }),
+                ...(row.blocker === null || row.blockerAt === null
+                  ? {}
+                  : { blockerAt: row.blockerAt.toISOString() }),
               },
             ],
       );
+    },
+    async setBlockers(pullRequestId, blockers, sha, asOf) {
+      // NIC-1202: one update per reason and detail, each by fingerprint, open or outdated only,
+      // stamped when the run read them. One marked fixed or given a reason since keeps what it
+      // has: the run never saw that.
+      // At the database's precision: never through a JavaScript Date, which keeps milliseconds.
+      const at = sql`${asOf}::timestamptz`;
+      const groups = Map.groupBy(
+        blockers,
+        ({ blocker, headless }) =>
+          `${blocker.reason}\u0000${blocker.detail ?? ""}\u0000${headless === true}`,
+      );
+      for (const group of groups.values()) {
+        const [{ blocker, headless }] = group as [(typeof group)[number]];
+        await db
+          .update(findings)
+          .set({
+            blocker: blocker.reason,
+            blockerDetail: blocker.detail ?? null,
+            // A person's decline said once: no run's head, so later runs carry it.
+            blockerSha: headless === true ? null : sha,
+            blockerAt: at,
+          })
+          .where(
+            and(
+              eq(findings.pullRequestId, pullRequestId),
+              eq(findings.source, "self"),
+              inArray(findings.status, ["open", "outdated"]),
+              inArray(
+                findings.fingerprint,
+                group.map((entry) => entry.fingerprint),
+              ),
+              // A claim is kept to the millisecond: one in the read's millisecond may have come
+              // after the read, so it counts as newer. A reason is compared exactly.
+              sql`coalesce(${findings.fixClaimedAt} < date_trunc('milliseconds', ${at}), true) and coalesce(${findings.blockerAt} <= ${at}, true)`,
+            ),
+          );
+      }
+    },
+    async clock() {
+      // ISO, to the microsecond, in UTC: what JavaScript and Postgres both read.
+      const result = (await db.execute(
+        sql`select to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at`,
+      )) as unknown as { rows: { at: unknown }[] };
+      return String(result.rows[0]?.at);
     },
     async saveFindings(pullRequestId, runId, headSha, posted) {
       if (posted.length === 0) return;

@@ -85,6 +85,50 @@ const DECISION = {
   finishedAt: "2026-11-23T10:00:00.000Z",
 };
 
+describe("lgtmoose findings: why each is still open (NIC-1202)", () => {
+  const blocker = { reason: "fix_not_named", detail: "claim" };
+  const why =
+    "The recheck says it's fixed, but didn't name the changed file that holds the fix, which a finding marked fixed needs to close when its own file didn't change.";
+
+  it("says why and who can unblock it in md, text and json", async () => {
+    const claimed = { ...finding, fixClaimedAt: "2026-11-23T10:00:00.000Z", blocker };
+    const { deps: d } = deps({ reply: { body: { findings: [claimed] } } });
+    const md = await run(["findings", "acme/app#232"], { findingsDeps: async () => d });
+    expect(md.stdout).toContain(`- Still open: ${why}`);
+    expect(md.stdout).toContain("- Who can unblock it: Whoever can push");
+    // Its reason says what it waits for, not "the next review".
+    expect(md.stdout).not.toContain("waiting for the next review");
+    const text = await run(["findings", "acme/app#232", "--format", "text"], {
+      findingsDeps: async () => d,
+    });
+    expect(text.stdout).toContain(`\n    Still open: ${why}`);
+    expect(text.stdout).toContain("\n    Who can unblock it: Whoever can push");
+    expect(text.stdout).not.toContain("waiting for recheck");
+    // Still says it was marked fixed, and by whom.
+    expect(text.stdout).toContain("Quantity drops the note (marked fixed)");
+    const by = deps({
+      reply: { body: { findings: [{ ...claimed, fixClaimedBy: "nick" }] } },
+    }).deps;
+    const named = await run(["findings", "acme/app#232", "--format", "text"], {
+      findingsDeps: async () => by,
+    });
+    expect(named.stdout).toContain("Quantity drops the note (marked fixed by nick)");
+    const json = await run(["findings", "acme/app#232", "--format", "json"], {
+      findingsDeps: async () => d,
+    });
+    expect(JSON.parse(json.stdout)).toMatchObject({ findings: [{ id: ID, blocker }] });
+  });
+
+  it("says a claim no run has looked at yet waits for the next recheck", async () => {
+    const claimed = { ...finding, fixClaimedAt: "2026-11-23T10:00:00.000Z" };
+    const { deps: d } = deps({ reply: { body: { findings: [claimed] } } });
+    const text = await run(["findings", "acme/app#232", "--format", "text"], {
+      findingsDeps: async () => d,
+    });
+    expect(text.stdout).toContain("(fixed: waiting for recheck)");
+  });
+});
+
 describe("lgtmoose findings: the PR's decision (NIC-1145)", () => {
   it("starts every format with the PR's latest decision", async () => {
     const { deps: d } = deps({ reply: { body: { findings: [finding], decision: DECISION } } });

@@ -159,6 +159,61 @@ describe("drizzleDashboardStore", () => {
     expect(await store.openFindings([], 10)).toEqual([]);
   });
 
+  // NIC-1202: why each can't close yet, as the run that last considered it recorded.
+  it("gives each finding's reason it can't close yet, unless a fix claim came after it", async () => {
+    const [first] = await store.openFindings(["acme/api"], 10);
+    const id = first?.id ?? "";
+    expect(first?.blocker).toBeUndefined();
+    const at = new Date("2026-11-28T10:00:00Z");
+    await db
+      .update(findings)
+      .set({
+        blocker: "fix_not_named",
+        blockerDetail: "claim",
+        blockerSha: "c".repeat(40),
+        blockerAt: at,
+      })
+      .where(eq(findings.id, id));
+    try {
+      const listed = async () =>
+        (await store.openFindings(["acme/api"], 10)).find((row) => row.id === id);
+      expect((await listed())?.blocker).toEqual({ reason: "fix_not_named", detail: "claim" });
+      // Claimed before the run that recorded it: the reason stands.
+      await db
+        .update(findings)
+        .set({ fixClaimedAt: new Date(at.getTime() - 1000) })
+        .where(eq(findings.id, id));
+      expect((await listed())?.blocker).toEqual({ reason: "fix_not_named", detail: "claim" });
+      // Claimed since: no run has looked at the claim yet, so there's no reason to give.
+      await db
+        .update(findings)
+        .set({ fixClaimedAt: new Date(at.getTime() + 1000) })
+        .where(eq(findings.id, id));
+      expect((await listed())?.blocker).toBeUndefined();
+      // In the same millisecond: it may have come after, as `setBlockers` reads it.
+      await db.update(findings).set({ fixClaimedAt: at }).where(eq(findings.id, id));
+      expect((await listed())?.blocker).toBeUndefined();
+      // One this version doesn't know isn't given.
+      await db
+        .update(findings)
+        .set({ fixClaimedAt: null, blocker: "from_the_future" })
+        .where(eq(findings.id, id));
+      expect((await listed())?.blocker).toBeUndefined();
+    } finally {
+      // The fixtures are shared by the tests after this one.
+      await db
+        .update(findings)
+        .set({
+          blocker: null,
+          blockerDetail: null,
+          blockerSha: null,
+          blockerAt: null,
+          fixClaimedAt: null,
+        })
+        .where(eq(findings.id, id));
+    }
+  });
+
   it("says which findings can take a fix claim, by the rule answers use (NIC-1142)", async () => {
     // The fixtures have no side, so no recheck can check them.
     const before = await store.openFindings(["acme/api"], 10);

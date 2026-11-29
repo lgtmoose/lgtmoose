@@ -1193,6 +1193,13 @@ describe("prepareReview and finishReview with earlier runs", () => {
     const report = await finish([], { earlier: [posted] });
     expect(report.decision.event).toBe("REQUEST_CHANGES");
     expect(report.summary).toContain("Loop skips the last item");
+    // NIC-1202: with the run's reasons, its row says why it's still open.
+    const why = await finish([], {
+      earlier: [posted],
+      blockers: new Map([[posted.fingerprint, { reason: "still_present", detail: "recheck" }]]),
+    });
+    expect(why.summary).toContain("| Still open because |");
+    expect(why.summary).toContain("The recheck says the problem is still there.");
   });
 
   it("counts an earlier finding raised again more severely at the higher severity", async () => {

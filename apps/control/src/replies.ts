@@ -190,6 +190,8 @@ export interface ReplyAction {
   replyEvent?: "replied" | "dispute_answered";
   /** A learning to propose, as the person's (it goes through the learnings policy). */
   learning?: string;
+  /** A decline that didn't count, and why (NIC-1202: the finding's reason it can't close yet). */
+  declineHeld?: HeldReason;
   /** For the log. */
   reason: string;
 }
@@ -271,6 +273,7 @@ export async function decideReply(
         reply: declineHeldReply(held, finding.ruleCategory, check),
         replyEvent: "replied",
         reason: `decline held: ${held}`,
+        declineHeld: held,
       };
     }
     case "disputed": {

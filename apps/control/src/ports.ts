@@ -1,6 +1,6 @@
 import type { Carried } from "./job.js";
 import type { Budgets } from "@lgtmoose/config";
-import type { Finding, HoldReason, ReviewEvent } from "@lgtmoose/core";
+import type { Finding, FindingBlocker, HoldReason, ReviewEvent } from "@lgtmoose/core";
 import type { CloneOptions, Repo } from "@lgtmoose/git";
 import type { LearningsForBatch, PullReader, PullTarget } from "@lgtmoose/pipeline";
 import type { Poster, PullRef } from "@lgtmoose/poster";
@@ -129,6 +129,18 @@ export interface FindingRecord {
    * live run retires it (`retireShadowFindings`). Left out when it isn't.
    */
   unpostedShadow?: boolean;
+  /**
+   * Why it couldn't close yet when a run last considered it (NIC-1202). The recheck takes one
+   * that waited on the recheck limit (`recheck_limit`) first. Left out when no run has.
+   */
+  blocker?: FindingBlocker;
+  /**
+   * The head of the run that recorded `blocker`. Left out when a person's held `ignore` did,
+   * between runs, or there's no reason.
+   */
+  blockerSha?: string;
+  /** When `blocker` was said, as an ISO time: a fix claim at or after it makes it stale. */
+  blockerAt?: string;
 }
 
 /** A finding to record, with its inline comment's ID when it was posted inline. */
@@ -231,6 +243,25 @@ export interface FindingStore {
     claims: readonly { findingId: string; fixClaimedAt: string }[],
     headSha: string,
   ): Promise<void>;
+  /**
+   * Records why each of the PR's open or outdated findings can't close yet (NIC-1202), by
+   * fingerprint, as the run at `sha` saw it: what the summary, `lgtmoose findings` and the
+   * dashboard show. Stamped `asOf`, when the run read the findings (`clock`): a finding closed,
+   * marked fixed, or given a reason (a held `ignore`) after that is left as it is. Optional:
+   * without it, none is recorded.
+   */
+  setBlockers?(
+    pullRequestId: string,
+    /** `headless`: a person's decline said once, saved with no run's head (`RunBlocker`). */
+    blockers: readonly { fingerprint: string; blocker: FindingBlocker; headless?: boolean }[],
+    sha: string,
+    asOf: string,
+  ): Promise<void>;
+  /**
+   * The database's time now, as an ISO time (NIC-1202): what a run's reasons are stamped with,
+   * on the clock fix claims are stamped with. Optional: without it, the control task's clock.
+   */
+  clock?(): Promise<string>;
   /** Records that we replied on a finding's thread (`replied` or `dispute_answered`). */
   recordReply?(
     findingId: string,

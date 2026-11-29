@@ -443,6 +443,29 @@ describe("listing a PR's findings with a token", () => {
     expect(body.findings.map((f) => f.id)).toEqual([id]);
   });
 
+  // NIC-1202: the CLI's md, text and json all read this.
+  it("gives each finding's reason it can't close yet, as the last run recorded it", async () => {
+    const id = await finding({
+      blocker: "fix_not_reviewed",
+      blockerDetail: "skipped",
+      blockerSha: "c".repeat(40),
+      blockerAt: NOW,
+    });
+    const response = await handleDashboardRequest(
+      deps,
+      request(
+        "GET",
+        "/api/findings",
+        withToken(READER, { query: { repo: "acme/api", pr: "232" } }),
+      ),
+    );
+    const body = JSON.parse(response.body) as { findings: { id: string; blocker?: unknown }[] };
+    expect(body.findings.find((f) => f.id === id)?.blocker).toEqual({
+      reason: "fix_not_reviewed",
+      detail: "skipped",
+    });
+  });
+
   it("lists ours even when other reviewers' findings fill more than the limit", async () => {
     const ours = await finding({ severity: "nit", fingerprint: "ours" });
     // 201 blocking findings from other reviewers: sorted first, they'd take every row.
