@@ -117,7 +117,14 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         : { eventAt: row.lastEventAt, closed: row.closedAt !== null };
     },
     async advance(repo, number, eventAt, closed) {
-      const values = { lastEventAt: eventAt, closedAt: closed ? eventAt : null };
+      const values = {
+        lastEventAt: eventAt,
+        closedAt: closed ? eventAt : null,
+        // A closed pull request carries no review someone asked for (NIC-1204): its runs stop.
+        ...(closed
+          ? { carriedReview: null, carriedReviewActor: null, carriedReviewRunId: null }
+          : {}),
+      };
       await db
         .insert(pullRequestDispatches)
         .values({ repo: lower(repo), number, ...values })

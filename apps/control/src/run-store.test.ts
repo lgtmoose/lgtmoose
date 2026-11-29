@@ -102,6 +102,53 @@ describe("drizzleRunStore", () => {
     expect(await store.automaticReviews("acme/shop", 91)).toBe(1);
   });
 
+  it("carries a review someone asked for until the run that holds it finishes (NIC-1204)", async () => {
+    const done = {
+      filesDone: 1,
+      costUsd: undefined,
+      headSha: "a".repeat(40),
+      statusLabel: undefined,
+      summaryCommentId: undefined,
+      review: undefined,
+    };
+    expect(await store.carriedReview("acme/shop", 92)).toBeUndefined();
+    const asked = await start("arn:exec:carry-1", 92);
+    await store.holdRequestedReview(
+      "Acme/Shop",
+      92,
+      { kind: "full_review", actor: "lead" },
+      asked.runId,
+    );
+    expect(await store.carriedReview("acme/shop", 92)).toEqual({
+      kind: "full_review",
+      actor: "lead",
+    });
+    // A push supersedes it, and the next run takes the request.
+    await store.supersedeRun(asked.runId);
+    const pushed = await start("arn:exec:carry-2", 92, "c".repeat(40));
+    await store.holdRequestedReview(
+      "acme/shop",
+      92,
+      { kind: "full_review", actor: "lead" },
+      pushed.runId,
+    );
+    // The superseded run finishing later (it was posting) releases nothing: it no longer holds it.
+    await store.succeedRun(asked.runId, done);
+    expect(await store.carriedReview("acme/shop", 92)).toEqual({
+      kind: "full_review",
+      actor: "lead",
+    });
+    await store.succeedRun(pushed.runId, { ...done, headSha: "c".repeat(40) });
+    expect(await store.carriedReview("acme/shop", 92)).toBeUndefined();
+
+    // A covered run releases it too: another run reviewed that head.
+    const covered = await start("arn:exec:carry-3", 92, "d".repeat(40));
+    await store.holdRequestedReview("acme/shop", 92, { kind: "review" }, covered.runId);
+    expect(await store.carriedReview("acme/shop", 92)).toEqual({ kind: "review" });
+    await store.coverRun(covered.runId, { filesDone: 0, costUsd: undefined });
+    expect(await store.carriedReview("acme/shop", 92)).toBeUndefined();
+  });
+
   it("records a running run with its execution ARN, once per execution", async () => {
     const run = await start("arn:exec:1");
     expect(await start("arn:exec:1")).toEqual(run);

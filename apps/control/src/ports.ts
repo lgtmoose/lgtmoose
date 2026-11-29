@@ -232,6 +232,15 @@ export interface FindingStore {
   fixedCommentIds?(pullRequestId: string): Promise<number[]>;
 }
 
+/**
+ * A review someone asked for that a run has taken (NIC-1204): its kind (a full review stays
+ * full) and who asked, whose access the carried run reads as the original run's would.
+ */
+export interface CarriedReview {
+  kind: "review" | "full_review";
+  actor?: string;
+}
+
 /** `review_runs` and `pull_requests` in the database. */
 export interface RunStore {
   /** Records the PR and a running review run for it, with the workflow's execution ARN. */
@@ -361,6 +370,19 @@ export interface RunStore {
   forgetRequestedReview(repo: string, number: number): Promise<void>;
   /** `runId` is the review someone asked for, so it does not count as an automatic one. */
   noteRequestedRun(repo: string, number: number, runId: string): Promise<void>;
+  /**
+   * `runId` takes a review someone asked for (NIC-1204): it holds the request until it succeeds
+   * (`succeedRun` clears it). If a push supersedes it first, the pull request's next run carries
+   * the request (`carriedReview`) and takes it in turn. The newest run to take it holds it.
+   */
+  holdRequestedReview(
+    repo: string,
+    number: number,
+    request: CarriedReview,
+    runId: string,
+  ): Promise<void>;
+  /** A review someone asked for that no run has finished: the next run reviews as asked. */
+  carriedReview(repo: string, number: number): Promise<CarriedReview | undefined>;
 }
 
 /** Step Functions task tokens, for the prepare step (`waitForTaskToken`). */

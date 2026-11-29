@@ -546,6 +546,15 @@ export const pullRequestDispatches = pgTable(
      */
     reviewRequestHead: text("review_request_head"),
     /**
+     * A review someone asked for (`review` or `full_review`, or the review label) that no run has
+     * finished yet (NIC-1204), and who asked. A push that supersedes the run carries it: the next
+     * run of the pull request, on whatever head, reviews as asked. Set when a run takes the
+     * request (`carried_review_run_id`), cleared when that run succeeds or the pull request closes.
+     */
+    carriedReview: text("carried_review"),
+    carriedReviewActor: text("carried_review_actor"),
+    carriedReviewRunId: text("carried_review_run_id"),
+    /**
      * The run that fulfills a review someone asked for. It is not an automatic review. Other runs
      * that started after the count was reset still count.
      */

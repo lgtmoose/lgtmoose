@@ -63,6 +63,35 @@ describe("drizzleDispatchStore", () => {
     expect(await store.latest("acme/shop", 2)).toBeUndefined();
   });
 
+  it("drops a carried review when the PR closes, and keeps it for any other event (NIC-1204)", async () => {
+    const carried = async () =>
+      (
+        await db
+          .select({
+            kind: pullRequestDispatches.carriedReview,
+            actor: pullRequestDispatches.carriedReviewActor,
+            runId: pullRequestDispatches.carriedReviewRunId,
+          })
+          .from(pullRequestDispatches)
+          .where(
+            and(eq(pullRequestDispatches.repo, "acme/shop"), eq(pullRequestDispatches.number, 5)),
+          )
+      )[0];
+    await store.advance("acme/shop", 5, T1, false);
+    await db
+      .update(pullRequestDispatches)
+      .set({
+        carriedReview: "full_review",
+        carriedReviewActor: "lead",
+        carriedReviewRunId: "run-1",
+      })
+      .where(and(eq(pullRequestDispatches.repo, "acme/shop"), eq(pullRequestDispatches.number, 5)));
+    await store.advance("acme/shop", 5, T2, false);
+    expect(await carried()).toEqual({ kind: "full_review", actor: "lead", runId: "run-1" });
+    await store.advance("acme/shop", 5, T2, true);
+    expect(await carried()).toEqual({ kind: null, actor: null, runId: null });
+  });
+
   it("lists a PR's executions until they're marked stopped; recording twice is a no-op", async () => {
     const one = { executionArn: "arn:e1", headSha: "a", eventAt: T1 };
     await store.record("Acme/Shop", 3, one);

@@ -469,6 +469,14 @@ async function triggered(
   // without also dropping reviews that finished while it waited.
   if (job.requested === "review" || job.requested === "full_review") {
     await deps.runs.armRequestedReview(job.repo, job.prNumber, pr.headSha);
+    // Held until a run of it succeeds: if a push supersedes this one first, the next run carries
+    // it (NIC-1204). Held before the wait for CI, so a run waiting for CI hands it on too.
+    await deps.runs.holdRequestedReview(
+      job.repo,
+      job.prNumber,
+      { kind: job.requested, ...(job.actor === undefined ? {} : { actor: job.actor }) },
+      runId,
+    );
   }
   let armedHead = await deps.runs.requestedReviewHead(job.repo, job.prNumber);
   if (armedHead !== undefined && armedHead !== pr.headSha) {
@@ -483,6 +491,16 @@ async function triggered(
     reviewedBefore,
     automaticReviews,
   );
+  // The review label asked for this review (NIC-1204): held like a command's, so a push that
+  // supersedes it carries it. The label may come off as it starts (`label_once`).
+  if (gate.review && job.kind === "pr_labeled" && job.requested === undefined) {
+    await deps.runs.holdRequestedReview(
+      job.repo,
+      job.prNumber,
+      { kind: "review", ...(job.actor === undefined ? {} : { actor: job.actor }) },
+      runId,
+    );
+  }
   // Its trigger says the review may start: it may still wait for the head's CI (NIC-1078).
   const ci = gate.review
     ? await waitForChecks(deps, github, job, target, pr, runId, config)
@@ -536,6 +554,18 @@ async function triggered(
   }
   return { mode: waitMode };
 }
+
+/**
+ * The runs that take a review someone asked for, when a push superseded the one that had it
+ * (NIC-1204): a push, open, ready or label run, and the run a finished check asks for.
+ */
+const CARRIES: ReadonlySet<NonNullable<WorkflowJob["kind"]>> = new Set([
+  "pr_opened",
+  "pr_updated",
+  "pr_ready",
+  "pr_labeled",
+  "pr_checks",
+]);
 
 /** Permissions that let a person's review command start a review without waiting for CI. */
 const SKIPS_CI_WAIT: ReadonlySet<string> = new Set(["admin", "maintain", "write"]);
@@ -635,10 +665,11 @@ async function waitForChecks(
  */
 export async function prepare(
   deps: ControlDeps,
-  job: WorkflowJob,
+  queued: WorkflowJob,
   executionArn: string,
   settings: PrepareSettings,
 ): Promise<PrepareOutput> {
+  let job = queued;
   const target = jobTarget(job);
   const github = await deps.github(job.installationId);
   const pr = await github.reader.pull(target);
@@ -657,6 +688,22 @@ export async function prepare(
     await deps.runs.supersedeRun(run.runId);
     deps.log("superseded", { runId: run.runId, queued: job.headSha, head: pr.headSha });
     return { runId: run.runId, superseded: true, batches: [] };
+  }
+
+  // A review someone asked for that a push superseded before it finished (NIC-1204): this run,
+  // on the newer head, reviews as asked, with the asker's access. A run with a request of its own
+  // keeps it; one for replies or `explain` judges and explains as before.
+  if (job.requested === undefined && job.kind !== undefined && CARRIES.has(job.kind)) {
+    const carried = await deps.runs.carriedReview(job.repo, job.prNumber);
+    if (carried !== undefined) {
+      // The asker's, not the push's: who pushed has no say in a review someone else asked for.
+      job = { ...job, requested: carried.kind };
+      delete job.botActor;
+      delete job.label;
+      if (carried.actor === undefined) delete job.actor;
+      else job.actor = carried.actor;
+      deps.log("carrying a requested review", { runId: run.runId, kind: carried.kind });
+    }
   }
 
   const lastReviewed = run.lastReviewedSha;

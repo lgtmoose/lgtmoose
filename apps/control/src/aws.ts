@@ -158,6 +158,22 @@ async function newerRunPosted(
 }
 
 /**
+ * The review someone asked for that `runId` took is done (NIC-1204): nothing is carried any more.
+ * Only when `runId` still holds it: a newer run that took it since holds it until it finishes.
+ */
+async function releaseCarriedReview(tx: Pick<Db, "update">, runId: string): Promise<void> {
+  await tx
+    .update(pullRequestDispatches)
+    .set({
+      carriedReview: null,
+      carriedReviewActor: null,
+      carriedReviewRunId: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(pullRequestDispatches.carriedReviewRunId, runId));
+}
+
+/**
  * Records a posted run's outputs on its PR, unless a newer run of the PR has posted. The PR's
  * row is locked first, so two runs finishing at once take turns, and the newer-run check sees
  * the other's committed status (each statement reads afresh under READ COMMITTED).
@@ -407,6 +423,8 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
         // The PR's record is the newest posted run's: an older run that finished posting later
         // (stopped mid-post, say) leaves it to the newer one.
         await recordOnPr(tx, run, result, now);
+        // The review someone asked for that this run took is done (NIC-1204).
+        await releaseCarriedReview(tx, runId);
       });
     },
     async coverRun(runId, result) {
@@ -426,6 +444,8 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           .returning({ runId: reviewRuns.id, pullRequestId: reviewRuns.pullRequestId });
         if (run === undefined) throw new Error(`No review run ${runId}.`);
         if (result.pr !== undefined) await recordOnPr(tx, run, result.pr, now);
+        // Covered: another run reviewed this head, so what was asked for is there (NIC-1204).
+        await releaseCarriedReview(tx, runId);
       });
     },
     async newerRunPosted(run) {
@@ -519,6 +539,36 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             eq(pullRequestDispatches.number, number),
           ),
         );
+    },
+    async holdRequestedReview(repo, number, request, runId) {
+      const values = {
+        carriedReview: request.kind,
+        carriedReviewActor: request.actor ?? null,
+        carriedReviewRunId: runId,
+      };
+      await db
+        .insert(pullRequestDispatches)
+        .values({ repo: repo.toLowerCase(), number, lastEventAt: now(), ...values })
+        .onConflictDoUpdate({
+          target: [pullRequestDispatches.repo, pullRequestDispatches.number],
+          set: { ...values, updatedAt: now() },
+        });
+    },
+    async carriedReview(repo, number) {
+      const [row] = await db
+        .select({
+          kind: pullRequestDispatches.carriedReview,
+          actor: pullRequestDispatches.carriedReviewActor,
+        })
+        .from(pullRequestDispatches)
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, repo.toLowerCase()),
+            eq(pullRequestDispatches.number, number),
+          ),
+        );
+      if (row?.kind !== "review" && row?.kind !== "full_review") return undefined;
+      return row.actor === null ? { kind: row.kind } : { kind: row.kind, actor: row.actor };
     },
     async noteRequestedRun(repo, number, runId) {
       await db
