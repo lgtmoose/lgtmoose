@@ -2642,6 +2642,107 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(x.marked).toMatchObject({ judged: ["x1"] });
     });
 
+    it("runs a review beside a run for explain on one head: only the review writes the check, summary and decision (NIC-1204)", async () => {
+      const h = harness({ commentIds: true, config: "review:\n  on_push: manual\n" });
+      await review(h, 1, [finding()]);
+      const x = withExplain(h, "explain");
+      // Each run's writes to the PR, by run.
+      const writes: string[] = [];
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const real = await github(installationId);
+        return {
+          ...real,
+          poster: (runId, pull) => {
+            const poster = real.poster(runId, pull);
+            const wrap =
+              <K extends keyof Poster>(what: K) =>
+              async (...args: Parameters<Poster[K]>) => {
+                writes.push(`${runId} ${what}`);
+                return (poster[what] as (...a: Parameters<Poster[K]>) => unknown)(...args);
+              };
+            return {
+              ...poster,
+              submitReview: wrap("submitReview"),
+              completeCheckRun: wrap("completeCheckRun"),
+              upsertSummaryComment: wrap("upsertSummaryComment"),
+              startCheckRun: wrap("startCheckRun"),
+              labels: (ref) => {
+                writes.push(`${runId} labels`);
+                return poster.labels(ref);
+              },
+            } as Poster;
+          },
+        };
+      };
+      const explain = await prepare(h.deps, { ...JOB, requested: "explain" }, exec(2), {
+        ...SETTINGS,
+        maxExplanations: 5,
+        maxReplyJudgements: 5,
+      });
+      const explainManifest = readManifest(h.objects.get(runKeys(explain.runId).prepared) ?? "");
+      expect(explainManifest.conversationOnly).toBe(true);
+      // The explain run's prepare said the code waits for a trigger, before the review started.
+      const waiting = writes.filter((write) => write.startsWith(explain.runId));
+      expect(waiting).toEqual([`${explain.runId} completeCheckRun`]);
+
+      // A `review` beside it on the same head: it takes no reply or explain, not even one the
+      // explain run hasn't answered yet.
+      const asked: WorkflowJob = {
+        ...JOB,
+        requested: "review",
+        actor: "lead",
+        leavesConversation: true,
+      };
+      const reviewing = await prepare(h.deps, asked, exec(3), {
+        ...SETTINGS,
+        maxExplanations: 5,
+        maxReplyJudgements: 5,
+      });
+      const reviewManifest = readManifest(h.objects.get(runKeys(reviewing.runId).prepared) ?? "");
+      expect(reviewManifest.conversationOnly).toBeUndefined();
+      expect(reviewManifest.explanations ?? []).toEqual([]);
+      expect(reviewManifest.judgements ?? []).toEqual([]);
+
+      for (const prepared of [explain, reviewing]) {
+        for (const batch of prepared.batches) {
+          h.objects.set(
+            runKeys(prepared.runId).batchOutput(batch.index),
+            JSON.stringify(
+              prepared === explain
+                ? {
+                    version: 1,
+                    index: batch.index,
+                    explanation: { text: "The bound stops one short.", line: 3 },
+                    transcriptKeys: [],
+                  }
+                : output({ index: batch.index, findings: [] }),
+            ),
+          );
+        }
+      }
+      // The review posts first, then the explain run: the explain run writes no check run,
+      // summary, label or review, and leaves the PR's decision as the review left it.
+      expect(await post(h.deps, reviewing.runId)).toMatchObject({ posted: true });
+      const decided = { ...h.runs.pr };
+      expect(decided.lastReviewedSha).toBe(headSha);
+      const before = writes.length;
+      await post(h.deps, explain.runId);
+      expect(writes.slice(before)).toEqual([]);
+      expect(h.runs.pr).toEqual(decided);
+      // Answered once, by the explain run.
+      expect(x.writes.filter((write) => write.startsWith("reply 1000: "))).toHaveLength(1);
+      expect(x.marked).toMatchObject({ judged: ["x1"] });
+      // The review run wrote the head's check run and summary.
+      const own = writes.filter((write) => write.startsWith(reviewing.runId));
+      expect(own).toEqual(
+        expect.arrayContaining([
+          `${reviewing.runId} completeCheckRun`,
+          `${reviewing.runId} upsertSummaryComment`,
+        ]),
+      );
+    });
+
     it("replies with the stored finding when the explainer fails", async () => {
       const h = harness({ commentIds: true });
       await review(h, 1, [finding()]);

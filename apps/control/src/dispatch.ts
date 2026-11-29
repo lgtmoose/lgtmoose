@@ -10,6 +10,7 @@ import {
   workflowJobSchema,
   type Carried,
   type WorkflowJob,
+  withoutConversation,
 } from "./job.js";
 import type { ChecksWaitStore } from "./ports.js";
 
@@ -101,6 +102,9 @@ const commitStatusSchema = z.object({
   receivedAt: z.iso.datetime(),
 });
 
+/** Where an execution's run is, as a requested review sees it (`DispatchStore.runState`). */
+export type RunState = "waiting" | "reviewing" | "conversation";
+
 /** The review workflow's input: the job, and how long to wait before preparing. */
 export interface WorkflowInput extends ReviewJob {
   debounceSeconds: number;
@@ -108,6 +112,8 @@ export interface WorkflowInput extends ReviewJob {
   carriedLabels?: WorkflowJob["carriedLabels"];
   /** It answers replies and explains if it can't review (`WorkflowJob.answersConversation`). */
   answersConversation?: true;
+  /** It leaves replies and explains to a run answering them (`WorkflowJob.leavesConversation`). */
+  leavesConversation?: true;
 }
 
 /** A job as the dispatcher starts it: with its head, and any labels it carries. */
@@ -115,6 +121,7 @@ type StartJob = ReviewJob & {
   headSha: string;
   carriedLabels?: WorkflowJob["carriedLabels"];
   answersConversation?: true;
+  leavesConversation?: true;
 };
 
 /**
@@ -249,12 +256,13 @@ export interface DispatchStore {
    */
   startedFor(repo: string, prNumber: number, deliveryId: string): Promise<boolean>;
   /**
-   * Whether the execution's run is past its prepare: planned (reviewing the head, or only judging
-   * replies and answering explains, which a command stopping it might answer twice), or finished
-   * having reviewed it (succeeded or covered). One still queued, not recorded yet or preparing
-   * may yet be turned away; one superseded (its trigger turned it away) or failed reviews nothing.
+   * Where the execution's run is (NIC-1204). `reviewing`: planned to review the head (an empty
+   * plan still is), or finished having reviewed it (succeeded or covered). `conversation`:
+   * planned only to judge replies and answer explains, reviewing no code. `waiting`: anything
+   * else: still queued, not recorded yet or preparing (its trigger may yet turn it away), or
+   * superseded or failed (it reviews nothing).
    */
-  underWay(executionArn: string): Promise<boolean>;
+  runState(executionArn: string): Promise<RunState>;
   /** Marks the execution's run superseded, if it has one that hasn't finished. */
   supersedeRun(executionArn: string): Promise<void>;
   /** Marks the execution stopped, so later jobs leave it alone. */
@@ -481,25 +489,30 @@ async function review(
   const asked = carriedOf(run);
   if (!started && asksFor(asked)) {
     // Its start a duplicate, a command or a push carrying a request may still run as asked
-    // (NIC-1204). Not over a run of the head that's under way or a request itself: that's the
+    // (NIC-1204). Not over a run of the head that's reviewing it or a request itself: that's the
     // head's review. Over plain pushes' executions still waiting out their debounce, it runs and
-    // stops them. With nothing running (the head was reviewed), a carried full review runs; a
-    // plain review or a label is done already.
-    const { blocked, pushes, running } = await takeable(deps, job, unstopped);
+    // stops them. Beside a run for replies or `explain` that's answering them, reviewing no code,
+    // it runs too, leaving that run be. With nothing running (the head was reviewed), a carried
+    // full review runs; a plain review or a label is done already.
+    const { blocked, pushes, alongside, running } = await takeable(deps, job, unstopped);
     const full = inherit.carried.command?.kind === "full_review";
+    const beside =
+      alongside.length > 0 &&
+      (full || !(await deps.store.reviewed(job.repo, job.prNumber, job.headSha)));
     // A command, or labels, it carries; a run for replies' duty alone doesn't stop a push.
     const mayTake =
       job.requested === "review" ||
       inherit.carried.command !== undefined ||
       inherit.carried.labels.length > 0;
-    if (mayTake && !blocked && (pushes.length > 0 || full)) {
+    if (mayTake && !blocked && (pushes.length > 0 || full || beside)) {
       name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
       // It carries on what the executions it stops asked for (a label's run, say).
-      const taking = carrying(run, takeOver(deps, job, asked, pushes));
+      const { taking, duty } = takenOver(deps, run, asked, pushes, alongside);
       ({ started, executionArn } = await startExecution(deps, taking, name, eventAt, job));
       action = "retried";
       if (started) {
         await stopAll(deps, pushes, `Superseded by a requested review of ${job.headSha}.`);
+        await leaveDuty(deps, alongside, duty);
       }
     }
     // Still a duplicate: what it asked for goes on the executions running for the head (the one
@@ -541,10 +554,10 @@ async function fullReview(
   });
   // A running execution for the head is its review under way, unless they're all plain pushes'
   // (waiting out their debounce, say): then the full review runs as asked, and they go.
-  const { blocked, pushes, running } =
+  const { blocked, pushes, alongside, running } =
     job.requested === "full_review"
       ? await takeable(deps, job, unstopped, name)
-      : { blocked: statuses.includes("RUNNING"), pushes: [], running: [] };
+      : { blocked: statuses.includes("RUNNING"), pushes: [], alongside: [], running: [] };
   if (blocked) {
     // The full review goes on the executions running for the head, so a push that stops them
     // carries it on (NIC-1204).
@@ -554,12 +567,15 @@ async function fullReview(
     }
     return { action: "duplicate", name, stopped };
   }
-  const taking =
-    pushes.length > 0 ? carrying(job, takeOver(deps, job, carriedOf(job), pushes)) : job;
+  const { taking, duty } =
+    pushes.length > 0 || alongside.length > 0
+      ? takenOver(deps, job, carriedOf(job), pushes, alongside)
+      : { taking: job, duty: false };
   const { started, executionArn } = await startExecution(deps, taking, name, eventAt);
   if (started && pushes.length > 0) {
     await stopAll(deps, pushes, `Superseded by a requested full review of ${job.headSha}.`);
   }
+  if (started) await leaveDuty(deps, alongside, duty);
   return started
     ? { action: "retried", executionArn, stopped }
     : { action: "duplicate", name, stopped };
@@ -567,17 +583,24 @@ async function fullReview(
 
 /**
  * The running executions for the job's head (but `except`), as a requested review sees them
- * (NIC-1204). `blocked` when one's own job is a command, or its run is under way reviewing the
- * head (`underWay`): that's the head's review. Otherwise `pushes` are executions that won't
- * review it as asked (plain pushes waiting out their debounce, a label's run its gate turned
- * away, a run for replies that reviews no code), for a requested review to stop and take over.
+ * (NIC-1204). `blocked` when one's own job is a command, or its run is reviewing the head
+ * (`runState`): that's the head's review. Otherwise `pushes` are executions that won't review it
+ * as asked (plain pushes waiting out their debounce, a label's run its gate turned away, a run
+ * for replies still preparing), for a requested review to stop and take over; and `alongside`
+ * are runs planned only to answer replies and explains (reviewing no code), which it leaves to
+ * answer them, running beside them without taking any.
  */
 async function takeable(
   deps: DispatchDeps,
   job: StartJob,
   unstopped: readonly DispatchedExecution[],
   except?: string,
-): Promise<{ blocked: boolean; pushes: DispatchedExecution[]; running: DispatchedExecution[] }> {
+): Promise<{
+  blocked: boolean;
+  pushes: DispatchedExecution[];
+  alongside: DispatchedExecution[];
+  running: DispatchedExecution[];
+}> {
   const sameHead = unstopped.filter(
     (execution) =>
       execution.headSha === job.headSha &&
@@ -588,14 +611,52 @@ async function takeable(
   );
   const running = sameHead.filter((_, index) => statuses[index] === "RUNNING");
   if (running.some((execution) => execution.request?.command !== undefined)) {
-    return { blocked: true, pushes: [], running };
+    return { blocked: true, pushes: [], alongside: [], running };
   }
-  const covering = await Promise.all(
-    running.map((execution) => deps.store.underWay(execution.executionArn)),
+  const states = await Promise.all(
+    running.map((execution) => deps.store.runState(execution.executionArn)),
   );
-  return covering.some(Boolean)
-    ? { blocked: true, pushes: [], running }
-    : { blocked: false, pushes: running, running };
+  if (states.includes("reviewing")) return { blocked: true, pushes: [], alongside: [], running };
+  return {
+    blocked: false,
+    pushes: running.filter((_, index) => states[index] === "waiting"),
+    alongside: running.filter((_, index) => states[index] === "conversation"),
+    running,
+  };
+}
+
+/**
+ * The job a requested review starts to take over `stopping` (NIC-1204), carrying what they asked
+ * for. Beside runs answering replies and explains (`alongside`) it leaves those to them
+ * (`leavesConversation`): it takes none, so none is answered twice, and carries none of their
+ * duty. A duty to answer it would have carried (`duty`, from a run it stops, say) goes to them
+ * instead, for a push that stops them to carry on (`leaveDuty`).
+ */
+function takenOver<T extends StartJob>(
+  deps: DispatchDeps,
+  job: T,
+  asked: Carried,
+  stopping: readonly DispatchedExecution[],
+  alongside: readonly DispatchedExecution[],
+): { taking: T; duty: boolean } {
+  const carried = stopping.length > 0 ? takeOver(deps, job, asked, stopping) : asked;
+  if (alongside.length === 0) return { taking: carrying(job, carried), duty: false };
+  const taking = carrying(job, withoutConversation(carried));
+  delete taking.answersConversation;
+  taking.leavesConversation = true;
+  return { taking, duty: carried.conversation === true };
+}
+
+/** A duty to answer replies and explains, put on the runs already answering them (NIC-1204). */
+async function leaveDuty(
+  deps: DispatchDeps,
+  alongside: readonly DispatchedExecution[],
+  duty: boolean,
+): Promise<void> {
+  if (!duty) return;
+  for (const execution of alongside) {
+    await deps.store.carry(execution.executionArn, { labels: [], conversation: true });
+  }
 }
 
 /** What `asked` comes to with what the executions it stops asked for (NIC-1204). */

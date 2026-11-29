@@ -767,7 +767,12 @@ export async function prepare(
       token: await github.token(),
     });
     const { learnings } = deps;
-    const taken = await takeReplies(deps, run.pullRequestId, settings);
+    // A review running beside a run that's answering the PR's replies and explains (NIC-1204)
+    // takes none of them, so none is answered twice: that run answers them.
+    const leaves = job.leavesConversation === true;
+    const taken = leaves
+      ? { pending: [], open: new Map<string, FindingRecord>() }
+      : await takeReplies(deps, run.pullRequestId, settings);
     // Carried findings the new commits may have fixed (NIC-1120). A reply the judge reads this
     // run already covers its finding. Chosen before the review is prepared, so the reviewer
     // isn't shown their comments (`hiddenThreads`, as for a claimed fix): "not raised again"
@@ -909,7 +914,7 @@ export async function prepare(
     // Findings someone asked to have explained, after the tickets' batches.
     const explains = await explainJobs(deps, {
       pullRequestId: run.pullRequestId,
-      limit: settings.maxExplanations ?? 0,
+      limit: leaves ? 0 : (settings.maxExplanations ?? 0),
       repo,
       repoName: `${target.owner}/${target.repo}`,
       prNumber: target.number,

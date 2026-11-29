@@ -215,23 +215,20 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         .limit(1);
       return noted !== undefined;
     },
-    async underWay(executionArn) {
+    async runState(executionArn) {
       const [row] = await db
-        .select({ id: reviewRuns.id })
+        .select({ status: reviewRuns.status, reviewsCode: reviewRuns.reviewsCode })
         .from(reviewRuns)
-        .where(
-          and(
-            eq(reviewRuns.executionArn, executionArn),
-            // Not `failed`: the failure path (`fail`) marks the run failed and posts nothing after,
-            // so an execution still RUNNING with a failed run is only ending. A running run once
-            // it's planned: reviewing code (an empty plan still is), or only judging replies and
-            // answering explains, which a command stopping it might then answer twice. One still
-            // preparing may yet be turned away by its trigger: it doesn't count.
-            sql`(${reviewRuns.status} in ('succeeded', 'covered') or (${reviewRuns.status} = 'running' and ${reviewRuns.reviewsCode} is not null))`,
-          ),
-        )
+        .where(eq(reviewRuns.executionArn, executionArn))
         .limit(1);
-      return row !== undefined;
+      if (row === undefined) return "waiting";
+      if (row.status === "succeeded" || row.status === "covered") return "reviewing";
+      // Not `failed`: the failure path (`fail`) marks the run failed and posts nothing after, so
+      // an execution still RUNNING with a failed run is only ending. A running run once it's
+      // planned: reviewing code (an empty plan still is), or only judging replies and answering
+      // explains. One still preparing may yet be turned away by its trigger: it doesn't count.
+      if (row.status !== "running" || row.reviewsCode === null) return "waiting";
+      return row.reviewsCode ? "reviewing" : "conversation";
     },
     async unstopped(repo, number) {
       return (

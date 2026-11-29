@@ -41,7 +41,7 @@ async function run(
   number: number,
   executionArn: string,
   headSha: string,
-  status: "running" | "succeeded" | "covered",
+  status: "running" | "succeeded" | "covered" | "superseded",
 ) {
   const [pull] = await db
     .insert(pullRequests)
@@ -181,19 +181,25 @@ describe("drizzleDispatchStore", () => {
     );
   });
 
-  it("counts a run as under way once it's planned (NIC-1204)", async () => {
+  it("tells a run reviewing the head from one only answering the conversation (NIC-1204)", async () => {
+    expect(await store.runState("arn:none")).toBe("waiting");
     await run(11, "arn:u1", "h1", "running");
     const plan = (values: { filesTotal: number; reviewsCode: boolean | null }) =>
       db.update(reviewRuns).set(values).where(eq(reviewRuns.executionArn, "arn:u1"));
     // Still preparing: its trigger may yet turn it away, or keep it from the code.
     await plan({ filesTotal: 0, reviewsCode: null });
-    expect(await store.underWay("arn:u1")).toBe(false);
-    // Only judging replies or answering explains, past its prepare: stopping it could answer twice.
+    expect(await store.runState("arn:u1")).toBe("waiting");
+    // Only judging replies or answering explains, past its prepare: it reviews no code.
     await plan({ filesTotal: 0, reviewsCode: false });
-    expect(await store.underWay("arn:u1")).toBe(true);
+    expect(await store.runState("arn:u1")).toBe("conversation");
     // A review, even of an empty plan (nothing of the diff left to review).
     await plan({ filesTotal: 0, reviewsCode: true });
-    expect(await store.underWay("arn:u1")).toBe(true);
+    expect(await store.runState("arn:u1")).toBe("reviewing");
+    await run(91, "arn:u2", "h1", "succeeded");
+    expect(await store.runState("arn:u2")).toBe("reviewing");
+    // Its post done, a conversation-only run ends superseded: it reviews nothing.
+    await run(92, "arn:u3", "h1", "superseded");
+    expect(await store.runState("arn:u3")).toBe("waiting");
   });
 
   it("lists a PR's executions until they're marked stopped; recording twice is a no-op", async () => {

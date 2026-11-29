@@ -45,6 +45,12 @@ export const workflowJobSchema = z.object({
    * run would have.
    */
   answersConversation: z.literal(true).optional(),
+  /**
+   * The job runs alongside a run for replies or `explain` on its head that's already answering
+   * them (NIC-1204): it reviews as usual, but takes no replies or explains, so none is answered
+   * twice.
+   */
+  leavesConversation: z.literal(true).optional(),
 });
 
 export type WorkflowJob = z.infer<typeof workflowJobSchema>;

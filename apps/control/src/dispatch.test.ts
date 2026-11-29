@@ -129,11 +129,12 @@ function fakeDeps() {
       async startedFor(repo, n, deliveryId) {
         return deliveries.has(`${pr(repo, n)} ${deliveryId}`);
       },
-      async underWay(executionArn) {
+      async runState(executionArn) {
         // "running" is a run planned to review code, "conversation" one planned only to judge
         // replies or answer explains; "preparing" one not planned yet.
-        const status = runs.get(executionArn);
-        return ["running", "conversation", "succeeded", "covered"].includes(status ?? "");
+        const status = runs.get(executionArn) ?? "";
+        if (["running", "succeeded", "covered"].includes(status)) return "reviewing";
+        return status === "conversation" ? "conversation" : "waiting";
       },
       async unstopped(repo, n) {
         return [...recorded.values()]
@@ -1029,7 +1030,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(f.calls).toContain(`stop ${arn(nameOf(NEW))}`);
   });
 
-  it("leaves a run for replies past its prepare to answer: a command is a duplicate kept with it", async () => {
+  it("leaves a run for replies on a reviewed head to answer: a review command is a duplicate kept with it", async () => {
     const f = fakeDeps();
     await dispatch(f.deps, job());
     must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
@@ -1042,6 +1043,138 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "r-1"))}`);
     expect(must(f.recorded.get(arn(nameOf(NEW, "r-1")))).merged).toMatchObject({
       command: { kind: "review", actor: "lead" },
+    });
+  });
+
+  it("reviews beside a run for replies answering them: neither stops the other, none answered twice", async () => {
+    // The push's run was turned away (on_push: manual, say): the head isn't reviewed.
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    await dispatch(f.deps, job({ requested: "replies", deliveryId: "r-1", eventAt: T2 }));
+    const replies = arn(nameOf(NEW, "r-1"));
+    // Planned conversation-only: it's answering the replies, and reviews no code.
+    f.runs.set(replies, "conversation");
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-r", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "c-r")),
+      stopped: [],
+    });
+    expect(f.calls).not.toContain(`stop ${replies}`);
+    // It reviews the head, and takes no reply or explain: the replies run answers them.
+    const input = inputOf(f, nameOf(NEW, "c-r"));
+    expect(input).toMatchObject({ requested: "review", actor: "lead", leavesConversation: true });
+    expect(input).not.toHaveProperty("answersConversation");
+    // It carries none of that run's duty, and the replies run carries nothing of the command.
+    expect(must(f.recorded.get(arn(nameOf(NEW, "c-r")))).request).toEqual({
+      command: { kind: "review", actor: "lead" },
+      labels: [],
+    });
+    expect(must(f.recorded.get(replies)).merged).toBeUndefined();
+    // Both run on the head: a later job for it stops neither.
+    f.runs.set(arn(nameOf(NEW, "c-r")), "running");
+    await dispatch(f.deps, job({ requested: "explain", deliveryId: "x-2", eventAt: T4 }));
+    expect(f.calls).not.toContain(`stop ${replies}`);
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "c-r"))}`);
+  });
+
+  it("stops both runs on the head for a push, carrying the command and the replies' duty", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    await dispatch(f.deps, job({ requested: "replies", deliveryId: "r-1", eventAt: T2 }));
+    f.runs.set(arn(nameOf(NEW, "r-1")), "conversation");
+    await dispatch(
+      f.deps,
+      job({ requested: "review", actor: "lead", deliveryId: "c-r", eventAt: T3 }),
+    );
+    f.runs.set(arn(nameOf(NEW, "c-r")), "running");
+    const THIRD = "c".repeat(40);
+    const pushed = await dispatch(f.deps, job({ headSha: THIRD, eventAt: T4, deliveryId: "d-3" }));
+    expect(pushed).toMatchObject({ action: "started" });
+    expect(f.calls).toContain(`stop ${arn(nameOf(NEW, "r-1"))}`);
+    expect(f.calls).toContain(`stop ${arn(nameOf(NEW, "c-r"))}`);
+    // The replies run may not have finished answering: the push's run answers what's left.
+    const input = inputOf(f, nameOf(THIRD));
+    expect(input).toMatchObject({ requested: "review", actor: "lead", answersConversation: true });
+    expect(input).not.toHaveProperty("leavesConversation");
+  });
+
+  it("keeps a command a duplicate of a run reviewing the head", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    f.runs.set(arn(nameOf(NEW)), "running");
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-r", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "duplicate" });
+    expect(f.executions.has(nameOf(NEW, "c-r"))).toBe(false);
+    expect(must(f.recorded.get(arn(nameOf(NEW)))).merged).toMatchObject({
+      command: { kind: "review", actor: "lead" },
+    });
+  });
+
+  it("takes over a run for replies still preparing, with its duty", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    await dispatch(f.deps, job({ requested: "replies", deliveryId: "r-1", eventAt: T2 }));
+    f.runs.set(arn(nameOf(NEW, "r-1")), "preparing");
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-r", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
+    expect(f.calls).toContain(`stop ${arn(nameOf(NEW, "r-1"))}`);
+    const input = inputOf(f, nameOf(NEW, "c-r"));
+    expect(input).toMatchObject({ requested: "review", answersConversation: true });
+    expect(input).not.toHaveProperty("leavesConversation");
+  });
+
+  it("runs a full review beside a run for explain answering it", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.reviewedHeads.add(NEW);
+    await dispatch(f.deps, job({ requested: "explain", deliveryId: "x-1", eventAt: T2 }));
+    f.runs.set(arn(nameOf(NEW, "x-1")), "conversation");
+    const asked = job({ requested: "full_review", actor: "lead", deliveryId: "c-f", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "x-1"))}`);
+    expect(inputOf(f, nameOf(NEW, "c-f"))).toMatchObject({
+      requested: "full_review",
+      leavesConversation: true,
+    });
+  });
+
+  it("leaves a duty it would take over to the run answering beside it", async () => {
+    // A label's run for NEW carrying an explain's duty, still preparing, beside a run for replies.
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    await dispatch(f.deps, job({ requested: "replies", deliveryId: "r-1", eventAt: T2 }));
+    f.runs.set(arn(nameOf(NEW, "r-1")), "conversation");
+    const label = nameOf(NEW, "l-1");
+    f.executions.set(label, {
+      input: { ...job({ kind: "pr_labeled", label: "bug", actor: "dev" }), debounceSeconds: 0 },
+      status: "RUNNING",
+    });
+    f.recorded.set(arn(label), {
+      executionArn: arn(label),
+      headSha: NEW,
+      eventAt: new Date(T2),
+      pr: "acme/shop#12",
+      stopped: false,
+      request: { labels: [{ label: "bug", actor: "dev" }], conversation: true },
+    });
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-r", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
+    expect(f.calls).toContain(`stop ${arn(label)}`);
+    const input = inputOf(f, nameOf(NEW, "c-r"));
+    expect(input).toMatchObject({
+      leavesConversation: true,
+      carriedLabels: [{ label: "bug", actor: "dev" }],
+    });
+    expect(input).not.toHaveProperty("answersConversation");
+    expect(must(f.recorded.get(arn(nameOf(NEW, "r-1")))).merged).toEqual({
+      labels: [],
+      conversation: true,
     });
   });
 
