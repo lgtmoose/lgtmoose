@@ -183,10 +183,11 @@ export interface ConversationStore {
   decline(findingId: string, login: string, commentId: number): Promise<boolean>;
   /**
    * Records that the PR's author's `ignore` didn't count (NIC-1202) as the open finding's reason
-   * it can't close yet: it needs someone else's decline. Optional: without it, the next run
-   * doesn't know.
+   * it can't close yet: it needs someone else's decline. Not while a fix claim waits for a
+   * recheck: one not checked at `headSha`, the PR's head as GitHub gives it now. Optional:
+   * without it, the next run doesn't know.
    */
-  heldDecline?(findingId: string, blocker: FindingBlocker): Promise<void>;
+  heldDecline?(findingId: string, blocker: FindingBlocker, headSha: string): Promise<void>;
   /**
    * The reply that last declined or disputed the finding, as the reply judge stored it
    * (redacted; untrusted), for `remember` (NIC-1081). Undefined when there's none on record.
@@ -683,7 +684,7 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
     const detail = authorDeclineDetail(finding.ruleCategory, held);
     if (detail !== undefined) {
       await context.deps.store
-        .heldDecline?.(finding.id, { reason: "needs_other_decline", detail })
+        .heldDecline?.(finding.id, { reason: "needs_other_decline", detail }, pull.headSha)
         .catch((error: unknown) =>
           context.deps.log("held decline not recorded", {
             findingId: finding.id,

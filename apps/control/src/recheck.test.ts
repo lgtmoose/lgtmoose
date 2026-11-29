@@ -218,6 +218,17 @@ describe("recheckNotRun (NIC-1202)", () => {
       kept: { reason: "recheck_limit" },
       quiet: { reason: "no_related_change" },
     });
+    // A target it put first because it waited last run keeps its place: it still wasn't checked.
+    const waitedFirst = new Map<string, FindingBlocker>();
+    recheckNotRun(
+      waitedFirst,
+      { targets: [entry({ findingId: "w1", waited: true }), entry({ findingId: "t2" })] },
+      "spend_cap",
+    );
+    expect(Object.fromEntries(waitedFirst)).toEqual({
+      w1: { reason: "recheck_limit" },
+      t2: { reason: "not_rechecked", detail: "spend_cap" },
+    });
     // No recheck built: nothing it planned didn't run.
     const none = new Map<string, FindingBlocker>([["kept", { reason: "recheck_limit" }]]);
     recheckNotRun(none, undefined, "plan");
@@ -1209,6 +1220,25 @@ describe("claimed findings (NIC-1201)", () => {
       expect(recheckBlockers({ targets: [target] }, gone, context).get("u1")).toEqual({
         reason: "fix_not_reviewed",
       });
+    });
+
+    // Partake: a build that cut some and then gave up ran no recheck, so its cuts wait on nothing.
+    it("doesn't leave recheck_limit on those it cut when it then can't build a recheck", async () => {
+      const route = record({ id: "r1", fingerprint: "fp-r1", path: ROUTE, line: 2 });
+      const handler = { ...handlerFinding, raisedAtSha: RAISED };
+      // Neither finding's commit is in head's history, and the merge base can't be read: no
+      // commit to measure the full review's change from.
+      const { job, blockers } = await considered(
+        [record({ ...route, raisedAtSha: RAISED }), handler],
+        { inHistory: false, mergeBaseFails: true },
+        1,
+        "full",
+      );
+      expect(job).toBeUndefined();
+      expect(Object.values(blockers)).toEqual([
+        { reason: "not_rechecked", detail: "unreadable" },
+        { reason: "not_rechecked", detail: "unreadable" },
+      ]);
     });
 
     it("says a protected one on a full review can't close once its commit is gone", async () => {

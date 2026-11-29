@@ -305,7 +305,7 @@ export function drizzleConversationStore(
         return true;
       });
     },
-    async heldDecline(findingId, blocker) {
+    async heldDecline(findingId, blocker, headSha) {
       // NIC-1202: only while it's open or outdated; the next run keeps it unless it knows better.
       await db
         .update(findings)
@@ -322,8 +322,9 @@ export function drizzleConversationStore(
             eq(findings.id, findingId),
             inArray(findings.status, ["open", "outdated"]),
             // Marked fixed and waiting for a recheck: that's what it shows, not this. One a
-            // recheck already checked at its head isn't waiting, and the decline is its reason.
-            or(isNull(findings.fixClaimedAt), isNotNull(findings.fixClaimCheckedSha)),
+            // recheck already checked at the PR's head now isn't waiting, and the decline is its
+            // reason; checked at an older head, a recheck takes it again.
+            or(isNull(findings.fixClaimedAt), eq(findings.fixClaimCheckedSha, headSha)),
           ),
         );
     },

@@ -26,7 +26,9 @@ export interface RunBlocker {
  * 2. this run's review raised it again, or posted it again at a new place (an outdated one back);
  * 3. the recheck's verdict on it (`recheckBlockers`);
  * 4. prepare kept it out on the recheck limit: it's checked first next run;
- * 5. a decline said once (a reply or `ignore`, stored with no run's head) that still stands;
+ * 5. a decline said once (a reply or `ignore`, stored with no run's head) that still stands, or
+ *    a thread hold when this run couldn't read the threads; not while a fix claim waits for a
+ *    recheck (one not checked at this head);
  * 6. why prepare didn't take it (`RunManifest.blockers`);
  * 7. what it had (`carried`): this run had nothing to say about it (no new commits, say);
  * 8. nothing related changed.
@@ -41,7 +43,13 @@ export function runBlockers(input: {
   /** The PR's open and outdated findings as this run read them. */
   records: readonly Pick<
     FindingRecord,
-    "id" | "fingerprint" | "blocker" | "blockerSha" | "blockerAt" | "fixClaimedAt"
+    | "id"
+    | "fingerprint"
+    | "blocker"
+    | "blockerSha"
+    | "blockerAt"
+    | "fixClaimedAt"
+    | "fixClaimCheckedSha"
   >[];
   /** The recheck's targets that stay open, by finding ID. */
   targets: ReadonlyMap<string, FindingBlocker>;
@@ -57,6 +65,13 @@ export function runBlockers(input: {
   posted: readonly { fingerprint: string }[];
   /** When the run read the findings: an ISO time. */
   readAt: string;
+  /** The run's head: a fix claim checked at it no longer waits for a recheck. */
+  headSha: string;
+  /**
+   * Whether this run read the PR's review threads. When it couldn't, a thread hold an earlier
+   * run saw can't be seen again, so it's carried as far as the run can tell.
+   */
+  threadsRead: boolean;
 }): RunBlocker[] {
   const postedPrints = new Set(input.posted.map((entry) => entry.fingerprint));
   const reraised: FindingBlocker = { reason: "still_present", detail: "reraised" };
@@ -70,8 +85,15 @@ export function runBlockers(input: {
       claim !== undefined && (record.blockerAt === undefined || ms(claim) >= ms(record.blockerAt));
     const stored = stale ? undefined : record.blocker;
     const isHold = stored?.reason === "needs_other_decline";
-    // Said once, by a person, between or in runs: no run's head on it.
-    const standing = isHold && record.blockerSha === undefined ? stored : undefined;
+    // A claim still waiting for a recheck (none checked it at this head) is what it shows, as
+    // `heldDecline` reads it.
+    const claimWaits = claim !== undefined && record.fixClaimCheckedSha !== input.headSha;
+    // Said once, by a person, between or in runs (no run's head on it), or a thread hold this run
+    // couldn't look for.
+    const standing =
+      isHold && !claimWaits && (record.blockerSha === undefined || !input.threadsRead)
+        ? stored
+        : undefined;
     const { fingerprint, id } = record;
     const thread = input.authorDeclined.get(id);
     if (thread !== undefined) return [{ fingerprint, blocker: thread }];

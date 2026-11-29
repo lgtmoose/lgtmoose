@@ -1837,6 +1837,9 @@ export async function post(
         reraised: new Set(reportAt.reraised),
         posted: reportAt.posted,
         readAt: findingsReadAt,
+        headSha: pr.headSha,
+        // Unread, a thread hold can't be seen again: it's carried.
+        threadsRead: threads !== undefined,
       });
     };
     // Made again with the reasons in the summary; as it was when there are none. The one that

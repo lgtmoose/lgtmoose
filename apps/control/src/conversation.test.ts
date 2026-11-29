@@ -78,7 +78,7 @@ function fakeDeps(
   const queued: ReviewJob[] = [];
   const paused = new Map<string, string | undefined>();
   const declined: string[] = [];
-  const heldDeclines: { id: string; blocker: FindingBlocker }[] = [];
+  const heldDeclines: { id: string; blocker: FindingBlocker; headSha: string }[] = [];
   const logs: { message: string; fields?: Record<string, unknown> }[] = [];
   const learnings = memoryLearningStore();
   const asked: string[] = [];
@@ -160,8 +160,8 @@ function fakeDeps(
         declined.push(id);
         return true;
       },
-      async heldDecline(id, blocker) {
-        heldDeclines.push({ id, blocker });
+      async heldDecline(id, blocker, headSha) {
+        heldDeclines.push({ id, blocker, headSha });
       },
     },
     learnings,
@@ -908,7 +908,7 @@ describe("handleConversation", () => {
     expect(author.declined).toEqual([]);
     // NIC-1202: the finding's reason it can't close yet says it needs someone else's decline.
     expect(author.heldDeclines).toEqual([
-      { id: "f-1", blocker: { reason: "needs_other_decline", detail: "blocking" } },
+      { id: "f-1", blocker: { reason: "needs_other_decline", detail: "blocking" }, headSha: HEAD },
     ]);
     const reader = fakeDeps(from("visitor", "@lgtmoose ignore", { threadRootId: 900 }), {
       findings,

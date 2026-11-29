@@ -6,6 +6,8 @@ import { runBlockers } from "./finding-blockers.js";
  * what this run saw: a held decline first, then the recheck's verdict, then why prepare didn't
  * take it.
  */
+const HEAD = "c".repeat(40);
+
 describe("runBlockers", () => {
   const record = (id: string, over: Record<string, unknown> = {}) => ({
     id,
@@ -20,8 +22,10 @@ describe("runBlockers", () => {
     heldDeclines: none,
     reraised: new Set<string>(),
     posted: [],
-    // When this run read the findings.
+    // When this run read the findings, and its head.
     readAt: "2026-11-28T12:00:00.000Z",
+    headSha: HEAD,
+    threadsRead: true,
   };
 
   it("takes the recheck's verdict for a target, and prepare's reason for the rest", () => {
@@ -151,19 +155,38 @@ describe("runBlockers", () => {
         prepared: new Map([["a", { reason: "no_related_change" }]]),
       }),
     ).toEqual([{ fingerprint: "fp-a", blocker: { reason: "no_related_change" } }]);
-    // A hold written after a claim this run doesn't take (checked at this head) stands.
+    // A hold written after a claim this run doesn't take (checked at this head) stands...
+    const afterClaim = {
+      blocker: held,
+      blockerAt: "2026-11-28T11:00:00.000Z",
+      fixClaimedAt: "2026-11-28T10:00:00.000Z",
+    };
     expect(
       runBlockers({
         ...empty,
-        records: [
-          record("a", {
-            blocker: held,
-            blockerAt: "2026-11-28T11:00:00.000Z",
-            fixClaimedAt: "2026-11-28T10:00:00.000Z",
-          }),
-        ],
+        records: [record("a", { ...afterClaim, fixClaimCheckedSha: HEAD })],
       }),
     ).toEqual([{ fingerprint: "fp-a", blocker: held, carried: true }]);
+    // ...but after a push, the claim waits for a recheck again, as `heldDecline` reads it.
+    expect(
+      runBlockers({
+        ...empty,
+        records: [record("a", { ...afterClaim, fixClaimCheckedSha: "b".repeat(40) })],
+      }),
+    ).toEqual([{ fingerprint: "fp-a", blocker: { reason: "no_related_change" } }]);
+  });
+
+  // A thread hold this run couldn't look for (the threads couldn't be read) still applies, as far
+  // as it can tell.
+  it("carries a thread hold when the threads couldn't be read", () => {
+    const held = { reason: "needs_other_decline" as const, detail: "blocking" };
+    const thread = record("a", { blocker: held, blockerSha: "b".repeat(40) });
+    expect(runBlockers({ ...empty, records: [thread], threadsRead: false })).toEqual([
+      { fingerprint: "fp-a", blocker: held, carried: true },
+    ]);
+    expect(runBlockers({ ...empty, records: [thread] })).toEqual([
+      { fingerprint: "fp-a", blocker: { reason: "no_related_change" } },
+    ]);
   });
 
   // Round 3: a claim since the stored reason was said makes it stale, as the dashboard reads it.

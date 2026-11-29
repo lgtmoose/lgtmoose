@@ -158,8 +158,17 @@ describe("drizzleConversationStore", () => {
       fixClaimedAt: new Date("2026-11-28T10:00:00Z"),
       fixClaimCheckedSha: "c".repeat(40),
     });
-    for (const findingId of [open, closed, claimed, checked]) {
-      await store.heldDecline?.(findingId, { reason: "needs_other_decline", detail: "protected" });
+    // Checked at an older head: a push since makes it waiting for a recheck again.
+    const stale = await finding(id, 825, {
+      fixClaimedAt: new Date("2026-11-28T10:00:00Z"),
+      fixClaimCheckedSha: "b".repeat(40),
+    });
+    for (const findingId of [open, closed, claimed, checked, stale]) {
+      await store.heldDecline?.(
+        findingId,
+        { reason: "needs_other_decline", detail: "protected" },
+        "c".repeat(40),
+      );
     }
     const rows = await db
       .select({ id: findings.id, blocker: findings.blocker, detail: findings.blockerDetail })
@@ -174,6 +183,7 @@ describe("drizzleConversationStore", () => {
     expect(rows.find((row) => row.id === checked)).toMatchObject({
       blocker: "needs_other_decline",
     });
+    expect(rows.find((row) => row.id === stale)).toMatchObject({ blocker: null });
   });
 
   it("says whether a head was reviewed", async () => {

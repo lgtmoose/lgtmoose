@@ -133,6 +133,11 @@ export const recheckEntrySchema = z.object({
   historyGone: z.boolean().optional(),
   /** As `historyGone`, but git couldn't say where its commit is: a later run may (NIC-1202). */
   historyUnknown: z.boolean().optional(),
+  /**
+   * Taken first because the limit kept it out last run (NIC-1202): should this recheck not run
+   * after all, it keeps that place.
+   */
+  waited: z.boolean().optional(),
 });
 
 export type RecheckEntry = z.infer<typeof recheckEntrySchema>;
@@ -1072,10 +1077,17 @@ async function checkedRecheckJob(input: {
     changedFrom = input.sinceSha;
   }
   const unreadable: FindingBlocker = { reason: "not_rechecked", detail: "unreadable" };
+  // No recheck after all, once the limit has cut some: they weren't kept out by anything that
+  // ran, so they aren't owed the front of the next run (NIC-1202).
+  const giveUp = (blocker: FindingBlocker) => {
+    for (const id of pastLimit) note({ id }, blocker);
+    pastLimit.length = 0;
+    leftAt(blocker);
+    return undefined;
+  };
   if (picked !== undefined && changedFrom === undefined) {
     input.log("findings not rechecked: no commit to measure the change from", { mode });
-    leftAt(unreadable);
-    return undefined;
+    return giveUp(unreadable);
   }
   let changed: string[] = [];
   if (changedFrom !== undefined) {
@@ -1086,8 +1098,7 @@ async function checkedRecheckJob(input: {
         mode,
         error: error instanceof Error ? error.message : String(error),
       });
-      leftAt(unreadable);
-      return undefined;
+      return giveUp(unreadable);
     }
   }
   // Only what the commits may have fixed is rechecked: nothing changed, nothing to recheck (a
@@ -1096,8 +1107,7 @@ async function checkedRecheckJob(input: {
   const claimToCheck = (record: FindingRecord) => claimed(record) && claimFiles(record).length > 0;
   const waitedToCheck = (record: FindingRecord) => waitedFiles(record).length > 0;
   if (changed.length === 0 && !open.some(claimToCheck) && !open.some(waitedToCheck)) {
-    leftAt(noRelatedChange);
-    return undefined;
+    return giveUp(noRelatedChange);
   }
   // Imports at head, of the findings' files and the changed ones.
   await readImports(open.map((record) => record.path));
@@ -1167,8 +1177,9 @@ async function checkedRecheckJob(input: {
       }
     }
   }
+  // Nothing left to check: what the limit cut waited on nothing.
+  if (chosen.length === 0) return giveUp(unreadable);
   leftAt(noRelatedChange);
-  if (chosen.length === 0) return undefined;
   const claimedChosen = chosen.filter(claimed);
   // Unclaimed ones with a diff of their own: those the limit kept out last run (NIC-1202).
   const waitedChosen = chosen.filter((record) => !claimed(record) && claimFrom.has(record.id));
@@ -1176,7 +1187,7 @@ async function checkedRecheckJob(input: {
   if (sinceSha === undefined) {
     input.log("findings not rechecked: no commit to measure the change from", { mode });
     for (const record of chosen) note(record, unreadable);
-    return undefined;
+    return giveUp(unreadable);
   }
   // The changed files a finding's fix could be in: since the last review on an incremental
   // review; on a full review since the commit that finding was raised at, so a protected
@@ -1371,6 +1382,7 @@ async function checkedRecheckJob(input: {
         related,
         ...(historyGone(record) ? { historyGone: true } : {}),
         ...(historyUnknown(record) ? { historyUnknown: true } : {}),
+        ...(waited(record) ? { waited: true } : {}),
         ...(lineGone(record, lines) && record.side === "RIGHT" ? { outdated: true } : {}),
         ...(record.fixClaimedAt === undefined ? {} : { fixClaimedAt: record.fixClaimedAt }),
         ...(reviewedBefore.length === 0 ? {} : { reviewedBefore }),
@@ -1861,7 +1873,10 @@ export function recheckNotRun(
   for (const id of job.pastLimit ?? []) {
     if (blockers.get(id)?.reason === "recheck_limit") blockers.set(id, notRun);
   }
-  for (const target of job.targets) blockers.set(target.findingId, notRun);
+  // A target it put first because it waited keeps that place: it still wasn't checked.
+  for (const target of job.targets) {
+    blockers.set(target.findingId, target.waited === true ? { reason: "recheck_limit" } : notRun);
+  }
 }
 
 /** What the post step decided about the run's recheck, saved once so a retry writes the same. */
