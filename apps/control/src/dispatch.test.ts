@@ -1050,6 +1050,20 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     }
   });
 
+  it("carries both a full review and a label that waited for CI on the old head", async () => {
+    const f = fakeDeps();
+    waitingFor(f, {
+      command: { kind: "full_review", actor: "lead" },
+      labels: [{ label: "lgtmoose:review", actor: "dev" }],
+    });
+    await dispatch(f.deps, job());
+    expect(inputOf(f, nameOf(NEW))).toMatchObject({
+      requested: "full_review",
+      actor: "lead",
+      carriedLabels: [{ label: "lgtmoose:review", actor: "dev" }],
+    });
+  });
+
   it("gives the run a finished check starts the request that waited for CI on that head", async () => {
     const f = fakeDeps();
     f.deps.checksWaits = {

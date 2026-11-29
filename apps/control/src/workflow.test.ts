@@ -19,6 +19,7 @@ import {
 import { GitHubError, ShadowPoster, type MarkedReview, type Poster } from "@lgtmoose/poster";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tarArchive } from "./aws.js";
+import { merge } from "./job.js";
 import { GraphQlError, type ReviewThread } from "./threads.js";
 import type {
   ArtifactStore,
@@ -513,11 +514,16 @@ function memoryChecksWaits() {
     },
     async wait(_repo, _number, headSha, state, now, request) {
       const before = row?.headSha === headSha ? { ...row } : undefined;
+      // As the drizzle store keeps it: merged with what waits on the same head already.
+      const stored = before?.request;
+      let kept = stored;
+      if (request !== undefined)
+        kept = stored === undefined ? request : merge(stored, request, "older");
       row = {
         headSha,
         since: before?.since ?? now,
         state,
-        ...(request === undefined ? {} : { request }),
+        ...(kept === undefined ? {} : { request: kept }),
       };
       return before;
     },

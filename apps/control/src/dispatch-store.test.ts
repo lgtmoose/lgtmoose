@@ -287,6 +287,22 @@ describe("the wait for CI (NIC-1078)", () => {
   const A = "a".repeat(40);
   const B = "b".repeat(40);
 
+  it("merges a second request waiting on the same head into the first (NIC-1204)", async () => {
+    await store.advance("acme/shop", 173, T1, false);
+    const full: Carried = { command: { kind: "full_review", actor: "lead" }, labels: [] };
+    const label: Carried = { labels: [{ label: "lgtmoose:review", actor: "dev" }] };
+    await waits.wait("acme/shop", 173, A, "pending", T1, full);
+    await waits.wait("acme/shop", 173, A, "pending", T2, label);
+    expect((await waits.get("acme/shop", 173))?.request).toEqual({
+      command: { kind: "full_review", actor: "lead" },
+      labels: [{ label: "lgtmoose:review", actor: "dev" }],
+    });
+    // On another head, the wait starts afresh with its own request.
+    await waits.wait("acme/shop", 173, B, "pending", T2, label);
+    expect((await waits.get("acme/shop", 173))?.request).toEqual(label);
+    await waits.clear("acme/shop", 173);
+  });
+
   it("keeps the request waiting on a head when a run without one waits there too (NIC-1204)", async () => {
     await store.advance("acme/shop", 172, T1, false);
     const request: Carried = { command: { kind: "full_review", actor: "lead" }, labels: [] };

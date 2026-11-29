@@ -400,7 +400,13 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
           row?.headSha === headSha && row.since !== null
             ? { headSha, since: row.since, state: row.state ?? undefined }
             : undefined;
-        const kept = before === undefined ? null : (row?.request ?? null);
+        // Already waiting on this head: a second request merges with the first, as `carry` does
+        // (the stronger command, the stored one on a tie, and every label). Another head's wait
+        // starts afresh (NIC-1204).
+        const stored = before === undefined ? undefined : readRequest(row?.request);
+        let kept: Carried | null = stored ?? null;
+        if (asksFor(request))
+          kept = stored === undefined ? request : merge(stored, request, "older");
         await tx
           .update(pullRequestDispatches)
           .set({
@@ -409,7 +415,7 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
             checksWaitState: state,
             // A run without a request waiting on the same head (one for replies, say) leaves the
             // request that waits there (NIC-1204).
-            checksWaitRequest: asksFor(request) ? request : kept,
+            checksWaitRequest: kept,
             updatedAt: now,
           })
           .where(where(repo, number));
