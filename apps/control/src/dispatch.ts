@@ -205,6 +205,8 @@ export interface DispatchStore {
   record(repo: string, prNumber: number, execution: DispatchedExecution): Promise<void>;
   /** The PR's executions that haven't been stopped. */
   unstopped(repo: string, prNumber: number): Promise<DispatchedExecution[]>;
+  /** Every execution recorded for the PR, stopped or not: its head, and its job's event time. */
+  recorded(repo: string, prNumber: number): Promise<{ headSha: string; eventAt: Date }[]>;
   /** Marks the execution's run superseded, if it has one that hasn't finished. */
   supersedeRun(executionArn: string): Promise<void>;
   /** Marks the execution stopped, so later jobs leave it alone. */
@@ -328,6 +330,28 @@ async function startExecution(
   return { started, executionArn };
 }
 
+/**
+ * The head a command that reached the dispatcher after a newer event runs on (NIC-1204): its own,
+ * which the conversation handler read from GitHub, unless that's the head of an execution older
+ * than the newest one recorded (it read GitHub before that push): then the newest's. A push that
+ * recorded no execution (to a paused PR, say) leaves the command's own head as it is.
+ */
+async function commandHead(deps: DispatchDeps, job: ReviewJob): Promise<string | undefined> {
+  const recorded = await deps.store.recorded(job.repo, job.prNumber);
+  const newest = recorded.reduce<{ headSha: string; eventAt: Date } | undefined>(
+    (best, execution) =>
+      best === undefined || execution.eventAt.getTime() > best.eventAt.getTime() ? execution : best,
+    undefined,
+  );
+  if (job.headSha === undefined) return newest?.headSha;
+  if (newest === undefined || newest.headSha === job.headSha) return job.headSha;
+  const older = recorded.some(
+    (execution) =>
+      execution.headSha === job.headSha && execution.eventAt.getTime() < newest.eventAt.getTime(),
+  );
+  return older ? newest.headSha : job.headSha;
+}
+
 /** The jobs that take on a request whose run they supersede (NIC-1204): a push, open or ready. */
 const INHERITS: ReadonlySet<ReviewJob["kind"]> = new Set(["pr_updated", "pr_opened", "pr_ready"]);
 
@@ -343,12 +367,17 @@ async function inherited(
   unstopped: readonly DispatchedExecution[],
 ): Promise<{ request?: ReviewRequest; fromWait: boolean }> {
   if (!INHERITS.has(job.kind) || job.requested !== undefined) return { fromWait: false };
-  const older = unstopped.filter(
-    (execution) =>
-      execution.request !== undefined &&
-      execution.headSha !== job.headSha &&
-      execution.eventAt.getTime() < eventAt.getTime(),
-  );
+  // Oldest first, and the wait for CI last: of requests as strong, the last wins, so a label whose
+  // run waits for CI (its gate let it through) beats a label's run that never got that far, and
+  // a newer label an older one.
+  const older = unstopped
+    .filter(
+      (execution) =>
+        execution.request !== undefined &&
+        execution.headSha !== job.headSha &&
+        execution.eventAt.getTime() < eventAt.getTime(),
+    )
+    .sort((a, b) => a.eventAt.getTime() - b.eventAt.getTime());
   const running = await Promise.all(
     older.map(async (execution) =>
       (await deps.executions.status(execution.executionArn)) === "RUNNING"
@@ -705,15 +734,7 @@ export async function dispatch(
       // so a push made just after it is often dispatched first. It's still asked for (NIC-1204):
       // it runs on the PR's newest head, ordered with the newest event.
       if ((job.requested === "review" || job.requested === "full_review") && !latest.closed) {
-        const unstopped = await deps.store.unstopped(job.repo, job.prNumber);
-        const newest = unstopped.reduce<DispatchedExecution | undefined>(
-          (best, execution) =>
-            best === undefined || execution.eventAt.getTime() > best.eventAt.getTime()
-              ? execution
-              : best,
-          undefined,
-        );
-        const headSha = newest?.headSha ?? job.headSha;
+        const headSha = await commandHead(deps, job);
         if (headSha !== undefined) {
           deps.log("a command older than the PR's newest event, run on its newest head", {
             repo: job.repo,

@@ -63,6 +63,34 @@ describe("drizzleDispatchStore", () => {
     expect(await store.latest("acme/shop", 2)).toBeUndefined();
   });
 
+  it("keeps the head of the PR's newest event, and the request a later record adds (NIC-1204)", async () => {
+    await store.advance("acme/shop", 7, T1, false, "a");
+    await store.advance("acme/shop", 7, T2, false);
+    expect(await store.latest("acme/shop", 7)).toEqual({
+      eventAt: T2,
+      closed: false,
+      headSha: "a",
+    });
+    await store.advance("acme/shop", 7, T3, false, "b");
+    expect((await store.latest("acme/shop", 7))?.headSha).toBe("b");
+    // An execution recorded again with a request keeps it; one with none keeps what it had.
+    const request = { origin: "command", kind: "review", actor: "lead" } as const;
+    await store.record("acme/shop", 7, { executionArn: "arn:q", headSha: "b", eventAt: T3 });
+    await store.record("acme/shop", 7, {
+      executionArn: "arn:q",
+      headSha: "b",
+      eventAt: T3,
+      request,
+      deliveryId: "c-1",
+    });
+    await store.record("acme/shop", 7, { executionArn: "arn:q", headSha: "b", eventAt: T3 });
+    expect(await store.unstopped("acme/shop", 7)).toEqual([
+      { executionArn: "arn:q", headSha: "b", eventAt: T3, request },
+    ]);
+    expect(await store.startedFor("acme/shop", 7, "c-1")).toBe(true);
+    expect(await store.startedFor("acme/shop", 7, "c-2")).toBe(false);
+  });
+
   it("keeps the request an execution's job is (NIC-1204)", async () => {
     const request = { origin: "label", label: "lgtmoose:review", actor: "lead" } as const;
     await store.record("acme/shop", 6, {
@@ -226,6 +254,15 @@ describe("the wait for CI (NIC-1078)", () => {
   const waits = drizzleChecksWaits(db);
   const A = "a".repeat(40);
   const B = "b".repeat(40);
+
+  it("keeps the request waiting on a head when a run without one waits there too (NIC-1204)", async () => {
+    await store.advance("acme/shop", 72, T1, false);
+    const request = { origin: "command", kind: "full_review", actor: "lead" } as const;
+    await waits.wait("acme/shop", 72, A, "pending", T1, request);
+    // A run for replies on the same head waits, asking for nothing itself.
+    await waits.wait("acme/shop", 72, A, "failed:test", T2);
+    expect((await waits.get("acme/shop", 72))?.request).toEqual(request);
+  });
 
   it("keeps the request that waits, until the wait is cleared (NIC-1204)", async () => {
     await store.advance("acme/shop", 71, T1, false);

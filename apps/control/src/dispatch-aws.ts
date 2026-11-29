@@ -162,6 +162,14 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           }),
         );
     },
+    async recorded(repo, number) {
+      return db
+        .select({ headSha: dispatchedExecutions.headSha, eventAt: dispatchedExecutions.eventAt })
+        .from(dispatchedExecutions)
+        .where(
+          and(eq(dispatchedExecutions.repo, lower(repo)), eq(dispatchedExecutions.number, number)),
+        );
+    },
     async supersedeRun(executionArn) {
       await db
         .update(reviewRuns)
