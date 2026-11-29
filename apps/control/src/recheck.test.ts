@@ -449,6 +449,10 @@ describe("partake-app#282: findings on generated files, fixed in another package
     fingerprint: "fp-4435809a",
     path: GENERATED,
     line: 23491,
+    // On the old side: main refused its fix claim ("isn't on a line of the pull request's new
+    // code"), and every stored finding has a side, so it wasn't RIGHT.
+    side: "LEFT",
+    basePath: GENERATED,
     raisedAtSha: RAISED,
     title: "DayPartSchema still requires startTime/endTime",
     githubCommentId: 4435809,
@@ -520,6 +524,8 @@ describe("partake-app#282: findings on generated files, fixed in another package
     expect(recheck?.sinceSha).toBe(RAISED);
     expect(recheck?.prompt).toContain("Someone says this one is fixed");
     expect(recheck?.prompt).toContain("What changed since the oldest finding was raised");
+    // 4435809a is on the old side: told that removed code being gone is no fix.
+    expect(recheck?.prompt).toContain("The cited line is on the old side of the diff");
   });
 
   it("closes them only on a verdict naming the schema file", async () => {

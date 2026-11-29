@@ -877,6 +877,30 @@ describe("review round 1 (NIC-1140)", () => {
     expect(row?.fixClaimedAt).not.toBeNull();
   });
 
+  it("takes fix claims on both partake-app#282 findings (NIC-1201)", async () => {
+    // 4435809a: on the old side of the generated types (refused before: not RIGHT).
+    const onTypes = await finding({
+      severity: "blocking",
+      path: "packages/api-types/src/generated.d.ts",
+      basePath: "packages/api-types/src/generated.d.ts",
+      line: 23491,
+      side: "LEFT",
+      fingerprint: "fp-4435809a",
+    });
+    // 4d7098c6: on the new side of the spec.
+    const onSpec = await finding({
+      severity: "blocking",
+      path: "packages/api-types/openapi.json",
+      line: 14308,
+      fingerprint: "fp-4d7098c6",
+    });
+    for (const id of [onTypes, onSpec]) {
+      expect((await ack(id, WRITER, { outcome: "fixed" })).status).toBe(200);
+    }
+    const tracked = await drizzleFindingStore(db).trackedFindings(pullId);
+    expect(tracked.filter((record) => record.fixClaimedAt !== undefined)).toHaveLength(2);
+  });
+
   it("lists a PR's outdated findings too, with their status", async () => {
     await finding({ status: "outdated", fingerprint: "o" });
     const response = await handleDashboardRequest(
