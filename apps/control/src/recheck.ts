@@ -10,7 +10,7 @@ import {
 } from "@lgtmoose/roles";
 import { paragraphs } from "@lgtmoose/summary";
 import { z } from "zod";
-import type { ArtifactStore, FindingRecord } from "./ports.js";
+import type { ArtifactStore, FileRecord, FindingRecord } from "./ports.js";
 import { NO_WORKSPACES, readWorkspaces, type WorkspaceLayout } from "./workspaces.js";
 
 /**
@@ -82,6 +82,12 @@ export const recheckEntrySchema = z.object({
    * once the recheck has looked, whatever it found. Left out: nobody had.
    */
   fixClaimedAt: z.string().optional(),
+  /**
+   * For a claimed finding (NIC-1201): those of `related` an earlier recorded review read as they
+   * are at head (the same blob, read in full). A "gone" verdict naming one counts on an
+   * incremental run even though this run's review doesn't read it.
+   */
+  reviewedBefore: z.array(z.string()).optional(),
 });
 
 export type RecheckEntry = z.infer<typeof recheckEntrySchema>;
@@ -344,7 +350,10 @@ export function selectRechecks(
     if (tier(record, lines) === undefined) return false;
     if (record.fixClaimedAt !== undefined) {
       const since = options.sinceRaised?.get(record.raisedAtSha) ?? changed;
-      return claimFixFiles(record.path, since).length > 0;
+      return (
+        claimCandidates(record, since, (path) => isRelated(record.path, path, imports, layout))
+          .length > 0
+      );
     }
     if (lineGone(record, lines)) return changed.includes(record.path);
     return changed.some((path) => isRelated(record.path, path, imports, layout));
@@ -435,9 +444,39 @@ export async function fullReviewSince(
   }
 }
 
-async function excerptAt(repo: Repo, record: FindingRecord) {
+/**
+ * Where an old-side finding's cited code is (NIC-1201): its file's base-side name (`basePath`, or
+ * its path) at the base it was raised against, the merge base of the PR's base and the commit it
+ * was raised at, or else that commit's parent. Undefined when neither can be read.
+ */
+async function oldSideOf(
+  repo: Repo,
+  record: FindingRecord,
+  baseSha: string | undefined,
+): Promise<{ path: string; commit: string } | undefined> {
+  const path = record.basePath ?? record.path;
+  const tries = [
+    ...(baseSha === undefined ? [] : [["merge-base", baseSha, record.raisedAtSha]]),
+    ["rev-parse", `${record.raisedAtSha}^`],
+  ];
+  for (const args of tries) {
+    try {
+      const commit = (await repo.git(args)).trim();
+      if (/^[0-9a-f]{40,64}$/.test(commit)) return { path, commit };
+    } catch {
+      // Try the next.
+    }
+  }
+  return undefined;
+}
+
+async function excerptAt(
+  repo: Repo,
+  record: FindingRecord,
+  from: { path: string; commit: string } = { path: record.path, commit: record.raisedAtSha },
+) {
   try {
-    const text = await repo.git(["show", `${record.raisedAtSha}:${record.path}`]);
+    const text = await repo.git(["show", `${from.commit}:${from.path}`]);
     return codeExcerpt(
       text.split("\n"),
       {
@@ -461,6 +500,20 @@ const DOC_FILE = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i;
 export function claimFixFiles(path: string, changedSinceRaised: readonly string[]): string[] {
   const prose = DOC_FILE.test(path);
   return changedSinceRaised.filter((changed) => prose || !DOC_FILE.test(changed));
+}
+
+/**
+ * The files a claimed finding's fix may be named in (`claimFixFiles`), and for a
+ * protected-category one (authz, tenant scoping, money, secrets) only those related to its file
+ * (`related`): a claim doesn't loosen the protected rule. Pure.
+ */
+export function claimCandidates(
+  record: Pick<FindingRecord, "path" | "ruleCategory">,
+  changedSinceRaised: readonly string[],
+  related: (path: string) => boolean,
+): string[] {
+  const files = claimFixFiles(record.path, changedSinceRaised);
+  return isProtectedCategory(record.ruleCategory) ? files.filter(related) : files;
 }
 
 /**
@@ -488,19 +541,42 @@ export async function recheckJob(input: {
    * ignored). Left out: `incremental`.
    */
   mode?: RecheckMode;
+  /**
+   * File versions earlier recorded reviews read (`RunStore.reviewedFiles`): a claimed finding's
+   * fix may be named in one of the PR's files an earlier review read as it is at head.
+   */
+  reviewedFiles?: readonly FileRecord[];
+  /**
+   * Fix claims that can never be checked (NIC-1201): the commit the finding was raised at isn't
+   * in head's history any more, so nothing can show what came after it. Called with them, and the
+   * reason, so the caller clears them; they aren't picked.
+   */
+  dropClaims?(
+    claims: readonly { findingId: string; fixClaimedAt: string }[],
+    reason: string,
+  ): Promise<void>;
   log(message: string, fields?: Record<string, unknown>): void;
 }): Promise<(RecheckJob & { prompt: string }) | undefined> {
   const { repo, headSha } = input;
   const mode = input.mode ?? "incremental";
   const limit = input.limit ?? MAX_RECHECKS_PER_RUN;
   const claimed = (record: FindingRecord) => record.fixClaimedAt !== undefined;
+  // A claim already checked at this head without settling (NIC-1201) isn't taken again until
+  // something changes (a push, or a new claim): this run sees the finding as unclaimed.
+  const records: FindingRecord[] = input.records.map((record) => {
+    if (record.fixClaimedAt === undefined || record.fixClaimCheckedSha !== headSha) return record;
+    const rest = { ...record };
+    delete rest.fixClaimedAt;
+    delete rest.fixClaimCheckedSha;
+    return rest;
+  });
   // Nothing new since the last review: only a claimed finding (NIC-1201) still has something to
   // check, the change since it was raised.
   const noSince =
     mode === "incremental" && (input.sinceSha === undefined || input.sinceSha === headSha);
   // Our open and outdated new-side findings: nits too, as one whose line went may be fixed. A
   // claimed one on either side (NIC-1201).
-  const tracked = input.records.filter(
+  const tracked = records.filter(
     (record) =>
       (record.side === "RIGHT" || claimed(record)) &&
       (record.status === "open" || record.status === "outdated") &&
@@ -532,9 +608,54 @@ export async function recheckJob(input: {
   const lines = await lineStates(repo, tracked, headSha, prFiles, (message, fields) =>
     input.log(message, fields),
   );
-  const open = tracked.filter(
+  const candidates = tracked.filter(
     (record) => (claimed(record) || lines.has(record.id)) && tier(record, lines) !== undefined,
   );
+  // Whether each commit a finding was raised at is in head's history: for a claimed one, and on
+  // a full review. One that isn't (force-pushed away) diffs against head with whatever a rebase
+  // brought in from the base.
+  const inHistory = new Map<string, boolean>();
+  for (const sha of new Set(
+    candidates
+      .filter((record) => mode === "full" || claimed(record))
+      .map((record) => record.raisedAtSha),
+  )) {
+    inHistory.set(
+      sha,
+      sha === headSha ||
+        (await repo.git(["merge-base", "--is-ancestor", sha, headSha]).then(
+          () => true,
+          () => false,
+        )),
+    );
+  }
+  // A claimed finding whose commit is gone (NIC-1201) can never close: no change can be shown
+  // to come after it. Its claim is dropped, with the reason, rather than taking a slot each run.
+  const stale = candidates.filter(
+    (record) => claimed(record) && inHistory.get(record.raisedAtSha) === false,
+  );
+  if (stale.length > 0) {
+    const reason = "the commit the finding was raised at isn't in head's history any more";
+    input.log("fix claims dropped: they can't be checked", {
+      reason,
+      findingIds: stale.map((record) => record.id),
+    });
+    await input
+      .dropClaims?.(
+        stale.map((record) => ({
+          findingId: record.id,
+          fixClaimedAt: record.fixClaimedAt as string,
+        })),
+        reason,
+      )
+      .catch((error: unknown) =>
+        input.log("fix claims not dropped", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+  }
+  const staleIds = new Set(stale.map((record) => record.id));
+  const open = candidates.filter((record) => !staleIds.has(record.id));
   if (open.length === 0) return undefined;
   const raisedAt = await commitTimes(repo, [
     ...new Set([
@@ -580,6 +701,17 @@ export async function recheckJob(input: {
   }
   const sinceRaised = (record: FindingRecord) =>
     record.raisedAtSha === headSha ? [] : (ownChanged.get(record.raisedAtSha) ?? []);
+  // The PR's own files changed since a claimed finding was raised (NIC-1201): a file only a merge
+  // of the base brought in was never reviewed, so it can't be where the fix is.
+  const claimSince = (record: FindingRecord) =>
+    sinceRaised(record).filter((path) => theirs === undefined || theirs.has(path));
+  await readImports(open.filter(claimed).map((record) => record.path));
+  await readImports(
+    [...new Set(open.filter(claimed).flatMap(claimSince))].slice(0, MAX_IMPORT_FILES),
+  );
+  // Where a claimed finding's fix may be named: a protected-category one's only in a related file.
+  const claimFiles = (record: FindingRecord) =>
+    claimCandidates(record, claimSince(record), (path) => related(record.path, path));
   // A full review (NIC-1123) picks with no related-file filter, but only findings with a change
   // to look at: raised before head, with their file or a related one changed since the commit
   // each was raised at (a claimed one: any file). One with nothing changed since has nothing that
@@ -592,7 +724,7 @@ export async function recheckJob(input: {
     picked = rankRechecks(
       pool.filter((record) =>
         claimed(record)
-          ? claimFixFiles(record.path, sinceRaised(record)).length > 0
+          ? claimFiles(record).length > 0
           : sinceRaised(record).some((path) => related(record.path, path)),
       ),
       limit,
@@ -627,8 +759,7 @@ export async function recheckJob(input: {
   }
   // Only what the commits may have fixed is rechecked: nothing changed, nothing to recheck (a
   // claimed one goes by what changed since it was raised).
-  const claimToCheck = (record: FindingRecord) =>
-    claimed(record) && claimFixFiles(record.path, sinceRaised(record)).length > 0;
+  const claimToCheck = (record: FindingRecord) => claimed(record) && claimFiles(record).length > 0;
   if (changed.length === 0 && !open.some(claimToCheck)) {
     return undefined;
   }
@@ -640,27 +771,10 @@ export async function recheckJob(input: {
     selectRechecks(open, changed, imports, limit, raisedAt, lines, {
       layout,
       sinceRaised: new Map(
-        open.filter(claimed).map((record) => [record.raisedAtSha, sinceRaised(record)]),
+        open.filter(claimed).map((record) => [record.raisedAtSha, claimSince(record)]),
       ),
     });
   if (chosen.length === 0) return undefined;
-  // Whether each chosen finding's commit is in head's history, on a full review and for a claimed
-  // one. One that isn't (force-pushed away) diffs against head with whatever a rebase brought in
-  // from the base.
-  const inHistory = new Map<string, boolean>();
-  for (const sha of new Set(
-    chosen
-      .filter((record) => picked !== undefined || claimed(record))
-      .map((record) => record.raisedAtSha),
-  )) {
-    inHistory.set(
-      sha,
-      await repo.git(["merge-base", "--is-ancestor", sha, headSha]).then(
-        () => true,
-        () => false,
-      ),
-    );
-  }
   // Where the diff in the prompt starts: `changedFrom`, or further back when a chosen claimed
   // finding was raised before it (NIC-1201), so its fix is in the diff.
   const claimedChosen = chosen.filter(claimed);
@@ -682,26 +796,23 @@ export async function recheckJob(input: {
   // review; on a full review, and for a claimed finding, since the commit that finding was raised
   // at, so a protected (or claimed) finding's fix is never a file changed before it was raised.
   // When that commit isn't in head's history, its diff to head holds the base's changes too: a
-  // protected or claimed finding gets none (so it can't close on this run), any other the change
-  // since `changedFrom`. A claimed one may have its fix in any of them, related or not: the
-  // verdict must name it (`fixedByRecheck`).
+  // protected finding gets none (so it can't close on this run), any other the change since
+  // `changedFrom`. A claimed one (its commit is in head's history: see `stale`) may have its fix
+  // in any of the PR's own files changed since, related or not unless it's protected: the verdict
+  // must name it (`fixedByRecheck`).
   const relatedOf = (record: FindingRecord) => {
+    if (claimed(record)) return claimFiles(record);
     let from: readonly string[] = changed;
-    const byOwn = picked !== undefined || claimed(record);
-    if (byOwn && inHistory.get(record.raisedAtSha) === true) {
+    if (picked !== undefined && inHistory.get(record.raisedAtSha) === true) {
       from = sinceRaised(record);
-    } else if (byOwn && (isProtectedCategory(record.ruleCategory) || claimed(record))) {
-      input.log(
-        isProtectedCategory(record.ruleCategory)
-          ? "protected finding can't close on this run: its commit isn't in head's history"
-          : "claimed finding can't close on this run: its commit isn't in head's history",
-        { findingId: record.id, raisedAtSha: record.raisedAtSha },
-      );
+    } else if (picked !== undefined && isProtectedCategory(record.ruleCategory)) {
+      input.log("protected finding can't close on this run: its commit isn't in head's history", {
+        findingId: record.id,
+        raisedAtSha: record.raisedAtSha,
+      });
       return [];
     }
-    return claimed(record)
-      ? claimFixFiles(record.path, from)
-      : from.filter((path) => related(record.path, path));
+    return from.filter((path) => related(record.path, path));
   };
   // The diff of the changed files related to a chosen finding: what the fix would be in. On a
   // full review, and for a finding whose cited line is gone (NIC-1124), the finding's own file
@@ -748,12 +859,41 @@ export async function recheckJob(input: {
   if (diff.length > MAX_DIFF_CHARS) {
     diff = `${diff.slice(0, MAX_DIFF_CHARS)}\n… (the rest of the diff is left out: open the files to read it)`;
   }
+  // Of a claimed finding's candidate files, those an earlier recorded review read in full as
+  // they are at head (NIC-1201): a verdict naming one counts though this run doesn't read it.
+  const readInFull = new Map<string, Set<string>>();
+  for (const file of input.reviewedFiles ?? []) {
+    if (file.depth !== "full") continue;
+    readInFull.set(file.path, (readInFull.get(file.path) ?? new Set()).add(file.blobSha));
+  }
+  const readBefore = async (paths: readonly string[]) => {
+    const out: string[] = [];
+    for (const path of paths) {
+      const blobs = readInFull.get(path);
+      if (blobs === undefined) continue;
+      try {
+        if (blobs.has((await repo.git(["rev-parse", `${headSha}:${path}`])).trim())) out.push(path);
+      } catch {
+        // Not at head: not read as it is.
+      }
+    }
+    return out;
+  };
   const targets: (RecheckTarget & { entry: RecheckEntry })[] = [];
   for (const [i, record] of chosen.entries()) {
     const id = `F${i + 1}`;
-    // An old-side line (NIC-1201) cites the base's version of the file, not the commit's: no
-    // excerpt, and the recheck reads the file at head.
-    const excerpt = record.side === "LEFT" ? undefined : await excerptAt(repo, record);
+    // An old-side line (NIC-1201) cites the base's version of the file, by its base-side name: the
+    // excerpt comes from there, so the recheck sees the code that was removed.
+    let oldSide: { path: string; commit: string } | undefined;
+    let excerpt: Awaited<ReturnType<typeof excerptAt>>;
+    if (record.side === "LEFT") {
+      oldSide = await oldSideOf(repo, record, input.baseSha);
+      if (oldSide !== undefined) excerpt = await excerptAt(repo, record, oldSide);
+    } else {
+      excerpt = await excerptAt(repo, record);
+    }
+    const related = relatedOf(record);
+    const reviewedBefore = claimed(record) ? await readBefore(related) : [];
     targets.push({
       id,
       severity: record.severity,
@@ -765,9 +905,10 @@ export async function recheckJob(input: {
       ...(record.startLine === undefined ? {} : { startLine: record.startLine }),
       raisedAtSha: record.raisedAtSha,
       ...(excerpt === undefined ? {} : { excerpt }),
+      ...(excerpt !== undefined && oldSide !== undefined ? { excerptFrom: oldSide } : {}),
       ...(record.side === "LEFT" ? { oldSide: true } : {}),
       ...(claimed(record) ? { nameTheFix: true } : {}),
-      ...(lineGone(record, lines) && !claimed(record) ? { citedLineChanged: true } : {}),
+      ...(lineGone(record, lines) ? { citedLineChanged: true } : {}),
       ...(inHistory.get(record.raisedAtSha) === false ? { raisedCommitGone: true } : {}),
       entry: {
         id,
@@ -779,9 +920,10 @@ export async function recheckJob(input: {
         ...(record.githubCommentId === undefined
           ? {}
           : { githubCommentId: record.githubCommentId }),
-        related: relatedOf(record),
+        related,
         ...(lineGone(record, lines) && record.side === "RIGHT" ? { outdated: true } : {}),
         ...(record.fixClaimedAt === undefined ? {} : { fixClaimedAt: record.fixClaimedAt }),
+        ...(reviewedBefore.length === 0 ? {} : { reviewedBefore }),
       },
     });
   }
@@ -815,6 +957,7 @@ export async function recheckJob(input: {
             ...(fromChosen.some((record) => record.raisedAtSha === sinceSha) || fromLastReview
               ? {}
               : { sinceIsMergeBase: true }),
+            ...(fromLastReview ? { sinceIsLastReview: true } : {}),
           }
         : {}),
     }),
@@ -931,12 +1074,14 @@ export function verdictCounts(context: {
 }
 
 /**
- * Whether a "gone" verdict on a claimed finding (NIC-1201) counts: it names, by full path, a
- * file changed since the finding was raised (`RecheckEntry.related`), which this review could
- * read. Pure. On a full review the named file must be one it read; on an incremental one, not
- * one it changed and didn't read (a failed batch, or the planner skipped it: a generated file is
- * never where a fix is). The claimed finding's own file needn't have been read: its fix may be
- * elsewhere, as a schema change fixing generated types.
+ * Whether a "gone" verdict on a claimed finding (NIC-1201) counts: it names, by full path, one of
+ * the PR's own files changed since the finding was raised (`RecheckEntry.related`), and a review
+ * read that file as it is at head. Pure. On a full review this review must have read it; on an
+ * incremental one, this review read it, or an earlier recorded review read it as it is at head
+ * (`RecheckEntry.reviewedBefore`) and this one didn't change it unread. So a file only a merge of
+ * the base brought in, or one the planner skipped (a generated file is never where a fix is),
+ * never counts. The claimed finding's own file needn't have been read: its fix may be elsewhere,
+ * as a schema change fixing generated types.
  */
 export function claimFixCounts(context: {
   mode: RecheckMode;
@@ -944,27 +1089,29 @@ export function claimFixCounts(context: {
   unreviewed: ReadonlySet<string>;
 }): (entry: RecheckEntry, reason: string) => boolean {
   const { mode, reviewed, unreviewed } = context;
+  const read = (entry: RecheckEntry, path: string) =>
+    reviewed.has(path) ||
+    (mode === "incremental" &&
+      !unreviewed.has(path) &&
+      (entry.reviewedBefore ?? []).includes(path));
   return (entry, reason) =>
-    (entry.related ?? []).some(
-      (path) =>
-        namesRelatedFile(reason, [path]) &&
-        (mode === "full" ? reviewed.has(path) : !unreviewed.has(path)),
-    );
+    (entry.related ?? []).some((path) => namesRelatedFile(reason, [path]) && read(entry, path));
 }
 
 /**
  * The fix claims (NIC-1140) the recheck settled, by finding ID: each claimed target it gave a
- * verdict on that settles it (NIC-1201). Still there (`confirmed`), raised again by this run's
- * review (by fingerprint, in `reraised`), or gone with a named fix that `fixCounts`
- * (`claimFixCounts`): the claim has had its check. Pure. One with no verdict, or a "gone" verdict
- * that names no changed file this review could read, keeps its claim for the next run. The first
- * verdict for an id wins.
+ * verdict on that settles it (NIC-1201). Still there (`confirmed`) on a file this review read well
+ * enough for the verdict to count (`counts`, `verdictCounts`: a "still there" on a file it didn't
+ * read says nothing), raised again by this run's review (by fingerprint, in `reraised`), or gone
+ * with a named fix that `fixCounts` (`claimFixCounts`): the claim has had its check. Pure. Any
+ * other keeps its claim (see `checkedFixClaims`). The first verdict for an id wins.
  */
 export function settledFixClaims(
   targets: readonly RecheckEntry[],
   verdicts: readonly Verdict[],
   context: {
     reraised: ReadonlySet<string>;
+    counts: (entry: RecheckEntry) => boolean;
     fixCounts: (entry: RecheckEntry, reason: string) => boolean;
   },
 ): string[] {
@@ -974,11 +1121,29 @@ export function settledFixClaims(
     const verdict = byId.get(entry.id);
     if (entry.fixClaimedAt === undefined || verdict === undefined) return [];
     const settled =
-      verdict.confirmed ||
+      (verdict.confirmed && context.counts(entry)) ||
       context.reraised.has(entry.fingerprint) ||
-      context.fixCounts(entry, verdict.reason);
+      (!verdict.confirmed && context.fixCounts(entry, verdict.reason));
     return settled ? [entry.findingId] : [];
   });
+}
+
+/**
+ * The fix claims the recheck gave a verdict on and didn't settle (NIC-1201), by finding ID: kept
+ * for a later run, but not taken again at this head (`markFixClaimsChecked`), so a claim this run
+ * couldn't close doesn't take a slot on every run until something changes. Pure.
+ */
+export function checkedFixClaims(
+  targets: readonly RecheckEntry[],
+  verdicts: readonly Verdict[],
+  settled: ReadonlySet<string>,
+): string[] {
+  const answered = new Set(verdicts.map((verdict) => verdict.id));
+  return targets.flatMap((entry) =>
+    entry.fixClaimedAt !== undefined && answered.has(entry.id) && !settled.has(entry.findingId)
+      ? [entry.findingId]
+      : [],
+  );
 }
 
 /** What the post step decided about the run's recheck, saved once so a retry writes the same. */
@@ -993,6 +1158,8 @@ export const recheckWritesSchema = z.object({
   ),
   /** The fix claims it settled (`settledFixClaims`). Left out by attempts from before it was kept. */
   settledClaims: z.array(z.string()).optional(),
+  /** The fix claims it checked and didn't settle (`checkedFixClaims`, NIC-1201). */
+  checkedClaims: z.array(z.string()).optional(),
 });
 
 export type RecheckWrites = z.infer<typeof recheckWritesSchema>;

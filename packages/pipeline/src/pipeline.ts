@@ -33,14 +33,17 @@ import type { CloneOptions, FileDiff, Repo } from "@lgtmoose/git";
 import { reviewDiff } from "@lgtmoose/git";
 import { HarnessError, type Harness, type HarnessUsage } from "@lgtmoose/harness";
 import {
+  NO_SCRIPT_OUTPUTS,
   parseGitattributes,
   planReview,
   readHeaders,
   readingDepth,
+  scriptOutputMatcher,
   type Batch,
   type GeneratedAttribute,
   type Plan,
   type ReadingDepth,
+  type ScriptOutput,
 } from "@lgtmoose/planner";
 import {
   BOOTSTRAPPER_TIER,
@@ -564,6 +567,50 @@ async function baseGitattributes(repo: Repo, baseSha: string): Promise<Generated
   return parseGitattributes(content?.toString("utf8"));
 }
 
+/** The most `package.json` files read for script outputs; a bigger repo reads none. */
+const MAX_PACKAGE_MANIFESTS = 500;
+
+/**
+ * The files the base commit's `package.json` scripts write (NIC-1201), such as a codegen's
+ * `-o ./src/generated.d.ts`. Never fails: a tree or manifest that can't be read adds nothing.
+ */
+async function baseScriptOutputs(repo: Repo, baseSha: string): Promise<ScriptOutput> {
+  try {
+    const listing = await repo.git(["ls-tree", "-r", "-z", baseSha]);
+    const manifests: { dir: string; blob: string }[] = [];
+    for (const entry of listing.split("\0")) {
+      const match = /^(?:100644|100755) blob ([0-9a-f]{40,64})\t(.+)$/.exec(entry);
+      if (match === null) continue;
+      const path = match[2] as string;
+      if (path !== "package.json" && !path.endsWith("/package.json")) continue;
+      if (path.split("/").includes("node_modules")) continue;
+      manifests.push({
+        dir: path.slice(0, -"package.json".length).replace(/\/$/, ""),
+        blob: match[1] as string,
+      });
+    }
+    if (manifests.length === 0 || manifests.length > MAX_PACKAGE_MANIFESTS) {
+      return NO_SCRIPT_OUTPUTS;
+    }
+    const blobs = await repo.readBlobs(manifests.map((manifest) => manifest.blob));
+    const packages = manifests.flatMap(({ dir, blob }) => {
+      try {
+        const parsed = JSON.parse(blobs.get(blob)?.toString("utf8") ?? "{}") as {
+          scripts?: unknown;
+        };
+        const scripts = parsed.scripts;
+        if (scripts === null || typeof scripts !== "object" || Array.isArray(scripts)) return [];
+        return [{ dir, scripts: scripts as Record<string, unknown> }];
+      } catch {
+        return [];
+      }
+    });
+    return scriptOutputMatcher(packages);
+  } catch {
+    return NO_SCRIPT_OUTPUTS;
+  }
+}
+
 /** Reads file contents from git blobs (never the working tree, where a path can be a symlink). */
 function lineReader(repo: Repo): (blob: string | undefined) => Promise<string[]> {
   const cache = new Map<string, Promise<string[]>>();
@@ -751,12 +798,15 @@ export async function prepareReview(
   // `linguist-generated` from the base's `.gitattributes` (NIC-1201), as with the config: a PR
   // can't hide its own files by marking them generated.
   const generatedAttribute = await baseGitattributes(repo, pr.baseSha);
+  // What the base's package.json scripts write (NIC-1201), from the base for the same reason.
+  const scriptOutput = await baseScriptOutputs(repo, pr.baseSha);
   const headers = await readHeaders(repo, files, {
     skip: config.skip,
     include: config.include,
     generatedAttribute,
+    scriptOutput,
   });
-  const plan = planReview(files, config, { headers, generatedAttribute });
+  const plan = planReview(files, config, { headers, generatedAttribute, scriptOutput });
   const conventions = await readConventionFilesAt(repo, pr.baseSha, {
     globs: config.conventions,
   });

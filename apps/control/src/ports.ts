@@ -119,6 +119,11 @@ export interface FindingRecord {
    */
   fixClaimedAt?: string;
   /**
+   * The head a recheck last checked this claim at without settling it (NIC-1201): it isn't taken
+   * again at that head. Left out when it hasn't been, or there's no claim.
+   */
+  fixClaimCheckedSha?: string;
+  /**
    * Raised in shadow mode, never posted, and unanswered since (NIC-1141, `unpostedShadow`): a
    * live run retires it (`retireShadowFindings`). Left out when it isn't.
    */
@@ -215,6 +220,16 @@ export interface FindingStore {
    * theirs for the next run. Optional: without it, a claim stays until the finding closes.
    */
   clearFixClaims?(claims: readonly { findingId: string; fixClaimedAt: string }[]): Promise<void>;
+  /**
+   * Records that the run's recheck checked these fix claims at `headSha` without settling them
+   * (NIC-1201), each only while it's still the claim the run saw: the recheck doesn't take them
+   * again at that head (`FindingRecord.fixClaimCheckedSha`). A new claim clears it. Optional:
+   * without it, an unsettled claim is checked again on every run.
+   */
+  markFixClaimsChecked?(
+    claims: readonly { findingId: string; fixClaimedAt: string }[],
+    headSha: string,
+  ): Promise<void>;
   /** Records that we replied on a finding's thread (`replied` or `dispute_answered`). */
   recordReply?(
     findingId: string,

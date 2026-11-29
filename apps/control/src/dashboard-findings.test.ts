@@ -551,6 +551,25 @@ describe("answering a finding with a token", () => {
     expect([row?.status, row?.fixClaimedAt, row?.fixClaimedBy]).toEqual(["open", null, null]);
   });
 
+  it("marks a claim checked at a head, and a new claim clears the mark (NIC-1201)", async () => {
+    const id = await finding();
+    await ack(id, WRITER, { outcome: "fixed" });
+    const store = drizzleFindingStore(db);
+    const seen = (await store.trackedFindings(pullId))[0]?.fixClaimedAt ?? "";
+    const head = "c".repeat(40);
+    // Only the claim the run saw is marked.
+    await store.markFixClaimsChecked?.(
+      [{ findingId: id, fixClaimedAt: "2026-11-23T09:00:00.000Z" }],
+      head,
+    );
+    expect((await store.trackedFindings(pullId))[0]?.fixClaimCheckedSha).toBeUndefined();
+    await store.markFixClaimsChecked?.([{ findingId: id, fixClaimedAt: seen }], head);
+    expect((await store.trackedFindings(pullId))[0]?.fixClaimCheckedSha).toBe(head);
+    // Saying it again makes it a new claim, to check at this head too.
+    await ack(id, WRITER, { outcome: "fixed" });
+    expect((await store.trackedFindings(pullId))[0]?.fixClaimCheckedSha).toBeUndefined();
+  });
+
   it("declines with the reason, and queues it for outcome learning", async () => {
     const id = await finding();
     const response = await ack(id, WRITER, {

@@ -62,7 +62,8 @@ export function pnpmWorkspaceGlobs(text: string): string[] {
   const globs: string[] = [];
   for (const line of lines.slice(start + 1)) {
     if (line.trim() === "" || line.trim().startsWith("#")) continue;
-    const item = /^\s+-\s*(.+?)\s*(?:#.*)?$/.exec(line);
+    // A sequence item, indented or at the key's own indentation (`packages:\n- a`).
+    const item = /^\s*-\s*(.+?)\s*(?:#.*)?$/.exec(line);
     if (item === null) break;
     globs.push(unquote(item[1] ?? ""));
   }
@@ -87,6 +88,16 @@ export function packageJsonWorkspaces(text: string): string[] {
   }
 }
 
+/** Whether a folder is a workspace package folder by the globs; `!` exclusions win. */
+function workspaceDirTest(globs: readonly string[]): (dir: string) => boolean {
+  const include = globs.filter((glob) => !glob.startsWith("!")).map(globRegex);
+  const exclude = globs
+    .filter((glob) => glob.startsWith("!"))
+    .map((glob) => globRegex(glob.slice(1)));
+  return (dir) =>
+    dir !== "" && include.some((test) => test.test(dir)) && !exclude.some((test) => test.test(dir));
+}
+
 /**
  * The layout from the package folders and their names. Pure. `globs` may hold `!` exclusions,
  * which win, as in pnpm and npm.
@@ -95,15 +106,11 @@ export function workspaceLayout(
   globs: readonly string[],
   packages: readonly { dir: string; name: string | undefined }[],
 ): WorkspaceLayout {
-  const include = globs.filter((glob) => !glob.startsWith("!")).map(globRegex);
-  const exclude = globs
-    .filter((glob) => glob.startsWith("!"))
-    .map((glob) => globRegex(glob.slice(1)));
+  const inWorkspace = workspaceDirTest(globs);
   const byName = new Map<string, string>();
   const dirs: string[] = [];
   for (const { dir, name } of packages) {
-    if (dir === "" || !include.some((test) => test.test(dir))) continue;
-    if (exclude.some((test) => test.test(dir))) continue;
+    if (!inWorkspace(dir)) continue;
     dirs.push(dir);
     if (name !== undefined && !byName.has(name)) byName.set(name, dir);
   }
@@ -149,7 +156,9 @@ export async function readWorkspaces(
     if (pnpm !== undefined) globs = pnpmWorkspaceGlobs(pnpm);
     else if (root !== undefined) globs = packageJsonWorkspaces(root);
     if (globs.filter((glob) => !glob.startsWith("!")).length === 0) return NO_WORKSPACES;
-    // Every package.json at head, outside node_modules, with its blob: one listing.
+    // Every package.json at head in a workspace folder, outside node_modules, with its blob: one
+    // listing. The globs apply before the cap, and past the cap nothing is related by package.
+    const inWorkspace = workspaceDirTest(globs);
     const listing = await repo.git(["ls-tree", "-r", "-z", headSha]);
     const manifests: { dir: string; blob: string }[] = [];
     for (const entry of listing.split("\0")) {
@@ -157,8 +166,10 @@ export async function readWorkspaces(
       if (match === null) continue;
       const path = match[2] as string;
       if (!path.endsWith("/package.json") || path.split("/").includes("node_modules")) continue;
-      manifests.push({ dir: posix.dirname(path), blob: match[1] as string });
-      if (manifests.length >= MAX_PACKAGES) break;
+      const dir = posix.dirname(path);
+      if (!inWorkspace(dir)) continue;
+      manifests.push({ dir, blob: match[1] as string });
+      if (manifests.length > MAX_PACKAGES) return NO_WORKSPACES;
     }
     const blobs = await repo.readBlobs(manifests.map((manifest) => manifest.blob));
     const packages = manifests.map(({ dir, blob }) => {

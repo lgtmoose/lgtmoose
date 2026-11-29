@@ -36,6 +36,13 @@ describe("pnpmWorkspaceGlobs", () => {
     expect(pnpmWorkspaceGlobs(text)).toEqual(["packages/*", "apps/*", "!**/test/**"]);
   });
 
+  it("reads items at the key's own indentation", () => {
+    expect(pnpmWorkspaceGlobs("packages:\n- packages/*\n- 'apps/*'\nonlyBuilt: []\n")).toEqual([
+      "packages/*",
+      "apps/*",
+    ]);
+  });
+
   it("reads a flow list, and nothing when there's no packages key", () => {
     expect(pnpmWorkspaceGlobs("packages: ['a/*', \"b/*\"]\n")).toEqual(["a/*", "b/*"]);
     expect(pnpmWorkspaceGlobs("catalog:\n  x: 1\n")).toEqual([]);

@@ -38,6 +38,11 @@ export interface RecheckTarget {
   /** The code around the cited lines when the finding was raised. */
   excerpt?: CodeExcerpt;
   /**
+   * Where `excerpt` comes from when it isn't `path` at `raisedAtSha`: for an old-side finding
+   * (NIC-1201), the file's base-side name at the base the finding was raised against.
+   */
+  excerptFrom?: { path: string; commit: string };
+  /**
    * The cited line was edited or deleted since it was raised (NIC-1124), such as by a committed
    * suggestion: the recheck checks the code that replaced it.
    */
@@ -78,6 +83,11 @@ export interface RecheckPromptInput {
    * the branch's history.
    */
   sinceIsMergeBase?: boolean;
+  /**
+   * With `fixAfterRaised`: `sinceSha` is the last review's commit, as every finding was raised
+   * since (NIC-1201). The diff's heading says so.
+   */
+  sinceIsLastReview?: boolean;
 }
 
 const OUTPUT_SCHEMA = JSON.stringify(z.toJSONSchema(recheckOutputSchema), null, 2);
@@ -144,7 +154,7 @@ function renderTarget(target: RecheckTarget): string {
   if (target.oldSide === true) {
     parts.push(
       "",
-      "The cited line is on the old side of the diff: code the pull request removed or changed, so its line number is in the base's version of the file. Check whether the problem is still there at the latest commit.",
+      "The cited line is on the old side of the diff: code the pull request removed or changed, so its line number is in the base's version of the file, quoted below. The finding is about what removing or changing that code did. That code being gone at the latest commit is not a fix: it is fixed only if what it did (a check, a guard, a behaviour) was put back somewhere, or another change made it unnecessary. Your reason must name, by its full repository path, the file that does that. Otherwise the problem is still there.",
     );
   }
   if (target.nameTheFix === true) {
@@ -158,11 +168,14 @@ function renderTarget(target: RecheckTarget): string {
     const code = excerpt.lines
       .map((line, i) => `${String(excerpt.startLine + i).padStart(5)}  ${line}`)
       .join("\n");
+    const from = target.excerptFrom ?? { path: target.path, commit: target.raisedAtSha };
     parts.push(
       "",
-      "The code when it was raised:",
+      target.excerptFrom === undefined
+        ? "The code when it was raised:"
+        : "The code it cited, in the base's version of the file:",
       "",
-      wrapUntrusted("code", code, { path: target.path, commit: target.raisedAtSha }),
+      wrapUntrusted("code", code, { path: from.path, commit: from.commit }),
     );
   }
   return parts.join("\n");
@@ -170,7 +183,9 @@ function renderTarget(target: RecheckTarget): string {
 
 function diffHeading(input: RecheckPromptInput): string {
   const range = `(${input.sinceSha}..${input.headSha})`;
-  if (input.fixAfterRaised !== true) return `# What changed since the last review ${range}`;
+  if (input.fixAfterRaised !== true || input.sinceIsLastReview === true) {
+    return `# What changed since the last review ${range}`;
+  }
   return input.sinceIsMergeBase === true
     ? `# What the pull request changes, from its merge base ${range}`
     : `# What changed since the oldest finding was raised ${range}`;

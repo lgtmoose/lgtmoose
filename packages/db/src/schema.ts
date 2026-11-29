@@ -281,6 +281,11 @@ export const findings = pgTable(
      */
     fixClaimedAt: timestamp("fix_claimed_at", { withTimezone: true }),
     fixClaimedBy: text("fix_claimed_by"),
+    /**
+     * The head a recheck last checked the fix claim at without settling it (NIC-1201): the claim
+     * isn't checked again at that head. A new claim clears it.
+     */
+    fixClaimCheckedSha: text("fix_claim_checked_sha"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

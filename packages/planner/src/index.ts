@@ -3,7 +3,14 @@
  */
 export { parseGitattributes, type GeneratedAttribute } from "./gitattributes.js";
 export {
+  NO_SCRIPT_OUTPUTS,
+  scriptOutputMatcher,
+  scriptOutputs,
+  type ScriptOutput,
+} from "./script-outputs.js";
+export {
   ATTRIBUTE,
+  SCRIPT_OUTPUT,
   DEFAULT_SKIP,
   TEST_GLOBS,
   globMatcher,

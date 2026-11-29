@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
 import { clearFixClaims } from "./post.js";
 import {
+  checkedFixClaims,
   claimFixCounts,
   fixedByRecheck,
   settledFixClaims,
@@ -54,11 +55,18 @@ describe("settledFixClaims", () => {
   const claimedOn = (findingId: string, related: string[]) =>
     target(`F-${findingId}`, findingId, true, "src/a.ts", { related });
   const named = (id: string, reason: string) => ({ id, confirmed: false, reason });
-  const none = { reraised: new Set<string>(), fixCounts };
+  // "Still there" counts when the finding's own file was read: src/a.ts was, src/skipped.ts not.
+  const counts = (entry: RecheckEntry) => entry.path !== "src/skipped.ts";
+  const none = { reraised: new Set<string>(), counts, fixCounts };
 
   it("settles a claim the recheck found still there", () => {
     const targets = [claimedOn("f1", ["src/fix.ts"])];
     expect(settledFixClaims(targets, [verdict("F-f1", true)], none)).toEqual(["f1"]);
+  });
+
+  it("keeps a claim found still there on a file the review didn't read", () => {
+    const targets = [target("F1", "f1", true, "src/skipped.ts", { related: ["src/fix.ts"] })];
+    expect(settledFixClaims(targets, [verdict("F1", true)], none)).toEqual([]);
   });
 
   it("settles one whose 'gone' verdict names a changed file the review could read", () => {
@@ -69,7 +77,7 @@ describe("settledFixClaims", () => {
 
   it("settles one a re-raise held open: the review says it's still there", () => {
     const targets = [claimedOn("f1", ["src/fix.ts"])];
-    const reraised = { reraised: new Set(["fp-f1"]), fixCounts };
+    const reraised = { reraised: new Set(["fp-f1"]), counts, fixCounts };
     expect(settledFixClaims(targets, [verdict("F-f1", false)], reraised)).toEqual(["f1"]);
   });
 
@@ -113,6 +121,35 @@ describe("claimFixCounts (NIC-1201)", () => {
     });
     expect(counts(entry, "Fixed in packages/schemas/src/day-part.ts.")).toBe(true);
     expect(counts(entry, "Regenerated: packages/api-types/src/generated.d.ts.")).toBe(false);
+  });
+
+  it("on an incremental run, needs the named file read now or by an earlier recorded review", () => {
+    // src/merged.ts came in with a merge of the base: no review read it.
+    const counts = claimFixCounts({
+      mode: "incremental",
+      reviewed: new Set(["src/a.ts"]),
+      unreviewed: new Set(["src/changed-unread.ts"]),
+    });
+    const entry = target("F1", "f1", true, "src/a.ts", {
+      related: ["src/merged.ts", "src/earlier.ts", "src/changed-unread.ts"],
+      reviewedBefore: ["src/earlier.ts", "src/changed-unread.ts"],
+    });
+    expect(counts(entry, "Fixed in src/merged.ts.")).toBe(false);
+    expect(counts(entry, "Fixed in src/earlier.ts.")).toBe(true);
+    expect(counts(entry, "Fixed in src/changed-unread.ts.")).toBe(false);
+  });
+});
+
+describe("checkedFixClaims (NIC-1201)", () => {
+  it("lists the claimed targets that got a verdict and weren't settled or closed", () => {
+    const targets = [
+      target("F1", "f1"),
+      target("F2", "f2"),
+      target("F3", "f3"),
+      target("F4", "f4", false),
+    ];
+    const verdicts = [verdict("F1", false), verdict("F2", true), verdict("F4", false)];
+    expect(checkedFixClaims(targets, verdicts, new Set(["f2"]))).toEqual(["f1"]);
   });
 });
 
@@ -164,15 +201,23 @@ describe("verdictCounts", () => {
 
 function setup() {
   const cleared: { findingId: string; fixClaimedAt: string }[][] = [];
+  const checked: { claims: { findingId: string; fixClaimedAt: string }[]; headSha: string }[] = [];
   const deps = {
     findings: {
       async clearFixClaims(claims: readonly { findingId: string; fixClaimedAt: string }[]) {
         cleared.push([...claims]);
       },
+      async markFixClaimsChecked(
+        claims: readonly { findingId: string; fixClaimedAt: string }[],
+        headSha: string,
+      ) {
+        checked.push({ claims: [...claims], headSha });
+      },
     },
     log: () => undefined,
   } as unknown as ControlDeps;
   const manifest = {
+    review: { pr: { headSha: "h".repeat(40) } },
     recheck: {
       index: 4,
       sinceSha: "a".repeat(40),
@@ -180,7 +225,7 @@ function setup() {
       targets: [target("F1", "f1"), target("F2", "f2"), target("F3", "f3", false)],
     },
   } as unknown as Parameters<typeof clearFixClaims>[2];
-  return { deps, manifest, cleared };
+  return { deps, manifest, cleared, checked };
 }
 
 const writes = (fixed: string[], settledClaims?: string[]): RecheckWrites => ({
@@ -204,8 +249,18 @@ describe("clearFixClaims", () => {
   });
 
   it("clears nothing when the recheck settled nothing", async () => {
-    const { deps, manifest, cleared } = setup();
+    const { deps, manifest, cleared, checked } = setup();
     await clearFixClaims(deps, RUN, manifest, writes([]));
     expect(cleared).toEqual([]);
+    expect(checked).toEqual([]);
+  });
+
+  it("marks the claims it checked and didn't settle as checked at this head (NIC-1201)", async () => {
+    const { deps, manifest, cleared, checked } = setup();
+    await clearFixClaims(deps, RUN, manifest, { ...writes([], ["f1"]), checkedClaims: ["f2"] });
+    expect(cleared).toEqual([[{ findingId: "f1", fixClaimedAt: CLAIMED }]]);
+    expect(checked).toEqual([
+      { claims: [{ findingId: "f2", fixClaimedAt: CLAIMED }], headSha: "h".repeat(40) },
+    ]);
   });
 });

@@ -11,6 +11,7 @@ import {
   type SkipReason,
 } from "./classify.js";
 import type { GeneratedAttribute } from "./gitattributes.js";
+import type { ScriptOutput } from "./script-outputs.js";
 import { BINARY_LOCKFILE_NOTE, lockfileNotes } from "./lockfile.js";
 
 // How closely to read a file: one rule, in @lgtmoose/git, which the incremental diff uses too.
@@ -142,6 +143,8 @@ export interface PlanOptions {
    * NIC-1201): files it marks generated are skipped.
    */
   generatedAttribute?: GeneratedAttribute;
+  /** Files the base commit's `package.json` scripts write (`scriptOutputMatcher`): generated. */
+  scriptOutput?: ScriptOutput;
 }
 
 /** Where a later run picks up: the next batch to review in the plan with this fingerprint. */
@@ -251,6 +254,7 @@ export function planReview(
     headers: options.headers,
     include: config.include,
     generatedAttribute: options.generatedAttribute,
+    scriptOutput: options.scriptOutput,
   });
   const trustedHosts = config.registries ?? [];
   // bun.lockb and the like: skipped as binary first, but still a lockfile change to mention.

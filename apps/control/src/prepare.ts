@@ -765,6 +765,17 @@ export async function prepare(
         baseSha: pr.baseSha,
         index: 0,
         mode,
+        reviewedFiles: reviewed,
+        // A fix claim that can never be checked (its commit was force-pushed away, NIC-1201) is
+        // cleared, the reason logged, rather than taking a recheck slot on every run.
+        dropClaims: async (claims, reason) => {
+          await deps.findings.clearFixClaims?.(claims);
+          deps.log("fix claims cleared", {
+            runId: run.runId,
+            reason,
+            findingIds: claims.map((claim) => claim.findingId),
+          });
+        },
         log: (message, fields) => deps.log(message, fields),
       });
     let rechecking = canRecheck ? await recheckFor(full ? "full" : "incremental") : undefined;

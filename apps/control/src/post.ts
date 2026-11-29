@@ -49,6 +49,7 @@ import {
 import { learningIdsFor } from "./outcome-learning.js";
 import { readJudgement, readOutcome } from "./outcomes.js";
 import {
+  checkedFixClaims,
   claimFixCounts,
   fixedByRecheck,
   readVerdicts,
@@ -581,8 +582,14 @@ async function planRecheck(
   );
   const settledClaims = settledFixClaims(job.targets, verdicts, {
     reraised,
+    counts,
     fixCounts: claimCounts,
   });
+  const checkedClaims = checkedFixClaims(
+    job.targets,
+    verdicts,
+    new Set([...settledClaims, ...fixes.map((fix) => fix.entry.findingId)]),
+  );
   return {
     writes: {
       version: 1,
@@ -594,6 +601,7 @@ async function planRecheck(
         reason: fix.reason,
       })),
       ...(settledClaims.length === 0 ? {} : { settledClaims }),
+      ...(checkedClaims.length === 0 ? {} : { checkedClaims }),
     },
     saved: false,
   };
@@ -662,13 +670,24 @@ export async function clearFixClaims(
       ...writes.fixed.map((fixed) => fixed.findingId),
       ...(writes.settledClaims ?? []),
     ]);
-    const claims = job.targets.flatMap((target) =>
-      target.fixClaimedAt === undefined || !settled.has(target.findingId)
-        ? []
-        : [{ findingId: target.findingId, fixClaimedAt: target.fixClaimedAt }],
-    );
-    if (claims.length === 0) return;
-    await clear(claims);
+    const claimsOf = (ids: ReadonlySet<string>) =>
+      job.targets.flatMap((target) =>
+        target.fixClaimedAt === undefined || !ids.has(target.findingId)
+          ? []
+          : [{ findingId: target.findingId, fixClaimedAt: target.fixClaimedAt }],
+      );
+    const claims = claimsOf(settled);
+    if (claims.length > 0) await clear(claims);
+    // Checked and not settled (NIC-1201): kept, but not taken again at this head.
+    const checked = claimsOf(new Set(writes.checkedClaims ?? []));
+    const mark = deps.findings.markFixClaimsChecked?.bind(deps.findings);
+    if (checked.length > 0 && mark !== undefined) {
+      await mark(checked, manifest.review.pr.headSha);
+      deps.log("fix claims kept: the recheck couldn't settle them at this head", {
+        runId,
+        findingIds: checked.map((claim) => claim.findingId),
+      });
+    }
   } catch (error) {
     deps.log("fix claims not cleared", {
       runId,

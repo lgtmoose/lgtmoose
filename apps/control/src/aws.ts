@@ -612,6 +612,9 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 ...(row.fixClaimedAt === null
                   ? {}
                   : { fixClaimedAt: row.fixClaimedAt.toISOString() }),
+                ...(row.fixClaimedAt === null || row.fixClaimCheckedSha === null
+                  ? {}
+                  : { fixClaimCheckedSha: row.fixClaimCheckedSha }),
                 ...(row.unpostedShadow === true ? { unpostedShadow: true } : {}),
               },
             ],
@@ -741,7 +744,9 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
             .set({
               status: to,
               // Open again after a person resolved it (NIC-1140): any earlier fix claim is spent.
-              ...(to === "open" ? { fixClaimedAt: null, fixClaimedBy: null } : {}),
+              ...(to === "open"
+                ? { fixClaimedAt: null, fixClaimedBy: null, fixClaimCheckedSha: null }
+                : {}),
               updatedAt: now(),
             })
             .where(
@@ -868,7 +873,25 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
       for (const claim of claims) {
         await db
           .update(findings)
-          .set({ fixClaimedAt: null, fixClaimedBy: null, updatedAt: now() })
+          .set({
+            fixClaimedAt: null,
+            fixClaimedBy: null,
+            fixClaimCheckedSha: null,
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(findings.id, claim.findingId),
+              eq(findings.fixClaimedAt, new Date(claim.fixClaimedAt)),
+            ),
+          );
+      }
+    },
+    async markFixClaimsChecked(claims, headSha) {
+      for (const claim of claims) {
+        await db
+          .update(findings)
+          .set({ fixClaimCheckedSha: headSha, updatedAt: now() })
           .where(
             and(
               eq(findings.id, claim.findingId),

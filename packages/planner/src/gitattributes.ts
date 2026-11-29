@@ -9,21 +9,24 @@ export type GeneratedAttribute = (path: string) => boolean | undefined;
 
 interface Rule {
   test: (path: string) => boolean;
-  value: boolean;
+  /** null: `!linguist-generated`, which makes the attribute unspecified again. */
+  value: boolean | null;
 }
 
-/** The value a `linguist-generated` attribute sets on a line, or undefined when it isn't there. */
-function generatedValue(attributes: readonly string[]): boolean | undefined {
-  let value: boolean | undefined;
+/**
+ * The value a `linguist-generated` attribute sets on a line: true, false, null for
+ * `!linguist-generated` (unspecified, which resets what earlier lines set), or undefined when
+ * the line doesn't mention it.
+ */
+function generatedValue(attributes: readonly string[]): boolean | null | undefined {
+  let value: boolean | null | undefined;
   for (const attribute of attributes) {
     if (attribute === "linguist-generated" || attribute === "linguist-generated=true") {
       value = true;
-    } else if (
-      attribute === "-linguist-generated" ||
-      attribute === "!linguist-generated" ||
-      attribute === "linguist-generated=false"
-    ) {
+    } else if (attribute === "-linguist-generated" || attribute === "linguist-generated=false") {
       value = false;
+    } else if (attribute === "!linguist-generated") {
+      value = null;
     }
   }
   return value;
@@ -85,7 +88,7 @@ export function parseGitattributes(text: string | undefined): GeneratedAttribute
   return (path) => {
     for (let i = rules.length - 1; i >= 0; i--) {
       const rule = rules[i] as Rule;
-      if (rule.test(path)) return rule.value;
+      if (rule.test(path)) return rule.value ?? undefined;
     }
     return undefined;
   };

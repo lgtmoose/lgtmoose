@@ -1507,4 +1507,62 @@ describe("generated files (NIC-1201)", () => {
     expect(report.inline).toEqual([]);
     expect(report.dropped).toEqual([{ finding: onGenerated, reason: "misplaced" }]);
   });
+
+  it("skips what the base's package scripts write, as in partake-app#282 (no .gitattributes)", async () => {
+    // partake-app's layout: @repo/api-types writes openapi.json (fetched) and
+    // src/generated.d.ts (openapi-typescript); generated.d.ts imports nothing.
+    const manifest = JSON.stringify({
+      name: "@repo/api-types",
+      exports: { "./generated": "./src/generated.d.ts" },
+      scripts: {
+        codegen: "openapi-typescript ./openapi.json -o ./src/generated.d.ts",
+        "codegen:fetch":
+          "curl -fsSL ${API_URL:-http://localhost:3000}/v2/openapi.json -o ./openapi.json && npm run codegen",
+      },
+    });
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      {
+        "packages/api-types/package.json": `${manifest}\n`,
+        "packages/api-types/openapi.json": '{ "openapi": "3.1.0" }\n',
+        "packages/api-types/src/generated.d.ts": `${TYPES_HEADER}export interface paths {}\n`,
+        "packages/schemas/src/operations/day-part.ts": "export const dayPart = 1;\n",
+      },
+      "partake base",
+    );
+    await git(work, "checkout", "--quiet", "-b", "partake-282");
+    headSha = await commit(
+      {
+        "packages/api-types/openapi.json":
+          '{ "openapi": "3.1.0", "paths": { "/v2/day-parts": {} } }\n',
+        "packages/api-types/src/generated.d.ts": `${TYPES_HEADER}export interface paths {\n  "/v2/day-parts": { get: never };\n}\n`,
+        "packages/schemas/src/operations/day-part.ts": "export const dayPart = 2;\n",
+      },
+      "regenerate api types",
+    );
+    const onTypes = finding({
+      path: "packages/api-types/src/generated.d.ts",
+      line: 6,
+      title: "day-parts has no response type",
+      evidence: '"/v2/day-parts": { get: never };',
+    });
+    const onSpec = finding({
+      path: "packages/api-types/openapi.json",
+      line: 1,
+      title: "day-parts has no response schema",
+      evidence: '"/v2/day-parts": {}',
+    });
+    const { deps: d, prompts } = deps({ findings: [onTypes, onSpec] });
+    const report = await runReview(d, OPTIONS);
+    const reviewedPrompt = prompts.join("\n");
+    expect(reviewedPrompt).toContain("packages/schemas/src/operations/day-part.ts");
+    expect(reviewedPrompt).not.toContain("/v2/day-parts");
+    expect(report.plan.skipped).toBe(2);
+    // No new findings on either generated file.
+    expect(report.inline).toEqual([]);
+    expect(report.dropped).toEqual([
+      { finding: onTypes, reason: "misplaced" },
+      { finding: onSpec, reason: "misplaced" },
+    ]);
+  });
 });

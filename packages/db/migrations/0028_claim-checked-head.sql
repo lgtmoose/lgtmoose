@@ -1,0 +1,1 @@
+ALTER TABLE "findings" ADD COLUMN "fix_claim_checked_sha" text;
