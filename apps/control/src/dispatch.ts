@@ -494,7 +494,9 @@ async function review(
     // stops them. Beside a run for replies or `explain` that's answering them, reviewing no code,
     // it runs too, leaving that run be. With nothing running (the head was reviewed), a carried
     // full review runs; a plain review or a label is done already.
-    const { blocked, pushes, alongside, running } = await takeable(deps, job, unstopped);
+    // Its own execution, from a delivery of it whose follow-ups failed, doesn't block it.
+    const retry = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
+    const { blocked, pushes, alongside, running } = await takeable(deps, job, unstopped, retry);
     const full = inherit.carried.command?.kind === "full_review";
     const beside =
       alongside.length > 0 &&
@@ -505,15 +507,23 @@ async function review(
       inherit.carried.command !== undefined ||
       inherit.carried.labels.length > 0;
     if (mayTake && !blocked && (pushes.length > 0 || full || beside)) {
-      name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
+      name = retry;
       // It carries on what the executions it stops asked for (a label's run, say).
       const { taking, duty } = takenOver(deps, run, asked, pushes, alongside);
       ({ started, executionArn } = await startExecution(deps, taking, name, eventAt, job));
       action = "retried";
+      started ||= await runningAlready(deps, name);
       if (started) {
         await stopAll(deps, pushes, `Superseded by a requested review of ${job.headSha}.`);
         await leaveDuty(deps, alongside, duty);
       }
+    }
+    // A redelivery whose execution started before is that execution, whatever it took over.
+    if (!started && (await runningAlready(deps, retry))) {
+      name = retry;
+      executionArn = deps.executions.arnOf(retry);
+      started = true;
+      action = "retried";
     }
     // Still a duplicate: what it asked for goes on the executions running for the head (the one
     // under way, say), so a push that stops them carries it on.
@@ -571,7 +581,9 @@ async function fullReview(
     pushes.length > 0 || alongside.length > 0
       ? takenOver(deps, job, carriedOf(job), pushes, alongside)
       : { taking: job, duty: false };
-  const { started, executionArn } = await startExecution(deps, taking, name, eventAt);
+  const start = await startExecution(deps, taking, name, eventAt);
+  const { executionArn } = start;
+  const started = start.started || (await runningAlready(deps, name));
   if (started && pushes.length > 0) {
     await stopAll(deps, pushes, `Superseded by a requested full review of ${job.headSha}.`);
   }
@@ -695,6 +707,15 @@ function droppedLabels(
     prNumber: job.prNumber,
     dropped,
   });
+}
+
+/**
+ * Whether the execution named after a command's delivery is running already (NIC-1204): started
+ * by an earlier delivery of it whose follow-ups (stopping what it took over, say) then failed. A
+ * redelivery finishes those follow-ups instead of counting as its own duplicate.
+ */
+async function runningAlready(deps: DispatchDeps, name: string): Promise<boolean> {
+  return (await deps.executions.status(deps.executions.arnOf(name))) === "RUNNING";
 }
 
 /** Stops `executions`, as `stopOlder` does: each run marked superseded first. */

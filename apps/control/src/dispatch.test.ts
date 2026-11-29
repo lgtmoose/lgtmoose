@@ -1201,6 +1201,57 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(f.calls).not.toContain(`stop ${arn(base)}`);
   });
 
+  it("stops the push it took over when a redelivery finds its own run already started", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    // Stopping the push fails once, after the command's execution started.
+    const stop = f.deps.executions.stop.bind(f.deps.executions);
+    let failures = 1;
+    f.deps.executions.stop = async (executionArn, cause) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("throttled");
+      }
+      return stop(executionArn, cause);
+    };
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-s", eventAt: T3 });
+    await expect(dispatch(f.deps, asked)).rejects.toThrow("throttled");
+    expect(must(f.executions.get(nameOf(NEW, "c-s"))).status).toBe("RUNNING");
+    expect(must(f.executions.get(nameOf(NEW))).status).toBe("RUNNING");
+    // The redelivery: its own execution is running, so it isn't blocked by it, and the push goes.
+    expect(await dispatch(f.deps, asked)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "c-s")),
+    });
+    expect(must(f.executions.get(nameOf(NEW))).status).toBe("ABORTED");
+    expect(must(f.recorded.get(arn(nameOf(NEW)))).stopped).toBe(true);
+  });
+
+  it("stops the push a full review took over when a redelivery finds it already started", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    const stop = f.deps.executions.stop.bind(f.deps.executions);
+    let failures = 1;
+    f.deps.executions.stop = async (executionArn, cause) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("throttled");
+      }
+      return stop(executionArn, cause);
+    };
+    const asked = job({ requested: "full_review", actor: "lead", deliveryId: "c-f", eventAt: T3 });
+    await expect(dispatch(f.deps, asked)).rejects.toThrow("throttled");
+    // Meanwhile the push recorded more for itself: the redelivery's input isn't the first's.
+    await f.deps.store.carry(arn(nameOf(NEW)), {
+      labels: [{ label: "bug", actor: "dev" }],
+    });
+    expect(await dispatch(f.deps, asked)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "c-f")),
+    });
+    expect(must(f.executions.get(nameOf(NEW))).status).toBe("ABORTED");
+  });
+
   it("runs a command asked during a label run's debounce, whatever its gate says later", async () => {
     const f = fakeDeps();
     await dispatch(f.deps, job({ kind: "pr_labeled", label: "bug", actor: "dev", eventAt: T2 }));
