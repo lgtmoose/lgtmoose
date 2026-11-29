@@ -4582,23 +4582,34 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     await fixElsewhere();
     // A reply on the finding, which a run for replies beside this review is answering.
     const marked: Record<string, string[]> = {};
+    let takes = 0;
+    const waiting: NonNullable<NonNullable<typeof h.deps.replies>["pending"]> = async (
+      _id,
+      _limit,
+      what,
+    ) => {
+      const row = h.findings.rows[0];
+      return what !== "explain" && row !== undefined
+        ? [
+            {
+              id: "r1",
+              findingId: row.id,
+              commentId: 778,
+              author: "dev",
+              body: "Fixed in the caller.",
+              attempts: 0,
+            },
+          ]
+        : [];
+    };
     h.deps.replies = {
       add: async () => true,
-      take: async (_id, _limit, what) => {
-        const row = h.findings.rows[0];
-        return what !== "explain" && row !== undefined
-          ? [
-              {
-                id: "r1",
-                findingId: row.id,
-                commentId: 778,
-                author: "dev",
-                body: "Fixed in the caller.",
-                attempts: 0,
-              },
-            ]
-          : [];
+      // `take` marks older replies on a finding skipped: a change this run mustn't make.
+      take: async (...args) => {
+        takes += 1;
+        return waiting(...args);
       },
+      pending: waiting,
       finish: async (ids, status) => {
         marked[status] = [...(marked[status] ?? []), ...ids];
       },
@@ -4630,6 +4641,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     await post(h.deps, prepared.runId);
     expect(writes.filter((write) => write.startsWith("reply 1000: "))).toEqual([]);
     expect(marked).toEqual({});
+    expect(takes).toBe(0);
     expect(h.findings.rows[0]?.status).toBe("open");
   });
 

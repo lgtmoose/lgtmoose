@@ -512,7 +512,13 @@ async function review(
       const taking = takenOver(deps, run, asked, pushes, alongside);
       ({ started, executionArn } = await startExecution(deps, taking, name, eventAt, job));
       action = "retried";
-      started ||= await runningAlready(deps, name);
+      if (!started && (await runningAlready(deps, name))) {
+        // A redelivery: what it takes over now (a label carried on a push since) goes on its
+        // execution, which runs with the first delivery's input, so a push that stops it
+        // carries it on.
+        await carryOnto(deps, executionArn, taking);
+        started = true;
+      }
       if (started) {
         await stopAll(deps, pushes, `Superseded by a requested review of ${job.headSha}.`);
       }
@@ -582,7 +588,12 @@ async function fullReview(
       : job;
   const start = await startExecution(deps, taking, name, eventAt);
   const { executionArn } = start;
-  const started = start.started || (await runningAlready(deps, name));
+  let { started } = start;
+  if (!started && (await runningAlready(deps, name))) {
+    // A redelivery, as in `review`.
+    await carryOnto(deps, executionArn, taking);
+    started = true;
+  }
   if (started && pushes.length > 0) {
     await stopAll(deps, pushes, `Superseded by a requested full review of ${job.headSha}.`);
   }
@@ -702,6 +713,12 @@ function droppedLabels(
  */
 async function runningAlready(deps: DispatchDeps, name: string): Promise<boolean> {
   return (await deps.executions.status(deps.executions.arnOf(name))) === "RUNNING";
+}
+
+/** What `job` asks for, carried onto `executionArn` (NIC-1204), when it asks for anything. */
+async function carryOnto(deps: DispatchDeps, executionArn: string, job: StartJob): Promise<void> {
+  const asked = carriedOf(job);
+  if (asksFor(asked)) await deps.store.carry(executionArn, asked);
 }
 
 /** Stops `executions`, as `stopOlder` does: each run marked superseded first. */

@@ -1220,6 +1220,8 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     await expect(dispatch(f.deps, asked)).rejects.toThrow("throttled");
     expect(must(f.executions.get(nameOf(NEW, "c-s"))).status).toBe("RUNNING");
     expect(must(f.executions.get(nameOf(NEW))).status).toBe("RUNNING");
+    // A label carried onto the push in between: its run started with the first delivery's input.
+    await f.deps.store.carry(arn(nameOf(NEW)), { labels: [{ label: "bug", actor: "dev" }] });
     // The redelivery: its own execution is running, so it isn't blocked by it, and the push goes.
     expect(await dispatch(f.deps, asked)).toMatchObject({
       action: "retried",
@@ -1227,6 +1229,10 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     });
     expect(must(f.executions.get(nameOf(NEW))).status).toBe("ABORTED");
     expect(must(f.recorded.get(arn(nameOf(NEW)))).stopped).toBe(true);
+    // The label goes on with the command's execution, for a push that stops it to carry on.
+    expect(must(f.recorded.get(arn(nameOf(NEW, "c-s")))).merged).toMatchObject({
+      labels: [{ label: "bug", actor: "dev" }],
+    });
   });
 
   it("stops the push a full review took over when a redelivery finds it already started", async () => {
@@ -1252,6 +1258,9 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
       executionArn: arn(nameOf(NEW, "c-f")),
     });
     expect(must(f.executions.get(nameOf(NEW))).status).toBe("ABORTED");
+    expect(must(f.recorded.get(arn(nameOf(NEW, "c-f")))).merged).toMatchObject({
+      labels: [{ label: "bug", actor: "dev" }],
+    });
   });
 
   it("runs a command asked during a label run's debounce, whatever its gate says later", async () => {

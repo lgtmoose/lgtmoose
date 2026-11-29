@@ -310,10 +310,16 @@ async function takeReplies(
   deps: ControlDeps,
   pullRequestId: string,
   settings: PrepareSettings,
+  readOnly = false,
 ): Promise<{ pending: PendingReply[]; open: Map<string, FindingRecord> }> {
   const limit = settings.maxReplyJudgements ?? 0;
-  if (deps.replies === undefined || limit <= 0) return { pending: [], open: new Map() };
-  const pending = await deps.replies.take(pullRequestId, limit);
+  const { replies } = deps;
+  if (replies === undefined || limit <= 0) return { pending: [], open: new Map() };
+  // Read only: a store that can't read without changing anything gives nothing.
+  if (readOnly && replies.pending === undefined) return { pending: [], open: new Map() };
+  const pending = readOnly
+    ? await (replies.pending?.(pullRequestId, limit) ?? [])
+    : await replies.take(pullRequestId, limit);
   if (pending.length === 0) return { pending, open: new Map() };
   const open = new Map(
     (await deps.findings.trackedFindings(pullRequestId)).map((record) => [record.id, record]),
@@ -773,7 +779,9 @@ export async function prepare(
     // and its reviewer isn't shown their threads, as when it judges them: the recheck can't
     // close a finding while the other run's judge answers its reply.
     const leaves = job.leavesConversation === true;
-    const replied = await takeReplies(deps, run.pullRequestId, settings);
+    // Read only: marking older replies skipped is a change, and could skip one the other run is
+    // judging.
+    const replied = await takeReplies(deps, run.pullRequestId, settings, leaves);
     const taken = leaves ? { pending: [], open: replied.open } : replied;
     // Carried findings the new commits may have fixed (NIC-1120). A reply the judge reads this
     // run already covers its finding. Chosen before the review is prepared, so the reviewer
