@@ -125,14 +125,19 @@ describe("drizzleDispatchStore", () => {
     expect(await store.startedFor("acme/shop", 10, "c-1")).toBe(false);
   });
 
-  it("lists executions of one event time in the order they were recorded (NIC-1204)", async () => {
+  it("lists executions by event time, when recorded, then ARN (NIC-1204)", async () => {
     for (const executionArn of ["arn:o3", "arn:o1", "arn:o2"]) {
       await store.record("acme/shop", 13, { executionArn, headSha: "a", eventAt: T1 });
     }
+    // Recorded in one instant: the ARN decides.
+    await db
+      .update(dispatchedExecutions)
+      .set({ createdAt: T1 })
+      .where(eq(dispatchedExecutions.number, 13));
     expect((await store.unstopped("acme/shop", 13)).map((e) => e.executionArn)).toEqual([
-      "arn:o3",
       "arn:o1",
       "arn:o2",
+      "arn:o3",
     ]);
   });
 
@@ -140,7 +145,7 @@ describe("drizzleDispatchStore", () => {
     await store.record("acme/shop", 14, { executionArn: "arn:bad", headSha: "a", eventAt: T1 });
     await db
       .update(dispatchedExecutions)
-      .set({ mergedRequest: { version: 9 } })
+      .set({ mergedRequest: { labels: "not a list" } })
       .where(eq(dispatchedExecutions.executionArn, "arn:bad"));
     const lines: string[] = [];
     const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {

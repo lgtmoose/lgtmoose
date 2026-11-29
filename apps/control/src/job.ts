@@ -108,26 +108,41 @@ function merged(older: Carried, newer: Carried, command: Carried["command"]): Ca
   };
 }
 
+/** A request, and where it came from, as `combine` takes it. */
+export interface Sourced {
+  carried: Carried;
+  /** Where it came from, for the log of labels the cap drops: "own", "wait", "merged"… */
+  source: string;
+}
+
+/** What `combine` came to, and the labels the cap left out (with where each came from). */
+export interface Combined {
+  carried: Carried;
+  dropped: { label: string; source: string }[];
+}
+
 /**
  * `stored` with `next` added (NIC-1204), the rule a wait for CI and an execution's duplicates
  * keep: the stronger command, `stored`'s on a tie; `stored`'s labels, then `next`'s, one per
  * label, at most `MAX_LABELS`.
  */
-export function added(stored: Carried, next: Carried): Carried {
-  return combine([stored], [next]);
+export function added(stored: Carried, next: Carried): Combined {
+  return combine([
+    { carried: stored, source: "stored" },
+    { carried: next, source: "added" },
+  ]);
 }
 
 /**
- * What several requests come to (NIC-1204). The command is the strongest of them all (a full
- * review, then a `review`); of two as strong, the first in `own` then `others` wins. The labels
- * are `own`'s first (the requests of the runs' own jobs, never pushed out by what duplicates
- * added), then `others`', one per label, at most `MAX_LABELS`. Each list is newest first.
+ * What several requests come to (NIC-1204), from `parts` in order of priority. The command is the
+ * strongest of them all (a full review, then a `review`); of two as strong, the earlier part's
+ * wins. The labels are taken in part order, one per label (any case), the first `MAX_LABELS`
+ * kept; the rest are `dropped`. So a caller lists first what must not be pushed out (the runs'
+ * own requests, newest first), then the rest.
  */
-export function combine(own: readonly Carried[], others: readonly Carried[]): Carried {
+export function combine(parts: readonly Sourced[]): Combined {
   let command: Carried["command"];
-  // The first in `own`, then `others`, wins a tie: the newest run's in a push's inherited
-  // requests (the most recent asker's access counts), the stored one in `added`.
-  for (const carried of [...own, ...others]) {
+  for (const { carried } of parts) {
     const next = carried.command;
     if (
       next !== undefined &&
@@ -136,11 +151,19 @@ export function combine(own: readonly Carried[], others: readonly Carried[]): Ca
       command = next;
     }
   }
-  return merged(
-    { labels: [...own, ...others].flatMap((carried) => carried.labels) },
-    NOTHING_CARRIED,
-    command,
-  );
+  const seen = new Set<string>();
+  const labels: Carried["labels"] = [];
+  const dropped: Combined["dropped"] = [];
+  for (const { carried, source } of parts) {
+    for (const request of carried.labels) {
+      const key = request.label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (labels.length < MAX_LABELS) labels.push(request);
+      else dropped.push({ label: request.label, source });
+    }
+  }
+  return { carried: { ...(command === undefined ? {} : { command }), labels }, dropped };
 }
 
 /**

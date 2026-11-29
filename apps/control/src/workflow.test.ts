@@ -519,7 +519,7 @@ function memoryChecksWaits() {
       // as `readRequest` reads it (nothing to ask for is no request).
       const stored = asksFor(before?.request) ? before.request : undefined;
       let kept = stored;
-      if (asksFor(request)) kept = stored === undefined ? request : added(stored, request);
+      if (asksFor(request)) kept = stored === undefined ? request : added(stored, request).carried;
       row = {
         headSha,
         since: before?.since ?? now,

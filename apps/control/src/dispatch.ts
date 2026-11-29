@@ -230,7 +230,10 @@ export interface DispatchStore {
    * NIC-1204): the stronger command, the stored one on a tie, and every label.
    */
   carry(executionArn: string, carried: Carried): Promise<void>;
-  /** The PR's executions that haven't been stopped. */
+  /**
+   * The PR's executions that haven't been stopped, oldest first: by their job's event time, then
+   * when each was recorded, then ARN, so the order is the same on every read (NIC-1204).
+   */
   unstopped(repo: string, prNumber: number): Promise<DispatchedExecution[]>;
   /** Notes that the dispatcher handled this command delivery for the PR (NIC-1204). */
   noteDelivery(repo: string, prNumber: number, deliveryId: string): Promise<void>;
@@ -405,26 +408,18 @@ async function inherited(
   const waitElsewhere = wait !== undefined && wait.headSha !== job.headSha;
   // Newest first. What each run's own job asked for is never pushed out by what duplicates of it
   // added (`combine`); the wait's request (it passed its gate) comes before those.
-  const own = running.map((execution) => execution.request ?? NOTHING_CARRIED);
-  const others = [
-    (waitElsewhere ? wait.request : undefined) ?? NOTHING_CARRIED,
-    ...running.map((execution) => execution.merged ?? NOTHING_CARRIED),
-  ];
-  const carried = combine(own, others);
-  const asked = new Set(
-    [...own, ...others].flatMap((request) =>
-      request.labels.map(({ label }) => label.toLowerCase()),
-    ),
-  );
-  if (asked.size > carried.labels.length) {
-    deps.log("carried labels dropped at the cap", {
-      repo: job.repo,
-      prNumber: job.prNumber,
-      dropped: asked.size - carried.labels.length,
-      executions: running.map((execution) => execution.executionArn),
-      fromWait: waitElsewhere && wait.request !== undefined,
-    });
-  }
+  const { carried, dropped } = combine([
+    ...running.map((execution) => ({
+      carried: execution.request ?? NOTHING_CARRIED,
+      source: `own ${execution.executionArn}`,
+    })),
+    { carried: (waitElsewhere ? wait.request : undefined) ?? NOTHING_CARRIED, source: "wait" },
+    ...running.map((execution) => ({
+      carried: execution.merged ?? NOTHING_CARRIED,
+      source: `merged ${execution.executionArn}`,
+    })),
+  ]);
+  droppedLabels(deps, job, dropped);
   return { carried, waitElsewhere };
 }
 
@@ -490,7 +485,7 @@ async function review(
     if (mayTake && !blocked && (pushes.length > 0 || full)) {
       name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
       // It carries on what the executions it stops asked for (a label's run, say).
-      const taking = carrying(run, takeOver(asked, pushes));
+      const taking = carrying(run, takeOver(deps, job, asked, pushes));
       ({ started, executionArn } = await startExecution(deps, taking, name, eventAt, job));
       action = "retried";
       if (started) {
@@ -549,7 +544,8 @@ async function fullReview(
     }
     return { action: "duplicate", name, stopped };
   }
-  const taking = pushes.length > 0 ? carrying(job, takeOver(carriedOf(job), pushes)) : job;
+  const taking =
+    pushes.length > 0 ? carrying(job, takeOver(deps, job, carriedOf(job), pushes)) : job;
   const { started, executionArn } = await startExecution(deps, taking, name, eventAt);
   if (started && pushes.length > 0) {
     await stopAll(deps, pushes, `Superseded by a requested full review of ${job.headSha}.`);
@@ -593,13 +589,41 @@ async function takeable(
 }
 
 /** What `asked` comes to with what the executions it stops asked for (NIC-1204). */
-function takeOver(asked: Carried, stopping: readonly DispatchedExecution[]): Carried {
+function takeOver(
+  deps: DispatchDeps,
+  job: StartJob,
+  asked: Carried,
+  stopping: readonly DispatchedExecution[],
+): Carried {
   // The stopped runs' own requests first, so the cap can't cut the label that started one; they
   // hold no command (one that did would have blocked), so `asked`'s still counts.
-  return combine(
-    [...stopping.map((execution) => execution.request ?? NOTHING_CARRIED), asked],
-    stopping.map((execution) => execution.merged ?? NOTHING_CARRIED),
-  );
+  const { carried, dropped } = combine([
+    ...stopping.map((execution) => ({
+      carried: execution.request ?? NOTHING_CARRIED,
+      source: `own ${execution.executionArn}`,
+    })),
+    { carried: asked, source: "asked" },
+    ...stopping.map((execution) => ({
+      carried: execution.merged ?? NOTHING_CARRIED,
+      source: `merged ${execution.executionArn}`,
+    })),
+  ]);
+  droppedLabels(deps, job, dropped);
+  return carried;
+}
+
+/** Logs the labels the cap left out (NIC-1204), with where each came from. */
+function droppedLabels(
+  deps: DispatchDeps,
+  job: StartJob,
+  dropped: { label: string; source: string }[],
+): void {
+  if (dropped.length === 0) return;
+  deps.log("carried labels dropped at the cap", {
+    repo: job.repo,
+    prNumber: job.prNumber,
+    dropped,
+  });
 }
 
 /** Stops `executions`, as `stopOlder` does: each run marked superseded first. */

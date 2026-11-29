@@ -155,26 +155,32 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
     },
     async carry(executionArn, carried) {
       if (!asksFor(carried)) return;
-      await db.transaction(async (tx) => {
+      // `added`: the stronger command, the stored one on a tie, and the stored labels first,
+      // then the new ones, at most five (NIC-1204). A stored value this version can't read is
+      // replaced, with a warning once the write is in.
+      const outcome = await db.transaction(async (tx) => {
         const [row] = await tx
           .select({ merged: dispatchedExecutions.mergedRequest })
           .from(dispatchedExecutions)
           .where(eq(dispatchedExecutions.executionArn, executionArn))
           .for("update");
-        if (row === undefined) return;
-        // `added`: the stronger command, the stored one on a tie, and the stored labels first,
-        // then the new ones, at most five (NIC-1204). A stored value this version can't read
-        // is replaced by what's added.
+        if (row === undefined) return undefined;
+        const unreadable = row.merged !== null && !carriedSchema.safeParse(row.merged).success;
         const stored = readRequest(row.merged);
-        if (stored === undefined && row.merged !== null) {
-          log("merged request unreadable, replaced", { level: "warn", executionArn });
-        }
-        const merged = stored === undefined ? carried : added(stored, carried);
+        const { carried: merged, dropped } =
+          stored === undefined ? { carried, dropped: [] } : added(stored, carried);
         await tx
           .update(dispatchedExecutions)
           .set({ mergedRequest: merged })
           .where(eq(dispatchedExecutions.executionArn, executionArn));
+        return { unreadable, dropped };
       });
+      if (outcome?.unreadable === true) {
+        log("merged request unreadable, replaced", { level: "warn", executionArn });
+      }
+      if (outcome !== undefined && outcome.dropped.length > 0) {
+        log("carried labels dropped at the cap", { executionArn, dropped: outcome.dropped });
+      }
     },
     async noteDelivery(repo, number, deliveryId) {
       const deliveries = pullRequestDispatches.commandDeliveries;
@@ -241,8 +247,12 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
               isNull(dispatchedExecutions.stoppedAt),
             ),
           )
-          // Oldest first, and of the same event time, the first recorded (NIC-1204).
-          .orderBy(asc(dispatchedExecutions.eventAt), asc(dispatchedExecutions.createdAt))
+          // Oldest first, then the first recorded, then by ARN: the same order on every read.
+          .orderBy(
+            asc(dispatchedExecutions.eventAt),
+            asc(dispatchedExecutions.createdAt),
+            asc(dispatchedExecutions.executionArn),
+          )
           .then((rows) =>
             rows.map(({ request, merged, ...execution }) => {
               const own = readRequest(request);
@@ -423,7 +433,9 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
         const raw: unknown = before === undefined ? null : (row?.request ?? null);
         const stored = readRequest(raw);
         let kept: unknown = raw;
-        if (asksFor(request)) kept = stored === undefined ? request : added(stored, request);
+        if (asksFor(request)) {
+          kept = stored === undefined ? request : added(stored, request).carried;
+        }
         await tx
           .update(pullRequestDispatches)
           .set({
