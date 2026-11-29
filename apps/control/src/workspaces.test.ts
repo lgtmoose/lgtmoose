@@ -95,6 +95,17 @@ describe("workspaceLayout", () => {
     expect(layout.packageOf("script")).toBeUndefined();
   });
 
+  it("puts a file only in a named package", () => {
+    const unnamed = workspaceLayout(
+      ["packages/*", "packages/*/*"],
+      [
+        { dir: "packages/a", name: "a" },
+        { dir: "packages/a/fixture", name: undefined },
+      ],
+    );
+    expect(unnamed.dirOf("packages/a/fixture/x.ts")).toBe("packages/a");
+  });
+
   it("puts a file in its deepest package", () => {
     expect(layout.dirOf("packages/nested/inner/src/a.ts")).toBe("packages/nested/inner");
     expect(layout.dirOf("packages/nested/src/a.ts")).toBe("packages/nested");
@@ -111,6 +122,24 @@ describe("readWorkspaces", () => {
       readBlobs: async () => new Map(),
     };
     expect(await readWorkspaces(repo, "h".repeat(40))).toBe(NO_WORKSPACES);
+  });
+
+  it("falls back to package.json workspaces when pnpm-workspace.yaml has no packages key", async () => {
+    const files: Record<string, string> = {
+      "pnpm-workspace.yaml": "onlyBuiltDependencies:\n  - esbuild\n",
+      "package.json": '{"workspaces":["libs/*"]}',
+    };
+    const repo = {
+      git: async (args: string[]) => {
+        if (args[0] === "ls-tree") return `100644 blob ${"1".repeat(40)}\tlibs/a/package.json`;
+        const text = files[(args[1] ?? "").split(":").slice(1).join(":")];
+        if (text === undefined) throw new Error("missing");
+        return text;
+      },
+      readBlobs: async (shas: string[]) =>
+        new Map(shas.map((sha) => [sha, Buffer.from('{"name":"a"}')])),
+    };
+    expect((await readWorkspaces(repo, "h".repeat(40))).packageOf("a")).toBe("libs/a");
   });
 
   it("falls back to package.json workspaces, and skips node_modules", async () => {

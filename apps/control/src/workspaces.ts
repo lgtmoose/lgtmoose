@@ -111,9 +111,10 @@ export function workspaceLayout(
   const byName = new Map<string, string>();
   const dirs: string[] = [];
   for (const { dir, name } of packages) {
-    if (!inWorkspace(dir)) continue;
+    // A package is a folder whose package.json has a name: nothing can import one without.
+    if (!inWorkspace(dir) || name === undefined) continue;
     dirs.push(dir);
-    if (name !== undefined && !byName.has(name)) byName.set(name, dir);
+    if (!byName.has(name)) byName.set(name, dir);
   }
   if (byName.size === 0) return NO_WORKSPACES;
   // Deepest first, so a nested package wins over the one around it.
@@ -151,11 +152,13 @@ export async function readWorkspaces(
   headSha: string,
 ): Promise<WorkspaceLayout> {
   try {
+    // pnpm's list, or, when there's none (no file, or no `packages:` key), the root package.json's.
     const pnpm = await show(repo, headSha, "pnpm-workspace.yaml");
-    const root = pnpm === undefined ? await show(repo, headSha, "package.json") : undefined;
-    let globs: string[] = [];
-    if (pnpm !== undefined) globs = pnpmWorkspaceGlobs(pnpm);
-    else if (root !== undefined) globs = packageJsonWorkspaces(root);
+    let globs = pnpm === undefined ? [] : pnpmWorkspaceGlobs(pnpm);
+    if (globs.length === 0) {
+      const root = await show(repo, headSha, "package.json");
+      if (root !== undefined) globs = packageJsonWorkspaces(root);
+    }
     if (globs.filter((glob) => !glob.startsWith("!")).length === 0) return NO_WORKSPACES;
     // Every package.json at head in a workspace folder, outside node_modules, with its blob: one
     // listing. The globs apply before the cap, and past the cap nothing is related by package.

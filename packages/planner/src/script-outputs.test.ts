@@ -61,6 +61,19 @@ describe("scriptOutputs (NIC-1201)", () => {
     expect(matcher("pkg/src/index.ts")).toBe(false);
   });
 
+  it("counts -o only for programs where it means the output file", () => {
+    expect(
+      scriptOutputs("pkg", {
+        jest: "jest -o src/a.test.ts",
+        grep: "grep -o 'x' src/index.ts",
+        sort: "sort -o src/list.txt src/list.txt",
+        inPlace: "curl -o data.json data.json",
+        protoc: "npx protoc api.proto -o gen/api.pb",
+        env: "API=1 pnpm exec openapi-typescript spec.json -o types.d.ts",
+      }),
+    ).toEqual({ files: ["pkg/gen/api.pb", "pkg/types.d.ts"], dirs: [] });
+  });
+
   it("ignores values that aren't a path inside the package", () => {
     expect(
       scriptOutputs("pkg", {

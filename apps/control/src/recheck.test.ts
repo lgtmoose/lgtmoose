@@ -314,9 +314,10 @@ describe("findings someone said are fixed (NIC-1140)", () => {
 
 describe("claimFixFiles (NIC-1201)", () => {
   it("leaves prose files out, unless the finding is on one", () => {
-    expect(claimFixFiles("src/a.ts", ["README.md", "src/b.ts", "docs/x.mdx"])).toEqual([
-      "src/b.ts",
-    ]);
+    // MDX holds code: only under a prose name (README.mdx) is it prose.
+    expect(
+      claimFixFiles("src/a.ts", ["README.md", "src/b.ts", "docs/x.mdx", "README.mdx"]),
+    ).toEqual(["src/b.ts", "docs/x.mdx"]);
     expect(claimFixFiles("docs/setup.md", ["README.md", "docs/setup.md"])).toEqual([
       "README.md",
       "docs/setup.md",
@@ -513,8 +514,11 @@ describe("partake-app#282: findings on generated files, fixed in another package
       index: 0,
       // The review at FIXED_AT read the schema file as it is at head.
       reviewedFiles: [{ path: FIX, blobSha: FIX_BLOB, baseBlobSha: undefined, depth: "full" }],
-      // As the base's package scripts make them (`basePathSkip`): both are codegen output.
-      skippedPath: (path) => path === GENERATED || path === SPEC,
+      // The plan's skipped files: both are codegen output.
+      skipped: new Map([
+        [GENERATED, "generated"],
+        [SPEC, "generated"],
+      ]),
       log: () => {},
     });
   const claim = (finding: FindingRecord) => ({ ...finding, fixClaimedAt: claimed });
@@ -590,10 +594,16 @@ describe("partake-app#282: findings on generated files, fixed in another package
       // A review before this run read the schema file as it is at head.
       expect(target.reviewedBefore).toEqual([FIX]);
     }
-    // The diff starts where they were raised, since the fix came before the last review.
-    expect(recheck?.sinceSha).toBe(RAISED);
+    // The main diff stays since the last review; theirs starts where they were raised, since
+    // the fix came before the last review, in a section of its own.
+    expect(recheck?.sinceSha).toBe(FIXED_AT);
     expect(recheck?.prompt).toContain("Someone says this one is fixed");
-    expect(recheck?.prompt).toContain("What changed since the oldest finding was raised");
+    expect(recheck?.prompt).toContain(
+      `# What changed since the last review (${FIXED_AT}..${HEAD})`,
+    );
+    expect(recheck?.prompt).toContain(
+      `# What changed since F1, F2 were raised (${RAISED}..${HEAD})`,
+    );
     // 4435809a is on the old side: told that removed code being gone is no fix.
     expect(recheck?.prompt).toContain("The cited line is on the old side of the diff");
   });
@@ -643,6 +653,93 @@ describe("partake-app#282: findings on generated files, fixed in another package
 });
 
 /** Claimed findings beyond #282 (NIC-1201): old-side, protected, force-pushed, base merges. */
+/** The recheck's diff on a large PR (NIC-1201): what matters first, skipped files never. */
+describe("the recheck's diff on a large PR (NIC-1201)", () => {
+  const LAST = "2".repeat(40);
+  const RAISED = "1".repeat(40);
+  const HEAD = "3".repeat(40);
+  const BASE = "4".repeat(40);
+  // 40 of the PR's own files, each with a large diff, sorted before the ones that matter.
+  const noise = Array.from({ length: 40 }, (_, i) => `apps/aa/f${String(i).padStart(2, "0")}.ts`);
+  const OWN = "src/pay/checkout.ts";
+  const NEAR = "src/pay/guard.ts";
+  const GENERATED = "src/pay/types.gen.ts";
+  const LOCK = "pnpm-lock.yaml";
+  const MAIN_ONLY = "src/other/from-main.ts";
+  const CLAIMED_ON = "src/cart/total.ts";
+  const CLAIM_FIX = "src/cart/rounding.ts";
+  const all = [...noise, OWN, NEAR, GENERATED, LOCK, CLAIM_FIX];
+
+  const repo = {
+    fetchCommits: async () => {},
+    hasCommits: async (shas: Iterable<string>) => new Set(shas),
+    readBlobs: async () => new Map(),
+    git: async (args: string[]) => {
+      if (args[0] === "diff" && args.includes("--name-only")) {
+        if (args.some((arg) => arg.includes("..."))) return all.join("\n");
+        return [...all, MAIN_ONLY].join("\n");
+      }
+      if (args[0] === "diff") {
+        const path = args.at(-1) ?? "";
+        const big = noise.includes(path) || path === GENERATED || path === MAIN_ONLY;
+        return `diff --git a/${path} b/${path}\n${big ? "+x\n".repeat(5_000) : "+fix\n"}`;
+      }
+      if (args[0] === "cat-file") return "10";
+      if (args[0] === "show" && args[1] === "-s") return args[3] === HEAD ? "3000" : "1000";
+      if (args[0] === "merge-base") return `${args[1]}\n`;
+      if (args[0] === "show") return "export const x = 1;\n";
+      throw new Error("unexpected");
+    },
+  };
+
+  it("reads each finding's own and related files first, and never a skipped file", async () => {
+    const records = [
+      // Raised at head (its line is there): its own file is related to it.
+      record({ id: "f1", path: OWN, raisedAtSha: HEAD }),
+      // Claimed: its fix file is a candidate, from the commit it was raised at.
+      record({
+        id: "f2",
+        path: CLAIMED_ON,
+        raisedAtSha: RAISED,
+        side: "LEFT",
+        fixClaimedAt: "2025-01-01T00:00:00.000Z",
+      }),
+      // On a file whose header marks it generated: the plan skipped it.
+      record({ id: "f3", path: GENERATED, raisedAtSha: HEAD, severity: "should_fix" }),
+    ];
+    const job = await recheckJob({
+      repo: repo as unknown as Parameters<typeof recheckJob>[0]["repo"],
+      records,
+      skip: new Set(),
+      sinceSha: LAST,
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      // The plan's own skipped list: header-only generated, and a lockfile.
+      skipped: new Map([
+        [GENERATED, "generated"],
+        [LOCK, "lockfile"],
+      ]),
+      log: () => {},
+    });
+    const prompt = job?.prompt ?? "";
+    expect(job?.targets.map((target) => target.findingId).sort()).toEqual(["f1", "f2", "f3"]);
+    // The unclaimed findings keep the diff since the last review, under its heading.
+    expect(job?.sinceSha).toBe(LAST);
+    expect(prompt).toContain(`# What changed since the last review (${LAST}..${HEAD})`);
+    // The claimed one has its own section, from its commit.
+    expect(prompt).toMatch(new RegExp(`# What changed since F\\d was raised \\(${RAISED}`));
+    // Own and related files and the claim's fix file made it in; skipped files never do.
+    for (const path of [OWN, NEAR, CLAIM_FIX]) expect(prompt).toContain(`diff --git a/${path}`);
+    expect(prompt).not.toContain(`diff --git a/${GENERATED}`);
+    expect(prompt).not.toContain(`diff --git a/${LOCK}`);
+    expect(prompt).toContain("Its file is generated, so its diff isn't shown below");
+    // Forty large files can't all fit: the rest is said to be left out.
+    expect(prompt).toContain("the rest of the diff is left out");
+    expect(prompt).not.toContain(`diff --git a/${MAIN_ONLY}`);
+  });
+});
+
 describe("claimed findings (NIC-1201)", () => {
   const RAISED = "1".repeat(40);
   const LAST = "2".repeat(40);
@@ -661,6 +758,8 @@ describe("claimed findings (NIC-1201)", () => {
       inHistory?: boolean | "error" | "missing";
       sinceRaised?: string[];
       noBase?: boolean;
+      /** The claim was made after head was committed (after the rebase that made it). */
+      claimAfterHead?: boolean;
     } = {},
   ) {
     const sinceRaised = options.sinceRaised ?? [ROUTE, HANDLER, UNRELATED, MERGED];
@@ -695,7 +794,12 @@ describe("claimed findings (NIC-1201)", () => {
         }
         if (args[0] === "diff") return `diff --git a/${args.at(-1)} b/${args.at(-1)}\n`;
         if (args[0] === "cat-file") return "100";
-        if (args[0] === "show" && args[1] === "-s") return args[3] === RAISED ? "1000" : "2000";
+        if (args[0] === "show" && args[1] === "-s") {
+          if (args[3] === RAISED) return "1000";
+          // Head was committed (a rebase, say) after the claim, unless the claim came after it.
+          if (args[3] === HEAD) return options.claimAfterHead === true ? "2000" : "1900000000";
+          return "2000";
+        }
         if (args[0] === "show") {
           const [commit, ...rest] = (args[1] ?? "").split(":");
           const text = (commit === OLD_BASE ? base : head)[rest.join(":")];
@@ -816,11 +920,27 @@ describe("claimed findings (NIC-1201)", () => {
     ]);
   });
 
+  it("keeps a claim made after the rebase, and checks it against the merge base", async () => {
+    const dropped: { claims: unknown[]; reason: string }[] = [];
+    const recheck = await run([removedCheck], { inHistory: false, claimAfterHead: true }, dropped);
+    expect(dropped).toEqual([]);
+    expect(recheck?.targets[0]?.fixClaimedAt).toBe(claimed);
+    // Protected: the PR's own related files, from the merge base.
+    expect(recheck?.targets[0]?.related).toEqual([ROUTE, HANDLER]);
+    expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
+    expect(recheck?.prompt).toContain("no longer in the branch's history");
+  });
+
   it("keeps a claim when git can't say (an error, or the commit isn't fetched)", async () => {
     for (const inHistory of ["error", "missing"] as const) {
       const dropped: { claims: unknown[]; reason: string }[] = [];
-      await run([removedCheck], { inHistory }, dropped);
+      const recheck = await run([removedCheck], { inHistory }, dropped);
       expect(dropped).toEqual([]);
+      // Checked against the merge base; a commit that isn't here counts as gone in the prompt.
+      expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
+      if (inHistory === "missing") {
+        expect(recheck?.prompt).toContain("no longer in the branch's history (a force-push");
+      }
     }
   });
 

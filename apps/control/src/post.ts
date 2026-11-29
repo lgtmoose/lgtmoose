@@ -595,6 +595,7 @@ async function planRecheck(
     job.targets,
     verdicts,
     new Set([...settledClaims, ...fixes.map((fix) => fix.entry.findingId)]),
+    { mode: job.mode ?? "incremental", reviewed, unreviewed },
   );
   return {
     writes: {

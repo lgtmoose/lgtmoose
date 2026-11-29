@@ -63,10 +63,23 @@ export interface RecheckTarget {
    */
   nameTheFix?: boolean;
   /**
-   * Its file is one the review skips (generated, NIC-1201): its diff isn't shown, and the fix,
-   * if any, is in what it's generated from.
+   * Its file is one the review skips (NIC-1201), with the planner's reason (`generated`,
+   * `lockfile`, `vendored`, …): its diff isn't shown, and the prompt says why.
    */
-  fileSkipped?: boolean;
+  fileSkipped?: string;
+}
+
+/**
+ * A claimed finding's own diff (NIC-1201): from the commit it was raised at (or the PR's merge
+ * base when that commit is gone), so its fix is in view without widening the main diff.
+ */
+export interface ClaimDiff {
+  sinceSha: string;
+  /** The findings it's for, by their ids (`F1`, …). */
+  ids: readonly string[];
+  /** `sinceSha` is the PR's merge base: their commit isn't in the branch's history. */
+  fromMergeBase?: boolean;
+  diff: string;
 }
 
 export interface RecheckPromptInput {
@@ -88,11 +101,10 @@ export interface RecheckPromptInput {
    * the branch's history.
    */
   sinceIsMergeBase?: boolean;
-  /**
-   * With `fixAfterRaised`: `sinceSha` is the last review's commit, as every finding was raised
-   * since (NIC-1201). The diff's heading says so.
-   */
-  sinceIsLastReview?: boolean;
+  /** The claimed findings' own diffs, each under its own heading after the main one. */
+  claimDiffs?: readonly ClaimDiff[];
+  /** No main diff: only claimed findings, nothing new since the last review. */
+  noMainDiff?: boolean;
 }
 
 const OUTPUT_SCHEMA = JSON.stringify(z.toJSONSchema(recheckOutputSchema), null, 2);
@@ -158,12 +170,7 @@ function renderTarget(target: RecheckTarget): string {
   }
   // Whether the excerpt below is printed: only then is the code "quoted below".
   const quoted = target.excerpt !== undefined && target.excerpt.lines.length > 0;
-  if (target.fileSkipped === true) {
-    parts.push(
-      "",
-      "Its file is generated, so its diff isn't shown below. A fix would be in what it is generated from.",
-    );
-  }
+  if (target.fileSkipped !== undefined) parts.push("", skippedNote(target.fileSkipped));
   if (target.oldSide === true) {
     parts.push(
       "",
@@ -194,11 +201,36 @@ function renderTarget(target: RecheckTarget): string {
   return parts.join("\n");
 }
 
+/** Why a finding's file has no diff below, by the planner's skip reason. */
+function skippedNote(reason: string): string {
+  if (reason === "generated") {
+    return "Its file is generated, so its diff isn't shown below. A fix would be in what it is generated from.";
+  }
+  if (reason === "lockfile")
+    return "Its file is a lockfile, which the review skips, so its diff isn't shown below.";
+  if (reason === "vendored")
+    return "Its file is vendored code, which the review skips, so its diff isn't shown below.";
+  return "Its file is skipped by the repository's rules, so its diff isn't shown below.";
+}
+
+/** A claimed finding's own diff, under its own heading. */
+function claimSection(section: ClaimDiff, headSha: string): string {
+  const range = `(${section.sinceSha}..${headSha})`;
+  const which = section.ids.join(", ");
+  return [
+    section.fromMergeBase === true
+      ? `# What the pull request changes, from its merge base, for ${which} ${range}`
+      : `# What changed since ${which} ${section.ids.length === 1 ? "was" : "were"} raised ${range}`,
+    section.fromMergeBase === true
+      ? "The commit it was raised at is no longer in the branch's history: judge from the code at the latest commit."
+      : "Only a change in this diff, made after the finding was raised, can be its fix.",
+    section.diff.trim() === "" ? "No diff is available." : wrapUntrusted("diff", section.diff),
+  ].join("\n\n");
+}
+
 function diffHeading(input: RecheckPromptInput): string {
   const range = `(${input.sinceSha}..${input.headSha})`;
-  if (input.fixAfterRaised !== true || input.sinceIsLastReview === true) {
-    return `# What changed since the last review ${range}`;
-  }
+  if (input.fixAfterRaised !== true) return `# What changed since the last review ${range}`;
   return input.sinceIsMergeBase === true
     ? `# What the pull request changes, from its merge base ${range}`
     : `# What changed since the oldest finding was raised ${range}`;
@@ -220,14 +252,19 @@ export function buildRecheckPrompt(input: RecheckPromptInput): string {
       `The pull request's latest commit is ${input.headSha}. This run has ${count} finding${count === 1 ? "" : "s"}. Give a verdict for each.`,
       ...input.targets.map(renderTarget),
     ].join("\n\n"),
-    [
-      diffHeading(input),
-      ...(input.fixAfterRaised === true
-        ? [
-            "Each finding says the commit it was raised at (`when raised at`). For a finding whose commit is still in the branch's history, only a change made after that commit can be its fix: code that was already there when it was raised, or a change from before, doesn't count. For one marked as no longer in the history, judge only from the code at the latest commit.",
-          ]
-        : []),
-      input.diff.trim() === "" ? "No diff is available." : wrapUntrusted("diff", input.diff),
-    ].join("\n\n"),
+    ...(input.noMainDiff === true
+      ? []
+      : [
+          [
+            diffHeading(input),
+            ...(input.fixAfterRaised === true
+              ? [
+                  "Each finding says the commit it was raised at (`when raised at`). For a finding whose commit is still in the branch's history, only a change made after that commit can be its fix: code that was already there when it was raised, or a change from before, doesn't count. For one marked as no longer in the history, judge only from the code at the latest commit.",
+                ]
+              : []),
+            input.diff.trim() === "" ? "No diff is available." : wrapUntrusted("diff", input.diff),
+          ].join("\n\n"),
+        ]),
+    ...(input.claimDiffs ?? []).map((section) => claimSection(section, input.headSha)),
   ].join("\n\n")}\n`;
 }

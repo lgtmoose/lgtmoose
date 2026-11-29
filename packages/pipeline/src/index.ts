@@ -6,7 +6,6 @@
  */
 export {
   SPEND_CAP_ERROR,
-  basePathSkip,
   finishReview,
   prepareReview,
   runBatch,

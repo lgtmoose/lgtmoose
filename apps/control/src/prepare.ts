@@ -3,7 +3,6 @@ import { effectiveCaps, parseRepoConfigYaml, tierPrices, type Tier } from "@lgtm
 import { SKIP_LABEL, findingSchema } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import {
-  basePathSkip,
   batchInputSchema,
   prepareReview,
   runKeys,
@@ -752,7 +751,10 @@ export async function prepare(
       !conversationOnly &&
       deps.findings.closeFixed !== undefined &&
       (full || lastReviewed !== undefined);
-    const recheckFor = async (mode: RecheckMode) =>
+    const recheckFor = async (
+      mode: RecheckMode,
+      extra: { skipped?: ReadonlyMap<string, string>; drop?: boolean } = {},
+    ) =>
       recheckJob({
         repo,
         // A live run's post retires unanswered shadow findings (NIC-1141): not worth a recheck.
@@ -767,13 +769,12 @@ export async function prepare(
         index: 0,
         mode,
         reviewedFiles: reviewed,
-        // What the review skips by the base's rules (NIC-1201): its diff isn't shown.
-        skippedPath: await basePathSkip(repo, pr.baseSha),
+        ...(extra.skipped === undefined ? {} : { skipped: extra.skipped }),
         // A fix claim that can never be checked (its commit was force-pushed away, NIC-1201) is
-        // cleared, the reason logged, rather than taking a recheck slot on every run.
+        // cleared, the reason logged, rather than taking a recheck slot on every run. Once.
         dropClaims: async (claims, reason) => {
           const clear = deps.findings.clearFixClaims?.bind(deps.findings);
-          if (clear === undefined) return;
+          if (clear === undefined || extra.drop === false) return;
           await clear(claims);
           deps.log("fix claims dropped: they can't be checked", {
             runId: run.runId,
@@ -842,6 +843,19 @@ export async function prepare(
         }
         rechecking = undefined;
       }
+    }
+    // The recheck's prompt again, with what the review skips (the plan's own list, header-marked
+    // generated files included, NIC-1201) left out of its diff, so the two agree. Its findings
+    // are the same; should they come out differently (a claim made meanwhile), the first stands.
+    if (rechecking !== undefined && prepared.plan.skipped.length > 0) {
+      const skipped = new Map(
+        prepared.plan.skipped.map((entry) => [entry.file.path, entry.reason]),
+      );
+      const again = await recheckFor(rechecking.mode ?? "incremental", { skipped, drop: false });
+      const key = (job: RecheckJob | undefined) =>
+        JSON.stringify(job?.targets.map((target) => [target.findingId, target.fixClaimedAt]));
+      if (again !== undefined && key(again) === key(rechecking)) rechecking = again;
+      else deps.log("recheck kept without the skipped files left out", { runId: run.runId });
     }
     // Before the checkout is sealed: whether a finding's file changed needs its commit.
     const judges = await judgeJobs(deps, taken, repo, pr.headSha, prepared);

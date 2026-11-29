@@ -143,6 +143,11 @@ describe("claimFixCounts (NIC-1201)", () => {
 });
 
 describe("checkedFixClaims (NIC-1201)", () => {
+  const read = {
+    mode: "incremental" as const,
+    reviewed: new Set<string>(),
+    unreviewed: new Set<string>(),
+  };
   it("lists the claimed targets that got a verdict and weren't settled or closed", () => {
     const targets = [
       target("F1", "f1"),
@@ -151,7 +156,7 @@ describe("checkedFixClaims (NIC-1201)", () => {
       target("F4", "f4", false),
     ];
     const verdicts = [verdict("F1", false), verdict("F2", true), verdict("F4", false)];
-    expect(checkedFixClaims(targets, verdicts, new Set(["f2"]))).toEqual(["f1"]);
+    expect(checkedFixClaims(targets, verdicts, new Set(["f2"]), read)).toEqual(["f1"]);
   });
 
   it("marks a LEFT outdated claim the recheck answered, whatever its file", () => {
@@ -160,9 +165,28 @@ describe("checkedFixClaims (NIC-1201)", () => {
       oldSide: true,
       related: ["packages/schemas/src/operations/day-part.ts"],
     });
-    expect(checkedFixClaims([left], [verdict("F1", false)], new Set())).toEqual(["f1"]);
+    expect(checkedFixClaims([left], [verdict("F1", false)], new Set(), read)).toEqual(["f1"]);
     // No verdict (the batch failed): not marked, so the next run checks it.
-    expect(checkedFixClaims([left], [], new Set())).toEqual([]);
+    expect(checkedFixClaims([left], [], new Set(), read)).toEqual([]);
+  });
+
+  it("doesn't mark one whose candidate file wasn't read, or whose verdict named an unread one", () => {
+    const context = {
+      mode: "incremental" as const,
+      reviewed: new Set(["src/a.ts"]),
+      // src/failed.ts changed, and its batch failed.
+      unreviewed: new Set(["src/failed.ts"]),
+    };
+    const failed = target("F1", "f1", true, "src/x.ts", { related: ["src/a.ts", "src/failed.ts"] });
+    expect(checkedFixClaims([failed], [verdict("F1", false)], new Set(), context)).toEqual([]);
+    const unread = target("F2", "f2", true, "src/x.ts", {
+      related: ["src/a.ts", "src/later.ts"],
+    });
+    const naming = { id: "F2", confirmed: false, reason: "The guard in src/later.ts handles it." };
+    expect(checkedFixClaims([unread], [naming], new Set(), context)).toEqual([]);
+    // Named a file the review read: checked.
+    const named = { id: "F2", confirmed: false, reason: "src/a.ts handles it, maybe." };
+    expect(checkedFixClaims([unread], [named], new Set(), context)).toEqual(["f2"]);
   });
 });
 

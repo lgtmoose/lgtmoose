@@ -8,10 +8,50 @@ import { posix } from "node:path";
  */
 export type ScriptOutput = (path: string) => boolean;
 
-/** Flags whose value is a file the command writes. */
-const FILE_FLAGS = new Set(["-o", "--output", "--outfile", "--out-file"]);
+/** Long flags whose value is a file the command writes, whatever the program. */
+const FILE_FLAGS = new Set(["--output", "--outfile", "--out-file"]);
 /** Flags whose value is a directory the command writes into. */
 const DIR_FLAGS = new Set(["--outdir", "--outDir", "--out-dir"]);
+
+/**
+ * Programs whose `-o` means "write the output to". Elsewhere `-o` means something else
+ * (`jest -o` only changed tests, `grep -o` only the match, `sort -o f f` sorts in place), so it
+ * counts only for these.
+ */
+const DASH_O_PROGRAMS = new Set([
+  "curl",
+  "wget",
+  "openapi-typescript",
+  "protoc",
+  "gcc",
+  "g++",
+  "cc",
+  "c++",
+  "clang",
+  "clang++",
+  "go",
+  "swagger-codegen",
+  "openapi-generator",
+  "openapi-generator-cli",
+  "quicktype",
+  "graphql-codegen",
+  "flatc",
+  "buf",
+]);
+
+/** Runners that start the program named after them: `npx x`, `pnpm exec x`, `yarn x`. */
+const RUNNERS = new Set(["npx", "pnpx", "bunx", "yarn", "exec", "dlx", "pnpm", "bun", "npm"]);
+
+/** The program a command runs: past env assignments and package-runner words, its base name. */
+function programOf(parts: readonly string[]): string | undefined {
+  for (const word of parts) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) || RUNNERS.has(word) || word.startsWith("-")) {
+      continue;
+    }
+    return posix.basename(word);
+  }
+  return undefined;
+}
 
 /** The words of one command, with simple single and double quotes undone. */
 function words(command: string): string[] {
@@ -69,19 +109,33 @@ export function scriptOutputs(
     if (typeof script !== "string") continue;
     for (const command of script.split(/&&|\|\||;|\|/)) {
       const parts = words(command);
+      const dashO = DASH_O_PROGRAMS.has(programOf(parts) ?? "");
+      const outputs: { at: number; kind: "file" | "dir"; value: string }[] = [];
       for (let i = 0; i < parts.length; i++) {
         const word = parts[i] as string;
         const eq = word.indexOf("=");
         const flag = eq > 0 && word.startsWith("--") ? word.slice(0, eq) : word;
         const inline = eq > 0 && word.startsWith("--") ? word.slice(eq + 1) : undefined;
         let kind: "file" | "dir";
-        if (FILE_FLAGS.has(flag)) kind = "file";
+        if (FILE_FLAGS.has(flag) || (dashO && flag === "-o")) kind = "file";
         else if (DIR_FLAGS.has(flag)) kind = "dir";
         else continue;
         const value = inline ?? parts[i + 1];
+        if (value !== undefined)
+          outputs.push({ at: inline === undefined ? i + 1 : i, kind, value });
         if (inline === undefined) i++;
-        const path = value === undefined ? undefined : insidePackage(dir, value, kind);
-        if (path === undefined) continue;
+      }
+      // A path the same command also reads (`x -o f f`) is an input written in place, not output.
+      const valueAt = new Set(outputs.map((output) => output.at));
+      const inputs = new Set(
+        parts
+          .filter((word, i) => !valueAt.has(i) && !word.startsWith("-"))
+          .map((word) => insidePackage(dir, word, "file"))
+          .filter((path): path is string => path !== undefined),
+      );
+      for (const { kind, value } of outputs) {
+        const path = insidePackage(dir, value, kind);
+        if (path === undefined || inputs.has(path)) continue;
         if (kind === "dir" && holdsSources(dir, path, sources)) continue;
         (kind === "file" ? files : dirs).add(path);
       }
