@@ -1,7 +1,6 @@
 import { parseRepoConfig, type RepoConfig } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
 import { describe, expect, it } from "vitest";
-import { backstopDeliveryId, executionName } from "./dispatch.js";
 import {
   labelDrifted,
   metricsLine,
@@ -13,7 +12,6 @@ import {
   type PostedRun,
   type ReconcileDeps,
   type RecordedPull,
-  type StalePendingReview,
 } from "./reconcile.js";
 
 const HEAD = "a".repeat(40);
@@ -472,138 +470,6 @@ describe("reconcile", () => {
     expect(await reconcile(deps)).toMatchObject({ pendingReplies: 0 });
   });
 
-  describe("a review someone asked for that no run took on (NIC-1204)", () => {
-    const requestedAt = new Date("2026-11-14T09:00:00Z");
-    const iso = requestedAt.toISOString();
-    const idFor = (kind: string, failures: number) =>
-      backstopDeliveryId(`acme/shop#7@${HEAD}:pending:${kind}:${iso}:${failures}`);
-    function stale(pending: StalePendingReview) {
-      const { deps, sent } = setup({ records: new Map([[7, recorded()]]) });
-      const asked: { before?: Date } = {};
-      const dropped: Date[] = [];
-      deps.store.stalePendingReviews = async (_repo, before) => {
-        asked.before = before;
-        return new Map([[7, pending]]);
-      };
-      deps.store.dropPendingReview = async (_repo, _number, at) => {
-        dropped.push(at);
-      };
-      return { deps, sent, asked, dropped };
-    }
-
-    it("queues it as that request, by its asker, once per request, head and failure", async () => {
-      const cases = [
-        [
-          { origin: "command", kind: "full_review", actor: "lead", requestedAt, failures: 0 },
-          {
-            kind: "pr_updated",
-            requested: "full_review",
-            actor: "lead",
-            deliveryId: idFor("full_review", 0),
-          },
-        ],
-        [
-          {
-            origin: "label",
-            kind: "review",
-            label: "lgtmoose:review",
-            actor: "dev",
-            requestedAt,
-            failures: 0,
-          },
-          {
-            kind: "pr_labeled",
-            label: "lgtmoose:review",
-            actor: "dev",
-            deliveryId: idFor("review", 0),
-          },
-        ],
-      ] as const;
-      for (const [pending, job] of cases) {
-        const { deps, sent, asked } = stale(pending);
-        const started = Date.now();
-        expect(await reconcile(deps)).toMatchObject({ pendingReviewsQueued: 1 });
-        // Pending two minutes or more.
-        expect(started - (asked.before?.getTime() ?? 0)).toBeGreaterThanOrEqual(119_000);
-        const queued = sent.filter((entry) => entry.job.deliveryId === job.deliveryId);
-        expect(queued).toMatchObject([{ job, groupId: "acme/shop#7" }]);
-      }
-    });
-
-    it("queues it once more after a failure at the head, then drops it", async () => {
-      const failed = {
-        origin: "command",
-        kind: "review",
-        actor: "lead",
-        requestedAt,
-        failures: 1,
-        failedHead: HEAD,
-      } as const;
-      const once = stale(failed);
-      expect(await reconcile(once.deps)).toMatchObject({ pendingReviewsQueued: 1 });
-      expect(once.sent.some((entry) => entry.job.deliveryId === idFor("review", 1))).toBe(true);
-      // A failure at another head counts for nothing here.
-      const elsewhere = stale({ ...failed, failures: 5, failedHead: "f".repeat(40) });
-      expect(await reconcile(elsewhere.deps)).toMatchObject({ pendingReviewsQueued: 1 });
-
-      const twice = stale({ ...failed, failures: 2 });
-      expect(await reconcile(twice.deps)).toMatchObject({
-        pendingReviewsQueued: 0,
-        pendingReviewsDropped: 1,
-      });
-      expect(twice.dropped).toEqual([requestedAt]);
-    });
-
-    it("counts a failure of its job's execution before it had a run, and won't queue it forever", async () => {
-      const full = {
-        origin: "command",
-        kind: "full_review",
-        actor: "lead",
-        requestedAt,
-        failures: 0,
-      } as const;
-      const counted: string[] = [];
-      const sweep = (pending: StalePendingReview, statuses: Record<string, string>) => {
-        const run = stale(pending);
-        run.deps.store.recordPendingFailure = async (_repo, _number, _at, head) => {
-          counted.push(head);
-        };
-        run.deps.executionStatus = async (name) => statuses[name];
-        return run;
-      };
-      const nameFor = (failures: number) =>
-        executionName("acme/shop", 7, HEAD, idFor("full_review", failures));
-      // Its first job's execution failed in prepare, before it had a run: counted, queued once more.
-      const first = sweep(full, { [nameFor(0)]: "FAILED" });
-      expect(await reconcile(first.deps)).toMatchObject({ pendingReviewsQueued: 1 });
-      expect(counted).toEqual([HEAD]);
-      expect(first.sent.some((entry) => entry.job.deliveryId === idFor("full_review", 1))).toBe(
-        true,
-      );
-      // That one timed out too: counted, and dropped instead of queued again.
-      const second = sweep(
-        { ...full, failures: 1, failedHead: HEAD },
-        { [nameFor(1)]: "TIMED_OUT" },
-      );
-      expect(await reconcile(second.deps)).toMatchObject({
-        pendingReviewsQueued: 0,
-        pendingReviewsDropped: 1,
-      });
-      expect(second.dropped).toEqual([requestedAt]);
-      // One still running is left to finish.
-      const running = sweep(full, { [nameFor(0)]: "RUNNING" });
-      expect(await reconcile(running.deps)).toMatchObject({ pendingReviewsQueued: 0 });
-    });
-
-    it("queues none without its asker: never as the PR's author", async () => {
-      const { deps, sent } = stale({ origin: "command", kind: "review", requestedAt, failures: 0 });
-      expect(await reconcile(deps)).toMatchObject({ pendingReviewsQueued: 0 });
-      expect(
-        sent.filter((entry) => entry.job.deliveryId.length > 0 && entry.job.requested === "review"),
-      ).toEqual([]);
-    });
-  });
-
   it("asks for a run for explains for an explain no run answered", async () => {
     const { deps, sent } = setup({ records: new Map([[7, recorded()]]) });
     deps.store.pendingReply = async () => ({ id: "r-2", attempts: 0, kind: "explain_pr" });
@@ -639,8 +505,6 @@ describe("metricsLine", () => {
           missedComments: 0,
           checksRechecked: 0,
           pendingReplies: 0,
-          pendingReviewsQueued: 0,
-          pendingReviewsDropped: 0,
           labelsResynced: 2,
           statesResynced: 0,
           unreviewed: 1,
@@ -658,7 +522,7 @@ describe("metricsLine", () => {
     };
     expect(line._aws.Timestamp).toBe(1000);
     expect(line._aws.CloudWatchMetrics[0]?.Namespace).toBe("LGTMoose");
-    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(17);
+    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(15);
     expect(line).toMatchObject({
       BootstrapsStarted: 1,
       MissedLabels: 6,

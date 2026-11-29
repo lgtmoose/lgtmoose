@@ -160,13 +160,6 @@ export const reviewRuns = pgTable(
      */
     eventAt: timestamp("event_at", { withTimezone: true }),
     /**
-     * The pull request's pending request this run took on (NIC-1204), by when it was asked for and
-     * its kind, recorded as its prepare step decides: a failure of the run counts against that
-     * request, whatever kind the run itself ended up.
-     */
-    carriedRequestedAt: timestamp("carried_requested_at", { withTimezone: true }),
-    carriedKind: text("carried_kind"),
-    /**
      * Whether the run wrote PR-level state (summary, label, the PR's record): set when it
      * succeeds, and when a covered run writes the PR's outputs. Older runs defer to such a run.
      */
@@ -553,27 +546,6 @@ export const pullRequestDispatches = pgTable(
      */
     reviewRequestHead: text("review_request_head"),
     /**
-     * The pull request's one pending request for a review (NIC-1204): a review someone asked for
-     * that no run has done yet. Its kind (`review` or `full_review`), where it came from
-     * (`command`, or `label` with the label's name), who asked, when (the event's time) and the
-     * head then. It belongs to no run: the next run that reviews takes it on, and a run that
-     * finishes having done as much clears it (`pending-review.ts`); a failing one doesn't. A newer
-     * request replaces it only if it's at least as strong. Cleared when the pull request closes.
-     */
-    pendingKind: text("pending_kind"),
-    pendingOrigin: text("pending_origin"),
-    pendingLabel: text("pending_label"),
-    pendingActor: text("pending_actor"),
-    pendingRequestedAt: timestamp("pending_requested_at", { withTimezone: true }),
-    pendingHead: text("pending_head"),
-    /**
-     * Runs of the pending request that failed at `pending_failed_head`: a failing run doesn't
-     * clear it, and the reconciler queues it again at most once per head after a failure, then
-     * drops it.
-     */
-    pendingFailures: integer("pending_failures").notNull().default(0),
-    pendingFailedHead: text("pending_failed_head"),
-    /**
      * The run that fulfills a review someone asked for. It is not an automatic review. Other runs
      * that started after the count was reset still count.
      */
@@ -590,6 +562,12 @@ export const pullRequestDispatches = pgTable(
      * checks say the same posts nothing: our own check run finishing is a check event too.
      */
     checksWaitState: text("checks_wait_state"),
+    /**
+     * The review someone asked for that waits for CI (NIC-1204), if the waiting run was one: a
+     * command's kind and asker, or a label's name and who added it. A push that supersedes the
+     * wait carries it to its own run.
+     */
+    checksWaitRequest: jsonb("checks_wait_request").$type<Record<string, unknown>>(),
     /**
      * When the PR's one-time hint that commands here use the App's real handle, not `@lgtmoose`
      * (NIC-1119), was claimed, by which comment or review, and whether it was then posted. An
@@ -620,6 +598,12 @@ export const dispatchedExecutions = pgTable(
     headSha: text("head_sha").notNull(),
     /** The event time of the job that started it. */
     eventAt: timestamp("event_at", { withTimezone: true }).notNull(),
+    /**
+     * The review someone asked for that its job is (NIC-1204), its own or one it carries: a
+     * command's kind and asker, or a label's name and who added it. A push that stops it while
+     * it runs carries it to its own run.
+     */
+    request: jsonb("request").$type<Record<string, unknown>>(),
     /** When the dispatcher stopped it, or found it had already ended. */
     stoppedAt: timestamp("stopped_at", { withTimezone: true }),
     createdAt: createdAt(),

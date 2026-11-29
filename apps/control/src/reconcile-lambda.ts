@@ -41,8 +41,6 @@ import { log } from "./log.js";
 import { metricsLine, reconcile, type ReconcileCounts, type ReconcileDeps } from "./reconcile.js";
 import { drizzleReconcileStore, githubReconcile, sqsReconcileQueue } from "./reconcile-aws.js";
 import { s3ArtifactStore } from "./s3-store.js";
-import { describeStatus } from "./sfn.js";
-import { executionArnOf } from "./dispatch-aws.js";
 import { readBudgets, settleStaleSpend, type SpendStore } from "./spend.js";
 
 /**
@@ -214,13 +212,6 @@ function reconcileDeps(): Promise<LambdaDeps> {
       store: drizzleReconcileStore(db),
       learnings: drizzleLearningStore(db),
       queue: sqsReconcileQueue(new SQSClient({}), env.jobQueueUrl),
-      // A pending request's job whose execution failed before it had a run (NIC-1204).
-      ...(stateMachineArn === undefined
-        ? {}
-        : {
-            executionStatus: (name: string) =>
-              describeStatus(sfn, executionArnOf(stateMachineArn, name)),
-          }),
       allowedOrgs: env.allowedOrgs,
       shadow: env.shadow,
       lookbackMs: env.lookbackHours * 3_600_000,

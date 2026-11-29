@@ -1,5 +1,5 @@
 {
-  "id": "a5006970-f879-4172-9031-a8e42185107d",
+  "id": "ac119f9d-ca36-4b77-bb41-94e63b8e1988",
   "prevId": "50bff3a6-bbfe-4526-b79a-14b99c4d2136",
   "version": "7",
   "dialect": "postgresql",
@@ -162,6 +162,12 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true
+        },
+        "request": {
+          "name": "request",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
         },
         "stopped_at": {
           "name": "stopped_at",
@@ -1964,55 +1970,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "pending_kind": {
-          "name": "pending_kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "pending_origin": {
-          "name": "pending_origin",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "pending_label": {
-          "name": "pending_label",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "pending_actor": {
-          "name": "pending_actor",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "pending_requested_at": {
-          "name": "pending_requested_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "pending_head": {
-          "name": "pending_head",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "pending_failures": {
-          "name": "pending_failures",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "pending_failed_head": {
-          "name": "pending_failed_head",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "excluded_automatic_run_id": {
           "name": "excluded_automatic_run_id",
           "type": "text",
@@ -2034,6 +1991,12 @@
         "checks_wait_state": {
           "name": "checks_wait_state",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "checks_wait_request": {
+          "name": "checks_wait_request",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -2296,18 +2259,6 @@
         "event_at": {
           "name": "event_at",
           "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "carried_requested_at": {
-          "name": "carried_requested_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "carried_kind": {
-          "name": "carried_kind",
-          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

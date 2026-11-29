@@ -828,11 +828,10 @@ describe("reconciler", () => {
     ]);
     const secrets = granted.filter((s) => actions([s]).includes("secretsmanager:GetSecretValue"));
     expect(secrets).toHaveLength(2);
-    // Starting bootstraps from review history (NIC-1080) on the review workflow, and reading an
-    // execution's status (a pending request's job that failed before it had a run, NIC-1204),
-    // and nothing else in Step Functions.
+    // Starting bootstraps from review history (NIC-1080) on the review workflow, and nothing
+    // else in Step Functions.
     const states = granted.filter((s) => actions([s]).some((a) => a.startsWith("states:")));
-    expect(actions(states).sort()).toEqual(["states:DescribeExecution", "states:StartExecution"]);
+    expect(actions(states)).toEqual(["states:StartExecution"]);
     for (const statement of states) {
       expect(JSON.stringify(statement.Resource)).toContain("ReviewStateMachine");
     }

@@ -10,7 +10,7 @@ import {
   reviewRuns,
 } from "@lgtmoose/db";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import { dropPendingUpTo, NO_PENDING_REVIEW, requestReview } from "./pending-review.js";
+import { reviewRequestSchema, type ReviewRequest } from "./job.js";
 import type { Db } from "./database.js";
 import { describeStatus, errorName } from "./sfn.js";
 import type { DispatchDeps, DispatchStore, Executions } from "./dispatch.js";
@@ -100,6 +100,12 @@ export function sqsConversationQueue(
 
 const lower = (repo: string) => repo.toLowerCase();
 
+/** A stored request (NIC-1204), or undefined for none or one this version can't read. */
+function readRequest(stored: unknown): ReviewRequest | undefined {
+  const parsed = reviewRequestSchema.safeParse(stored);
+  return parsed.success ? parsed.data : undefined;
+}
+
 /** The dispatcher's tables, and `review_runs` for the runs of the executions it stops. */
 export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date()): DispatchStore {
   return {
@@ -118,12 +124,7 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         : { eventAt: row.lastEventAt, closed: row.closedAt !== null };
     },
     async advance(repo, number, eventAt, closed) {
-      const values = {
-        lastEventAt: eventAt,
-        closedAt: closed ? eventAt : null,
-        // A closed pull request has no review pending (NIC-1204): its runs stop.
-        ...(closed ? NO_PENDING_REVIEW : {}),
-      };
+      const values = { lastEventAt: eventAt, closedAt: closed ? eventAt : null };
       await db
         .insert(pullRequestDispatches)
         .values({ repo: lower(repo), number, ...values })
@@ -131,12 +132,6 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           target: [pullRequestDispatches.repo, pullRequestDispatches.number],
           set: { ...values, updatedAt: now() },
         });
-    },
-    async requestReview(repo, number, request) {
-      await requestReview(db, repo, number, request, now());
-    },
-    async dropPendingReview(repo, number, upTo, kind) {
-      await dropPendingUpTo(db, repo, number, upTo, kind, now());
     },
     async record(repo, number, execution) {
       await db
@@ -150,6 +145,7 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           executionArn: dispatchedExecutions.executionArn,
           headSha: dispatchedExecutions.headSha,
           eventAt: dispatchedExecutions.eventAt,
+          request: dispatchedExecutions.request,
         })
         .from(dispatchedExecutions)
         .where(
@@ -158,6 +154,12 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
             eq(dispatchedExecutions.number, number),
             isNull(dispatchedExecutions.stoppedAt),
           ),
+        )
+        .then((rows) =>
+          rows.map(({ request, ...execution }) => {
+            const read = readRequest(request);
+            return read === undefined ? execution : { ...execution, request: read };
+          }),
         );
     },
     async supersedeRun(executionArn) {
@@ -288,15 +290,22 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
         headSha: pullRequestDispatches.checksWaitSha,
         since: pullRequestDispatches.checksWaitSince,
         state: pullRequestDispatches.checksWaitState,
+        request: pullRequestDispatches.checksWaitRequest,
       })
       .from(pullRequestDispatches)
       .where(where(repo, number));
     if (row?.headSha === undefined || row.headSha === null || row.since === null) return undefined;
-    return { headSha: row.headSha, since: row.since, state: row.state ?? undefined };
+    const request = readRequest(row.request);
+    return {
+      headSha: row.headSha,
+      since: row.since,
+      state: row.state ?? undefined,
+      ...(request === undefined ? {} : { request }),
+    };
   };
   return {
     get,
-    async wait(repo, number, headSha, state, now) {
+    async wait(repo, number, headSha, state, now, request) {
       return db.transaction(async (tx) => {
         const [row] = await tx
           .select({
@@ -317,6 +326,7 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
             checksWaitSha: headSha,
             checksWaitSince: before?.since ?? now,
             checksWaitState: state,
+            checksWaitRequest: request ?? null,
             updatedAt: now,
           })
           .where(where(repo, number));
@@ -326,7 +336,12 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
     async clear(repo, number) {
       await db
         .update(pullRequestDispatches)
-        .set({ checksWaitSha: null, checksWaitSince: null, checksWaitState: null })
+        .set({
+          checksWaitSha: null,
+          checksWaitSince: null,
+          checksWaitState: null,
+          checksWaitRequest: null,
+        })
         .where(and(where(repo, number), sql`${pullRequestDispatches.checksWaitSha} is not null`));
     },
     async byHead(repo, sha) {

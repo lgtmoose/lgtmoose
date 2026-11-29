@@ -1,3 +1,4 @@
+import type { ReviewRequest } from "./job.js";
 import type { Budgets } from "@lgtmoose/config";
 import type { Finding, HoldReason, ReviewEvent } from "@lgtmoose/core";
 import type { CloneOptions, Repo } from "@lgtmoose/git";
@@ -232,25 +233,6 @@ export interface FindingStore {
   fixedCommentIds?(pullRequestId: string): Promise<number[]>;
 }
 
-/**
- * A review someone asked for (NIC-1204).
- *
- * - `command` (`@lgtmoose review` or `full review`): a run that takes it on is that request, with
- *   the asker's access (skipping the wait for CI, lifting the PR's spend caps) for that run only.
- * - `label` (the review label, `label`): a run that takes it on is a label run, with a label
- *   run's privileges and its gate. The label must still be on the pull request, and `label_once`
- *   still takes it off.
- */
-export type ReviewRequest =
-  | { origin: "command"; kind: "review" | "full_review"; actor?: string }
-  | { origin: "label"; kind: "review"; label: string; actor?: string };
-
-/**
- * The pull request's one pending request (NIC-1204): a review someone asked for that no run has
- * done yet, when it was asked for (the event's time) and the head then.
- */
-export type PendingReview = ReviewRequest & { requestedAt: Date; head?: string };
-
 /** `review_runs` and `pull_requests` in the database. */
 export interface RunStore {
   /** Records the PR and a running review run for it, with the workflow's execution ARN. */
@@ -380,22 +362,6 @@ export interface RunStore {
   forgetRequestedReview(repo: string, number: number): Promise<void>;
   /** `runId` is the review someone asked for, so it does not count as an automatic one. */
   noteRequestedRun(repo: string, number: number, runId: string): Promise<void>;
-  /**
-   * The pull request's pending request: the next run that reviews takes it on. None while the
-   * pull request is closed or paused. `succeedRun`, `coverRun` and `failRun` clear it when their
-   * run did as much (`clearCoveredReview` in pending-review.ts).
-   */
-  pendingReview(repo: string, number: number): Promise<PendingReview | undefined>;
-  /**
-   * Drops the pending request, if it's still the one asked for at `requestedAt`: the run that took
-   * it on was turned away by its gate, or a spend cap answered it quietly. A newer one stays.
-   */
-  dropPendingReview(repo: string, number: number, requestedAt: Date): Promise<void>;
-  /**
-   * The run took on the pending request (NIC-1204): recorded on the run, so a failure of it counts
-   * against that request, whatever kind the run ends up.
-   */
-  carryPendingReview(runId: string, pending: PendingReview): Promise<void>;
 }
 
 /** Step Functions task tokens, for the prepare step (`waitForTaskToken`). */
@@ -534,6 +500,8 @@ export interface ChecksWait {
   headSha: string;
   since: Date;
   state: string | undefined;
+  /** The review someone asked for that waits (NIC-1204), if the waiting run was one. */
+  request?: ReviewRequest;
 }
 
 /** `pull_request_dispatches`' wait for CI. `repo` is passed as the job has it. */
@@ -541,8 +509,9 @@ export interface ChecksWaitStore {
   get(repo: string, number: number): Promise<ChecksWait | undefined>;
   /**
    * Records that the PR waits on `headSha`, with `state` as its check run's: since now, or
-   * since the wait on that head began when it was already waiting on it. Returns the wait as it
-   * was before (undefined when the PR wasn't waiting on this head).
+   * since the wait on that head began when it was already waiting on it. `request` is the review
+   * someone asked for that waits, if the run was one (NIC-1204). Returns the wait as it was
+   * before (undefined when the PR wasn't waiting on this head).
    */
   wait(
     repo: string,
@@ -550,6 +519,7 @@ export interface ChecksWaitStore {
     headSha: string,
     state: string,
     now: Date,
+    request?: ReviewRequest,
   ): Promise<ChecksWait | undefined>;
   /** The PR no longer waits: its review started, or nothing is to be waited for. */
   clear(repo: string, number: number): Promise<void>;

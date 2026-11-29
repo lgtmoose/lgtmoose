@@ -21,12 +21,6 @@ import { cloneAtSha, githubCloneUrl } from "@lgtmoose/git";
 import { githubPullReader } from "@lgtmoose/pipeline";
 import { graphQlThreadReader, resolveReviewThread } from "./threads.js";
 import {
-  clearCoveredReview,
-  recordFailedReview,
-  dropPendingReview,
-  readPendingReview,
-} from "./pending-review.js";
-import {
   GitHubClient,
   GitHubLabelClient,
   GitHubPoster,
@@ -408,19 +402,11 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             finishedAt: sql`now()`,
           })
           .where(eq(reviewRuns.id, runId))
-          .returning({
-            runId: reviewRuns.id,
-            pullRequestId: reviewRuns.pullRequestId,
-            executionArn: reviewRuns.executionArn,
-            kind: reviewRuns.kind,
-            carriedRequestedAt: reviewRuns.carriedRequestedAt,
-          });
+          .returning({ runId: reviewRuns.id, pullRequestId: reviewRuns.pullRequestId });
         if (run === undefined) throw new Error(`No review run ${runId}.`);
         // The PR's record is the newest posted run's: an older run that finished posting later
         // (stopped mid-post, say) leaves it to the newer one.
         await recordOnPr(tx, run, result, now);
-        // A review someone asked for that this run did is done (NIC-1204).
-        await clearCoveredReview(tx, run, now());
       });
     },
     async coverRun(runId, result) {
@@ -437,36 +423,9 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             finishedAt: now(),
           })
           .where(eq(reviewRuns.id, runId))
-          .returning({
-            runId: reviewRuns.id,
-            pullRequestId: reviewRuns.pullRequestId,
-            executionArn: reviewRuns.executionArn,
-            headSha: reviewRuns.headSha,
-            kind: reviewRuns.kind,
-            carriedRequestedAt: reviewRuns.carriedRequestedAt,
-          });
+          .returning({ runId: reviewRuns.id, pullRequestId: reviewRuns.pullRequestId });
         if (run === undefined) throw new Error(`No review run ${runId}.`);
         if (result.pr !== undefined) await recordOnPr(tx, run, result.pr, now);
-        // Covered: another run reviewed this head. A review someone asked for is done if this run
-        // did as much (NIC-1204). A full or first one counts as a full review only if one of
-        // those succeeded at the head: a plain review covering it is no full review.
-        let kind = run.kind;
-        if (kind === "full" || kind === "first") {
-          const [full] = await tx
-            .select({ id: reviewRuns.id })
-            .from(reviewRuns)
-            .where(
-              and(
-                eq(reviewRuns.pullRequestId, run.pullRequestId),
-                eq(reviewRuns.headSha, run.headSha),
-                eq(reviewRuns.status, "succeeded"),
-                inArray(reviewRuns.kind, ["first", "full"]),
-              ),
-            )
-            .limit(1);
-          if (full === undefined) kind = "incremental";
-        }
-        await clearCoveredReview(tx, { ...run, kind }, now());
       });
     },
     async newerRunPosted(run) {
@@ -474,7 +433,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
     },
     async failRun(executionArn, error) {
       // A run that already finished (or was superseded) keeps its status.
-      const failed = await db
+      await db
         .update(reviewRuns)
         .set({ status: "failed", error, finishedAt: now() })
         .where(
@@ -482,16 +441,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             eq(reviewRuns.executionArn, executionArn),
             inArray(reviewRuns.status, ["queued", "running"]),
           ),
-        )
-        .returning({
-          pullRequestId: reviewRuns.pullRequestId,
-          headSha: reviewRuns.headSha,
-          carriedRequestedAt: reviewRuns.carriedRequestedAt,
-        });
-      // A review someone asked for that this run failed stays pending (NIC-1204), with the
-      // failure counted at its head: the reconciler queues it again once there, then drops it.
-      // Only when this run is what failed: a superseded one's failure counts for nothing.
-      for (const run of failed) await recordFailedReview(db, run, now());
+        );
     },
     async recordShadow(runId, shadow) {
       await db.update(reviewRuns).set({ shadow }).where(eq(reviewRuns.id, runId));
@@ -569,18 +519,6 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             eq(pullRequestDispatches.number, number),
           ),
         );
-    },
-    async pendingReview(repo, number) {
-      return readPendingReview(db, repo, number);
-    },
-    async dropPendingReview(repo, number, requestedAt) {
-      await dropPendingReview(db, repo, number, requestedAt, now());
-    },
-    async carryPendingReview(runId, pending) {
-      await db
-        .update(reviewRuns)
-        .set({ carriedRequestedAt: pending.requestedAt, carriedKind: pending.kind })
-        .where(eq(reviewRuns.id, runId));
     },
     async noteRequestedRun(repo, number, runId) {
       await db

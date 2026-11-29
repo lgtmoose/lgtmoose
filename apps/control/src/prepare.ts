@@ -18,10 +18,9 @@ import {
   TICKET_CHECKER_TIER,
   buildReplyJudgePrompt,
 } from "@lgtmoose/roles";
-import { strength } from "./pending-review.js";
 import { EXPLAIN_TIMEOUT_MS, explainJobs, type ExplainJob } from "./explain.js";
 import { RECHECK_TIMEOUT_MS, recheckJob, type RecheckJob, type RecheckMode } from "./recheck.js";
-import { jobTarget, type WorkflowJob } from "./job.js";
+import { jobTarget, requestOf, type WorkflowJob } from "./job.js";
 import { TICKET_TIMEOUT_MS, prepareTickets, type TicketsManifest } from "./tickets.js";
 import { reviewGate, waitingCheckRun } from "./trigger.js";
 import {
@@ -34,7 +33,7 @@ import {
 } from "./checks-gate.js";
 import { z } from "zod";
 import { readOutcome } from "./outcomes.js";
-import type { ControlDeps, FindingRecord, PendingReview, ReviewRequest } from "./ports.js";
+import type { ControlDeps, FindingRecord } from "./ports.js";
 import type { PendingReply } from "./replies.js";
 import {
   RUN_ALL,
@@ -448,15 +447,9 @@ async function triggered(
   pr: PullRequest,
   runId: string,
   reviewedBefore: boolean,
-): Promise<{
-  mode: "review" | "conversation" | "skip";
-  notices?: string[];
-  job: WorkflowJob;
-  /** The pending request this run took on (NIC-1204), if any. */
-  taken?: PendingReview;
-}> {
+): Promise<{ mode: "review" | "conversation" | "skip"; notices?: string[] }> {
   let job = queued;
-  if (github.reader.fileAt === undefined) return { mode: "review", job };
+  if (github.reader.fileAt === undefined) return { mode: "review" };
   const config = parseRepoConfigYaml(
     await github.reader.fileAt(target, pr.baseSha, ".lgtmoose.yaml"),
   );
@@ -470,46 +463,12 @@ async function triggered(
   ) {
     await deps.runs.supersedeRun(runId);
     deps.log("not triggered", { runId, reason: "the PR isn't one to review" });
-    return { mode: "skip", job };
-  }
-  // The pull request's pending request (NIC-1204): a review someone asked for that no run has
-  // done yet. A run for a push, open, ready or a finished check takes it on, and so does a
-  // command's run that asked for less. A command's makes this run that request, with the asker's
-  // access. A label's makes it a label run, if the label still lets one through (below): only a
-  // run the trigger would turn away needs it.
-  let carried = false;
-  let carriedLabel: WorkflowJob | undefined;
-  let pending: PendingReview | undefined;
-  const asked =
-    job.requested === "review" || job.requested === "full_review" ? job.requested : undefined;
-  if (!conversation) {
-    pending = await deps.runs.pendingReview(job.repo, job.prNumber);
-    // The dispatcher can't tell the review label from any other: another label asks for nothing.
-    if (pending?.origin === "label" && !sameLabel(pending.label, config.review.label)) {
-      await deps.runs.dropPendingReview(job.repo, job.prNumber, pending.requestedAt);
-      pending = undefined;
-    }
-  }
-  if (
-    asked !== undefined ||
-    (job.requested === undefined && job.kind !== undefined && CARRIES.has(job.kind))
-  ) {
-    if (
-      pending?.origin === "command" &&
-      (asked === undefined || strength(pending.kind) > strength(asked))
-    ) {
-      job = carriedForm(job, pending);
-      carried = true;
-      deps.log("carrying a requested review", { runId, kind: pending.kind, origin: "command" });
-    } else if (pending?.origin === "label" && asked === undefined) {
-      carriedLabel = carriedForm(job, pending);
-    }
+    return { mode: "skip" };
   }
   // A review someone asked for starts the automatic-review count over, including when it then
   // waits for CI. The head is remembered so the run CI releases can be left out of the count
-  // without also dropping reviews that finished while it waited. A carried one did that when it
-  // was asked for: carrying it doesn't start the count over again.
-  if ((job.requested === "review" || job.requested === "full_review") && !carried) {
+  // without also dropping reviews that finished while it waited.
+  if (job.requested === "review" || job.requested === "full_review") {
     await deps.runs.armRequestedReview(job.repo, job.prNumber, pr.headSha);
   }
   let armedHead = await deps.runs.requestedReviewHead(job.repo, job.prNumber);
@@ -520,38 +479,27 @@ async function triggered(
   const automaticReviews = await deps.runs.automaticReviews(job.repo, job.prNumber);
   const labels = { labels: pr.labels ?? [] };
   let gate = reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
-  if (carriedLabel !== undefined && !gate.review) {
-    // The label's run, carried: the same gate a label run has. The label must still be on the
-    // PR (taking it off called the review off), `label_once` still takes it off, and it has a
-    // label run's privileges, none of a command's.
-    const asLabel = reviewGate(
-      config.review,
-      carriedLabel,
-      labels,
-      reviewedBefore,
-      automaticReviews,
-    );
+  // A label's request a push carried from the run it superseded (NIC-1204): if the push's own
+  // trigger turns it away, it's that label's run, with a label run's gate and nothing more. The
+  // label must still be on the PR (taking it off called the review off), `label_once` still
+  // takes it off, and a label that isn't the review label starts nothing.
+  if (!gate.review && queued.carriedLabel !== undefined) {
+    const labelRun: WorkflowJob = {
+      ...queued,
+      kind: "pr_labeled",
+      label: queued.carriedLabel.label,
+      actor: queued.carriedLabel.actor,
+    };
+    delete labelRun.carriedLabel;
+    delete labelRun.botActor;
+    delete labelRun.requested;
+    const asLabel = reviewGate(config.review, labelRun, labels, reviewedBefore, automaticReviews);
     if (asLabel.review) {
-      job = carriedLabel;
+      job = labelRun;
       gate = asLabel;
-      carried = true;
-      deps.log("carrying a requested review", { runId, kind: "review", origin: "label" });
+      deps.log("carrying a requested review", { runId, origin: "label" });
     }
   }
-  // A review label's request its label run's gate turns away, for whatever reason (the label came
-  // off, or the trigger isn't the label's), asks for nothing any more (NIC-1204).
-  if (
-    !gate.review &&
-    pending?.origin === "label" &&
-    (carriedLabel !== undefined ||
-      (job.kind === "pr_labeled" && job.label !== undefined && sameLabel(job.label, pending.label)))
-  ) {
-    await deps.runs.dropPendingReview(job.repo, job.prNumber, pending.requestedAt);
-  }
-  // A run its gate lets through reviews at least what's pending: it takes the request on, and a
-  // failure of it counts against that request, whatever kind the run ends up (NIC-1204).
-  const taken = gate.review ? pending : undefined;
-  if (taken !== undefined) await deps.runs.carryPendingReview(runId, taken);
   // Its trigger says the review may start: it may still wait for the head's CI (NIC-1078).
   const ci = gate.review
     ? await waitForChecks(deps, github, job, target, pr, runId, config)
@@ -576,23 +524,17 @@ async function triggered(
         });
       }
     }
-    return {
-      mode: "review",
-      ...(ci?.notice === undefined ? {} : { notices: [ci.notice] }),
-      job,
-      ...(taken === undefined ? {} : { taken }),
-    };
+    return ci?.notice === undefined ? { mode: "review" } : { mode: "review", notices: [ci.notice] };
   }
   const waitMode = conversation ? "conversation" : "skip";
   if (!conversation) await deps.runs.supersedeRun(runId);
   if (gate.review) {
-    // Waits for CI: `waitForChecks` posted its check run when it had something new to say. A
-    // request it holds goes on to the run the checks start (NIC-1204).
+    // Waits for CI: `waitForChecks` posted its check run when it had something new to say.
     deps.log("not triggered", { runId, reason: "waiting for CI", conversation });
-    return { mode: waitMode, job };
+    return { mode: waitMode };
   }
   deps.log("not triggered", { runId, reason: gate.reason, waiting: gate.waiting, conversation });
-  if (!gate.waiting) return { mode: waitMode, job };
+  if (!gate.waiting) return { mode: waitMode };
   const check = waitingCheckRun(
     config.review,
     config.gate,
@@ -609,37 +551,8 @@ async function triggered(
       externalId: runId,
     });
   }
-  return { mode: waitMode, job };
+  return { mode: waitMode };
 }
-
-const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
-/**
- * The job a pending request makes of this run (NIC-1204). A command's: that request, with the
- * asker's login, never the pusher's, so the asker's access counts for this run (the wait for CI,
- * the PR's spend caps). A label's: a label run for that label, by who added it.
- */
-function carriedForm(job: WorkflowJob, held: ReviewRequest): WorkflowJob {
-  const carried: WorkflowJob = { ...job };
-  delete carried.botActor;
-  delete carried.label;
-  delete carried.actor;
-  if (held.actor !== undefined) carried.actor = held.actor;
-  if (held.origin === "command") return { ...carried, requested: held.kind };
-  return { ...carried, kind: "pr_labeled", label: held.label };
-}
-
-/**
- * The runs that take on a pending request without asking for a review themselves (NIC-1204): a
- * push, open or ready run, and the run a finished check asks for. A label run doesn't: a label is
- * a request of its own, and any other label asks for nothing.
- */
-const CARRIES: ReadonlySet<NonNullable<WorkflowJob["kind"]>> = new Set([
-  "pr_opened",
-  "pr_updated",
-  "pr_ready",
-  "pr_checks",
-]);
 
 /** Permissions that let a person's review command start a review without waiting for CI. */
 const SKIPS_CI_WAIT: ReadonlySet<string> = new Set(["admin", "maintain", "write"]);
@@ -708,7 +621,8 @@ async function waitForChecks(
     return { wait: false, notice: timedOutNotice(decision.timedOut) };
   }
   const said = waitState(decision.checks);
-  const previous = await waits.wait(job.repo, job.prNumber, pr.headSha, said, now);
+  // A review someone asked for waits with it, for a push that supersedes the wait (NIC-1204).
+  const previous = await waits.wait(job.repo, job.prNumber, pr.headSha, said, now, requestOf(job));
   deps.log("waiting for CI", {
     runId,
     failed: decision.checks.failed.length,
@@ -739,11 +653,10 @@ async function waitForChecks(
  */
 export async function prepare(
   deps: ControlDeps,
-  queued: WorkflowJob,
+  job: WorkflowJob,
   executionArn: string,
   settings: PrepareSettings,
 ): Promise<PrepareOutput> {
-  let job = queued;
   const target = jobTarget(job);
   const github = await deps.github(job.installationId);
   const pr = await github.reader.pull(target);
@@ -758,19 +671,6 @@ export async function prepare(
     ...(job.eventAt === undefined ? {} : { eventAt: new Date(job.eventAt) }),
   });
   if (job.headSha !== undefined && job.headSha !== pr.headSha) {
-    // A label's run for a label taken off since: the request it made is called off (NIC-1204), or
-    // the reconciler would queue it again on every sweep.
-    if (job.kind === "pr_labeled" && job.label !== undefined) {
-      const label = job.label;
-      const pending = await deps.runs.pendingReview(job.repo, job.prNumber);
-      if (
-        pending?.origin === "label" &&
-        sameLabel(pending.label, label) &&
-        !(pr.labels ?? []).some((name) => sameLabel(name, label))
-      ) {
-        await deps.runs.dropPendingReview(job.repo, job.prNumber, pending.requestedAt);
-      }
-    }
     // A newer push has its own execution; this one reviews nothing.
     await deps.runs.supersedeRun(run.runId);
     deps.log("superseded", { runId: run.runId, queued: job.headSha, head: pr.headSha });
@@ -778,7 +678,7 @@ export async function prepare(
   }
 
   const lastReviewed = run.lastReviewedSha;
-  const triggering = await triggered(
+  const { mode, notices } = await triggered(
     deps,
     github,
     job,
@@ -787,9 +687,6 @@ export async function prepare(
     run.runId,
     lastReviewed !== undefined,
   );
-  const { mode, notices } = triggering;
-  // A request it carries (NIC-1204) makes it that request, or a label run.
-  job = triggering.job;
   if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
   const conversationOnly = mode === "conversation";
 
@@ -828,11 +725,6 @@ export async function prepare(
       (await quietlyCapped(deps.spend.store, run, job.requested, pr.headSha, probe.cap))
     ) {
       await deps.runs.supersedeRun(run.runId);
-      // The review someone asked for that it took on was answered, if quietly: a spend cap stopped
-      // it (NIC-1204). Only that one: a request made since stays.
-      if (triggering.taken !== undefined) {
-        await deps.runs.dropPendingReview(job.repo, job.prNumber, triggering.taken.requestedAt);
-      }
       deps.log("spend capped, nothing new to post", { runId: run.runId, cap: probe.cap.kind });
       return { runId: run.runId, superseded: true, batches: [] };
     }
@@ -1063,9 +955,6 @@ export async function prepare(
         (await quietlyCapped(deps.spend.store, run, job.requested, pr.headSha, cap))
       ) {
         await deps.runs.supersedeRun(run.runId);
-        if (triggering.taken !== undefined) {
-          await deps.runs.dropPendingReview(job.repo, job.prNumber, triggering.taken.requestedAt);
-        }
         deps.log("spend capped, nothing new to post", { runId: run.runId, cap: cap.kind });
         return { runId: run.runId, superseded: true, batches: [] };
       }

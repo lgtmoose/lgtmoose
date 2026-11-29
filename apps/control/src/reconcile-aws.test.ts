@@ -8,7 +8,6 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleRunStore } from "./aws.js";
-import { requestReview } from "./pending-review.js";
 import { parseQueuedJob } from "./dispatch.js";
 import { reconcile } from "./reconcile.js";
 import { drizzleReconcileStore, installationGitHub, sqsReconcileQueue } from "./reconcile-aws.js";
@@ -103,37 +102,6 @@ describe("drizzleReconcileStore", () => {
       // X's review was live, so it's on GitHub and a live run may go by it.
       reviewShadow: false,
     });
-  });
-
-  it("finds a review pending a while with nothing of the PR running or dispatched (NIC-1204)", async () => {
-    const asked = {
-      origin: "command",
-      kind: "full_review",
-      actor: "lead",
-      requestedAt: new Date("2026-11-14T10:00:00Z"),
-    } as const;
-    const soon = new Date(Date.now() + 60_000);
-    // A run for replies is under way: it might still take the request on.
-    const replies = await startRun(3, X, "arn:3x", new Date("2026-11-14T09:59:00Z"));
-    await requestReview(db, "acme/shop", 3, asked, new Date());
-    expect((await store.stalePendingReviews?.("acme/shop", soon))?.get(3)).toBeUndefined();
-    await runs.supersedeRun(replies.runId);
-    // Too young, or its dispatch row touched since: nothing yet.
-    expect(
-      (await store.stalePendingReviews?.("acme/shop", asked.requestedAt))?.get(3),
-    ).toBeUndefined();
-    expect(
-      (await store.stalePendingReviews?.("acme/shop", new Date(Date.now() - 60_000)))?.get(3),
-    ).toBeUndefined();
-    expect((await store.stalePendingReviews?.("Acme/Shop", soon))?.get(3)).toEqual({
-      ...asked,
-      failures: 0,
-    });
-    // Dropped only while it's still that request.
-    await store.dropPendingReview?.("acme/shop", 3, new Date("2026-11-14T09:00:00Z"));
-    expect(await runs.pendingReview("acme/shop", 3)).toBeDefined();
-    await store.dropPendingReview?.("acme/shop", 3, asked.requestedAt);
-    expect(await runs.pendingReview("acme/shop", 3)).toBeUndefined();
   });
 
   it("finds no posted run for a head whose runs didn't post", async () => {

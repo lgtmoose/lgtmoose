@@ -21,7 +21,6 @@ const db = drizzle(client);
 const store = drizzleDispatchStore(db);
 const T1 = new Date("2026-11-14T00:00:01.000Z");
 const T2 = new Date("2026-11-14T00:00:02.000Z");
-const T3 = new Date("2026-11-14T00:00:03.000Z");
 
 /** Rows as JSON, for an order-independent comparison. */
 const byJson = (a: unknown, b: unknown) => JSON.stringify(a).localeCompare(JSON.stringify(b));
@@ -64,49 +63,21 @@ describe("drizzleDispatchStore", () => {
     expect(await store.latest("acme/shop", 2)).toBeUndefined();
   });
 
-  it("makes a command pending by the strength rule, and drops it on a close (NIC-1204)", async () => {
-    const pending = async () =>
-      (
-        await db
-          .select({
-            kind: pullRequestDispatches.pendingKind,
-            actor: pullRequestDispatches.pendingActor,
-            requestedAt: pullRequestDispatches.pendingRequestedAt,
-            head: pullRequestDispatches.pendingHead,
-          })
-          .from(pullRequestDispatches)
-          .where(
-            and(eq(pullRequestDispatches.repo, "acme/shop"), eq(pullRequestDispatches.number, 5)),
-          )
-      )[0];
-    const review = { origin: "command", kind: "review", actor: "dev", requestedAt: T1 } as const;
-    const full = {
-      origin: "command",
-      kind: "full_review",
-      actor: "lead",
-      requestedAt: T2,
-      head: "h",
-    } as const;
-    await store.advance("acme/shop", 5, T1, false);
-    await store.requestReview("acme/shop", 5, review);
-    expect(await pending()).toEqual({ kind: "review", actor: "dev", requestedAt: T1, head: null });
-    // A full review replaces it; a plain review then never replaces the full review.
-    await store.requestReview("Acme/Shop", 5, full);
-    await store.requestReview("acme/shop", 5, { ...review, requestedAt: T3 });
-    const held = { kind: "full_review", actor: "lead", requestedAt: T2, head: "h" };
-    expect(await pending()).toEqual(held);
-    // A plain review of a reviewed head drops only a plain review.
-    await store.dropPendingReview("acme/shop", 5, T3, "review");
-    expect(await pending()).toEqual(held);
-    // Other events keep it; a close drops it, and nothing is made pending while closed.
-    await store.advance("acme/shop", 5, T2, false);
-    expect(await pending()).toEqual(held);
-    expect((await store.latest("acme/shop", 5))?.eventAt).toEqual(T2);
-    await store.advance("acme/shop", 5, T2, true);
-    const none = { kind: null, actor: null, requestedAt: null, head: null };
-    expect(await pending()).toEqual(none);
-    await store.requestReview("acme/shop", 5, review);
-    expect(await pending()).toEqual(none);
+  it("keeps the request an execution's job is (NIC-1204)", async () => {
+    const request = { origin: "label", label: "lgtmoose:review", actor: "lead" } as const;
+    await store.record("acme/shop", 6, {
+      executionArn: "arn:r",
+      headSha: "a",
+      eventAt: T1,
+      request,
+    });
+    await store.record("acme/shop", 6, { executionArn: "arn:p", headSha: "b", eventAt: T2 });
+    expect(await store.unstopped("acme/shop", 6)).toEqual(
+      expect.arrayContaining([
+        { executionArn: "arn:r", headSha: "a", eventAt: T1, request },
+        { executionArn: "arn:p", headSha: "b", eventAt: T2 },
+      ]),
+    );
   });
 
   it("lists a PR's executions until they're marked stopped; recording twice is a no-op", async () => {
@@ -255,6 +226,25 @@ describe("the wait for CI (NIC-1078)", () => {
   const waits = drizzleChecksWaits(db);
   const A = "a".repeat(40);
   const B = "b".repeat(40);
+
+  it("keeps the request that waits, until the wait is cleared (NIC-1204)", async () => {
+    await store.advance("acme/shop", 71, T1, false);
+    const request = { origin: "command", kind: "full_review", actor: "lead" } as const;
+    await waits.wait("acme/shop", 71, A, "pending", T1, request);
+    expect(await waits.get("acme/shop", 71)).toEqual({
+      headSha: A,
+      since: T1,
+      state: "pending",
+      request,
+    });
+    // A wait recorded without one has none.
+    await waits.wait("acme/shop", 71, B, "pending", T2);
+    expect((await waits.get("acme/shop", 71))?.request).toBeUndefined();
+    await waits.wait("acme/shop", 71, B, "pending", T2, request);
+    await waits.clear("acme/shop", 71);
+    await waits.wait("acme/shop", 71, B, "pending", T2);
+    expect((await waits.get("acme/shop", 71))?.request).toBeUndefined();
+  });
 
   it("keeps when a head’s wait began, starts it again for a new head, and clears it", async () => {
     await store.advance("Acme/Shop", 70, T1, false);

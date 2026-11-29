@@ -9,10 +9,9 @@ import {
   repoPath,
 } from "@lgtmoose/poster";
 import { syncStatusLabel } from "@lgtmoose/summary";
-import { and, asc, desc, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./database.js";
-import { NO_PENDING_REVIEW, pendingFrom, recordPendingFailure } from "./pending-review.js";
 import { repoConfigAt } from "./repo-config.js";
 
 /** How long a recorded reply is left to the run its comment asked for before the reconciler asks again. */
@@ -24,7 +23,6 @@ import type {
   ReconcileGitHub,
   ReconcileQueue,
   ReconcileStore,
-  StalePendingReview,
 } from "./reconcile.js";
 
 /** `pull_requests` and `review_runs`, as the reconciler reads and restores them. */
@@ -129,62 +127,6 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         .orderBy(asc(pendingReplies.createdAt))
         .limit(1);
       return row;
-    },
-    async stalePendingReviews(repo, before) {
-      const t = pullRequestDispatches;
-      const rows = await db
-        .select({
-          number: t.number,
-          kind: t.pendingKind,
-          origin: t.pendingOrigin,
-          label: t.pendingLabel,
-          actor: t.pendingActor,
-          requestedAt: t.pendingRequestedAt,
-          head: t.pendingHead,
-          failures: t.pendingFailures,
-          failedHead: t.pendingFailedHead,
-        })
-        .from(t)
-        .where(
-          and(
-            eq(t.repo, repo.toLowerCase()),
-            isNull(t.closedAt),
-            isNull(t.pausedAt),
-            // Nothing dispatched for it lately: an execution just started may not have a run yet.
-            lt(t.updatedAt, before),
-            // A wait for CI has its own check job: the run that finished check starts takes it on.
-            isNull(t.checksWaitSha),
-            lt(t.pendingRequestedAt, before),
-            // Nothing of the PR's queued or running: a run of it would take the request on.
-            sql`not exists (select 1 from ${reviewRuns} join ${pullRequests} on ${pullRequests.id} = ${reviewRuns.pullRequestId} where lower(${pullRequests.repo}) = ${t.repo} and ${pullRequests.number} = ${t.number} and ${reviewRuns.status} in ('queued', 'running'))`,
-          ),
-        );
-      const stale = new Map<number, StalePendingReview>();
-      for (const row of rows) {
-        const pending = pendingFrom(row);
-        if (pending === undefined) continue;
-        stale.set(row.number, {
-          ...pending,
-          failures: row.failures,
-          ...(row.failedHead === null ? {} : { failedHead: row.failedHead }),
-        });
-      }
-      return stale;
-    },
-    async recordPendingFailure(repo, number, requestedAt, head) {
-      await recordPendingFailure(db, repo, number, requestedAt, head, now());
-    },
-    async dropPendingReview(repo, number, requestedAt) {
-      await db
-        .update(pullRequestDispatches)
-        .set({ ...NO_PENDING_REVIEW, updatedAt: now() })
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, repo.toLowerCase()),
-            eq(pullRequestDispatches.number, number),
-            eq(pullRequestDispatches.pendingRequestedAt, requestedAt),
-          ),
-        );
     },
     async checksWaits(repo) {
       const rows = await db

@@ -2,8 +2,6 @@ import { createHash } from "node:crypto";
 import type { RepoConfig } from "@lgtmoose/config";
 import { SKIP_LABEL, reviewJobGroupId, type ReviewJob } from "@lgtmoose/core";
 import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
-import { backstopDeliveryId, executionName } from "./dispatch.js";
-import type { PendingReview } from "./ports.js";
 
 /**
  * The reconciler: a scheduled check that compares each installation's open PRs with what the
@@ -27,14 +25,6 @@ import type { PendingReview } from "./ports.js";
  *   label added) is synced back to the recorded one.
  * - A run started for its head but none posted (running, or failed): counted, nothing queued. A
  *   failed review isn't retried every interval; the next push or a reopen retries it.
- * - A review someone asked for still pending (NIC-1204) a while after it was asked for, with no
- *   run of the PR queued or running, nothing dispatched for it lately and its CI not being waited
- *   for: a job is queued as that request (its kind, origin and asker), once per request, head and
- *   failure. That's the backstop for any race that left it with no run to take it on: a push that
- *   superseded it before it prepared, a duplicate of a run for replies, a run that finished as a
- *   plain review of a full review asked for. After a run of it failed at the head (or the
- *   execution of such a job failed before it had a run), it's queued once more; after a second
- *   failure there, it's dropped.
  * - A human comment newer than the comments the PR's record has been through (`commentsThrough`)
  *   is queued as a comment job. Until comment handling arrives (M5) nothing records that time,
  *   so nothing is queued for comments.
@@ -148,29 +138,7 @@ export interface ReconcileStore {
    * and what its check run last said. Optional: without it, no wait is checked again.
    */
   checksWaits?(repo: string): Promise<Map<number, ChecksWaitRow>>;
-  /**
-   * The repository's open, unpaused PRs, by number, whose request for a review (NIC-1204) has been
-   * pending since before `before`, with no run of theirs queued or running, their dispatch row
-   * untouched since `before` and no wait for CI: from the database, not the workflow's list of
-   * executions, which lags. Optional: without it, none is queued.
-   */
-  stalePendingReviews?(repo: string, before: Date): Promise<Map<number, StalePendingReview>>;
-  /** Drops the PR's pending request, if it's still the one asked for at `requestedAt`. */
-  dropPendingReview?(repo: string, number: number, requestedAt: Date): Promise<void>;
-  /**
-   * Counts a failure at `head` against the PR's pending request, if it's still the one asked for
-   * at `requestedAt`: its execution failed before it had a run to count it.
-   */
-  recordPendingFailure?(
-    repo: string,
-    number: number,
-    requestedAt: Date,
-    head: string,
-  ): Promise<void>;
 }
-
-/** A pending request no run took on, with the runs of it that failed at `failedHead`. */
-export type StalePendingReview = PendingReview & { failures: number; failedHead?: string };
 
 /** A PR waiting for its CI (`pull_request_dispatches`). */
 export interface ChecksWaitRow {
@@ -190,12 +158,6 @@ export interface ReconcileDeps {
   queue: ReconcileQueue;
   /** GitHub orgs or users whose repositories may be reviewed. */
   allowedOrgs: readonly string[];
-  /**
-   * The status of the review workflow's execution by that name (RUNNING, FAILED, TIMED_OUT…), if
-   * there is one: a pending request's job whose execution failed before it had a run (NIC-1204).
-   * Left out, only failures runs recorded count.
-   */
-  executionStatus?(name: string): Promise<string | undefined>;
   /** Labels are left alone in shadow mode: runs don't write them either. */
   shadow: boolean;
   /** Reviews are queued only for PRs updated this recently (milliseconds). */
@@ -229,10 +191,6 @@ export interface ReconcileCounts {
   checksRechecked: number;
   /** Runs for replies queued: replies waiting for the reply judge that no run took. */
   pendingReplies: number;
-  /** Reviews someone asked for that no run took on, queued again (NIC-1204). */
-  pendingReviewsQueued: number;
-  /** Reviews someone asked for that failed twice at the head, dropped (NIC-1204). */
-  pendingReviewsDropped: number;
   /** Status labels synced back to the recorded one. */
   labelsResynced: number;
   /** PRs whose record was put back to their head's posted run. */
@@ -261,8 +219,6 @@ function emptyCounts(): ReconcileCounts {
     missedComments: 0,
     checksRechecked: 0,
     pendingReplies: 0,
-    pendingReviewsQueued: 0,
-    pendingReviewsDropped: 0,
     labelsResynced: 0,
     statesResynced: 0,
     unreviewed: 0,
@@ -361,9 +317,6 @@ async function reconcileRepo(
   if (pulls.length === 0) return;
   const recorded = await deps.store.pullRequests(repo);
   const waits = (await deps.store.checksWaits?.(repo)) ?? new Map<number, ChecksWaitRow>();
-  const before = new Date((deps.now?.() ?? new Date()).getTime() - PENDING_GRACE_MS);
-  const stale =
-    (await deps.store.stalePendingReviews?.(repo, before)) ?? new Map<number, StalePendingReview>();
   // One config read per base commit: most of a repository's PRs share one.
   const configs = new Map<string, Promise<readonly string[]>>();
   const statusLabels = (baseSha: string) => {
@@ -378,13 +331,7 @@ async function reconcileRepo(
   for (const pull of pulls) {
     counts.openPullRequests += 1;
     try {
-      await reconcilePull(
-        context,
-        pull,
-        recorded.get(pull.number),
-        waits.get(pull.number),
-        stale.get(pull.number),
-      );
+      await reconcilePull(context, pull, recorded.get(pull.number), waits.get(pull.number));
     } catch (error) {
       counts.errors += 1;
       deps.log("reconcile: pull request not checked", {
@@ -410,7 +357,6 @@ async function reconcilePull(
   pull: OpenPull,
   record: RecordedPull | undefined,
   checksWait?: ChecksWaitRow,
-  pending?: StalePendingReview,
 ): Promise<void> {
   const { deps, counts, repo } = context;
   const fields = { repo, prNumber: pull.number, headSha: pull.headSha };
@@ -483,7 +429,6 @@ async function reconcilePull(
     );
     counts.pendingReplies += 1;
   }
-  if (pending !== undefined) await queuePending(context, pull, pending);
   if (record.commentsThrough !== undefined) {
     const comment = await context.github.newestHumanComment(
       repo,
@@ -582,83 +527,6 @@ async function queueMissedLabel(context: RepoContext, pull: OpenPull): Promise<b
   return true;
 }
 
-/** How long a request may be pending before the reconciler queues it: a run takes most on. */
-const PENDING_GRACE_MS = 2 * 60_000;
-
-/**
- * A review someone asked for that no run took on (NIC-1204): queued as that request, by its
- * asker, never the PR's author, so a command keeps its asker's access and a label run a label
- * run's. One without an asker isn't queued: the PR's next run takes it on. The delivery ID, and
- * the dispatcher's execution name made from it, are the same for the same request, head and
- * failures there, so a sweep that runs twice can't start two runs. After a run of it failed at
- * the head, it's queued once more; after a second failure there, it's dropped and logged.
- */
-async function queuePending(
-  context: RepoContext,
-  pull: OpenPull,
-  pending: StalePendingReview,
-): Promise<void> {
-  const { deps, repo } = context;
-  const idFor = (failures: number) =>
-    backstopDeliveryId(
-      `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:pending:${pending.kind}:${pending.requestedAt.toISOString()}:${failures}`,
-    );
-  let failures = pending.failedHead === pull.headSha ? pending.failures : 0;
-  if (failures < 2 && deps.executionStatus !== undefined) {
-    // The execution the last of these jobs started (its name is made from the job's delivery
-    // ID), if it failed or timed out before it had a run to count that: counted here.
-    const status = await deps.executionStatus(
-      executionName(repo, pull.number, pull.headSha, idFor(failures)),
-    );
-    if (status === "RUNNING") return;
-    if (status === "FAILED" || status === "TIMED_OUT") {
-      await deps.store.recordPendingFailure?.(repo, pull.number, pending.requestedAt, pull.headSha);
-      failures += 1;
-    }
-  }
-  if (failures >= 2) {
-    await deps.store.dropPendingReview?.(repo, pull.number, pending.requestedAt);
-    context.counts.pendingReviewsDropped += 1;
-    deps.log("reconcile: dropped a review someone asked for that failed twice", {
-      repo,
-      prNumber: pull.number,
-      headSha: pull.headSha,
-      kind: pending.kind,
-      origin: pending.origin,
-    });
-    return;
-  }
-  if (pending.actor === undefined) return;
-  const deliveryId = idFor(failures);
-  const job: ReviewJob =
-    pending.origin === "command"
-      ? {
-          ...jobBase(context, pull),
-          kind: "pr_updated",
-          requested: pending.kind,
-          deliveryId,
-          actor: pending.actor,
-        }
-      : {
-          ...jobBase(context, pull),
-          kind: "pr_labeled",
-          label: pending.label,
-          deliveryId,
-          actor: pending.actor,
-        };
-  await deps.queue.send(job, {
-    groupId: reviewJobGroupId({ repo, prNumber: pull.number }),
-    dedupeId: deliveryId,
-  });
-  context.counts.pendingReviewsQueued += 1;
-  deps.log("reconcile: queued a review someone asked for that no run took on", {
-    repo,
-    prNumber: pull.number,
-    kind: pending.kind,
-    origin: pending.origin,
-  });
-}
-
 /** How often a wait for CI is checked again, at most: the reconcile interval is usually longer. */
 const CHECKS_RECHECK_MS = 5 * 60_000;
 
@@ -726,8 +594,6 @@ export function metricsLine(counts: ReconcileCounts, at: Date): string {
     missedComments: "MissedComments",
     checksRechecked: "ChecksRechecked",
     pendingReplies: "PendingReplies",
-    pendingReviewsQueued: "PendingReviewsQueued",
-    pendingReviewsDropped: "PendingReviewsDropped",
     labelsResynced: "LabelsResynced",
     statesResynced: "StatesResynced",
     unreviewed: "Unreviewed",
