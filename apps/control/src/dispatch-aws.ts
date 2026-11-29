@@ -9,8 +9,10 @@ import {
   pullRequests,
   reviewRuns,
 } from "@lgtmoose/db";
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { added, asksFor, carriedSchema, type Carried } from "./job.js";
 import type { Db } from "./database.js";
+import { log } from "./log.js";
 import { describeStatus, errorName } from "./sfn.js";
 import type { DispatchDeps, DispatchStore, Executions } from "./dispatch.js";
 import type { ChecksWait, ChecksWaitStore } from "./ports.js";
@@ -99,6 +101,19 @@ export function sqsConversationQueue(
 
 const lower = (repo: string) => repo.toLowerCase();
 
+/** A stored request (NIC-1204), or undefined for none or one this version can't read. */
+function readRequest(stored: unknown): Carried | undefined {
+  const parsed = carriedSchema.safeParse(stored);
+  if (!parsed.success) return undefined;
+  const { command, labels, conversation } = parsed.data;
+  const carried: Carried = {
+    ...(command === undefined ? {} : { command }),
+    labels,
+    ...(conversation === true ? { conversation } : {}),
+  };
+  return asksFor(carried) ? carried : undefined;
+}
+
 /** The dispatcher's tables, and `review_runs` for the runs of the executions it stops. */
 export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date()): DispatchStore {
   return {
@@ -114,10 +129,19 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         );
       return row === undefined
         ? undefined
-        : { eventAt: row.lastEventAt, closed: row.closedAt !== null };
+        : {
+            eventAt: row.lastEventAt,
+            closed: row.closedAt !== null,
+            ...(row.lastEventHead === null ? {} : { headSha: row.lastEventHead }),
+          };
     },
-    async advance(repo, number, eventAt, closed) {
-      const values = { lastEventAt: eventAt, closedAt: closed ? eventAt : null };
+    async advance(repo, number, eventAt, closed, headSha) {
+      const values = {
+        lastEventAt: eventAt,
+        closedAt: closed ? eventAt : null,
+        // An event without a head (a close, say) leaves the head the PR had.
+        ...(headSha === undefined ? {} : { lastEventHead: headSha }),
+      };
       await db
         .insert(pullRequestDispatches)
         .values({ repo: lower(repo), number, ...values })
@@ -130,23 +154,118 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
       await db
         .insert(dispatchedExecutions)
         .values({ repo: lower(repo), number, ...execution })
+        // Recorded again (a job whose start is a duplicate of it): left as it is.
         .onConflictDoNothing();
     },
-    async unstopped(repo, number) {
-      return db
-        .select({
-          executionArn: dispatchedExecutions.executionArn,
-          headSha: dispatchedExecutions.headSha,
-          eventAt: dispatchedExecutions.eventAt,
+    async carry(executionArn, carried) {
+      if (!asksFor(carried)) return;
+      // `added`: the stronger command, the stored one on a tie, and the stored labels first,
+      // then the new ones, at most five (NIC-1204). A stored value this version can't read is
+      // replaced, with a warning once the write is in.
+      const outcome = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .select({ merged: dispatchedExecutions.mergedRequest })
+          .from(dispatchedExecutions)
+          .where(eq(dispatchedExecutions.executionArn, executionArn))
+          .for("update");
+        if (row === undefined) return undefined;
+        const unreadable = row.merged !== null && !carriedSchema.safeParse(row.merged).success;
+        const stored = readRequest(row.merged);
+        const { carried: merged, dropped } =
+          stored === undefined ? { carried, dropped: [] } : added(stored, carried);
+        await tx
+          .update(dispatchedExecutions)
+          .set({ mergedRequest: merged })
+          .where(eq(dispatchedExecutions.executionArn, executionArn));
+        return { unreadable, dropped };
+      });
+      if (outcome?.unreadable === true) {
+        log("merged request unreadable, replaced", { level: "warn", executionArn });
+      }
+      if (outcome !== undefined && outcome.dropped.length > 0) {
+        log("carried labels dropped at the cap", { executionArn, dropped: outcome.dropped });
+      }
+    },
+    async noteDelivery(repo, number, deliveryId) {
+      const deliveries = pullRequestDispatches.commandDeliveries;
+      await db
+        .update(pullRequestDispatches)
+        // The newest 50: appended, then cut from the front.
+        .set({
+          commandDeliveries: sql`(array_append(coalesce(${deliveries}, '{}'::text[]), ${deliveryId}::text))[greatest(1, coalesce(cardinality(${deliveries}), 0) + 1 - 49):]`,
         })
-        .from(dispatchedExecutions)
         .where(
           and(
-            eq(dispatchedExecutions.repo, lower(repo)),
-            eq(dispatchedExecutions.number, number),
-            isNull(dispatchedExecutions.stoppedAt),
+            eq(pullRequestDispatches.repo, lower(repo)),
+            eq(pullRequestDispatches.number, number),
           ),
         );
+    },
+    async startedFor(repo, number, deliveryId) {
+      const [noted] = await db
+        .select({ number: pullRequestDispatches.number })
+        .from(pullRequestDispatches)
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, lower(repo)),
+            eq(pullRequestDispatches.number, number),
+            sql`${deliveryId}::text = any(${pullRequestDispatches.commandDeliveries})`,
+          ),
+        )
+        .limit(1);
+      return noted !== undefined;
+    },
+    async runState(executionArn) {
+      const [row] = await db
+        .select({ status: reviewRuns.status, reviewsCode: reviewRuns.reviewsCode })
+        .from(reviewRuns)
+        .where(eq(reviewRuns.executionArn, executionArn))
+        .limit(1);
+      if (row === undefined) return "waiting";
+      if (row.status === "succeeded" || row.status === "covered") return "reviewing";
+      // Not `failed`: the failure path (`fail`) marks the run failed and posts nothing after, so
+      // an execution still RUNNING with a failed run is only ending. A running run once it's
+      // planned: reviewing code (an empty plan still is), or only judging replies and answering
+      // explains. One still preparing may yet be turned away by its trigger: it doesn't count.
+      if (row.status !== "running" || row.reviewsCode === null) return "waiting";
+      return row.reviewsCode ? "reviewing" : "conversation";
+    },
+    async unstopped(repo, number) {
+      return (
+        db
+          .select({
+            executionArn: dispatchedExecutions.executionArn,
+            headSha: dispatchedExecutions.headSha,
+            eventAt: dispatchedExecutions.eventAt,
+            request: dispatchedExecutions.request,
+            merged: dispatchedExecutions.mergedRequest,
+          })
+          .from(dispatchedExecutions)
+          .where(
+            and(
+              eq(dispatchedExecutions.repo, lower(repo)),
+              eq(dispatchedExecutions.number, number),
+              isNull(dispatchedExecutions.stoppedAt),
+            ),
+          )
+          // Oldest first, then the first recorded, then by ARN: the same order on every read.
+          .orderBy(
+            asc(dispatchedExecutions.eventAt),
+            asc(dispatchedExecutions.createdAt),
+            asc(dispatchedExecutions.executionArn),
+          )
+          .then((rows) =>
+            rows.map(({ request, merged, ...execution }) => {
+              const own = readRequest(request);
+              const others = readRequest(merged);
+              return {
+                ...execution,
+                ...(own === undefined ? {} : { request: own }),
+                ...(others === undefined ? {} : { merged: others }),
+              };
+            }),
+          )
+      );
     },
     async supersedeRun(executionArn) {
       await db
@@ -278,21 +397,29 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
         headSha: pullRequestDispatches.checksWaitSha,
         since: pullRequestDispatches.checksWaitSince,
         state: pullRequestDispatches.checksWaitState,
+        request: pullRequestDispatches.checksWaitRequest,
       })
       .from(pullRequestDispatches)
       .where(where(repo, number));
     if (row?.headSha === undefined || row.headSha === null || row.since === null) return undefined;
-    return { headSha: row.headSha, since: row.since, state: row.state ?? undefined };
+    const request = readRequest(row.request);
+    return {
+      headSha: row.headSha,
+      since: row.since,
+      state: row.state ?? undefined,
+      ...(request === undefined ? {} : { request }),
+    };
   };
   return {
     get,
-    async wait(repo, number, headSha, state, now) {
+    async wait(repo, number, headSha, state, now, request) {
       return db.transaction(async (tx) => {
         const [row] = await tx
           .select({
             headSha: pullRequestDispatches.checksWaitSha,
             since: pullRequestDispatches.checksWaitSince,
             state: pullRequestDispatches.checksWaitState,
+            request: pullRequestDispatches.checksWaitRequest,
           })
           .from(pullRequestDispatches)
           .where(where(repo, number))
@@ -301,22 +428,46 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
           row?.headSha === headSha && row.since !== null
             ? { headSha, since: row.since, state: row.state ?? undefined }
             : undefined;
+        // Already waiting on this head: a second request is `added` to the first, as `carry` does
+        // (the stronger command, the stored one on a tie; the stored labels, then the new ones,
+        // at most five). A stored value this version can't read is written back as it was when
+        // this run asks for nothing, and replaced when it asks for something. Another head's
+        // wait starts afresh (NIC-1204).
+        const raw: unknown = before === undefined ? null : (row?.request ?? null);
+        const stored = readRequest(raw);
+        let kept: unknown = raw;
+        let dropped: { label: string; source: string }[] = [];
+        if (asksFor(request)) {
+          const { carried: merged, dropped: left } =
+            stored === undefined ? { carried: request, dropped: [] } : added(stored, request);
+          kept = merged;
+          dropped = left;
+        }
         await tx
           .update(pullRequestDispatches)
           .set({
             checksWaitSha: headSha,
             checksWaitSince: before?.since ?? now,
             checksWaitState: state,
+            checksWaitRequest: kept,
             updatedAt: now,
           })
           .where(where(repo, number));
+        if (dropped.length > 0) {
+          log("carried labels dropped at the cap", { repo, number, waiting: headSha, dropped });
+        }
         return before;
       });
     },
     async clear(repo, number) {
       await db
         .update(pullRequestDispatches)
-        .set({ checksWaitSha: null, checksWaitSince: null, checksWaitState: null })
+        .set({
+          checksWaitSha: null,
+          checksWaitSince: null,
+          checksWaitState: null,
+          checksWaitRequest: null,
+        })
         .where(and(where(repo, number), sql`${pullRequestDispatches.checksWaitSha} is not null`));
     },
     async byHead(repo, sha) {

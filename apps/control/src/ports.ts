@@ -1,3 +1,4 @@
+import type { Carried } from "./job.js";
 import type { Budgets } from "@lgtmoose/config";
 import type { Finding, HoldReason, ReviewEvent } from "@lgtmoose/core";
 import type { CloneOptions, Repo } from "@lgtmoose/git";
@@ -269,6 +270,8 @@ export interface RunStore {
       filesTotal: number;
       kind: "first" | "incremental" | "full";
       fromSha: string | undefined;
+      /** False for a run kept from the code: one that only judges replies or answers explains. */
+      reviewsCode?: boolean;
     },
   ): Promise<void>;
   /**
@@ -514,6 +517,8 @@ export interface ChecksWait {
   headSha: string;
   since: Date;
   state: string | undefined;
+  /** The reviews someone asked for that wait (NIC-1204), if the waiting run asked for any. */
+  request?: Carried;
 }
 
 /** `pull_request_dispatches`' wait for CI. `repo` is passed as the job has it. */
@@ -521,8 +526,9 @@ export interface ChecksWaitStore {
   get(repo: string, number: number): Promise<ChecksWait | undefined>;
   /**
    * Records that the PR waits on `headSha`, with `state` as its check run's: since now, or
-   * since the wait on that head began when it was already waiting on it. Returns the wait as it
-   * was before (undefined when the PR wasn't waiting on this head).
+   * since the wait on that head began when it was already waiting on it. `request` is the review
+   * someone asked for that waits, if the run was one (NIC-1204). Returns the wait as it was
+   * before (undefined when the PR wasn't waiting on this head).
    */
   wait(
     repo: string,
@@ -530,6 +536,7 @@ export interface ChecksWaitStore {
     headSha: string,
     state: string,
     now: Date,
+    request?: Carried,
   ): Promise<ChecksWait | undefined>;
   /** The PR no longer waits: its review started, or nothing is to be waited for. */
   clear(repo: string, number: number): Promise<void>;

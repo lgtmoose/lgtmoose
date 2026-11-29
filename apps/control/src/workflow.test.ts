@@ -19,6 +19,8 @@ import {
 import { GitHubError, ShadowPoster, type MarkedReview, type Poster } from "@lgtmoose/poster";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tarArchive } from "./aws.js";
+import type { WorkflowJob } from "./job.js";
+import { added, asksFor } from "./job.js";
 import { GraphQlError, type ReviewThread } from "./threads.js";
 import type {
   ArtifactStore,
@@ -511,9 +513,19 @@ function memoryChecksWaits() {
     async get() {
       return row;
     },
-    async wait(_repo, _number, headSha, state, now) {
+    async wait(_repo, _number, headSha, state, now, request) {
       const before = row?.headSha === headSha ? { ...row } : undefined;
-      row = { headSha, since: before?.since ?? now, state };
+      // As the drizzle store keeps it: `added` to what waits on the same head already, normalised
+      // as `readRequest` reads it (nothing to ask for is no request).
+      const stored = asksFor(before?.request) ? before.request : undefined;
+      let kept = stored;
+      if (asksFor(request)) kept = stored === undefined ? request : added(stored, request).carried;
+      row = {
+        headSha,
+        since: before?.since ?? now,
+        state,
+        ...(kept === undefined ? {} : { request: kept }),
+      };
       return before;
     },
     async clear() {
@@ -973,6 +985,121 @@ describe("prepare", () => {
       });
       expect(sameCommit.runs.pause.noted).toEqual([]);
       expect(sameCommit.runs.pause.head).toBe(headSha);
+    });
+
+    describe("a review someone asked for, carried across pushes (NIC-1204)", () => {
+      const MANUAL = "review:\n  on_push: manual\n";
+      const LABEL_MANUAL = `${LABEL_CONFIG}  on_push: manual\n`;
+      /** A PR reviewed before, so a push under on_push: manual waits for a trigger. */
+      function reviewedBefore(config = MANUAL, labels?: string[]) {
+        const h = harness({ config, ...(labels === undefined ? {} : { labels }) });
+        h.runs.pr.lastReviewedSha = "a".repeat(40);
+        return h;
+      }
+      const carriedLabel = { label: "lgtmoose:review", actor: "lead" };
+
+      it("reviews a push carrying a command as that command, by its asker", async () => {
+        const h = reviewedBefore();
+        const carried = { ...push, requested: "full_review" as const, actor: "lead" };
+        expect(await prepare(h.deps, carried, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: false,
+        });
+        expect([...h.runs.runs.values()][0]?.kind).toBe("full");
+        // A command's run, so it starts the automatic-review count over.
+        expect(h.runs.pause.arms).toHaveLength(1);
+      });
+
+      it("still starts nothing for a plain push under on_push: manual", async () => {
+        const h = reviewedBefore();
+        expect(await prepare(h.deps, push, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: true,
+        });
+        expect(h.clones.count).toBe(0);
+      });
+
+      it("runs a push carrying a label as a label run: the label must be there, and comes off", async () => {
+        const h = reviewedBefore(`${LABEL_MANUAL}  label_once: true\n`, ["lgtmoose:review"]);
+        expect(
+          await prepare(h.deps, { ...push, carriedLabels: [carriedLabel] }, EXECUTION, SETTINGS),
+        ).toMatchObject({ superseded: false });
+        expect(h.removedLabels).toEqual(["lgtmoose:review"]);
+        expect(h.logs).toContain("carrying a requested review");
+        // A label's run, not a command's: the automatic-review count isn't started over.
+        expect(h.runs.pause.arms).toEqual([]);
+
+        // Taken off since: nothing.
+        const gone = reviewedBefore(LABEL_MANUAL, []);
+        expect(
+          await prepare(gone.deps, { ...push, carriedLabels: [carriedLabel] }, EXECUTION, SETTINGS),
+        ).toMatchObject({ superseded: true });
+        expect(gone.clones.count).toBe(0);
+      });
+
+      it("tries each carried label in turn: the review label runs, behind another", async () => {
+        const h = reviewedBefore(LABEL_MANUAL, ["lgtmoose:review", "bug"]);
+        const both = {
+          ...push,
+          carriedLabels: [{ label: "bug", actor: "dev" }, carriedLabel],
+        };
+        expect(await prepare(h.deps, both, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: false,
+        });
+        expect(h.logs).toContain("carrying a requested review");
+      });
+
+      it("never carries a label that isn't the review label", async () => {
+        const h = reviewedBefore(LABEL_MANUAL, ["bug"]);
+        const bug = { ...push, carriedLabels: [{ label: "bug", actor: "lead" }] };
+        expect(await prepare(h.deps, bug, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: true,
+        });
+        expect(h.logs).not.toContain("carrying a requested review");
+        // A push its own trigger reviews is reviewed as a push, whatever it carries.
+        const auto = harness({ labels: ["bug"] });
+        expect(await prepare(auto.deps, bug, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: false,
+        });
+        expect(auto.logs).not.toContain("carrying a requested review");
+      });
+
+      it("records the request waiting for CI, for a push that supersedes the wait", async () => {
+        const running: HeadChecks = {
+          runs: [{ name: "build", status: "in_progress", conclusion: undefined }],
+          statuses: [],
+        };
+        for (const [job, request] of [
+          [
+            { ...push, requested: "full_review" as const, actor: "dev" },
+            { command: { kind: "full_review", actor: "dev" }, labels: [] },
+          ],
+          [
+            { ...push, kind: "pr_labeled" as const, label: "lgtmoose:review", actor: "lead" },
+            { labels: [{ label: "lgtmoose:review", actor: "lead" }] },
+          ],
+        ] as const) {
+          const h = harness({
+            config: `${LABEL_CONFIG}  wait_for_checks: [build]\n`,
+            labels: ["lgtmoose:review"],
+            checks: () => running,
+          });
+          const waits = memoryChecksWaits();
+          h.deps.checksWaits = waits.store;
+          expect(await prepare(h.deps, job, EXECUTION, SETTINGS)).toMatchObject({
+            superseded: true,
+          });
+          expect(waits.row?.request).toEqual(request);
+        }
+      });
+
+      it("runs a full review on a never-reviewed PR once: as the first review", async () => {
+        const h = harness({ config: MANUAL });
+        const asked = { ...push, requested: "full_review" as const, actor: "lead" };
+        expect(await prepare(h.deps, asked, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: false,
+        });
+        expect([...h.runs.runs.values()]).toHaveLength(1);
+        expect([...h.runs.runs.values()][0]?.kind).toBe("first");
+      });
     });
 
     it("posts no check run while waiting with gate.check_run: off", async () => {
@@ -2387,8 +2514,9 @@ describe("later runs", { timeout: 30_000 }, () => {
       h: ReturnType<typeof harness>,
       n: number,
       explanation: NonNullable<BatchOutput["explanation"]> | undefined,
+      job: WorkflowJob = { ...JOB, requested: "explain" },
     ) {
-      const prepared = await prepare(h.deps, { ...JOB, requested: "explain" }, exec(n), {
+      const prepared = await prepare(h.deps, job, exec(n), {
         ...SETTINGS,
         maxExplanations: 5,
       });
@@ -2440,6 +2568,179 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(second.manifest.explanations?.[0]?.cached).toBeDefined();
       expect(again.writes[0]).toMatch(/^comment: /);
       expect(again.writes[0]).toContain("The bound stops one short");
+    });
+
+    describe("a review that took over a run for explain (NIC-1204)", () => {
+      const running: HeadChecks = {
+        runs: [{ name: "build", status: "in_progress", conclusion: undefined }],
+        statuses: [],
+      };
+      const answer = { text: "The bound stops one short.", line: 3 };
+
+      it("answers the explain while the review waits for CI, and records the review waiting", async () => {
+        const h = harness({
+          commentIds: true,
+          config: "review:\n  wait_for_checks: [build]\n",
+          checks: () => running,
+        });
+        await review(h, 1, [finding()]);
+        const waits = memoryChecksWaits();
+        h.deps.checksWaits = waits.store;
+        const x = withExplain(h, "explain");
+        // Asked by someone without write access: the review waits for CI.
+        const asked: WorkflowJob = {
+          ...JOB,
+          requested: "review",
+          actor: "dev",
+          answersConversation: true,
+        };
+        const { manifest } = await explainedRun(h, 2, answer, asked);
+        expect(manifest.conversationOnly).toBe(true);
+        expect(x.writes[0]).toMatch(/^reply 1000: /);
+        expect(x.marked).toMatchObject({ judged: ["x1"] });
+        // The review waits, as asked, for the run the checks start; the duty isn't waiting.
+        expect(waits.row?.request).toEqual({
+          command: { kind: "review", actor: "dev" },
+          labels: [],
+        });
+        // Not a review of the head: the last reviewed commit stays where it was.
+        expect(h.runs.pr.lastReviewedSha).toBe(headSha);
+      });
+
+      it("answers the explain when the review's gate turns it away", async () => {
+        const h = harness({ commentIds: true, config: "review:\n  on_push: manual\n" });
+        await review(h, 1, [finding()]);
+        const x = withExplain(h, "explain");
+        // A push that took the duty on: under on_push: manual its own trigger turns it away.
+        const pushed: WorkflowJob = {
+          ...JOB,
+          kind: "pr_updated",
+          actor: "dev",
+          answersConversation: true,
+        };
+        const { manifest } = await explainedRun(h, 2, answer, pushed);
+        expect(manifest.conversationOnly).toBe(true);
+        expect(x.writes[0]).toMatch(/^reply 1000: /);
+      });
+    });
+
+    it("answers a pending explain in a review a command asked for (NIC-1204)", async () => {
+      // A `review` that took over the explain's run before it prepared: the explain waits, and
+      // the review's run answers it.
+      const h = harness({ commentIds: true });
+      await review(h, 1, [finding()]);
+      const x = withExplain(h, "explain");
+      const asked = { ...JOB, requested: "review" as const, actor: "lead" };
+      const { manifest } = await explainedRun(
+        h,
+        2,
+        { text: "The bound stops one short.", line: 3 },
+        asked,
+      );
+      expect(manifest.explanations?.[0]).toMatchObject({ replyId: "x1", kind: "explain" });
+      expect(x.writes[0]).toMatch(/^reply 1000: /);
+      expect(x.marked).toMatchObject({ judged: ["x1"] });
+    });
+
+    it("runs a review beside a run for explain on one head: only the review writes the check, summary and decision (NIC-1204)", async () => {
+      const h = harness({ commentIds: true, config: "review:\n  on_push: manual\n" });
+      await review(h, 1, [finding()]);
+      const x = withExplain(h, "explain");
+      // Each run's writes to the PR, by run.
+      const writes: string[] = [];
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const real = await github(installationId);
+        return {
+          ...real,
+          poster: (runId, pull) => {
+            const poster = real.poster(runId, pull);
+            const wrap =
+              <K extends keyof Poster>(what: K) =>
+              async (...args: Parameters<Poster[K]>) => {
+                writes.push(`${runId} ${what}`);
+                return (poster[what] as (...a: Parameters<Poster[K]>) => unknown)(...args);
+              };
+            return {
+              ...poster,
+              submitReview: wrap("submitReview"),
+              completeCheckRun: wrap("completeCheckRun"),
+              upsertSummaryComment: wrap("upsertSummaryComment"),
+              startCheckRun: wrap("startCheckRun"),
+              labels: (ref) => {
+                writes.push(`${runId} labels`);
+                return poster.labels(ref);
+              },
+            } as Poster;
+          },
+        };
+      };
+      const explain = await prepare(h.deps, { ...JOB, requested: "explain" }, exec(2), {
+        ...SETTINGS,
+        maxExplanations: 5,
+        maxReplyJudgements: 5,
+      });
+      const explainManifest = readManifest(h.objects.get(runKeys(explain.runId).prepared) ?? "");
+      expect(explainManifest.conversationOnly).toBe(true);
+      // The explain run's prepare said the code waits for a trigger, before the review started.
+      const waiting = writes.filter((write) => write.startsWith(explain.runId));
+      expect(waiting).toEqual([`${explain.runId} completeCheckRun`]);
+
+      // A `review` beside it on the same head: it takes no reply or explain, not even one the
+      // explain run hasn't answered yet.
+      const asked: WorkflowJob = {
+        ...JOB,
+        requested: "review",
+        actor: "lead",
+        leavesConversation: true,
+      };
+      const reviewing = await prepare(h.deps, asked, exec(3), {
+        ...SETTINGS,
+        maxExplanations: 5,
+        maxReplyJudgements: 5,
+      });
+      const reviewManifest = readManifest(h.objects.get(runKeys(reviewing.runId).prepared) ?? "");
+      expect(reviewManifest.conversationOnly).toBeUndefined();
+      expect(reviewManifest.explanations ?? []).toEqual([]);
+      expect(reviewManifest.judgements ?? []).toEqual([]);
+
+      for (const prepared of [explain, reviewing]) {
+        for (const batch of prepared.batches) {
+          h.objects.set(
+            runKeys(prepared.runId).batchOutput(batch.index),
+            JSON.stringify(
+              prepared === explain
+                ? {
+                    version: 1,
+                    index: batch.index,
+                    explanation: { text: "The bound stops one short.", line: 3 },
+                    transcriptKeys: [],
+                  }
+                : output({ index: batch.index, findings: [] }),
+            ),
+          );
+        }
+      }
+      // The review posts first, then the explain run: the explain run writes no check run,
+      // summary, label or review, and leaves the PR's decision as the review left it.
+      expect(await post(h.deps, reviewing.runId)).toMatchObject({ posted: true });
+      const decided = { ...h.runs.pr };
+      expect(decided.lastReviewedSha).toBe(headSha);
+      const before = writes.length;
+      await post(h.deps, explain.runId);
+      expect(writes.slice(before)).toEqual([]);
+      expect(h.runs.pr).toEqual(decided);
+      // Answered once, by the explain run.
+      expect(x.writes.filter((write) => write.startsWith("reply 1000: "))).toHaveLength(1);
+      expect(x.marked).toMatchObject({ judged: ["x1"] });
+      // The review run wrote the head's check run and summary.
+      const own = writes.filter((write) => write.startsWith(reviewing.runId));
+      expect(own).toEqual(
+        expect.arrayContaining([
+          `${reviewing.runId} completeCheckRun`,
+          `${reviewing.runId} upsertSummaryComment`,
+        ]),
+      );
     });
 
     it("replies with the stored finding when the explainer fails", async () => {
@@ -4274,6 +4575,75 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       "fix in the caller",
     );
   };
+
+  it("leaves a finding out of the recheck while a run beside it answers its reply (NIC-1204)", async () => {
+    const { h, writes } = rechecking();
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    // A reply on the finding, which a run for replies beside this review is answering.
+    const marked: Record<string, string[]> = {};
+    let takes = 0;
+    const waiting: NonNullable<NonNullable<typeof h.deps.replies>["pending"]> = async (
+      _id,
+      _limit,
+      what,
+    ) => {
+      const row = h.findings.rows[0];
+      return what !== "explain" && row !== undefined
+        ? [
+            {
+              id: "r1",
+              findingId: row.id,
+              commentId: 778,
+              author: "dev",
+              body: "Fixed in the caller.",
+              attempts: 0,
+            },
+          ]
+        : [];
+    };
+    h.deps.replies = {
+      add: async () => true,
+      // `take` marks older replies on a finding skipped: a change this run mustn't make.
+      take: async (...args) => {
+        takes += 1;
+        return waiting(...args);
+      },
+      pending: waiting,
+      finish: async (ids, status) => {
+        marked[status] = [...(marked[status] ?? []), ...ids];
+      },
+      failed: async () => {},
+    };
+    const asked: WorkflowJob = {
+      ...JOB,
+      requested: "review",
+      actor: "lead",
+      leavesConversation: true,
+    };
+    const prepared = await prepare(h.deps, asked, exec(2), {
+      ...SETTINGS,
+      maxReplyJudgements: 5,
+    });
+    const manifest = readManifest(h.objects.get(runKeys(prepared.runId).prepared) ?? "");
+    // Not rechecked: the recheck could close it while the other run's judge answers the reply.
+    expect((manifest.recheck?.targets ?? []).map((target) => target.findingId)).not.toContain(
+      h.findings.rows[0]?.id,
+    );
+    // Nor judged here: the other run answers it.
+    expect(manifest.judgements ?? []).toEqual([]);
+    for (const batch of prepared.batches) {
+      h.objects.set(
+        runKeys(prepared.runId).batchOutput(batch.index),
+        JSON.stringify(output({ index: batch.index, findings: [] })),
+      );
+    }
+    await post(h.deps, prepared.runId);
+    expect(writes.filter((write) => write.startsWith("reply 1000: "))).toEqual([]);
+    expect(marked).toEqual({});
+    expect(takes).toBe(0);
+    expect(h.findings.rows[0]?.status).toBe("open");
+  });
 
   it("closes a blocking finding fixed in another file, replies, resolves and approves", async () => {
     const { h, writes } = rechecking();

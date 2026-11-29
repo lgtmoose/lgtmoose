@@ -20,7 +20,7 @@ import {
 } from "@lgtmoose/roles";
 import { EXPLAIN_TIMEOUT_MS, explainJobs, type ExplainJob } from "./explain.js";
 import { RECHECK_TIMEOUT_MS, recheckJob, type RecheckJob, type RecheckMode } from "./recheck.js";
-import { jobTarget, type WorkflowJob } from "./job.js";
+import { asksFor, carriedOf, jobTarget, withoutConversation, type WorkflowJob } from "./job.js";
 import { TICKET_TIMEOUT_MS, prepareTickets, type TicketsManifest } from "./tickets.js";
 import { reviewGate, waitingCheckRun } from "./trigger.js";
 import {
@@ -310,10 +310,16 @@ async function takeReplies(
   deps: ControlDeps,
   pullRequestId: string,
   settings: PrepareSettings,
+  readOnly = false,
 ): Promise<{ pending: PendingReply[]; open: Map<string, FindingRecord> }> {
   const limit = settings.maxReplyJudgements ?? 0;
-  if (deps.replies === undefined || limit <= 0) return { pending: [], open: new Map() };
-  const pending = await deps.replies.take(pullRequestId, limit);
+  const { replies } = deps;
+  if (replies === undefined || limit <= 0) return { pending: [], open: new Map() };
+  // Read only: a store that can't read without changing anything gives nothing.
+  if (readOnly && replies.pending === undefined) return { pending: [], open: new Map() };
+  const pending = readOnly
+    ? await (replies.pending?.(pullRequestId, limit) ?? [])
+    : await replies.take(pullRequestId, limit);
   if (pending.length === 0) return { pending, open: new Map() };
   const open = new Map(
     (await deps.findings.trackedFindings(pullRequestId)).map((record) => [record.id, record]),
@@ -442,12 +448,13 @@ export async function commandHandle(
 async function triggered(
   deps: ControlDeps,
   github: RunGitHub,
-  job: WorkflowJob,
+  queued: WorkflowJob,
   target: ReturnType<typeof jobTarget>,
   pr: PullRequest,
   runId: string,
   reviewedBefore: boolean,
 ): Promise<{ mode: "review" | "conversation" | "skip"; notices?: string[] }> {
+  let job = queued;
   if (github.reader.fileAt === undefined) return { mode: "review" };
   const config = parseRepoConfigYaml(
     await github.reader.fileAt(target, pr.baseSha, ".lgtmoose.yaml"),
@@ -476,13 +483,31 @@ async function triggered(
     armedHead = undefined;
   }
   const automaticReviews = await deps.runs.automaticReviews(job.repo, job.prNumber);
-  const gate = reviewGate(
-    config.review,
-    job,
-    { labels: pr.labels ?? [] },
-    reviewedBefore,
-    automaticReviews,
-  );
+  const labels = { labels: pr.labels ?? [] };
+  let gate = reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
+  // Labels a push carried from the runs it superseded (NIC-1204), newest first: if the push's
+  // own trigger turns it away, it's the first of them whose label run's gate lets it through,
+  // with a label run's gate and nothing more. The label must still be on the PR (taking it off
+  // called the review off), `label_once` still takes it off, and a label that isn't the review
+  // label starts nothing.
+  for (const carried of gate.review ? [] : (queued.carriedLabels ?? [])) {
+    const labelRun: WorkflowJob = {
+      ...queued,
+      kind: "pr_labeled",
+      label: carried.label,
+      actor: carried.actor,
+    };
+    delete labelRun.carriedLabels;
+    delete labelRun.botActor;
+    delete labelRun.requested;
+    const asLabel = reviewGate(config.review, labelRun, labels, reviewedBefore, automaticReviews);
+    if (asLabel.review) {
+      job = labelRun;
+      gate = asLabel;
+      deps.log("carrying a requested review", { runId, origin: "label" });
+      break;
+    }
+  }
   // Its trigger says the review may start: it may still wait for the head's CI (NIC-1078).
   const ci = gate.review
     ? await waitForChecks(deps, github, job, target, pr, runId, config)
@@ -509,8 +534,11 @@ async function triggered(
     }
     return ci?.notice === undefined ? { mode: "review" } : { mode: "review", notices: [ci.notice] };
   }
-  const waitMode = conversation ? "conversation" : "skip";
-  if (!conversation) await deps.runs.supersedeRun(runId);
+  // A run that took over one for replies or `explain` (NIC-1204) answers in its place when it
+  // can't review: as a conversation-only run, which reviews no code and moves nothing.
+  const answers = conversation || queued.answersConversation === true;
+  const waitMode = answers ? "conversation" : "skip";
+  if (!answers) await deps.runs.supersedeRun(runId);
   if (gate.review) {
     // Waits for CI: `waitForChecks` posted its check run when it had something new to say.
     deps.log("not triggered", { runId, reason: "waiting for CI", conversation });
@@ -604,7 +632,17 @@ async function waitForChecks(
     return { wait: false, notice: timedOutNotice(decision.timedOut) };
   }
   const said = waitState(decision.checks);
-  const previous = await waits.wait(job.repo, job.prNumber, pr.headSha, said, now);
+  // A review someone asked for waits with it, for a push that supersedes the wait (NIC-1204).
+  // The review that waits, not a run for replies' duty: this run answers those now (NIC-1204).
+  const asked = withoutConversation(carriedOf(job));
+  const previous = await waits.wait(
+    job.repo,
+    job.prNumber,
+    pr.headSha,
+    said,
+    now,
+    asksFor(asked) ? asked : undefined,
+  );
   deps.log("waiting for CI", {
     runId,
     failed: decision.checks.failed.length,
@@ -735,7 +773,16 @@ export async function prepare(
       token: await github.token(),
     });
     const { learnings } = deps;
-    const taken = await takeReplies(deps, run.pullRequestId, settings);
+    // A review running beside a run that's answering the PR's replies and explains (NIC-1204)
+    // judges and answers none of them, so none is answered twice: that run answers them. It
+    // still reads the replies waiting (`replied`), so its recheck leaves their findings alone
+    // and its reviewer isn't shown their threads, as when it judges them: the recheck can't
+    // close a finding while the other run's judge answers its reply.
+    const leaves = job.leavesConversation === true;
+    // Read only: marking older replies skipped is a change, and could skip one the other run is
+    // judging.
+    const replied = await takeReplies(deps, run.pullRequestId, settings, leaves);
+    const taken = leaves ? { pending: [], open: replied.open } : replied;
     // Carried findings the new commits may have fixed (NIC-1120). A reply the judge reads this
     // run already covers its finding. Chosen before the review is prepared, so the reviewer
     // isn't shown their comments (`hiddenThreads`, as for a claimed fix): "not raised again"
@@ -762,7 +809,7 @@ export async function prepare(
         records: (await deps.findings.trackedFindings(run.pullRequestId)).filter(
           (record) => deps.shadow === true || record.unpostedShadow !== true,
         ),
-        skip: new Set(taken.pending.map((reply) => reply.findingId)),
+        skip: new Set(replied.pending.map((reply) => reply.findingId)),
         sinceSha: lastReviewed,
         headSha: pr.headSha,
         baseSha: pr.baseSha,
@@ -802,7 +849,7 @@ export async function prepare(
         {
           reviewed,
           resumed,
-          hiddenThreads: new Set([...repliedThreads(taken), ...fixedIds, ...hidden]),
+          hiddenThreads: new Set([...repliedThreads(replied), ...fixedIds, ...hidden]),
         },
       );
     const planned = await review(recheckIds);
@@ -877,7 +924,7 @@ export async function prepare(
     // Findings someone asked to have explained, after the tickets' batches.
     const explains = await explainJobs(deps, {
       pullRequestId: run.pullRequestId,
-      limit: settings.maxExplanations ?? 0,
+      limit: leaves ? 0 : (settings.maxExplanations ?? 0),
       repo,
       repoName: `${target.owner}/${target.repo}`,
       prNumber: target.number,
@@ -1116,6 +1163,7 @@ export async function prepare(
     };
     await deps.store.putText(keys.prepared, JSON.stringify(manifest));
     await deps.runs.setPlan(run.runId, {
+      reviewsCode: !conversationOnly,
       filesTotal: conversationOnly ? 0 : prepared.plan.files.length,
       kind: runKind(prepared, lastReviewed),
       fromSha: prepared.kind === "incremental" ? lastReviewed : undefined,
