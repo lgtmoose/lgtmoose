@@ -19,6 +19,7 @@ import {
 import { GitHubError, ShadowPoster, type MarkedReview, type Poster } from "@lgtmoose/poster";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tarArchive } from "./aws.js";
+import type { WorkflowJob } from "./job.js";
 import { added, asksFor } from "./job.js";
 import { GraphQlError, type ReviewThread } from "./threads.js";
 import type {
@@ -2513,8 +2514,9 @@ describe("later runs", { timeout: 30_000 }, () => {
       h: ReturnType<typeof harness>,
       n: number,
       explanation: NonNullable<BatchOutput["explanation"]> | undefined,
+      job: WorkflowJob = { ...JOB, requested: "explain" },
     ) {
-      const prepared = await prepare(h.deps, { ...JOB, requested: "explain" }, exec(n), {
+      const prepared = await prepare(h.deps, job, exec(n), {
         ...SETTINGS,
         maxExplanations: 5,
       });
@@ -2566,6 +2568,24 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(second.manifest.explanations?.[0]?.cached).toBeDefined();
       expect(again.writes[0]).toMatch(/^comment: /);
       expect(again.writes[0]).toContain("The bound stops one short");
+    });
+
+    it("answers a pending explain in a review a command asked for (NIC-1204)", async () => {
+      // A `review` that took over the explain's run before it prepared: the explain waits, and
+      // the review's run answers it.
+      const h = harness({ commentIds: true });
+      await review(h, 1, [finding()]);
+      const x = withExplain(h, "explain");
+      const asked = { ...JOB, requested: "review" as const, actor: "lead" };
+      const { manifest } = await explainedRun(
+        h,
+        2,
+        { text: "The bound stops one short.", line: 3 },
+        asked,
+      );
+      expect(manifest.explanations?.[0]).toMatchObject({ replyId: "x1", kind: "explain" });
+      expect(x.writes[0]).toMatch(/^reply 1000: /);
+      expect(x.marked).toMatchObject({ judged: ["x1"] });
     });
 
     it("replies with the stored finding when the explainer fails", async () => {

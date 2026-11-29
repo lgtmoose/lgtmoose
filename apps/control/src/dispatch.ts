@@ -387,6 +387,8 @@ async function inherited(
   if (!INHERITS.has(job.kind) || job.requested !== undefined) {
     return { carried: NOTHING_CARRIED, waitElsewhere: false };
   }
+  // Oldest first, as `unstopped` lists them on a tie (by when each was recorded): the sort is
+  // stable.
   const older = unstopped
     .filter(
       (execution) =>
@@ -403,13 +405,26 @@ async function inherited(
   const waitElsewhere = wait !== undefined && wait.headSha !== job.headSha;
   // Newest first. What each run's own job asked for is never pushed out by what duplicates of it
   // added (`combine`); the wait's request (it passed its gate) comes before those.
-  const carried = combine(
-    running.map((execution) => execution.request ?? NOTHING_CARRIED),
-    [
-      (waitElsewhere ? wait.request : undefined) ?? NOTHING_CARRIED,
-      ...running.map((execution) => execution.merged ?? NOTHING_CARRIED),
-    ],
+  const own = running.map((execution) => execution.request ?? NOTHING_CARRIED);
+  const others = [
+    (waitElsewhere ? wait.request : undefined) ?? NOTHING_CARRIED,
+    ...running.map((execution) => execution.merged ?? NOTHING_CARRIED),
+  ];
+  const carried = combine(own, others);
+  const asked = new Set(
+    [...own, ...others].flatMap((request) =>
+      request.labels.map(({ label }) => label.toLowerCase()),
+    ),
   );
+  if (asked.size > carried.labels.length) {
+    deps.log("carried labels dropped at the cap", {
+      repo: job.repo,
+      prNumber: job.prNumber,
+      dropped: asked.size - carried.labels.length,
+      executions: running.map((execution) => execution.executionArn),
+      fromWait: waitElsewhere && wait.request !== undefined,
+    });
+  }
   return { carried, waitElsewhere };
 }
 

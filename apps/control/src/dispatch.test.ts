@@ -1003,6 +1003,11 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     const labels = inputOf(f, nameOf(NEW)).carriedLabels?.map((request) => request.label);
     expect(labels).toHaveLength(5);
     expect(labels).toContain("lgtmoose:review");
+    // The one dropped is logged, with the runs it came from.
+    expect(f.logs).toContainEqual({
+      message: "carried labels dropped at the cap",
+      fields: expect.objectContaining({ dropped: 1, executions: [arn(nameOf(OLD))] }),
+    });
   });
 
   it("runs a command over a label's run its gate turned away, carrying the label", async () => {
@@ -1062,16 +1067,40 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
   it("carries the newest of equally strong commands from the runs a push stops", async () => {
     const f = fakeDeps();
     const older = "c".repeat(40);
+    // The newer command dispatched first, so the fake's order can't decide it.
     await dispatch(
       f.deps,
-      job({ requested: "review", actor: "first", headSha: older, eventAt: T1 }),
+      job({ requested: "review", actor: "second", headSha: OLD, eventAt: T2, deliveryId: "c-2" }),
     );
     await dispatch(
       f.deps,
-      job({ requested: "review", actor: "second", headSha: OLD, eventAt: T1, deliveryId: "c-2" }),
+      job({ requested: "review", actor: "first", headSha: older, eventAt: T1, deliveryId: "c-1" }),
     );
+    expect(f.executions.has(nameOf(older))).toBe(false);
+    // T1 was stale, so it ran on the newest head (OLD) as a duplicate; put both on record.
+    f.executions.set(nameOf(older), {
+      input: { ...job({ headSha: older }), debounceSeconds: 0 },
+      status: "RUNNING",
+    });
+    f.recorded.set(arn(nameOf(older)), {
+      executionArn: arn(nameOf(older)),
+      headSha: older,
+      eventAt: new Date(T1),
+      request: { command: { kind: "review", actor: "first" }, labels: [] },
+      pr: "acme/shop#12",
+      stopped: false,
+    });
     await dispatch(f.deps, job({ eventAt: T3 }));
     expect(inputOf(f, nameOf(NEW))).toMatchObject({ requested: "review", actor: "second" });
+  });
+
+  it("takes over a run for explain still preparing: the review answers the explain", async () => {
+    const f = fakeDeps();
+    f.reviewedHeads.add(NEW);
+    await dispatch(f.deps, job({ requested: "explain", deliveryId: "x-1", eventAt: T2 }));
+    f.runs.set(arn(nameOf(NEW, "x-1")), "preparing");
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-x", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).not.toMatchObject({ action: "duplicate" });
   });
 
   it("carries it on across two pushes, the strongest when several are stopped", async () => {

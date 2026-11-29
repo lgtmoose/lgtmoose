@@ -1,6 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import {
+  dispatchedExecutions,
   findingEvents,
   findings,
   pullRequestDispatches,
@@ -11,7 +12,7 @@ import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { drizzleChecksWaits, drizzleDispatchStore } from "./dispatch-aws.js";
 import type { Carried } from "./job.js";
 import { drizzleReconcileStore } from "./reconcile-aws.js";
@@ -122,6 +123,40 @@ describe("drizzleDispatchStore", () => {
     // The newest ones are kept.
     expect(await store.startedFor("acme/shop", 10, "c-many-59")).toBe(true);
     expect(await store.startedFor("acme/shop", 10, "c-1")).toBe(false);
+  });
+
+  it("lists executions of one event time in the order they were recorded (NIC-1204)", async () => {
+    for (const executionArn of ["arn:o3", "arn:o1", "arn:o2"]) {
+      await store.record("acme/shop", 13, { executionArn, headSha: "a", eventAt: T1 });
+    }
+    expect((await store.unstopped("acme/shop", 13)).map((e) => e.executionArn)).toEqual([
+      "arn:o3",
+      "arn:o1",
+      "arn:o2",
+    ]);
+  });
+
+  it("warns, then replaces, a merged request it can't read (NIC-1204)", async () => {
+    await store.record("acme/shop", 14, { executionArn: "arn:bad", headSha: "a", eventAt: T1 });
+    await db
+      .update(dispatchedExecutions)
+      .set({ mergedRequest: { version: 9 } })
+      .where(eq(dispatchedExecutions.executionArn, "arn:bad"));
+    const lines: string[] = [];
+    const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    const label: Carried = { labels: [{ label: "lgtmoose:review", actor: "dev" }] };
+    try {
+      await store.carry("arn:bad", label);
+    } finally {
+      write.mockRestore();
+    }
+    expect(
+      lines.some((line) => line.includes("merged request unreadable") && line.includes("warn")),
+    ).toBe(true);
+    expect((await store.unstopped("acme/shop", 14))[0]?.merged).toEqual(label);
   });
 
   it("keeps the request an execution's job is (NIC-1204)", async () => {

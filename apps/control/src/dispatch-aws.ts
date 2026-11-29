@@ -9,9 +9,10 @@ import {
   pullRequests,
   reviewRuns,
 } from "@lgtmoose/db";
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { added, asksFor, carriedSchema, type Carried } from "./job.js";
 import type { Db } from "./database.js";
+import { log } from "./log.js";
 import { describeStatus, errorName } from "./sfn.js";
 import type { DispatchDeps, DispatchStore, Executions } from "./dispatch.js";
 import type { ChecksWait, ChecksWaitStore } from "./ports.js";
@@ -165,6 +166,9 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         // then the new ones, at most five (NIC-1204). A stored value this version can't read
         // is replaced by what's added.
         const stored = readRequest(row.merged);
+        if (stored === undefined && row.merged !== null) {
+          log("merged request unreadable, replaced", { level: "warn", executionArn });
+        }
         const merged = stored === undefined ? carried : added(stored, carried);
         await tx
           .update(dispatchedExecutions)
@@ -220,33 +224,37 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
       return row !== undefined;
     },
     async unstopped(repo, number) {
-      return db
-        .select({
-          executionArn: dispatchedExecutions.executionArn,
-          headSha: dispatchedExecutions.headSha,
-          eventAt: dispatchedExecutions.eventAt,
-          request: dispatchedExecutions.request,
-          merged: dispatchedExecutions.mergedRequest,
-        })
-        .from(dispatchedExecutions)
-        .where(
-          and(
-            eq(dispatchedExecutions.repo, lower(repo)),
-            eq(dispatchedExecutions.number, number),
-            isNull(dispatchedExecutions.stoppedAt),
-          ),
-        )
-        .then((rows) =>
-          rows.map(({ request, merged, ...execution }) => {
-            const own = readRequest(request);
-            const others = readRequest(merged);
-            return {
-              ...execution,
-              ...(own === undefined ? {} : { request: own }),
-              ...(others === undefined ? {} : { merged: others }),
-            };
-          }),
-        );
+      return (
+        db
+          .select({
+            executionArn: dispatchedExecutions.executionArn,
+            headSha: dispatchedExecutions.headSha,
+            eventAt: dispatchedExecutions.eventAt,
+            request: dispatchedExecutions.request,
+            merged: dispatchedExecutions.mergedRequest,
+          })
+          .from(dispatchedExecutions)
+          .where(
+            and(
+              eq(dispatchedExecutions.repo, lower(repo)),
+              eq(dispatchedExecutions.number, number),
+              isNull(dispatchedExecutions.stoppedAt),
+            ),
+          )
+          // Oldest first, and of the same event time, the first recorded (NIC-1204).
+          .orderBy(asc(dispatchedExecutions.eventAt), asc(dispatchedExecutions.createdAt))
+          .then((rows) =>
+            rows.map(({ request, merged, ...execution }) => {
+              const own = readRequest(request);
+              const others = readRequest(merged);
+              return {
+                ...execution,
+                ...(own === undefined ? {} : { request: own }),
+                ...(others === undefined ? {} : { merged: others }),
+              };
+            }),
+          )
+      );
     },
     async supersedeRun(executionArn) {
       await db
