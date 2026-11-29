@@ -634,6 +634,54 @@ describe("drizzleFindingStore", () => {
     ]);
   });
 
+  // NIC-1202: why each open finding can't close yet, as the run that last considered it saw it.
+  it("records why open findings can't close yet, by fingerprint, and reads it back", async () => {
+    const run = await start("arn:exec:findings:blocker", 1202);
+    await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+      { finding: finding("Waits"), fingerprint: "fpb:a" },
+      { finding: finding("Closed"), fingerprint: "fpb:b" },
+    ]);
+    const [, closed] = await findingStore.trackedFindings(run.pullRequestId);
+    await db
+      .update(findings)
+      .set({ status: "declined" })
+      .where(eq(findings.id, closed?.id ?? ""));
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      [
+        { fingerprint: "fpb:a", blocker: { reason: "fix_not_named", detail: "claim" } },
+        // Closed meanwhile: left as it is.
+        { fingerprint: "fpb:b", blocker: { reason: "recheck_limit" } },
+      ],
+      sha("2"),
+    );
+    expect(await findingStore.trackedFindings(run.pullRequestId)).toMatchObject([
+      { fingerprint: "fpb:a", blocker: { reason: "fix_not_named", detail: "claim" } },
+    ]);
+    const rows = await db
+      .select({
+        fingerprint: findings.fingerprint,
+        blocker: findings.blocker,
+        sha: findings.blockerSha,
+        at: findings.blockerAt,
+      })
+      .from(findings)
+      .where(eq(findings.pullRequestId, run.pullRequestId))
+      .orderBy(findings.fingerprint);
+    expect(rows.map(({ at, ...row }) => ({ ...row, at: at instanceof Date }))).toEqual([
+      { fingerprint: "fpb:a", blocker: "fix_not_named", sha: sha("2"), at: true },
+      { fingerprint: "fpb:b", blocker: null, sha: null, at: false },
+    ]);
+    // A later run's reason replaces it, detail and all.
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      [{ fingerprint: "fpb:a", blocker: { reason: "still_present" } }],
+      sha("3"),
+    );
+    const [again] = await findingStore.trackedFindings(run.pullRequestId);
+    expect(again?.blocker).toEqual({ reason: "still_present" });
+  });
+
   it("keeps the comment ID and never lowers severity when a finding is saved again", async () => {
     const run = await start("arn:exec:findings:3", 42);
     const save = (severity: Finding["severity"], githubCommentId?: number) =>

@@ -1,3 +1,4 @@
+import type { FindingBlocker } from "@lgtmoose/core";
 import { describe, expect, it } from "vitest";
 import type { FindingRecord } from "./ports.js";
 import { workspaceLayout } from "./workspaces.js";
@@ -10,6 +11,7 @@ import {
   isRelated,
   namesRelatedFile,
   rankRechecks,
+  recheckBlockers,
   recheckJob,
   recheckOutcome,
   recheckReply,
@@ -506,12 +508,14 @@ describe("partake-app#282: findings on generated files, fixed in another package
     changedSinceRaised: string[],
     changedSinceLast: string[],
     sinceSha: string = FIXED_AT,
+    blockers?: Map<string, FindingBlocker>,
   ) =>
     recheckJob({
       repo: fakeRepo(changedSinceRaised, changedSinceLast) as unknown as Parameters<
         typeof recheckJob
       >[0]["repo"],
       records,
+      ...(blockers === undefined ? {} : { blockers }),
       skip: new Set(),
       sinceSha,
       headSha: HEAD,
@@ -645,6 +649,93 @@ describe("partake-app#282: findings on generated files, fixed in another package
     expect(
       await job([claim(onTypes), claim(onSpec)], ["README.md"], ["README.md"]),
     ).toBeUndefined();
+  });
+
+  // NIC-1202: each stuck finding says why, from the run that considered it.
+  describe("why they're still open (NIC-1202)", () => {
+    it("says the unclaimed pair can't be rechecked, and why each", async () => {
+      const blockers = new Map<string, FindingBlocker>();
+      expect(await job([onTypes, onSpec], since, last, FIXED_AT, blockers)).toBeUndefined();
+      expect(Object.fromEntries(blockers)).toEqual({
+        // On the old side: only a fix claim gets it checked again.
+        "4435809a": { reason: "not_rechecked", detail: "old_side" },
+        // Only the README changed since the last review.
+        "4d7098c6": { reason: "no_related_change" },
+      });
+    });
+
+    it("leaves the claimed pair's reason to their verdicts, which say what each lacks", async () => {
+      const blockers = new Map<string, FindingBlocker>();
+      const recheck = await job([claim(onTypes), claim(onSpec)], since, last, FIXED_AT, blockers);
+      expect(blockers.size).toBe(0);
+      const skipped = new Set([GENERATED, SPEC]);
+      const blockersFor = (reasons: [string, string]) =>
+        Object.fromEntries(
+          recheckBlockers(
+            { targets: recheck?.targets ?? [] },
+            reasons.map((reason, i) => ({ id: `F${i + 1}`, confirmed: false, reason })),
+            { reraised: new Set(), closed: new Set(), skipped },
+          ),
+        );
+      // "Gone", naming no changed file: neither can close.
+      expect(blockersFor(["The types match the API now.", "Both fields are optional."])).toEqual({
+        "4435809a": { reason: "fix_not_named", detail: "old_side" },
+        "4d7098c6": { reason: "fix_not_named", detail: "claim" },
+      });
+      // Naming the regenerated files names no fix: they're skipped, never where one is named.
+      expect(blockersFor([`Regenerated in ${GENERATED}.`, `Re-exported in ${SPEC}.`])).toEqual({
+        "4435809a": { reason: "fix_not_named", detail: "old_side" },
+        "4d7098c6": { reason: "fix_not_named", detail: "claim" },
+      });
+      // Still there, and no verdict at all.
+      expect(
+        Object.fromEntries(
+          recheckBlockers(
+            { targets: recheck?.targets ?? [] },
+            [{ id: "F1", confirmed: true, reason: "startTime is still required." }],
+            { reraised: new Set(), closed: new Set(), skipped },
+          ),
+        ),
+      ).toEqual({
+        "4435809a": { reason: "still_present", detail: "recheck" },
+        "4d7098c6": { reason: "recheck_failed" },
+      });
+      // A closed one gets none; a batch that gave no verdicts says so for every one.
+      expect(
+        Object.fromEntries(
+          recheckBlockers({ targets: recheck?.targets ?? [] }, undefined, {
+            reraised: new Set(["fp-4d7098c6"]),
+            closed: new Set(["4435809a"]),
+            skipped,
+          }),
+        ),
+      ).toEqual({ "4d7098c6": { reason: "still_present", detail: "reraised" } });
+    });
+
+    it("says a claim past the recheck limit waits for the next run", async () => {
+      const blockers = new Map<string, FindingBlocker>();
+      const recheck = await recheckJob({
+        repo: fakeRepo(since, last) as unknown as Parameters<typeof recheckJob>[0]["repo"],
+        records: [claim(onTypes), claim(onSpec)],
+        skip: new Set(),
+        sinceSha: FIXED_AT,
+        headSha: HEAD,
+        baseSha: BASE,
+        index: 0,
+        limit: 1,
+        blockers,
+        log: () => {},
+      });
+      expect(recheck?.targets.map((target) => target.findingId)).toEqual(["4435809a"]);
+      expect(Object.fromEntries(blockers)).toEqual({ "4d7098c6": { reason: "recheck_limit" } });
+    });
+
+    it("keeps the reason a claim's check at this head gave, when it isn't taken again", async () => {
+      const blockers = new Map<string, FindingBlocker>();
+      const checked = { ...claim(onSpec), fixClaimCheckedSha: HEAD };
+      expect(await job([checked], since, last, FIXED_AT, blockers)).toBeUndefined();
+      expect(blockers.has("4d7098c6")).toBe(false);
+    });
   });
 
   it("isn't checked again at a head it was already checked at", async () => {
@@ -914,6 +1005,94 @@ describe("claimed findings (NIC-1201)", () => {
     raisedAtSha: RAISED,
     fixClaimedAt: claimed,
   });
+
+  // NIC-1202: why each one this run considered and didn't take can't close yet.
+  describe("why they're still open (NIC-1202)", () => {
+    const considered = async (
+      records: FindingRecord[],
+      options: Parameters<typeof fakeRepo>[0] = {},
+      limit?: number,
+    ) => {
+      const blockers = new Map<string, FindingBlocker>();
+      const job = await recheckJob({
+        repo: fakeRepo(options).repo,
+        records,
+        skip: new Set(),
+        sinceSha: LAST,
+        headSha: HEAD,
+        baseSha: BASE,
+        index: 0,
+        ...(limit === undefined ? {} : { limit }),
+        blockers,
+        log: () => {},
+      });
+      return { job, blockers: Object.fromEntries(blockers) };
+    };
+    // Open on the handler: the route next to it changed since it was raised, not since the
+    // last review (only the theme did).
+    const handlerFinding = record({
+      id: "w1",
+      fingerprint: "fp-w1",
+      severity: "should_fix",
+      path: HANDLER,
+      line: 1,
+      raisedAtSha: RAISED,
+    });
+
+    it("says nothing related changed since the last review", async () => {
+      expect(await considered([handlerFinding])).toEqual({
+        job: undefined,
+        blockers: { w1: { reason: "no_related_change" } },
+      });
+    });
+
+    it("checks one the limit kept out last run first, by the change since it was raised", async () => {
+      const waited = { ...handlerFinding, blocker: { reason: "recheck_limit" as const } };
+      const { job, blockers } = await considered([waited]);
+      expect(job?.targets.map((target) => target.findingId)).toEqual(["w1"]);
+      expect(job?.targets[0]?.related).toEqual([ROUTE, HANDLER]);
+      expect(job?.prompt).toContain(`# What changed since F1 was raised (${RAISED}..${HEAD})`);
+      expect(blockers).toEqual({});
+      // Ahead of an open blocking finding the new commits touched, which waits instead.
+      const blocking = record({
+        id: "b1",
+        fingerprint: "fp-b1",
+        path: ROUTE,
+        line: 2,
+        raisedAtSha: RAISED,
+      });
+      const capped = await considered([blocking, waited], { sinceLast: [ROUTE] }, 1);
+      expect(capped.job?.targets.map((target) => target.findingId)).toEqual(["w1"]);
+      expect(capped.blockers).toEqual({ b1: { reason: "recheck_limit" } });
+    });
+
+    it("says a protected claim waits for a head with its commit", async () => {
+      expect((await considered([removedCheck], { inHistory: false })).blockers).toEqual({
+        authz1: { reason: "claim_unverifiable", detail: "commit_not_in_history" },
+      });
+    });
+
+    it("says a claim waits for its merge base to be read", async () => {
+      const { job, blockers } = await considered([rightClaim], {
+        inHistory: "missing",
+        mergeBaseFails: true,
+      });
+      expect(job).toBeUndefined();
+      expect(blockers).toEqual({
+        c1: { reason: "claim_unverifiable", detail: "merge_base_unread" },
+      });
+    });
+
+    it("says why a nit and a finding with no place at head aren't taken", async () => {
+      const nit = record({ id: "n1", fingerprint: "fp-n1", severity: "nit", path: ROUTE, line: 2 });
+      const unplaced = record({ id: "x1", fingerprint: "fp-x1", path: "apps/gone.ts", line: 2 });
+      expect((await considered([nit, unplaced], { sinceLast: [ROUTE] })).blockers).toEqual({
+        n1: { reason: "not_rechecked", detail: "nit" },
+        x1: { reason: "not_rechecked", detail: "unplaced" },
+      });
+    });
+  });
+
   /** Closes by the post step's rules: the handler was read this run, the route wasn't. */
   const closes = (job: Awaited<ReturnType<typeof run>>, reason: string) =>
     recheckOutcome(job ?? { targets: [] }, [{ id: "F1", confirmed: false, reason }], {

@@ -286,6 +286,15 @@ export const findings = pgTable(
      * isn't checked again at that head. A new claim clears it.
      */
     fixClaimCheckedSha: text("fix_claim_checked_sha"),
+    /**
+     * Why it can't close yet (NIC-1202): one of `BLOCKER_REASONS` in @lgtmoose/core, with its
+     * detail, as the run that last considered it recorded, at that run's head and when. Shown in
+     * the summary, `lgtmoose findings` and the dashboard. Null until a run has.
+     */
+    blocker: text("blocker"),
+    blockerDetail: text("blocker_detail"),
+    blockerSha: text("blocker_sha"),
+    blockerAt: timestamp("blocker_at", { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

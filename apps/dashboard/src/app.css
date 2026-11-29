@@ -69,6 +69,12 @@ main {
   color: var(--muted);
 }
 
+/* Why a finding can't close yet (NIC-1202). */
+.blocker {
+  max-width: 40em;
+  margin: 0.25em 0;
+}
+
 .table-wrap {
   overflow-x: auto;
 }

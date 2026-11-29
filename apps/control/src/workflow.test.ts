@@ -465,6 +465,14 @@ function memoryFindings(
         }
       }
     },
+    async setBlockers(_pr, blockers) {
+      for (const { fingerprint, blocker } of blockers) {
+        const row = rows.find((known) => known.fingerprint === fingerprint);
+        if (row !== undefined && (row.status === "open" || row.status === "outdated")) {
+          row.blocker = blocker;
+        }
+      }
+    },
   };
 }
 
@@ -4434,6 +4442,57 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(next).toMatchObject({ event: "REQUEST_CHANGES" });
       expect(summaries(h)).not.toContain("from shadow mode");
     });
+  });
+
+  // NIC-1202: the run that considered each open finding records why it can't close yet, and the
+  // summary says so.
+  it("records why each open finding can't close yet, and shows it in the summary", async () => {
+    const { h } = rechecking();
+    const { prepared: first } = await run(h, 1, [finding()]);
+    expect(h.findings.rows).toMatchObject([{ status: "open", blocker: { reason: "new" } }]);
+    expect(h.objects.get(runKeys(first.runId).posted) ?? "").toContain(
+      "Raised by the latest review.",
+    );
+
+    // The recheck finds it still there.
+    await fixElsewhere();
+    await run(
+      h,
+      2,
+      [],
+      [{ id: "F1", confirmed: true, reason: "src/total.ts line 3 still stops one short." }],
+    );
+    expect(h.findings.rows).toMatchObject([
+      { status: "open", blocker: { reason: "still_present", detail: "recheck" } },
+    ]);
+
+    // A protected one the recheck says is gone, naming no file: it needs the fix named.
+    const authz = finding({ rule_category: "authz", title: "Total is computed for any caller" });
+    const { h: h2 } = rechecking();
+    await run(h2, 1, [authz]);
+    headSha = await commit({ "src/checkout.ts": "export const guarded = 1;\n" }, "guard");
+    const { prepared } = await run(
+      h2,
+      2,
+      [],
+      [{ id: "F1", confirmed: false, reason: "This looks handled now." }],
+    );
+    expect(h2.findings.rows).toMatchObject([
+      { status: "open", blocker: { reason: "fix_not_named", detail: "protected" } },
+    ]);
+    const summary = h2.objects.get(runKeys(prepared.runId).posted) ?? "";
+    expect(summary).toContain("| Still open because |");
+    expect(summary).toContain("a finding in a protected category");
+
+    // Nothing related changed in the next push: prepare says so, the reason stays per run.
+    headSha = await commit({ "docs/notes.md": "Notes.\n" }, "docs");
+    const { manifest: third } = await run(h2, 3);
+    expect(third.blockers).toEqual([
+      { findingId: h2.findings.rows[0]?.id, reason: "no_related_change" },
+    ]);
+    expect(h2.findings.rows).toMatchObject([
+      { status: "open", blocker: { reason: "no_related_change" } },
+    ]);
   });
 
   it("keeps a finding the recheck still finds, or gave no verdict for, open", async () => {

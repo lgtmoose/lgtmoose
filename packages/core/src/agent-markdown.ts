@@ -1,4 +1,17 @@
 import { isProtectedCategory } from "./categories.js";
+import { blockerText, type FindingBlocker } from "./finding-blocker.js";
+
+export {
+  BLOCKER_DETAILS,
+  BLOCKER_REASONS,
+  blockerLine,
+  blockerText,
+  isBlockerReason,
+  readBlocker,
+  type BlockerReason,
+  type BlockerText,
+  type FindingBlocker,
+} from "./finding-blocker.js";
 
 /**
  * The markdown a coding agent is given for a pull request's open findings: `lgtmoose findings
@@ -32,6 +45,11 @@ export interface AgentFinding {
    * for one that isn't (it can only be declined); left out, the markdown offers both.
    */
   recheckable?: boolean | undefined;
+  /**
+   * Why it can't close yet, and so who can unblock it (NIC-1202), as the run that last considered
+   * it recorded. Left out when no run has since it was raised or last marked fixed.
+   */
+  blocker?: FindingBlocker | undefined;
 }
 
 /** What a review run decided (NIC-1145). */
@@ -265,8 +283,13 @@ export function agentFindingsMarkdown(input: {
     }
     if (finding.fixClaimedAt !== undefined) {
       lines.push(
-        `- Answered: fixed${finding.fixClaimedBy === undefined ? "" : ` by ${plainLine(finding.fixClaimedBy)}`}, waiting for the next review to check it`,
+        `- Answered: fixed${finding.fixClaimedBy === undefined ? "" : ` by ${plainLine(finding.fixClaimedBy)}`}${finding.blocker === undefined ? ", waiting for the next review to check it" : ""}`,
       );
+    }
+    // NIC-1202: why it can't close yet, which also says what a claim waits for.
+    if (finding.blocker !== undefined) {
+      const { why, unblock } = blockerText(finding.blocker);
+      lines.push(`- Still open: ${why}`, `- Who can unblock it: ${unblock}`);
     }
     lines.push("", fenced(plainBlock(finding.body)), "");
   });

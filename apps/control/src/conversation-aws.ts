@@ -305,6 +305,19 @@ export function drizzleConversationStore(
         return true;
       });
     },
+    async heldDecline(findingId, blocker) {
+      // NIC-1202: only while it's open or outdated; the next run keeps it unless it knows better.
+      await db
+        .update(findings)
+        .set({
+          blocker: blocker.reason,
+          blockerDetail: blocker.detail ?? null,
+          // No run's head: a person said this, between runs.
+          blockerSha: null,
+          blockerAt: now(),
+        })
+        .where(and(eq(findings.id, findingId), inArray(findings.status, ["open", "outdated"])));
+    },
     async declineReason(findingId) {
       const [row] = await db
         .select({

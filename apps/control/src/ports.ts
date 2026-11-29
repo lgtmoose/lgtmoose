@@ -1,5 +1,5 @@
 import type { Budgets } from "@lgtmoose/config";
-import type { Finding, HoldReason, ReviewEvent } from "@lgtmoose/core";
+import type { Finding, FindingBlocker, HoldReason, ReviewEvent } from "@lgtmoose/core";
 import type { CloneOptions, Repo } from "@lgtmoose/git";
 import type { LearningsForBatch, PullReader, PullTarget } from "@lgtmoose/pipeline";
 import type { Poster, PullRef } from "@lgtmoose/poster";
@@ -128,6 +128,11 @@ export interface FindingRecord {
    * live run retires it (`retireShadowFindings`). Left out when it isn't.
    */
   unpostedShadow?: boolean;
+  /**
+   * Why it couldn't close yet when a run last considered it (NIC-1202). The recheck takes one
+   * that waited on the recheck limit (`recheck_limit`) first. Left out when no run has.
+   */
+  blocker?: FindingBlocker;
 }
 
 /** A finding to record, with its inline comment's ID when it was posted inline. */
@@ -229,6 +234,17 @@ export interface FindingStore {
   markFixClaimsChecked?(
     claims: readonly { findingId: string; fixClaimedAt: string }[],
     headSha: string,
+  ): Promise<void>;
+  /**
+   * Records why each of the PR's open or outdated findings can't close yet (NIC-1202), by
+   * fingerprint, as the run at `sha` saw it: what the summary, `lgtmoose findings` and the
+   * dashboard show. A finding closed meanwhile is left as it is. Optional: without it, none is
+   * recorded.
+   */
+  setBlockers?(
+    pullRequestId: string,
+    blockers: readonly { fingerprint: string; blocker: FindingBlocker }[],
+    sha: string,
   ): Promise<void>;
   /** Records that we replied on a finding's thread (`replied` or `dispute_answered`). */
   recordReply?(

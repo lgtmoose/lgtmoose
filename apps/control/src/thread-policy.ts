@@ -66,6 +66,23 @@ export function authorWithoutWriteAccess(ruleCategory: string, verb: string): st
   return `Only someone with write access can ${verb} this finding, ${author}.`;
 }
 
+/**
+ * Which rule held the PR's author's decline or resolution (NIC-1202), as the finding's
+ * `needs_other_decline` detail: a protected or `prompt_injection` finding is never theirs, a
+ * blocking one needs write access and `decline.blocking_by`. Undefined when it wasn't the author
+ * that was held (someone without write access, or not known).
+ */
+export function authorDeclineDetail(
+  ruleCategory: string,
+  held: HeldReason,
+): "blocking" | "protected" | "no_write_access" | undefined {
+  if (held === "author") return authorNeverClears(ruleCategory) ? "protected" : "blocking";
+  if (held === "author_without_write_access") {
+    return authorNeverClears(ruleCategory) ? "protected" : "no_write_access";
+  }
+  return undefined;
+}
+
 /** `text`, then `hint` as a further sentence when there is one. */
 export function withHint(text: string, hint: string | undefined): string {
   return hint === undefined ? text : `${text} ${hint}`;

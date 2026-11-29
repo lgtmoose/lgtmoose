@@ -13,6 +13,7 @@ import {
   type AgentFinding,
   type RunDecision,
 } from "./agent-findings.js";
+import { blockerText } from "./finding-blocker.js";
 
 const finding = (over: Partial<AgentFinding> = {}): AgentFinding => ({
   id: "0b61857d-3dc4-43e5-9bb2-6eafd3446db7",
@@ -116,6 +117,46 @@ describe("agentFindingsMarkdown", () => {
     expect(text).toContain("## 2. Blocking:");
     expect(text).toContain("the pull request as a whole");
     expect(text).toContain("`npx lgtmoose findings ack <id> fixed`");
+  });
+
+  // NIC-1202: each one says why it can't close yet and who can unblock it, from the run that
+  // last considered it, in the words the summary and the dashboard use.
+  it("says why each finding is still open and who can unblock it", () => {
+    const blocker = { reason: "fix_not_named" as const, detail: "claim" };
+    const text = agentFindingsMarkdown({
+      repo: "acme/app",
+      number: 7,
+      findings: [
+        finding({ fixClaimedAt: "2026-11-23T10:00:00.000Z", fixClaimedBy: "nick", blocker }),
+        finding({ id: "y", fixClaimedAt: "2026-11-23T10:00:00.000Z" }),
+      ],
+    });
+    expect(text).toContain(`- Still open: ${blockerText(blocker).why}`);
+    expect(text).toContain(`- Who can unblock it: ${blockerText(blocker).unblock}`);
+    // With a reason, no "waiting" line: the reason says what it waits for.
+    expect(text).toContain("- Answered: fixed by nick\n");
+    // A claim no run has looked at yet still waits for the next review.
+    expect(text).toContain("- Answered: fixed, waiting for the next review to check it");
+  });
+});
+
+describe("agentFindingSchema blocker (NIC-1202)", () => {
+  const base = { ...finding(), id: "0b61857d-3dc4-43e5-9bb2-6eafd3446db7" };
+  it("reads a known reason and its detail", () => {
+    const parsed = agentFindingSchema.parse({
+      ...base,
+      blocker: { reason: "recheck_limit" },
+    });
+    expect(parsed.blocker).toEqual({ reason: "recheck_limit" });
+  });
+
+  it("keeps the finding when its blocker is one this version doesn't know", () => {
+    const parsed = agentFindingSchema.safeParse({
+      ...base,
+      blocker: { reason: "from_the_future", detail: "\u001b[31m" },
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && parsed.data.blocker).toBeUndefined();
   });
 });
 

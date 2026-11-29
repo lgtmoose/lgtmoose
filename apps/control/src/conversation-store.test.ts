@@ -142,6 +142,25 @@ describe("drizzleConversationStore", () => {
     ]);
   });
 
+  // NIC-1202: a held `ignore` by the PR's author is the open finding's reason it can't close yet.
+  it("records a held decline on an open finding only", async () => {
+    const id = await pull(1202);
+    const open = await finding(id, 821);
+    const closed = await finding(id, 822, { status: "declined" });
+    for (const findingId of [open, closed]) {
+      await store.heldDecline?.(findingId, { reason: "needs_other_decline", detail: "protected" });
+    }
+    const rows = await db
+      .select({ id: findings.id, blocker: findings.blocker, detail: findings.blockerDetail })
+      .from(findings)
+      .where(eq(findings.pullRequestId, id));
+    expect(rows.find((row) => row.id === open)).toMatchObject({
+      blocker: "needs_other_decline",
+      detail: "protected",
+    });
+    expect(rows.find((row) => row.id === closed)).toMatchObject({ blocker: null });
+  });
+
   it("says whether a head was reviewed", async () => {
     const id = await pull(44);
     await db

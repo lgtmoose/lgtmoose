@@ -1,4 +1,4 @@
-import type { Finding } from "@lgtmoose/core";
+import { blockerText, type Finding } from "@lgtmoose/core";
 import type { FileDiff, Hunk } from "@lgtmoose/git";
 import type { PlannedFile, SkippedFile } from "@lgtmoose/planner";
 import { describe, expect, it } from "vitest";
@@ -385,6 +385,24 @@ describe("renderSummary", () => {
       "The rest of this comment was cut to stay under GitHub's comment size limit.",
     );
     for (const line of text.split("\n")) expect(line.endsWith("\\")).toBe(false);
+  });
+
+  // NIC-1202: each open finding says why it can't close yet and who can unblock it.
+  it("says why each finding is still open, in the words the CLI and the dashboard use", () => {
+    const stuck = finding({ title: "Generated type still requires startTime" });
+    const blocker = { reason: "fix_not_reviewed" as const, detail: "skipped" };
+    const other = finding({ severity: "should_fix", title: "Another reviewer" });
+    const text = renderSummary(
+      input({ findings: [stuck, other], blockers: new Map([[stuck, blocker]]) }),
+    );
+    expect(text).toContain("| Severity | Where | Finding | Still open because |");
+    const row = text.split("\n").find((line) => line.includes("Generated type still")) ?? "";
+    expect(row).toContain(blockerText(blocker).why);
+    expect(row).toContain(blockerText(blocker).unblock);
+    // One with no reason (another reviewer's) says nothing there.
+    expect(text.split("\n").find((line) => line.includes("Another reviewer"))).toMatch(/\| — \|$/);
+    // Without reasons, the table is as it was.
+    expect(renderSummary(input())).toContain("| Severity | Where | Finding |\n");
   });
 
   it("lists a small change without grouping", () => {

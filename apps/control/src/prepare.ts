@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { effectiveCaps, parseRepoConfigYaml, tierPrices, type Tier } from "@lgtmoose/config";
-import { SKIP_LABEL, findingSchema } from "@lgtmoose/core";
+import { SKIP_LABEL, findingSchema, type FindingBlocker } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import {
   batchInputSchema,
@@ -93,6 +93,12 @@ export interface RunManifest {
    * explains' (NIC-1120). The post step closes the ones it shows are fixed.
    */
   recheck?: RecheckJob;
+  /**
+   * Why each open finding the recheck considered and didn't take can't close yet (NIC-1202), by
+   * finding ID: the post step records these, and works out the recheck's targets' from their
+   * verdicts. Left out by runs before it, and when there are none.
+   */
+  blockers?: (FindingBlocker & { findingId: string })[];
   /**
    * The spend cap that kept batches from running (NIC-1079): which, the review batches it kept
    * (not dispatched), and what the summary says.
@@ -751,11 +757,13 @@ export async function prepare(
       !conversationOnly &&
       deps.findings.closeFixed !== undefined &&
       (full || lastReviewed !== undefined);
+    // Why each finding a build considered and didn't take can't close yet (NIC-1202).
     const recheckFor = async (
       mode: RecheckMode,
       extra: { skipped?: ReadonlyMap<string, string> } = {},
-    ) =>
-      recheckJob({
+    ) => {
+      const blockers = new Map<string, FindingBlocker>();
+      const job = await recheckJob({
         repo,
         // A live run's post retires unanswered shadow findings (NIC-1141): not worth a recheck.
         // One someone answered stays, so the recheck can still close it.
@@ -770,9 +778,20 @@ export async function prepare(
         mode,
         reviewedFiles: reviewed,
         ...(extra.skipped === undefined ? {} : { skipped: extra.skipped }),
+        blockers,
         log: (message, fields) => deps.log(message, fields),
       });
-    let rechecking = canRecheck ? await recheckFor(full ? "full" : "incremental") : undefined;
+      return { job, blockers };
+    };
+    const firstBuild = canRecheck ? await recheckFor(full ? "full" : "incremental") : undefined;
+    let rechecking = firstBuild?.job;
+    // The reasons of the build that stands, and those its targets get should it not run.
+    let waiting = firstBuild?.blockers ?? new Map<string, FindingBlocker>();
+    const notRunNow = (job: RecheckJob | undefined, detail: string) => {
+      for (const target of job?.targets ?? []) {
+        waiting.set(target.findingId, { reason: "not_rechecked", detail });
+      }
+    };
     const fixedIds = (await deps.findings.fixedCommentIds?.(run.pullRequestId)) ?? [];
     const commentsOf = (job: RecheckJob | undefined) =>
       job?.targets.flatMap((target) =>
@@ -816,18 +835,23 @@ export async function prepare(
     // incremental targets, are rebuilt with every comment shown, below).
     // A full review asked for one already, above: nothing to recheck then means none here too.
     if (canRecheck && !full && prepared.kind !== "incremental") {
-      const fullJob = await recheckFor("full");
+      const fullBuild = await recheckFor("full");
+      const fullJob = fullBuild.job;
       const fullIds = commentsOf(fullJob);
       const rebuilt = fullJob === undefined ? undefined : await review(fullIds);
       if (rebuilt !== undefined && samePlan(rebuilt, prepared)) {
         prepared = promptsFrom(rebuilt, prepared);
         rechecking = fullJob;
         recheckIds = fullIds;
+        waiting = fullBuild.blockers;
       } else {
+        // The review reads every file again: the full build's reasons are this run's.
+        waiting = fullBuild.blockers;
         if (fullJob !== undefined) {
           deps.log("full-review recheck left out: the plan came out differently", {
             runId: run.runId,
           });
+          notRunNow(fullJob, "plan");
         }
         rechecking = undefined;
       }
@@ -839,7 +863,8 @@ export async function prepare(
       const skipped = new Map(
         prepared.plan.skipped.map((entry) => [entry.file.path, entry.reason]),
       );
-      const again = await recheckFor(rechecking.mode ?? "incremental", { skipped });
+      const againBuild = await recheckFor(rechecking.mode ?? "incremental", { skipped });
+      const again = againBuild.job;
       // The second build reads history again; should it come out differently in anything that
       // decides how a claim is judged (git answered otherwise, a claim was made meanwhile), the
       // first build stands, which is always safe: only its prompt shows the skipped files.
@@ -854,8 +879,12 @@ export async function prepare(
             target.historyUnread,
           ]),
         );
-      if (again !== undefined && key(again) === key(rechecking)) rechecking = again;
-      else deps.log("recheck kept without the skipped files left out", { runId: run.runId });
+      if (again !== undefined && key(again) === key(rechecking)) {
+        rechecking = again;
+        waiting = againBuild.blockers;
+      } else {
+        deps.log("recheck kept without the skipped files left out", { runId: run.runId });
+      }
     }
     // Before the checkout is sealed: whether a finding's file changed needs its commit.
     const judges = await judgeJobs(deps, taken, repo, pr.headSha, prepared);
@@ -892,8 +921,11 @@ export async function prepare(
     });
     // The recheck, after the explains: an incremental one only when the review came out
     // incremental, a full review's (NIC-1123) whatever its kind.
+    const leftOut =
+      rechecking !== undefined && rechecking.mode !== "full" && prepared.kind !== "incremental";
+    if (leftOut) notRunNow(rechecking, "plan");
     const recheck =
-      rechecking === undefined || (rechecking.mode !== "full" && prepared.kind !== "incremental")
+      rechecking === undefined || leftOut
         ? undefined
         : {
             ...rechecking,
@@ -995,6 +1027,10 @@ export async function prepare(
       recheck !== undefined && spent.runs(recheck.index) && cappedReview.length === 0
         ? recheck
         : undefined;
+    // Its findings weren't rechecked, and say why (NIC-1202).
+    if (recheck !== undefined && keptRecheck === undefined) {
+      notRunNow(recheck, spent.runs(recheck.index) ? "review_capped" : "spend_cap");
+    }
     // Its findings' comments were hidden from the reviewer for nothing: shown again. The plan
     // is the same (comments don't change it), so only the prompts are taken from the rebuild.
     if (keptRecheck === undefined && recheckIds.length > 0 && !conversationOnly) {
@@ -1102,6 +1138,11 @@ export async function prepare(
       ...(keptRecheck === undefined
         ? {}
         : { recheck: (({ prompt: _, ...rest }) => rest)(keptRecheck) }),
+      ...(waiting.size === 0
+        ? {}
+        : {
+            blockers: [...waiting].map(([findingId, blocker]) => ({ findingId, ...blocker })),
+          }),
       ...(cap === undefined
         ? {}
         : {

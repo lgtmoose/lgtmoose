@@ -1,5 +1,10 @@
 import { posix } from "node:path";
-import { INJECTION_CATEGORY, isProtectedCategory, type Verdict } from "@lgtmoose/core";
+import {
+  INJECTION_CATEGORY,
+  isProtectedCategory,
+  type FindingBlocker,
+  type Verdict,
+} from "@lgtmoose/core";
 import { type LineRef, type Repo, trackLines } from "@lgtmoose/git";
 import { batchOutputSchema, runKeys } from "@lgtmoose/pipeline";
 import {
@@ -38,6 +43,11 @@ import { NO_WORKSPACES, readWorkspaces, type WorkspaceLayout } from "./workspace
  *
  * The recheck only judges given findings against the code; plain code decides what closes. A
  * learning never closes a finding: the recheck's prompt has none.
+ *
+ * Every open finding the run considers gets a reason it can't close yet (NIC-1202): prepare says
+ * why it didn't take one (`RecheckJob` input `blockers`), post why a target stays open
+ * (`recheckBlockers`). One past the limit (`recheck_limit`) is taken first by the next run, with
+ * its diff from where it was raised.
  */
 
 /** The most findings checked again in one run: one recheck batch. */
@@ -266,6 +276,14 @@ function tier(record: FindingRecord, lines: LineStates): number | undefined {
   return severity < 2 ? severity : undefined;
 }
 
+/**
+ * Whether an unclaimed finding waited on the recheck limit last run (NIC-1202, `recheck_limit`):
+ * it's checked first this run, after claims, by the change since it was raised.
+ */
+function waited(record: FindingRecord): boolean {
+  return record.fixClaimedAt === undefined && record.blocker?.reason === "recheck_limit";
+}
+
 /** Whether a finding's cited line is at head (`there`) or not (`gone`), by finding ID. */
 export type LineStates = ReadonlyMap<string, "there" | "gone">;
 
@@ -372,12 +390,18 @@ export function selectRechecks(
     sinceRaised?: ReadonlyMap<string, readonly string[]>;
     /** Where each claimed finding's fix may be named (`recheckJob`'s rule); wins over `sinceRaised`. */
     claimFiles?: (record: FindingRecord) => readonly string[];
+    /**
+     * For one that waited on the recheck limit last run (NIC-1202): the related files changed
+     * since it was raised. Any of them picks it, whatever changed since the last review.
+     */
+    waitedFiles?: (record: FindingRecord) => readonly string[];
   } = {},
 ): FindingRecord[] {
   if (limit <= 0) return [];
   const layout = options.layout ?? NO_WORKSPACES;
   const affected = records.filter((record) => {
     if (tier(record, lines) === undefined) return false;
+    if (waited(record) && (options.waitedFiles?.(record).length ?? 0) > 0) return true;
     if (record.fixClaimedAt !== undefined) {
       // The same rule that names where its fix may be, so a claim that can't close takes no slot.
       if (options.claimFiles !== undefined) return options.claimFiles(record).length > 0;
@@ -399,7 +423,8 @@ export function selectRechecks(
  * nit), then those outdated by an earlier run (the same way); within each, oldest first by
  * `raisedAt` (seconds by SHA; a commit without one sorts last), then in the order given, at most
  * `limit`. Others are left out (see `tier`). Pure. A full review (NIC-1123) picks this way from
- * the findings whose change it can see (see `recheckJob`).
+ * the findings whose change it can see (see `recheckJob`). One the limit kept out last run
+ * (NIC-1202, its `blocker` is `recheck_limit`) comes right after the claims, so it's checked first.
  */
 export function rankRechecks(
   records: readonly FindingRecord[],
@@ -408,7 +433,9 @@ export function rankRechecks(
   lines: LineStates = new Map(),
 ): FindingRecord[] {
   if (limit <= 0) return [];
-  const rank = (record: FindingRecord) => tier(record, lines) ?? Infinity;
+  // One the limit kept out last run (NIC-1202) comes right after the claims: "checked first".
+  const rank = (record: FindingRecord) =>
+    waited(record) ? -0.5 : (tier(record, lines) ?? Infinity);
   const when = (record: FindingRecord) => raisedAt.get(record.raisedAtSha) ?? Infinity;
   return records
     .filter((record) => tier(record, lines) !== undefined)
@@ -566,6 +593,24 @@ export function claimCandidates(
 export async function recheckJob(
   input: Parameters<typeof checkedRecheckJob>[0],
 ): ReturnType<typeof checkedRecheckJob> {
+  const job = await recheckJobAtFullShas(input);
+  // NIC-1202: a target's reason comes from its verdict, in the post step. A claim already checked
+  // at this head that isn't taken keeps the reason its check gave.
+  const { blockers } = input;
+  if (blockers !== undefined) {
+    for (const target of job?.targets ?? []) blockers.delete(target.findingId);
+    for (const record of input.records) {
+      if (record.fixClaimedAt !== undefined && record.fixClaimCheckedSha === input.headSha) {
+        blockers.delete(record.id);
+      }
+    }
+  }
+  return job;
+}
+
+async function recheckJobAtFullShas(
+  input: Parameters<typeof checkedRecheckJob>[0],
+): ReturnType<typeof checkedRecheckJob> {
   if (!FULL_SHA.test(input.headSha)) {
     input.log("findings not rechecked: head isn't a full commit SHA", {});
     return undefined;
@@ -575,6 +620,9 @@ export async function recheckJob(
     input.log("findings not rechecked: raised at something that isn't a full commit SHA", {
       findingIds: malformed.map((record) => record.id),
     });
+    for (const record of malformed) {
+      input.blockers?.set(record.id, { reason: "not_rechecked", detail: "unplaced" });
+    }
   }
   const sha = (value: string | undefined) =>
     value !== undefined && FULL_SHA.test(value) ? value : undefined;
@@ -621,12 +669,24 @@ async function checkedRecheckJob(input: {
    * out of the prompt; a finding on one is told why. Left out: nothing is.
    */
   skipped?: ReadonlyMap<string, string>;
+  /**
+   * Filled in (NIC-1202) with why each open finding this run considered and didn't take can't
+   * close yet, by finding ID. A target gets none: its verdict says, in the post step. One this
+   * run didn't consider (nothing new since the last review) gets none either, and keeps its own.
+   */
+  blockers?: Map<string, FindingBlocker>;
   log(message: string, fields?: Record<string, unknown>): void;
 }): Promise<(RecheckJob & { prompt: string }) | undefined> {
   const { repo, headSha } = input;
   const mode = input.mode ?? "incremental";
   const limit = input.limit ?? MAX_RECHECKS_PER_RUN;
   const claimed = (record: FindingRecord) => record.fixClaimedAt !== undefined;
+  const note = (record: Pick<FindingRecord, "id">, blocker: FindingBlocker) =>
+    input.blockers?.set(record.id, blocker);
+  // Every one of `among` not noted yet, with `blocker`: what an early return leaves them at.
+  const rest = (among: readonly FindingRecord[], blocker: FindingBlocker) => {
+    for (const record of among) if (input.blockers?.has(record.id) !== true) note(record, blocker);
+  };
   // A claim already checked at this head without settling (NIC-1201) isn't taken again until
   // something changes (a push, or a new claim): this run sees the finding as unclaimed.
   const records: FindingRecord[] = input.records.map((record) => {
@@ -641,14 +701,24 @@ async function checkedRecheckJob(input: {
   const noSince =
     mode === "incremental" && (input.sinceSha === undefined || input.sinceSha === headSha);
   // Our open and outdated new-side findings: nits too, as one whose line went may be fixed. A
-  // claimed one on either side (NIC-1201).
+  // claimed one on either side (NIC-1201). One the limit kept out last run (NIC-1202) is still
+  // owed its check when nothing new came since.
   const tracked = records.filter(
     (record) =>
       (record.side === "RIGHT" || claimed(record)) &&
       (record.status === "open" || record.status === "outdated") &&
       !input.skip.has(record.id) &&
-      (!noSince || claimed(record)),
+      (!noSince || claimed(record) || waited(record)),
   );
+  // Why the others weren't taken (NIC-1202). With nothing new since the last review, an unclaimed
+  // one wasn't considered: it keeps what it has.
+  for (const record of records) {
+    if (record.status !== "open" && record.status !== "outdated") continue;
+    if (input.skip.has(record.id)) note(record, { reason: "not_rechecked", detail: "reply" });
+    else if (record.side !== "RIGHT" && !claimed(record)) {
+      note(record, { reason: "not_rechecked", detail: "old_side" });
+    }
+  }
   if (tracked.length === 0) return undefined;
   // The commits the findings were raised at: for their order, the code they cited, whether their
   // line is still there and, on a full review, where the change is measured from.
@@ -706,6 +776,16 @@ async function checkedRecheckJob(input: {
       ((claimed(record) && record.side === "LEFT") || lines.has(record.id)) &&
       tier(record, lines) !== undefined,
   );
+  // Why the rest of them can't be taken (NIC-1202): no place at head, or a nit whose line is there.
+  for (const record of tracked) {
+    if (candidates.includes(record)) continue;
+    note(
+      record,
+      (claimed(record) && record.side === "LEFT") || lines.has(record.id)
+        ? { reason: "not_rechecked", detail: "nit" }
+        : { reason: "not_rechecked", detail: "unplaced" },
+    );
+  }
   // Whether each commit a finding was raised at is in head's history: for a claimed one, and on
   // a full review. One that isn't (force-pushed away) diffs against head with whatever a rebase
   // brought in from the base.
@@ -715,7 +795,7 @@ async function checkedRecheckJob(input: {
   const historyShas = [
     ...new Set(
       candidates
-        .filter((record) => mode === "full" || claimed(record))
+        .filter((record) => mode === "full" || claimed(record) || waited(record))
         .map((record) => record.raisedAtSha),
     ),
   ];
@@ -775,6 +855,8 @@ async function checkedRecheckJob(input: {
     const unclaimed = { ...record };
     delete unclaimed.fixClaimedAt;
     delete unclaimed.fixClaimCheckedSha;
+    // Its claim can't be checked on this run whatever else happens to it (NIC-1202).
+    note(record, { reason: "claim_unverifiable", detail: "commit_not_in_history" });
     if (!lines.has(record.id) || tier(unclaimed, lines) === undefined) return [];
     held.set(record.id, record.fixClaimedAt as string);
     return [unclaimed];
@@ -836,14 +918,20 @@ async function checkedRecheckJob(input: {
     isRelated(path, changedPath, imports, layout);
   // What changed since each finding was raised, by that commit: on a full review for every
   // finding, and for a claimed one (NIC-1201) on any review, since its fix may predate the last.
+  // One the limit kept out last run (NIC-1202) is measured the same way when its commit is in
+  // head's history, so the change it waited with is still in view.
+  const waitedOwn = (record: FindingRecord) =>
+    waited(record) && record.raisedAtSha !== headSha && inHistory.get(record.raisedAtSha) === true;
   const ownChanged = new Map<string, string[]>();
+  // Commits whose change can't be read: their findings say so (NIC-1202).
+  const unreadSince = new Set<string>();
   for (const sha of new Set(
     open
       .filter(
         (record) =>
           record.raisedAtSha !== headSha &&
           !fromMergeBase.has(record.id) &&
-          (mode === "full" || claimed(record)),
+          (mode === "full" || claimed(record) || waitedOwn(record)),
       )
       .map((record) => record.raisedAtSha),
   )) {
@@ -851,8 +939,19 @@ async function checkedRecheckJob(input: {
       ownChanged.set(sha, await changedSince(sha));
     } catch {
       // Its change can't be read: its findings aren't rechecked.
+      unreadSince.add(sha);
     }
   }
+  // What an early return leaves the findings at (NIC-1202): one whose change since it was raised
+  // couldn't be read says so; the rest, that nothing related changed.
+  const leftAt = (blocker: FindingBlocker) => {
+    rest(
+      open.filter((record) => unreadSince.has(record.raisedAtSha)),
+      { reason: "not_rechecked", detail: "unreadable" },
+    );
+    rest(open, blocker);
+  };
+  const noRelatedChange: FindingBlocker = { reason: "no_related_change" };
   // A claimed one checked against the merge base: everything the PR changes.
   const sinceRaised = (record: FindingRecord) => {
     if (fromMergeBase.has(record.id)) return ownFirst([...(theirs ?? [])]);
@@ -870,6 +969,15 @@ async function checkedRecheckJob(input: {
   // A file the review skips (generated, a lockfile, vendored) is never where a fix is named.
   const skipped = input.skipped ?? new Map<string, string>();
   const shown = (path: string) => !skipped.has(path);
+  // A waited one's related files changed since it was raised (NIC-1202): where its fix may be.
+  await readImports(open.filter(waitedOwn).map((record) => record.path));
+  await readImports(
+    [...new Set(open.filter(waitedOwn).flatMap(sinceRaised))].slice(0, MAX_IMPORT_FILES),
+  );
+  const waitedFiles = (record: FindingRecord) =>
+    waitedOwn(record)
+      ? sinceRaised(record).filter((path) => related(record.path, path) && shown(path))
+      : [];
   // A protected or prompt-injection one whose commit isn't in head's history gets none: against
   // the merge base, a file that already had the fix would look like one, as for an unclaimed one.
   const claimFiles = (record: FindingRecord) => {
@@ -888,17 +996,23 @@ async function checkedRecheckJob(input: {
     const pool = open.filter((record) => record.raisedAtSha !== headSha);
     await readImports(pool.map((record) => record.path));
     await readImports([...new Set([...ownChanged.values()].flat())].slice(0, MAX_IMPORT_FILES));
-    picked = rankRechecks(
+    const eligible = rankRechecks(
       pool.filter((record) =>
         claimed(record)
           ? claimFiles(record).length > 0
           : sinceRaised(record).some((path) => related(record.path, path)),
       ),
-      limit,
+      Infinity,
       raisedAt,
       lines,
     );
-    if (picked.length === 0) return undefined;
+    picked = eligible.slice(0, Math.max(0, limit));
+    // Past the limit (NIC-1202): taken first next run.
+    for (const record of eligible.slice(picked.length)) note(record, { reason: "recheck_limit" });
+    if (picked.length === 0) {
+      leftAt(noRelatedChange);
+      return undefined;
+    }
   }
   // What `changed` is measured from: the last review, or on a full review the oldest chosen
   // finding's commit.
@@ -908,8 +1022,10 @@ async function checkedRecheckJob(input: {
   } else if (!noSince) {
     changedFrom = input.sinceSha;
   }
+  const unreadable: FindingBlocker = { reason: "not_rechecked", detail: "unreadable" };
   if (picked !== undefined && changedFrom === undefined) {
     input.log("findings not rechecked: no commit to measure the change from", { mode });
+    leftAt(unreadable);
     return undefined;
   }
   let changed: string[] = [];
@@ -921,22 +1037,39 @@ async function checkedRecheckJob(input: {
         mode,
         error: error instanceof Error ? error.message : String(error),
       });
+      leftAt(unreadable);
       return undefined;
     }
   }
   // Only what the commits may have fixed is rechecked: nothing changed, nothing to recheck (a
-  // claimed one goes by what changed since it was raised).
+  // claimed one goes by what changed since it was raised, as does one the limit kept out last
+  // run, NIC-1202).
   const claimToCheck = (record: FindingRecord) => claimed(record) && claimFiles(record).length > 0;
-  if (changed.length === 0 && !open.some(claimToCheck)) {
+  const waitedToCheck = (record: FindingRecord) => waitedFiles(record).length > 0;
+  if (changed.length === 0 && !open.some(claimToCheck) && !open.some(waitedToCheck)) {
+    leftAt(noRelatedChange);
     return undefined;
   }
   // Imports at head, of the findings' files and the changed ones.
   await readImports(open.map((record) => record.path));
   await readImports(changed.slice(0, MAX_IMPORT_FILES));
-  const selected =
-    picked ??
-    selectRechecks(open, changed, imports, limit, raisedAt, lines, { layout, claimFiles });
-  if (selected.length === 0) return undefined;
+  let selected = picked;
+  if (selected === undefined) {
+    const eligible = selectRechecks(open, changed, imports, Infinity, raisedAt, lines, {
+      layout,
+      claimFiles,
+      waitedFiles,
+    });
+    selected = eligible.slice(0, Math.max(0, limit));
+    // Past the limit (NIC-1202): taken first next run.
+    for (const record of eligible.slice(selected.length)) {
+      note(record, { reason: "recheck_limit" });
+    }
+  }
+  if (selected.length === 0) {
+    leftAt(noRelatedChange);
+    return undefined;
+  }
   // The PR's merge base today: for old-side excerpts, and for claimed findings checked against it.
   let mergeBase: Promise<string | undefined> | undefined;
   const todaysMergeBase = () => {
@@ -957,6 +1090,9 @@ async function checkedRecheckJob(input: {
     const from = fromMergeBase.has(record.id) ? await todaysMergeBase() : record.raisedAtSha;
     if (from !== undefined) claimFrom.set(record.id, from);
   }
+  // One the limit kept out last run (NIC-1202) gets its own diff too, from where it was raised,
+  // when that holds a related change: the change it waited with may predate the last review.
+  for (const record of selected.filter(waitedToCheck)) claimFrom.set(record.id, record.raisedAtSha);
   // A claim with no commit to start its diff from (its merge base can't be read) isn't checked
   // this run: shown no diff, nothing could close it fairly. It stays, unmarked, for a run that can.
   const chosen = selected.filter((record) => !claimed(record) || claimFrom.has(record.id));
@@ -964,12 +1100,21 @@ async function checkedRecheckJob(input: {
     input.log("fix claims wait: the merge base their diff starts at can't be read", {
       findingIds: selected.filter((record) => !chosen.includes(record)).map((r) => r.id),
     });
+    for (const record of selected) {
+      if (!chosen.includes(record)) {
+        note(record, { reason: "claim_unverifiable", detail: "merge_base_unread" });
+      }
+    }
   }
+  leftAt(noRelatedChange);
   if (chosen.length === 0) return undefined;
   const claimedChosen = chosen.filter(claimed);
+  // Unclaimed ones with a diff of their own: those the limit kept out last run (NIC-1202).
+  const waitedChosen = chosen.filter((record) => !claimed(record) && claimFrom.has(record.id));
   const sinceSha = changedFrom ?? claimFrom.values().next().value;
   if (sinceSha === undefined) {
     input.log("findings not rechecked: no commit to measure the change from", { mode });
+    for (const record of chosen) note(record, unreadable);
     return undefined;
   }
   // The changed files a finding's fix could be in: since the last review on an incremental
@@ -982,6 +1127,7 @@ async function checkedRecheckJob(input: {
   // (`fixedByRecheck`).
   const relatedOf = (record: FindingRecord) => {
     if (claimed(record)) return claimFiles(record);
+    if (waitedChosen.includes(record)) return waitedFiles(record);
     let from: readonly string[] = changed;
     if (picked !== undefined && inHistory.get(record.raisedAtSha) === true) {
       from = sinceRaised(record);
@@ -1041,6 +1187,14 @@ async function checkedRecheckJob(input: {
     for (const path of claimFiles(record)) {
       want(section, path, related(record.path, path) ? 1 : 2);
     }
+  }
+  // A waited one's own section (NIC-1202): its file and the related files changed since raised.
+  for (const record of waitedChosen) {
+    const from = claimFrom.get(record.id);
+    if (from === undefined) continue;
+    const section = inMain(from) ? "main" : from;
+    if (sinceRaised(record).includes(record.path)) want(section, record.path, 0);
+    for (const path of waitedFiles(record)) want(section, path, 1);
   }
   const order = wanted.map((w, i) => ({ ...w, i })).sort((a, b) => a.rank - b.rank || a.i - b.i);
   const read = new Map<string, Map<string, string>>();
@@ -1178,7 +1332,7 @@ async function checkedRecheckJob(input: {
   // main diff for the code.
   // Only those with a commit to start from: one checked against a merge base that can't be read
   // has no diff of its own.
-  const sectioned = claimedChosen.flatMap((record) => {
+  const sectioned = [...claimedChosen, ...waitedChosen].flatMap((record) => {
     const from = claimFrom.get(record.id);
     const id = idOf.get(record.id);
     return from === undefined || id === undefined ? [] : [{ record, from, id }];
@@ -1529,6 +1683,78 @@ export function recheckOutcome(
     { mode, reviewed, unreviewed },
   );
   return { fixes, settledClaims, checkedClaims };
+}
+
+/**
+ * Why each of the recheck's targets that stays open can't close yet (NIC-1202), by finding ID,
+ * from the same rules `recheckOutcome` closes by. Pure. `verdicts` undefined: the batch gave none
+ * (it failed or timed out). A target `closed` (the recheck's fixes, or closed some other way)
+ * gets none.
+ */
+export function recheckBlockers(
+  job: Pick<RecheckJob, "targets">,
+  verdicts: readonly Verdict[] | undefined,
+  context: {
+    reraised: ReadonlySet<string>;
+    closed: ReadonlySet<string>;
+    /** The files the plan skipped. */
+    skipped: ReadonlySet<string>;
+  },
+): Map<string, FindingBlocker> {
+  const { reraised, closed, skipped } = context;
+  const byId = new Map<string, Verdict>();
+  for (const verdict of verdicts ?? []) if (!byId.has(verdict.id)) byId.set(verdict.id, verdict);
+  const blockers = new Map<string, FindingBlocker>();
+  for (const target of job.targets) {
+    if (closed.has(target.findingId)) continue;
+    // As `recheckOutcome` reads it: a skipped file is never where a fix is named.
+    const entry =
+      target.related === undefined
+        ? target
+        : { ...target, related: target.related.filter((path) => !skipped.has(path)) };
+    const verdict = byId.get(entry.id);
+    const set = (blocker: FindingBlocker) => blockers.set(entry.findingId, blocker);
+    if (reraised.has(entry.fingerprint)) set({ reason: "still_present", detail: "reraised" });
+    else if (verdict === undefined) set({ reason: "recheck_failed" });
+    else if (verdict.confirmed) set({ reason: "still_present", detail: "recheck" });
+    else if (entry.claimHeldAt !== undefined) {
+      set({ reason: "claim_unverifiable", detail: "commit_not_in_history" });
+    } else {
+      set(goneButOpen(entry, verdict.reason, skipped));
+    }
+  }
+  return blockers;
+}
+
+/**
+ * Why a target the recheck says is gone stays open (NIC-1202): the fix it needed named, or the
+ * file it needed read. In the order `fixedByRecheck` and `claimFixCounts` ask.
+ */
+function goneButOpen(
+  entry: RecheckEntry,
+  reason: string,
+  skipped: ReadonlySet<string>,
+): FindingBlocker {
+  const named = namesRelatedFile(reason, entry.related ?? []);
+  const claim = entry.fixClaimedAt !== undefined;
+  if (claim && entry.historyUnread === true && !named) {
+    return { reason: "claim_unverifiable", detail: "history_unread" };
+  }
+  if (!named) {
+    if (isProtectedCategory(entry.ruleCategory))
+      return { reason: "fix_not_named", detail: "protected" };
+    if (claim && entry.oldSide === true) return { reason: "fix_not_named", detail: "old_side" };
+    if (claim && entry.fromMergeBase === true) {
+      return { reason: "fix_not_named", detail: "merge_base" };
+    }
+    if (claim && !ownFileChanged(entry)) return { reason: "fix_not_named", detail: "claim" };
+  }
+  // Its own file is one the review skips (generated, a lockfile, vendored): the review's silence
+  // says nothing there, so only a claim closes it, on a named fix.
+  if (!claim && skipped.has(entry.path)) {
+    return { reason: "fix_not_reviewed", detail: "skipped" };
+  }
+  return { reason: "fix_not_reviewed" };
 }
 
 /** What the post step decided about the run's recheck, saved once so a retry writes the same. */

@@ -9,6 +9,7 @@ import {
   agentFindingSchema,
   agentFindingsMarkdown,
   agentRunSchema,
+  blockerText,
   countsNote,
   decisionCounts,
   decisionLine,
@@ -224,8 +225,15 @@ function formatText(
       finding.path === undefined
         ? ""
         : ` ${plainLine(finding.path)}${finding.line === undefined ? "" : `:${finding.line}`}`;
-    const claimed = finding.fixClaimedAt === undefined ? "" : " (fixed: waiting for recheck)";
-    return `${plainLine(finding.id)}  ${finding.severity}${where}  ${plainLine(finding.title)}${claimed}`;
+    // With a reason (NIC-1202), it says what a claim waits for; without, it waits for a recheck.
+    const claimed =
+      finding.fixClaimedAt === undefined || finding.blocker !== undefined
+        ? ""
+        : " (fixed: waiting for recheck)";
+    const head = `${plainLine(finding.id)}  ${finding.severity}${where}  ${plainLine(finding.title)}${claimed}`;
+    if (finding.blocker === undefined) return head;
+    const { why, unblock } = blockerText(finding.blocker);
+    return `${head}\n    Still open: ${why}\n    Who can unblock it: ${unblock}`;
   });
   return `${head}${lines.join("\n")}\n`;
 }

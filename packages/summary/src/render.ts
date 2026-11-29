@@ -1,4 +1,11 @@
-import { SEVERITIES, severityRank, type Finding, type Severity } from "@lgtmoose/core";
+import {
+  SEVERITIES,
+  blockerText,
+  severityRank,
+  type Finding,
+  type FindingBlocker,
+  type Severity,
+} from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
 import type { Plan, ReadingDepth, SkipReason, SkippedFile } from "@lgtmoose/planner";
 import { clip, inline, link, paragraphs } from "./markdown.js";
@@ -108,6 +115,12 @@ export interface SummaryInput {
    * (NIC-1141): never posted, so they no longer count. The note asks for a full review.
    */
   shadowRetired?: number;
+  /**
+   * Why each of `findings` can't close yet (NIC-1202), by the finding: the list gets a column
+   * saying so, and who can unblock it. One without (another reviewer's) shows a dash. Left out,
+   * or empty: no column.
+   */
+  blockers?: ReadonlyMap<Finding, FindingBlocker>;
 }
 
 /** A GitHub App slug: what `commandHandle` must look like to be shown as code. */
@@ -394,7 +407,21 @@ function renderStatus(input: SummaryInput): string {
   return lines.join("\n");
 }
 
-function renderFindings(findings: readonly Finding[], rows: number): string | undefined {
+/**
+ * Why a finding can't close yet and who can unblock it (NIC-1202), for its row: our own words
+ * (`blockerText`), not PR text, so code spans stay; only a pipe could break the table.
+ */
+function blockerCell(blocker: FindingBlocker | undefined): string {
+  if (blocker === undefined) return "—";
+  const { why, unblock } = blockerText(blocker);
+  return `${why} ${unblock}`.replaceAll("|", "\\|");
+}
+
+function renderFindings(
+  findings: readonly Finding[],
+  rows: number,
+  blockers: ReadonlyMap<Finding, FindingBlocker> | undefined,
+): string | undefined {
   if (findings.length === 0 || rows === 0) return undefined;
   const sorted = [...findings].sort(
     (a, b) =>
@@ -402,7 +429,14 @@ function renderFindings(findings: readonly Finding[], rows: number): string | un
       byPath(a.path, b.path) ||
       a.line - b.line,
   );
-  const lines = ["### Open findings", "", "| Severity | Where | Finding |", "| --- | --- | --- |"];
+  // A column for why each is still open, only when the run worked that out.
+  const why = blockers !== undefined && blockers.size > 0;
+  const lines = [
+    "### Open findings",
+    "",
+    why ? "| Severity | Where | Finding | Still open because |" : "| Severity | Where | Finding |",
+    why ? "| --- | --- | --- | --- |" : "| --- | --- | --- |",
+  ];
   for (const finding of sorted.slice(0, rows)) {
     const range =
       finding.start_line === undefined || finding.start_line === finding.line
@@ -410,7 +444,7 @@ function renderFindings(findings: readonly Finding[], rows: number): string | un
         : `${finding.start_line}\\-${finding.line}`;
     const where = `${inline(finding.path)}:${range}`;
     lines.push(
-      `| ${SEVERITY_TEXT[finding.severity]} | ${where} | ${inline(clip(finding.title, 200))} |`,
+      `| ${SEVERITY_TEXT[finding.severity]} | ${where} | ${inline(clip(finding.title, 200))} |${why ? ` ${blockerCell(blockers.get(finding))} |` : ""}`,
     );
   }
   if (sorted.length > rows) lines.push("", `…and ${count(sorted.length - rows, "more finding")}.`);
@@ -570,7 +604,7 @@ function renderAt(
   for (const notice of input.notices ?? []) sections.push(`_${inline(clip(notice, 300))}_`);
   const retired = renderShadowRetired(input.shadowRetired, input.commandHandle);
   if (retired !== undefined) sections.push(retired);
-  const findings = renderFindings(input.findings, detail.findingRows);
+  const findings = renderFindings(input.findings, detail.findingRows, input.blockers);
   if (findings !== undefined) sections.push(findings);
   if (input.tickets !== undefined) sections.push(renderTickets(input.tickets));
   const learnings = renderLearningsApplied(input.learningsApplied ?? []);

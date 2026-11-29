@@ -1,4 +1,4 @@
-import type { ReviewJob, Severity } from "@lgtmoose/core";
+import type { FindingBlocker, ReviewJob, Severity } from "@lgtmoose/core";
 import {
   approveLearning,
   forgetLearning,
@@ -29,6 +29,7 @@ import {
   type DeclineSource,
 } from "./author-decline.js";
 import {
+  authorDeclineDetail,
   authorNeverClears,
   authorWithoutWriteAccess,
   resolutionHeld,
@@ -180,6 +181,12 @@ export interface ConversationStore {
    * when it wasn't open or outdated any more.
    */
   decline(findingId: string, login: string, commentId: number): Promise<boolean>;
+  /**
+   * Records that the PR's author's `ignore` didn't count (NIC-1202) as the open finding's reason
+   * it can't close yet: it needs someone else's decline. Optional: without it, the next run
+   * doesn't know.
+   */
+  heldDecline?(findingId: string, blocker: FindingBlocker): Promise<void>;
   /**
    * The reply that last declined or disputed the finding, as the reply judge stored it
    * (redacted; untrusted), for `remember` (NIC-1081). Undefined when there's none on record.
@@ -672,6 +679,18 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
         },
   );
   if (held !== undefined) {
+    // The PR's author's: the finding's reason it can't close yet (NIC-1202). Never fails `ignore`.
+    const detail = authorDeclineDetail(finding.ruleCategory, held);
+    if (detail !== undefined) {
+      await context.deps.store
+        .heldDecline?.(finding.id, { reason: "needs_other_decline", detail })
+        .catch((error: unknown) =>
+          context.deps.log("held decline not recorded", {
+            findingId: finding.id,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+    }
     return {
       ok: false,
       reply: ignoreHeldReply(held, finding.ruleCategory, check),

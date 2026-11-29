@@ -86,12 +86,19 @@ export function findingsQuery(repo: string | undefined, pr: number | undefined):
   return pr === undefined ? query : `${query}&pr=${pr}`;
 }
 
-/** What a finding's answer is, if it has one, such as "Fixed: waiting for recheck by octocat". */
+/**
+ * What a finding's answer is, if it has one, such as "Fixed: waiting for recheck by octocat".
+ * Once a run has given its reason it can't close yet (NIC-1202), that says what it waits for.
+ */
 export function answerState(finding: {
   fixClaimedAt?: string | undefined;
   fixClaimedBy?: string | undefined;
+  blocker?: unknown;
 }): string | undefined {
   if (finding.fixClaimedAt === undefined) return undefined;
+  if (finding.blocker !== undefined) {
+    return finding.fixClaimedBy === undefined ? "Marked fixed" : `Fixed by ${finding.fixClaimedBy}`;
+  }
   return finding.fixClaimedBy === undefined
     ? "Fixed: waiting for recheck"
     : `Fixed: waiting for recheck by ${finding.fixClaimedBy}`;

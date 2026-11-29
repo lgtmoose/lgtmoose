@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AgentFinding, RunDecision } from "./agent-markdown.js";
+import { BLOCKER_REASONS } from "./finding-blocker.js";
 
 /**
  * A pull request's open findings as the findings API returns them (NIC-1140), and answers to
@@ -8,7 +9,16 @@ import type { AgentFinding, RunDecision } from "./agent-markdown.js";
  */
 
 export {
+  BLOCKER_DETAILS,
+  BLOCKER_REASONS,
   agentFindingsMarkdown,
+  blockerLine,
+  blockerText,
+  isBlockerReason,
+  readBlocker,
+  type BlockerReason,
+  type BlockerText,
+  type FindingBlocker,
   countsNote,
   decisionCounts,
   decisionLine,
@@ -63,6 +73,20 @@ export const agentFindingSchema = z.object({
   source: z.enum(["self", "bot", "human"]).optional(),
   /** Whether it can be marked fixed: on a line of a file, either side, which a recheck can check. */
   recheckable: z.boolean().optional(),
+  /**
+   * Why it can't close yet, and who can unblock it (NIC-1202). One this version can't read (a
+   * newer reason) is left out, never the finding.
+   */
+  blocker: z
+    .object({
+      reason: z.enum(BLOCKER_REASONS),
+      detail: z
+        .string()
+        .regex(/^[a-z_]{1,40}$/)
+        .optional(),
+    })
+    .optional()
+    .catch(undefined),
 });
 
 // The schema and the plain `AgentFinding` (which the browser bundle uses) must describe the same
