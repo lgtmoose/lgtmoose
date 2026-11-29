@@ -130,10 +130,10 @@ function fakeDeps() {
         return deliveries.has(`${pr(repo, n)} ${deliveryId}`);
       },
       async underWay(executionArn) {
-        // "running" is a run planned to review code; "preparing" one not planned yet, and
-        // "conversation" one only judging replies or answering explains.
+        // "running" is a run planned to review code, "conversation" one planned only to judge
+        // replies or answer explains; "preparing" one not planned yet.
         const status = runs.get(executionArn);
-        return status === "running" || status === "succeeded" || status === "covered";
+        return ["running", "conversation", "succeeded", "covered"].includes(status ?? "");
       },
       async unstopped(repo, n) {
         return [...recorded.values()]
@@ -1029,14 +1029,43 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(f.calls).toContain(`stop ${arn(nameOf(NEW))}`);
   });
 
-  it("runs a command over a run for replies that reviews no code", async () => {
+  it("leaves a run for replies past its prepare to answer: a command is a duplicate kept with it", async () => {
     const f = fakeDeps();
-    f.reviewedHeads.add(OLD);
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.reviewedHeads.add(NEW);
     await dispatch(f.deps, job({ requested: "replies", deliveryId: "r-1", eventAt: T2 }));
+    // Planned conversation-only, or posting: stopping it now could answer a reply twice.
     f.runs.set(arn(nameOf(NEW, "r-1")), "conversation");
     const asked = job({ requested: "review", actor: "lead", deliveryId: "c-r", eventAt: T3 });
-    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "started" });
-    expect(inputOf(f, nameOf(NEW))).toMatchObject({ requested: "review", actor: "lead" });
+    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "duplicate" });
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "r-1"))}`);
+    expect(must(f.recorded.get(arn(nameOf(NEW, "r-1")))).merged).toMatchObject({
+      command: { kind: "review", actor: "lead" },
+    });
+  });
+
+  it("doesn't stop a debouncing push for a push that carries only a run for replies' duty", async () => {
+    const f = fakeDeps();
+    // A run for explain on OLD, and a push to NEW waiting out its debounce.
+    await dispatch(
+      f.deps,
+      job({ requested: "explain", headSha: OLD, eventAt: T1, deliveryId: "x" }),
+    );
+    const base = nameOf(NEW);
+    f.executions.set(base, { input: { ...job(), debounceSeconds: 60 }, status: "RUNNING" });
+    f.recorded.set(arn(base), {
+      executionArn: arn(base),
+      headSha: NEW,
+      eventAt: new Date(T2),
+      pr: "acme/shop#12",
+      stopped: false,
+    });
+    // Another push event for NEW: it inherits the explain's duty, and nothing else.
+    expect(await dispatch(f.deps, job({ eventAt: T3, deliveryId: "d-again" }))).toMatchObject({
+      action: "duplicate",
+    });
+    expect(f.calls).not.toContain(`stop ${arn(base)}`);
   });
 
   it("runs a command asked during a label run's debounce, whatever its gate says later", async () => {

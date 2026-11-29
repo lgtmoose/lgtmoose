@@ -249,10 +249,10 @@ export interface DispatchStore {
    */
   startedFor(repo: string, prNumber: number, deliveryId: string): Promise<boolean>;
   /**
-   * Whether the execution's review run covers its head: running a review of it (not one for
-   * replies kept from the code), or finished having reviewed it (succeeded or covered). One still
-   * queued or not recorded yet waits out its debounce; one superseded (its trigger turned it
-   * away) or failed reviews nothing.
+   * Whether the execution's run is past its prepare: planned (reviewing the head, or only judging
+   * replies and answering explains, which a command stopping it might answer twice), or finished
+   * having reviewed it (succeeded or covered). One still queued, not recorded yet or preparing
+   * may yet be turned away; one superseded (its trigger turned it away) or failed reviews nothing.
    */
   underWay(executionArn: string): Promise<boolean>;
   /** Marks the execution's run superseded, if it has one that hasn't finished. */
@@ -487,7 +487,11 @@ async function review(
     // plain review or a label is done already.
     const { blocked, pushes, running } = await takeable(deps, job, unstopped);
     const full = inherit.carried.command?.kind === "full_review";
-    const mayTake = job.requested === "review" || asksFor(inherit.carried);
+    // A command, or labels, it carries; a run for replies' duty alone doesn't stop a push.
+    const mayTake =
+      job.requested === "review" ||
+      inherit.carried.command !== undefined ||
+      inherit.carried.labels.length > 0;
     if (mayTake && !blocked && (pushes.length > 0 || full)) {
       name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
       // It carries on what the executions it stops asked for (a label's run, say).

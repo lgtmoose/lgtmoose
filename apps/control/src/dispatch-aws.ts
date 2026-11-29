@@ -223,11 +223,11 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           and(
             eq(reviewRuns.executionArn, executionArn),
             // Not `failed`: the failure path (`fail`) marks the run failed and posts nothing after,
-            // so an execution still RUNNING with a failed run is only ending. A running run only
-            // once it's planned to review code: one still preparing may yet be turned away by its
-            // trigger, or kept from the code (a run for replies or `explain` then only judges and
-            // answers, and its post marks it superseded). An empty plan is still a review.
-            sql`(${reviewRuns.status} in ('succeeded', 'covered') or (${reviewRuns.status} = 'running' and ${reviewRuns.reviewsCode} is true))`,
+            // so an execution still RUNNING with a failed run is only ending. A running run once
+            // it's planned: reviewing code (an empty plan still is), or only judging replies and
+            // answering explains, which a command stopping it might then answer twice. One still
+            // preparing may yet be turned away by its trigger: it doesn't count.
+            sql`(${reviewRuns.status} in ('succeeded', 'covered') or (${reviewRuns.status} = 'running' and ${reviewRuns.reviewsCode} is not null))`,
           ),
         )
         .limit(1);
@@ -439,8 +439,12 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
         const raw: unknown = before === undefined ? null : (row?.request ?? null);
         const stored = readRequest(raw);
         let kept: unknown = raw;
+        let dropped: { label: string; source: string }[] = [];
         if (asksFor(request)) {
-          kept = stored === undefined ? request : added(stored, request).carried;
+          const { carried: merged, dropped: left } =
+            stored === undefined ? { carried: request, dropped: [] } : added(stored, request);
+          kept = merged;
+          dropped = left;
         }
         await tx
           .update(pullRequestDispatches)
@@ -452,6 +456,9 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
             updatedAt: now,
           })
           .where(where(repo, number));
+        if (dropped.length > 0) {
+          log("carried labels dropped at the cap", { repo, number, waiting: headSha, dropped });
+        }
         return before;
       });
     },
