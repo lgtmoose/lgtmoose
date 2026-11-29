@@ -111,6 +111,26 @@ describe("drizzleDispatchStore", () => {
     expect(await requestOf()).toEqual(full);
   });
 
+  it("keeps the newer of two labels on an execution recorded again (NIC-1204)", async () => {
+    const at = { executionArn: "arn:el", headSha: "b", eventAt: T1 };
+    const bug = { origin: "label", label: "bug", actor: "dev" } as const;
+    const review = { origin: "label", label: "lgtmoose:review", actor: "dev" } as const;
+    await store.record("acme/shop", 9, { ...at, request: bug });
+    await store.record("acme/shop", 9, { ...at, request: review });
+    expect((await store.unstopped("acme/shop", 9))[0]?.request).toEqual(review);
+  });
+
+  it("remembers every command delivery it handled (NIC-1204)", async () => {
+    await store.advance("acme/shop", 10, T1, false, "a");
+    expect(await store.startedFor("acme/shop", 10, "c-1")).toBe(false);
+    await store.noteDelivery("acme/shop", 10, "c-1");
+    expect(await store.startedFor("acme/shop", 10, "c-1")).toBe(true);
+    for (let n = 0; n < 60; n += 1) await store.noteDelivery("acme/shop", 10, `c-many-${n}`);
+    // The newest ones are kept.
+    expect(await store.startedFor("acme/shop", 10, "c-many-59")).toBe(true);
+    expect(await store.startedFor("acme/shop", 10, "c-1")).toBe(false);
+  });
+
   it("keeps the request an execution's job is (NIC-1204)", async () => {
     const request = { origin: "label", label: "lgtmoose:review", actor: "lead" } as const;
     await store.record("acme/shop", 6, {

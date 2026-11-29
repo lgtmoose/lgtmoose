@@ -57,6 +57,8 @@ function fakeDeps() {
   const executions = new Map<string, { input: WorkflowInput; status: string }>();
   const recorded = new Map<string, DispatchedExecution & { pr: string; stopped: boolean }>();
   const latest = new Map<string, { eventAt: Date; closed: boolean; headSha?: string }>();
+  /** Command deliveries the dispatcher handled, as `${pr} ${deliveryId}`. */
+  const deliveries = new Set<string>();
   /** Run status by execution ARN, as `review_runs` would have it. */
   const runs = new Map<string, string>();
   const reviewedHeads = new Set<string>();
@@ -112,19 +114,25 @@ function fakeDeps() {
         if (known === undefined) {
           recorded.set(execution.executionArn, { ...execution, pr: pr(repo, n), stopped: false });
         } else {
-          // The stronger of the two, the stored one on a tie, as the drizzle store keeps.
-          const kept = strongest([execution.request, known.request]);
+          // The stronger of the two, as the drizzle store keeps: the stored command on a tie, the
+          // newer label.
+          const labels = execution.request?.origin === "label" && known.request?.origin === "label";
+          const kept = labels ? execution.request : strongest([execution.request, known.request]);
           if (kept !== undefined) known.request = kept;
         }
       },
+      async noteDelivery(repo, n, deliveryId) {
+        deliveries.add(`${pr(repo, n)} ${deliveryId}`);
+      },
       async startedFor(repo, n, deliveryId) {
-        return [...recorded.values()].some(
-          (r) => r.pr === pr(repo, n) && r.deliveryId === deliveryId,
+        return (
+          deliveries.has(`${pr(repo, n)} ${deliveryId}`) ||
+          [...recorded.values()].some((r) => r.pr === pr(repo, n) && r.deliveryId === deliveryId)
         );
       },
-      async prepared(executionArn) {
+      async underWay(executionArn) {
         const status = runs.get(executionArn);
-        return status !== undefined && status !== "queued";
+        return status === "running" || status === "succeeded" || status === "covered";
       },
       async unstopped(repo, n) {
         return [...recorded.values()]
@@ -182,6 +190,7 @@ function fakeDeps() {
     executions,
     recorded,
     runs,
+    latest,
     reviewedHeads,
     pausedPrs,
     forwarded,
@@ -745,6 +754,88 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     await dispatch(f.deps, job());
     expect(inputOf(f, nameOf(NEW))).toMatchObject({ requested: "full_review" });
     expect(cleared).toEqual(["acme/shop#12"]);
+  });
+
+  it("remembers a command it handled as a duplicate, so its redelivery stays stale", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job({ headSha: OLD, eventAt: T1, deliveryId: "d-a" }));
+    f.runs.set(arn(nameOf(OLD)), "running");
+    const command = job({
+      requested: "review",
+      actor: "lead",
+      headSha: OLD,
+      eventAt: T1,
+      deliveryId: "c-dup",
+    });
+    expect(await dispatch(f.deps, command)).toMatchObject({ action: "duplicate" });
+    await dispatch(f.deps, job({ eventAt: T2 }));
+    const before = f.executions.size;
+    expect(await dispatch(f.deps, command)).toMatchObject({ action: "stale" });
+    expect(f.executions.size).toBe(before);
+  });
+
+  it("runs a command over a push whose run was turned away (superseded), not under way", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    // on_push: manual: its prepare superseded its run; the execution is still finishing.
+    f.runs.set(arn(nameOf(NEW)), "superseded");
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-s", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
+    expect(f.calls).toContain(`stop ${arn(nameOf(NEW))}`);
+  });
+
+  it("keeps a stale command stale on a PR whose newest event has no head recorded", async () => {
+    const f = fakeDeps();
+    // Recorded before the head was kept with the event.
+    f.latest.set("acme/shop#12", { eventAt: new Date(T2), closed: false });
+    const command = job({ requested: "review", actor: "lead", headSha: OLD, eventAt: T1 });
+    expect(await dispatch(f.deps, command)).toMatchObject({ action: "stale" });
+  });
+
+  it("ends a wait on another head even when the push's own start is a duplicate", async () => {
+    // X was reviewed; a push to Y waits for CI with a plain review asked; a force-push back to X.
+    const f = fakeDeps();
+    await dispatch(f.deps, job({ headSha: NEW, eventAt: T1, deliveryId: "d-x" }));
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.reviewedHeads.add(NEW);
+    const cleared: string[] = [];
+    f.deps.checksWaits = {
+      get: async () => ({
+        headSha: OLD,
+        since: new Date(T1),
+        state: "pending",
+        request: { origin: "command", kind: "review", actor: "lead" },
+      }),
+      clear: async (repo, n) => {
+        cleared.push(`${repo}#${n}`);
+      },
+    };
+    const back = job({ headSha: NEW, eventAt: T3, deliveryId: "d-back" });
+    // X is reviewed: the plain review it carries is done, and nothing starts.
+    expect(await dispatch(f.deps, back)).toMatchObject({ action: "duplicate" });
+    expect(cleared).toEqual(["acme/shop#12"]);
+  });
+
+  it("starts no second review for a carried full review while one runs for the head", async () => {
+    const f = fakeDeps();
+    // A review of NEW is under way (its run started)...
+    await dispatch(f.deps, job({ eventAt: T2 }));
+    f.runs.set(arn(nameOf(NEW)), "running");
+    // ...and a full review asked on OLD before it still runs.
+    const fullName = nameOf(OLD, "c-f");
+    const full = job({ requested: "full_review", actor: "lead", headSha: OLD, eventAt: T1 });
+    f.executions.set(fullName, { input: { ...full, debounceSeconds: 0 }, status: "RUNNING" });
+    f.recorded.set(arn(fullName), {
+      executionArn: arn(fullName),
+      headSha: OLD,
+      eventAt: new Date(T1),
+      request: { origin: "command", kind: "full_review", actor: "lead" },
+      pr: "acme/shop#12",
+      stopped: false,
+    });
+    const push = job({ eventAt: T3, deliveryId: "d-again" });
+    expect(await dispatch(f.deps, push)).toMatchObject({ action: "duplicate" });
+    expect(f.executions.has(nameOf(NEW, "d-again"))).toBe(false);
   });
 
   it("carries it on across two pushes, the strongest when several are stopped", async () => {

@@ -1,5 +1,5 @@
 {
-  "id": "06965121-db1d-4cfb-9e7d-1e78c9455874",
+  "id": "07cffcb5-48d4-4a1a-8545-60b3f64115c1",
   "prevId": "d772d1bf-3c20-4ad8-ad57-0408991d18ed",
   "version": "7",
   "dialect": "postgresql",
@@ -1949,6 +1949,12 @@
         "last_event_head": {
           "name": "last_event_head",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "command_deliveries": {
+          "name": "command_deliveries",
+          "type": "text[]",
           "primaryKey": false,
           "notNull": false
         },

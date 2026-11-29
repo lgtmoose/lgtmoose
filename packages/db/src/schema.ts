@@ -532,6 +532,11 @@ export const pullRequestDispatches = pgTable(
      * the dispatcher after it runs on this head.
      */
     lastEventHead: text("last_event_head"),
+    /**
+     * The delivery IDs of the newest commands the dispatcher handled for the PR (NIC-1204), at
+     * most 50: a redelivered command that reaches it after a newer event stays stale.
+     */
+    commandDeliveries: text("command_deliveries").array(),
     /** Set while the newest event closed the PR. */
     closedAt: timestamp("closed_at", { withTimezone: true }),
     /**

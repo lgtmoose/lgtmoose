@@ -9,7 +9,7 @@ import {
   pullRequests,
   reviewRuns,
 } from "@lgtmoose/db";
-import { and, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import { reviewRequestSchema, type ReviewRequest } from "./job.js";
 import type { Db } from "./database.js";
 import { describeStatus, errorName } from "./sfn.js";
@@ -152,17 +152,45 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         .insert(dispatchedExecutions)
         .values({ repo: lower(repo), number, ...execution })
         // Recorded again (a job whose start is a duplicate of it): the stronger of the request
-        // stored and the job's stays on the row (NIC-1204), the stored one on a tie, so a push that
-        // stops the execution carries it. Nothing else changes.
+        // stored and the job's stays on the row (NIC-1204), so a push that stops the execution
+        // carries it. Of two commands as strong the stored one stays; of two labels the newer.
+        // Nothing else changes.
         .onConflictDoUpdate({
           target: dispatchedExecutions.executionArn,
           set: {
-            request: sql`case when ${requestRank(sql`excluded.request`)} > ${requestRank(sql`${dispatchedExecutions.request}`)} then excluded.request else ${dispatchedExecutions.request} end`,
+            request: sql`case when ${requestRank(sql`excluded.request`)} > ${requestRank(sql`${dispatchedExecutions.request}`)} or (${requestRank(sql`excluded.request`)} = 1 and ${requestRank(sql`${dispatchedExecutions.request}`)} = 1) then excluded.request else ${dispatchedExecutions.request} end`,
             deliveryId: sql`coalesce(${dispatchedExecutions.deliveryId}, excluded.delivery_id)`,
           },
         });
     },
+    async noteDelivery(repo, number, deliveryId) {
+      const deliveries = pullRequestDispatches.commandDeliveries;
+      await db
+        .update(pullRequestDispatches)
+        // The newest 50: appended, then cut from the front.
+        .set({
+          commandDeliveries: sql`(array_append(coalesce(${deliveries}, '{}'::text[]), ${deliveryId}::text))[greatest(1, coalesce(cardinality(${deliveries}), 0) + 1 - 49):]`,
+        })
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, lower(repo)),
+            eq(pullRequestDispatches.number, number),
+          ),
+        );
+    },
     async startedFor(repo, number, deliveryId) {
+      const [noted] = await db
+        .select({ number: pullRequestDispatches.number })
+        .from(pullRequestDispatches)
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, lower(repo)),
+            eq(pullRequestDispatches.number, number),
+            sql`${deliveryId}::text = any(${pullRequestDispatches.commandDeliveries})`,
+          ),
+        )
+        .limit(1);
+      if (noted !== undefined) return true;
       const [row] = await db
         .select({ arn: dispatchedExecutions.executionArn })
         .from(dispatchedExecutions)
@@ -176,11 +204,16 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         .limit(1);
       return row !== undefined;
     },
-    async prepared(executionArn) {
+    async underWay(executionArn) {
       const [row] = await db
         .select({ id: reviewRuns.id })
         .from(reviewRuns)
-        .where(and(eq(reviewRuns.executionArn, executionArn), ne(reviewRuns.status, "queued")))
+        .where(
+          and(
+            eq(reviewRuns.executionArn, executionArn),
+            inArray(reviewRuns.status, ["running", "succeeded", "covered"]),
+          ),
+        )
         .limit(1);
       return row !== undefined;
     },

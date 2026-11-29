@@ -223,13 +223,19 @@ export interface DispatchStore {
   record(repo: string, prNumber: number, execution: DispatchedExecution): Promise<void>;
   /** The PR's executions that haven't been stopped. */
   unstopped(repo: string, prNumber: number): Promise<DispatchedExecution[]>;
-  /** Whether an execution was ever recorded for the PR from this delivery (NIC-1204). */
+  /** Notes that the dispatcher handled this command delivery for the PR (NIC-1204). */
+  noteDelivery(repo: string, prNumber: number, deliveryId: string): Promise<void>;
+  /**
+   * Whether the dispatcher handled this delivery for the PR before (NIC-1204): a command it noted,
+   * or an execution recorded from it.
+   */
   startedFor(repo: string, prNumber: number, deliveryId: string): Promise<boolean>;
   /**
-   * Whether the execution's review run has started (it's past its debounce): a run that's
-   * preparing, reviewing or done, not one still queued or not yet recorded.
+   * Whether the execution's review run covers its head: running, or finished having reviewed it
+   * (succeeded or covered). One still queued or not recorded yet waits out its debounce; one
+   * superseded (its trigger turned it away) or failed reviews nothing.
    */
-  prepared(executionArn: string): Promise<boolean>;
+  underWay(executionArn: string): Promise<boolean>;
   /** Marks the execution's run superseded, if it has one that hasn't finished. */
   supersedeRun(executionArn: string): Promise<void>;
   /** Marks the execution stopped, so later jobs leave it alone. */
@@ -415,6 +421,10 @@ async function review(
     return { action: "ignored", reason: "a bot's label on a reviewed head" };
   }
   await deps.store.advance(job.repo, job.prNumber, eventAt, false, job.headSha);
+  // A command handled once is never run again for a redelivery, however stale (NIC-1204).
+  if (job.requested === "review" || job.requested === "full_review") {
+    await deps.store.noteDelivery(job.repo, job.prNumber, job.deliveryId);
+  }
   if (!runsWhenPaused(job) && (await deps.store.paused(job.repo, job.prNumber))) {
     return { action: "paused" };
   }
@@ -448,26 +458,26 @@ async function review(
     ({ started, executionArn } = await startExecution(deps, run, name, eventAt, job));
     action = "retried";
   }
-  // A command for a head whose only running execution is a plain push's (waiting out its
-  // debounce, say): it runs as asked, and the push's execution goes (NIC-1204).
-  const pushes =
-    !started && job.requested === "review" ? await plainRunning(deps, job, unstopped) : [];
-  if (pushes.length > 0) {
-    name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
-    ({ started, executionArn } = await startExecution(deps, run, name, eventAt, job));
-    action = "retried";
-    if (started) await stopAll(deps, pushes, `Superseded by a requested review of ${job.headSha}.`);
+  // Its start a duplicate, a command, or a push carrying a request, may still run as asked
+  // (NIC-1204). Not over a run of the head that's under way or a request itself: that's its
+  // review, and the request stays on its record for a push that stops it. Over a plain push's
+  // execution still waiting out its debounce, it runs and stops that. With nothing running (the
+  // head was reviewed), a carried full review runs; a plain review or a label is done already.
+  if (!started && (job.requested === "review" || carried.request !== undefined)) {
+    const { blocked, pushes } = await takeable(deps, job, unstopped);
+    const full = carried.request?.origin === "command" && carried.request.kind === "full_review";
+    if (!blocked && (pushes.length > 0 || full)) {
+      name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
+      ({ started, executionArn } = await startExecution(deps, run, name, eventAt, job));
+      action = "retried";
+      if (started) {
+        await stopAll(deps, pushes, `Superseded by a requested review of ${job.headSha}.`);
+      }
+    }
   }
-  // A full review it carries runs as asked even when its own start was a duplicate: a force-push
-  // back to a head already reviewed, say. A plain review or a label is done on a reviewed head.
-  if (!started && carried.request?.origin === "command" && carried.request.kind === "full_review") {
-    name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
-    ({ started, executionArn } = await startExecution(deps, run, name, eventAt, job));
-    action = "retried";
-  }
-  // A wait for CI on another head is over once this push's run starts: its request, if it was
-  // the strongest, is carried by that run, and the new head's run waits, if it must.
-  if (started && carried.waitElsewhere) await deps.checksWaits?.clear?.(job.repo, job.prNumber);
+  // A wait for CI on another head is over once a push supersedes it, started or not: its
+  // request, if it was the strongest, is carried by this push (NIC-1204).
+  if (carried.waitElsewhere) await deps.checksWaits?.clear?.(job.repo, job.prNumber);
   // This job is the PR's newest, so what older jobs started for other heads can go, duplicate
   // or not. Those for this head (this one, or a retry still running) are its review.
   const stopped = await stopOlder(deps, unstopped, `Superseded by ${job.headSha}.`, eventAt, {
@@ -498,11 +508,11 @@ async function fullReview(
   });
   // A running execution for the head is its review under way, unless they're all plain pushes'
   // (waiting out their debounce, say): then the full review runs as asked, and they go.
-  const pushes =
-    job.requested === "full_review" ? await plainRunning(deps, job, unstopped, name) : [];
-  if (statuses.includes("RUNNING") && pushes.length === 0) {
-    return { action: "duplicate", name, stopped };
-  }
+  const { blocked, pushes } =
+    job.requested === "full_review"
+      ? await takeable(deps, job, unstopped, name)
+      : { blocked: statuses.includes("RUNNING"), pushes: [] };
+  if (blocked) return { action: "duplicate", name, stopped };
   const { started, executionArn } = await startExecution(deps, job, name, eventAt);
   if (started && pushes.length > 0) {
     await stopAll(deps, pushes, `Superseded by a requested full review of ${job.headSha}.`);
@@ -513,16 +523,17 @@ async function fullReview(
 }
 
 /**
- * The running executions for the job's head, if every one is a plain push's still waiting out
- * its debounce (none is a request, none has started its run, NIC-1204): a command for the head
- * runs anyway, and stops them. Empty otherwise.
+ * The running executions for the job's head (but `except`), as a requested review sees them
+ * (NIC-1204). `blocked` when one is a request, or its run is under way (`underWay`): that's the
+ * head's review. Otherwise `pushes` are plain pushes' executions still waiting out their debounce
+ * (or whose run was turned away), for a requested review to stop.
  */
-async function plainRunning(
+async function takeable(
   deps: DispatchDeps,
   job: StartJob,
   unstopped: readonly DispatchedExecution[],
   except?: string,
-): Promise<DispatchedExecution[]> {
+): Promise<{ blocked: boolean; pushes: DispatchedExecution[] }> {
   const sameHead = unstopped.filter(
     (execution) =>
       execution.headSha === job.headSha &&
@@ -532,13 +543,15 @@ async function plainRunning(
     sameHead.map((execution) => deps.executions.status(execution.executionArn)),
   );
   const running = sameHead.filter((_, index) => statuses[index] === "RUNNING");
-  if (running.some((execution) => execution.request !== undefined)) return [];
-  // Only while they wait out their debounce: a push review under way is left to finish, and the
-  // command is a duplicate of it.
-  const started = await Promise.all(
-    running.map((execution) => deps.store.prepared(execution.executionArn)),
+  if (running.some((execution) => execution.request !== undefined)) {
+    return { blocked: true, pushes: [] };
+  }
+  const covering = await Promise.all(
+    running.map((execution) => deps.store.underWay(execution.executionArn)),
   );
-  return started.some(Boolean) ? [] : running;
+  return covering.some(Boolean)
+    ? { blocked: true, pushes: [] }
+    : { blocked: false, pushes: running };
 }
 
 /** Stops `executions`, as `stopOlder` does: each run marked superseded first. */
@@ -752,23 +765,23 @@ export async function dispatch(
     if (at < last || (at === last && latest.closed && job.kind !== "pr_closed")) {
       // A command takes a trip through the conversation queue (reading the comment on GitHub),
       // so a push made just after it is often dispatched first. It's still asked for (NIC-1204):
-      // it runs on the PR's newest head, ordered with the newest event.
-      // A redelivery of a command that ran already is stale as before.
+      // it runs on the head of the PR's newest event, ordered with that event. A redelivery of a
+      // command handled already stays stale, and so does one on a PR whose newest event was
+      // recorded before its head was kept with it.
+      const headSha = latest.headSha;
       if (
         (job.requested === "review" || job.requested === "full_review") &&
         !latest.closed &&
+        headSha !== undefined &&
         !(await deps.store.startedFor(job.repo, job.prNumber, job.deliveryId))
       ) {
-        const headSha = latest.headSha ?? job.headSha;
-        if (headSha !== undefined) {
-          deps.log("a command older than the PR's newest event, run on its newest head", {
-            repo: job.repo,
-            prNumber: job.prNumber,
-            headSha,
-          });
-          const ordered = { ...job, headSha, eventAt: latest.eventAt.toISOString() };
-          return review(deps, ordered, latest.eventAt);
-        }
+        deps.log("a command older than the PR's newest event, run on its newest head", {
+          repo: job.repo,
+          prNumber: job.prNumber,
+          headSha,
+        });
+        const ordered = { ...job, headSha, eventAt: latest.eventAt.toISOString() };
+        return review(deps, ordered, latest.eventAt);
       }
       return {
         action: "stale",
