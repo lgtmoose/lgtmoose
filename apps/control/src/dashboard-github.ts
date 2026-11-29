@@ -54,6 +54,25 @@ export interface DashboardGitHub {
    * restriction) is thrown, with GitHub's message.
    */
   membership(token: string, org: string): Promise<"member" | "none" | "unreadable">;
+  /**
+   * The PR's base branch and the repository's default branch, read now with the person's token
+   * (NIC-1203). Optional: without it, the author exception isn't available.
+   */
+  pullBase?(
+    token: string,
+    repo: string,
+    number: number,
+  ): Promise<{ baseRef: string; defaultBranch: string }>;
+  /**
+   * The commit `branch` points at now, from `git/ref/heads/<branch>` (never a tag of the same
+   * name), with the person's token (NIC-1203).
+   */
+  branchTip?(token: string, repo: string, branch: string): Promise<string>;
+  /**
+   * The repo config at commit `sha`, with the person's token: undefined when there's none.
+   * Parsed by the caller. Any other refusal throws a `DashboardGitHubError` with its status.
+   */
+  configAt?(token: string, repo: string, sha: string): Promise<string | undefined>;
 }
 
 /** What a token may do on a repository (see `DashboardGitHub.repoAccess`). */
@@ -160,6 +179,14 @@ function hasOrgScope(scopes: string): boolean {
 }
 
 const messageReply = z.object({ message: z.string() });
+/** A pull request's base, and its repository's default branch (NIC-1203). */
+const pullBaseReply = z.object({
+  base: z.object({ ref: z.string(), repo: z.object({ default_branch: z.string() }) }),
+});
+/** A git ref: the commit it points at. */
+const refReply = z.object({ object: z.object({ sha: z.string() }) });
+/** One file from the contents API. */
+const contentReply = z.object({ content: z.string(), encoding: z.string() });
 
 const PAGE = 100;
 
@@ -294,6 +321,45 @@ export function githubDashboard(
       }
       const reply = membershipReply.safeParse(await response.json());
       return reply.success && reply.data.state === "active" ? "member" : "none";
+    },
+    async pullBase(token, repo, number) {
+      const [owner = "", name = ""] = repo.split("/");
+      const what = "reading a pull request";
+      const response = await get(
+        token,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}`,
+        what,
+      );
+      if (!response.ok) throw new DashboardGitHubError(what, response.status);
+      const pull = pullBaseReply.parse(await response.json());
+      return { baseRef: pull.base.ref, defaultBranch: pull.base.repo.default_branch };
+    },
+    async branchTip(token, repo, branch) {
+      const [owner = "", name = ""] = repo.split("/");
+      const what = "reading the default branch";
+      const encoded = branch.split("/").map(encodeURIComponent).join("/");
+      const response = await get(
+        token,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/git/ref/heads/${encoded}`,
+        what,
+      );
+      if (!response.ok) throw new DashboardGitHubError(what, response.status);
+      return refReply.parse(await response.json()).object.sha;
+    },
+    async configAt(token, repo, sha) {
+      const [owner = "", name = ""] = repo.split("/");
+      const what = "reading the repo config";
+      const response = await get(
+        token,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/.lgtmoose.yaml?ref=${encodeURIComponent(sha)}`,
+        what,
+      );
+      if (response.status === 404) return undefined;
+      // Any other refusal says why, by its status, before anything is parsed.
+      if (!response.ok) throw new DashboardGitHubError(what, response.status);
+      const file = contentReply.parse(await response.json());
+      if (file.encoding !== "base64") throw new Error("The repo config isn't base64-encoded.");
+      return Buffer.from(file.content, "base64").toString("utf8");
     },
     async repoAccess(token, repo) {
       const [owner = "", name = ""] = repo.split("/");

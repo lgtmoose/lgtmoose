@@ -22,7 +22,19 @@ import {
 import { describeFinding } from "./explain.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
-import { resolutionHeld } from "./thread-policy.js";
+import {
+  authorMayDeclineBlocking,
+  declineRefusal,
+  type AuthorDecline,
+  type DeclineSource,
+} from "./author-decline.js";
+import {
+  authorNeverClears,
+  authorWithoutWriteAccess,
+  resolutionHeld,
+  withHint,
+  type HeldReason,
+} from "./thread-policy.js";
 
 /**
  * The conversation handler: comment jobs the dispatcher forwards, on a path that doesn't clone
@@ -67,6 +79,13 @@ export interface PullInfo {
   headSha: string;
   /** The base commit: where the repo config is read. Left out by older fakes. */
   baseSha?: string;
+  /**
+   * The PR's base branch and the repository's default branch (NIC-1203): `decline.blocking_by`
+   * applies only to a PR based on the default branch, as GitHub says when it's checked. Left
+   * out, it doesn't apply.
+   */
+  baseRef?: string;
+  defaultBranch?: string;
   author: string;
   open: boolean;
 }
@@ -87,6 +106,17 @@ export interface ConversationGitHub {
    * Optional: without it, no bot's comment counts.
    */
   trustedBots?(repo: string, baseSha: string): Promise<readonly string[]>;
+  /**
+   * The commit `branch` points at now, from `git/ref/heads/<branch>` (never a tag of the same
+   * name), for `decline.blocking_by` (NIC-1203). Optional: without it, nobody is listed.
+   */
+  branchTip?(repo: string, branch: string): Promise<string>;
+  /**
+   * The logins the repo config at commit `sha` lets decline a blocking finding on their own PR
+   * (`decline.blocking_by`, NIC-1203), lowercased. Throws a `ConfigError` when the config there
+   * is invalid. Optional: without it, nobody.
+   */
+  declineBlockingBy?(repo: string, sha: string): Promise<readonly string[]>;
   /** The paths the PR changes, at head. */
   files(repo: string, number: number): Promise<string[]>;
   /** The collaborators API: a login's permission on the repository; `none` when unread. */
@@ -555,6 +585,55 @@ async function explainCommand(
   return { ok: true, reply: found.slice(0, 3).map(describeFinding).join("\n\n---\n\n") };
 }
 
+/** What `ignore` says when the PR's author can't ignore the finding (NIC-1203). */
+function authorCantIgnore(ruleCategory: string, check: AuthorDecline | undefined): string {
+  if (authorNeverClears(ruleCategory)) {
+    return "A protected finding can't be ignored by the pull request's author. Someone else with write access can.";
+  }
+  return withHint(
+    "A blocking finding can't be ignored by the pull request's author. Someone else with write access can.",
+    check === undefined ? undefined : declineRefusal(check),
+  );
+}
+
+/**
+ * `decline.blocking_by` as the conversation Lambda reads it, with the App's token: the PR's base
+ * and the default branch as GitHub says now, the branch's tip resolved as a branch, and the
+ * config at that commit.
+ */
+function conversationDeclineSource(github: ConversationGitHub): DeclineSource {
+  return {
+    async pullBase(repo, number) {
+      const pull = await github.pull(repo, number);
+      if (pull.baseRef === undefined || pull.defaultBranch === undefined) {
+        throw new Error("GitHub didn't give the base or default branch.");
+      }
+      return { baseRef: pull.baseRef, defaultBranch: pull.defaultBranch };
+    },
+    async branchTip(repo, branch) {
+      if (github.branchTip === undefined) throw new Error("The branch can't be resolved.");
+      return github.branchTip(repo, branch);
+    },
+    async declineList(repo, sha) {
+      if (github.declineBlockingBy === undefined) throw new Error("The repo config can't be read.");
+      return github.declineBlockingBy(repo, sha);
+    },
+  };
+}
+
+/** What `ignore` says when it doesn't count, by why. */
+function ignoreHeldReply(
+  held: HeldReason,
+  ruleCategory: string,
+  check: AuthorDecline | undefined,
+): string {
+  if (held === "author") return authorCantIgnore(ruleCategory, check);
+  if (held === "author_without_write_access") {
+    return authorWithoutWriteAccess(ruleCategory, "ignore");
+  }
+  return "A blocking finding can only be ignored by someone with write access.";
+}
+
 async function ignoreCommand(context: Context): Promise<Outcome> {
   const root = context.comment.threadRootId;
   const commentId = context.commentId;
@@ -570,21 +649,32 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
   if (finding.status !== "open" && finding.status !== "outdated") {
     return { ok: true, reply: `This finding is already ${finding.status.replaceAll("_", " ")}.` };
   }
-  // Same rule as resolving its thread: a finding that holds a merge isn't self-service.
+  // Same rule as resolving its thread: a finding that holds a merge isn't self-service. The
+  // author list is checked live, and only once write access is known (`resolutionHeld`).
   const pull = await context.pull();
+  let check: AuthorDecline | undefined;
   const held = await resolutionHeld(
     finding,
     context.comment.author,
     pull.author,
     context.permission,
+    context.github.declineBlockingBy === undefined
+      ? undefined
+      : async () => {
+          check = await authorMayDeclineBlocking(
+            conversationDeclineSource(context.github),
+            context.job.repo,
+            context.job.prNumber,
+            pull.author,
+            (message, fields) => context.deps.log(message, fields),
+          );
+          return check.allowed;
+        },
   );
   if (held !== undefined) {
     return {
       ok: false,
-      reply:
-        held === "author"
-          ? "A blocking finding can't be ignored by the pull request's author. Someone else with write access can."
-          : "A blocking finding can only be ignored by someone with write access.",
+      reply: ignoreHeldReply(held, finding.ruleCategory, check),
     };
   }
   const declined = await context.deps.store.decline(finding.id, context.comment.author, commentId);

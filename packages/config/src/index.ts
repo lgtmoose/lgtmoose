@@ -47,6 +47,7 @@ export {
   DEFAULT_TRIGGER_LABEL,
   REVIEW_TRIGGERS,
   parseRepoConfig,
+  parseDeclineList,
   parseRepoConfigYaml,
   repoConfigSchema,
   statusLabels,

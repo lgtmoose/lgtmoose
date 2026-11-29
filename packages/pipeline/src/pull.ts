@@ -22,6 +22,11 @@ export interface PullReader {
    */
   fileAt?(target: PullTarget, sha: string, path: string): Promise<string | undefined>;
   /**
+   * The commit a branch points at now (its tip), for reading `decline.blocking_by` at the
+   * default branch as it is when it's checked (NIC-1203). Optional: without it, nobody is listed.
+   */
+  branchTip?(target: PullTarget, branch: string): Promise<string>;
+  /**
    * The checks on a commit, for `review.wait_for_checks` (NIC-1078): each check run's latest
    * attempt and each commit status's latest state. Optional: without it, no run waits for CI.
    */
@@ -62,6 +67,12 @@ export interface PullRequest {
   headRef: string;
   baseSha: string;
   baseRef: string;
+  /**
+   * The repository's default branch (`base.repo.default_branch`), when GitHub gave it. Settings
+   * only the default branch may grant, such as `decline.blocking_by`, apply only to a PR based on
+   * it, so retargeting a PR to a branch of one's own grants nothing (NIC-1203).
+   */
+  defaultBranch?: string;
   state: string;
   /** The PR's label names as GitHub has them now, when it gave them. */
   labels?: string[];

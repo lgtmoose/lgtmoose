@@ -83,11 +83,16 @@ export async function ensureDashboardRole(
     `grant select (finding_id, type, human, created_at) on table finding_events to ${name}`,
   );
   await client.query(`grant select on table ${DASHBOARD_REPORT_VIEW} to ${name}`);
-  // Answering a finding (NIC-1140): only through these two functions (migration 0026), which
+  // Answering a finding (NIC-1140): only through these two functions (migrations 0026 and 0028), which
   // allow one transition each on LGTMoose's own open or outdated findings and write its event.
   // No write on `findings` or `finding_events` itself. Whether a person may answer is decided
   // from GitHub before they're called.
   await client.query(`grant execute on function lgtmoose_claim_fix(uuid, text) to ${name}`);
+  await client.query(
+    `grant execute on function lgtmoose_decline_finding(uuid, text, text, boolean) to ${name}`,
+  );
+  // The three-argument version (migration 0028 keeps it for one release, NIC-1203), for a
+  // dashboard still on the old code during a deploy. It never lets the author decline.
   await client.query(
     `grant execute on function lgtmoose_decline_finding(uuid, text, text) to ${name}`,
   );
