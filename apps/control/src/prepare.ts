@@ -1114,6 +1114,7 @@ export async function prepare(
     };
     await deps.store.putText(keys.prepared, JSON.stringify(manifest));
     await deps.runs.setPlan(run.runId, {
+      reviewsCode: !conversationOnly,
       filesTotal: conversationOnly ? 0 : prepared.plan.files.length,
       kind: runKind(prepared, lastReviewed),
       fromSha: prepared.kind === "incremental" ? lastReviewed : undefined,

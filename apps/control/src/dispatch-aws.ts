@@ -153,6 +153,7 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         .onConflictDoNothing();
     },
     async carry(executionArn, carried) {
+      if (!asksFor(carried)) return;
       await db.transaction(async (tx) => {
         const [row] = await tx
           .select({ merged: dispatchedExecutions.mergedRequest })
@@ -162,8 +163,7 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         if (row === undefined) return;
         // `added`: the stronger command, the stored one on a tie, and the stored labels first,
         // then the new ones, at most five (NIC-1204). A stored value this version can't read
-        // is kept as it is unless there's something to add.
-        if (!asksFor(carried)) return;
+        // is replaced by what's added.
         const stored = readRequest(row.merged);
         const merged = stored === undefined ? carried : added(stored, carried);
         await tx
@@ -209,11 +209,11 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           and(
             eq(reviewRuns.executionArn, executionArn),
             // Not `failed`: the failure path (`fail`) marks the run failed and posts nothing after,
-            // so an execution still RUNNING with a failed run is only ending. Not a running run
-            // planned with no files either: one for replies or `explain` whose trigger kept it
-            // from the code only judges and answers (its post marks it superseded). One still
-            // preparing (not planned yet) may review: it counts.
-            sql`(${reviewRuns.status} in ('succeeded', 'covered') or (${reviewRuns.status} = 'running' and (${reviewRuns.filesTotal} is null or ${reviewRuns.filesTotal} > 0)))`,
+            // so an execution still RUNNING with a failed run is only ending. A running run only
+            // once it's planned to review code: one still preparing may yet be turned away by its
+            // trigger, or kept from the code (a run for replies or `explain` then only judges and
+            // answers, and its post marks it superseded). An empty plan is still a review.
+            sql`(${reviewRuns.status} in ('succeeded', 'covered') or (${reviewRuns.status} = 'running' and ${reviewRuns.reviewsCode} is true))`,
           ),
         )
         .limit(1);

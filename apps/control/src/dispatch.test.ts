@@ -129,7 +129,8 @@ function fakeDeps() {
         return deliveries.has(`${pr(repo, n)} ${deliveryId}`);
       },
       async underWay(executionArn) {
-        // "conversation": running, but only judging replies or answering explains.
+        // "running" is a run planned to review code; "preparing" one not planned yet, and
+        // "conversation" one only judging replies or answering explains.
         const status = runs.get(executionArn);
         return status === "running" || status === "succeeded" || status === "covered";
       },
@@ -1039,6 +1040,38 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(f.calls).toContain(`stop ${arn(nameOf(NEW))}`);
     // The label run's gate turning it away later changes nothing: it was stopped.
     expect(must(f.executions.get(nameOf(NEW))).status).toBe("ABORTED");
+  });
+
+  it("takes over a push run still preparing, and is a duplicate of an empty-plan review", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    // A push on a label-trigger PR: its prepare may turn it away.
+    f.runs.set(arn(nameOf(NEW)), "preparing");
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-p", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
+    expect(f.calls).toContain(`stop ${arn(nameOf(NEW))}`);
+
+    const empty = fakeDeps();
+    await dispatch(empty.deps, job());
+    // Planned to review, with nothing of the diff left.
+    empty.runs.set(arn(nameOf(NEW)), "running");
+    const again = job({ requested: "review", actor: "lead", deliveryId: "c-e", eventAt: T3 });
+    expect(await dispatch(empty.deps, again)).toMatchObject({ action: "duplicate" });
+  });
+
+  it("carries the newest of equally strong commands from the runs a push stops", async () => {
+    const f = fakeDeps();
+    const older = "c".repeat(40);
+    await dispatch(
+      f.deps,
+      job({ requested: "review", actor: "first", headSha: older, eventAt: T1 }),
+    );
+    await dispatch(
+      f.deps,
+      job({ requested: "review", actor: "second", headSha: OLD, eventAt: T1, deliveryId: "c-2" }),
+    );
+    await dispatch(f.deps, job({ eventAt: T3 }));
+    expect(inputOf(f, nameOf(NEW))).toMatchObject({ requested: "review", actor: "second" });
   });
 
   it("carries it on across two pushes, the strongest when several are stopped", async () => {

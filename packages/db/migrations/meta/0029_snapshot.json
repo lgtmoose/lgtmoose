@@ -1,5 +1,5 @@
 {
-  "id": "b8f0ff3e-0fae-4a31-8c33-fea34f4fb598",
+  "id": "64263b36-546e-49cd-b742-8f25f059f1cc",
   "prevId": "d772d1bf-3c20-4ad8-ad57-0408991d18ed",
   "version": "7",
   "dialect": "postgresql",
@@ -2277,6 +2277,12 @@
         "event_at": {
           "name": "event_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reviews_code": {
+          "name": "reviews_code",
+          "type": "boolean",
           "primaryKey": false,
           "notNull": false
         },

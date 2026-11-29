@@ -141,13 +141,18 @@ describe("drizzleDispatchStore", () => {
     );
   });
 
-  it("counts a run as under way only while it reviews code (NIC-1204)", async () => {
+  it("counts a run as under way only once it's planned to review code (NIC-1204)", async () => {
     await run(11, "arn:u1", "h1", "running");
-    expect(await store.underWay("arn:u1")).toBe(true);
-    // Only judging replies or answering explains: planned with no files.
-    await db.update(reviewRuns).set({ filesTotal: 0 }).where(eq(reviewRuns.executionArn, "arn:u1"));
+    const plan = (values: { filesTotal: number; reviewsCode: boolean | null }) =>
+      db.update(reviewRuns).set(values).where(eq(reviewRuns.executionArn, "arn:u1"));
+    // Still preparing: its trigger may yet turn it away, or keep it from the code.
+    await plan({ filesTotal: 0, reviewsCode: null });
     expect(await store.underWay("arn:u1")).toBe(false);
-    await db.update(reviewRuns).set({ filesTotal: 3 }).where(eq(reviewRuns.executionArn, "arn:u1"));
+    // Only judging replies or answering explains.
+    await plan({ filesTotal: 0, reviewsCode: false });
+    expect(await store.underWay("arn:u1")).toBe(false);
+    // A review, even of an empty plan (nothing of the diff left to review).
+    await plan({ filesTotal: 0, reviewsCode: true });
     expect(await store.underWay("arn:u1")).toBe(true);
   });
 

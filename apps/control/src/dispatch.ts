@@ -579,8 +579,10 @@ async function takeable(
 
 /** What `asked` comes to with what the executions it stops asked for (NIC-1204). */
 function takeOver(asked: Carried, stopping: readonly DispatchedExecution[]): Carried {
+  // The stopped runs' own requests first, so the cap can't cut the label that started one; they
+  // hold no command (one that did would have blocked), so `asked`'s still counts.
   return combine(
-    [asked, ...stopping.map((execution) => execution.request ?? NOTHING_CARRIED)],
+    [...stopping.map((execution) => execution.request ?? NOTHING_CARRIED), asked],
     stopping.map((execution) => execution.merged ?? NOTHING_CARRIED),
   );
 }

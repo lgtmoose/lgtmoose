@@ -160,6 +160,12 @@ export const reviewRuns = pgTable(
      */
     eventAt: timestamp("event_at", { withTimezone: true }),
     /**
+     * Whether the run reviews the code (NIC-1204), set as its prepare step plans it: false for one
+     * that only judges replies or answers explains because its trigger kept it from the code.
+     * Null until planned.
+     */
+    reviewsCode: boolean("reviews_code"),
+    /**
      * Whether the run wrote PR-level state (summary, label, the PR's record): set when it
      * succeeds, and when a covered run writes the PR's outputs. Older runs defer to such a run.
      */

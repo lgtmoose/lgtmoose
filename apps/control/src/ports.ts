@@ -255,6 +255,8 @@ export interface RunStore {
       filesTotal: number;
       kind: "first" | "incremental" | "full";
       fromSha: string | undefined;
+      /** False for a run kept from the code: one that only judges replies or answers explains. */
+      reviewsCode?: boolean;
     },
   ): Promise<void>;
   /**

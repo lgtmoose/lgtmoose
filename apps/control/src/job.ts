@@ -118,14 +118,16 @@ export function added(stored: Carried, next: Carried): Carried {
 }
 
 /**
- * What several requests come to (NIC-1204): the strongest command of them all (the last of two
- * as strong), and labels from `own` first (the requests of the runs' own jobs, never pushed out
- * by what duplicates added), then `others`, one per label, at most `MAX_LABELS`. Each list is
- * newest first.
+ * What several requests come to (NIC-1204). The command is the strongest of them all (a full
+ * review, then a `review`); of two as strong, the first in `own` then `others` wins. The labels
+ * are `own`'s first (the requests of the runs' own jobs, never pushed out by what duplicates
+ * added), then `others`', one per label, at most `MAX_LABELS`. Each list is newest first.
  */
 export function combine(own: readonly Carried[], others: readonly Carried[]): Carried {
   let command: Carried["command"];
-  for (const carried of [...others, ...own].reverse()) {
+  // The first in `own`, then `others`, wins a tie: the newest run's in a push's inherited
+  // requests (the most recent asker's access counts), the stored one in `added`.
+  for (const carried of [...own, ...others]) {
     const next = carried.command;
     if (
       next !== undefined &&
