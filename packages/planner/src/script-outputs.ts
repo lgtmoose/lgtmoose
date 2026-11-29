@@ -35,7 +35,7 @@ const DASH_O_PROGRAMS = new Set([
 ]);
 
 /** Runners that start the program named after them: `npx x`, `pnpm exec x`, `yarn x`. */
-const RUNNERS = new Set(["npx", "pnpx", "bunx", "yarn", "exec", "dlx", "pnpm", "bun", "npm"]);
+const RUNNERS = new Set(["npx", "pnpx", "bunx", "yarn", "exec", "dlx", "x", "pnpm", "bun", "npm"]);
 
 /**
  * Each runner's flags that take the next word as a value (`pnpm --filter api exec x`). Per
@@ -44,7 +44,7 @@ const RUNNERS = new Set(["npx", "pnpx", "bunx", "yarn", "exec", "dlx", "pnpm", "
 const RUNNER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   npm: new Set(["-w", "--workspace", "--prefix", "-p", "--package"]),
   pnpm: new Set(["--filter", "-F", "-C", "--dir", "--package"]),
-  yarn: new Set(["--cwd"]),
+  yarn: new Set(["--cwd", "-p", "--package"]),
   bun: new Set(["--cwd", "--filter"]),
   npx: new Set(["-p", "--package"]),
   bunx: new Set(["-p", "--package"]),

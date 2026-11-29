@@ -621,12 +621,17 @@ export async function recheckJob(input: {
   // The commits the findings were raised at: for their order, the code they cited, whether their
   // line is still there and, on a full review, where the change is measured from.
   const trackedShas = [...new Set(tracked.map((record) => record.raisedAtSha))];
-  // A commit that isn't here after a failed fetch is unread, not gone (NIC-1201).
-  let fetchFailed = false;
-  await repo.fetchCommits(trackedShas).catch(() => {
-    // An excerpt that can't be read is left out; the recheck opens the file at head.
-    fetchFailed = true;
-  });
+  // A commit that isn't here after its fetch failed is unread, not gone (NIC-1201). After a
+  // batch failure each is fetched on its own, so only those that failed count.
+  const fetchFailedFor = new Set<string>();
+  try {
+    await repo.fetchCommits(trackedShas);
+  } catch {
+    for (const sha of trackedShas) {
+      // An excerpt that can't be read is left out; the recheck opens the file at head.
+      await repo.fetchCommits([sha]).catch(() => fetchFailedFor.add(sha));
+    }
+  }
   // The PR's own changed files (from its merge base): to put first, and those head has, which
   // are the only ones a review reads.
   const prDiff = (...flags: string[]) =>
@@ -686,8 +691,8 @@ export async function recheckJob(input: {
     }
     if (!present.has(sha)) {
       input.log(
-        fetchFailed
-          ? "finding's commit isn't here (fetching it failed): its history can't be read on this run"
+        !presentKnown || fetchFailedFor.has(sha)
+          ? "finding's commit can't be found or fetched: its history can't be read on this run"
           : "finding's commit isn't here: a force-push took it from the remote",
         { sha },
       );
@@ -735,7 +740,7 @@ export async function recheckJob(input: {
   const commitGone = (record: FindingRecord) =>
     inHistory.get(record.raisedAtSha) === false ||
     (presentKnown &&
-      !fetchFailed &&
+      !fetchFailedFor.has(record.raisedAtSha) &&
       record.raisedAtSha !== headSha &&
       !present.has(record.raisedAtSha));
   if (open.length === 0) return undefined;
@@ -1100,30 +1105,35 @@ export async function recheckJob(input: {
   // so; one checked against the merge base the main diff also starts at gets a section of its own
   // all the same, for what it says (no change can be dated after its commit), pointing at the
   // main diff for the code.
-  const groupOf = (record: FindingRecord) =>
-    `${claimFrom.get(record.id) ?? ""} ${fromMergeBase.has(record.id) ? "base" : "raised"}`;
-  const claimsInMain = claimedChosen
-    .filter((record) => inMain(claimFrom.get(record.id) ?? "") && !fromMergeBase.has(record.id))
-    .map((record) => idOf.get(record.id) as string);
+  // Only those with a commit to start from: one checked against a merge base that can't be read
+  // has no diff of its own.
+  const sectioned = claimedChosen.flatMap((record) => {
+    const from = claimFrom.get(record.id);
+    const id = idOf.get(record.id);
+    return from === undefined || id === undefined ? [] : [{ record, from, id }];
+  });
+  type Sectioned = (typeof sectioned)[number];
+  const groupOf = ({ record, from }: Sectioned) =>
+    `${from} ${fromMergeBase.has(record.id) ? "base" : "raised"}`;
+  const folded = ({ record, from }: Sectioned) => inMain(from) && !fromMergeBase.has(record.id);
+  const claimsInMain = sectioned.filter(folded).map(({ id }) => id);
   const groups = [
     ...new Map(
-      claimedChosen
-        .filter(
-          (record) => !(inMain(claimFrom.get(record.id) ?? "") && !fromMergeBase.has(record.id)),
-        )
-        .map((record) => [groupOf(record), record] as const),
+      sectioned.filter((claim) => !folded(claim)).map((claim) => [groupOf(claim), claim] as const),
     ).values(),
   ];
   const claimDiffs = groups.map((first) => {
-    const from = claimFrom.get(first.id) as string;
-    const members = claimedChosen.filter((record) => groupOf(record) === groupOf(first));
-    const base = fromMergeBase.has(first.id);
+    const { from } = first;
+    const members = sectioned.filter((claim) => groupOf(claim) === groupOf(first));
+    const base = fromMergeBase.has(first.record.id);
     return {
       sinceSha: from,
-      ids: members.map((record) => idOf.get(record.id) as string),
+      ids: members.map(({ id }) => id),
       ...(base ? { fromMergeBase: true } : {}),
       // From the merge base only because git couldn't say where their commit is.
-      ...(base && members.every((record) => !commitGone(record)) ? { historyUnread: true } : {}),
+      ...(base && members.every(({ record }) => !commitGone(record))
+        ? { historyUnread: true }
+        : {}),
       ...(inMain(from) ? { inMain: true } : {}),
       diff: inMain(from) ? "" : render(from),
     };

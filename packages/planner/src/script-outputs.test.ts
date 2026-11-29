@@ -125,6 +125,10 @@ describe("programOf (NIC-1201)", () => {
     expect(programOf(["npm", "exec", "-p", "@redocly/cli", "redocly", "x"])).toBe("redocly");
     expect(programOf(["npm", "exec", "--package", "@redocly/cli", "redocly"])).toBe("redocly");
     expect(programOf(["pnpm", "--package", "quicktype", "dlx", "quicktype"])).toBe("quicktype");
+    expect(programOf(["bun", "x", "openapi-typescript", "a.json"])).toBe("openapi-typescript");
+    expect(programOf(["npm", "x", "curl"])).toBe("curl");
+    expect(programOf(["yarn", "dlx", "-p", "@redocly/cli", "redocly"])).toBe("redocly");
+    expect(programOf(["yarn", "dlx", "--package", "@redocly/cli", "redocly"])).toBe("redocly");
     // pnpm's -w is --workspace-root, a switch: what follows is the program.
     expect(programOf(["pnpm", "-w", "curl", "-o", "openapi.json"])).toBe("curl");
   });

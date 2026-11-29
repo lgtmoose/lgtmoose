@@ -841,7 +841,14 @@ export async function prepare(
       );
       const again = await recheckFor(rechecking.mode ?? "incremental", { skipped });
       const key = (job: RecheckJob | undefined) =>
-        JSON.stringify(job?.targets.map((target) => [target.findingId, target.fixClaimedAt]));
+        JSON.stringify(
+          job?.targets.map((target) => [
+            target.findingId,
+            target.fixClaimedAt,
+            target.claimHeldAt,
+            target.claimHeldGone,
+          ]),
+        );
       if (again !== undefined && key(again) === key(rechecking)) rechecking = again;
       else deps.log("recheck kept without the skipped files left out", { runId: run.runId });
     }

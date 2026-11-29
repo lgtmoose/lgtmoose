@@ -774,6 +774,8 @@ describe("claimed findings (NIC-1201)", () => {
       sinceLast?: string[];
       /** Fetching the findings' commits fails, and RAISED isn't here. */
       fetchFails?: boolean;
+      /** The PR's merge base with head can't be read. */
+      mergeBaseFails?: boolean;
     } = {},
   ) {
     const sinceRaised = options.sinceRaised ?? [ROUTE, HANDLER, UNRELATED, MERGED];
@@ -851,7 +853,10 @@ describe("claimed findings (NIC-1201)", () => {
             return options.inHistory === false ? "" : `${args[1]}\n`;
           }
           // The PR's merge base today.
-          if (args[2] === HEAD) return `${BASE}\n`;
+          if (args[2] === HEAD) {
+            if (options.mergeBaseFails === true) throw new Error("fatal: no merge base");
+            return `${BASE}\n`;
+          }
           // The base RAISED was raised against.
           if (options.noBase === true) throw new Error("fatal: no merge base");
           return `${OLD_BASE}\n`;
@@ -1088,6 +1093,14 @@ describe("claimed findings (NIC-1201)", () => {
     });
     expect(recheck?.prompt).not.toContain("was raised where this diff starts");
     expect(recheck?.prompt).toContain("name the file that holds the fix");
+  });
+
+  it("gives a merge-base claim no section when the merge base can't be read", async () => {
+    const unclaimed = record({ id: "u1", path: UNRELATED, line: 1, raisedAtSha: LAST });
+    const recheck = await run([rightClaim, unclaimed], { inHistory: false, mergeBaseFails: true });
+    const prompt = recheck?.prompt ?? "";
+    expect(prompt).not.toContain("undefined");
+    expect(prompt).not.toContain("from its merge base");
   });
 
   it("counts a commit that only failed to fetch as unread, not gone", async () => {
