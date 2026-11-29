@@ -202,6 +202,24 @@
       },
       "additionalProperties": false
     },
+    "decline": {
+      "description": "Who may decline findings that hold the merge.",
+      "default": {},
+      "type": "object",
+      "properties": {
+        "blocking_by": {
+          "description": "GitHub logins that may decline a blocking finding on their own pull request. Protected categories (authz, tenant_scoping, money, secrets) still need someone else.",
+          "default": [],
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?!-)(?!.*--)(?!.*-$)[A-Za-z0-9-]{1,39}$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "labels": {
       "description": "The three status labels LGTMoose keeps on a PR: pending, changes and approved.",
       "default": {},

@@ -58,6 +58,11 @@ function fakeDeps(
     reviewGone?: boolean;
     /** The repo config's `review.trusted_bots`; left out, the fake can't read it. */
     trustedBots?: string[];
+    /**
+     * `decline.blocking_by` by commit: the fake reads it only at the commit asked for, so a list
+     * at the PR's head and not its base reads as nobody.
+     */
+    declineBlockingBy?: Record<string, string[]>;
     /** The App's slug; `lgtmoose` when left out. */
     slug?: string;
   } = {},
@@ -93,6 +98,14 @@ function fakeDeps(
               trustedBots: async (_repo: string, baseSha: string) => {
                 asked.push(`config@${baseSha}`);
                 return options.trustedBots ?? [];
+              },
+            }),
+        ...(options.declineBlockingBy === undefined
+          ? {}
+          : {
+              declineBlockingBy: async (_repo: string, sha: string) => {
+                asked.push(`decline@${sha}`);
+                return options.declineBlockingBy?.[sha] ?? [];
               },
             }),
         files: async () => ["src/a.ts", "docs/b.md"],
@@ -877,6 +890,38 @@ describe("handleConversation", () => {
     });
     await handleConversation(maint.deps, job({ kind: "review_comment", commentId: 903 }));
     expect(maint.declined).toEqual(["f-1"]);
+  });
+
+  it("lets an author listed at the base ignore a blocking finding, not a protected one (NIC-1203)", async () => {
+    const base = "b".repeat(40);
+    const listed = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
+      findings: new Map([[900, finding({ severity: "blocking" })]]),
+      permissions: { author: "admin" },
+      declineBlockingBy: { [base]: ["author"] },
+    });
+    expect(
+      await handleConversation(listed.deps, job({ kind: "review_comment", commentId: 901 })),
+    ).toMatchObject({ ok: true });
+    expect(listed.declined).toEqual(["f-1"]);
+    expect(listed.asked).toContain(`decline@${base}`);
+    // Listed only at the PR's head: read at the base, where it isn't, so it's held.
+    const headOnly = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
+      findings: new Map([[900, finding({ severity: "blocking" })]]),
+      permissions: { author: "admin" },
+      declineBlockingBy: { [HEAD]: ["author"] },
+    });
+    await handleConversation(headOnly.deps, job({ kind: "review_comment", commentId: 902 }));
+    expect(headOnly.declined).toEqual([]);
+    expect(headOnly.replies[0]?.body).toContain("decline.blocking_by");
+    // A protected category still needs someone else.
+    const authz = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
+      findings: new Map([[900, finding({ severity: "blocking", ruleCategory: "authz" })]]),
+      permissions: { author: "admin" },
+      declineBlockingBy: { [base]: ["author"] },
+    });
+    await handleConversation(authz.deps, job({ kind: "review_comment", commentId: 903 }));
+    expect(authz.declined).toEqual([]);
+    expect(authz.replies[0]?.body).toContain("protected");
   });
 
   it("only ignores in a finding's thread", async () => {

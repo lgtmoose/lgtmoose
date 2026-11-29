@@ -132,6 +132,16 @@ export const pullRequests = pgTable(
      * not trusted either.
      */
     reviewShadow: boolean("review_shadow"),
+    /**
+     * Who may decline a blocking finding on this PR although they wrote it (`decline.blocking_by`,
+     * NIC-1203): lowercased logins from the repo config at the PR's base, as the last run that
+     * posted read it. The CLI and dashboard answer with no clone, so they go by this, and so does
+     * `lgtmoose_decline_finding`. Empty: nobody.
+     */
+    declineBlockingBy: text("decline_blocking_by")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

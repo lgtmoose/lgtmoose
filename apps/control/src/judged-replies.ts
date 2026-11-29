@@ -84,6 +84,8 @@ export interface SettleDeps {
   /** A review thread's GraphQL node ID, by its first comment's ID. */
   threadId(firstCommentId: number): string | undefined;
   prAuthor: string;
+  /** `decline.blocking_by` from the repo config at the PR's base (NIC-1203). */
+  declineBlockingBy?: readonly string[];
   permission: (login: string) => Promise<Permission>;
   /** The App's slug, for the `remember` offer on a decline (NIC-1081). */
   slug?: string;
@@ -148,6 +150,9 @@ export async function settleReplies(
       finding,
       author: reply.author,
       prAuthor: deps.prAuthor,
+      ...(deps.declineBlockingBy === undefined
+        ? {}
+        : { declineBlockingBy: deps.declineBlockingBy }),
       fileChanged: reply.fileChanged,
       disputeAnswered: answered.has(finding.id),
       permission: deps.permission,

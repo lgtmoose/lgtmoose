@@ -1,6 +1,7 @@
 import { parse as parseYaml, YAMLParseError } from "yaml";
 import { z } from "zod";
 import { repoBudgetsSchema } from "./budgets.js";
+import { GITHUB_LOGIN } from "./deploy.js";
 import { ConfigError, toConfigError } from "./errors.js";
 
 export const DEFAULT_CONVENTIONS = [
@@ -197,6 +198,28 @@ export const repoConfigSchema = z
       .describe(
         "When reviews run: on every push, or only when a label, a command or a trusted agent says the PR is ready.",
       ),
+    /**
+     * Who may decline a blocking finding on a pull request they wrote (NIC-1203). By default the
+     * pull request's author can't: a finding that holds the merge needs someone else with write
+     * access. On a repository with one maintainer there's nobody else, so it can name logins
+     * here. Read at the PR's base, like the rest of this file, so a PR can't add its own author.
+     * A protected category (authz, tenant_scoping, money, secrets) still needs someone other
+     * than the author, and declining still needs write access. Stored lowercased.
+     */
+    decline: z
+      .object({
+        blocking_by: z
+          .array(z.string().regex(GITHUB_LOGIN, "decline.blocking_by holds GitHub logins"))
+          .max(20)
+          .default([])
+          .transform((logins) => [...new Set(logins.map((login) => login.toLowerCase()))])
+          .describe(
+            "GitHub logins that may decline a blocking finding on their own pull request. Protected categories (authz, tenant_scoping, money, secrets) still need someone else.",
+          ),
+      })
+      .strict()
+      .prefault({})
+      .describe("Who may decline findings that hold the merge."),
     labels: z
       .object({
         pending: z

@@ -343,6 +343,12 @@ export interface RunStore {
    */
   recordShadow?(runId: string, shadow: boolean): Promise<void>;
   /**
+   * Keeps `decline.blocking_by` from the repo config at the PR's base on the PR (NIC-1203): the
+   * CLI and dashboard, which answer findings with no clone, go by it. Each run's post step writes
+   * what its prepare step read, so it's the list as of the last run to post.
+   */
+  recordDeclineBlockingBy?(pullRequestId: string, logins: readonly string[]): Promise<void>;
+  /**
    * Succeeded automatic reviews of the pull request (`first` or `incremental`, not a full review
    * and not one a spend cap stopped) that started after `resume` or a review someone asked for.
    * The run that fulfills the request is not one of them. A failed run is not one of them.

@@ -726,6 +726,37 @@ describe("answering a finding with a token", () => {
     expect((await ack(blocking, WRITER, why)).status).toBe(200);
   });
 
+  it("lets an author the repository lists decline a blocking finding, not a protected one (NIC-1203)", async () => {
+    // As a run's post step keeps it, from the repo config at the PR's base.
+    await drizzleRunStore(db).recordDeclineBlockingBy?.(pullId, ["Bob"]);
+    const blocking = await finding({ severity: "blocking", fingerprint: "b" });
+    const money = await finding({ severity: "blocking", ruleCategory: "money", fingerprint: "m" });
+    const why = { outcome: "declined", reason: "Only one maintainer here." };
+    expect((await ack(blocking, AUTHOR, why)).status).toBe(200);
+    const [row] = await db.select().from(findings).where(eq(findings.id, blocking));
+    expect(row?.status).toBe("declined");
+    const refused = await ack(money, AUTHOR, why);
+    expect(refused.status).toBe(403);
+    expect((JSON.parse(refused.body) as { error: string }).error).toContain("protected");
+    // The database's function holds the same rule if the API is bypassed.
+    await expect(deps.store.declineFinding(money, "bob", "a reason")).rejects.toBeInstanceOf(
+      AnswerRefusedError,
+    );
+  });
+
+  it("refuses an unlisted author in the database too", async () => {
+    await drizzleRunStore(db).recordDeclineBlockingBy?.(pullId, ["carol"]);
+    const blocking = await finding({ severity: "blocking", fingerprint: "b" });
+    const refused = await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" });
+    expect(refused.status).toBe(403);
+    expect((JSON.parse(refused.body) as { error: string }).error).toContain("decline.blocking_by");
+    await expect(deps.store.declineFinding(blocking, "bob", "a reason")).rejects.toBeInstanceOf(
+      AnswerRefusedError,
+    );
+    // A listed login that isn't the author changes nothing for the author; Carol may anyway.
+    expect(await deps.store.declineFinding(blocking, "carol", "a reason")).toBe(true);
+  });
+
   it("answers only open or outdated findings of ours", async () => {
     const closed = await finding({ status: "fixed", fingerprint: "c" });
     const theirs = await finding({ source: "human", sourceLogin: "zed", fingerprint: "h" });

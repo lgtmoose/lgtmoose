@@ -22,11 +22,22 @@ describe("parseRepoConfigYaml", () => {
         wait_for_checks: "off",
         wait_timeout_minutes: 60,
       },
+      decline: { blocking_by: [] },
       labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "Approved" },
       budgets: { per_pull_request: {} },
     };
     expect(parseRepoConfigYaml(undefined)).toEqual(expected);
     expect(parseRepoConfigYaml("")).toEqual(expected);
+  });
+
+  it("reads who may decline blocking findings, lowercased, as GitHub logins (NIC-1203)", () => {
+    expect(
+      parseRepoConfigYaml("decline:\n  blocking_by: [NickM, nickm, alex-b]\n").decline,
+    ).toEqual({ blocking_by: ["nickm", "alex-b"] });
+    expect(() => parseRepoConfigYaml("decline:\n  blocking_by: ['@nick']\n")).toThrow(ConfigError);
+    expect(() => parseRepoConfigYaml("decline:\n  others: []\n")).toThrow(ConfigError);
+    const many = Array.from({ length: 21 }, (_, i) => `u${i}`).join(", ");
+    expect(() => parseRepoConfigYaml(`decline:\n  blocking_by: [${many}]\n`)).toThrow(ConfigError);
   });
 
   it("parses the example from the architecture doc", () => {

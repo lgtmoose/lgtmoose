@@ -446,6 +446,12 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
     async recordShadow(runId, shadow) {
       await db.update(reviewRuns).set({ shadow }).where(eq(reviewRuns.id, runId));
     },
+    async recordDeclineBlockingBy(pullRequestId, logins) {
+      await db
+        .update(pullRequests)
+        .set({ declineBlockingBy: logins.map((login) => login.toLowerCase()) })
+        .where(eq(pullRequests.id, pullRequestId));
+    },
     async supersedeRun(runId) {
       // A run that already finished (or failed) keeps its status.
       await db

@@ -1,4 +1,4 @@
-import type { ReviewJob, Severity } from "@lgtmoose/core";
+import { isProtectedCategory, type ReviewJob, type Severity } from "@lgtmoose/core";
 import {
   approveLearning,
   forgetLearning,
@@ -87,6 +87,11 @@ export interface ConversationGitHub {
    * Optional: without it, no bot's comment counts.
    */
   trustedBots?(repo: string, baseSha: string): Promise<readonly string[]>;
+  /**
+   * The logins the repo config at `baseSha` lets decline a blocking finding on their own PR
+   * (`decline.blocking_by`, NIC-1203), lowercased. Optional: without it, nobody.
+   */
+  declineBlockingBy?(repo: string, baseSha: string): Promise<readonly string[]>;
   /** The paths the PR changes, at head. */
   files(repo: string, number: number): Promise<string[]>;
   /** The collaborators API: a login's permission on the repository; `none` when unread. */
@@ -555,6 +560,14 @@ async function explainCommand(
   return { ok: true, reply: found.slice(0, 3).map(describeFinding).join("\n\n---\n\n") };
 }
 
+/** What `ignore` says when the PR's author can't ignore the finding (NIC-1203). */
+function authorCantIgnore(ruleCategory: string): string {
+  if (isProtectedCategory(ruleCategory)) {
+    return "A protected finding can't be ignored by the pull request's author. Someone else with write access can.";
+  }
+  return "A blocking finding can't be ignored by the pull request's author. Someone else with write access can, or the repository can name its author in `decline.blocking_by` in `.lgtmoose.yaml`.";
+}
+
 async function ignoreCommand(context: Context): Promise<Outcome> {
   const root = context.comment.threadRootId;
   const commentId = context.commentId;
@@ -572,18 +585,27 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
   }
   // Same rule as resolving its thread: a finding that holds a merge isn't self-service.
   const pull = await context.pull();
+  // From the repo config at the PR's base, only asked for when the author is the one ignoring.
+  // Unread (no base, an invalid config), nobody is listed.
+  const allowed =
+    context.github.declineBlockingBy !== undefined &&
+    pull.baseSha !== undefined &&
+    context.comment.author.toLowerCase() === pull.author.toLowerCase()
+      ? await context.github.declineBlockingBy(context.job.repo, pull.baseSha).catch(() => [])
+      : [];
   const held = await resolutionHeld(
     finding,
     context.comment.author,
     pull.author,
     context.permission,
+    allowed,
   );
   if (held !== undefined) {
     return {
       ok: false,
       reply:
         held === "author"
-          ? "A blocking finding can't be ignored by the pull request's author. Someone else with write access can."
+          ? authorCantIgnore(finding.ruleCategory)
           : "A blocking finding can only be ignored by someone with write access.",
     };
   }

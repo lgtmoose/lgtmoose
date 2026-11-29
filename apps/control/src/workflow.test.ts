@@ -176,7 +176,10 @@ function memoryRuns(): RunStore & {
     arms: string[];
     noted: string[];
   };
+  /** `decline.blocking_by` as the post step keeps it on the PR (NIC-1203). */
+  declineBlockingBy: { logins: readonly string[] | undefined };
 } {
+  const declineBlockingBy: { logins: readonly string[] | undefined } = { logins: undefined };
   const runs = new Map<string, Run>();
   /** Whether a newer run of the PR has posted, as the test sets it. */
   const newer = { posted: false };
@@ -208,6 +211,10 @@ function memoryRuns(): RunStore & {
     pr,
     newer,
     pause,
+    declineBlockingBy,
+    async recordDeclineBlockingBy(_pullRequestId, logins) {
+      declineBlockingBy.logins = [...logins];
+    },
     async newerRunPosted() {
       return newer.posted;
     },
@@ -2200,6 +2207,27 @@ describe("post", () => {
     h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ findings: [] })));
 
     expect(await post(h.deps, RUN_ID)).toMatchObject({ event: "APPROVE", complete: true });
+  });
+
+  it("keeps decline.blocking_by from the base on the PR, never the head's (NIC-1203)", async () => {
+    // The base lists Maint; the PR's own head adds its author, which must change nothing.
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit({ ".lgtmoose.yaml": "decline:\n  blocking_by: [Maint]\n" }, "config");
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    await commit({ ".lgtmoose.yaml": "decline:\n  blocking_by: [Maint, dev]\n" }, "add myself");
+    headSha = await git(work, "rev-parse", "HEAD");
+    const h = harness();
+    const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    for (const batch of prepared.batches) {
+      h.objects.set(
+        runKeys(RUN_ID).batchOutput(batch.index),
+        JSON.stringify(output({ index: batch.index, findings: [] })),
+      );
+    }
+    await post(h.deps, RUN_ID);
+
+    expect(h.runs.declineBlockingBy.logins).toEqual(["maint"]);
   });
 });
 

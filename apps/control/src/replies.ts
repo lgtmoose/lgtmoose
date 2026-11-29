@@ -33,6 +33,14 @@ export const DEFAULT_MAX_REPLY_JUDGEMENTS = 10;
 /** Runs that may fail to judge a reply before it's left alone. */
 export const MAX_JUDGE_ATTEMPTS = 3;
 
+/** What we reply when the PR's author declines a finding they can't (NIC-1203). */
+function authorHeldReply(ruleCategory: string): string {
+  if (isProtectedCategory(ruleCategory)) {
+    return "This finding is in a protected category, so the pull request's author can't decline it. Someone else with write access can resolve this thread.";
+  }
+  return "This finding holds the merge, so the pull request's author can't decline it. Someone else with write access can resolve this thread, or the repository can name its author in `decline.blocking_by` in `.lgtmoose.yaml`.";
+}
+
 /**
  * What a pending row asks for: a reply for the judge, or an `explain` for the explainer,
  * answered in the finding's thread (`explain`) or on the PR (`explain_pr`).
@@ -95,6 +103,11 @@ export interface ReplyContext {
   author: string;
   /** The PR's author, from GitHub. */
   prAuthor: string;
+  /**
+   * Who may decline a blocking finding on their own PR (`decline.blocking_by`, NIC-1203), from
+   * the repo config at the PR's base, lowercased. Left out, nobody.
+   */
+  declineBlockingBy?: readonly string[];
   /** The finding's file changed between the commit it was raised at and head (from git). */
   fileChanged: boolean;
   /** We already answered a dispute on this finding. */
@@ -173,6 +186,7 @@ export async function decideReply(
         context.author,
         context.prAuthor,
         context.permission,
+        context.declineBlockingBy,
       );
       if (held === undefined) {
         const learning = judgement.learning?.trim() ?? "";
@@ -196,7 +210,7 @@ export async function decideReply(
         resolveThread: false,
         reply:
           held === "author"
-            ? "This finding holds the merge, so the pull request's author can't decline it. Someone else with write access can resolve this thread."
+            ? authorHeldReply(finding.ruleCategory)
             : "This finding holds the merge, so only someone with write access can decline it.",
         replyEvent: "replied",
         reason: `decline held: ${held}`,

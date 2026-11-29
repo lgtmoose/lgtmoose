@@ -108,6 +108,11 @@ export interface AnswerTarget {
   /** The pull request's author. */
   prAuthor: string;
   /**
+   * Who may decline a blocking finding on this PR although they wrote it (`decline.blocking_by`,
+   * NIC-1203), lowercased, as the last run to post read it at the PR's base.
+   */
+  declineBlockingBy: readonly string[];
+  /**
    * Whether the recheck can take it, so a fix claim means something: on a line (`path` and
    * `line`) of the new side (RIGHT).
    */
@@ -420,6 +425,7 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
           ruleCategory: findings.ruleCategory,
           source: findings.source,
           prAuthor: pullRequests.author,
+          declineBlockingBy: pullRequests.declineBlockingBy,
           side: findings.side,
           path: findings.path,
           line: findings.line,

@@ -116,6 +116,9 @@ export function githubConversation(
     async trustedBots(repo, baseSha) {
       return (await repoConfigAt(client, repo, baseSha)).review.trusted_bots;
     },
+    async declineBlockingBy(repo, baseSha) {
+      return (await repoConfigAt(client, repo, baseSha)).decline.blocking_by;
+    },
     async files(repo, number) {
       const rows = fileReply.parse(
         await client.list(`${repoPath(split(repo))}/pulls/${number}/files`),

@@ -413,6 +413,19 @@ export function coveringReviews(
 }
 
 /**
+ * Who may decline a blocking finding on their own PR (`decline.blocking_by`, NIC-1203): from the
+ * repo config at the PR's base that the run's prepare step read. A manifest prepared before the
+ * setting existed has none, which means nobody.
+ */
+export function declineBlockingBy(manifest: RunManifest): readonly string[] {
+  const decline = (manifest.review.config as { decline?: { blocking_by?: unknown } }).decline;
+  const logins = decline?.blocking_by;
+  return Array.isArray(logins)
+    ? logins.filter((login): login is string => typeof login === "string")
+    : [];
+}
+
+/**
  * The run's judged replies, settled (`settleReplies`): decided and their findings closed, with
  * what to write saved once to `replies.json`, which a retried attempt reads back instead. Undefined
  * when the run judged none, or the stores it needs aren't there.
@@ -462,6 +475,7 @@ async function settleRunReplies(
     findings: await findings.trackedFindings(context.pullRequestId),
     threadId: context.threadId,
     prAuthor: context.prAuthor,
+    declineBlockingBy: declineBlockingBy(manifest),
     permission: context.permission,
     ...(context.slug === undefined ? {} : { slug: context.slug }),
     close,
@@ -1414,6 +1428,8 @@ export async function post(
   if (preparedText === undefined) throw new Error(`Run ${runId} has no prepared review.`);
   // Written by this run's own prepare step with the control task's role; still shape-checked.
   const manifest = readManifest(preparedText);
+  // Kept on the PR for the CLI and dashboard, which answer with no clone (NIC-1203).
+  await deps.runs.recordDeclineBlockingBy?.(run.pullRequestId, declineBlockingBy(manifest));
   if (manifest.conversationOnly === true) {
     // Its judge and explainer batches ran: settle them as for any run (NIC-1079).
     const { target } = manifest.review;
@@ -1459,7 +1475,13 @@ export async function post(
         thread.firstCommentId === undefined ? undefined : byComment.get(thread.firstCommentId);
       const held =
         thread.resolved && record !== undefined
-          ? await resolutionHeld(record, thread.resolvedBy, pr.author, permission)
+          ? await resolutionHeld(
+              record,
+              thread.resolvedBy,
+              pr.author,
+              permission,
+              declineBlockingBy(manifest),
+            )
           : undefined;
       if (held === undefined) {
         counted.push(thread);

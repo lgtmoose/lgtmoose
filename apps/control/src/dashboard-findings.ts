@@ -1,5 +1,5 @@
 import { DASHBOARD_TOKEN_HEADER } from "@lgtmoose/config";
-import { answerRequestSchema, plainLine } from "@lgtmoose/core";
+import { answerRequestSchema, isProtectedCategory, plainLine } from "@lgtmoose/core";
 import { DashboardGitHubError, type RepoAccess } from "./dashboard-github.js";
 import {
   json,
@@ -336,11 +336,18 @@ export async function answerFinding(
   }
   if (answer.outcome === "declined") {
     // The rule a resolved thread or `ignore` follows: one that holds a merge isn't self-service.
-    const held = await resolutionHeld(target, asker.login, target.prAuthor, async () => "write");
+    const held = await resolutionHeld(
+      target,
+      asker.login,
+      target.prAuthor,
+      async () => "write",
+      target.declineBlockingBy,
+    );
     if (held !== undefined) {
       return json(403, {
-        error:
-          "a blocking or protected finding can't be declined by the pull request's author; someone else with write access can",
+        error: isProtectedCategory(target.ruleCategory)
+          ? "a protected finding can't be declined by the pull request's author; someone else with write access can"
+          : "a blocking finding can't be declined by the pull request's author; someone else with write access can, or the repository can name its author in decline.blocking_by",
       });
     }
   }

@@ -121,6 +121,30 @@ describe("decideReply", () => {
     expect(action.reply).toContain("author can't decline it");
   });
 
+  it("takes a blocking decline from an author the repository lists, not a protected one", async () => {
+    // decline.blocking_by, from the repo config at the PR's base (NIC-1203).
+    expect(
+      await decideReply(
+        { kind: "declined" },
+        context({ finding: blocking, declineBlockingBy: ["dev"] }, "admin"),
+      ),
+    ).toMatchObject({ status: "declined", resolveThread: true });
+    const secrets = { ...blocking, ruleCategory: "secrets" };
+    const held = await decideReply(
+      { kind: "declined" },
+      context({ finding: secrets, declineBlockingBy: ["dev"] }, "admin"),
+    );
+    expect(held.status).toBeUndefined();
+    expect(held.reply).toContain("protected category");
+    // Unlisted, the reply says how a repository can allow it.
+    const unlisted = await decideReply(
+      { kind: "declined" },
+      context({ finding: blocking, declineBlockingBy: ["lead"] }, "admin"),
+    );
+    expect(unlisted.status).toBeUndefined();
+    expect(unlisted.reply).toContain("decline.blocking_by");
+  });
+
   it("holds a decline of a blocking finding by someone without write access", async () => {
     const action = await decideReply(
       { kind: "declined" },
