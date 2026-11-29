@@ -509,13 +509,12 @@ async function review(
     if (mayTake && !blocked && (pushes.length > 0 || full || beside)) {
       name = retry;
       // It carries on what the executions it stops asked for (a label's run, say).
-      const { taking, duty } = takenOver(deps, run, asked, pushes, alongside);
+      const taking = takenOver(deps, run, asked, pushes, alongside);
       ({ started, executionArn } = await startExecution(deps, taking, name, eventAt, job));
       action = "retried";
       started ||= await runningAlready(deps, name);
       if (started) {
         await stopAll(deps, pushes, `Superseded by a requested review of ${job.headSha}.`);
-        await leaveDuty(deps, alongside, duty);
       }
     }
     // A redelivery whose execution started before is that execution, whatever it took over.
@@ -577,17 +576,16 @@ async function fullReview(
     }
     return { action: "duplicate", name, stopped };
   }
-  const { taking, duty } =
+  const taking =
     pushes.length > 0 || alongside.length > 0
       ? takenOver(deps, job, carriedOf(job), pushes, alongside)
-      : { taking: job, duty: false };
+      : job;
   const start = await startExecution(deps, taking, name, eventAt);
   const { executionArn } = start;
   const started = start.started || (await runningAlready(deps, name));
   if (started && pushes.length > 0) {
     await stopAll(deps, pushes, `Superseded by a requested full review of ${job.headSha}.`);
   }
-  if (started) await leaveDuty(deps, alongside, duty);
   return started
     ? { action: "retried", executionArn, stopped }
     : { action: "duplicate", name, stopped };
@@ -640,9 +638,9 @@ async function takeable(
 /**
  * The job a requested review starts to take over `stopping` (NIC-1204), carrying what they asked
  * for. Beside runs answering replies and explains (`alongside`) it leaves those to them
- * (`leavesConversation`): it takes none, so none is answered twice, and carries none of their
- * duty. A duty to answer it would have carried (`duty`, from a run it stops, say) goes to them
- * instead, for a push that stops them to carry on (`leaveDuty`).
+ * (`leavesConversation`): it answers none, so none is answered twice, and carries no duty to
+ * answer them. A duty it would have taken from a run it stops is the PR's replies and explains
+ * still waiting: they stay waiting, for the next run that answers them or the reconciler.
  */
 function takenOver<T extends StartJob>(
   deps: DispatchDeps,
@@ -650,25 +648,13 @@ function takenOver<T extends StartJob>(
   asked: Carried,
   stopping: readonly DispatchedExecution[],
   alongside: readonly DispatchedExecution[],
-): { taking: T; duty: boolean } {
+): T {
   const carried = stopping.length > 0 ? takeOver(deps, job, asked, stopping) : asked;
-  if (alongside.length === 0) return { taking: carrying(job, carried), duty: false };
+  if (alongside.length === 0) return carrying(job, carried);
   const taking = carrying(job, withoutConversation(carried));
   delete taking.answersConversation;
   taking.leavesConversation = true;
-  return { taking, duty: carried.conversation === true };
-}
-
-/** A duty to answer replies and explains, put on the runs already answering them (NIC-1204). */
-async function leaveDuty(
-  deps: DispatchDeps,
-  alongside: readonly DispatchedExecution[],
-  duty: boolean,
-): Promise<void> {
-  if (!duty) return;
-  for (const execution of alongside) {
-    await deps.store.carry(execution.executionArn, { labels: [], conversation: true });
-  }
+  return taking;
 }
 
 /** What `asked` comes to with what the executions it stops asked for (NIC-1204). */

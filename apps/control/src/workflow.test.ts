@@ -4576,6 +4576,63 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     );
   };
 
+  it("leaves a finding out of the recheck while a run beside it answers its reply (NIC-1204)", async () => {
+    const { h, writes } = rechecking();
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    // A reply on the finding, which a run for replies beside this review is answering.
+    const marked: Record<string, string[]> = {};
+    h.deps.replies = {
+      add: async () => true,
+      take: async (_id, _limit, what) => {
+        const row = h.findings.rows[0];
+        return what !== "explain" && row !== undefined
+          ? [
+              {
+                id: "r1",
+                findingId: row.id,
+                commentId: 778,
+                author: "dev",
+                body: "Fixed in the caller.",
+                attempts: 0,
+              },
+            ]
+          : [];
+      },
+      finish: async (ids, status) => {
+        marked[status] = [...(marked[status] ?? []), ...ids];
+      },
+      failed: async () => {},
+    };
+    const asked: WorkflowJob = {
+      ...JOB,
+      requested: "review",
+      actor: "lead",
+      leavesConversation: true,
+    };
+    const prepared = await prepare(h.deps, asked, exec(2), {
+      ...SETTINGS,
+      maxReplyJudgements: 5,
+    });
+    const manifest = readManifest(h.objects.get(runKeys(prepared.runId).prepared) ?? "");
+    // Not rechecked: the recheck could close it while the other run's judge answers the reply.
+    expect((manifest.recheck?.targets ?? []).map((target) => target.findingId)).not.toContain(
+      h.findings.rows[0]?.id,
+    );
+    // Nor judged here: the other run answers it.
+    expect(manifest.judgements ?? []).toEqual([]);
+    for (const batch of prepared.batches) {
+      h.objects.set(
+        runKeys(prepared.runId).batchOutput(batch.index),
+        JSON.stringify(output({ index: batch.index, findings: [] })),
+      );
+    }
+    await post(h.deps, prepared.runId);
+    expect(writes.filter((write) => write.startsWith("reply 1000: "))).toEqual([]);
+    expect(marked).toEqual({});
+    expect(h.findings.rows[0]?.status).toBe("open");
+  });
+
   it("closes a blocking finding fixed in another file, replies, resolves and approves", async () => {
     const { h, writes } = rechecking();
     const { posted: first } = await run(h, 1, [finding()]);

@@ -1143,7 +1143,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     });
   });
 
-  it("leaves a duty it would take over to the run answering beside it", async () => {
+  it("takes no duty to answer from a run it stops beside a run answering: the items stay waiting", async () => {
     // A label's run for NEW carrying an explain's duty, still preparing, beside a run for replies.
     const f = fakeDeps();
     await dispatch(f.deps, job());
@@ -1172,10 +1172,12 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
       carriedLabels: [{ label: "bug", actor: "dev" }],
     });
     expect(input).not.toHaveProperty("answersConversation");
-    expect(must(f.recorded.get(arn(nameOf(NEW, "r-1")))).merged).toEqual({
-      labels: [],
-      conversation: true,
-    });
+    // Nor is it put on the run beside it, past its prepare: the replies and explains stay
+    // waiting, for the next run that answers them or the reconciler.
+    expect(must(f.recorded.get(arn(nameOf(NEW, "r-1")))).merged).toBeUndefined();
+    expect(must(f.recorded.get(arn(nameOf(NEW, "c-r")))).request).not.toHaveProperty(
+      "conversation",
+    );
   });
 
   it("doesn't stop a debouncing push for a push that carries only a run for replies' duty", async () => {

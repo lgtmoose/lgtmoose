@@ -768,11 +768,13 @@ export async function prepare(
     });
     const { learnings } = deps;
     // A review running beside a run that's answering the PR's replies and explains (NIC-1204)
-    // takes none of them, so none is answered twice: that run answers them.
+    // judges and answers none of them, so none is answered twice: that run answers them. It
+    // still reads the replies waiting (`replied`), so its recheck leaves their findings alone
+    // and its reviewer isn't shown their threads, as when it judges them: the recheck can't
+    // close a finding while the other run's judge answers its reply.
     const leaves = job.leavesConversation === true;
-    const taken = leaves
-      ? { pending: [], open: new Map<string, FindingRecord>() }
-      : await takeReplies(deps, run.pullRequestId, settings);
+    const replied = await takeReplies(deps, run.pullRequestId, settings);
+    const taken = leaves ? { pending: [], open: replied.open } : replied;
     // Carried findings the new commits may have fixed (NIC-1120). A reply the judge reads this
     // run already covers its finding. Chosen before the review is prepared, so the reviewer
     // isn't shown their comments (`hiddenThreads`, as for a claimed fix): "not raised again"
@@ -799,7 +801,7 @@ export async function prepare(
         records: (await deps.findings.trackedFindings(run.pullRequestId)).filter(
           (record) => deps.shadow === true || record.unpostedShadow !== true,
         ),
-        skip: new Set(taken.pending.map((reply) => reply.findingId)),
+        skip: new Set(replied.pending.map((reply) => reply.findingId)),
         sinceSha: lastReviewed,
         headSha: pr.headSha,
         baseSha: pr.baseSha,
@@ -839,7 +841,7 @@ export async function prepare(
         {
           reviewed,
           resumed,
-          hiddenThreads: new Set([...repliedThreads(taken), ...fixedIds, ...hidden]),
+          hiddenThreads: new Set([...repliedThreads(replied), ...fixedIds, ...hidden]),
         },
       );
     const planned = await review(recheckIds);
