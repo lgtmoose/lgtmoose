@@ -1043,7 +1043,8 @@ describe("claimed findings (NIC-1201)", () => {
   });
 
   it("doesn't spend a claim's check at this head when its history couldn't be read", async () => {
-    for (const options of [{ inHistory: "error" as const }, { inHistory: "missing" as const }]) {
+    // A merge-base error on a commit that's here, or no answer about which commits are here.
+    for (const options of [{ inHistory: "error" as const }, { hasCommitsFails: true }]) {
       const recheck = await run([rightClaim], options);
       expect(recheck?.targets[0]?.historyUnread).toBe(true);
       const outcome = recheckOutcome(
@@ -1060,9 +1061,24 @@ describe("claimed findings (NIC-1201)", () => {
       );
       expect(outcome.checkedClaims).toEqual([]);
     }
-    // One force-pushed away but here: history read, so its check is spent.
-    const gone = await run([rightClaim], { inHistory: false });
-    expect(gone?.targets[0]?.historyUnread).toBeUndefined();
+    // Known gone (force-pushed away but here, or not here at all): its check is spent, once.
+    for (const options of [{ inHistory: false }, { inHistory: "missing" as const }]) {
+      const gone = await run([rightClaim], options);
+      expect(gone?.targets[0]?.historyUnread).toBeUndefined();
+      const outcome = recheckOutcome(
+        gone ?? { targets: [] },
+        [{ id: "F1", confirmed: false, reason: "Gone." }],
+        {
+          reraised: new Set(),
+          open: new Set(["c1"]),
+          counts: () => true,
+          reviewed: new Set([ROUTE, HANDLER, UNRELATED]),
+          unreviewed: new Set(),
+          skipped: new Set(),
+        },
+      );
+      expect(outcome.checkedClaims).toEqual(["c1"]);
+    }
   });
 
   it("shows no empty main diff when every chosen finding is claimed", async () => {

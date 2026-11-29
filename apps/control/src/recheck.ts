@@ -100,9 +100,9 @@ export const recheckEntrySchema = z.object({
    */
   fromMergeBase: z.boolean().optional(),
   /**
-   * With `fromMergeBase`: git couldn't say on this run where its commit is (it isn't fetched, or
-   * listing or comparing commits failed). Its claim isn't marked checked: a later run at this head
-   * may read the history.
+   * With `fromMergeBase`: git couldn't say on this run where its commit is (listing or comparing
+   * commits failed). Its claim isn't marked checked: a later run at this head may read the
+   * history. A commit known not to be here (force-pushed away) is gone, not unread.
    */
   historyUnread: z.boolean().optional(),
 });
@@ -1047,7 +1047,10 @@ export async function recheckJob(input: {
         ...(reviewedBefore.length === 0 ? {} : { reviewedBefore }),
         ...(record.side === "LEFT" ? { oldSide: true } : {}),
         ...(fromMergeBase.has(record.id) ? { fromMergeBase: true } : {}),
-        ...(fromMergeBase.has(record.id) && !inHistory.has(record.raisedAtSha)
+        // Only when git couldn't say: a commit known not to be here is gone, not unread.
+        ...(fromMergeBase.has(record.id) &&
+        !inHistory.has(record.raisedAtSha) &&
+        !commitGone(record)
           ? { historyUnread: true }
           : {}),
       },
