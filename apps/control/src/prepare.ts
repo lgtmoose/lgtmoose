@@ -751,7 +751,10 @@ export async function prepare(
       !conversationOnly &&
       deps.findings.closeFixed !== undefined &&
       (full || lastReviewed !== undefined);
-    const recheckFor = async (mode: RecheckMode) =>
+    const recheckFor = async (
+      mode: RecheckMode,
+      extra: { skipped?: ReadonlyMap<string, string> } = {},
+    ) =>
       recheckJob({
         repo,
         // A live run's post retires unanswered shadow findings (NIC-1141): not worth a recheck.
@@ -765,6 +768,8 @@ export async function prepare(
         baseSha: pr.baseSha,
         index: 0,
         mode,
+        reviewedFiles: reviewed,
+        ...(extra.skipped === undefined ? {} : { skipped: extra.skipped }),
         log: (message, fields) => deps.log(message, fields),
       });
     let rechecking = canRecheck ? await recheckFor(full ? "full" : "incremental") : undefined;
@@ -826,6 +831,31 @@ export async function prepare(
         }
         rechecking = undefined;
       }
+    }
+    // The recheck's prompt again, with what the review skips (the plan's own list, header-marked
+    // generated files included, NIC-1201) left out of its diff, so the two agree. Its findings
+    // are the same; should they come out differently (a claim made meanwhile), the first stands.
+    if (rechecking !== undefined && prepared.plan.skipped.length > 0) {
+      const skipped = new Map(
+        prepared.plan.skipped.map((entry) => [entry.file.path, entry.reason]),
+      );
+      const again = await recheckFor(rechecking.mode ?? "incremental", { skipped });
+      // The second build reads history again; should it come out differently in anything that
+      // decides how a claim is judged (git answered otherwise, a claim was made meanwhile), the
+      // first build stands, which is always safe: only its prompt shows the skipped files.
+      const key = (job: RecheckJob | undefined) =>
+        JSON.stringify(
+          job?.targets.map((target) => [
+            target.findingId,
+            target.fixClaimedAt,
+            target.claimHeldAt,
+            target.claimHeldGone,
+            target.fromMergeBase,
+            target.historyUnread,
+          ]),
+        );
+      if (again !== undefined && key(again) === key(rechecking)) rechecking = again;
+      else deps.log("recheck kept without the skipped files left out", { runId: run.runId });
     }
     // Before the checkout is sealed: whether a finding's file changed needs its commit.
     const judges = await judgeJobs(deps, taken, repo, pr.headSha, prepared);

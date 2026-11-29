@@ -49,11 +49,10 @@ import {
 import { learningIdsFor } from "./outcome-learning.js";
 import { readJudgement, readOutcome } from "./outcomes.js";
 import {
-  fixedByRecheck,
   readVerdicts,
+  recheckOutcome,
   recheckReply,
   recheckWritesSchema,
-  settledFixClaims,
   verdictCounts,
   type RecheckWrites,
 } from "./recheck.js";
@@ -578,11 +577,14 @@ async function planRecheck(
     reviewed,
     unreviewed,
   });
-  const fixes = fixedByRecheck(job, verdicts, {
+  const { fixes, settledClaims, checkedClaims } = recheckOutcome(job, verdicts, {
     reraised: new Set(report.reraised),
     open: new Set([...open.map((entry) => entry.id), ...outdated]),
-  }).filter((fix) => counts(fix.entry));
-  const settledClaims = settledFixClaims(job.targets, verdicts, counts);
+    counts,
+    reviewed,
+    unreviewed,
+    skipped: new Set(manifest.review.plan.skipped.map((entry) => entry.file.path)),
+  });
   return {
     writes: {
       version: 1,
@@ -594,6 +596,7 @@ async function planRecheck(
         reason: fix.reason,
       })),
       ...(settledClaims.length === 0 ? {} : { settledClaims }),
+      ...(checkedClaims.length === 0 ? {} : { checkedClaims }),
     },
     saved: false,
   };
@@ -655,25 +658,49 @@ export async function clearFixClaims(
   writes: RecheckWrites,
 ): Promise<void> {
   const job = manifest.recheck;
-  const clear = deps.findings.clearFixClaims?.bind(deps.findings);
-  if (job === undefined || clear === undefined) return;
-  try {
-    const settled = new Set([
-      ...writes.fixed.map((fixed) => fixed.findingId),
-      ...(writes.settledClaims ?? []),
-    ]);
-    const claims = job.targets.flatMap((target) =>
-      target.fixClaimedAt === undefined || !settled.has(target.findingId)
+  if (job === undefined) return;
+  // A held claim (judged as unclaimed, NIC-1201) is cleared by the time the run saw it too.
+  const claimsOf = (ids: ReadonlySet<string>) =>
+    job.targets.flatMap((target) => {
+      const at = target.fixClaimedAt ?? target.claimHeldAt;
+      return at === undefined || !ids.has(target.findingId)
         ? []
-        : [{ findingId: target.findingId, fixClaimedAt: target.fixClaimedAt }],
-    );
-    if (claims.length === 0) return;
-    await clear(claims);
-  } catch (error) {
-    deps.log("fix claims not cleared", {
-      runId,
-      error: error instanceof Error ? error.message : String(error),
+        : [{ findingId: target.findingId, fixClaimedAt: at }];
     });
+  // Each write runs when the store has it, on its own: one missing or failing doesn't stop the
+  // other.
+  const clear = deps.findings.clearFixClaims?.bind(deps.findings);
+  if (clear !== undefined) {
+    try {
+      const claims = claimsOf(
+        new Set([...writes.fixed.map((fixed) => fixed.findingId), ...(writes.settledClaims ?? [])]),
+      );
+      if (claims.length > 0) await clear(claims);
+    } catch (error) {
+      deps.log("fix claims not cleared", {
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  // Checked and not settled (NIC-1201): kept, but not taken again at this head.
+  const mark = deps.findings.markFixClaimsChecked?.bind(deps.findings);
+  if (mark !== undefined) {
+    try {
+      const checked = claimsOf(new Set(writes.checkedClaims ?? []));
+      if (checked.length > 0) {
+        await mark(checked, manifest.review.pr.headSha);
+        deps.log("fix claims kept: the recheck couldn't settle them at this head", {
+          runId,
+          findingIds: checked.map((claim) => claim.findingId),
+        });
+      }
+    } catch (error) {
+      deps.log("fix claims not marked checked", {
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 }
 
