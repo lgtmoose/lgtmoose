@@ -6,7 +6,7 @@ import {
 import type { SendMessageCommand } from "@aws-sdk/client-sqs";
 import { describe, expect, it, vi } from "vitest";
 import { executionArnOf, sfnExecutions, sqsDeadLetter } from "./dispatch-aws.js";
-import type { ReviewRequest } from "./job.js";
+import { strongest, type ReviewRequest } from "./job.js";
 import {
   PUSH_DEBOUNCE_SECONDS,
   dispatch,
@@ -111,8 +111,10 @@ function fakeDeps() {
         const known = recorded.get(execution.executionArn);
         if (known === undefined) {
           recorded.set(execution.executionArn, { ...execution, pr: pr(repo, n), stopped: false });
-        } else if (execution.request !== undefined) {
-          known.request = execution.request;
+        } else {
+          // The stronger of the two, the stored one on a tie, as the drizzle store keeps.
+          const kept = strongest([execution.request, known.request]);
+          if (kept !== undefined) known.request = kept;
         }
       },
       async startedFor(repo, n, deliveryId) {

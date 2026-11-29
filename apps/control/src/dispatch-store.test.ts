@@ -92,6 +92,25 @@ describe("drizzleDispatchStore", () => {
     expect(await store.startedFor("acme/shop", 7, "c-2")).toBe(false);
   });
 
+  it("keeps the strongest request on an execution recorded again, the stored one on a tie (NIC-1204)", async () => {
+    const at = { executionArn: "arn:eb", headSha: "b", eventAt: T1 };
+    const command = { origin: "command", kind: "review", actor: "lead" } as const;
+    const label = { origin: "label", label: "lgtmoose:review", actor: "dev" } as const;
+    const requestOf = async () =>
+      (await store.unstopped("acme/shop", 8)).find((e) => e.executionArn === "arn:eb")?.request;
+    await store.record("acme/shop", 8, { ...at, request: command });
+    // A label job that's a duplicate of it doesn't take the command's place.
+    await store.record("acme/shop", 8, { ...at, request: label });
+    expect(await requestOf()).toEqual(command);
+    // Another command as strong: the stored one stays.
+    await store.record("acme/shop", 8, { ...at, request: { ...command, actor: "other" } });
+    expect(await requestOf()).toEqual(command);
+    // A full review is stronger.
+    const full = { ...command, kind: "full_review" } as const;
+    await store.record("acme/shop", 8, { ...at, request: full });
+    expect(await requestOf()).toEqual(full);
+  });
+
   it("keeps the request an execution's job is (NIC-1204)", async () => {
     const request = { origin: "label", label: "lgtmoose:review", actor: "lead" } as const;
     await store.record("acme/shop", 6, {

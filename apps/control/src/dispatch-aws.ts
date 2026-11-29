@@ -9,7 +9,7 @@ import {
   pullRequests,
   reviewRuns,
 } from "@lgtmoose/db";
-import { and, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm";
 import { reviewRequestSchema, type ReviewRequest } from "./job.js";
 import type { Db } from "./database.js";
 import { describeStatus, errorName } from "./sfn.js";
@@ -100,6 +100,11 @@ export function sqsConversationQueue(
 
 const lower = (repo: string) => repo.toLowerCase();
 
+/** A stored request's strength in SQL, as `strongest` ranks it: 0 for none. */
+function requestRank(request: SQL): SQL {
+  return sql`(case when ${request} ->> 'origin' = 'command' and ${request} ->> 'kind' = 'full_review' then 3 when ${request} ->> 'origin' = 'command' then 2 when ${request} ->> 'origin' = 'label' then 1 else 0 end)`;
+}
+
 /** A stored request (NIC-1204), or undefined for none or one this version can't read. */
 function readRequest(stored: unknown): ReviewRequest | undefined {
   const parsed = reviewRequestSchema.safeParse(stored);
@@ -146,12 +151,13 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
       await db
         .insert(dispatchedExecutions)
         .values({ repo: lower(repo), number, ...execution })
-        // Recorded again (a job whose start is a duplicate of it): a request the job is stays on
-        // the row (NIC-1204), so a push that stops the execution carries it. Nothing else changes.
+        // Recorded again (a job whose start is a duplicate of it): the stronger of the request
+        // stored and the job's stays on the row (NIC-1204), the stored one on a tie, so a push that
+        // stops the execution carries it. Nothing else changes.
         .onConflictDoUpdate({
           target: dispatchedExecutions.executionArn,
           set: {
-            request: sql`coalesce(excluded.request, ${dispatchedExecutions.request})`,
+            request: sql`case when ${requestRank(sql`excluded.request`)} > ${requestRank(sql`${dispatchedExecutions.request}`)} then excluded.request else ${dispatchedExecutions.request} end`,
             deliveryId: sql`coalesce(${dispatchedExecutions.deliveryId}, excluded.delivery_id)`,
           },
         });
