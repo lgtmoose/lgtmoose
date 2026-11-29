@@ -2570,6 +2570,60 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(again.writes[0]).toContain("The bound stops one short");
     });
 
+    describe("a review that took over a run for explain (NIC-1204)", () => {
+      const running: HeadChecks = {
+        runs: [{ name: "build", status: "in_progress", conclusion: undefined }],
+        statuses: [],
+      };
+      const answer = { text: "The bound stops one short.", line: 3 };
+
+      it("answers the explain while the review waits for CI, and records the review waiting", async () => {
+        const h = harness({
+          commentIds: true,
+          config: "review:\n  wait_for_checks: [build]\n",
+          checks: () => running,
+        });
+        await review(h, 1, [finding()]);
+        const waits = memoryChecksWaits();
+        h.deps.checksWaits = waits.store;
+        const x = withExplain(h, "explain");
+        // Asked by someone without write access: the review waits for CI.
+        const asked: WorkflowJob = {
+          ...JOB,
+          requested: "review",
+          actor: "dev",
+          answersConversation: true,
+        };
+        const { manifest } = await explainedRun(h, 2, answer, asked);
+        expect(manifest.conversationOnly).toBe(true);
+        expect(x.writes[0]).toMatch(/^reply 1000: /);
+        expect(x.marked).toMatchObject({ judged: ["x1"] });
+        // The review waits, as asked, for the run the checks start; the duty isn't waiting.
+        expect(waits.row?.request).toEqual({
+          command: { kind: "review", actor: "dev" },
+          labels: [],
+        });
+        // Not a review of the head: the last reviewed commit stays where it was.
+        expect(h.runs.pr.lastReviewedSha).toBe(headSha);
+      });
+
+      it("answers the explain when the review's gate turns it away", async () => {
+        const h = harness({ commentIds: true, config: "review:\n  on_push: manual\n" });
+        await review(h, 1, [finding()]);
+        const x = withExplain(h, "explain");
+        // A push that took the duty on: under on_push: manual its own trigger turns it away.
+        const pushed: WorkflowJob = {
+          ...JOB,
+          kind: "pr_updated",
+          actor: "dev",
+          answersConversation: true,
+        };
+        const { manifest } = await explainedRun(h, 2, answer, pushed);
+        expect(manifest.conversationOnly).toBe(true);
+        expect(x.writes[0]).toMatch(/^reply 1000: /);
+      });
+    });
+
     it("answers a pending explain in a review a command asked for (NIC-1204)", async () => {
       // A `review` that took over the explain's run before it prepared: the explain waits, and
       // the review's run answers it.

@@ -1113,7 +1113,38 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     const asked = job({ requested: "review", actor: "lead", deliveryId: "c-x", eventAt: T3 });
     expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
     expect(f.calls).toContain(`stop ${arn(nameOf(NEW, "x-1"))}`);
-    expect(inputOf(f, nameOf(NEW, "c-x"))).toMatchObject({ requested: "review", actor: "lead" });
+    // It takes on the explain run's duty: it answers the explain if it doesn't review.
+    expect(inputOf(f, nameOf(NEW, "c-x"))).toMatchObject({
+      requested: "review",
+      actor: "lead",
+      answersConversation: true,
+    });
+    // A push that stops it carries the duty on too.
+    const THIRD = "c".repeat(40);
+    await dispatch(f.deps, job({ headSha: THIRD, eventAt: T4, deliveryId: "d-third" }));
+    expect(inputOf(f, nameOf(THIRD))).toMatchObject({
+      requested: "review",
+      answersConversation: true,
+    });
+  });
+
+  it("runs the review once CI passes, after a run that answered in its place", async () => {
+    // The review answered the explain and waits for CI on NEW; no push follows.
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.deps.checksWaits = {
+      get: async () => ({
+        headSha: NEW,
+        since: new Date(T1),
+        state: "pending",
+        request: { command: { kind: "review", actor: "lead" }, labels: [] },
+      }),
+    };
+    const checks = job({ kind: "pr_checks", deliveryId: "d-ci", eventAt: T3, actor: "ci[bot]" });
+    expect(await dispatch(f.deps, checks)).toMatchObject({ action: "retried" });
+    expect(inputOf(f, nameOf(NEW, "d-ci"))).toMatchObject({ requested: "review", actor: "lead" });
+    expect(inputOf(f, nameOf(NEW, "d-ci"))).not.toHaveProperty("answersConversation");
   });
 
   it("carries the later recorded of two commands as strong at one event time", async () => {

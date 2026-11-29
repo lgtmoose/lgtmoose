@@ -106,10 +106,16 @@ export interface WorkflowInput extends ReviewJob {
   debounceSeconds: number;
   /** Labels the job carries (`WorkflowJob.carriedLabels`, NIC-1204). */
   carriedLabels?: WorkflowJob["carriedLabels"];
+  /** It answers replies and explains if it can't review (`WorkflowJob.answersConversation`). */
+  answersConversation?: true;
 }
 
 /** A job as the dispatcher starts it: with its head, and any labels it carries. */
-type StartJob = ReviewJob & { headSha: string; carriedLabels?: WorkflowJob["carriedLabels"] };
+type StartJob = ReviewJob & {
+  headSha: string;
+  carriedLabels?: WorkflowJob["carriedLabels"];
+  answersConversation?: true;
+};
 
 /**
  * The start of every execution name for one PR: `<repo>-<hash>-<pr>-`. The repository part is

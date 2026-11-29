@@ -20,7 +20,7 @@ import {
 } from "@lgtmoose/roles";
 import { EXPLAIN_TIMEOUT_MS, explainJobs, type ExplainJob } from "./explain.js";
 import { RECHECK_TIMEOUT_MS, recheckJob, type RecheckJob, type RecheckMode } from "./recheck.js";
-import { asksFor, carriedOf, jobTarget, type WorkflowJob } from "./job.js";
+import { asksFor, carriedOf, jobTarget, withoutConversation, type WorkflowJob } from "./job.js";
 import { TICKET_TIMEOUT_MS, prepareTickets, type TicketsManifest } from "./tickets.js";
 import { reviewGate, waitingCheckRun } from "./trigger.js";
 import {
@@ -528,8 +528,11 @@ async function triggered(
     }
     return ci?.notice === undefined ? { mode: "review" } : { mode: "review", notices: [ci.notice] };
   }
-  const waitMode = conversation ? "conversation" : "skip";
-  if (!conversation) await deps.runs.supersedeRun(runId);
+  // A run that took over one for replies or `explain` (NIC-1204) answers in its place when it
+  // can't review: as a conversation-only run, which reviews no code and moves nothing.
+  const answers = conversation || queued.answersConversation === true;
+  const waitMode = answers ? "conversation" : "skip";
+  if (!answers) await deps.runs.supersedeRun(runId);
   if (gate.review) {
     // Waits for CI: `waitForChecks` posted its check run when it had something new to say.
     deps.log("not triggered", { runId, reason: "waiting for CI", conversation });
@@ -624,7 +627,8 @@ async function waitForChecks(
   }
   const said = waitState(decision.checks);
   // A review someone asked for waits with it, for a push that supersedes the wait (NIC-1204).
-  const asked = carriedOf(job);
+  // The review that waits, not a run for replies' duty: this run answers those now (NIC-1204).
+  const asked = withoutConversation(carriedOf(job));
   const previous = await waits.wait(
     job.repo,
     job.prNumber,

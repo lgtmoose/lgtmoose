@@ -39,6 +39,12 @@ export const workflowJobSchema = z.object({
     .array(z.object({ label: z.string().min(1).max(100), actor: z.string().min(1).max(100) }))
     .max(5)
     .optional(),
+  /**
+   * The job took over a run for replies or `explain` (NIC-1204): if its review waits for CI or
+   * its trigger turns it away, it judges the replies and answers the explains instead, as that
+   * run would have.
+   */
+  answersConversation: z.literal(true).optional(),
 });
 
 export type WorkflowJob = z.infer<typeof workflowJobSchema>;
@@ -52,6 +58,8 @@ export type WorkflowJob = z.infer<typeof workflowJobSchema>;
 export interface Carried {
   command?: { kind: "review" | "full_review"; actor: string };
   labels: { label: string; actor: string }[];
+  /** A run for replies or `explain`'s duty: whatever takes it over answers them if it can't review. */
+  conversation?: true;
 }
 
 /** Labels carried at most: a few people adding labels in a burst. */
@@ -67,13 +75,24 @@ export const carriedSchema = z.object({
     .object({ kind: z.enum(["review", "full_review"]), actor: z.string().min(1).max(100) })
     .optional(),
   labels: z.array(labelRequest).max(MAX_LABELS).default([]),
+  conversation: z.literal(true).optional(),
 });
 
 export const NOTHING_CARRIED: Carried = { labels: [] };
 
 /** Whether `carried` asks for anything. */
 export function asksFor(carried: Carried | undefined): carried is Carried {
-  return carried !== undefined && (carried.command !== undefined || carried.labels.length > 0);
+  return (
+    carried !== undefined &&
+    (carried.command !== undefined || carried.labels.length > 0 || carried.conversation === true)
+  );
+}
+
+/** `carried` without a run for replies' duty: what a wait for CI keeps for the run after it. */
+export function withoutConversation(carried: Carried): Carried {
+  const rest: Carried = { ...carried };
+  delete rest.conversation;
+  return rest;
 }
 
 /** What a job asks for: its own command or label, and the labels it carries. */
@@ -89,7 +108,10 @@ export function carriedOf(job: WorkflowJob): Carried {
     job.actor !== undefined
       ? [{ label: job.label, actor: job.actor }]
       : [];
-  return merged({ labels: job.carriedLabels ?? [] }, { labels: own }, command);
+  const asked = merged({ labels: job.carriedLabels ?? [] }, { labels: own }, command);
+  const conversation =
+    job.requested === "replies" || job.requested === "explain" || job.answersConversation === true;
+  return conversation ? { ...asked, conversation: true } : asked;
 }
 
 const strength = (kind: "review" | "full_review") => (kind === "full_review" ? 2 : 1);
@@ -163,7 +185,15 @@ export function combine(parts: readonly Sourced[]): Combined {
       else dropped.push({ label: request.label, source });
     }
   }
-  return { carried: { ...(command === undefined ? {} : { command }), labels }, dropped };
+  const conversation = parts.some(({ carried }) => carried.conversation === true);
+  return {
+    carried: {
+      ...(command === undefined ? {} : { command }),
+      labels,
+      ...(conversation ? { conversation: true as const } : {}),
+    },
+    dropped,
+  };
 }
 
 /**
@@ -178,6 +208,7 @@ export function carrying<T extends WorkflowJob>(job: T, carried: Carried): T {
   }
   if (carried.labels.length > 0) next.carriedLabels = carried.labels;
   else delete next.carriedLabels;
+  if (carried.conversation === true) next.answersConversation = true;
   return next;
 }
 export function parseJob(text: string | undefined): WorkflowJob {

@@ -105,8 +105,12 @@ const lower = (repo: string) => repo.toLowerCase();
 function readRequest(stored: unknown): Carried | undefined {
   const parsed = carriedSchema.safeParse(stored);
   if (!parsed.success) return undefined;
-  const { command, labels } = parsed.data;
-  const carried: Carried = { ...(command === undefined ? {} : { command }), labels };
+  const { command, labels, conversation } = parsed.data;
+  const carried: Carried = {
+    ...(command === undefined ? {} : { command }),
+    labels,
+    ...(conversation === true ? { conversation } : {}),
+  };
   return asksFor(carried) ? carried : undefined;
 }
 
