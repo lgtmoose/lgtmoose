@@ -149,7 +149,47 @@ describe("checkedFixClaims (NIC-1201)", () => {
       target("F4", "f4", false),
     ];
     const verdicts = [verdict("F1", false), verdict("F2", true), verdict("F4", false)];
-    expect(checkedFixClaims(targets, verdicts, new Set(["f2"]))).toEqual(["f1"]);
+    expect(checkedFixClaims(targets, verdicts, new Set(["f2"]), () => true)).toEqual(["f1"]);
+  });
+
+  it("leaves one whose verdict couldn't count unmarked (its file's batch failed)", () => {
+    const targets = [target("F1", "f1", true, "src/skipped.ts"), target("F2", "f2")];
+    const verdicts = [verdict("F1", false), verdict("F2", false)];
+    const counts = (entry: RecheckEntry) => entry.path !== "src/skipped.ts";
+    expect(checkedFixClaims(targets, verdicts, new Set(), counts)).toEqual(["f2"]);
+  });
+});
+
+describe("a claim never makes closing harder (NIC-1201)", () => {
+  // The fix is in the finding's own file, which this run reviewed.
+  const counts = verdictCounts({
+    mode: "incremental",
+    pathNow: new Map([["f1", "src/a.ts"]]),
+    outdated: new Set(),
+    reviewed: new Set(["src/a.ts"]),
+    unreviewed: new Set(),
+  });
+  const claimCounts = claimFixCounts({
+    mode: "incremental",
+    reviewed: new Set(["src/a.ts"]),
+    unreviewed: new Set(),
+    counts,
+  });
+  const open = { reraised: new Set<string>(), open: new Set(["f1"]) };
+  const close = (over: Partial<RecheckEntry>) => {
+    const targets = [target("F1", "f1", true, "src/a.ts", over)];
+    return fixedByRecheck({ targets }, [verdict("F1", false)], open).filter((fix) =>
+      claimCounts(fix.entry, fix.reason),
+    );
+  };
+
+  it("closes on an unnamed 'gone' when its own file changed since it was raised and was read", () => {
+    expect(close({ related: ["src/a.ts", "src/b.ts"] })).toHaveLength(1);
+  });
+
+  it("still needs a named file when only another file changed, or it's protected", () => {
+    expect(close({ related: ["src/b.ts"] })).toEqual([]);
+    expect(close({ related: ["src/a.ts"], ruleCategory: "authz" })).toEqual([]);
   });
 });
 

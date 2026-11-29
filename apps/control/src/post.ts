@@ -572,7 +572,12 @@ async function planRecheck(
     unreviewed,
   });
   // A claimed finding (NIC-1201) goes by the file its verdict names as the fix, not by its own.
-  const claimCounts = claimFixCounts({ mode: job.mode ?? "incremental", reviewed, unreviewed });
+  const claimCounts = claimFixCounts({
+    mode: job.mode ?? "incremental",
+    reviewed,
+    unreviewed,
+    counts,
+  });
   const reraised = new Set(report.reraised);
   const fixes = fixedByRecheck(job, verdicts, {
     reraised,
@@ -589,6 +594,7 @@ async function planRecheck(
     job.targets,
     verdicts,
     new Set([...settledClaims, ...fixes.map((fix) => fix.entry.findingId)]),
+    counts,
   );
   return {
     writes: {
@@ -663,36 +669,47 @@ export async function clearFixClaims(
   writes: RecheckWrites,
 ): Promise<void> {
   const job = manifest.recheck;
+  if (job === undefined) return;
+  const claimsOf = (ids: ReadonlySet<string>) =>
+    job.targets.flatMap((target) =>
+      target.fixClaimedAt === undefined || !ids.has(target.findingId)
+        ? []
+        : [{ findingId: target.findingId, fixClaimedAt: target.fixClaimedAt }],
+    );
+  // Each write runs when the store has it, on its own: one missing or failing doesn't stop the
+  // other.
   const clear = deps.findings.clearFixClaims?.bind(deps.findings);
-  if (job === undefined || clear === undefined) return;
-  try {
-    const settled = new Set([
-      ...writes.fixed.map((fixed) => fixed.findingId),
-      ...(writes.settledClaims ?? []),
-    ]);
-    const claimsOf = (ids: ReadonlySet<string>) =>
-      job.targets.flatMap((target) =>
-        target.fixClaimedAt === undefined || !ids.has(target.findingId)
-          ? []
-          : [{ findingId: target.findingId, fixClaimedAt: target.fixClaimedAt }],
+  if (clear !== undefined) {
+    try {
+      const claims = claimsOf(
+        new Set([...writes.fixed.map((fixed) => fixed.findingId), ...(writes.settledClaims ?? [])]),
       );
-    const claims = claimsOf(settled);
-    if (claims.length > 0) await clear(claims);
-    // Checked and not settled (NIC-1201): kept, but not taken again at this head.
-    const checked = claimsOf(new Set(writes.checkedClaims ?? []));
-    const mark = deps.findings.markFixClaimsChecked?.bind(deps.findings);
-    if (checked.length > 0 && mark !== undefined) {
-      await mark(checked, manifest.review.pr.headSha);
-      deps.log("fix claims kept: the recheck couldn't settle them at this head", {
+      if (claims.length > 0) await clear(claims);
+    } catch (error) {
+      deps.log("fix claims not cleared", {
         runId,
-        findingIds: checked.map((claim) => claim.findingId),
+        error: error instanceof Error ? error.message : String(error),
       });
     }
-  } catch (error) {
-    deps.log("fix claims not cleared", {
-      runId,
-      error: error instanceof Error ? error.message : String(error),
-    });
+  }
+  // Checked and not settled (NIC-1201): kept, but not taken again at this head.
+  const mark = deps.findings.markFixClaimsChecked?.bind(deps.findings);
+  if (mark !== undefined) {
+    try {
+      const checked = claimsOf(new Set(writes.checkedClaims ?? []));
+      if (checked.length > 0) {
+        await mark(checked, manifest.review.pr.headSha);
+        deps.log("fix claims kept: the recheck couldn't settle them at this head", {
+          runId,
+          findingIds: checked.map((claim) => claim.findingId),
+        });
+      }
+    } catch (error) {
+      deps.log("fix claims not marked checked", {
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 }
 

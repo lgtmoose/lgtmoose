@@ -446,28 +446,24 @@ export async function fullReviewSince(
 
 /**
  * Where an old-side finding's cited code is (NIC-1201): its file's base-side name (`basePath`, or
- * its path) at the base it was raised against, the merge base of the PR's base and the commit it
- * was raised at, or else that commit's parent. Undefined when neither can be read.
+ * its path) at the base it was raised against (`raisedBase` in the post step: the merge base of
+ * its commit and today's merge base). Undefined when that can't be read: then nothing is quoted.
  */
 async function oldSideOf(
   repo: Repo,
   record: FindingRecord,
-  baseSha: string | undefined,
+  mergeBase: string | undefined,
 ): Promise<{ path: string; commit: string } | undefined> {
-  const path = record.basePath ?? record.path;
-  const tries = [
-    ...(baseSha === undefined ? [] : [["merge-base", baseSha, record.raisedAtSha]]),
-    ["rev-parse", `${record.raisedAtSha}^`],
-  ];
-  for (const args of tries) {
-    try {
-      const commit = (await repo.git(args)).trim();
-      if (/^[0-9a-f]{40,64}$/.test(commit)) return { path, commit };
-    } catch {
-      // Try the next.
-    }
+  if (mergeBase === undefined) return undefined;
+  try {
+    // The base it was raised against, as the post step reads it: its commit's merge base with
+    // today's. Never its parent, which in a PR of several commits is an earlier PR commit.
+    const commit = (await repo.git(["merge-base", record.raisedAtSha, mergeBase])).trim();
+    if (!/^[0-9a-f]{40,64}$/.test(commit)) return undefined;
+    return { path: record.basePath ?? record.path, commit };
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 async function excerptAt(
@@ -490,16 +486,26 @@ async function excerptAt(
   }
 }
 
-/** Prose files: never where a code finding's fix is (a README is no fix for a type error). */
-const DOC_FILE = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i;
+/**
+ * Prose files: never where a code finding's fix is (a README is no fix for a type error).
+ * Markup by extension, and the usual prose names whatever their extension. Not `.txt` as such:
+ * `requirements.txt` or `CMakeLists.txt` can hold a fix.
+ */
+const PROSE_EXTENSION = /\.(?:md|mdx|markdown|rst|adoc)$/i;
+const PROSE_NAME =
+  /^(?:README|CHANGELOG|CHANGES|LICENSE|LICENCE|CONTRIBUTING|NOTICE)(?:\.[^/]*)?$/i;
+
+function isProse(path: string): boolean {
+  return PROSE_EXTENSION.test(path) || PROSE_NAME.test(posix.basename(path));
+}
 
 /**
  * The files a claimed finding's fix may be named in (NIC-1201): any changed since it was raised,
  * since the fix may be anywhere, except prose files unless the finding is on one itself. Pure.
  */
 export function claimFixFiles(path: string, changedSinceRaised: readonly string[]): string[] {
-  const prose = DOC_FILE.test(path);
-  return changedSinceRaised.filter((changed) => prose || !DOC_FILE.test(changed));
+  const prose = isProse(path);
+  return changedSinceRaised.filter((changed) => prose || !isProse(changed));
 }
 
 /**
@@ -654,8 +660,15 @@ export async function recheckJob(input: {
         }),
       );
   }
+  // Its claim gone, it's still taken by the rules for any finding, as one never claimed.
   const staleIds = new Set(stale.map((record) => record.id));
-  const open = candidates.filter((record) => !staleIds.has(record.id));
+  const open = candidates.flatMap((record) => {
+    if (!staleIds.has(record.id)) return [record];
+    const unclaimed = { ...record };
+    delete unclaimed.fixClaimedAt;
+    delete unclaimed.fixClaimCheckedSha;
+    return lines.has(record.id) && tier(unclaimed, lines) !== undefined ? [unclaimed] : [];
+  });
   if (open.length === 0) return undefined;
   const raisedAt = await commitTimes(repo, [
     ...new Set([
@@ -879,6 +892,18 @@ export async function recheckJob(input: {
     }
     return out;
   };
+  // The PR's merge base today, read once and only for an old-side finding's excerpt.
+  let mergeBase: Promise<string | undefined> | undefined;
+  const todaysMergeBase = () => {
+    mergeBase ??=
+      input.baseSha === undefined
+        ? Promise.resolve(undefined)
+        : repo.git(["merge-base", input.baseSha, headSha]).then(
+            (text) => text.trim() || undefined,
+            () => undefined,
+          );
+    return mergeBase;
+  };
   const targets: (RecheckTarget & { entry: RecheckEntry })[] = [];
   for (const [i, record] of chosen.entries()) {
     const id = `F${i + 1}`;
@@ -887,7 +912,7 @@ export async function recheckJob(input: {
     let oldSide: { path: string; commit: string } | undefined;
     let excerpt: Awaited<ReturnType<typeof excerptAt>>;
     if (record.side === "LEFT") {
-      oldSide = await oldSideOf(repo, record, input.baseSha);
+      oldSide = await oldSideOf(repo, record, await todaysMergeBase());
       if (oldSide !== undefined) excerpt = await excerptAt(repo, record, oldSide);
     } else {
       excerpt = await excerptAt(repo, record);
@@ -908,8 +933,11 @@ export async function recheckJob(input: {
       ...(excerpt !== undefined && oldSide !== undefined ? { excerptFrom: oldSide } : {}),
       ...(record.side === "LEFT" ? { oldSide: true } : {}),
       ...(claimed(record) ? { nameTheFix: true } : {}),
-      ...(lineGone(record, lines) ? { citedLineChanged: true } : {}),
-      ...(inHistory.get(record.raisedAtSha) === false ? { raisedCommitGone: true } : {}),
+      ...(lineGone(record, lines) && record.side === "RIGHT" ? { citedLineChanged: true } : {}),
+      ...(picked !== undefined && inHistory.get(record.raisedAtSha) === false
+        ? { raisedCommitGone: true }
+        : {}),
+      ...(record.side === "LEFT" && excerpt === undefined ? { oldSideUnquoted: true } : {}),
       entry: {
         id,
         findingId: record.id,
@@ -1024,12 +1052,12 @@ export function fixedByRecheck(
     const verdict = byId.get(entry.id);
     if (verdict === undefined || verdict.confirmed) continue;
     if (context.reraised.has(entry.fingerprint) || !context.open.has(entry.findingId)) continue;
-    if (
-      (isProtectedCategory(entry.ruleCategory) || entry.fixClaimedAt !== undefined) &&
-      !namesRelatedFile(verdict.reason, entry.related ?? [])
-    ) {
-      continue;
-    }
+    // A claimed one whose own file changed since it was raised may close as an unclaimed one
+    // would (`claimFixCounts` then needs its file read): a claim never makes closing harder.
+    const needsName =
+      isProtectedCategory(entry.ruleCategory) ||
+      (entry.fixClaimedAt !== undefined && !ownFileChanged(entry));
+    if (needsName && !namesRelatedFile(verdict.reason, entry.related ?? [])) continue;
     fixes.push({ entry, reason: verdict.reason });
   }
   return fixes;
@@ -1087,15 +1115,31 @@ export function claimFixCounts(context: {
   mode: RecheckMode;
   reviewed: ReadonlySet<string>;
   unreviewed: ReadonlySet<string>;
+  /**
+   * The rule for an unclaimed finding (`verdictCounts`). An unprotected claimed finding whose own
+   * file changed since it was raised, and that a review read as it is at head, also closes by
+   * it, naming nothing, as it would unclaimed.
+   */
+  counts?: (entry: RecheckEntry) => boolean;
 }): (entry: RecheckEntry, reason: string) => boolean {
-  const { mode, reviewed, unreviewed } = context;
+  const { mode, reviewed, unreviewed, counts } = context;
   const read = (entry: RecheckEntry, path: string) =>
     reviewed.has(path) ||
     (mode === "incremental" &&
       !unreviewed.has(path) &&
       (entry.reviewedBefore ?? []).includes(path));
   return (entry, reason) =>
-    (entry.related ?? []).some((path) => namesRelatedFile(reason, [path]) && read(entry, path));
+    (entry.related ?? []).some((path) => namesRelatedFile(reason, [path]) && read(entry, path)) ||
+    (counts !== undefined &&
+      !isProtectedCategory(entry.ruleCategory) &&
+      ownFileChanged(entry) &&
+      read(entry, entry.path) &&
+      counts(entry));
+}
+
+/** Whether a claimed finding's own file is among the PR's files changed since it was raised. */
+function ownFileChanged(entry: RecheckEntry): boolean {
+  return (entry.related ?? []).includes(entry.path);
 }
 
 /**
@@ -1137,10 +1181,18 @@ export function checkedFixClaims(
   targets: readonly RecheckEntry[],
   verdicts: readonly Verdict[],
   settled: ReadonlySet<string>,
+  /**
+   * Whether the verdict could have counted: its file was read (`verdictCounts`). One whose
+   * file's batch failed, timed out or was capped isn't marked, so the next run checks it again.
+   */
+  counts: (entry: RecheckEntry) => boolean,
 ): string[] {
   const answered = new Set(verdicts.map((verdict) => verdict.id));
   return targets.flatMap((entry) =>
-    entry.fixClaimedAt !== undefined && answered.has(entry.id) && !settled.has(entry.findingId)
+    entry.fixClaimedAt !== undefined &&
+    answered.has(entry.id) &&
+    !settled.has(entry.findingId) &&
+    counts(entry)
       ? [entry.findingId]
       : [],
   );

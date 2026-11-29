@@ -36,8 +36,20 @@ function insidePackage(dir: string, value: string, kind: "file" | "dir"): string
   const joined = posix.normalize(posix.join(dir === "" ? "." : dir, clean));
   if (joined === "." || joined === ".." || joined.startsWith("../")) return undefined;
   if (dir !== "" && joined !== dir && !joined.startsWith(`${dir}/`)) return undefined;
-  if (kind === "file" && joined === dir) return undefined;
+  // The package itself (`--outDir .`) is never all output.
+  if (joined === dir) return undefined;
   return joined;
+}
+
+/**
+ * Whether an output folder holds the package's own sources: its `src` folder, or the file its
+ * `source` field names. Such a folder isn't all output, whatever a script writes into it.
+ */
+function holdsSources(dir: string, output: string, sources: readonly string[]): boolean {
+  const own = [posix.join(dir === "" ? "." : dir, "src"), ...sources].map((path) =>
+    posix.normalize(path),
+  );
+  return own.some((path) => path === output || path.startsWith(`${output}/`));
 }
 
 /**
@@ -48,6 +60,8 @@ function insidePackage(dir: string, value: string, kind: "file" | "dir"): string
 export function scriptOutputs(
   dir: string,
   scripts: Readonly<Record<string, unknown>>,
+  /** The package's own source entries as repository paths (its `source` field). */
+  sources: readonly string[] = [],
 ): { files: string[]; dirs: string[] } {
   const files = new Set<string>();
   const dirs = new Set<string>();
@@ -68,6 +82,7 @@ export function scriptOutputs(
         if (inline === undefined) i++;
         const path = value === undefined ? undefined : insidePackage(dir, value, kind);
         if (path === undefined) continue;
+        if (kind === "dir" && holdsSources(dir, path, sources)) continue;
         (kind === "file" ? files : dirs).add(path);
       }
     }
@@ -77,12 +92,19 @@ export function scriptOutputs(
 
 /** A matcher over many packages' outputs. */
 export function scriptOutputMatcher(
-  packages: readonly { dir: string; scripts: Readonly<Record<string, unknown>> }[],
+  packages: readonly {
+    dir: string;
+    scripts: Readonly<Record<string, unknown>>;
+    /** Its `package.json` `source` field, relative to the package, when there is one. */
+    source?: string | undefined;
+  }[],
 ): ScriptOutput {
   const files = new Set<string>();
   const dirs: string[] = [];
-  for (const { dir, scripts } of packages) {
-    const outputs = scriptOutputs(dir === "." ? "" : dir, scripts);
+  for (const { dir, scripts, source } of packages) {
+    const root = dir === "." ? "" : dir;
+    const sources = source === undefined ? [] : [posix.join(root === "" ? "." : root, source)];
+    const outputs = scriptOutputs(root, scripts, sources);
     for (const file of outputs.files) files.add(file);
     dirs.push(...outputs.dirs);
   }

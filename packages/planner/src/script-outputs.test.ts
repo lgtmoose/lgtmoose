@@ -42,6 +42,25 @@ describe("scriptOutputs (NIC-1201)", () => {
     ).toEqual({ files: ["pkg/out/a.ts", "pkg/b.js", "pkg/c.js"], dirs: ["pkg/types"] });
   });
 
+  it("never takes the package itself, or a folder holding its sources, as all output", () => {
+    expect(
+      scriptOutputs(
+        "pkg",
+        {
+          root: "tsc --outDir .",
+          parent: "tsc --outDir ./",
+          sources: "babel lib --out-dir src",
+          aroundSrc: "gen --outdir ./src/..",
+          entry: "gen --outdir lib",
+          fine: "tsc --outDir dist",
+        },
+        ["pkg/lib/index.ts"],
+      ),
+    ).toEqual({ files: [], dirs: ["pkg/dist"] });
+    const matcher = scriptOutputMatcher([{ dir: "pkg", scripts: { build: "tsc --outDir ." } }]);
+    expect(matcher("pkg/src/index.ts")).toBe(false);
+  });
+
   it("ignores values that aren't a path inside the package", () => {
     expect(
       scriptOutputs("pkg", {

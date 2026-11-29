@@ -62,6 +62,11 @@ export interface RecheckTarget {
    * the changed file that holds the fix, which may not be the cited one.
    */
   nameTheFix?: boolean;
+  /**
+   * With `oldSide`: the base it was raised against can't be read, so its cited code isn't
+   * quoted. The prompt says so.
+   */
+  oldSideUnquoted?: boolean;
 }
 
 export interface RecheckPromptInput {
@@ -154,7 +159,7 @@ function renderTarget(target: RecheckTarget): string {
   if (target.oldSide === true) {
     parts.push(
       "",
-      "The cited line is on the old side of the diff: code the pull request removed or changed, so its line number is in the base's version of the file, quoted below. The finding is about what removing or changing that code did. That code being gone at the latest commit is not a fix: it is fixed only if what it did (a check, a guard, a behaviour) was put back somewhere, or another change made it unnecessary. Your reason must name, by its full repository path, the file that does that. Otherwise the problem is still there.",
+      `The cited line is on the old side of the diff: code the pull request removed or changed, so its line number is in the base's version of the file${target.oldSideUnquoted === true ? ". That version couldn't be read, so the code isn't quoted here" : ", quoted below"}. The finding is about what removing or changing that code did. That code being gone at the latest commit is not a fix: it is fixed only if what it did (a check, a guard, a behaviour) was put back somewhere, or another change made it unnecessary. Your reason must name, by its full repository path, the file that does that. Otherwise the problem is still there.`,
     );
   }
   if (target.nameTheFix === true) {

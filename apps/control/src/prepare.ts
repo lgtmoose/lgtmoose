@@ -769,7 +769,9 @@ export async function prepare(
         // A fix claim that can never be checked (its commit was force-pushed away, NIC-1201) is
         // cleared, the reason logged, rather than taking a recheck slot on every run.
         dropClaims: async (claims, reason) => {
-          await deps.findings.clearFixClaims?.(claims);
+          const clear = deps.findings.clearFixClaims?.bind(deps.findings);
+          if (clear === undefined) return;
+          await clear(claims);
           deps.log("fix claims cleared", {
             runId: run.runId,
             reason,

@@ -65,6 +65,16 @@ describe("parseGitattributes (NIC-1201)", () => {
     expect(reset("gen/other.ts")).toBe(true);
   });
 
+  it("reads braces and extglobs literally, as git does", () => {
+    const literal = parseGitattributes(
+      "*.{js,ts} linguist-generated\n+(gen).ts linguist-generated\n",
+    );
+    expect(literal("src/a.js")).toBeUndefined();
+    expect(literal("src/a.ts")).toBeUndefined();
+    expect(literal("gen.ts")).toBeUndefined();
+    expect(literal("src/a.{js,ts}")).toBe(true);
+  });
+
   it("says nothing without a file", () => {
     expect(parseGitattributes(undefined)("anything.ts")).toBeUndefined();
   });

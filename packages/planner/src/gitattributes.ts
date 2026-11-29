@@ -44,7 +44,8 @@ function patternTest(pattern: string): ((path: string) => boolean) | undefined {
   const anchored = rooted ? pattern.slice(1) : pattern;
   const glob = rooted || anchored.includes("/") ? anchored : `**/${anchored}`;
   if (glob === "" || glob === "**/") return undefined;
-  return picomatch(glob, { dot: true });
+  // The fnmatch gitattributes uses has no braces or extglobs: `{a,b}` and `+(x)` are literal.
+  return picomatch(glob, { dot: true, nobrace: true, noextglob: true });
 }
 
 /** Splits one line into its pattern and attributes, or undefined for a comment or a blank line. */

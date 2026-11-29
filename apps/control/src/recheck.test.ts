@@ -320,6 +320,21 @@ describe("claimFixFiles (NIC-1201)", () => {
       "docs/setup.md",
     ]);
   });
+
+  it("keeps .txt files that hold code or config, and leaves out prose by name", () => {
+    expect(
+      claimFixFiles("src/a.py", [
+        "requirements.txt",
+        "constraints.txt",
+        "CMakeLists.txt",
+        "notes/README.txt",
+        "CHANGELOG",
+        "LICENSE.txt",
+        "CONTRIBUTING.rst",
+        "NOTICE",
+      ]),
+    ).toEqual(["requirements.txt", "constraints.txt", "CMakeLists.txt"]);
+  });
 });
 
 describe("workspace package imports (NIC-1201)", () => {
@@ -585,7 +600,9 @@ describe("claimed findings (NIC-1201)", () => {
   const MERGED = "apps/api/src/from-main.ts";
   const claimed = "2026-11-28T10:00:00.000Z";
 
-  function fakeRepo(options: { inHistory?: boolean; sinceRaised?: string[] } = {}) {
+  function fakeRepo(
+    options: { inHistory?: boolean; sinceRaised?: string[]; noBase?: boolean } = {},
+  ) {
     const sinceRaised = options.sinceRaised ?? [ROUTE, HANDLER, UNRELATED, MERGED];
     const base: Record<string, string> = {
       [ROUTE]: [
@@ -627,7 +644,10 @@ describe("claimed findings (NIC-1201)", () => {
           if (options.inHistory === false && args[2] === RAISED) throw new Error("not ancestor");
           return "";
         }
-        if (args[0] === "merge-base") return `${OLD_BASE}\n`;
+        if (args[0] === "merge-base") {
+          if (options.noBase === true) throw new Error("no merge base");
+          return `${OLD_BASE}\n`;
+        }
         throw new Error("unexpected");
       },
     };
@@ -674,6 +694,17 @@ describe("claimed findings (NIC-1201)", () => {
     expect(recheck?.prompt).toContain("That code being gone at the latest commit is not a fix");
   });
 
+  it("quotes nothing when the base it was raised against can't be read, and says so", async () => {
+    const recheck = await run([removedCheck], { noBase: true });
+    expect(recheck?.prompt).not.toContain("requireAdmin,");
+    expect(recheck?.prompt).toContain(
+      "That version couldn't be read, so the code isn't quoted here",
+    );
+    expect(recheck?.prompt).not.toContain("quoted below");
+    // Never its parent, an earlier commit of the PR.
+    expect(recheck?.prompt).not.toContain("in the base's version of the file:");
+  });
+
   it("keeps a removed check open while it's still missing", async () => {
     const recheck = await run([removedCheck]);
     const targets = recheck?.targets ?? [];
@@ -705,7 +736,7 @@ describe("claimed findings (NIC-1201)", () => {
     expect(recheck?.targets[0]?.related).toEqual([ROUTE, HANDLER, UNRELATED]);
   });
 
-  it("drops a claim whose commit was force-pushed away, and doesn't pick it", async () => {
+  it("drops a claim whose commit was force-pushed away; an old-side one isn't picked unclaimed either", async () => {
     const dropped: { claims: unknown[]; reason: string }[] = [];
     expect(await run([removedCheck], { inHistory: false }, dropped)).toBeUndefined();
     expect(dropped).toEqual([
