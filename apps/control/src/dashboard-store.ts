@@ -86,13 +86,17 @@ export interface OpenFinding {
   fixClaimedAt: string | undefined;
   fixClaimedBy: string | undefined;
   createdAt: string;
-  /** Whether it can take a fix claim: on a line of the new code (`AnswerTarget.recheckable`). */
+  /** Whether it can take a fix claim: on a line of a file, either side (`recheckable`). */
   recheckable: boolean;
 }
 
-/** On a line of the pull request's new code, so a recheck can check it. */
+/**
+ * On a line of a file, on either side of the diff, so a recheck can check it. An old-side one
+ * (NIC-1201: a line the PR removed or changed) is checked against the code at head, and closes
+ * only when the recheck names the changed file that holds its fix (`fixedByRecheck`).
+ */
 function recheckable(side: string | null, path: string | null, line: number | null): boolean {
-  return side === "RIGHT" && path !== null && line !== null;
+  return (side === "RIGHT" || side === "LEFT") && path !== null && line !== null;
 }
 
 /** A finding someone means to answer (NIC-1140), with what the answer's rules read. */

@@ -1,15 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { FindingRecord } from "./ports.js";
+import { workspaceLayout } from "./workspaces.js";
 import {
+  claimFixCounts,
+  claimFixFiles,
   fixedByRecheck,
   fullReviewSince,
+  importsOf,
   isRelated,
   namesRelatedFile,
   rankRechecks,
   recheckJob,
+  recheckOutcome,
   recheckReply,
   relativeImports,
   selectRechecks,
+  settledFixClaims,
   type RecheckEntry,
 } from "./recheck.js";
 
@@ -213,7 +219,10 @@ describe("recheckJob", () => {
     const diffs: string[] = [];
     const repo = {
       fetchCommits: async () => {},
+      hasCommits: async (shas: Iterable<string>) => new Set(shas),
       git: async (args: string[]) => {
+        // No file changed between commits as far as following lines goes (`trackLines`).
+        if (args.includes("--raw")) return "";
         if (args[0] === "diff" && args.includes("--name-only")) {
           return args.some((arg) => arg.includes("..."))
             ? "src/pay/checkout.ts\nsrc/pay/TeeTimePayment.tsx\n"
@@ -249,33 +258,1011 @@ describe("recheckJob", () => {
 describe("findings someone said are fixed (NIC-1140)", () => {
   const claimed = "2026-11-23T10:00:00.000Z";
 
-  it("come first, whatever their severity or line", () => {
+  it("come first, whatever their severity, line or side (NIC-1201)", () => {
     const records = [
       record({ id: "blocking" }),
       record({ id: "claimed-nit", severity: "nit", fixClaimedAt: claimed }),
       record({ id: "claimed-outdated", status: "outdated", fixClaimedAt: claimed }),
       record({ id: "nit", severity: "nit" }),
       record({ id: "claimed-left", side: "LEFT", fixClaimedAt: claimed }),
+      record({ id: "left", side: "LEFT" }),
     ];
     expect(rankRechecks(records, 10).map((row) => row.id)).toEqual([
       "claimed-nit",
       "claimed-outdated",
+      "claimed-left",
       "blocking",
     ]);
     expect(rankRechecks(records, 1).map((row) => row.id)).toEqual(["claimed-nit"]);
   });
 
-  it("only move up the order: an unrelated change doesn't make one checked", () => {
+  it("are checked after any change since they were raised, prose files apart (NIC-1201)", () => {
     const records = [
       record({ id: "near", severity: "nit", fixClaimedAt: claimed }),
       record({ id: "blocking" }),
-      // Claimed fixed, but only a README changed: not checked, so it can't close.
+      // Claimed fixed, its fix in another package: checked, whatever its file.
       record({ id: "far", path: "src/other/far.ts", fixClaimedAt: claimed }),
     ];
     expect(
       selectRechecks(records, ["src/pay/usePayment.ts"], new Map()).map((row) => row.id),
-    ).toEqual(["near", "blocking"]);
+    ).toEqual(["near", "far", "blocking"]);
+    // Only a README changed: nothing could hold a code fix, so none is checked.
     expect(selectRechecks(records, ["README.md"], new Map())).toEqual([]);
+    // What changed since each was raised wins over the change since the last review.
+    const sinceRaised = new Map([["a".repeat(40), ["packages/schemas/src/x.ts"]]]);
+    expect(
+      selectRechecks(records, [], new Map(), 10, new Map(), new Map(), { sinceRaised }).map(
+        (row) => row.id,
+      ),
+    ).toEqual(["near", "far"]);
+  });
+
+  it("can't close on an unrelated push: the verdict must name the fix (NIC-1201)", () => {
+    const claimedEntry = entry({
+      fixClaimedAt: claimed,
+      related: claimFixFiles("src/pay/TeeTimePayment.tsx", ["README.md"]),
+    });
+    const open = { reraised: new Set<string>(), open: new Set(["f1"]) };
+    // README.md isn't a place a code fix can be named in.
+    expect(claimedEntry.related).toEqual([]);
+    expect(
+      fixedByRecheck(
+        { targets: [claimedEntry] },
+        [{ id: "F1", confirmed: false, reason: "README.md says it's fixed." }],
+        open,
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("claimFixFiles (NIC-1201)", () => {
+  it("leaves prose files out, unless the finding is on one", () => {
+    // MDX holds code: only under a prose name (README.mdx) is it prose.
+    expect(
+      claimFixFiles("src/a.ts", ["README.md", "src/b.ts", "docs/x.mdx", "README.mdx"]),
+    ).toEqual(["src/b.ts", "docs/x.mdx"]);
+    expect(claimFixFiles("docs/setup.md", ["README.md", "docs/setup.md"])).toEqual([
+      "README.md",
+      "docs/setup.md",
+    ]);
+  });
+
+  it("keeps .txt files that hold code or config, and leaves out prose by name", () => {
+    expect(
+      claimFixFiles("src/a.py", [
+        "requirements.txt",
+        "constraints.txt",
+        "CMakeLists.txt",
+        "notes/README.txt",
+        "CHANGELOG",
+        "LICENSE.txt",
+        "CONTRIBUTING.rst",
+        "NOTICE",
+      ]),
+    ).toEqual(["requirements.txt", "constraints.txt", "CMakeLists.txt"]);
+    // Code files named like prose are code.
+    expect(
+      claimFixFiles("src/a.ts", ["src/Notice.tsx", "src/changes.ts", "pkg/license.go"]),
+    ).toEqual(["src/Notice.tsx", "src/changes.ts", "pkg/license.go"]);
+  });
+});
+
+describe("workspace package imports (NIC-1201)", () => {
+  const layout = workspaceLayout(
+    ["packages/*", "apps/*"],
+    [
+      { dir: "packages/api-types", name: "@acme/api-types" },
+      { dir: "packages/schemas", name: "@acme/schemas" },
+      { dir: "apps/web", name: "web" },
+    ],
+  );
+
+  it("reads bare imports of this repository's packages, not of registry ones", () => {
+    const text = [
+      'import type { DayPart } from "@acme/schemas";',
+      'import { z } from "zod";',
+      'export * from "@acme/schemas/operations/day-part";',
+      'import { a } from "./local";',
+      'import self from "@acme/api-types/other";',
+    ].join("\n");
+    expect([...importsOf("packages/api-types/src/generated.d.ts", text, layout)].sort()).toEqual([
+      "packages/api-types/src/local",
+      "pkg:packages/schemas",
+    ]);
+  });
+
+  it("relates a file to any file of a package it imports by name, either way", () => {
+    const imports = new Map([
+      ["packages/api-types/src/generated.d.ts", new Set(["pkg:packages/schemas"])],
+    ]);
+    const fix = "packages/schemas/src/operations/day-part.ts";
+    expect(isRelated("packages/api-types/src/generated.d.ts", fix, imports, layout)).toBe(true);
+    expect(isRelated(fix, "packages/api-types/src/generated.d.ts", imports, layout)).toBe(true);
+    // Without the layout, as before: not related.
+    expect(isRelated("packages/api-types/src/generated.d.ts", fix, imports)).toBe(false);
+    // A package it doesn't import isn't related.
+    expect(
+      isRelated("packages/api-types/src/generated.d.ts", "apps/web/src/a.ts", imports, layout),
+    ).toBe(false);
+  });
+});
+
+/**
+ * partake-app#282 (NIC-1201), as the repository has it: two blocking findings on files
+ * `@repo/api-types` generates (`src/generated.d.ts`, which imports nothing, and `openapi.json`,
+ * which its `codegen:fetch` script downloads), both fixed in
+ * `packages/schemas/src/operations/day-part.ts`, a package that doesn't import `@repo/api-types`.
+ * No relation between the files exists, so only the claim can get them rechecked, and only a
+ * verdict naming the schema file, which a review read, closes them. On main neither was ever
+ * rechecked: a claim was picked by the same related-file rules as the rest.
+ */
+describe("partake-app#282: findings on generated files, fixed in another package", () => {
+  const RAISED = "1".repeat(40);
+  const FIXED_AT = "2".repeat(40);
+  const HEAD = "3".repeat(40);
+  const BASE = "4".repeat(40);
+  const GENERATED = "packages/api-types/src/generated.d.ts";
+  const SPEC = "packages/api-types/openapi.json";
+  const FIX = "packages/schemas/src/operations/day-part.ts";
+  const FIX_BLOB = "f".repeat(40);
+  const claimed = "2026-11-28T10:00:00.000Z";
+
+  /** The PR's own files: the generated pair and the schema fix. */
+  const OWN = [SPEC, GENERATED, FIX];
+
+  function fakeRepo(changedSinceRaised: string[], changedSinceLast: string[]) {
+    const files: Record<string, string> = {
+      "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n",
+      "packages/api-types/package.json": JSON.stringify({
+        name: "@repo/api-types",
+        exports: { "./generated": "./src/generated.d.ts" },
+        scripts: {
+          codegen: "openapi-typescript ./openapi.json -o ./src/generated.d.ts",
+          "codegen:fetch":
+            "curl -fsSL ${API_URL:-http://localhost:3000}/v2/openapi.json -o ./openapi.json && npm run codegen",
+        },
+      }),
+      "packages/schemas/package.json": '{ "name": "@repo/schemas" }',
+      [GENERATED]:
+        "/**\n * This file was auto-generated by openapi-typescript.\n * Do not make direct changes to the file.\n */\n\nexport interface paths {\n}\n",
+      [SPEC]: '{ "openapi": "3.1.0" }\n',
+      [FIX]:
+        'import { z } from "zod";\nexport const DayPartSchema = z.object({ startTime: z.string().optional() });\n',
+    };
+    const blobs = new Map(
+      Object.entries(files).map(([path, text], i) => [String(i).padStart(40, "0"), { path, text }]),
+    );
+    return {
+      fetchCommits: async () => {},
+      hasCommits: async (shas: Iterable<string>) => new Set(shas),
+      readBlobs: async (shas: string[]) =>
+        new Map(
+          shas.flatMap((sha) => {
+            const blob = blobs.get(sha);
+            return blob === undefined ? [] : [[sha, Buffer.from(blob.text)] as const];
+          }),
+        ),
+      git: async (args: string[]) => {
+        // No file changed between commits as far as following lines goes (`trackLines`).
+        if (args.includes("--raw")) return "";
+        if (args[0] === "diff" && args.includes("--name-only")) {
+          if (args.some((arg) => arg.includes("..."))) return OWN.join("\n");
+          return (args.includes(RAISED) ? changedSinceRaised : changedSinceLast).join("\n");
+        }
+        if (args[0] === "diff") {
+          // Every diff but the fix is large: the generated pair and what a merge of main brought.
+          const path = args.at(-1) ?? "";
+          const body =
+            path === FIX ? "+  startTime: z.string().optional(),\n" : "+x\n".repeat(30_000);
+          return `diff --git a/${path} b/${path}\n${body}`;
+        }
+        if (args[0] === "ls-tree") {
+          return [...blobs].map(([sha, { path }]) => `100644 blob ${sha}\t${path}`).join("\0");
+        }
+        if (args[0] === "cat-file") return "100";
+        if (args[0] === "rev-parse") {
+          if (args[1] === `${HEAD}:${FIX}`) return FIX_BLOB;
+          throw new Error("no such path");
+        }
+        if (args[0] === "show" && args[1] === "-s") return args[3] === RAISED ? "1000" : "2000";
+        if (args[0] === "show") {
+          const path = (args[1] ?? "").split(":").slice(1).join(":");
+          const text = files[path];
+          if (text === undefined) throw new Error("not found");
+          return text;
+        }
+        // Both findings' commit is in head's history: its merge base with anything is itself.
+        if (args[0] === "merge-base") return `${args[1]}\n`;
+        throw new Error(`unexpected git ${args.join(" ")}`);
+      },
+    };
+  }
+
+  const onTypes = record({
+    id: "4435809a",
+    fingerprint: "fp-4435809a",
+    path: GENERATED,
+    line: 23491,
+    // On the old side: main refused its fix claim ("isn't on a line of the pull request's new
+    // code"), and every stored finding has a side, so it wasn't RIGHT.
+    side: "LEFT",
+    basePath: GENERATED,
+    raisedAtSha: RAISED,
+    title: "DayPartSchema still requires startTime/endTime",
+    githubCommentId: 4435809,
+  });
+  const onSpec = record({
+    id: "4d7098c6",
+    fingerprint: "fp-4d7098c6",
+    path: SPEC,
+    line: 14308,
+    raisedAtSha: RAISED,
+    title: "The day-part schema marks startTime and endTime required",
+    githubCommentId: 4709806,
+  });
+
+  const job = (
+    records: FindingRecord[],
+    changedSinceRaised: string[],
+    changedSinceLast: string[],
+    sinceSha: string = FIXED_AT,
+  ) =>
+    recheckJob({
+      repo: fakeRepo(changedSinceRaised, changedSinceLast) as unknown as Parameters<
+        typeof recheckJob
+      >[0]["repo"],
+      records,
+      skip: new Set(),
+      sinceSha,
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      // The review at FIXED_AT read the schema file as it is at head.
+      reviewedFiles: [{ path: FIX, blobSha: FIX_BLOB, baseBlobSha: undefined, depth: "full" }],
+      // The plan's skipped files: both are codegen output.
+      skipped: new Map([
+        [GENERATED, "generated"],
+        [SPEC, "generated"],
+      ]),
+      log: () => {},
+    });
+  const claim = (finding: FindingRecord) => ({ ...finding, fixClaimedAt: claimed });
+
+  it("shows the schema fix first, never the generated files, and main's merge last", async () => {
+    const merged = Array.from({ length: 5 }, (_, i) => `apps/web/src/from-main-${i}.ts`);
+    const recheck = await job(
+      [claim(onTypes), claim(onSpec)],
+      [...since, ...merged],
+      [...last, ...merged],
+    );
+    const prompt = recheck?.prompt ?? "";
+    expect(prompt).toContain(`diff --git a/${FIX} b/${FIX}`);
+    expect(prompt).toContain("startTime: z.string().optional()");
+    expect(prompt).not.toContain(`diff --git a/${GENERATED}`);
+    expect(prompt).not.toContain(`diff --git a/${SPEC}`);
+    expect(prompt).toContain("Its file is generated, so its diff isn't shown below");
+    // What only a merge of main changed is never where a claimed fix is named.
+    for (const target of recheck?.targets ?? []) {
+      expect(target.related?.some((path) => merged.includes(path))).toBe(false);
+    }
+  });
+
+  it("settles both claims on a 'still there' verdict, so they don't come first again", async () => {
+    const recheck = await job([claim(onTypes), claim(onSpec)], since, last);
+    const targets = recheck?.targets ?? [];
+    const fixCounts = claimFixCounts({
+      mode: "incremental",
+      reviewed: new Set(["README.md"]),
+      unreviewed: new Set(),
+    });
+    const stillThere = targets.map((target) => ({
+      id: target.id,
+      confirmed: true,
+      reason: "startTime is still required.",
+    }));
+    expect(settledFixClaims(targets, stillThere, { reraised: new Set(), fixCounts })).toEqual([
+      "4435809a",
+      "4d7098c6",
+    ]);
+    // Cleared, the next run sees them unclaimed: nothing related changed, so no recheck.
+    expect(await job([onTypes, onSpec], since, last)).toBeUndefined();
+  });
+
+  // The push after the fix touched only the README: nothing related to either finding changed.
+  const since = [SPEC, GENERATED, FIX, "README.md"];
+  const last = ["README.md"];
+
+  it("never rechecks them unclaimed: the schema file isn't related to either", () => {
+    const layout = workspaceLayout(
+      ["packages/*"],
+      [
+        { dir: "packages/api-types", name: "@repo/api-types" },
+        { dir: "packages/schemas", name: "@repo/schemas" },
+      ],
+    );
+    const imports = new Map([
+      [GENERATED, importsOf(GENERATED, "export interface paths {\n}\n", layout)],
+      [FIX, importsOf(FIX, 'import { z } from "zod";\n', layout)],
+    ]);
+    // Even on the push that changed the schema file itself.
+    expect(
+      selectRechecks([onTypes, onSpec], [FIX], imports, 10, new Map(), new Map(), { layout }),
+    ).toEqual([]);
+  });
+
+  it("rechecks both once claimed, the schema fix among the files the verdict may name", async () => {
+    const recheck = await job([claim(onTypes), claim(onSpec)], since, last);
+    expect(recheck?.targets.map((target) => target.findingId)).toEqual(["4435809a", "4d7098c6"]);
+    for (const target of recheck?.targets ?? []) {
+      // The PR's own files changed since they were raised, the README and the skipped
+      // generated pair left out.
+      expect(target.related).toEqual([FIX]);
+      // A review before this run read the schema file as it is at head.
+      expect(target.reviewedBefore).toEqual([FIX]);
+    }
+    // Theirs starts where they were raised, since the fix came before the last review, in a
+    // section of its own; with no unclaimed finding, there's no main diff at all.
+    expect(recheck?.sinceSha).toBe(FIXED_AT);
+    expect(recheck?.prompt).toContain("Someone says this one is fixed");
+    expect(recheck?.prompt).not.toContain("# What changed since the last review");
+    expect(recheck?.prompt).toContain(
+      `# What changed since F1, F2 were raised (${RAISED}..${HEAD})`,
+    );
+    // 4435809a is on the old side: told that removed code being gone is no fix.
+    expect(recheck?.prompt).toContain("The cited line is on the old side of the diff");
+  });
+
+  it("closes them only on a verdict naming the schema file", async () => {
+    const recheck = await job([claim(onTypes), claim(onSpec)], since, last);
+    const targets = recheck?.targets ?? [];
+    const open = { reraised: new Set<string>(), open: new Set(["4435809a", "4d7098c6"]) };
+    // This run reviewed only the README; the generated files are skipped whenever they change.
+    const counts = claimFixCounts({
+      mode: "incremental",
+      reviewed: new Set(["README.md"]),
+      unreviewed: new Set(),
+    });
+    const close = (reasons: [string, string]) =>
+      fixedByRecheck(
+        { targets },
+        reasons.map((reason, i) => ({ id: `F${i + 1}`, confirmed: false, reason })),
+        open,
+      )
+        .filter((fix) => counts(fix.entry, fix.reason))
+        .map((fix) => fix.entry.findingId);
+    expect(
+      close([
+        `Fixed in ${FIX}: startTime and endTime are optional now.`,
+        `The spec is generated from ${FIX}, which makes both optional.`,
+      ]),
+    ).toEqual(["4435809a", "4d7098c6"]);
+    expect(close(["The types match the API now.", "Both fields are optional."])).toEqual([]);
+    // The regenerated files hold no fix: no review read them.
+    expect(close([`Regenerated in ${GENERATED}.`, `Re-exported in ${SPEC}.`])).toEqual([]);
+  });
+
+  it("isn't checked when only a README changed since they were raised", async () => {
+    expect(
+      await job([claim(onTypes), claim(onSpec)], ["README.md"], ["README.md"]),
+    ).toBeUndefined();
+  });
+
+  it("isn't checked again at a head it was already checked at", async () => {
+    const checked = { ...claim(onTypes), fixClaimCheckedSha: HEAD };
+    expect(await job([checked], since, last)).toBeUndefined();
+    // A new head counts as a change.
+    const earlier = { ...claim(onTypes), fixClaimCheckedSha: FIXED_AT };
+    expect((await job([earlier], since, last))?.targets).toHaveLength(1);
+  });
+});
+
+/** Claimed findings beyond #282 (NIC-1201): old-side, protected, force-pushed, base merges. */
+/** The recheck's diff on a large PR (NIC-1201): what matters first, skipped files never. */
+describe("the recheck's diff on a large PR (NIC-1201)", () => {
+  const LAST = "2".repeat(40);
+  const RAISED = "1".repeat(40);
+  const HEAD = "3".repeat(40);
+  const BASE = "4".repeat(40);
+  // 40 of the PR's own files, each with a large diff, sorted before the ones that matter.
+  const noise = Array.from({ length: 40 }, (_, i) => `apps/aa/f${String(i).padStart(2, "0")}.ts`);
+  const OWN = "src/pay/checkout.ts";
+  const NEAR = "src/pay/guard.ts";
+  const GENERATED = "src/pay/types.gen.ts";
+  const LOCK = "pnpm-lock.yaml";
+  const MAIN_ONLY = "src/other/from-main.ts";
+  const CLAIMED_ON = "src/cart/total.ts";
+  const CLAIM_FIX = "src/cart/rounding.ts";
+  const all = [...noise, OWN, NEAR, GENERATED, LOCK, CLAIM_FIX];
+
+  const repo = {
+    fetchCommits: async () => {},
+    hasCommits: async (shas: Iterable<string>) => new Set(shas),
+    readBlobs: async () => new Map(),
+    git: async (args: string[]) => {
+      // No file changed between commits as far as following lines goes (`trackLines`).
+      if (args.includes("--raw")) return "";
+      if (args[0] === "diff" && args.includes("--name-only")) {
+        if (args.some((arg) => arg.includes("..."))) return all.join("\n");
+        return [...all, MAIN_ONLY].join("\n");
+      }
+      if (args[0] === "diff") {
+        const path = args.at(-1) ?? "";
+        const big = noise.includes(path) || path === GENERATED || path === MAIN_ONLY;
+        return `diff --git a/${path} b/${path}\n${big ? "+x\n".repeat(5_000) : "+fix\n"}`;
+      }
+      if (args[0] === "cat-file") return "10";
+      if (args[0] === "show" && args[1] === "-s") return args[3] === HEAD ? "3000" : "1000";
+      if (args[0] === "merge-base") return `${args[1]}\n`;
+      if (args[0] === "show") return "export const x = 1;\n";
+      throw new Error("unexpected");
+    },
+  };
+
+  it("reads each finding's own and related files first, and never a skipped file", async () => {
+    const records = [
+      // Raised at head (its line is there): its own file is related to it.
+      record({ id: "f1", path: OWN, raisedAtSha: HEAD }),
+      // Claimed: its fix file is a candidate, from the commit it was raised at.
+      record({
+        id: "f2",
+        path: CLAIMED_ON,
+        raisedAtSha: RAISED,
+        side: "LEFT",
+        fixClaimedAt: "2025-01-01T00:00:00.000Z",
+      }),
+      // On a file whose header marks it generated: the plan skipped it.
+      record({ id: "f3", path: GENERATED, raisedAtSha: HEAD, severity: "should_fix" }),
+    ];
+    const job = await recheckJob({
+      repo: repo as unknown as Parameters<typeof recheckJob>[0]["repo"],
+      records,
+      skip: new Set(),
+      sinceSha: LAST,
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      // The plan's own skipped list: header-only generated, and a lockfile.
+      skipped: new Map([
+        [GENERATED, "generated"],
+        [LOCK, "lockfile"],
+      ]),
+      log: () => {},
+    });
+    const prompt = job?.prompt ?? "";
+    expect(job?.targets.map((target) => target.findingId).sort()).toEqual(["f1", "f2", "f3"]);
+    // The unclaimed findings keep the diff since the last review, under its heading.
+    expect(job?.sinceSha).toBe(LAST);
+    expect(prompt).toContain(`# What changed since the last review (${LAST}..${HEAD})`);
+    // The claimed one has its own section, from its commit.
+    expect(prompt).toMatch(new RegExp(`# What changed since F\\d was raised \\(${RAISED}`));
+    // Own and related files and the claim's fix file made it in; skipped files never do.
+    for (const path of [OWN, NEAR, CLAIM_FIX]) expect(prompt).toContain(`diff --git a/${path}`);
+    expect(prompt).not.toContain(`diff --git a/${GENERATED}`);
+    expect(prompt).not.toContain(`diff --git a/${LOCK}`);
+    expect(prompt).toContain("Its file is generated, so its diff isn't shown below");
+    // Forty large files can't all fit: the rest is said to be left out.
+    expect(prompt).toContain("the rest of the diff is left out");
+    expect(prompt).not.toContain(`diff --git a/${MAIN_ONLY}`);
+  });
+});
+
+describe("claimed findings (NIC-1201)", () => {
+  const RAISED = "1".repeat(40);
+  const LAST = "2".repeat(40);
+  const HEAD = "3".repeat(40);
+  const BASE = "4".repeat(40);
+  const OLD_BASE = "5".repeat(40);
+  const ROUTE = "apps/api/src/routes/admin.ts";
+  const HANDLER = "apps/api/src/routes/admin-handler.ts";
+  const UNRELATED = "apps/web/src/theme.ts";
+  const MERGED = "apps/api/src/from-main.ts";
+  const claimed = "2026-11-28T10:00:00.000Z";
+
+  function fakeRepo(
+    options: {
+      /** false: force-pushed away (exit 1); "error": git fails (128); "missing": not fetched. */
+      inHistory?: boolean | "error" | "missing";
+      sinceRaised?: string[];
+      noBase?: boolean;
+      /** The claim was made after head was committed (after the rebase that made it). */
+      claimAfterHead?: boolean;
+      /** `hasCommits` itself fails. */
+      hasCommitsFails?: boolean;
+      /** Every file's diff is larger than the whole budget. */
+      bigDiffs?: boolean;
+      /** What changed since the last review (LAST). */
+      sinceLast?: string[];
+      /** Fetching the findings' commits fails, and RAISED isn't here. */
+      fetchFails?: boolean;
+      /** The PR's merge base with head can't be read. */
+      mergeBaseFails?: boolean;
+      /** Every fetch fails as a network error would. */
+      fetchNetworkError?: boolean;
+    } = {},
+  ) {
+    const sinceRaised = options.sinceRaised ?? [ROUTE, HANDLER, UNRELATED, MERGED];
+    const base: Record<string, string> = {
+      [ROUTE]: [
+        'import { handler } from "./admin-handler";',
+        "router.delete(",
+        '  "/admin/users/:id",',
+        "  requireAdmin,",
+        "  handler,",
+        ");",
+      ].join("\n"),
+    };
+    const head: Record<string, string> = {
+      [ROUTE]:
+        'import { handler } from "./admin-handler";\nrouter.delete("/admin/users/:id", handler);\n',
+      [HANDLER]: "export const handler = () => {};\n",
+    };
+    const calls: string[][] = [];
+    const repo = {
+      fetchCommits: async (shas: readonly string[]) => {
+        calls.push(["fetch", ...shas]);
+        if (options.fetchNetworkError === true) {
+          throw new Error("fatal: unable to access: Could not resolve host: github.com");
+        }
+        if (options.fetchFails === true && shas.includes(RAISED)) {
+          throw new Error("fatal: could not fetch");
+        }
+      },
+      hasCommits: async (shas: Iterable<string>) => {
+        if (options.hasCommitsFails === true) throw new Error("fatal: unable to read objects");
+        return new Set(
+          [...shas].filter(
+            (sha) =>
+              (options.inHistory !== "missing" && options.fetchFails !== true) || sha !== RAISED,
+          ),
+        );
+      },
+      readBlobs: async () => new Map(),
+      git: async (args: string[]) => {
+        // No file changed between commits as far as following lines goes (`trackLines`).
+        if (args.includes("--raw")) return "";
+        calls.push(args);
+        if (args[0] === "diff" && args.includes("--name-only")) {
+          // The PR's own files: a merge of main brought in MERGED.
+          if (args.some((arg) => arg.includes("...")))
+            return [ROUTE, HANDLER, UNRELATED].join("\n");
+          return (args.includes(RAISED) ? sinceRaised : (options.sinceLast ?? [UNRELATED])).join(
+            "\n",
+          );
+        }
+        if (args[0] === "diff") {
+          const body = options.bigDiffs === true ? "+x\n".repeat(25_000) : "";
+          return `diff --git a/${args.at(-1)} b/${args.at(-1)}\n${body}`;
+        }
+        if (args[0] === "cat-file") return "100";
+        if (args[0] === "show" && args[1] === "-s") {
+          if (args[3] === RAISED) return "1000";
+          // Head was committed (a rebase, say) after the claim, unless the claim came after it.
+          if (args[3] === HEAD) return options.claimAfterHead === true ? "2000" : "1900000000";
+          return "2000";
+        }
+        if (args[0] === "show") {
+          const [commit, ...rest] = (args[1] ?? "").split(":");
+          const text = (commit === OLD_BASE ? base : head)[rest.join(":")];
+          if (text === undefined) throw new Error("not found");
+          return text;
+        }
+        if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+          if (options.inHistory === false && args[2] === RAISED) throw new Error("not ancestor");
+          return "";
+        }
+        if (args[0] === "merge-base") {
+          // In head's history: the commit itself; force-pushed away: exit 1, no output.
+          if (args[2] === HEAD && (args[1] === RAISED || args[1] === LAST)) {
+            if (options.inHistory === "error" && args[1] === RAISED) {
+              throw new Error("fatal: exit 128");
+            }
+            return options.inHistory === false ? "" : `${args[1]}\n`;
+          }
+          // The PR's merge base today.
+          if (args[2] === HEAD) {
+            if (options.mergeBaseFails === true) throw new Error("fatal: no merge base");
+            return `${BASE}\n`;
+          }
+          // The base RAISED was raised against.
+          if (options.noBase === true) throw new Error("fatal: no merge base");
+          return `${OLD_BASE}\n`;
+        }
+        throw new Error("unexpected");
+      },
+    };
+    return { repo: repo as unknown as Parameters<typeof recheckJob>[0]["repo"], calls };
+  }
+
+  // A protected finding on code the PR removed: the admin check.
+  const removedCheck = record({
+    id: "authz1",
+    fingerprint: "fp-authz1",
+    ruleCategory: "authz",
+    path: ROUTE,
+    basePath: ROUTE,
+    line: 4,
+    side: "LEFT",
+    raisedAtSha: RAISED,
+    title: "Deleting a user no longer requires an admin",
+    fixClaimedAt: claimed,
+  });
+
+  const run = (
+    records: FindingRecord[],
+    options: Parameters<typeof fakeRepo>[0] = {},
+    limit?: number,
+    skipped?: ReadonlyMap<string, string>,
+  ) =>
+    recheckJob({
+      repo: fakeRepo(options).repo,
+      records,
+      skip: new Set(),
+      sinceSha: LAST,
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      ...(limit === undefined ? {} : { limit }),
+      ...(skipped === undefined ? {} : { skipped }),
+      log: () => {},
+    });
+  // A new-side claim on the route, whose own file the PR changed since it was raised.
+  const rightClaim = record({
+    id: "c1",
+    fingerprint: "fp-c1",
+    path: ROUTE,
+    line: 2,
+    raisedAtSha: RAISED,
+    fixClaimedAt: claimed,
+  });
+  /** Closes by the post step's rules: the handler was read this run, the route wasn't. */
+  const closes = (job: Awaited<ReturnType<typeof run>>, reason: string) =>
+    recheckOutcome(job ?? { targets: [] }, [{ id: "F1", confirmed: false, reason }], {
+      reraised: new Set(),
+      open: new Set(job?.targets.map((target) => target.findingId) ?? []),
+      counts: () => true,
+      reviewed: new Set([ROUTE, HANDLER]),
+      unreviewed: new Set(),
+      skipped: new Set(),
+    }).fixes.map((fix) => fix.entry.findingId);
+
+  it("shows an old-side finding the code it cited, from the base it was raised against", async () => {
+    const recheck = await run([removedCheck]);
+    expect(recheck?.prompt).toContain("requireAdmin,");
+    expect(recheck?.prompt).toContain(`commit="${OLD_BASE}"`);
+    expect(recheck?.prompt).toContain("That code being gone at the latest commit is not a fix");
+  });
+
+  it("quotes nothing when the base it was raised against can't be read, and says so", async () => {
+    const recheck = await run([removedCheck], { noBase: true });
+    expect(recheck?.prompt).not.toContain("requireAdmin,");
+    expect(recheck?.prompt).toContain(
+      "That version couldn't be read, so the code isn't quoted here",
+    );
+    expect(recheck?.prompt).not.toContain("quoted below");
+    // Never its parent, an earlier commit of the PR.
+    expect(recheck?.prompt).not.toContain("in the base's version of the file:");
+  });
+
+  it("keeps a removed check open while it's still missing", async () => {
+    const recheck = await run([removedCheck]);
+    const targets = recheck?.targets ?? [];
+    // Protected: only related files (the route and the handler it imports), never the unrelated
+    // file or what a merge of main brought in.
+    expect(targets[0]?.related).toEqual([ROUTE, HANDLER]);
+    const open = { reraised: new Set<string>(), open: new Set(["authz1"]) };
+    const close = (reason: string) =>
+      fixedByRecheck({ targets }, [{ id: "F1", confirmed: false, reason }], open).map(
+        (fix) => fix.entry.findingId,
+      );
+    // "Gone" because the line is gone: nothing named, so it stays open.
+    expect(close("requireAdmin isn't at the cited line any more, so the problem is gone.")).toEqual(
+      [],
+    );
+    // An unrelated changed file can't close a protected finding.
+    expect(close(`Fixed in ${UNRELATED}.`)).toEqual([]);
+    expect(close(`${HANDLER} now checks the caller is an admin first.`)).toEqual(["authz1"]);
+  });
+
+  it("leaves out files only a merge of the base changed, for any claimed finding", async () => {
+    const plain = {
+      ...removedCheck,
+      id: "c1",
+      ruleCategory: "correctness",
+      side: "RIGHT" as const,
+    };
+    const recheck = await run([plain]);
+    expect(recheck?.targets[0]?.related).toEqual([ROUTE, HANDLER, UNRELATED]);
+  });
+
+  it("keeps a claim whose commit a force-push removed, closing it only on a named fix", async () => {
+    // Claimed before head was committed: kept all the same, checked against the merge base.
+    const recheck = await run([rightClaim], { inHistory: false });
+    expect(recheck?.targets.map((target) => target.findingId)).toEqual(["c1"]);
+    expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
+    // An unnamed or broad "gone" never closes it, though its own file changed and was read.
+    expect(closes(recheck, "It's gone now.")).toEqual([]);
+    expect(closes(recheck, "The PR rewrote the routes, so it's fixed.")).toEqual([]);
+    expect(closes(recheck, `${HANDLER} now rejects the request first.`)).toEqual(["c1"]);
+  });
+
+  it("keeps a claim made before a rebase, and closes it on the named fix", async () => {
+    // Claim, then rebase: head's committer time is after the claim.
+    const recheck = await run([rightClaim], { inHistory: false, claimAfterHead: false });
+    expect(recheck?.targets[0]?.fixClaimedAt).toBe(claimed);
+    expect(closes(recheck, `Fixed in ${HANDLER}.`)).toEqual(["c1"]);
+  });
+
+  it("keeps a claim made after the rebase, and checks it against the merge base", async () => {
+    const plain = { ...removedCheck, ruleCategory: "correctness" };
+    const recheck = await run([plain], { inHistory: false, claimAfterHead: true });
+    expect(recheck?.targets[0]?.fixClaimedAt).toBe(claimed);
+    // The PR's own files, from the merge base; never what only a merge of main changed.
+    expect(recheck?.targets[0]?.related).toEqual([ROUTE, HANDLER, UNRELATED]);
+    expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
+    expect(recheck?.prompt).toContain("no longer in the branch's history");
+  });
+
+  it("never lets a protected claim close on a fix it can't date (its commit is gone)", async () => {
+    // Against the merge base, a file that already had the check would look like the fix.
+    for (const inHistory of [false, "missing", "error"] as const) {
+      const recheck = await run([removedCheck], { inHistory, claimAfterHead: true });
+      expect(recheck?.targets.find((t) => t.findingId === "authz1")?.related ?? []).toEqual([]);
+    }
+  });
+
+  it("never lets a claim that can't close take a slot from one that can", async () => {
+    // A protected claim whose commit is gone has no candidates: one slot, the other finding gets it.
+    const unclaimed = record({ id: "u1", path: UNRELATED, line: 1, raisedAtSha: LAST });
+    const recheck = await run([removedCheck, unclaimed], { inHistory: false }, 1);
+    expect(recheck?.targets.map((target) => target.findingId)).toEqual(["u1"]);
+    // A claim whose every candidate is a file the plan skipped can't close either.
+    const allSkipped = new Map([ROUTE, HANDLER, UNRELATED].map((path) => [path, "generated"]));
+    const skippedOnly = await run([rightClaim, { ...unclaimed, path: MERGED }], {}, 1, allSkipped);
+    expect(skippedOnly?.targets.map((target) => target.findingId) ?? []).not.toContain("c1");
+  });
+
+  it("keeps a claim's own file first when its section starts where the main diff does", async () => {
+    // A full review: the main diff runs from RAISED, where the claim was raised too. The route
+    // is near no unclaimed finding, so the main diff alone would put it after the web file.
+    const unclaimed = record({ id: "u1", path: UNRELATED, line: 1, raisedAtSha: RAISED });
+    const recheck = await recheckJob({
+      repo: fakeRepo({ bigDiffs: true }).repo,
+      records: [rightClaim, unclaimed],
+      skip: new Set(),
+      sinceSha: LAST,
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      mode: "full",
+      log: () => {},
+    });
+    const prompt = recheck?.prompt ?? "";
+    // Only one file fits: the claim's own.
+    expect(prompt).toContain(`diff --git a/${ROUTE}`);
+    expect(prompt).not.toContain(`diff --git a/${UNRELATED}`);
+  });
+
+  it("rechecks a protected claim it can't date as an unclaimed finding once its file changes", async () => {
+    const protectedClaim = { ...rightClaim, ruleCategory: "authz" };
+    // Its commit was force-pushed away; a later push changes its own file.
+    const recheck = await run([protectedClaim], { inHistory: false, sinceLast: [ROUTE] });
+    const target = recheck?.targets.find((entry) => entry.findingId === "c1");
+    expect(target).toBeDefined();
+    // As an unclaimed finding: only the unclaimed rules close it. The claim it holds is kept on
+    // the entry, so the post step can clear it.
+    expect(target?.fixClaimedAt).toBeUndefined();
+    expect(target?.fromMergeBase).toBeUndefined();
+    expect(target?.claimHeldAt).toBe(claimed);
+  });
+
+  it("clears a held protected claim when the finding is still there on a commit known gone", async () => {
+    const protectedClaim = { ...rightClaim, ruleCategory: "authz" };
+    const outcome = async (options: Parameters<typeof fakeRepo>[0], confirmed: boolean) => {
+      const recheck = await run([protectedClaim], { ...options, sinceLast: [ROUTE] });
+      return recheckOutcome(
+        recheck ?? { targets: [] },
+        [{ id: "F1", confirmed, reason: confirmed ? "Still missing." : "Gone." }],
+        {
+          reraised: new Set(),
+          open: new Set(["c1"]),
+          counts: () => true,
+          reviewed: new Set([ROUTE, HANDLER]),
+          unreviewed: new Set(),
+          skipped: new Set(),
+        },
+      );
+    };
+    // Known gone, still there: cleared.
+    expect((await outcome({ inHistory: false }, true)).settledClaims).toEqual(["c1"]);
+    // An unnamed "gone" neither closes it (protected) nor clears it.
+    const gone = await outcome({ inHistory: false }, false);
+    expect(gone.fixes).toEqual([]);
+    expect(gone.settledClaims).toEqual([]);
+    // History merely unread: still there keeps the claim.
+    expect((await outcome({ inHistory: "error" }, true)).settledClaims).toEqual([]);
+  });
+
+  it("keeps the merge-base note for a claim folded into a full review's merge-base diff", async () => {
+    // The commit is gone, so the full review's diff falls back to the merge base, where the
+    // claim's own diff starts too.
+    const unclaimed = record({ id: "u1", path: HANDLER, line: 1, raisedAtSha: RAISED });
+    const recheck = await recheckJob({
+      repo: fakeRepo({ inHistory: false }).repo,
+      records: [rightClaim, unclaimed],
+      skip: new Set(),
+      sinceSha: LAST,
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      mode: "full",
+      log: () => {},
+    });
+    expect(recheck?.prompt).not.toContain("was raised where this diff starts");
+    expect(recheck?.prompt).toContain("name the file that holds the fix");
+  });
+
+  it("gives a merge-base claim no section when the merge base can't be read", async () => {
+    const unclaimed = record({ id: "u1", path: UNRELATED, line: 1, raisedAtSha: LAST });
+    const recheck = await run([rightClaim, unclaimed], { inHistory: false, mergeBaseFails: true });
+    const prompt = recheck?.prompt ?? "";
+    expect(prompt).not.toContain("undefined");
+    expect(prompt).not.toContain("from its merge base");
+    // Unread this run: not a target, so nothing can close it on a diff it wasn't shown.
+    expect(recheck?.targets.map((target) => target.findingId)).toEqual(["u1"]);
+  });
+
+  it("never passes a malformed commit to git", async () => {
+    const { repo, calls } = fakeRepo();
+    const bad = { ...rightClaim, id: "bad", raisedAtSha: "--output=/tmp/pwned" };
+    await recheckJob({
+      repo,
+      records: [bad],
+      skip: new Set(),
+      sinceSha: "-x",
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      log: () => {},
+    });
+    const passed = calls.flat();
+    expect(passed).not.toContain("--output=/tmp/pwned");
+    expect(passed).not.toContain("-x");
+  });
+
+  it("doesn't retry fetches one by one after a network failure", async () => {
+    const { repo, calls } = fakeRepo({ fetchNetworkError: true });
+    const others = ["6", "7", "8"].map((digit, i) =>
+      record({ id: `n${i}`, path: UNRELATED, line: 1, raisedAtSha: digit.repeat(40) }),
+    );
+    await recheckJob({
+      repo,
+      records: [rightClaim, ...others],
+      skip: new Set(),
+      sinceSha: LAST,
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      log: () => {},
+    });
+    expect(calls.filter((args) => args[0] === "fetch").length).toBeLessThanOrEqual(2);
+  });
+
+  it("counts a commit that only failed to fetch as unread, not gone", async () => {
+    const recheck = await run([rightClaim], { fetchFails: true });
+    expect(recheck?.targets[0]?.historyUnread).toBe(true);
+    expect(recheck?.prompt).not.toContain("no longer in the branch's history");
+  });
+
+  it("shows a claim raised at the last review its diff, in the main diff", async () => {
+    // Incremental: the claim and an unclaimed finding next to it, both raised at LAST, so every
+    // file of the claim's is in the main diff too.
+    const claim = { ...rightClaim, raisedAtSha: LAST };
+    const unclaimed = record({ id: "u1", path: HANDLER, line: 1, raisedAtSha: LAST });
+    const recheck = await run([claim, unclaimed], { sinceLast: [ROUTE, HANDLER] });
+    expect(recheck?.targets.map((target) => target.findingId).sort()).toEqual(["c1", "u1"]);
+    const prompt = recheck?.prompt ?? "";
+    expect(prompt).toContain(`diff --git a/${HANDLER}`);
+    expect(prompt).not.toContain("No diff is available.");
+  });
+
+  it("doesn't spend a claim's check at this head when its history couldn't be read", async () => {
+    // A merge-base error on a commit that's here, or no answer about which commits are here.
+    for (const options of [{ inHistory: "error" as const }, { hasCommitsFails: true }]) {
+      const recheck = await run([rightClaim], options);
+      expect(recheck?.targets[0]?.historyUnread).toBe(true);
+      const outcome = recheckOutcome(
+        recheck ?? { targets: [] },
+        [{ id: "F1", confirmed: false, reason: "Gone." }],
+        {
+          reraised: new Set(),
+          open: new Set(["c1"]),
+          counts: () => true,
+          reviewed: new Set([ROUTE, HANDLER, UNRELATED]),
+          unreviewed: new Set(),
+          skipped: new Set(),
+        },
+      );
+      expect(outcome.checkedClaims).toEqual([]);
+    }
+    // Known gone (force-pushed away but here, or not here at all): its check is spent, once.
+    for (const options of [{ inHistory: false }, { inHistory: "missing" as const }]) {
+      const gone = await run([rightClaim], options);
+      expect(gone?.targets[0]?.historyUnread).toBeUndefined();
+      const outcome = recheckOutcome(
+        gone ?? { targets: [] },
+        [{ id: "F1", confirmed: false, reason: "Gone." }],
+        {
+          reraised: new Set(),
+          open: new Set(["c1"]),
+          counts: () => true,
+          reviewed: new Set([ROUTE, HANDLER, UNRELATED]),
+          unreviewed: new Set(),
+          skipped: new Set(),
+        },
+      );
+      expect(outcome.checkedClaims).toEqual(["c1"]);
+    }
+  });
+
+  it("shows no empty main diff when every chosen finding is claimed", async () => {
+    const recheck = await run([rightClaim]);
+    expect(recheck?.prompt).not.toContain("# What changed since the last review");
+    expect(recheck?.prompt).not.toContain("No diff is available.");
+  });
+
+  it("diffs a file once when a claim's section starts where the main diff does", async () => {
+    // Raised at the last review: its section and the main diff both start at LAST.
+    const claim = { ...rightClaim, raisedAtSha: LAST };
+    const unclaimed = record({ id: "u1", path: UNRELATED, line: 1, raisedAtSha: LAST });
+    const recheck = await run([claim, unclaimed], { sinceRaised: [UNRELATED] });
+    const prompt = recheck?.prompt ?? "";
+    expect(prompt.split(`diff --git a/${UNRELATED}`).length - 1).toBe(1);
+  });
+
+  it("keeps a claim when its commit isn't here, and checks it against the merge base", async () => {
+    const plain = { ...removedCheck, ruleCategory: "correctness" };
+    const recheck = await run([plain], { inHistory: "missing" });
+    expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
+    expect(recheck?.prompt).toContain("no longer in the branch's history (a force-push");
+  });
+
+  it("checks a claim against the merge base when git can't say, never holding the finding", async () => {
+    for (const options of [{ inHistory: "error" as const }, { hasCommitsFails: true }]) {
+      const recheck = await run([rightClaim], options);
+      expect(recheck?.targets.map((target) => target.findingId)).toEqual(["c1"]);
+      expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
+      expect(closes(recheck, "It's gone.")).toEqual([]);
+    }
+  });
+
+  it("doesn't take first a new-side claim whose file the PR no longer changes", async () => {
+    // Post can't place it, so nothing could close it.
+    const gone = record({
+      id: "right1",
+      path: "apps/api/src/reverted.ts",
+      raisedAtSha: RAISED,
+      fixClaimedAt: claimed,
+    });
+    const recheck = await run([gone]);
+    expect(recheck?.targets.map((target) => target.findingId) ?? []).toEqual([]);
+  });
+
+  it("heads a claim raised at the last review by its own commit, not as the main diff", async () => {
+    // Raised at the last review's commit: its diff runs from there.
+    const recent = { ...removedCheck, ruleCategory: "correctness", raisedAtSha: LAST };
+    const recheck = await recheckJob({
+      repo: fakeRepo({ sinceRaised: [UNRELATED] }).repo,
+      records: [recent],
+      skip: new Set(),
+      sinceSha: LAST,
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      log: () => {},
+    });
+    expect(recheck?.sinceSha).toBe(LAST);
+    expect(recheck?.prompt).toContain(`# What changed since F1 was raised (${LAST}..${HEAD})`);
+    expect(recheck?.prompt).not.toContain("No diff is available.");
   });
 });
 
@@ -370,7 +1357,8 @@ describe("rankRechecks (NIC-1123)", () => {
 describe("fullReviewSince (NIC-1123)", () => {
   const a = "a".repeat(40);
   const b = "b".repeat(40);
-  const base = "m".repeat(40);
+  // A merge base as git prints one: a full SHA.
+  const base = "d".repeat(40);
   const times = new Map([
     [a, 200],
     [b, 100],

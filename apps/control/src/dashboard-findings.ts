@@ -398,7 +398,7 @@ export async function answerFinding(
   if (answer.outcome === "fixed" && !target.recheckable) {
     return json(409, {
       error:
-        "a recheck can't check this finding (it isn't on a line of the pull request's new code): decline it with a reason, or leave it for a review to raise again",
+        "a recheck can't check this finding (it isn't on a line of a file in the pull request's diff): decline it with a reason, or leave it for a review to raise again",
     });
   }
   // Whether the PR's author may decline it anyway (`decline.blocking_by`, NIC-1203): checked

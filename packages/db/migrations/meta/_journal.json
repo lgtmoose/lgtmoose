@@ -197,6 +197,20 @@
       "when": 1795965708623,
       "tag": "0028_decline-blocking-by",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1795970513416,
+      "tag": "0029_claim-checked-head",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1795970514731,
+      "tag": "0030_claim-fix-old-side",
+      "breakpoints": true
     }
   ]
 }

@@ -1,7 +1,17 @@
 /**
  * @lgtmoose/planner: works out what to review and in what order, without a model call.
  */
+export { parseGitattributes, type GeneratedAttribute } from "./gitattributes.js";
 export {
+  NO_SCRIPT_OUTPUTS,
+  scriptOutputMatcher,
+  programOf,
+  scriptOutputs,
+  type ScriptOutput,
+} from "./script-outputs.js";
+export {
+  ATTRIBUTE,
+  SCRIPT_OUTPUT,
   DEFAULT_SKIP,
   TEST_GLOBS,
   globMatcher,

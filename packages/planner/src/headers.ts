@@ -3,6 +3,8 @@ import { join } from "node:path";
 import type { FileDiff, Repo } from "@lgtmoose/git";
 import type { RepoConfig } from "@lgtmoose/config";
 import { headerHasMarker, includeMatcher, skipClassifier, type FileHeaders } from "./classify.js";
+import type { GeneratedAttribute } from "./gitattributes.js";
+import type { ScriptOutput } from "./script-outputs.js";
 
 /** How much of each blob is kept: enough for the first few lines of a header. */
 const HEADER_BYTES = 2048;
@@ -56,10 +58,19 @@ function keep(headers: Map<string, string>, blobs: Map<string, Buffer>): void {
 export async function readHeaders(
   repo: Pick<Repo, "dir" | "readBlobs">,
   files: readonly FileDiff[],
-  config: Partial<Pick<RepoConfig, "skip" | "include">> = {},
+  config: Partial<Pick<RepoConfig, "skip" | "include">> & {
+    /** `linguist-generated` from the base's `.gitattributes`: those files need no header. */
+    generatedAttribute?: GeneratedAttribute;
+    /** Files the base's `package.json` scripts write: those need no header either. */
+    scriptOutput?: ScriptOutput;
+  } = {},
 ): Promise<FileHeaders> {
   const include = config.include ?? [];
-  const skipByGlob = skipClassifier(config.skip ?? [], { include });
+  const skipByGlob = skipClassifier(config.skip ?? [], {
+    include,
+    generatedAttribute: config.generatedAttribute,
+    scriptOutput: config.scriptOutput,
+  });
   const isIncluded = includeMatcher(include);
   const candidates = files.filter(
     (file) =>

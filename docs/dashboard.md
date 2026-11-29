@@ -36,7 +36,7 @@ A pull request's findings page starts with its latest decision, the newest run's
 
 **Just this PR** next to a finding opens that pull request's list of LGTMoose's findings. It shows the same findings, with the same answers, as [`lgtmoose findings`](commands.md#findings-outside-github-lgtmoose-findings):
 
-- **Fixed** says you fixed it. That doesn't close it: the next review checks it again first and closes it only if the problem is gone. Until then it shows "Fixed: waiting for recheck by" whoever said so. A finding the recheck can't check (it isn't on a line of the pull request's new code) can't be marked fixed: decline it instead.
+- **Fixed** says you fixed it. That doesn't close it: the next review checks it again first and closes it only if the problem is gone. Until then it shows "Fixed: waiting for recheck by" whoever said so. The recheck closes it only when it names the changed file that holds the fix, which may be in another file or package than the finding. A finding on no line of a file (one about the whole pull request) can't be marked fixed: decline it instead.
 - **Decline** asks for your reason (up to 2,000 characters) and closes the finding at once. The reason feeds [learning from outcomes](learning.md#learning-from-outcomes), as a reply on GitHub would. A pull request's author can't decline a blocking or protected finding; someone else with write access can.
 - **Copy for agent** copies the pull request's findings as markdown for a coding agent, the same as `lgtmoose findings <owner/repo>#<n> --format md`, with how to answer each one from the CLI. Where the browser doesn't allow copying, the text is shown selected to copy by hand.
 

@@ -60,6 +60,7 @@ export {
   MAX_RECHECK_FINDINGS,
   RECHECK_TIER,
   buildRecheckPrompt,
+  type ClaimDiff,
   type RecheckPromptInput,
   type RecheckTarget,
 } from "./recheck.js";

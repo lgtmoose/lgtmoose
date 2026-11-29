@@ -594,6 +594,25 @@ describe("answering a finding with a token", () => {
     expect([row?.status, row?.fixClaimedAt, row?.fixClaimedBy]).toEqual(["open", null, null]);
   });
 
+  it("marks a claim checked at a head, and a new claim clears the mark (NIC-1201)", async () => {
+    const id = await finding();
+    await ack(id, WRITER, { outcome: "fixed" });
+    const store = drizzleFindingStore(db);
+    const seen = (await store.trackedFindings(pullId))[0]?.fixClaimedAt ?? "";
+    const head = "c".repeat(40);
+    // Only the claim the run saw is marked.
+    await store.markFixClaimsChecked?.(
+      [{ findingId: id, fixClaimedAt: "2026-11-23T09:00:00.000Z" }],
+      head,
+    );
+    expect((await store.trackedFindings(pullId))[0]?.fixClaimCheckedSha).toBeUndefined();
+    await store.markFixClaimsChecked?.([{ findingId: id, fixClaimedAt: seen }], head);
+    expect((await store.trackedFindings(pullId))[0]?.fixClaimCheckedSha).toBe(head);
+    // Saying it again makes it a new claim, to check at this head too.
+    await ack(id, WRITER, { outcome: "fixed" });
+    expect((await store.trackedFindings(pullId))[0]?.fixClaimCheckedSha).toBeUndefined();
+  });
+
   it("declines with the reason, and queues it for outcome learning", async () => {
     const id = await finding();
     const response = await ack(id, WRITER, {
@@ -1017,15 +1036,43 @@ describe("review round 1 (NIC-1140)", () => {
   });
 
   it("won't take a fix claim the recheck can't check", async () => {
-    const left = await finding({ side: "LEFT", fingerprint: "left" });
     const wide = await finding({ path: null, line: null, side: null, fingerprint: "wide" });
-    for (const id of [left, wide]) {
-      const response = await ack(id, WRITER, { outcome: "fixed" });
-      expect(response.status).toBe(409);
-      expect(response.body).toContain("a recheck can't check this finding");
-    }
+    const response = await ack(wide, WRITER, { outcome: "fixed" });
+    expect(response.status).toBe(409);
+    expect(response.body).toContain("a recheck can't check this finding");
     // It can still be declined.
-    expect((await ack(left, WRITER, { outcome: "declined", reason: "old code" })).status).toBe(200);
+    expect((await ack(wide, WRITER, { outcome: "declined", reason: "old code" })).status).toBe(200);
+  });
+
+  it("takes a fix claim on the old side of the diff (NIC-1201)", async () => {
+    const left = await finding({ side: "LEFT", fingerprint: "left" });
+    expect((await ack(left, WRITER, { outcome: "fixed" })).status).toBe(200);
+    const [row] = await db.select().from(findings).where(eq(findings.id, left));
+    expect(row?.fixClaimedAt).not.toBeNull();
+  });
+
+  it("takes fix claims on both partake-app#282 findings (NIC-1201)", async () => {
+    // 4435809a: on the old side of the generated types (refused before: not RIGHT).
+    const onTypes = await finding({
+      severity: "blocking",
+      path: "packages/api-types/src/generated.d.ts",
+      basePath: "packages/api-types/src/generated.d.ts",
+      line: 23491,
+      side: "LEFT",
+      fingerprint: "fp-4435809a",
+    });
+    // 4d7098c6: on the new side of the spec.
+    const onSpec = await finding({
+      severity: "blocking",
+      path: "packages/api-types/openapi.json",
+      line: 14308,
+      fingerprint: "fp-4d7098c6",
+    });
+    for (const id of [onTypes, onSpec]) {
+      expect((await ack(id, WRITER, { outcome: "fixed" })).status).toBe(200);
+    }
+    const tracked = await drizzleFindingStore(db).trackedFindings(pullId);
+    expect(tracked.filter((record) => record.fixClaimedAt !== undefined)).toHaveLength(2);
   });
 
   it("lists a PR's outdated findings too, with their status", async () => {
@@ -1043,7 +1090,9 @@ describe("review round 1 (NIC-1140)", () => {
 
   it("says which findings can be marked fixed, so the CLI's markdown can say so (NIC-1142)", async () => {
     const right = await finding({ fingerprint: "right" });
+    // On either side now (NIC-1201): only one on no line of a file can't be.
     const left = await finding({ side: "LEFT", fingerprint: "left-listed" });
+    const wide = await finding({ path: null, line: null, side: null, fingerprint: "wide-listed" });
     const response = await handleDashboardRequest(
       deps,
       request(
@@ -1057,7 +1106,8 @@ describe("review round 1 (NIC-1140)", () => {
     };
     const flag = (id: string) => listed.find((entry) => entry.id === id)?.recheckable;
     expect(flag(right)).toBe(true);
-    expect(flag(left)).toBe(false);
+    expect(flag(left)).toBe(true);
+    expect(flag(wide)).toBe(false);
   });
 });
 

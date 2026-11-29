@@ -142,7 +142,7 @@ interface Finding extends AgentFinding {
   sourceLogin: string | undefined;
   /** Whether the page offers Fixed and Decline: a hint only, the answer route checks. */
   canAnswer?: boolean;
-  /** Whether it can take Fixed: on a line of the new code, which a recheck can check. */
+  /** Whether it can take Fixed: on a line of a file, either side, which a recheck can check. */
   recheckable?: boolean;
 }
 

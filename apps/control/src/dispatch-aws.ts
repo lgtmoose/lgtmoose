@@ -354,7 +354,9 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
             .set({
               status: resolved ? "resolved_by_human" : "open",
               // Open again (NIC-1140): any earlier fix claim is spent.
-              ...(resolved ? {} : { fixClaimedAt: null, fixClaimedBy: null }),
+              ...(resolved
+                ? {}
+                : { fixClaimedAt: null, fixClaimedBy: null, fixClaimCheckedSha: null }),
               updatedAt: now(),
             })
             .where(
