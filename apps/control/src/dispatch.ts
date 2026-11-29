@@ -5,7 +5,7 @@ import {
   asksFor,
   carriedOf,
   carrying,
-  merge,
+  combine,
   NOTHING_CARRIED,
   workflowJobSchema,
   type Carried,
@@ -44,9 +44,10 @@ import type { ChecksWaitStore } from "./ports.js";
  * - A review someone asked for isn't lost to a push (NIC-1204). When a push, open or ready job
  *   stops a running execution whose job was a request (`review` or `full review` from a person,
  *   or a label a person added), or supersedes a wait for CI that holds one, the new job carries
- *   it: the strongest command's kind and asker, and every label (a few) to fall back on. So does a check job, for the request waiting for CI on its head. Nothing is
- *   kept on the PR: the new job is the request now, and if a push stops it in turn, that push
- *   carries it on. A run that finishes is the end of it, whatever it did.
+ *   it: the strongest command's kind and asker, and every label (a few) to fall back on. So does
+ *   a check job, for the request waiting for CI on its head. Nothing is kept on the PR: the new
+ *   job is the request now, and if a push stops it in turn, that push carries it on. A run that
+ *   finishes is the end of it, whatever it did.
  * - A command for a head whose only running execution is a plain push's (waiting out its
  *   debounce) starts its own execution and stops the push's.
  * - Comment and review-comment jobs are forwarded to the conversation queue, whose handler
@@ -239,9 +240,10 @@ export interface DispatchStore {
    */
   startedFor(repo: string, prNumber: number, deliveryId: string): Promise<boolean>;
   /**
-   * Whether the execution's review run covers its head: running, or finished having reviewed it
-   * (succeeded or covered). One still queued or not recorded yet waits out its debounce; one
-   * superseded (its trigger turned it away) or failed reviews nothing.
+   * Whether the execution's review run covers its head: running a review of it (not one for
+   * replies kept from the code), or finished having reviewed it (succeeded or covered). One still
+   * queued or not recorded yet waits out its debounce; one superseded (its trigger turned it
+   * away) or failed reviews nothing.
    */
   underWay(executionArn: string): Promise<boolean>;
   /** Marks the execution's run superseded, if it has one that hasn't finished. */
@@ -396,15 +398,18 @@ async function inherited(
   const statuses = await Promise.all(
     older.map((execution) => deps.executions.status(execution.executionArn)),
   );
-  let carried = NOTHING_CARRIED;
-  older.forEach((execution, index) => {
-    if (statuses[index] !== "RUNNING") return;
-    carried = merge(carried, execution.request ?? NOTHING_CARRIED);
-    carried = merge(carried, execution.merged ?? NOTHING_CARRIED);
-  });
+  const running = older.filter((_, index) => statuses[index] === "RUNNING").reverse();
   const wait = await deps.checksWaits?.get(job.repo, job.prNumber);
   const waitElsewhere = wait !== undefined && wait.headSha !== job.headSha;
-  if (waitElsewhere && wait.request !== undefined) carried = merge(carried, wait.request);
+  // Newest first. What each run's own job asked for is never pushed out by what duplicates of it
+  // added (`combine`); the wait's request (it passed its gate) comes before those.
+  const carried = combine(
+    running.map((execution) => execution.request ?? NOTHING_CARRIED),
+    [
+      (waitElsewhere ? wait.request : undefined) ?? NOTHING_CARRIED,
+      ...running.map((execution) => execution.merged ?? NOTHING_CARRIED),
+    ],
+  );
   return { carried, waitElsewhere };
 }
 
@@ -469,7 +474,9 @@ async function review(
     const mayTake = job.requested === "review" || asksFor(inherit.carried);
     if (mayTake && !blocked && (pushes.length > 0 || full)) {
       name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
-      ({ started, executionArn } = await startExecution(deps, run, name, eventAt, job));
+      // It carries on what the executions it stops asked for (a label's run, say).
+      const taking = carrying(run, takeOver(asked, pushes));
+      ({ started, executionArn } = await startExecution(deps, taking, name, eventAt, job));
       action = "retried";
       if (started) {
         await stopAll(deps, pushes, `Superseded by a requested review of ${job.headSha}.`);
@@ -527,7 +534,8 @@ async function fullReview(
     }
     return { action: "duplicate", name, stopped };
   }
-  const { started, executionArn } = await startExecution(deps, job, name, eventAt);
+  const taking = pushes.length > 0 ? carrying(job, takeOver(carriedOf(job), pushes)) : job;
+  const { started, executionArn } = await startExecution(deps, taking, name, eventAt);
   if (started && pushes.length > 0) {
     await stopAll(deps, pushes, `Superseded by a requested full review of ${job.headSha}.`);
   }
@@ -538,9 +546,10 @@ async function fullReview(
 
 /**
  * The running executions for the job's head (but `except`), as a requested review sees them
- * (NIC-1204). `blocked` when one's own job is a request, or its run is under way (`underWay`):
- * that's the head's review. Otherwise `pushes` are plain pushes' executions still waiting out
- * their debounce (or whose run was turned away), for a requested review to stop.
+ * (NIC-1204). `blocked` when one's own job is a command, or its run is under way reviewing the
+ * head (`underWay`): that's the head's review. Otherwise `pushes` are executions that won't
+ * review it as asked (plain pushes waiting out their debounce, a label's run its gate turned
+ * away, a run for replies that reviews no code), for a requested review to stop and take over.
  */
 async function takeable(
   deps: DispatchDeps,
@@ -557,7 +566,7 @@ async function takeable(
     sameHead.map((execution) => deps.executions.status(execution.executionArn)),
   );
   const running = sameHead.filter((_, index) => statuses[index] === "RUNNING");
-  if (running.some((execution) => execution.request !== undefined)) {
+  if (running.some((execution) => execution.request?.command !== undefined)) {
     return { blocked: true, pushes: [], running };
   }
   const covering = await Promise.all(
@@ -566,6 +575,14 @@ async function takeable(
   return covering.some(Boolean)
     ? { blocked: true, pushes: [], running }
     : { blocked: false, pushes: running, running };
+}
+
+/** What `asked` comes to with what the executions it stops asked for (NIC-1204). */
+function takeOver(asked: Carried, stopping: readonly DispatchedExecution[]): Carried {
+  return combine(
+    [asked, ...stopping.map((execution) => execution.request ?? NOTHING_CARRIED)],
+    stopping.map((execution) => execution.merged ?? NOTHING_CARRIED),
+  );
 }
 
 /** Stops `executions`, as `stopOlder` does: each run marked superseded first. */

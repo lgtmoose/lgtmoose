@@ -102,9 +102,10 @@ describe("drizzleDispatchStore", () => {
     await store.carry("arn:eb", { labels: [{ label: "bug", actor: "dev" }] });
     expect(await mergedOf()).toEqual({
       command: { kind: "review", actor: "lead" },
+      // The stored first, then the new.
       labels: [
-        { label: "bug", actor: "dev" },
         { label: "lgtmoose:review", actor: "dev" },
+        { label: "bug", actor: "dev" },
       ],
     });
     // A full review is stronger.
@@ -138,6 +139,16 @@ describe("drizzleDispatchStore", () => {
         { executionArn: "arn:p", headSha: "b", eventAt: T2 },
       ]),
     );
+  });
+
+  it("counts a run as under way only while it reviews code (NIC-1204)", async () => {
+    await run(11, "arn:u1", "h1", "running");
+    expect(await store.underWay("arn:u1")).toBe(true);
+    // Only judging replies or answering explains: planned with no files.
+    await db.update(reviewRuns).set({ filesTotal: 0 }).where(eq(reviewRuns.executionArn, "arn:u1"));
+    expect(await store.underWay("arn:u1")).toBe(false);
+    await db.update(reviewRuns).set({ filesTotal: 3 }).where(eq(reviewRuns.executionArn, "arn:u1"));
+    expect(await store.underWay("arn:u1")).toBe(true);
   });
 
   it("lists a PR's executions until they're marked stopped; recording twice is a no-op", async () => {
@@ -301,6 +312,78 @@ describe("the wait for CI (NIC-1078)", () => {
     await waits.wait("acme/shop", 173, B, "pending", T2, label);
     expect((await waits.get("acme/shop", 173))?.request).toEqual(label);
     await waits.clear("acme/shop", 173);
+  });
+
+  it("keeps a stored wait request it can't read, unless the run waiting asks for one (NIC-1204)", async () => {
+    await store.advance("acme/shop", 174, T1, false);
+    const future = { version: 9, something: "else" };
+    await db
+      .update(pullRequestDispatches)
+      .set({
+        checksWaitSha: A,
+        checksWaitSince: T1,
+        checksWaitState: "pending",
+        checksWaitRequest: future,
+      })
+      .where(eq(pullRequestDispatches.number, 174));
+    const raw = async () =>
+      (
+        await db
+          .select({ request: pullRequestDispatches.checksWaitRequest })
+          .from(pullRequestDispatches)
+          .where(eq(pullRequestDispatches.number, 174))
+      )[0]?.request;
+    await waits.wait("acme/shop", 174, A, "failed:test", T2);
+    expect(await raw()).toEqual(future);
+    const label: Carried = { labels: [{ label: "lgtmoose:review", actor: "dev" }] };
+    await waits.wait("acme/shop", 174, A, "pending", T2, label);
+    expect(await raw()).toEqual(label);
+    await waits.clear("acme/shop", 174);
+  });
+
+  it("keeps the stored command on a tie and the stored labels past the cap (NIC-1204)", async () => {
+    await store.advance("acme/shop", 175, T1, false);
+    const stored: Carried = {
+      command: { kind: "review", actor: "lead" },
+      labels: [
+        { label: "lgtmoose:review", actor: "lead" },
+        { label: "a", actor: "dev" },
+      ],
+    };
+    await waits.wait("acme/shop", 175, A, "pending", T1, stored);
+    await waits.wait("acme/shop", 175, A, "pending", T2, {
+      command: { kind: "review", actor: "other" },
+      labels: ["b", "c", "d", "e"].map((label) => ({ label, actor: "dev" })),
+    });
+    const kept = (await waits.get("acme/shop", 175))?.request;
+    expect(kept?.command).toEqual({ kind: "review", actor: "lead" });
+    expect(kept?.labels.map((request) => request.label)).toEqual([
+      "lgtmoose:review",
+      "a",
+      "b",
+      "c",
+      "d",
+    ]);
+    await waits.clear("acme/shop", 175);
+
+    // On an execution, what duplicates ask for the same way.
+    await store.record("acme/shop", 175, { executionArn: "arn:cap", headSha: "b", eventAt: T1 });
+    await store.carry("arn:cap", stored);
+    await store.carry("arn:cap", {
+      command: { kind: "review", actor: "other" },
+      labels: ["b", "c", "d", "e"].map((label) => ({ label, actor: "dev" })),
+    });
+    const merged = (await store.unstopped("acme/shop", 175)).find(
+      (execution) => execution.executionArn === "arn:cap",
+    )?.merged;
+    expect(merged?.command).toEqual({ kind: "review", actor: "lead" });
+    expect(merged?.labels.map((request) => request.label)).toEqual([
+      "lgtmoose:review",
+      "a",
+      "b",
+      "c",
+      "d",
+    ]);
   });
 
   it("keeps the request waiting on a head when a run without one waits there too (NIC-1204)", async () => {

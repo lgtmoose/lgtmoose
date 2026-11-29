@@ -534,7 +534,9 @@ export const pullRequestDispatches = pgTable(
     lastEventHead: text("last_event_head"),
     /**
      * The delivery IDs of the newest commands the dispatcher handled for the PR (NIC-1204), at
-     * most 50: a redelivered command that reaches it after a newer event stays stale.
+     * most 50: a redelivered command that reaches it after a newer event stays stale. The 50 are
+     * the dedupe horizon: queue redeliveries and redrives come within the queue's retention, far
+     * fewer commands than that on one PR.
      */
     commandDeliveries: text("command_deliveries").array(),
     /** Set while the newest event closed the PR. */

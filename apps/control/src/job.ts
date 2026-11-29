@@ -94,22 +94,6 @@ export function carriedOf(job: WorkflowJob): Carried {
 
 const strength = (kind: "review" | "full_review") => (kind === "full_review" ? 2 : 1);
 
-/**
- * `older` and `newer` together. The command is the stronger of the two (a full review, then a
- * `review`); of two as strong, `older`'s with `keep: "older"` (a request recorded already stays),
- * else `newer`'s. The labels are `newer`'s then `older`'s, one per label (any case), at most
- * `MAX_LABELS`.
- */
-export function merge(older: Carried, newer: Carried, keep: "older" | "newer" = "newer"): Carried {
-  const [a, b] = [older.command, newer.command];
-  let command = a ?? b;
-  if (a !== undefined && b !== undefined) {
-    const stronger = strength(b.kind) - strength(a.kind);
-    command = stronger > 0 || (stronger === 0 && keep === "newer") ? b : a;
-  }
-  return merged(older, newer, command);
-}
-
 function merged(older: Carried, newer: Carried, command: Carried["command"]): Carried {
   const seen = new Set<string>();
   const labels = [...newer.labels, ...older.labels].filter((request) => {
@@ -122,6 +106,39 @@ function merged(older: Carried, newer: Carried, command: Carried["command"]): Ca
     ...(command === undefined ? {} : { command }),
     labels: labels.slice(0, MAX_LABELS),
   };
+}
+
+/**
+ * `stored` with `next` added (NIC-1204), the rule a wait for CI and an execution's duplicates
+ * keep: the stronger command, `stored`'s on a tie; `stored`'s labels, then `next`'s, one per
+ * label, at most `MAX_LABELS`.
+ */
+export function added(stored: Carried, next: Carried): Carried {
+  return combine([stored], [next]);
+}
+
+/**
+ * What several requests come to (NIC-1204): the strongest command of them all (the last of two
+ * as strong), and labels from `own` first (the requests of the runs' own jobs, never pushed out
+ * by what duplicates added), then `others`, one per label, at most `MAX_LABELS`. Each list is
+ * newest first.
+ */
+export function combine(own: readonly Carried[], others: readonly Carried[]): Carried {
+  let command: Carried["command"];
+  for (const carried of [...others, ...own].reverse()) {
+    const next = carried.command;
+    if (
+      next !== undefined &&
+      (command === undefined || strength(next.kind) > strength(command.kind))
+    ) {
+      command = next;
+    }
+  }
+  return merged(
+    { labels: [...own, ...others].flatMap((carried) => carried.labels) },
+    NOTHING_CARRIED,
+    command,
+  );
 }
 
 /**

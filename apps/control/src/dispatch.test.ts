@@ -6,7 +6,7 @@ import {
 import type { SendMessageCommand } from "@aws-sdk/client-sqs";
 import { describe, expect, it, vi } from "vitest";
 import { executionArnOf, sfnExecutions, sqsDeadLetter } from "./dispatch-aws.js";
-import { merge, type Carried } from "./job.js";
+import { added, asksFor, type Carried } from "./job.js";
 import {
   PUSH_DEBOUNCE_SECONDS,
   dispatch,
@@ -116,10 +116,11 @@ function fakeDeps() {
         }
       },
       async carry(executionArn, carried) {
+        if (!asksFor(carried)) return;
         calls.push(`carry ${executionArn}`);
         const known = recorded.get(executionArn);
         if (known !== undefined)
-          known.merged = merge(known.merged ?? { labels: [] }, carried, "older");
+          known.merged = known.merged === undefined ? carried : added(known.merged, carried);
       },
       async noteDelivery(repo, n, deliveryId) {
         deliveries.add(`${pr(repo, n)} ${deliveryId}`);
@@ -128,6 +129,7 @@ function fakeDeps() {
         return deliveries.has(`${pr(repo, n)} ${deliveryId}`);
       },
       async underWay(executionArn) {
+        // "conversation": running, but only judging replies or answering explains.
         const status = runs.get(executionArn);
         return status === "running" || status === "succeeded" || status === "covered";
       },
@@ -690,10 +692,11 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     );
     waitingFor(f, { labels: [{ label: "lgtmoose:review", actor: "lead" }] });
     await dispatch(f.deps, job());
-    // Every label: the review label's run's gate is the one that lets it through.
+    // Every label (the running run's own first): the review label's gate is the one that lets
+    // the push's run through.
     expect(inputOf(f, nameOf(NEW)).carriedLabels).toEqual([
-      { label: "lgtmoose:review", actor: "lead" },
       { label: "bug", actor: "dev" },
+      { label: "lgtmoose:review", actor: "lead" },
     ]);
   });
 
@@ -976,6 +979,66 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     f.deps.executions = executions;
     expect(await dispatch(f.deps, command)).toMatchObject({ action: "retried" });
     expect(inputOf(f, nameOf(NEW, "command-8-full"))).toMatchObject({ requested: "full_review" });
+  });
+
+  it("keeps a run's own review label when duplicates add more labels than are carried", async () => {
+    const f = fakeDeps();
+    await dispatch(
+      f.deps,
+      job({
+        kind: "pr_labeled",
+        label: "lgtmoose:review",
+        actor: "lead",
+        headSha: OLD,
+        eventAt: T1,
+      }),
+    );
+    for (let n = 0; n < 5; n += 1) {
+      await f.deps.store.carry(arn(nameOf(OLD)), {
+        labels: [{ label: `extra-${n}`, actor: "dev" }],
+      });
+    }
+    await dispatch(f.deps, job());
+    const labels = inputOf(f, nameOf(NEW)).carriedLabels?.map((request) => request.label);
+    expect(labels).toHaveLength(5);
+    expect(labels).toContain("lgtmoose:review");
+  });
+
+  it("runs a command over a label's run its gate turned away, carrying the label", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job({ kind: "pr_labeled", label: "bug", actor: "dev", eventAt: T2 }));
+    // The label run's prepare turned it away; its execution is still finishing.
+    f.runs.set(arn(nameOf(NEW)), "superseded");
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-b", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
+    expect(inputOf(f, nameOf(NEW, "c-b"))).toMatchObject({
+      requested: "review",
+      actor: "lead",
+      carriedLabels: [{ label: "bug", actor: "dev" }],
+    });
+    expect(f.calls).toContain(`stop ${arn(nameOf(NEW))}`);
+  });
+
+  it("runs a command over a run for replies that reviews no code", async () => {
+    const f = fakeDeps();
+    f.reviewedHeads.add(OLD);
+    await dispatch(f.deps, job({ requested: "replies", deliveryId: "r-1", eventAt: T2 }));
+    f.runs.set(arn(nameOf(NEW, "r-1")), "conversation");
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-r", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "started" });
+    expect(inputOf(f, nameOf(NEW))).toMatchObject({ requested: "review", actor: "lead" });
+  });
+
+  it("runs a command asked during a label run's debounce, whatever its gate says later", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job({ kind: "pr_labeled", label: "bug", actor: "dev", eventAt: T2 }));
+    // Its run hasn't started: the command takes over, and the label goes with it.
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-d", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
+    expect(inputOf(f, nameOf(NEW, "c-d"))).toMatchObject({ requested: "review", actor: "lead" });
+    expect(f.calls).toContain(`stop ${arn(nameOf(NEW))}`);
+    // The label run's gate turning it away later changes nothing: it was stopped.
+    expect(must(f.executions.get(nameOf(NEW))).status).toBe("ABORTED");
   });
 
   it("carries it on across two pushes, the strongest when several are stopped", async () => {

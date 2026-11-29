@@ -10,7 +10,7 @@ import {
   reviewRuns,
 } from "@lgtmoose/db";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import { asksFor, carriedSchema, merge, type Carried } from "./job.js";
+import { added, asksFor, carriedSchema, type Carried } from "./job.js";
 import type { Db } from "./database.js";
 import { describeStatus, errorName } from "./sfn.js";
 import type { DispatchDeps, DispatchStore, Executions } from "./dispatch.js";
@@ -160,8 +160,12 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           .where(eq(dispatchedExecutions.executionArn, executionArn))
           .for("update");
         if (row === undefined) return;
-        // A command recorded already stays on a tie; every label is kept (NIC-1204).
-        const merged = merge(readRequest(row.merged) ?? { labels: [] }, carried, "older");
+        // `added`: the stronger command, the stored one on a tie, and the stored labels first,
+        // then the new ones, at most five (NIC-1204). A stored value this version can't read
+        // is kept as it is unless there's something to add.
+        if (!asksFor(carried)) return;
+        const stored = readRequest(row.merged);
+        const merged = stored === undefined ? carried : added(stored, carried);
         await tx
           .update(dispatchedExecutions)
           .set({ mergedRequest: merged })
@@ -205,8 +209,11 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           and(
             eq(reviewRuns.executionArn, executionArn),
             // Not `failed`: the failure path (`fail`) marks the run failed and posts nothing after,
-            // so an execution still RUNNING with a failed run is only ending.
-            inArray(reviewRuns.status, ["running", "succeeded", "covered"]),
+            // so an execution still RUNNING with a failed run is only ending. Not a running run
+            // planned with no files either: one for replies or `explain` whose trigger kept it
+            // from the code only judges and answers (its post marks it superseded). One still
+            // preparing (not planned yet) may review: it counts.
+            sql`(${reviewRuns.status} in ('succeeded', 'covered') or (${reviewRuns.status} = 'running' and (${reviewRuns.filesTotal} is null or ${reviewRuns.filesTotal} > 0)))`,
           ),
         )
         .limit(1);
@@ -400,21 +407,21 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
           row?.headSha === headSha && row.since !== null
             ? { headSha, since: row.since, state: row.state ?? undefined }
             : undefined;
-        // Already waiting on this head: a second request merges with the first, as `carry` does
-        // (the stronger command, the stored one on a tie, and every label). Another head's wait
-        // starts afresh (NIC-1204).
-        const stored = before === undefined ? undefined : readRequest(row?.request);
-        let kept: Carried | null = stored ?? null;
-        if (asksFor(request))
-          kept = stored === undefined ? request : merge(stored, request, "older");
+        // Already waiting on this head: a second request is `added` to the first, as `carry` does
+        // (the stronger command, the stored one on a tie; the stored labels, then the new ones,
+        // at most five). A stored value this version can't read is written back as it was when
+        // this run asks for nothing, and replaced when it asks for something. Another head's
+        // wait starts afresh (NIC-1204).
+        const raw: unknown = before === undefined ? null : (row?.request ?? null);
+        const stored = readRequest(raw);
+        let kept: unknown = raw;
+        if (asksFor(request)) kept = stored === undefined ? request : added(stored, request);
         await tx
           .update(pullRequestDispatches)
           .set({
             checksWaitSha: headSha,
             checksWaitSince: before?.since ?? now,
             checksWaitState: state,
-            // A run without a request waiting on the same head (one for replies, say) leaves the
-            // request that waits there (NIC-1204).
             checksWaitRequest: kept,
             updatedAt: now,
           })

@@ -19,7 +19,7 @@ import {
 import { GitHubError, ShadowPoster, type MarkedReview, type Poster } from "@lgtmoose/poster";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tarArchive } from "./aws.js";
-import { merge } from "./job.js";
+import { added, asksFor } from "./job.js";
 import { GraphQlError, type ReviewThread } from "./threads.js";
 import type {
   ArtifactStore,
@@ -514,11 +514,11 @@ function memoryChecksWaits() {
     },
     async wait(_repo, _number, headSha, state, now, request) {
       const before = row?.headSha === headSha ? { ...row } : undefined;
-      // As the drizzle store keeps it: merged with what waits on the same head already.
-      const stored = before?.request;
+      // As the drizzle store keeps it: `added` to what waits on the same head already, normalised
+      // as `readRequest` reads it (nothing to ask for is no request).
+      const stored = asksFor(before?.request) ? before.request : undefined;
       let kept = stored;
-      if (request !== undefined)
-        kept = stored === undefined ? request : merge(stored, request, "older");
+      if (asksFor(request)) kept = stored === undefined ? request : added(stored, request);
       row = {
         headSha,
         since: before?.since ?? now,
