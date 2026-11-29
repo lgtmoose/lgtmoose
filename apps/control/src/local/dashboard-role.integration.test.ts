@@ -332,9 +332,15 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
 
     const nit = await seed({});
     expect((await claim(nit, "erin")).rows[0]?.at).toBeInstanceOf(Date);
-    // An old-side finding, or another reviewer's, can't take a claim.
-    expect((await claim(await seed({ side: "LEFT" }), "erin")).rows[0]?.at).toBeNull();
+    // An old-side finding can take a claim too (NIC-1201); another reviewer's, or one on no line of
+    // a file, can't.
+    expect((await claim(await seed({ side: "LEFT" }), "erin")).rows[0]?.at).toBeInstanceOf(Date);
     expect((await claim(await seed({ source: "human" }), "erin")).rows[0]?.at).toBeNull();
+    const wide = await seed({});
+    await owner.query("update findings set path = null, line = null, side = null where id = $1", [
+      wide,
+    ]);
+    expect((await claim(wide, "erin")).rows[0]?.at).toBeNull();
     expect((await decline(nit, "erin", "intended")).rows[0]?.done).toBe(true);
     // Closed now: no more answers.
     expect((await decline(nit, "erin", "again")).rows[0]?.done).toBe(false);

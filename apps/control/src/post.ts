@@ -49,6 +49,7 @@ import {
 import { learningIdsFor } from "./outcome-learning.js";
 import { readJudgement, readOutcome } from "./outcomes.js";
 import {
+  claimFixCounts,
   fixedByRecheck,
   readVerdicts,
   recheckReply,
@@ -569,11 +570,19 @@ async function planRecheck(
     reviewed,
     unreviewed,
   });
+  // A claimed finding (NIC-1201) goes by the file its verdict names as the fix, not by its own.
+  const claimCounts = claimFixCounts({ mode: job.mode ?? "incremental", reviewed, unreviewed });
+  const reraised = new Set(report.reraised);
   const fixes = fixedByRecheck(job, verdicts, {
-    reraised: new Set(report.reraised),
+    reraised,
     open: new Set([...open.map((entry) => entry.id), ...outdated]),
-  }).filter((fix) => counts(fix.entry));
-  const settledClaims = settledFixClaims(job.targets, verdicts, counts);
+  }).filter((fix) =>
+    fix.entry.fixClaimedAt === undefined ? counts(fix.entry) : claimCounts(fix.entry, fix.reason),
+  );
+  const settledClaims = settledFixClaims(job.targets, verdicts, {
+    reraised,
+    fixCounts: claimCounts,
+  });
   return {
     writes: {
       version: 1,

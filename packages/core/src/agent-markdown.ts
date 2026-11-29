@@ -27,7 +27,8 @@ export interface AgentFinding {
   /** Who raised it: LGTMoose (`self`), or another reviewer, whose findings are on GitHub. */
   source?: "self" | "bot" | "human" | undefined;
   /**
-   * Whether it can be marked fixed: on a line of the new code, which a recheck can check. False
+   * Whether it can be marked fixed: on a line of a file, on either side of the diff (NIC-1201),
+   * which a recheck can check. False
    * for one that isn't (it can only be declined); left out, the markdown offers both.
    */
   recheckable?: boolean | undefined;
@@ -259,7 +260,7 @@ export function agentFindingsMarkdown(input: {
     );
     if (finding.recheckable === false) {
       lines.push(
-        "- Answer: this one can't be marked fixed (it isn't on a line of the pull request's new code, so a review can't check it again). If it doesn't apply, decline it with a reason; otherwise fix it and leave it for a review to raise again or not",
+        "- Answer: this one can't be marked fixed (it isn't on a line of a file in the pull request's diff, so a review can't check it again). If it doesn't apply, decline it with a reason; otherwise fix it and leave it for a review to raise again or not",
       );
     }
     if (finding.fixClaimedAt !== undefined) {

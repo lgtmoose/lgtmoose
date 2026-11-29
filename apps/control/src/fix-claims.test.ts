@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
 import { clearFixClaims } from "./post.js";
 import {
+  claimFixCounts,
   fixedByRecheck,
   settledFixClaims,
   verdictCounts,
@@ -10,9 +11,10 @@ import {
 } from "./recheck.js";
 
 /**
- * Settling the fix claims a run's recheck looked at (NIC-1140): each one it gave a verdict on
- * whose file the review read well enough for that verdict to count (`verdictCounts`, the same
- * rule that closes a finding), whatever the verdict. Any other claim stays for the next run.
+ * Settling the fix claims a run's recheck looked at (NIC-1140, NIC-1201): one it found still
+ * there, one the review raised again, or one whose "gone" verdict names a changed file the
+ * review could read (`claimFixCounts`, the rule that closes a claimed finding). Any other claim
+ * stays for the next run.
  */
 
 const RUN = "4c1f8a2e-6b3d-4e5f-9a7b-1c2d3e4f5a6b";
@@ -42,8 +44,94 @@ const verdict = (id: string, confirmed: boolean) => ({
 });
 
 describe("settledFixClaims", () => {
-  // An incremental run that reviewed src/a.ts and src/new-name.ts, and changed src/skipped.ts
-  // without reviewing it.
+  // An incremental run that reviewed src/a.ts and src/fix.ts, and changed src/skipped.ts without
+  // reviewing it (a failed batch, or the planner skipped it as generated).
+  const fixCounts = claimFixCounts({
+    mode: "incremental",
+    reviewed: new Set(["src/a.ts", "src/fix.ts"]),
+    unreviewed: new Set(["src/skipped.ts"]),
+  });
+  const claimedOn = (findingId: string, related: string[]) =>
+    target(`F-${findingId}`, findingId, true, "src/a.ts", { related });
+  const named = (id: string, reason: string) => ({ id, confirmed: false, reason });
+  const none = { reraised: new Set<string>(), fixCounts };
+
+  it("settles a claim the recheck found still there", () => {
+    const targets = [claimedOn("f1", ["src/fix.ts"])];
+    expect(settledFixClaims(targets, [verdict("F-f1", true)], none)).toEqual(["f1"]);
+  });
+
+  it("settles one whose 'gone' verdict names a changed file the review could read", () => {
+    const targets = [claimedOn("f1", ["src/fix.ts"])];
+    const verdicts = [named("F-f1", "Fixed in src/fix.ts: the guard rejects it.")];
+    expect(settledFixClaims(targets, verdicts, none)).toEqual(["f1"]);
+  });
+
+  it("settles one a re-raise held open: the review says it's still there", () => {
+    const targets = [claimedOn("f1", ["src/fix.ts"])];
+    const reraised = { reraised: new Set(["fp-f1"]), fixCounts };
+    expect(settledFixClaims(targets, [verdict("F-f1", false)], reraised)).toEqual(["f1"]);
+  });
+
+  it("keeps one whose 'gone' verdict names no changed file, or one the review didn't read", () => {
+    const targets = [claimedOn("f1", ["src/fix.ts"]), claimedOn("f2", ["src/skipped.ts"])];
+    const verdicts = [
+      verdict("F-f1", false),
+      named("F-f2", "Regenerated in src/skipped.ts, so it's gone."),
+    ];
+    expect(settledFixClaims(targets, verdicts, none)).toEqual([]);
+  });
+
+  it("keeps one with no verdict, and ignores unclaimed targets", () => {
+    const targets = [claimedOn("f1", ["src/fix.ts"]), target("F2", "f2", false)];
+    expect(settledFixClaims(targets, [verdict("F2", true)], none)).toEqual([]);
+  });
+});
+
+describe("claimFixCounts (NIC-1201)", () => {
+  it("on a full review, counts a named fix only in a file the review read", () => {
+    const counts = claimFixCounts({
+      mode: "full",
+      reviewed: new Set(["src/fix.ts"]),
+      unreviewed: new Set(),
+    });
+    const entry = target("F1", "f1", true, "src/a.ts", { related: ["src/fix.ts", "src/b.ts"] });
+    expect(counts(entry, "The fix is in src/fix.ts.")).toBe(true);
+    expect(counts(entry, "The fix is in src/b.ts.")).toBe(false);
+    expect(counts(entry, "It's gone.")).toBe(false);
+  });
+
+  it("doesn't need the claimed finding's own file to have been read", () => {
+    // The finding is on a skipped generated file; its fix is in a source file the review read.
+    const counts = claimFixCounts({
+      mode: "incremental",
+      reviewed: new Set(["packages/schemas/src/day-part.ts"]),
+      unreviewed: new Set(["packages/api-types/src/generated.d.ts"]),
+    });
+    const entry = target("F1", "f1", true, "packages/api-types/src/generated.d.ts", {
+      related: ["packages/schemas/src/day-part.ts", "packages/api-types/src/generated.d.ts"],
+    });
+    expect(counts(entry, "Fixed in packages/schemas/src/day-part.ts.")).toBe(true);
+    expect(counts(entry, "Regenerated: packages/api-types/src/generated.d.ts.")).toBe(false);
+  });
+});
+
+describe("fixedByRecheck on claimed findings (NIC-1201)", () => {
+  const open = { reraised: new Set<string>(), open: new Set(["f1"]) };
+  it("needs the verdict to name one of the files changed since it was raised", () => {
+    const targets = [target("F1", "f1", true, "src/a.ts", { related: ["src/fix.ts"] })];
+    expect(fixedByRecheck({ targets }, [verdict("F1", false)], open)).toEqual([]);
+    const fixed = fixedByRecheck(
+      { targets },
+      [{ id: "F1", confirmed: false, reason: "src/fix.ts now checks it." }],
+      open,
+    );
+    expect(fixed.map((fix) => fix.entry.findingId)).toEqual(["f1"]);
+  });
+});
+
+/** Unclaimed findings keep the rule from NIC-1140: their own file must have been read. */
+describe("verdictCounts", () => {
   const context = (pathNow: [string, string][], outdated: string[] = []) =>
     verdictCounts({
       mode: "incremental",
@@ -53,63 +141,24 @@ describe("settledFixClaims", () => {
       unreviewed: new Set(["src/skipped.ts"]),
     });
 
-  it("settles a claim the recheck closed, or found still there", () => {
-    const counts = context([
-      ["f1", "src/a.ts"],
-      ["f2", "src/a.ts"],
-    ]);
-    const targets = [target("F1", "f1"), target("F2", "f2")];
-    const verdicts = [verdict("F1", false), verdict("F2", true)];
-    expect(settledFixClaims(targets, verdicts, counts)).toEqual(["f1", "f2"]);
+  it("doesn't count a verdict on a file changed and not read", () => {
+    expect(context([["f1", "src/skipped.ts"]])(target("F1", "f1", false, "src/skipped.ts"))).toBe(
+      false,
+    );
+    expect(context([["f1", "src/a.ts"]])(target("F1", "f1", false))).toBe(true);
   });
 
-  it("settles a claim whose 'gone' verdict a re-raise held open", () => {
-    const counts = context([["f1", "src/a.ts"]]);
-    const targets = [target("F1", "f1")];
-    const verdicts = [verdict("F1", false)];
-    // Not closed: the review raised it again.
-    const reraised = { reraised: new Set(["fp-f1"]), open: new Set(["f1"]) };
-    expect(fixedByRecheck({ targets }, verdicts, reraised)).toEqual([]);
-    expect(settledFixClaims(targets, verdicts, counts)).toEqual(["f1"]);
+  it("needs a renamed file reviewed under its new name", () => {
+    const entry = target("F1", "f1", false, "src/old-name.ts");
+    expect(context([["f1", "src/other-name.ts"]])(entry)).toBe(false);
+    expect(context([["f1", "src/new-name.ts"]])(entry)).toBe(true);
   });
 
-  it("settles a protected claim held open because the verdict didn't name its fix", () => {
-    const counts = context([["f1", "src/a.ts"]]);
-    const targets = [target("F1", "f1", true, "src/a.ts", { ruleCategory: "authz" })];
-    const verdicts = [verdict("F1", false)];
-    const open = { reraised: new Set<string>(), open: new Set(["f1"]) };
-    expect(fixedByRecheck({ targets }, verdicts, open)).toEqual([]);
-    expect(settledFixClaims(targets, verdicts, counts)).toEqual(["f1"]);
-  });
-
-  it("keeps a claim with no verdict, or on a file the review didn't read", () => {
-    const counts = context([
-      ["f1", "src/a.ts"],
-      ["f2", "src/skipped.ts"],
-    ]);
-    const targets = [target("F1", "f1"), target("F2", "f2", true, "src/skipped.ts")];
-    expect(settledFixClaims(targets, [verdict("F2", true)], counts)).toEqual([]);
-  });
-
-  it("keeps a claim on a file renamed since and not reviewed under its new name", () => {
-    // Raised on src/old-name.ts, at head src/other-name.ts, which this run didn't review.
-    const counts = context([["f1", "src/other-name.ts"]]);
-    const targets = [target("F1", "f1", true, "src/old-name.ts")];
-    expect(settledFixClaims(targets, [verdict("F1", true)], counts)).toEqual([]);
-    // Reviewed under its new name: the verdict counts.
-    const renamed = context([["f1", "src/new-name.ts"]]);
-    expect(settledFixClaims(targets, [verdict("F1", true)], renamed)).toEqual(["f1"]);
-  });
-
-  it("keeps a claim whose line is gone unless prepare saw it gone too", () => {
-    const targets = [target("F1", "f1")];
-    // No place at head, but neither prepare (`entry.outdated`) nor this step saw it outdated.
-    expect(settledFixClaims(targets, [verdict("F1", true)], context([]))).toEqual([]);
-    // This step did, prepare didn't.
-    expect(settledFixClaims(targets, [verdict("F1", true)], context([], ["f1"]))).toEqual([]);
-    // Both did, and the review read its file.
-    const outdated = [target("F1", "f1", true, "src/a.ts", { outdated: true })];
-    expect(settledFixClaims(outdated, [verdict("F1", true)], context([], ["f1"]))).toEqual(["f1"]);
+  it("counts a finding whose line is gone only when prepare saw it gone too", () => {
+    expect(context([])(target("F1", "f1", false))).toBe(false);
+    expect(context([], ["f1"])(target("F1", "f1", false))).toBe(false);
+    const outdated = target("F1", "f1", false, "src/a.ts", { outdated: true });
+    expect(context([], ["f1"])(outdated)).toBe(true);
   });
 });
 

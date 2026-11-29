@@ -33,10 +33,12 @@ import type { CloneOptions, FileDiff, Repo } from "@lgtmoose/git";
 import { reviewDiff } from "@lgtmoose/git";
 import { HarnessError, type Harness, type HarnessUsage } from "@lgtmoose/harness";
 import {
+  parseGitattributes,
   planReview,
   readHeaders,
   readingDepth,
   type Batch,
+  type GeneratedAttribute,
   type Plan,
   type ReadingDepth,
 } from "@lgtmoose/planner";
@@ -554,6 +556,14 @@ async function baseConfig(repo: Repo, baseSha: string): Promise<RepoConfig> {
   return parseRepoConfigYaml(content?.toString("utf8"));
 }
 
+/** The root `.gitattributes` from the base commit (NIC-1201), for `linguist-generated`. */
+async function baseGitattributes(repo: Repo, baseSha: string): Promise<GeneratedAttribute> {
+  const blob = await blobAt(repo, baseSha, ".gitattributes");
+  if (blob === undefined) return parseGitattributes(undefined);
+  const content = (await repo.readBlobs([blob])).get(blob);
+  return parseGitattributes(content?.toString("utf8"));
+}
+
 /** Reads file contents from git blobs (never the working tree, where a path can be a symlink). */
 function lineReader(repo: Repo): (blob: string | undefined) => Promise<string[]> {
   const cache = new Map<string, Promise<string[]>>();
@@ -738,8 +748,15 @@ export async function prepareReview(
       depth: reviewed.get(path)?.depth ?? ("move" as const),
     };
   });
-  const headers = await readHeaders(repo, files, { skip: config.skip, include: config.include });
-  const plan = planReview(files, config, { headers });
+  // `linguist-generated` from the base's `.gitattributes` (NIC-1201), as with the config: a PR
+  // can't hide its own files by marking them generated.
+  const generatedAttribute = await baseGitattributes(repo, pr.baseSha);
+  const headers = await readHeaders(repo, files, {
+    skip: config.skip,
+    include: config.include,
+    generatedAttribute,
+  });
+  const plan = planReview(files, config, { headers, generatedAttribute });
   const conventions = await readConventionFilesAt(repo, pr.baseSha, {
     globs: config.conventions,
   });

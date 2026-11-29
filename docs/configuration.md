@@ -98,7 +98,7 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `rulepacks` | list of string | `["generic"]` | Rule packs to review with: built-in or private pack ids, and ./rules/&lt;name&gt;.md or ./rules/*.md from this repository. generic and security are always on. |
 | `conventions` | list of string | `["CLAUDE.md","AGENTS.md",".github/copilot-instructions.md",".cursor/rules/*.mdc"]` | Files of team conventions the reviewer reads, as globs. |
 | `tiers` | map of string matching `^[1-7]$` to list of string | `{}` | Risk tiers, most important first: keys 1 to 7, each a list of globs. Files are reviewed in tier order; tests go last. |
-| `skip` | list of string | `[]` | Globs never to review, on top of the defaults (lockfiles, build output, vendored, generated and binary files). They win over include. |
+| `skip` | list of string | `[]` | Globs never to review, on top of the defaults (lockfiles, build output, vendored, generated and binary files). Generated files are found by name, by a generated header (in the base and the head), and by linguist-generated in the base commit's .gitattributes. They win over include. |
 | `include` | list of string | `[]` | Globs to review even though a default skip matches them. skip still wins, and binaries are always skipped. |
 | `registries` | list of string matching `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$` | `[]` | Extra package hosts to trust in lockfiles, such as a private registry. |
 | `gate` | object | `{}` | How a review's decision is posted. |

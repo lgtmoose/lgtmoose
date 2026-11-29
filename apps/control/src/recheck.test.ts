@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { FindingRecord } from "./ports.js";
+import { workspaceLayout } from "./workspaces.js";
 import {
+  claimFixCounts,
+  claimFixFiles,
   fixedByRecheck,
   fullReviewSince,
+  importsOf,
   isRelated,
   namesRelatedFile,
   rankRechecks,
@@ -249,33 +253,229 @@ describe("recheckJob", () => {
 describe("findings someone said are fixed (NIC-1140)", () => {
   const claimed = "2026-11-23T10:00:00.000Z";
 
-  it("come first, whatever their severity or line", () => {
+  it("come first, whatever their severity, line or side (NIC-1201)", () => {
     const records = [
       record({ id: "blocking" }),
       record({ id: "claimed-nit", severity: "nit", fixClaimedAt: claimed }),
       record({ id: "claimed-outdated", status: "outdated", fixClaimedAt: claimed }),
       record({ id: "nit", severity: "nit" }),
       record({ id: "claimed-left", side: "LEFT", fixClaimedAt: claimed }),
+      record({ id: "left", side: "LEFT" }),
     ];
     expect(rankRechecks(records, 10).map((row) => row.id)).toEqual([
       "claimed-nit",
       "claimed-outdated",
+      "claimed-left",
       "blocking",
     ]);
     expect(rankRechecks(records, 1).map((row) => row.id)).toEqual(["claimed-nit"]);
   });
 
-  it("only move up the order: an unrelated change doesn't make one checked", () => {
+  it("are checked after any change since they were raised, prose files apart (NIC-1201)", () => {
     const records = [
       record({ id: "near", severity: "nit", fixClaimedAt: claimed }),
       record({ id: "blocking" }),
-      // Claimed fixed, but only a README changed: not checked, so it can't close.
+      // Claimed fixed, its fix in another package: checked, whatever its file.
       record({ id: "far", path: "src/other/far.ts", fixClaimedAt: claimed }),
     ];
     expect(
       selectRechecks(records, ["src/pay/usePayment.ts"], new Map()).map((row) => row.id),
-    ).toEqual(["near", "blocking"]);
+    ).toEqual(["near", "far", "blocking"]);
+    // Only a README changed: nothing could hold a code fix, so none is checked.
     expect(selectRechecks(records, ["README.md"], new Map())).toEqual([]);
+    // What changed since each was raised wins over the change since the last review.
+    const sinceRaised = new Map([["a".repeat(40), ["packages/schemas/src/x.ts"]]]);
+    expect(
+      selectRechecks(records, [], new Map(), 10, new Map(), new Map(), { sinceRaised }).map(
+        (row) => row.id,
+      ),
+    ).toEqual(["near", "far"]);
+  });
+
+  it("can't close on an unrelated push: the verdict must name the fix (NIC-1201)", () => {
+    const claimedEntry = entry({
+      fixClaimedAt: claimed,
+      related: claimFixFiles("src/pay/TeeTimePayment.tsx", ["README.md"]),
+    });
+    const open = { reraised: new Set<string>(), open: new Set(["f1"]) };
+    // README.md isn't a place a code fix can be named in.
+    expect(claimedEntry.related).toEqual([]);
+    expect(
+      fixedByRecheck(
+        { targets: [claimedEntry] },
+        [{ id: "F1", confirmed: false, reason: "README.md says it's fixed." }],
+        open,
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("claimFixFiles (NIC-1201)", () => {
+  it("leaves prose files out, unless the finding is on one", () => {
+    expect(claimFixFiles("src/a.ts", ["README.md", "src/b.ts", "docs/x.mdx"])).toEqual([
+      "src/b.ts",
+    ]);
+    expect(claimFixFiles("docs/setup.md", ["README.md", "docs/setup.md"])).toEqual([
+      "README.md",
+      "docs/setup.md",
+    ]);
+  });
+});
+
+describe("workspace package imports (NIC-1201)", () => {
+  const layout = workspaceLayout(
+    ["packages/*", "apps/*"],
+    [
+      { dir: "packages/api-types", name: "@acme/api-types" },
+      { dir: "packages/schemas", name: "@acme/schemas" },
+      { dir: "apps/web", name: "web" },
+    ],
+  );
+
+  it("reads bare imports of this repository's packages, not of registry ones", () => {
+    const text = [
+      'import type { DayPart } from "@acme/schemas";',
+      'import { z } from "zod";',
+      'export * from "@acme/schemas/operations/day-part";',
+      'import { a } from "./local";',
+      'import self from "@acme/api-types/other";',
+    ].join("\n");
+    expect([...importsOf("packages/api-types/src/generated.d.ts", text, layout)].sort()).toEqual([
+      "packages/api-types/src/local",
+      "pkg:packages/schemas",
+    ]);
+  });
+
+  it("relates a file to any file of a package it imports by name, either way", () => {
+    const imports = new Map([
+      ["packages/api-types/src/generated.d.ts", new Set(["pkg:packages/schemas"])],
+    ]);
+    const fix = "packages/schemas/src/operations/day-part.ts";
+    expect(isRelated("packages/api-types/src/generated.d.ts", fix, imports, layout)).toBe(true);
+    expect(isRelated(fix, "packages/api-types/src/generated.d.ts", imports, layout)).toBe(true);
+    // Without the layout, as before: not related.
+    expect(isRelated("packages/api-types/src/generated.d.ts", fix, imports)).toBe(false);
+    // A package it doesn't import isn't related.
+    expect(
+      isRelated("packages/api-types/src/generated.d.ts", "apps/web/src/a.ts", imports, layout),
+    ).toBe(false);
+  });
+});
+
+/**
+ * partake-app#282 (NIC-1201): a finding on generated API types, claimed fixed, whose fix is in
+ * the schema package the types import by name. Before, it was never rechecked: the two files
+ * aren't in one folder and don't import each other by relative path.
+ */
+describe("partake-app#282: a fix in the package that generated types come from", () => {
+  const RAISED = "1".repeat(40);
+  const LAST = "2".repeat(40);
+  const HEAD = "3".repeat(40);
+  const GENERATED = "packages/api-types/src/generated.d.ts";
+  const FIX = "packages/schemas/src/operations/day-part.ts";
+  const claimed = "2026-11-28T10:00:00.000Z";
+
+  function fakeRepo(changedSinceRaised: string[], changedSinceLast: string[]) {
+    const files: Record<string, string> = {
+      "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n",
+      "packages/api-types/package.json": '{ "name": "@acme/api-types" }',
+      "packages/schemas/package.json": '{ "name": "@acme/schemas" }',
+      [GENERATED]:
+        '/**\n * This file was auto-generated by openapi-typescript.\n */\nimport type { DayPart } from "@acme/schemas";\n',
+      [FIX]: "export const dayPart = z.object({ startTime: z.string().optional() });\n",
+    };
+    const blobs = new Map(
+      Object.entries(files).map(([path, text], i) => [String(i).padStart(40, "0"), { path, text }]),
+    );
+    return {
+      fetchCommits: async () => {},
+      readBlobs: async (shas: string[]) =>
+        new Map(
+          shas.flatMap((sha) => {
+            const blob = blobs.get(sha);
+            return blob === undefined ? [] : [[sha, Buffer.from(blob.text)] as const];
+          }),
+        ),
+      git: async (args: string[]) => {
+        if (args[0] === "diff" && args.includes("--name-only")) {
+          if (args.some((arg) => arg.includes("..."))) return [GENERATED, FIX].join("\n");
+          return (args.includes(RAISED) ? changedSinceRaised : changedSinceLast).join("\n");
+        }
+        if (args[0] === "diff") return `diff --git a/${args.at(-1)} b/${args.at(-1)}\n`;
+        if (args[0] === "ls-tree") {
+          return [...blobs].map(([sha, { path }]) => `100644 blob ${sha}\t${path}`).join("\0");
+        }
+        if (args[0] === "cat-file") return "100";
+        if (args[0] === "show" && args[1] === "-s") return args[3] === RAISED ? "1000" : "2000";
+        if (args[0] === "show") {
+          const path = (args[1] ?? "").split(":").slice(1).join(":");
+          const text = files[path];
+          if (text === undefined) throw new Error("not found");
+          return text;
+        }
+        if (args[0] === "merge-base") return "";
+        return "";
+      },
+    };
+  }
+
+  const generatedFinding = record({
+    id: "4435809a",
+    fingerprint: "fp-4435809a",
+    path: GENERATED,
+    line: 23491,
+    side: "LEFT",
+    raisedAtSha: RAISED,
+    title: "DayPartSchema still requires startTime/endTime",
+    fixClaimedAt: claimed,
+  });
+
+  const job = (changedSinceRaised: string[], changedSinceLast: string[]) =>
+    recheckJob({
+      repo: fakeRepo(changedSinceRaised, changedSinceLast) as unknown as Parameters<
+        typeof recheckJob
+      >[0]["repo"],
+      records: [generatedFinding],
+      skip: new Set(),
+      sinceSha: LAST,
+      headSha: HEAD,
+      baseSha: "4".repeat(40),
+      index: 0,
+      log: () => {},
+    });
+
+  it("is rechecked, its fix file among those the verdict may name", async () => {
+    const recheck = await job([FIX, GENERATED], []);
+    expect(recheck?.targets.map((target) => target.findingId)).toEqual(["4435809a"]);
+    expect(recheck?.targets[0]?.related).toEqual([FIX, GENERATED]);
+    // The diff starts where the finding was raised, since its fix came before the last review.
+    expect(recheck?.sinceSha).toBe(RAISED);
+    expect(recheck?.prompt).toContain("Someone says this one is fixed");
+    expect(recheck?.prompt).toContain("old side of the diff");
+  });
+
+  it("closes on a verdict naming the schema file, never on one naming nothing", async () => {
+    const recheck = await job([FIX, GENERATED], []);
+    const targets = recheck?.targets ?? [];
+    const open = { reraised: new Set<string>(), open: new Set(["4435809a"]) };
+    const counts = claimFixCounts({
+      mode: "incremental",
+      reviewed: new Set([FIX]),
+      // The generated file is skipped, so it's never read.
+      unreviewed: new Set([GENERATED]),
+    });
+    const close = (reason: string) =>
+      fixedByRecheck({ targets }, [{ id: "F1", confirmed: false, reason }], open).filter((fix) =>
+        counts(fix.entry, fix.reason),
+      );
+    expect(close(`Fixed in ${FIX}: startTime and endTime are optional now.`)).toHaveLength(1);
+    expect(close("The types match the API now.")).toEqual([]);
+    // The regenerated file isn't where the fix is: the review never read it.
+    expect(close(`Regenerated in ${GENERATED}.`)).toEqual([]);
+  });
+
+  it("isn't checked when only a README changed since it was raised", async () => {
+    expect(await job(["README.md"], ["README.md"])).toBeUndefined();
   });
 });
 

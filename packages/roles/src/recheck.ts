@@ -47,6 +47,16 @@ export interface RecheckTarget {
    * more (a force-push dropped it), so the diff can't say what came after it.
    */
   raisedCommitGone?: boolean;
+  /**
+   * The cited line is on the old side of the diff (NIC-1201): code the pull request removed or
+   * changed, in the base's version of the file. The recheck checks the code at the latest commit.
+   */
+  oldSide?: boolean;
+  /**
+   * Someone said it's fixed (NIC-1201): a "gone" verdict must name, by its full repository path,
+   * the changed file that holds the fix, which may not be the cited one.
+   */
+  nameTheFix?: boolean;
 }
 
 export interface RecheckPromptInput {
@@ -129,6 +139,18 @@ function renderTarget(target: RecheckTarget): string {
     parts.push(
       "",
       "The cited line has been edited or deleted since. Find the code that replaced it at the latest commit, and check whether the problem is still there.",
+    );
+  }
+  if (target.oldSide === true) {
+    parts.push(
+      "",
+      "The cited line is on the old side of the diff: code the pull request removed or changed, so its line number is in the base's version of the file. Check whether the problem is still there at the latest commit.",
+    );
+  }
+  if (target.nameTheFix === true) {
+    parts.push(
+      "",
+      "Someone says this one is fixed. That is a claim, not evidence. It counts as fixed only if your reason names, by its full repository path (for example packages/app/src/file.ts), a file the pull request changed that holds the fix. The fix may be in another file than the cited one, such as a source file that generated code is built from. If you can't name such a file, say it is still there.",
     );
   }
   const { excerpt } = target;

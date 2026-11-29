@@ -843,15 +843,19 @@ describe("review round 1 (NIC-1140)", () => {
   });
 
   it("won't take a fix claim the recheck can't check", async () => {
-    const left = await finding({ side: "LEFT", fingerprint: "left" });
     const wide = await finding({ path: null, line: null, side: null, fingerprint: "wide" });
-    for (const id of [left, wide]) {
-      const response = await ack(id, WRITER, { outcome: "fixed" });
-      expect(response.status).toBe(409);
-      expect(response.body).toContain("a recheck can't check this finding");
-    }
+    const response = await ack(wide, WRITER, { outcome: "fixed" });
+    expect(response.status).toBe(409);
+    expect(response.body).toContain("a recheck can't check this finding");
     // It can still be declined.
-    expect((await ack(left, WRITER, { outcome: "declined", reason: "old code" })).status).toBe(200);
+    expect((await ack(wide, WRITER, { outcome: "declined", reason: "old code" })).status).toBe(200);
+  });
+
+  it("takes a fix claim on the old side of the diff (NIC-1201)", async () => {
+    const left = await finding({ side: "LEFT", fingerprint: "left" });
+    expect((await ack(left, WRITER, { outcome: "fixed" })).status).toBe(200);
+    const [row] = await db.select().from(findings).where(eq(findings.id, left));
+    expect(row?.fixClaimedAt).not.toBeNull();
   });
 
   it("lists a PR's outdated findings too, with their status", async () => {
@@ -869,7 +873,9 @@ describe("review round 1 (NIC-1140)", () => {
 
   it("says which findings can be marked fixed, so the CLI's markdown can say so (NIC-1142)", async () => {
     const right = await finding({ fingerprint: "right" });
+    // On either side now (NIC-1201): only one on no line of a file can't be.
     const left = await finding({ side: "LEFT", fingerprint: "left-listed" });
+    const wide = await finding({ path: null, line: null, side: null, fingerprint: "wide-listed" });
     const response = await handleDashboardRequest(
       deps,
       request(
@@ -883,7 +889,8 @@ describe("review round 1 (NIC-1140)", () => {
     };
     const flag = (id: string) => listed.find((entry) => entry.id === id)?.recheckable;
     expect(flag(right)).toBe(true);
-    expect(flag(left)).toBe(false);
+    expect(flag(left)).toBe(true);
+    expect(flag(wide)).toBe(false);
   });
 });
 

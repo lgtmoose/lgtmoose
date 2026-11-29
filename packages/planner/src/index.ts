@@ -1,7 +1,9 @@
 /**
  * @lgtmoose/planner: works out what to review and in what order, without a model call.
  */
+export { parseGitattributes, type GeneratedAttribute } from "./gitattributes.js";
 export {
+  ATTRIBUTE,
   DEFAULT_SKIP,
   TEST_GLOBS,
   globMatcher,
