@@ -5,6 +5,7 @@ import {
   checkedFixClaims,
   claimFixCounts,
   fixedByRecheck,
+  recheckOutcome,
   settledFixClaims,
   verdictCounts,
   type RecheckEntry,
@@ -187,6 +188,54 @@ describe("checkedFixClaims (NIC-1201)", () => {
     // Named a file the review read: checked.
     const named = { id: "F2", confirmed: false, reason: "src/a.ts handles it, maybe." };
     expect(checkedFixClaims([unread], [named], new Set(), context)).toEqual(["f2"]);
+  });
+});
+
+describe("recheckOutcome on a claim on a skipped file (partake-app#282, NIC-1201)", () => {
+  const GENERATED = "packages/api-types/src/generated.d.ts";
+  const FIX = "packages/schemas/src/operations/day-part.ts";
+  it("marks it checked once on an unnamed 'gone', though the generated file went unread", () => {
+    // Its candidates include the generated file itself, which the plan skipped (so it's among
+    // the files this run changed and didn't read), and the schema file, read earlier.
+    const entry = target("F1", "4435809a", true, GENERATED, {
+      related: [GENERATED, FIX],
+      reviewedBefore: [FIX],
+      oldSide: true,
+    });
+    const outcome = recheckOutcome(
+      { targets: [entry] },
+      [{ id: "F1", confirmed: false, reason: "The types match the API now." }],
+      {
+        reraised: new Set(),
+        open: new Set(["4435809a"]),
+        counts: () => false,
+        reviewed: new Set(["README.md"]),
+        unreviewed: new Set([GENERATED]),
+        skipped: new Set([GENERATED]),
+      },
+    );
+    expect(outcome.fixes).toEqual([]);
+    expect(outcome.settledClaims).toEqual([]);
+    // Marked: the next run at this head doesn't take it again (`fixClaimCheckedSha`).
+    expect(outcome.checkedClaims).toEqual(["4435809a"]);
+  });
+
+  it("leaves it unmarked when a candidate's batch failed", () => {
+    const entry = target("F1", "f1", true, GENERATED, { related: [GENERATED, FIX] });
+    const outcome = recheckOutcome(
+      { targets: [entry] },
+      [{ id: "F1", confirmed: false, reason: "Gone." }],
+      {
+        reraised: new Set(),
+        open: new Set(["f1"]),
+        counts: () => false,
+        reviewed: new Set(),
+        // The schema file changed this run, and its batch failed.
+        unreviewed: new Set([GENERATED, FIX]),
+        skipped: new Set([GENERATED]),
+      },
+    );
+    expect(outcome.checkedClaims).toEqual([]);
   });
 });
 

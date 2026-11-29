@@ -5,6 +5,7 @@ export { parseGitattributes, type GeneratedAttribute } from "./gitattributes.js"
 export {
   NO_SCRIPT_OUTPUTS,
   scriptOutputMatcher,
+  programOf,
   scriptOutputs,
   type ScriptOutput,
 } from "./script-outputs.js";

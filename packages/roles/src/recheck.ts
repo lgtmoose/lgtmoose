@@ -206,11 +206,18 @@ function skippedNote(reason: string): string {
   if (reason === "generated") {
     return "Its file is generated, so its diff isn't shown below. A fix would be in what it is generated from.";
   }
-  if (reason === "lockfile")
-    return "Its file is a lockfile, which the review skips, so its diff isn't shown below.";
-  if (reason === "vendored")
-    return "Its file is vendored code, which the review skips, so its diff isn't shown below.";
-  return "Its file is skipped by the repository's rules, so its diff isn't shown below.";
+  // The planner's built-in skips by name; `config` (the repo's `skip:` globs) is its rules.
+  const what: Record<string, string> = {
+    lockfile: "a lockfile",
+    vendored: "vendored code",
+    minified: "minified",
+    "build-output": "build output",
+    binary: "a binary file",
+  };
+  const kind = what[reason];
+  return kind === undefined
+    ? "Its file is skipped by the repository's rules, so its diff isn't shown below."
+    : `Its file is ${kind}, which the review skips, so its diff isn't shown below.`;
 }
 
 /** A claimed finding's own diff, under its own heading. */

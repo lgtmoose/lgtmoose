@@ -2,7 +2,7 @@ import type { FileDiff } from "@lgtmoose/git";
 import { describe, expect, it } from "vitest";
 import { SCRIPT_OUTPUT, skipClassifier } from "./classify.js";
 import { parseGitattributes } from "./gitattributes.js";
-import { scriptOutputMatcher, scriptOutputs } from "./script-outputs.js";
+import { programOf, scriptOutputMatcher, scriptOutputs } from "./script-outputs.js";
 
 function diff(path: string): FileDiff {
   return {
@@ -26,42 +26,37 @@ const API_TYPES = {
 };
 
 describe("scriptOutputs (NIC-1201)", () => {
-  it("takes the output of every command in a script, as repository paths", () => {
-    expect(scriptOutputs("packages/api-types", API_TYPES)).toEqual({
-      files: ["packages/api-types/src/generated.d.ts", "packages/api-types/openapi.json"],
-      dirs: [],
-    });
+  it("takes the output file of every command in a script, as repository paths", () => {
+    expect(scriptOutputs("packages/api-types", API_TYPES)).toEqual([
+      "packages/api-types/src/generated.d.ts",
+      "packages/api-types/openapi.json",
+    ]);
   });
 
-  it("reads --output=, --outfile, --out-file and --outdir, across ; and |", () => {
+  it("reads --output=, --outfile and --out-file, across ; and |", () => {
     expect(
       scriptOutputs("pkg", {
         a: "gen --output=out/a.ts; gen2 --outfile 'b.js' | tee x",
-        b: "esbuild src/index.ts --out-file=c.js && tsc --outDir types",
+        b: "esbuild src/index.ts --out-file=c.js",
       }),
-    ).toEqual({ files: ["pkg/out/a.ts", "pkg/b.js", "pkg/c.js"], dirs: ["pkg/types"] });
+    ).toEqual(["pkg/out/a.ts", "pkg/b.js", "pkg/c.js"]);
   });
 
-  it("never takes the package itself, or a folder holding its sources, as all output", () => {
+  it("never takes a folder: directory outputs need skip: or linguist-generated", () => {
     expect(
-      scriptOutputs(
-        "pkg",
-        {
-          root: "tsc --outDir .",
-          parent: "tsc --outDir ./",
-          sources: "babel lib --out-dir src",
-          aroundSrc: "gen --outdir ./src/..",
-          entry: "gen --outdir lib",
-          fine: "tsc --outDir dist",
-        },
-        ["pkg/lib/index.ts"],
-      ),
-    ).toEqual({ files: [], dirs: ["pkg/dist"] });
-    const matcher = scriptOutputMatcher([{ dir: "pkg", scripts: { build: "tsc --outDir ." } }]);
-    expect(matcher("pkg/src/index.ts")).toBe(false);
+      scriptOutputs("pkg", {
+        tsc: "tsc --outDir dist",
+        babel: "babel src --out-dir lib",
+        esbuild: "esbuild src/index.ts --outdir=public",
+        generator: "openapi-generator-cli generate -i spec.yaml -o generated/",
+        flatc: "flatc -o out schema.fbs",
+      }),
+    ).toEqual([]);
+    const matcher = scriptOutputMatcher([{ dir: "pkg", scripts: { b: "vite build --outDir ." } }]);
+    expect(matcher("pkg/public/index.html")).toBe(false);
   });
 
-  it("counts -o only for programs where it means the output file", () => {
+  it("counts -o only for programs where it names the output file", () => {
     expect(
       scriptOutputs("pkg", {
         jest: "jest -o src/a.test.ts",
@@ -70,32 +65,50 @@ describe("scriptOutputs (NIC-1201)", () => {
         inPlace: "curl -o data.json data.json",
         protoc: "npx protoc api.proto -o gen/api.pb",
         env: "API=1 pnpm exec openapi-typescript spec.json -o types.d.ts",
+        versioned: "npx openapi-typescript@7 spec.json -o v7.d.ts",
+        crossEnv: "cross-env FOO=1 openapi-typescript spec.json -o cross.d.ts",
+        dotenv: "dotenv -e .env -- curl https://x.test/a.json -o fetched.json",
       }),
-    ).toEqual({ files: ["pkg/gen/api.pb", "pkg/types.d.ts"], dirs: [] });
+    ).toEqual([
+      "pkg/gen/api.pb",
+      "pkg/types.d.ts",
+      "pkg/v7.d.ts",
+      "pkg/cross.d.ts",
+      "pkg/fetched.json",
+    ]);
   });
 
-  it("ignores values that aren't a path inside the package", () => {
+  it("ignores values that aren't a file inside the package", () => {
     expect(
       scriptOutputs("pkg", {
         zip: "zip -o ../dist.zip .",
         grep: "grep -o TODO src",
-        variable: "gen -o $OUT/a.ts",
-        absolute: "gen -o /tmp/a.ts",
-        url: "upload -o https://example.com/a.json",
-        escape: "gen -o ../other/src/index.ts",
-        glob: "gen --outdir 'dist/*'",
-        missing: "gen -o",
-        flag: "gen -o --verbose",
+        variable: "curl -o $OUT/a.ts https://x.test",
+        absolute: "curl -o /tmp/a.ts https://x.test",
+        url: "curl -o https://example.com/a.json",
+        escape: "curl -o ../other/src/index.ts https://x.test",
+        bare: "curl -o output https://x.test",
+        missing: "curl -o",
+        flag: "curl -o --verbose",
       }),
-    ).toEqual({ files: [], dirs: [] });
+    ).toEqual([]);
+  });
+});
+
+describe("programOf (NIC-1201)", () => {
+  it("finds the program past runners, env wrappers and versions", () => {
+    expect(programOf(["npx", "openapi-typescript@7", "a.json"])).toBe("openapi-typescript");
+    expect(programOf(["npx", "@acme/codegen@1.2.0", "x"])).toBe("codegen");
+    expect(programOf(["cross-env", "FOO=1", "curl", "-o", "x.json"])).toBe("curl");
+    expect(programOf(["env", "-i", "A=1", "wget", "x"])).toBe("wget");
+    expect(programOf(["./node_modules/.bin/quicktype"])).toBe("quicktype");
   });
 });
 
 describe("skipClassifier with script outputs (NIC-1201)", () => {
   const scriptOutput = scriptOutputMatcher([
     { dir: "packages/api-types", scripts: API_TYPES },
-    { dir: "packages/tools", scripts: { bad: "gen -o ../schemas/src/day-part.ts", z: "zip -o" } },
-    { dir: ".", scripts: { docs: "typedoc --out-dir site" } },
+    { dir: "packages/tools", scripts: { bad: "curl -o ../schemas/src/day-part.ts https://x" } },
   ]);
   const skip = skipClassifier([], { scriptOutput });
 
@@ -103,7 +116,6 @@ describe("skipClassifier with script outputs (NIC-1201)", () => {
     const generated = { reason: "generated", glob: SCRIPT_OUTPUT };
     expect(skip(diff("packages/api-types/src/generated.d.ts"))).toEqual(generated);
     expect(skip(diff("packages/api-types/openapi.json"))).toEqual(generated);
-    expect(skip(diff("site/index.html"))).toEqual(generated);
   });
 
   it("doesn't skip a source file a script would write outside its package", () => {

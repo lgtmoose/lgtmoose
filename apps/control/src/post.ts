@@ -49,13 +49,10 @@ import {
 import { learningIdsFor } from "./outcome-learning.js";
 import { readJudgement, readOutcome } from "./outcomes.js";
 import {
-  checkedFixClaims,
-  claimFixCounts,
-  fixedByRecheck,
   readVerdicts,
+  recheckOutcome,
   recheckReply,
   recheckWritesSchema,
-  settledFixClaims,
   verdictCounts,
   type RecheckWrites,
 } from "./recheck.js";
@@ -571,32 +568,14 @@ async function planRecheck(
     reviewed,
     unreviewed,
   });
-  // A claimed finding (NIC-1201) goes by the file its verdict names as the fix, not by its own.
-  const claimCounts = claimFixCounts({
-    mode: job.mode ?? "incremental",
+  const { fixes, settledClaims, checkedClaims } = recheckOutcome(job, verdicts, {
+    reraised: new Set(report.reraised),
+    open: new Set([...open.map((entry) => entry.id), ...outdated]),
+    counts,
     reviewed,
     unreviewed,
-    counts,
+    skipped: new Set(manifest.review.plan.skipped.map((entry) => entry.file.path)),
   });
-  const reraised = new Set(report.reraised);
-  const fixes = fixedByRecheck(job, verdicts, {
-    reraised,
-    open: new Set([...open.map((entry) => entry.id), ...outdated]),
-  }).filter((fix) =>
-    fix.entry.fixClaimedAt === undefined ? counts(fix.entry) : claimCounts(fix.entry, fix.reason),
-  );
-  // A claim settles, or is marked checked, on any verdict: its own file may be generated and
-  // skipped, or on the old side. Closing (above) keeps its stricter rules.
-  const settledClaims = settledFixClaims(job.targets, verdicts, {
-    reraised,
-    fixCounts: claimCounts,
-  });
-  const checkedClaims = checkedFixClaims(
-    job.targets,
-    verdicts,
-    new Set([...settledClaims, ...fixes.map((fix) => fix.entry.findingId)]),
-    { mode: job.mode ?? "incremental", reviewed, unreviewed },
-  );
   return {
     writes: {
       version: 1,

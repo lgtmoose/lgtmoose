@@ -597,17 +597,10 @@ async function baseScriptOutputs(repo: Repo, baseSha: string): Promise<ScriptOut
       try {
         const parsed = JSON.parse(blobs.get(blob)?.toString("utf8") ?? "{}") as {
           scripts?: unknown;
-          source?: unknown;
         };
         const scripts = parsed.scripts;
         if (scripts === null || typeof scripts !== "object" || Array.isArray(scripts)) return [];
-        return [
-          {
-            dir,
-            scripts: scripts as Record<string, unknown>,
-            ...(typeof parsed.source === "string" ? { source: parsed.source } : {}),
-          },
-        ];
+        return [{ dir, scripts: scripts as Record<string, unknown> }];
       } catch {
         return [];
       }

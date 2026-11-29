@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { isProtectedCategory, type Verdict } from "@lgtmoose/core";
+import { INJECTION_CATEGORY, isProtectedCategory, type Verdict } from "@lgtmoose/core";
 import { type LineRef, type Repo, trackLines } from "@lgtmoose/git";
 import { batchOutputSchema, runKeys } from "@lgtmoose/pipeline";
 import {
@@ -627,8 +627,13 @@ export async function recheckJob(input: {
   const lines = await lineStates(repo, tracked, headSha, prFiles, (message, fields) =>
     input.log(message, fields),
   );
+  // A new-side claimed one needs its line followed too: one whose file the PR no longer changes
+  // can't be placed by the post step, so nothing could close it. An old-side one has no place at
+  // head to follow.
   const candidates = tracked.filter(
-    (record) => (claimed(record) || lines.has(record.id)) && tier(record, lines) !== undefined,
+    (record) =>
+      ((claimed(record) && record.side === "LEFT") || lines.has(record.id)) &&
+      tier(record, lines) !== undefined,
   );
   // Whether each commit a finding was raised at is in head's history: for a claimed one, and on
   // a full review. One that isn't (force-pushed away) diffs against head with whatever a rebase
@@ -643,7 +648,18 @@ export async function recheckJob(input: {
         .map((record) => record.raisedAtSha),
     ),
   ];
-  const present = await repo.hasCommits(historyShas).catch(() => new Set<string>());
+  // When git can't say which commits are here, nothing is known about them: their claims wait.
+  let present: Set<string>;
+  let presentKnown = true;
+  try {
+    present = await repo.hasCommits(historyShas);
+  } catch (error) {
+    presentKnown = false;
+    present = new Set();
+    input.log("findings' commits can't be listed: their claims wait for the next run", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   for (const sha of historyShas) {
     if (sha === headSha) {
       inHistory.set(sha, true);
@@ -696,9 +712,22 @@ export async function recheckJob(input: {
         }),
       );
   }
+  // Not here: a force-push took it from the remote too. Unknown: git couldn't say (it failed to
+  // list or compare the commits). A claim on one of those waits for a run that can tell, with no
+  // gone flag and no merge-base diff, and isn't marked checked.
+  const missing = (sha: string) => presentKnown && sha !== headSha && !present.has(sha);
+  const unknown = (sha: string) => !inHistory.has(sha) && !missing(sha);
+  const waiting = candidates.filter((record) => claimed(record) && unknown(record.raisedAtSha));
+  if (waiting.length > 0) {
+    input.log("fix claims wait: their commit's history can't be read on this run", {
+      findingIds: waiting.map((record) => record.id),
+    });
+  }
   // Its claim gone, it's still taken by the rules for any finding, as one never claimed.
   const staleIds = new Set(stale.map((record) => record.id));
+  const waitingIds = new Set(waiting.map((record) => record.id));
   const open = candidates.flatMap((record) => {
+    if (waitingIds.has(record.id)) return [];
     if (!staleIds.has(record.id)) return [record];
     const unclaimed = { ...record };
     delete unclaimed.fixClaimedAt;
@@ -714,8 +743,7 @@ export async function recheckJob(input: {
   );
   // Not in head's history, or not here at all: the prompt says so.
   const commitGone = (record: FindingRecord) =>
-    inHistory.get(record.raisedAtSha) === false ||
-    (record.raisedAtSha !== headSha && !present.has(record.raisedAtSha));
+    inHistory.get(record.raisedAtSha) === false || missing(record.raisedAtSha);
   if (open.length === 0) return undefined;
   const raisedAt = await commitTimes(repo, [
     ...new Set([
@@ -778,8 +806,19 @@ export async function recheckJob(input: {
     [...new Set(open.filter(claimed).flatMap(claimSince))].slice(0, MAX_IMPORT_FILES),
   );
   // Where a claimed finding's fix may be named: a protected-category one's only in a related file.
-  const claimFiles = (record: FindingRecord) =>
-    claimCandidates(record, claimSince(record), (path) => related(record.path, path));
+  // A file the review skips (generated, a lockfile, vendored) is never where a fix is named.
+  const skipped = input.skipped ?? new Map<string, string>();
+  const shown = (path: string) => !skipped.has(path);
+  // A protected or prompt-injection one whose commit isn't in head's history gets none: against
+  // the merge base, a file that already had the fix would look like one, as for an unclaimed one.
+  const claimFiles = (record: FindingRecord) => {
+    const strict =
+      isProtectedCategory(record.ruleCategory) || record.ruleCategory === INJECTION_CATEGORY;
+    if (strict && inHistory.get(record.raisedAtSha) !== true) return [];
+    return claimCandidates(record, claimSince(record), (path) => related(record.path, path)).filter(
+      shown,
+    );
+  };
   // A full review (NIC-1123) picks with no related-file filter, but only findings with a change
   // to look at: raised before head, with their file or a related one changed since the commit
   // each was raised at (a claimed one: any file). One with nothing changed since has nothing that
@@ -889,19 +928,18 @@ export async function recheckJob(input: {
       });
       return [];
     }
-    return from.filter((path) => related(record.path, path));
+    return from.filter((path) => related(record.path, path) && shown(path));
   };
   // The diffs in the prompt, in an order the budget can't turn against a fix (NIC-1124,
   // NIC-1201). A file the review skips (`skipped`: generated, a lockfile, vendored) is never
   // shown: its diff is no fix, and a large one would crowd the fix out.
-  const skipped = input.skipped ?? new Map<string, string>();
-  const shown = (path: string) => !skipped.has(path);
   const isOwn = (path: string) => theirs === undefined || theirs.has(path);
   const unclaimedChosen = chosen.filter((record) => !claimed(record));
   // Each diff to read: its section (`main`, or the commit a claimed finding's diff starts at),
-  // and how soon it's read: 0, a chosen finding's own file or a file related to it; 1, a claimed
-  // finding's other candidate files; 2, the rest of the PR's own files on a full review; 3, what
-  // only a merge of the base changed.
+  // and how soon it's read: 0, a chosen finding's own file (on a full review, when its cited line
+  // is gone, or claimed: NIC-1124); 1, a file related to a chosen finding; 2, a claimed finding's
+  // other candidate files; 3, the rest of the PR's own files on a full review; 4, what only a
+  // merge of the base changed.
   const wanted: { section: string; path: string; rank: number }[] = [];
   const want = (section: string, path: string, rank: number) => {
     if (!shown(path) || wanted.some((w) => w.section === section && w.path === path)) return;
@@ -913,16 +951,18 @@ export async function recheckJob(input: {
         (record) => record.path === path && (picked !== undefined || lineGone(record, lines)),
       );
       const near = unclaimedChosen.some((record) => related(record.path, path));
-      if (own || near) want("main", path, isOwn(path) ? 0 : 3);
-      else if (picked !== undefined) want("main", path, isOwn(path) ? 2 : 3);
+      if (!isOwn(path)) {
+        if (own || near || picked !== undefined) want("main", path, 4);
+      } else if (own) want("main", path, 0);
+      else if (near) want("main", path, 1);
+      else if (picked !== undefined) want("main", path, 3);
     }
   }
   for (const record of claimedChosen) {
     const from = claimFrom.get(record.id);
     if (from === undefined) continue;
-    const files = claimFiles(record);
     if (claimSince(record).includes(record.path)) want(from, record.path, 0);
-    for (const path of files) want(from, path, related(record.path, path) ? 0 : 1);
+    for (const path of claimFiles(record)) want(from, path, related(record.path, path) ? 1 : 2);
   }
   const order = wanted.map((w, i) => ({ ...w, i })).sort((a, b) => a.rank - b.rank || a.i - b.i);
   const read = new Map<string, Map<string, string>>();
@@ -1302,6 +1342,54 @@ export function checkedFixClaims(
     if (namesRelatedFile(verdict.reason, unread)) return [];
     return [entry.findingId];
   });
+}
+
+/**
+ * What the post step makes of the recheck's verdicts (NIC-1120, NIC-1140, NIC-1201): the
+ * findings to close, the claims settled, and those checked and kept. Pure. A file the plan
+ * skipped (generated, a lockfile, vendored) is out of every entry's candidates, so naming one
+ * neither counts nor keeps a claim from being marked checked; what's left unreviewed is what a
+ * failed, timed-out or capped batch didn't read.
+ */
+export function recheckOutcome(
+  job: Pick<RecheckJob, "targets" | "mode">,
+  verdicts: readonly Verdict[],
+  context: {
+    reraised: ReadonlySet<string>;
+    /** Open or outdated findings, by ID: only those close. */
+    open: ReadonlySet<string>;
+    /** `verdictCounts` for this run. */
+    counts: (entry: RecheckEntry) => boolean;
+    reviewed: ReadonlySet<string>;
+    unreviewed: ReadonlySet<string>;
+    /** The files the plan skipped. */
+    skipped: ReadonlySet<string>;
+  },
+): { fixes: RecheckFix[]; settledClaims: string[]; checkedClaims: string[] } {
+  const mode = job.mode ?? "incremental";
+  const { reraised, counts, reviewed, skipped } = context;
+  const unreviewed = new Set([...context.unreviewed].filter((path) => !skipped.has(path)));
+  const targets = job.targets.map((entry) =>
+    entry.related === undefined
+      ? entry
+      : { ...entry, related: entry.related.filter((path) => !skipped.has(path)) },
+  );
+  // A claimed finding goes by the file its verdict names as the fix, not by its own.
+  const claimCounts = claimFixCounts({ mode, reviewed, unreviewed: context.unreviewed, counts });
+  const fixes = fixedByRecheck({ targets }, verdicts, { reraised, open: context.open }).filter(
+    (fix) =>
+      fix.entry.fixClaimedAt === undefined ? counts(fix.entry) : claimCounts(fix.entry, fix.reason),
+  );
+  // A claim settles, or is marked checked, on any verdict: its own file may be generated and
+  // skipped, or on the old side. Closing keeps its stricter rules.
+  const settledClaims = settledFixClaims(targets, verdicts, { reraised, fixCounts: claimCounts });
+  const checkedClaims = checkedFixClaims(
+    targets,
+    verdicts,
+    new Set([...settledClaims, ...fixes.map((fix) => fix.entry.findingId)]),
+    { mode, reviewed, unreviewed },
+  );
+  return { fixes, settledClaims, checkedClaims };
 }
 
 /** What the post step decided about the run's recheck, saved once so a retry writes the same. */

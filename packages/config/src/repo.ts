@@ -49,7 +49,7 @@ export const repoConfigSchema = z
       .array(glob)
       .default([])
       .describe(
-        "Globs never to review, on top of the defaults (lockfiles, build output, vendored, generated and binary files). Generated files are found by name, by a generated header (in the base and the head), by linguist-generated in the base commit's .gitattributes, and as the output (-o, --output, --outfile, --out-file, --outdir) of a script in a package.json of the base commit. A codegen input written by hand isn't generated: list it here to skip it. They win over include.",
+        "Globs never to review, on top of the defaults (lockfiles, build output, vendored, generated and binary files). Generated files are found by name, by a generated header (in the base and the head), by linguist-generated in the base commit's .gitattributes, and as a file a script in a package.json of the base commit writes (--output, --outfile, --out-file, or -o for curl, wget, openapi-typescript, protoc, compilers and quicktype). A folder a script writes into isn't skipped that way: list it here, or mark it linguist-generated. They win over include.",
       ),
     /**
      * Globs for files to review even though a default skip matches them, such as real source in

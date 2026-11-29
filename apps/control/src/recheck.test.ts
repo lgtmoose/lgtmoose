@@ -220,6 +220,8 @@ describe("recheckJob", () => {
       fetchCommits: async () => {},
       hasCommits: async (shas: Iterable<string>) => new Set(shas),
       git: async (args: string[]) => {
+        // No file changed between commits as far as following lines goes (`trackLines`).
+        if (args.includes("--raw")) return "";
         if (args[0] === "diff" && args.includes("--name-only")) {
           return args.some((arg) => arg.includes("..."))
             ? "src/pay/checkout.ts\nsrc/pay/TeeTimePayment.tsx\n"
@@ -440,6 +442,8 @@ describe("partake-app#282: findings on generated files, fixed in another package
           }),
         ),
       git: async (args: string[]) => {
+        // No file changed between commits as far as following lines goes (`trackLines`).
+        if (args.includes("--raw")) return "";
         if (args[0] === "diff" && args.includes("--name-only")) {
           if (args.some((arg) => arg.includes("..."))) return OWN.join("\n");
           return (args.includes(RAISED) ? changedSinceRaised : changedSinceLast).join("\n");
@@ -589,8 +593,9 @@ describe("partake-app#282: findings on generated files, fixed in another package
     const recheck = await job([claim(onTypes), claim(onSpec)], since, last);
     expect(recheck?.targets.map((target) => target.findingId)).toEqual(["4435809a", "4d7098c6"]);
     for (const target of recheck?.targets ?? []) {
-      // The PR's own files changed since they were raised, the README left out.
-      expect(target.related).toEqual([SPEC, GENERATED, FIX]);
+      // The PR's own files changed since they were raised, the README and the skipped
+      // generated pair left out.
+      expect(target.related).toEqual([FIX]);
       // A review before this run read the schema file as it is at head.
       expect(target.reviewedBefore).toEqual([FIX]);
     }
@@ -675,6 +680,8 @@ describe("the recheck's diff on a large PR (NIC-1201)", () => {
     hasCommits: async (shas: Iterable<string>) => new Set(shas),
     readBlobs: async () => new Map(),
     git: async (args: string[]) => {
+      // No file changed between commits as far as following lines goes (`trackLines`).
+      if (args.includes("--raw")) return "";
       if (args[0] === "diff" && args.includes("--name-only")) {
         if (args.some((arg) => arg.includes("..."))) return all.join("\n");
         return [...all, MAIN_ONLY].join("\n");
@@ -760,6 +767,8 @@ describe("claimed findings (NIC-1201)", () => {
       noBase?: boolean;
       /** The claim was made after head was committed (after the rebase that made it). */
       claimAfterHead?: boolean;
+      /** `hasCommits` itself fails. */
+      hasCommitsFails?: boolean;
     } = {},
   ) {
     const sinceRaised = options.sinceRaised ?? [ROUTE, HANDLER, UNRELATED, MERGED];
@@ -781,10 +790,16 @@ describe("claimed findings (NIC-1201)", () => {
     const calls: string[][] = [];
     const repo = {
       fetchCommits: async () => {},
-      hasCommits: async (shas: Iterable<string>) =>
-        new Set([...shas].filter((sha) => options.inHistory !== "missing" || sha !== RAISED)),
+      hasCommits: async (shas: Iterable<string>) => {
+        if (options.hasCommitsFails === true) throw new Error("fatal: unable to read objects");
+        return new Set(
+          [...shas].filter((sha) => options.inHistory !== "missing" || sha !== RAISED),
+        );
+      },
       readBlobs: async () => new Map(),
       git: async (args: string[]) => {
+        // No file changed between commits as far as following lines goes (`trackLines`).
+        if (args.includes("--raw")) return "";
         calls.push(args);
         if (args[0] === "diff" && args.includes("--name-only")) {
           // The PR's own files: a merge of main brought in MERGED.
@@ -922,26 +937,55 @@ describe("claimed findings (NIC-1201)", () => {
 
   it("keeps a claim made after the rebase, and checks it against the merge base", async () => {
     const dropped: { claims: unknown[]; reason: string }[] = [];
-    const recheck = await run([removedCheck], { inHistory: false, claimAfterHead: true }, dropped);
+    const plain = { ...removedCheck, ruleCategory: "correctness" };
+    const recheck = await run([plain], { inHistory: false, claimAfterHead: true }, dropped);
     expect(dropped).toEqual([]);
     expect(recheck?.targets[0]?.fixClaimedAt).toBe(claimed);
-    // Protected: the PR's own related files, from the merge base.
-    expect(recheck?.targets[0]?.related).toEqual([ROUTE, HANDLER]);
+    // The PR's own files, from the merge base; never what only a merge of main changed.
+    expect(recheck?.targets[0]?.related).toEqual([ROUTE, HANDLER, UNRELATED]);
     expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
     expect(recheck?.prompt).toContain("no longer in the branch's history");
   });
 
-  it("keeps a claim when git can't say (an error, or the commit isn't fetched)", async () => {
-    for (const inHistory of ["error", "missing"] as const) {
-      const dropped: { claims: unknown[]; reason: string }[] = [];
-      const recheck = await run([removedCheck], { inHistory }, dropped);
-      expect(dropped).toEqual([]);
-      // Checked against the merge base; a commit that isn't here counts as gone in the prompt.
-      expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
-      if (inHistory === "missing") {
-        expect(recheck?.prompt).toContain("no longer in the branch's history (a force-push");
-      }
+  it("never lets a protected claim close on a fix it can't date (its commit is gone)", async () => {
+    // Against the merge base, a file that already had the check would look like the fix.
+    for (const inHistory of [false, "missing"] as const) {
+      const recheck = await run([removedCheck], { inHistory, claimAfterHead: true });
+      expect(recheck?.targets.find((t) => t.findingId === "authz1")?.related ?? []).toEqual([]);
     }
+  });
+
+  it("keeps a claim when its commit isn't here, and checks it against the merge base", async () => {
+    const dropped: { claims: unknown[]; reason: string }[] = [];
+    const plain = { ...removedCheck, ruleCategory: "correctness" };
+    const recheck = await run([plain], { inHistory: "missing" }, dropped);
+    expect(dropped).toEqual([]);
+    expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
+    expect(recheck?.prompt).toContain("no longer in the branch's history (a force-push");
+  });
+
+  it("skips a claim this run when git can't say, with no gone flag and no widening", async () => {
+    const dropped: { claims: unknown[]; reason: string }[] = [];
+    const plain = { ...removedCheck, ruleCategory: "correctness" };
+    expect(await run([plain], { inHistory: "error" }, dropped)).toBeUndefined();
+    expect(dropped).toEqual([]);
+  });
+
+  it("skips claims this run when it can't tell which commits are here", async () => {
+    const plain = { ...removedCheck, ruleCategory: "correctness" };
+    expect(await run([plain], { hasCommitsFails: true })).toBeUndefined();
+  });
+
+  it("doesn't take first a new-side claim whose file the PR no longer changes", async () => {
+    // Post can't place it, so nothing could close it.
+    const gone = record({
+      id: "right1",
+      path: "apps/api/src/reverted.ts",
+      raisedAtSha: RAISED,
+      fixClaimedAt: claimed,
+    });
+    const recheck = await run([gone]);
+    expect(recheck?.targets.map((target) => target.findingId) ?? []).toEqual([]);
   });
 
   it("keeps the last-review heading when the diff starts at the last review", async () => {
