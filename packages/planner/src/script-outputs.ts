@@ -38,7 +38,12 @@ const DASH_O_PROGRAMS = new Set([
 const RUNNERS = new Set(["npx", "pnpx", "bunx", "yarn", "pnpm", "bun", "npm"]);
 
 /** Subcommands that run a program, counted only right after a runner: `npm exec`, `bun x`. */
-const RUN_SUBCOMMANDS = new Set(["exec", "dlx", "x"]);
+const RUN_SUBCOMMANDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  npm: new Set(["exec", "x"]),
+  pnpm: new Set(["exec", "dlx"]),
+  yarn: new Set(["exec", "dlx"]),
+  bun: new Set(["x", "exec"]),
+};
 
 /**
  * Each runner's flags that take the next word as a value (`pnpm --filter api exec x`). Per
@@ -74,11 +79,11 @@ export function programOf(parts: readonly string[]): string | undefined {
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) || word.startsWith("-")) continue;
     if (RUNNERS.has(word)) {
       runner = word;
-      subcommandNext = true;
+      subcommandNext = RUN_SUBCOMMANDS[word] !== undefined;
       continue;
     }
     // `npm exec`, `bun x`, `pnpm dlx`: only right after a runner, so a program named `x` counts.
-    if (subcommandNext && RUN_SUBCOMMANDS.has(word)) {
+    if (subcommandNext && runner !== undefined && RUN_SUBCOMMANDS[runner]?.has(word) === true) {
       subcommandNext = false;
       continue;
     }

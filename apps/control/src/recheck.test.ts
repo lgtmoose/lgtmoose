@@ -1111,6 +1111,24 @@ describe("claimed findings (NIC-1201)", () => {
     expect(recheck?.targets.map((target) => target.findingId)).toEqual(["u1"]);
   });
 
+  it("never passes a malformed commit to git", async () => {
+    const { repo, calls } = fakeRepo();
+    const bad = { ...rightClaim, id: "bad", raisedAtSha: "--output=/tmp/pwned" };
+    await recheckJob({
+      repo,
+      records: [bad],
+      skip: new Set(),
+      sinceSha: "-x",
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      log: () => {},
+    });
+    const passed = calls.flat();
+    expect(passed).not.toContain("--output=/tmp/pwned");
+    expect(passed).not.toContain("-x");
+  });
+
   it("doesn't retry fetches one by one after a network failure", async () => {
     const { repo, calls } = fakeRepo({ fetchNetworkError: true });
     const others = ["6", "7", "8"].map((digit, i) =>
@@ -1339,7 +1357,8 @@ describe("rankRechecks (NIC-1123)", () => {
 describe("fullReviewSince (NIC-1123)", () => {
   const a = "a".repeat(40);
   const b = "b".repeat(40);
-  const base = "m".repeat(40);
+  // A merge base as git prints one: a full SHA.
+  const base = "d".repeat(40);
   const times = new Map([
     [a, 200],
     [b, 100],

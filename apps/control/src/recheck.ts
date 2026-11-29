@@ -55,6 +55,9 @@ const MAX_DIFF_CHARS = 60_000;
 /** Lines of code either side of a finding's cited lines in the prompt. */
 const EXCERPT_CONTEXT = 15;
 
+/** A full commit SHA: the only form a commit reaches git in here, so none reads as an option. */
+const FULL_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
 /** One finding in a run's recheck batch, as the manifest has it (trusted: written by prepare). */
 export const recheckEntrySchema = z.object({
   /** The id the recheck's verdict refers to: `F1`, `F2`, … */
@@ -467,7 +470,7 @@ export async function fullReviewSince(
   if (baseSha === undefined) return undefined;
   try {
     const base = (await repo.git(["merge-base", baseSha, headSha])).trim();
-    return base === "" ? undefined : base;
+    return FULL_SHA.test(base) ? base : undefined;
   } catch {
     return undefined;
   }
@@ -556,9 +559,38 @@ export function claimCandidates(
 /**
  * The run's recheck batch, or undefined when there's nothing to check: no commit to measure
  * from, nothing changed, or no finding to pick (see `selectRechecks` and `rankRechecks`). Runs
- * before the checkout is sealed: it reads the commits the findings were raised at.
+ * before the checkout is sealed: it reads the commits the findings were raised at. Every commit
+ * it passes to git is a full SHA: a finding raised at anything else is left out, and a last
+ * review or base that isn't one is taken as unknown.
  */
-export async function recheckJob(input: {
+export async function recheckJob(
+  input: Parameters<typeof checkedRecheckJob>[0],
+): ReturnType<typeof checkedRecheckJob> {
+  if (!FULL_SHA.test(input.headSha)) {
+    input.log("findings not rechecked: head isn't a full commit SHA", {});
+    return undefined;
+  }
+  const malformed = input.records.filter((record) => !FULL_SHA.test(record.raisedAtSha));
+  if (malformed.length > 0) {
+    input.log("findings not rechecked: raised at something that isn't a full commit SHA", {
+      findingIds: malformed.map((record) => record.id),
+    });
+  }
+  const sha = (value: string | undefined) =>
+    value !== undefined && FULL_SHA.test(value) ? value : undefined;
+  const sinceSha = sha(input.sinceSha);
+  const checked = {
+    ...input,
+    records: input.records.filter((record) => FULL_SHA.test(record.raisedAtSha)),
+    sinceSha,
+  };
+  const baseSha = sha(input.baseSha);
+  if (baseSha === undefined) delete checked.baseSha;
+  else checked.baseSha = baseSha;
+  return checkedRecheckJob(checked);
+}
+
+async function checkedRecheckJob(input: {
   repo: Repo;
   records: readonly FindingRecord[];
   /** Findings this run already acts on another way (a reply the judge reads): left out. */
@@ -772,9 +804,22 @@ export async function recheckJob(input: {
       ? [...paths]
       : [...paths.filter((path) => theirs.has(path)), ...paths.filter((path) => !theirs.has(path))];
   const changedSince = async (sha: string) => {
+    // A merge base read from git is checked here too: no commit reads as an option.
+    if (!FULL_SHA.test(sha)) throw new Error(`Not a full commit SHA: ${JSON.stringify(sha)}`);
     // Not again for one whose fetch already failed; a failure here leaves the diff to say.
-    if (!fetchFailedFor.has(sha)) await repo.fetchCommits([sha]).catch(() => undefined);
-    return ownFirst(names(await repo.git(["diff", "--name-only", "--no-renames", sha, headSha])));
+    if (!fetchFailedFor.has(sha)) {
+      await repo.fetchCommits([sha]).catch((error: unknown) =>
+        input.log("commit not fetched: its change is read from what's here", {
+          sha,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }
+    return ownFirst(
+      names(
+        await repo.git(["diff", "--name-only", "--no-renames", "--end-of-options", sha, headSha]),
+      ),
+    );
   };
   // The repository's workspace packages at head (NIC-1201): a bare import of one relates files.
   const layout = await readWorkspaces(repo, headSha);
@@ -899,7 +944,7 @@ export async function recheckJob(input: {
       input.baseSha === undefined
         ? Promise.resolve(undefined)
         : repo.git(["merge-base", input.baseSha, headSha]).then(
-            (text) => text.trim() || undefined,
+            (text) => (FULL_SHA.test(text.trim()) ? text.trim() : undefined),
             () => undefined,
           );
     return mergeBase;
