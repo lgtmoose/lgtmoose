@@ -108,7 +108,7 @@ describe("drizzleRunStore", () => {
     expect(await store.automaticReviews("acme/shop", 91)).toBe(1);
   });
 
-  describe("a review someone asked for, carried past a push (NIC-1204)", () => {
+  describe("a review someone asked for, pending until a run does it (NIC-1204)", () => {
     const done = (headSha = "a".repeat(40)) => ({
       filesDone: 1,
       costUsd: undefined,
@@ -117,17 +117,11 @@ describe("drizzleRunStore", () => {
       summaryCommentId: undefined,
       review: undefined,
     });
-    const full = { origin: "command", kind: "full_review", actor: "lead" } as const;
-    const dispatch = (number: number) =>
-      db
-        .select()
-        .from(pullRequestDispatches)
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, "acme/shop"),
-            eq(pullRequestDispatches.number, number),
-          ),
-        );
+    const T = (minute: number) => new Date(Date.UTC(2026, 10, 14, 10, minute));
+    const asked = (kind: "review" | "full_review", minute: number, head = "a".repeat(40)) =>
+      ({ origin: "command", kind, actor: "lead", requestedAt: T(minute), head }) as const;
+    const setKind = (runId: string, kind: "first" | "incremental" | "full") =>
+      db.update(reviewRuns).set({ kind }).where(eq(reviewRuns.id, runId));
     const setDispatch = (number: number, values: { pausedAt?: Date | null; closedAt?: Date }) =>
       db
         .update(pullRequestDispatches)
@@ -139,211 +133,138 @@ describe("drizzleRunStore", () => {
           ),
         );
 
-    it("is held by one execution until its run finishes, and never by a superseded one", async () => {
-      expect(await store.carriedReview("acme/shop", 92)).toBeUndefined();
-      const asked = await start("arn:exec:carry-1", 92);
-      await store.holdRequestedReview("Acme/Shop", 92, full, "arn:exec:carry-1");
-      expect(await store.carriedReview("acme/shop", 92)).toEqual({
-        ...full,
-        holder: "arn:exec:carry-1",
-      });
-      // A row the hold made never moves the dispatcher's event watermark.
-      expect((await dispatch(92))[0]?.lastEventAt).toEqual(new Date(0));
-      // A push supersedes it: the push's run carries it from the holder it read, and holding it
-      // again from the superseded run does nothing now.
-      await store.supersedeRun(asked.runId);
-      const pushed = await start("arn:exec:carry-2", 92, "c".repeat(40));
-      await store.holdRequestedReview(
-        "acme/shop",
-        92,
-        full,
-        "arn:exec:carry-2",
-        "arn:exec:carry-1",
-      );
-      await store.holdRequestedReview("acme/shop", 92, full, "arn:exec:carry-1");
-      expect(await store.carriedReview("acme/shop", 92)).toMatchObject({
-        holder: "arn:exec:carry-2",
-      });
-      // The superseded run finishing later (it was posting) releases nothing: it no longer holds it.
-      await store.succeedRun(asked.runId, done());
-      expect(await store.carriedReview("acme/shop", 92)).toMatchObject({
-        holder: "arn:exec:carry-2",
-      });
-      // The carried run is a full review, as asked: its finish releases it.
-      await db.update(reviewRuns).set({ kind: "full" }).where(eq(reviewRuns.id, pushed.runId));
-      await store.succeedRun(pushed.runId, done("c".repeat(40)));
-      expect(await store.carriedReview("acme/shop", 92)).toBeUndefined();
+    it("is cleared by a first review, and a full review only by a full one", async () => {
+      await store.requestReview("Acme/Shop", 92, asked("full_review", 1));
+      expect(await store.pendingReview("acme/shop", 92)).toEqual(asked("full_review", 1));
+      // A row the request made never moves the dispatcher's event watermark.
+      const [row] = await db
+        .select({ lastEventAt: pullRequestDispatches.lastEventAt })
+        .from(pullRequestDispatches)
+        .where(eq(pullRequestDispatches.number, 92));
+      expect(row?.lastEventAt).toEqual(new Date(0));
+      const first = await start("arn:exec:pend-1", 92, "a".repeat(40), T(2));
+      await store.succeedRun(first.runId, done());
+      expect(await store.pendingReview("acme/shop", 92)).toBeUndefined();
+
+      await store.requestReview("acme/shop", 92, asked("full_review", 3));
+      const plain = await start("arn:exec:pend-2", 92, "a".repeat(40), T(4));
+      await setKind(plain.runId, "incremental");
+      await store.succeedRun(plain.runId, done());
+      expect(await store.pendingReview("acme/shop", 92)).toMatchObject({ kind: "full_review" });
+      const fullRun = await start("arn:exec:pend-3", 92, "a".repeat(40), T(5));
+      await setKind(fullRun.runId, "full");
+      await store.succeedRun(fullRun.runId, done());
+      expect(await store.pendingReview("acme/shop", 92)).toBeUndefined();
     });
 
-    it("keeps a command's request from a label's, and a full review from a plain cover", async () => {
-      await start("arn:exec:carry-3", 93, "d".repeat(40));
-      await store.holdRequestedReview("acme/shop", 93, full, "arn:exec:carry-3");
-      await start("arn:exec:carry-4", 93, "e".repeat(40));
-      await store.holdRequestedReview(
-        "acme/shop",
-        93,
-        { origin: "label", kind: "review", label: "lgtmoose:review", actor: "dev" },
-        "arn:exec:carry-4",
-      );
-      expect(await store.carriedReview("acme/shop", 93)).toMatchObject({ origin: "command" });
-      // The full review's run is covered by a plain review at that head: still owed.
-      const covered = await start("arn:exec:carry-5", 93, "f".repeat(40));
-      await store.holdRequestedReview(
-        "acme/shop",
-        93,
-        full,
-        "arn:exec:carry-5",
-        "arn:exec:carry-3",
-      );
+    it("isn't cleared by a run from before it, unless that run reviewed the head asked at", async () => {
+      const early = await start("arn:exec:pend-4", 93, "a".repeat(40), T(1));
+      await store.requestReview("acme/shop", 93, asked("review", 2, "c".repeat(40)));
+      await store.succeedRun(early.runId, done());
+      expect(await store.pendingReview("acme/shop", 93)).toMatchObject({ kind: "review" });
+
+      const same = await start("arn:exec:pend-5", 94, "a".repeat(40), T(1));
+      await store.requestReview("acme/shop", 94, asked("review", 2));
+      await store.succeedRun(same.runId, done());
+      expect(await store.pendingReview("acme/shop", 94)).toBeUndefined();
+    });
+
+    it("isn't cleared by a failed run: the failure is counted at its head", async () => {
+      const failures = async () =>
+        (
+          await db
+            .select({
+              count: pullRequestDispatches.pendingFailures,
+              head: pullRequestDispatches.pendingFailedHead,
+            })
+            .from(pullRequestDispatches)
+            .where(eq(pullRequestDispatches.number, 95))
+        )[0];
+      const superseded = await start("arn:exec:pend-6", 95, "a".repeat(40), T(2));
+      await store.requestReview("acme/shop", 95, asked("review", 1));
+      // A failure that changed no run counts for nothing.
+      await store.supersedeRun(superseded.runId);
+      await store.failRun("arn:exec:pend-6", "States.Aborted");
+      expect(await failures()).toEqual({ count: 0, head: null });
+      for (const [arn, count] of [
+        ["arn:exec:pend-7", 1],
+        ["arn:exec:pend-7b", 2],
+      ] as const) {
+        await start(arn, 95, "a".repeat(40), T(3));
+        await store.failRun(arn, "States.TaskFailed");
+        expect(await failures()).toEqual({ count, head: "a".repeat(40) });
+      }
+      // At another head, the count starts over.
+      await start("arn:exec:pend-7c", 95, "c".repeat(40), T(4));
+      await store.failRun("arn:exec:pend-7c", "States.TaskFailed");
+      expect(await failures()).toEqual({ count: 1, head: "c".repeat(40) });
+      expect(await store.pendingReview("acme/shop", 95)).toMatchObject({ kind: "review" });
+      // The same request again keeps them; a stronger one starts over.
+      await store.requestReview("acme/shop", 95, asked("review", 5));
+      expect(await failures()).toEqual({ count: 1, head: "c".repeat(40) });
+      await store.requestReview("acme/shop", 95, asked("full_review", 6));
+      expect(await failures()).toEqual({ count: 0, head: null });
+    });
+
+    it("keeps a full review a plain one covered", async () => {
+      await start("arn:exec:pend-8", 96, "a".repeat(40), T(0));
+      await store.requestReview("acme/shop", 96, asked("full_review", 1));
+      const covered = await start("arn:exec:pend-9", 96, "a".repeat(40), T(2));
+      await setKind(covered.runId, "full");
       await store.coverRun(covered.runId, { filesDone: 0, costUsd: undefined });
-      expect(await store.carriedReview("acme/shop", 93)).toMatchObject({ kind: "full_review" });
-      // A full review of that head takes it over as it starts, and its finish is the request done.
-      const fullRun = await start("arn:exec:carry-6", 93, "f".repeat(40));
-      await db.update(reviewRuns).set({ kind: "full" }).where(eq(reviewRuns.id, fullRun.runId));
-      await store.takeOverRequestedReview(
-        "acme/shop",
-        93,
-        "arn:exec:carry-6",
-        true,
-        "arn:exec:carry-5",
-      );
-      await store.succeedRun(fullRun.runId, done("f".repeat(40)));
-      expect(await store.carriedReview("acme/shop", 93)).toBeUndefined();
-      // Asked again, and covered at a head a full review succeeded at: done too.
-      const again = await start("arn:exec:carry-7", 93, "f".repeat(40));
-      await store.holdRequestedReview("acme/shop", 93, full, "arn:exec:carry-7");
-      await store.coverRun(again.runId, { filesDone: 0, costUsd: undefined });
-      expect(await store.carriedReview("acme/shop", 93)).toBeUndefined();
+      expect(await store.pendingReview("acme/shop", 96)).toMatchObject({ kind: "full_review" });
     });
 
-    it("is released by a failed run and by its own release, and isn't carried while closed or paused", async () => {
-      await start("arn:exec:carry-8", 94);
-      await store.holdRequestedReview("acme/shop", 94, full, "arn:exec:carry-8");
-      await store.failRun("arn:exec:carry-8", "States.TaskFailed");
-      expect(await store.carriedReview("acme/shop", 94)).toBeUndefined();
-
-      await start("arn:exec:carry-9", 94, "c".repeat(40));
-      await store.holdRequestedReview("acme/shop", 94, full, "arn:exec:carry-9");
-      // Only the execution that holds it releases it.
-      await store.releaseRequestedReview("acme/shop", 94, "arn:exec:other");
-      expect(await store.carriedReview("acme/shop", 94)).toBeDefined();
-      await setDispatch(94, { pausedAt: new Date() });
-      expect(await store.carriedReview("acme/shop", 94)).toBeUndefined();
-      await setDispatch(94, { pausedAt: null });
-      await store.releaseRequestedReview("acme/shop", 94, "arn:exec:carry-9");
-      expect(await store.carriedReview("acme/shop", 94)).toBeUndefined();
-
-      // A prepare still in flight when the PR closed holds nothing.
-      await setDispatch(94, { closedAt: new Date() });
-      await start("arn:exec:carry-10", 94, "d".repeat(40));
-      await store.holdRequestedReview("acme/shop", 94, full, "arn:exec:carry-10");
-      expect((await dispatch(94))[0]?.carriedReview).toBeNull();
-    });
-
-    it("writes only from a live run, compare-and-set on the holder it read", async () => {
-      // No row yet, and no run for the execution: nothing is inserted.
-      await store.holdRequestedReview("acme/shop", 95, full, "arn:exec:cas-none");
-      expect(await dispatch(95)).toEqual([]);
-      await start("arn:exec:cas-a", 95);
-      await store.holdRequestedReview("acme/shop", 95, full, "arn:exec:cas-a");
-      await start("arn:exec:cas-b", 95, "c".repeat(40));
-      // B carries it from A, the holder it read.
-      await store.holdRequestedReview("acme/shop", 95, full, "arn:exec:cas-b", "arn:exec:cas-a");
-      // A, still running (its prepare came late, before it was superseded), can't take it back.
-      await store.holdRequestedReview("acme/shop", 95, full, "arn:exec:cas-a");
-      expect(await store.carriedReview("acme/shop", 95)).toMatchObject({
-        holder: "arn:exec:cas-b",
-      });
-      // Nor can a run that read a holder that's since changed.
-      await start("arn:exec:cas-c", 95, "d".repeat(40));
-      await store.holdRequestedReview("acme/shop", 95, full, "arn:exec:cas-c", "arn:exec:cas-a");
-      expect(await store.carriedReview("acme/shop", 95)).toMatchObject({
-        holder: "arn:exec:cas-b",
-      });
-    });
-
-    it("never downgrades a full review, and a label's replaces only the same label's", async () => {
-      await start("arn:exec:kind-a", 96);
-      await store.holdRequestedReview("acme/shop", 96, full, "arn:exec:kind-a");
-      await store.holdRequestedReview(
-        "acme/shop",
-        96,
-        { origin: "command", kind: "review", actor: "dev" },
-        "arn:exec:kind-a",
-      );
-      expect(await store.carriedReview("acme/shop", 96)).toMatchObject({
+    it("is replaced only by what's as strong, keeping the later time", async () => {
+      await store.requestReview("acme/shop", 97, asked("review", 2));
+      await store.requestReview("acme/shop", 97, { ...asked("full_review", 1), actor: "dev" });
+      expect(await store.pendingReview("acme/shop", 97)).toMatchObject({
         kind: "full_review",
-        actor: "lead",
+        actor: "dev",
+        requestedAt: T(1),
       });
-
-      const label = { origin: "label", kind: "review", label: "lgtmoose:review" } as const;
-      await start("arn:exec:kind-b", 97);
-      await store.holdRequestedReview("acme/shop", 97, label, "arn:exec:kind-b");
-      await store.holdRequestedReview(
-        "acme/shop",
-        97,
-        { ...label, label: "bug" },
-        "arn:exec:kind-b",
-      );
-      expect(await store.carriedReview("acme/shop", 97)).toMatchObject({
+      await store.requestReview("acme/shop", 97, asked("review", 3));
+      expect(await store.pendingReview("acme/shop", 97)).toMatchObject({ kind: "full_review" });
+      // As strong: its asker wins, and the later of the two times is kept.
+      await store.requestReview("acme/shop", 97, asked("full_review", 0));
+      expect(await store.pendingReview("acme/shop", 97)).toMatchObject({
+        actor: "lead",
+        requestedAt: T(1),
+      });
+      // A label's request replaces neither a command's nor another label's.
+      const label = {
+        origin: "label",
+        kind: "review",
+        label: "lgtmoose:review",
+        requestedAt: T(4),
+      } as const;
+      await store.requestReview("acme/shop", 97, label);
+      expect(await store.pendingReview("acme/shop", 97)).toMatchObject({ origin: "command" });
+      await store.requestReview("acme/shop", 98, label);
+      await store.requestReview("acme/shop", 98, { ...label, label: "bug", requestedAt: T(5) });
+      expect(await store.pendingReview("acme/shop", 98)).toMatchObject({
         label: "lgtmoose:review",
       });
-      // A command's replaces a label's only when stronger: a full review.
-      await store.holdRequestedReview(
-        "acme/shop",
-        97,
-        { origin: "command", kind: "review" },
-        "arn:exec:kind-b",
-      );
-      expect(await store.carriedReview("acme/shop", 97)).toMatchObject({ origin: "label" });
-      await store.holdRequestedReview("acme/shop", 97, full, "arn:exec:kind-b");
-      expect(await store.carriedReview("acme/shop", 97)).toMatchObject({ kind: "full_review" });
     });
 
-    it("is taken over only from the holder read, and a full review only by a full review", async () => {
-      await start("arn:exec:take-a", 98);
-      await store.holdRequestedReview("acme/shop", 98, full, "arn:exec:take-a");
-      await store.takeOverRequestedReview(
-        "acme/shop",
-        98,
-        "arn:exec:take-b",
-        false,
-        "arn:exec:take-a",
-      );
-      expect(await store.carriedReview("acme/shop", 98)).toMatchObject({
-        holder: "arn:exec:take-a",
-      });
-      await store.takeOverRequestedReview(
-        "acme/shop",
-        98,
-        "arn:exec:take-b",
-        true,
-        "arn:exec:other",
-      );
-      expect(await store.carriedReview("acme/shop", 98)).toMatchObject({
-        holder: "arn:exec:take-a",
-      });
-      await store.takeOverRequestedReview(
-        "acme/shop",
-        98,
-        "arn:exec:take-b",
-        true,
-        "arn:exec:take-a",
-      );
-      expect(await store.carriedReview("acme/shop", 98)).toMatchObject({
-        holder: "arn:exec:take-b",
-      });
-    });
-
-    it("isn't released by a failure that changed no run", async () => {
-      const run = await start("arn:exec:fail-a", 99);
-      await store.holdRequestedReview("acme/shop", 99, full, "arn:exec:fail-a");
-      // Superseded first: the execution failing after that is no failure of its run.
-      await store.supersedeRun(run.runId);
-      await store.failRun("arn:exec:fail-a", "States.Aborted");
-      expect(await store.carriedReview("acme/shop", 99)).toMatchObject({
-        holder: "arn:exec:fail-a",
-      });
+    it("is none while paused or closed, and drops only what was asked by a time", async () => {
+      await store.requestReview("acme/shop", 99, asked("review", 2));
+      await store.dropPendingReview("acme/shop", 99, T(1));
+      expect(await store.pendingReview("acme/shop", 99)).toBeDefined();
+      await setDispatch(99, { pausedAt: new Date() });
+      expect(await store.pendingReview("acme/shop", 99)).toBeUndefined();
+      await setDispatch(99, { pausedAt: null });
+      await store.dropPendingReview("acme/shop", 99, T(2));
+      expect(await store.pendingReview("acme/shop", 99)).toBeUndefined();
+      // Nothing is made pending for a closed pull request.
+      await setDispatch(99, { closedAt: new Date() });
+      await store.requestReview("acme/shop", 99, asked("review", 3));
+      await setDispatch(99, { pausedAt: null });
+      const [row] = await db
+        .select({ kind: pullRequestDispatches.pendingKind })
+        .from(pullRequestDispatches)
+        .where(eq(pullRequestDispatches.number, 99));
+      expect(row?.kind).toBeNull();
     });
   });
 

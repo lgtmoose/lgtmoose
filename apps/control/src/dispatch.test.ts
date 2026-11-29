@@ -6,8 +6,8 @@ import {
 import type { SendMessageCommand } from "@aws-sdk/client-sqs";
 import { describe, expect, it, vi } from "vitest";
 import { executionArnOf, sfnExecutions, sqsDeadLetter } from "./dispatch-aws.js";
-import type { CarriedReview } from "./ports.js";
-import { replaces } from "./carried-review.js";
+import type { PendingReview } from "./ports.js";
+import { replaces } from "./pending-review.js";
 import {
   PUSH_DEBOUNCE_SECONDS,
   dispatch,
@@ -63,10 +63,8 @@ function fakeDeps() {
   const reviewedHeads = new Set<string>();
   /** PRs whose automatic reviews are paused. */
   const pausedPrs = new Set<string>();
-  /** Requests held for the execution that runs them (NIC-1204), in order. */
-  const held: { pr: string; request: CarriedReview; executionArn: string }[] = [];
-  /** What each PR holds now, by the rule the stores share (`replaces`). */
-  const carried = new Map<string, CarriedReview & { holder: string }>();
+  /** Each PR's pending request (NIC-1204), by the rule the stores share (`replaces`). */
+  const pending = new Map<string, PendingReview>();
   /** Jobs forwarded to the conversation queue. */
   const forwarded: string[] = [];
   /** Our findings' status by their inline comment's ID, as `findings` would have it. */
@@ -132,16 +130,20 @@ function fakeDeps() {
       async paused(repo, n) {
         return pausedPrs.has(pr(repo, n));
       },
-      async holdRequest(repo, n, request, executionArn) {
-        calls.push(`hold ${executionArn}`);
-        if (!replaces(carried.get(pr(repo, n)), request)) return false;
-        carried.set(pr(repo, n), { ...request, holder: executionArn });
-        held.push({ pr: pr(repo, n), request, executionArn });
-        return true;
+      async requestReview(repo, n, request) {
+        calls.push(`pending ${request.kind}`);
+        if (replaces(pending.get(pr(repo, n)), request)) pending.set(pr(repo, n), request);
       },
-      async releaseRequest(repo, n, executionArn) {
-        calls.push(`release ${executionArn}`);
-        if (carried.get(pr(repo, n))?.holder === executionArn) carried.delete(pr(repo, n));
+      async dropPendingReview(repo, n, upTo, kind) {
+        calls.push(`drop ${kind ?? "any"}`);
+        const now = pending.get(pr(repo, n));
+        if (
+          now !== undefined &&
+          now.requestedAt <= upTo &&
+          (kind === undefined || now.kind === kind)
+        ) {
+          pending.delete(pr(repo, n));
+        }
       },
       async followThread(_repo, _n, commentId, resolved, actor) {
         calls.push(`thread ${commentId} ${resolved ? "resolved" : "unresolved"} by ${actor}`);
@@ -176,8 +178,7 @@ function fakeDeps() {
     runs,
     reviewedHeads,
     pausedPrs,
-    held,
-    carried,
+    pending,
     forwarded,
     threadFindings,
     calls,
@@ -560,73 +561,106 @@ describe("dispatch: pause and requested reviews", () => {
     expect(f.executions.size).toBe(2);
   });
 
-  describe("a review someone asked for, held for the execution that runs it (NIC-1204)", () => {
+  describe("a review someone asked for, made pending as it's accepted (NIC-1204)", () => {
     const PR = "acme/shop#12";
 
-    it("holds a command for the execution it starts, before starting it", async () => {
+    it("makes a command pending before its execution starts", async () => {
       const f = fakeDeps();
       await dispatch(f.deps, job({ requested: "review", actor: "lead", deliveryId: "c-1" }));
-      expect(f.carried.get(PR)).toEqual({
+      expect(f.pending.get(PR)).toEqual({
         origin: "command",
         kind: "review",
         actor: "lead",
-        holder: arn(nameOf(NEW)),
+        requestedAt: new Date(T2),
+        head: NEW,
       });
-      // Held first: an execution that finishes fast finds the request to release.
-      const calls = f.calls.filter((call) => call.startsWith("hold ") || call.startsWith("start "));
-      expect(calls).toEqual([`hold ${arn(nameOf(NEW))}`, `start ${nameOf(NEW)}`]);
-      // A full review on a reviewed head: held by the new execution it starts.
-      f.reviewedHeads.add(NEW);
-      must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
-      await dispatch(f.deps, job({ requested: "full_review", actor: "lead", deliveryId: "c-2" }));
-      expect(f.carried.get(PR)).toMatchObject({
-        kind: "full_review",
-        holder: arn(nameOf(NEW, "c-2")),
-      });
+      // Pending first: a run that finishes fast finds it to clear.
+      const calls = f.calls.filter((call) => /^(pending|start) /.test(call));
+      expect(calls).toEqual(["pending review", `start ${nameOf(NEW)}`]);
     });
 
-    it("holds no label, the review label or another: the prepare step does", async () => {
+    it("makes a person's label pending, which a push within the debounce leaves for its run", async () => {
       const f = fakeDeps();
-      for (const label of ["lgtmoose:review", "bug"]) {
-        await dispatch(f.deps, job({ kind: "pr_labeled", label, eventAt: T3 }));
-      }
-      expect(f.held).toEqual([]);
+      const labeled = job({
+        kind: "pr_labeled",
+        label: "lgtmoose:review",
+        headSha: OLD,
+        eventAt: T1,
+      });
+      await dispatch(f.deps, labeled);
+      expect(f.pending.get(PR)).toEqual({
+        origin: "label",
+        kind: "review",
+        label: "lgtmoose:review",
+        actor: "dev",
+        requestedAt: new Date(T1),
+        head: OLD,
+      });
+      // The push stops the label's execution: the request stays for the push's run.
+      expect(await dispatch(f.deps, job({ eventAt: T2 }))).toMatchObject({ action: "started" });
+      expect(f.calls).toContain(`stop ${arn(nameOf(OLD))}`);
+      expect(f.pending.get(PR)).toMatchObject({ origin: "label", label: "lgtmoose:review" });
+      // A bot's label asks for nothing.
+      const bot = fakeDeps();
+      await dispatch(
+        bot.deps,
+        job({ kind: "pr_labeled", label: "lgtmoose:review", actor: "claude[bot]", botActor: true }),
+      );
+      expect(bot.pending.size).toBe(0);
     });
 
-    it("holds a duplicate's command for the push's execution waiting out its debounce", async () => {
+    it("never lets another label displace a pending review label's or command's request", async () => {
+      for (const first of [
+        job({ kind: "pr_labeled", label: "lgtmoose:review", eventAt: T1 }),
+        job({ requested: "review", actor: "lead", deliveryId: "c-9", eventAt: T1 }),
+      ]) {
+        const f = fakeDeps();
+        await dispatch(f.deps, first);
+        const before = f.pending.get(PR);
+        await dispatch(f.deps, job({ kind: "pr_labeled", label: "bug", eventAt: T3 }));
+        expect(f.pending.get(PR)).toEqual(before);
+      }
+    });
+
+    it("leaves a duplicate's command pending for the push's run waiting out its debounce", async () => {
       const f = fakeDeps();
       expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
-      // The push's execution is still running (its debounce): the command is a duplicate of it.
       const asked = job({ requested: "review", actor: "lead", deliveryId: "c-3", eventAt: T3 });
       expect(await dispatch(f.deps, asked)).toMatchObject({ action: "duplicate" });
-      expect(f.carried.get(PR)).toMatchObject({ origin: "command", holder: arn(nameOf(NEW)) });
+      expect(f.pending.get(PR)).toMatchObject({ origin: "command", kind: "review" });
     });
 
-    it("holds a full review for the same head's execution under way", async () => {
-      const f = fakeDeps();
-      await dispatch(f.deps, job());
-      const full = job({ requested: "full_review", actor: "lead", deliveryId: "c-4", eventAt: T3 });
-      expect(await dispatch(f.deps, full)).toMatchObject({ action: "duplicate" });
-      expect(f.carried.get(PR)).toMatchObject({ kind: "full_review", holder: arn(nameOf(NEW)) });
-    });
-
-    it("lets the hold go for a duplicate nothing runs for, and for a start that throws", async () => {
+    it("leaves nothing pending for a duplicate review of a head already reviewed", async () => {
       const f = fakeDeps();
       await dispatch(f.deps, job());
       must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
       f.reviewedHeads.add(NEW);
       const asked = job({ requested: "review", actor: "lead", deliveryId: "c-5", eventAt: T3 });
       expect(await dispatch(f.deps, asked)).toMatchObject({ action: "duplicate" });
-      expect(f.carried.get(PR)).toBeUndefined();
+      // A later push has nothing to take on.
+      expect(f.pending.get(PR)).toBeUndefined();
+    });
 
-      const throwing = fakeDeps();
-      throwing.deps.executions.start = async () => {
-        throw new Error("throttled");
-      };
-      await expect(
-        dispatch(throwing.deps, job({ requested: "review", actor: "lead" })),
-      ).rejects.toThrow("throttled");
-      expect(throwing.carried.get(PR)).toBeUndefined();
+    it("leaves a full review pending past a same-head run, for it or the backstop", async () => {
+      const f = fakeDeps();
+      await dispatch(f.deps, job());
+      const full = job({ requested: "full_review", actor: "lead", deliveryId: "c-4", eventAt: T3 });
+      expect(await dispatch(f.deps, full)).toMatchObject({ action: "duplicate" });
+      expect(f.pending.get(PR)).toMatchObject({ kind: "full_review", actor: "lead" });
+    });
+
+    it("leaves what's pending alone on a redelivered full review", async () => {
+      const f = fakeDeps();
+      const full = job({ requested: "full_review", actor: "lead", deliveryId: "c-8" });
+      await dispatch(f.deps, full);
+      // Its run waits for CI: the execution ended, and the request is still pending.
+      must(f.executions.get(nameOf(NEW, "c-8"))).status = "SUCCEEDED";
+      const before = f.calls.length;
+      expect(await dispatch(f.deps, full)).toMatchObject({ action: "duplicate" });
+      expect(f.calls.slice(before).filter((call) => /^(pending|drop|start) /.test(call))).toEqual(
+        [],
+      );
+      expect(f.pending.get(PR)).toMatchObject({ kind: "full_review" });
     });
 
     it("never lets a plain review replace a full review someone asked for", async () => {
@@ -634,7 +668,7 @@ describe("dispatch: pause and requested reviews", () => {
       await dispatch(f.deps, job({ requested: "full_review", actor: "lead", deliveryId: "c-6" }));
       const newer = job({ requested: "review", actor: "dev", deliveryId: "c-7", eventAt: T3 });
       await dispatch(f.deps, newer);
-      expect(f.carried.get(PR)).toMatchObject({ kind: "full_review", actor: "lead" });
+      expect(f.pending.get(PR)).toMatchObject({ kind: "full_review", actor: "lead" });
     });
   });
 

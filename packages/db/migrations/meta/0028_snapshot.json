@@ -1,5 +1,5 @@
 {
-  "id": "fb7f15fa-f995-4651-80fc-0665edcdf506",
+  "id": "0c1d9b47-351d-4d26-b5c9-dde2b5fd9a8e",
   "prevId": "50bff3a6-bbfe-4526-b79a-14b99c4d2136",
   "version": "7",
   "dialect": "postgresql",
@@ -1964,32 +1964,51 @@
           "primaryKey": false,
           "notNull": false
         },
-        "carried_review": {
-          "name": "carried_review",
+        "pending_kind": {
+          "name": "pending_kind",
           "type": "text",
           "primaryKey": false,
           "notNull": false
         },
-        "carried_review_origin": {
-          "name": "carried_review_origin",
+        "pending_origin": {
+          "name": "pending_origin",
           "type": "text",
           "primaryKey": false,
           "notNull": false
         },
-        "carried_review_label": {
-          "name": "carried_review_label",
+        "pending_label": {
+          "name": "pending_label",
           "type": "text",
           "primaryKey": false,
           "notNull": false
         },
-        "carried_review_actor": {
-          "name": "carried_review_actor",
+        "pending_actor": {
+          "name": "pending_actor",
           "type": "text",
           "primaryKey": false,
           "notNull": false
         },
-        "carried_review_execution": {
-          "name": "carried_review_execution",
+        "pending_requested_at": {
+          "name": "pending_requested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pending_head": {
+          "name": "pending_head",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pending_failures": {
+          "name": "pending_failures",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "pending_failed_head": {
+          "name": "pending_failed_head",
           "type": "text",
           "primaryKey": false,
           "notNull": false

@@ -64,54 +64,49 @@ describe("drizzleDispatchStore", () => {
     expect(await store.latest("acme/shop", 2)).toBeUndefined();
   });
 
-  it("holds a command from the dispatcher by the strength rule, and drops it on a close (NIC-1204)", async () => {
-    const carried = async () =>
+  it("makes a command pending by the strength rule, and drops it on a close (NIC-1204)", async () => {
+    const pending = async () =>
       (
         await db
           .select({
-            kind: pullRequestDispatches.carriedReview,
-            origin: pullRequestDispatches.carriedReviewOrigin,
-            label: pullRequestDispatches.carriedReviewLabel,
-            actor: pullRequestDispatches.carriedReviewActor,
-            holder: pullRequestDispatches.carriedReviewExecution,
+            kind: pullRequestDispatches.pendingKind,
+            actor: pullRequestDispatches.pendingActor,
+            requestedAt: pullRequestDispatches.pendingRequestedAt,
+            head: pullRequestDispatches.pendingHead,
           })
           .from(pullRequestDispatches)
           .where(
             and(eq(pullRequestDispatches.repo, "acme/shop"), eq(pullRequestDispatches.number, 5)),
           )
       )[0];
-    const review = { origin: "command", kind: "review", actor: "dev" } as const;
-    const full = { origin: "command", kind: "full_review", actor: "lead" } as const;
-    await store.advance("acme/shop", 5, T1, false);
-    expect(await store.holdRequest("acme/shop", 5, review, "arn:review")).toBe(true);
-    expect(await carried()).toEqual({ ...review, label: null, holder: "arn:review" });
-    // A full review replaces it; a plain review then never replaces the full review.
-    expect(await store.holdRequest("Acme/Shop", 5, full, "arn:full")).toBe(true);
-    expect(await store.holdRequest("acme/shop", 5, review, "arn:review-2")).toBe(false);
-    const held = {
-      kind: "full_review",
+    const review = { origin: "command", kind: "review", actor: "dev", requestedAt: T1 } as const;
+    const full = {
       origin: "command",
-      label: null,
+      kind: "full_review",
       actor: "lead",
-      holder: "arn:full",
-    };
-    expect(await carried()).toEqual(held);
-    // A start that didn't happen lets go only its own hold.
-    await store.releaseRequest("acme/shop", 5, "arn:review-2");
-    expect(await carried()).toEqual(held);
-    // Other events keep it; a close drops it, and nothing is held while closed.
+      requestedAt: T2,
+      head: "h",
+    } as const;
+    await store.advance("acme/shop", 5, T1, false);
+    await store.requestReview("acme/shop", 5, review);
+    expect(await pending()).toEqual({ kind: "review", actor: "dev", requestedAt: T1, head: null });
+    // A full review replaces it; a plain review then never replaces the full review.
+    await store.requestReview("Acme/Shop", 5, full);
+    await store.requestReview("acme/shop", 5, { ...review, requestedAt: T3 });
+    const held = { kind: "full_review", actor: "lead", requestedAt: T2, head: "h" };
+    expect(await pending()).toEqual(held);
+    // A plain review of a reviewed head drops only a plain review.
+    await store.dropPendingReview("acme/shop", 5, T3, "review");
+    expect(await pending()).toEqual(held);
+    // Other events keep it; a close drops it, and nothing is made pending while closed.
     await store.advance("acme/shop", 5, T2, false);
-    expect(await carried()).toEqual(held);
+    expect(await pending()).toEqual(held);
     expect((await store.latest("acme/shop", 5))?.eventAt).toEqual(T2);
     await store.advance("acme/shop", 5, T2, true);
-    const none = { kind: null, origin: null, label: null, actor: null, holder: null };
-    expect(await carried()).toEqual(none);
-    await store.holdRequest("acme/shop", 5, { origin: "command", kind: "review" }, "arn:late");
-    expect(await carried()).toEqual(none);
-    await store.advance("acme/shop", 5, T3, false);
-    await store.holdRequest("acme/shop", 5, review, "arn:again");
-    await store.releaseRequest("acme/shop", 5, "arn:again");
-    expect(await carried()).toEqual(none);
+    const none = { kind: null, actor: null, requestedAt: null, head: null };
+    expect(await pending()).toEqual(none);
+    await store.requestReview("acme/shop", 5, review);
+    expect(await pending()).toEqual(none);
   });
 
   it("lists a PR's executions until they're marked stopped; recording twice is a no-op", async () => {

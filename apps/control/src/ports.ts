@@ -233,17 +233,23 @@ export interface FindingStore {
 }
 
 /**
- * A review someone asked for that a run has taken (NIC-1204).
+ * A review someone asked for (NIC-1204).
  *
- * - `command` (`@lgtmoose review` or `full review`): the carried run is that request, with the
- *   asker's access (skipping the wait for CI, lifting the PR's spend caps) for that run only.
- * - `label` (the review label, `label`): the carried run is a label run, with a label run's
- *   privileges and its gate. The label must still be on the pull request, and `label_once`
+ * - `command` (`@lgtmoose review` or `full review`): a run that takes it on is that request, with
+ *   the asker's access (skipping the wait for CI, lifting the PR's spend caps) for that run only.
+ * - `label` (the review label, `label`): a run that takes it on is a label run, with a label
+ *   run's privileges and its gate. The label must still be on the pull request, and `label_once`
  *   still takes it off.
  */
-export type CarriedReview =
+export type ReviewRequest =
   | { origin: "command"; kind: "review" | "full_review"; actor?: string }
   | { origin: "label"; kind: "review"; label: string; actor?: string };
+
+/**
+ * The pull request's one pending request (NIC-1204): a review someone asked for that no run has
+ * done yet, when it was asked for (the event's time) and the head then.
+ */
+export type PendingReview = ReviewRequest & { requestedAt: Date; head?: string };
 
 /** `review_runs` and `pull_requests` in the database. */
 export interface RunStore {
@@ -375,47 +381,22 @@ export interface RunStore {
   /** `runId` is the review someone asked for, so it does not count as an automatic one. */
   noteRequestedRun(repo: string, number: number, runId: string): Promise<void>;
   /**
-   * The execution `executionArn` takes a review someone asked for (NIC-1204), and holds it until
-   * its run finishes: succeeded, covered by a run of the same kind or more, or failed. If a push
-   * supersedes it first, the pull request's next run carries the request (`carriedReview`) and
-   * takes it in turn. One compare-and-set (`rehold` in carried-review.ts): written only while the
-   * pull request is open, the execution's run is queued or running, and what's held is nothing,
-   * this execution's, or `heldBy`'s (the holder the caller read), so a late, superseded execution
-   * can't take it back from the one that carried it.
+   * Makes `request` the pull request's pending one (NIC-1204), if it's at least as strong as what's
+   * pending (`replaces` in pending-review.ts). One guarded statement; nothing while it's closed.
+   * The prepare step writes a review label's here, once the label's gate let it through.
    */
-  holdRequestedReview(
-    repo: string,
-    number: number,
-    request: CarriedReview,
-    executionArn: string,
-    heldBy?: string,
-  ): Promise<void>;
+  requestReview(repo: string, number: number, request: PendingReview): Promise<void>;
   /**
-   * A review someone asked for that no run has finished: the next run reviews as asked. None
-   * while the pull request is closed or paused.
+   * The pull request's pending request: the next run that reviews takes it on. None while the
+   * pull request is closed or paused. `succeedRun`, `coverRun` and `failRun` clear it when their
+   * run did as much (`clearCoveredReview` in pending-review.ts).
    */
-  carriedReview(
-    repo: string,
-    number: number,
-  ): Promise<(CarriedReview & { holder: string }) | undefined>;
+  pendingReview(repo: string, number: number): Promise<PendingReview | undefined>;
   /**
-   * The execution's run reviews the head now, whatever started it (NIC-1204): it takes over what's
-   * held, if it does what was asked (`full`: it's a full review, which does anything; otherwise
-   * only a plain review's request), so its finish releases it. Only from `heldBy`, the holder the
-   * caller read: one that took it since keeps it. Nothing while the PR is closed.
+   * Drops the pending request asked for at or before `upTo`: its label came off, or a spend cap
+   * answered it quietly. A newer one stays.
    */
-  takeOverRequestedReview(
-    repo: string,
-    number: number,
-    executionArn: string,
-    full: boolean,
-    heldBy: string,
-  ): Promise<void>;
-  /**
-   * The execution's run won't do what was asked (the trigger turned it away, or a spend cap
-   * stopped it quietly): the request is dropped, if this execution still holds it.
-   */
-  releaseRequestedReview(repo: string, number: number, executionArn: string): Promise<void>;
+  dropPendingReview(repo: string, number: number, upTo: Date): Promise<void>;
 }
 
 /** Step Functions task tokens, for the prepare step (`waitForTaskToken`). */

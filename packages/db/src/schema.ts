@@ -546,18 +546,26 @@ export const pullRequestDispatches = pgTable(
      */
     reviewRequestHead: text("review_request_head"),
     /**
-     * A review someone asked for that no run has finished yet (NIC-1204): its kind (`review` or
-     * `full_review`), where it came from (`command`, or `label` with the label's name), and who
-     * asked. A push that supersedes its run carries it: the next run of the pull request reviews
-     * as asked. Held by one execution at a time (`carried_review_execution`), from when the
-     * dispatcher accepts the request; released when that execution's run finishes or the trigger
-     * no longer lets it through, and dropped when the pull request closes.
+     * The pull request's one pending request for a review (NIC-1204): a review someone asked for
+     * that no run has done yet. Its kind (`review` or `full_review`), where it came from
+     * (`command`, or `label` with the label's name), who asked, when (the event's time) and the
+     * head then. It belongs to no run: the next run that reviews takes it on, and a run that
+     * finishes having done as much clears it (`pending-review.ts`); a failing one doesn't. A newer
+     * request replaces it only if it's at least as strong. Cleared when the pull request closes.
      */
-    carriedReview: text("carried_review"),
-    carriedReviewOrigin: text("carried_review_origin"),
-    carriedReviewLabel: text("carried_review_label"),
-    carriedReviewActor: text("carried_review_actor"),
-    carriedReviewExecution: text("carried_review_execution"),
+    pendingKind: text("pending_kind"),
+    pendingOrigin: text("pending_origin"),
+    pendingLabel: text("pending_label"),
+    pendingActor: text("pending_actor"),
+    pendingRequestedAt: timestamp("pending_requested_at", { withTimezone: true }),
+    pendingHead: text("pending_head"),
+    /**
+     * Runs of the pending request that failed at `pending_failed_head`: a failing run doesn't
+     * clear it, and the reconciler queues it again at most once per head after a failure, then
+     * drops it.
+     */
+    pendingFailures: integer("pending_failures").notNull().default(0),
+    pendingFailedHead: text("pending_failed_head"),
     /**
      * The run that fulfills a review someone asked for. It is not an automatic review. Other runs
      * that started after the count was reset still count.
