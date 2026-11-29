@@ -55,18 +55,20 @@ describe("settledFixClaims", () => {
   const claimedOn = (findingId: string, related: string[]) =>
     target(`F-${findingId}`, findingId, true, "src/a.ts", { related });
   const named = (id: string, reason: string) => ({ id, confirmed: false, reason });
-  // "Still there" counts when the finding's own file was read: src/a.ts was, src/skipped.ts not.
-  const counts = (entry: RecheckEntry) => entry.path !== "src/skipped.ts";
-  const none = { reraised: new Set<string>(), counts, fixCounts };
+  const none = { reraised: new Set<string>(), fixCounts };
 
   it("settles a claim the recheck found still there", () => {
     const targets = [claimedOn("f1", ["src/fix.ts"])];
     expect(settledFixClaims(targets, [verdict("F-f1", true)], none)).toEqual(["f1"]);
   });
 
-  it("keeps a claim found still there on a file the review didn't read", () => {
-    const targets = [target("F1", "f1", true, "src/skipped.ts", { related: ["src/fix.ts"] })];
-    expect(settledFixClaims(targets, [verdict("F1", true)], none)).toEqual([]);
+  it("settles one found still there though its own file wasn't read (generated, or old side)", () => {
+    const targets = [
+      target("F1", "f1", true, "src/skipped.ts", { related: ["src/fix.ts"] }),
+      target("F2", "f2", true, "src/a.ts", { related: ["src/fix.ts"], oldSide: true }),
+    ];
+    const verdicts = [verdict("F1", true), verdict("F2", true)];
+    expect(settledFixClaims(targets, verdicts, none)).toEqual(["f1", "f2"]);
   });
 
   it("settles one whose 'gone' verdict names a changed file the review could read", () => {
@@ -77,7 +79,7 @@ describe("settledFixClaims", () => {
 
   it("settles one a re-raise held open: the review says it's still there", () => {
     const targets = [claimedOn("f1", ["src/fix.ts"])];
-    const reraised = { reraised: new Set(["fp-f1"]), counts, fixCounts };
+    const reraised = { reraised: new Set(["fp-f1"]), fixCounts };
     expect(settledFixClaims(targets, [verdict("F-f1", false)], reraised)).toEqual(["f1"]);
   });
 
@@ -149,14 +151,18 @@ describe("checkedFixClaims (NIC-1201)", () => {
       target("F4", "f4", false),
     ];
     const verdicts = [verdict("F1", false), verdict("F2", true), verdict("F4", false)];
-    expect(checkedFixClaims(targets, verdicts, new Set(["f2"]), () => true)).toEqual(["f1"]);
+    expect(checkedFixClaims(targets, verdicts, new Set(["f2"]))).toEqual(["f1"]);
   });
 
-  it("leaves one whose verdict couldn't count unmarked (its file's batch failed)", () => {
-    const targets = [target("F1", "f1", true, "src/skipped.ts"), target("F2", "f2")];
-    const verdicts = [verdict("F1", false), verdict("F2", false)];
-    const counts = (entry: RecheckEntry) => entry.path !== "src/skipped.ts";
-    expect(checkedFixClaims(targets, verdicts, new Set(), counts)).toEqual(["f2"]);
+  it("marks a LEFT outdated claim the recheck answered, whatever its file", () => {
+    // An old-side claim: no place at head, never `outdated` on the entry.
+    const left = target("F1", "f1", true, "packages/api-types/src/generated.d.ts", {
+      oldSide: true,
+      related: ["packages/schemas/src/operations/day-part.ts"],
+    });
+    expect(checkedFixClaims([left], [verdict("F1", false)], new Set())).toEqual(["f1"]);
+    // No verdict (the batch failed): not marked, so the next run checks it.
+    expect(checkedFixClaims([left], [], new Set())).toEqual([]);
   });
 });
 
@@ -190,6 +196,8 @@ describe("a claim never makes closing harder (NIC-1201)", () => {
   it("still needs a named file when only another file changed, or it's protected", () => {
     expect(close({ related: ["src/b.ts"] })).toEqual([]);
     expect(close({ related: ["src/a.ts"], ruleCategory: "authz" })).toEqual([]);
+    // An old-side one: its removed code being gone is no fix, so a bare "gone" never closes it.
+    expect(close({ related: ["src/a.ts"], oldSide: true })).toEqual([]);
   });
 });
 

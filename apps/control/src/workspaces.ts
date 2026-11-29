@@ -41,7 +41,8 @@ export function globRegex(glob: string): RegExp {
     })
     .join("/")
     .replaceAll("\u0002/", "(?:[^/]+/)*")
-    .replaceAll("/\u0001", "(?:/[^/]+)*");
+    // A trailing `**` is at least one folder: `packages/**` isn't `packages` itself.
+    .replaceAll("/\u0001", "(?:/[^/]+)+");
   return new RegExp(`^${source}$`);
 }
 

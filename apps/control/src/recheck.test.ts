@@ -14,6 +14,7 @@ import {
   recheckReply,
   relativeImports,
   selectRechecks,
+  settledFixClaims,
   type RecheckEntry,
 } from "./recheck.js";
 
@@ -217,6 +218,7 @@ describe("recheckJob", () => {
     const diffs: string[] = [];
     const repo = {
       fetchCommits: async () => {},
+      hasCommits: async (shas: Iterable<string>) => new Set(shas),
       git: async (args: string[]) => {
         if (args[0] === "diff" && args.includes("--name-only")) {
           return args.some((arg) => arg.includes("..."))
@@ -334,6 +336,10 @@ describe("claimFixFiles (NIC-1201)", () => {
         "NOTICE",
       ]),
     ).toEqual(["requirements.txt", "constraints.txt", "CMakeLists.txt"]);
+    // Code files named like prose are code.
+    expect(
+      claimFixFiles("src/a.ts", ["src/Notice.tsx", "src/changes.ts", "pkg/license.go"]),
+    ).toEqual(["src/Notice.tsx", "src/changes.ts", "pkg/license.go"]);
   });
 });
 
@@ -424,6 +430,7 @@ describe("partake-app#282: findings on generated files, fixed in another package
     );
     return {
       fetchCommits: async () => {},
+      hasCommits: async (shas: Iterable<string>) => new Set(shas),
       readBlobs: async (shas: string[]) =>
         new Map(
           shas.flatMap((sha) => {
@@ -436,7 +443,13 @@ describe("partake-app#282: findings on generated files, fixed in another package
           if (args.some((arg) => arg.includes("..."))) return OWN.join("\n");
           return (args.includes(RAISED) ? changedSinceRaised : changedSinceLast).join("\n");
         }
-        if (args[0] === "diff") return `diff --git a/${args.at(-1)} b/${args.at(-1)}\n`;
+        if (args[0] === "diff") {
+          // Every diff but the fix is large: the generated pair and what a merge of main brought.
+          const path = args.at(-1) ?? "";
+          const body =
+            path === FIX ? "+  startTime: z.string().optional(),\n" : "+x\n".repeat(30_000);
+          return `diff --git a/${path} b/${path}\n${body}`;
+        }
         if (args[0] === "ls-tree") {
           return [...blobs].map(([sha, { path }]) => `100644 blob ${sha}\t${path}`).join("\0");
         }
@@ -452,8 +465,8 @@ describe("partake-app#282: findings on generated files, fixed in another package
           if (text === undefined) throw new Error("not found");
           return text;
         }
-        // Both findings' commit is in head's history.
-        if (args[0] === "merge-base") return "";
+        // Both findings' commit is in head's history: its merge base with anything is itself.
+        if (args[0] === "merge-base") return `${args[1]}\n`;
         throw new Error(`unexpected git ${args.join(" ")}`);
       },
     };
@@ -500,9 +513,51 @@ describe("partake-app#282: findings on generated files, fixed in another package
       index: 0,
       // The review at FIXED_AT read the schema file as it is at head.
       reviewedFiles: [{ path: FIX, blobSha: FIX_BLOB, baseBlobSha: undefined, depth: "full" }],
+      // As the base's package scripts make them (`basePathSkip`): both are codegen output.
+      skippedPath: (path) => path === GENERATED || path === SPEC,
       log: () => {},
     });
   const claim = (finding: FindingRecord) => ({ ...finding, fixClaimedAt: claimed });
+
+  it("shows the schema fix first, never the generated files, and main's merge last", async () => {
+    const merged = Array.from({ length: 5 }, (_, i) => `apps/web/src/from-main-${i}.ts`);
+    const recheck = await job(
+      [claim(onTypes), claim(onSpec)],
+      [...since, ...merged],
+      [...last, ...merged],
+    );
+    const prompt = recheck?.prompt ?? "";
+    expect(prompt).toContain(`diff --git a/${FIX} b/${FIX}`);
+    expect(prompt).toContain("startTime: z.string().optional()");
+    expect(prompt).not.toContain(`diff --git a/${GENERATED}`);
+    expect(prompt).not.toContain(`diff --git a/${SPEC}`);
+    expect(prompt).toContain("Its file is generated, so its diff isn't shown below");
+    // What only a merge of main changed is never where a claimed fix is named.
+    for (const target of recheck?.targets ?? []) {
+      expect(target.related?.some((path) => merged.includes(path))).toBe(false);
+    }
+  });
+
+  it("settles both claims on a 'still there' verdict, so they don't come first again", async () => {
+    const recheck = await job([claim(onTypes), claim(onSpec)], since, last);
+    const targets = recheck?.targets ?? [];
+    const fixCounts = claimFixCounts({
+      mode: "incremental",
+      reviewed: new Set(["README.md"]),
+      unreviewed: new Set(),
+    });
+    const stillThere = targets.map((target) => ({
+      id: target.id,
+      confirmed: true,
+      reason: "startTime is still required.",
+    }));
+    expect(settledFixClaims(targets, stillThere, { reraised: new Set(), fixCounts })).toEqual([
+      "4435809a",
+      "4d7098c6",
+    ]);
+    // Cleared, the next run sees them unclaimed: nothing related changed, so no recheck.
+    expect(await job([onTypes, onSpec], since, last)).toBeUndefined();
+  });
 
   // The push after the fix touched only the README: nothing related to either finding changed.
   const since = [SPEC, GENERATED, FIX, "README.md"];
@@ -601,7 +656,12 @@ describe("claimed findings (NIC-1201)", () => {
   const claimed = "2026-11-28T10:00:00.000Z";
 
   function fakeRepo(
-    options: { inHistory?: boolean; sinceRaised?: string[]; noBase?: boolean } = {},
+    options: {
+      /** false: force-pushed away (exit 1); "error": git fails (128); "missing": not fetched. */
+      inHistory?: boolean | "error" | "missing";
+      sinceRaised?: string[];
+      noBase?: boolean;
+    } = {},
   ) {
     const sinceRaised = options.sinceRaised ?? [ROUTE, HANDLER, UNRELATED, MERGED];
     const base: Record<string, string> = {
@@ -622,6 +682,8 @@ describe("claimed findings (NIC-1201)", () => {
     const calls: string[][] = [];
     const repo = {
       fetchCommits: async () => {},
+      hasCommits: async (shas: Iterable<string>) =>
+        new Set([...shas].filter((sha) => options.inHistory !== "missing" || sha !== RAISED)),
       readBlobs: async () => new Map(),
       git: async (args: string[]) => {
         calls.push(args);
@@ -640,12 +702,19 @@ describe("claimed findings (NIC-1201)", () => {
           if (text === undefined) throw new Error("not found");
           return text;
         }
-        if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
-          if (options.inHistory === false && args[2] === RAISED) throw new Error("not ancestor");
-          return "";
-        }
+        if (args[0] === "merge-base" && args[1] === "--is-ancestor") return "";
         if (args[0] === "merge-base") {
-          if (options.noBase === true) throw new Error("no merge base");
+          // In head's history: the commit itself; force-pushed away: exit 1, no output.
+          if (args[2] === HEAD && (args[1] === RAISED || args[1] === LAST)) {
+            if (options.inHistory === "error" && args[1] === RAISED) {
+              throw new Error("fatal: exit 128");
+            }
+            return options.inHistory === false ? "" : `${args[1]}\n`;
+          }
+          // The PR's merge base today.
+          if (args[2] === HEAD) return `${BASE}\n`;
+          // The base RAISED was raised against.
+          if (options.noBase === true) throw new Error("fatal: no merge base");
           return `${OLD_BASE}\n`;
         }
         throw new Error("unexpected");
@@ -745,6 +814,14 @@ describe("claimed findings (NIC-1201)", () => {
         reason: "the commit the finding was raised at isn't in head's history any more",
       },
     ]);
+  });
+
+  it("keeps a claim when git can't say (an error, or the commit isn't fetched)", async () => {
+    for (const inHistory of ["error", "missing"] as const) {
+      const dropped: { claims: unknown[]; reason: string }[] = [];
+      await run([removedCheck], { inHistory }, dropped);
+      expect(dropped).toEqual([]);
+    }
   });
 
   it("keeps the last-review heading when the diff starts at the last review", async () => {

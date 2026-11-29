@@ -39,6 +39,7 @@ import {
   readHeaders,
   readingDepth,
   scriptOutputMatcher,
+  skipClassifier,
   type Batch,
   type GeneratedAttribute,
   type Plan,
@@ -565,6 +566,40 @@ async function baseGitattributes(repo: Repo, baseSha: string): Promise<Generated
   if (blob === undefined) return parseGitattributes(undefined);
   const content = (await repo.readBlobs([blob])).get(blob);
   return parseGitattributes(content?.toString("utf8"));
+}
+
+/**
+ * Whether the review skips a path whatever its contents, by the base commit's rules (NIC-1201):
+ * the repo's `skip` and `include` globs, the default globs, `.gitattributes` and package script
+ * outputs. Not the header check, which needs the file. For the recheck, which leaves a skipped
+ * file's diff out of its prompt. Never fails: unreadable rules skip nothing.
+ */
+export async function basePathSkip(
+  repo: Repo,
+  baseSha: string,
+): Promise<(path: string) => boolean> {
+  try {
+    const config = await baseConfig(repo, baseSha);
+    const skipOf = skipClassifier(config.skip, {
+      include: config.include,
+      generatedAttribute: await baseGitattributes(repo, baseSha),
+      scriptOutput: await baseScriptOutputs(repo, baseSha),
+    });
+    return (path) =>
+      skipOf({
+        path,
+        status: "modified",
+        oldBlob: undefined,
+        newBlob: undefined,
+        submodule: false,
+        moved: false,
+        mechanical: false,
+        binary: false,
+        hunks: [],
+      }) !== undefined;
+  } catch {
+    return () => false;
+  }
 }
 
 /** The most `package.json` files read for script outputs; a bigger repo reads none. */

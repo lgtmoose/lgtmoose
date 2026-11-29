@@ -13,7 +13,8 @@ describe("globRegex", () => {
     expect(globRegex("packages/*").test("packages/schemas")).toBe(true);
     expect(globRegex("packages/*").test("packages/a/b")).toBe(false);
     expect(globRegex("packages/**").test("packages/a/b")).toBe(true);
-    expect(globRegex("packages/**").test("packages")).toBe(true);
+    // A trailing ** is at least one folder: never the parent itself (its package.json).
+    expect(globRegex("packages/**").test("packages")).toBe(false);
     expect(globRegex("**/fixtures/**").test("apps/web/fixtures/x")).toBe(true);
     expect(globRegex("./apps/*/").test("apps/web")).toBe(true);
     expect(globRegex("apps/web-*").test("apps/web-admin")).toBe(true);
@@ -75,6 +76,18 @@ describe("workspaceLayout", () => {
     expect(layout.packageOf("@acme/schemas/operations/day-part")).toBe("packages/schemas");
     expect(layout.packageOf("nested")).toBe("packages/nested");
     expect(layout.packageOf("zod")).toBeUndefined();
+  });
+
+  it("doesn't take the folder a trailing ** is under as a package", () => {
+    const deep = workspaceLayout(
+      ["packages/**"],
+      [
+        { dir: "packages", name: "packages-root" },
+        { dir: "packages/a", name: "a" },
+      ],
+    );
+    expect(deep.packageOf("packages-root")).toBeUndefined();
+    expect(deep.packageOf("a")).toBe("packages/a");
   });
 
   it("leaves out excluded folders and those no glob names", () => {

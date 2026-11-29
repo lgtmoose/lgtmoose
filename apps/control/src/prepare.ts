@@ -3,6 +3,7 @@ import { effectiveCaps, parseRepoConfigYaml, tierPrices, type Tier } from "@lgtm
 import { SKIP_LABEL, findingSchema } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import {
+  basePathSkip,
   batchInputSchema,
   prepareReview,
   runKeys,
@@ -766,13 +767,15 @@ export async function prepare(
         index: 0,
         mode,
         reviewedFiles: reviewed,
+        // What the review skips by the base's rules (NIC-1201): its diff isn't shown.
+        skippedPath: await basePathSkip(repo, pr.baseSha),
         // A fix claim that can never be checked (its commit was force-pushed away, NIC-1201) is
         // cleared, the reason logged, rather than taking a recheck slot on every run.
         dropClaims: async (claims, reason) => {
           const clear = deps.findings.clearFixClaims?.bind(deps.findings);
           if (clear === undefined) return;
           await clear(claims);
-          deps.log("fix claims cleared", {
+          deps.log("fix claims dropped: they can't be checked", {
             runId: run.runId,
             reason,
             findingIds: claims.map((claim) => claim.findingId),

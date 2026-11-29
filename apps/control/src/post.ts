@@ -585,16 +585,16 @@ async function planRecheck(
   }).filter((fix) =>
     fix.entry.fixClaimedAt === undefined ? counts(fix.entry) : claimCounts(fix.entry, fix.reason),
   );
+  // A claim settles, or is marked checked, on any verdict: its own file may be generated and
+  // skipped, or on the old side. Closing (above) keeps its stricter rules.
   const settledClaims = settledFixClaims(job.targets, verdicts, {
     reraised,
-    counts,
     fixCounts: claimCounts,
   });
   const checkedClaims = checkedFixClaims(
     job.targets,
     verdicts,
     new Set([...settledClaims, ...fixes.map((fix) => fix.entry.findingId)]),
-    counts,
   );
   return {
     writes: {

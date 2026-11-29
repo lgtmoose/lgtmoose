@@ -63,10 +63,10 @@ export interface RecheckTarget {
    */
   nameTheFix?: boolean;
   /**
-   * With `oldSide`: the base it was raised against can't be read, so its cited code isn't
-   * quoted. The prompt says so.
+   * Its file is one the review skips (generated, NIC-1201): its diff isn't shown, and the fix,
+   * if any, is in what it's generated from.
    */
-  oldSideUnquoted?: boolean;
+  fileSkipped?: boolean;
 }
 
 export interface RecheckPromptInput {
@@ -156,10 +156,18 @@ function renderTarget(target: RecheckTarget): string {
       "The cited line has been edited or deleted since. Find the code that replaced it at the latest commit, and check whether the problem is still there.",
     );
   }
+  // Whether the excerpt below is printed: only then is the code "quoted below".
+  const quoted = target.excerpt !== undefined && target.excerpt.lines.length > 0;
+  if (target.fileSkipped === true) {
+    parts.push(
+      "",
+      "Its file is generated, so its diff isn't shown below. A fix would be in what it is generated from.",
+    );
+  }
   if (target.oldSide === true) {
     parts.push(
       "",
-      `The cited line is on the old side of the diff: code the pull request removed or changed, so its line number is in the base's version of the file${target.oldSideUnquoted === true ? ". That version couldn't be read, so the code isn't quoted here" : ", quoted below"}. The finding is about what removing or changing that code did. That code being gone at the latest commit is not a fix: it is fixed only if what it did (a check, a guard, a behaviour) was put back somewhere, or another change made it unnecessary. Your reason must name, by its full repository path, the file that does that. Otherwise the problem is still there.`,
+      `The cited line is on the old side of the diff: code the pull request removed or changed, so its line number is in the base's version of the file${quoted ? ", quoted below" : ". That version couldn't be read, so the code isn't quoted here"}. The finding is about what removing or changing that code did. That code being gone at the latest commit is not a fix: it is fixed only if what it did (a check, a guard, a behaviour) was put back somewhere, or another change made it unnecessary. Your reason must name, by its full repository path, the file that does that. Otherwise the problem is still there.`,
     );
   }
   if (target.nameTheFix === true) {
