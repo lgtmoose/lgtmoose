@@ -100,6 +100,12 @@ export interface RunManifest {
    */
   blockers?: (FindingBlocker & { findingId: string })[];
   /**
+   * When prepare read the PR's findings, on the database's clock (NIC-1202): the run's reasons
+   * are stamped with it, and leave a finding marked fixed or given a reason since. Left out by
+   * runs before it: then the post step's own read time.
+   */
+  findingsReadAt?: string;
+  /**
    * The spend cap that kept batches from running (NIC-1079): which, the review batches it kept
    * (not dispatched), and what the summary says.
    */
@@ -783,6 +789,9 @@ export async function prepare(
       });
       return { job, blockers };
     };
+    // When this run read the findings its reasons come from (NIC-1202), before the first read:
+    // a finding marked fixed or given a reason after it keeps that.
+    const findingsReadAt = (await deps.findings.clock?.()) ?? new Date().toISOString();
     const firstBuild = canRecheck ? await recheckFor(full ? "full" : "incremental") : undefined;
     let rechecking = firstBuild?.job;
     // The reasons of the build that stands, and those its targets get should it not run.
@@ -1143,6 +1152,7 @@ export async function prepare(
         : {
             blockers: [...waiting].map(([findingId, blocker]) => ({ findingId, ...blocker })),
           }),
+      findingsReadAt,
       ...(cap === undefined
         ? {}
         : {

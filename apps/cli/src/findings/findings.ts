@@ -226,10 +226,15 @@ function formatText(
         ? ""
         : ` ${plainLine(finding.path)}${finding.line === undefined ? "" : `:${finding.line}`}`;
     // With a reason (NIC-1202), it says what a claim waits for; without, it waits for a recheck.
-    const claimed =
-      finding.fixClaimedAt === undefined || finding.blocker !== undefined
-        ? ""
-        : " (fixed: waiting for recheck)";
+    let claimed = "";
+    if (finding.fixClaimedAt !== undefined && finding.blocker === undefined) {
+      claimed = " (fixed: waiting for recheck)";
+    } else if (finding.fixClaimedAt !== undefined) {
+      claimed =
+        finding.fixClaimedBy === undefined
+          ? " (marked fixed)"
+          : ` (marked fixed by ${plainLine(finding.fixClaimedBy)})`;
+    }
     const head = `${plainLine(finding.id)}  ${finding.severity}${where}  ${plainLine(finding.title)}${claimed}`;
     if (finding.blocker === undefined) return head;
     const { why, unblock } = blockerText(finding.blocker);

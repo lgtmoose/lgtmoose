@@ -67,6 +67,19 @@ describe("blockerText", () => {
     expect(protectedOne.unblock).not.toContain("decline.blocking_by");
   });
 
+  it("says a fix the recheck saw wasn't applied when the run couldn't close it", () => {
+    const { why, unblock } = blockerText({ reason: "fix_not_applied" });
+    expect(why).toContain("couldn't close it");
+    expect(unblock).toContain("next review");
+  });
+
+  it("says a protected finding whose commit left the history can't close on a fix", () => {
+    const { why, unblock } = blockerText({ reason: "history_gone" });
+    expect(why).toContain("isn't in the pull request's history");
+    expect(unblock).toContain("other than the pull request's author");
+    expect(unblock).not.toContain("related file");
+  });
+
   it("falls back to the reason's own words for a detail it doesn't know", () => {
     expect(blockerText({ reason: "fix_not_named", detail: "something-new" })).toEqual(
       blockerText({ reason: "fix_not_named" }),

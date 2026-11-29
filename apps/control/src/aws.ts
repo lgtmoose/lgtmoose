@@ -635,8 +635,11 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
             ],
       );
     },
-    async setBlockers(pullRequestId, blockers, sha) {
-      // NIC-1202: one update per reason and detail, each by fingerprint, open or outdated only.
+    async setBlockers(pullRequestId, blockers, sha, asOf) {
+      // NIC-1202: one update per reason and detail, each by fingerprint, open or outdated only,
+      // stamped when the run read them. One marked fixed or given a reason since keeps what it
+      // has: the run never saw that.
+      const at = new Date(asOf);
       const groups = Map.groupBy(
         blockers,
         ({ blocker }) => `${blocker.reason}\u0000${blocker.detail ?? ""}`,
@@ -649,7 +652,7 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
             blocker: blocker.reason,
             blockerDetail: blocker.detail ?? null,
             blockerSha: sha,
-            blockerAt: now(),
+            blockerAt: at,
           })
           .where(
             and(
@@ -660,9 +663,17 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 findings.fingerprint,
                 group.map((entry) => entry.fingerprint),
               ),
+              sql`coalesce(${findings.fixClaimedAt} <= ${at}, true) and coalesce(${findings.blockerAt} <= ${at}, true)`,
             ),
           );
       }
+    },
+    async clock() {
+      const result = (await db.execute(sql`select now() as at`)) as unknown as {
+        rows: { at: unknown }[];
+      };
+      const at = result.rows[0]?.at;
+      return (at instanceof Date ? at : new Date(String(at))).toISOString();
     },
     async saveFindings(pullRequestId, runId, headSha, posted) {
       if (posted.length === 0) return;

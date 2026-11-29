@@ -20,6 +20,16 @@ export const BLOCKER_REASONS = [
   "fix_not_named",
   /** The recheck said it's fixed, but no review read the file that shows it as it is now. */
   "fix_not_reviewed",
+  /**
+   * The recheck said it's fixed and that counts, but this run couldn't close it: it no longer
+   * counted (the PR moved on), or another attempt of the run decided otherwise.
+   */
+  "fix_not_applied",
+  /**
+   * In a protected category, and the commit it was raised at isn't in head's history (a
+   * force-push or rebase): no change can be dated after it, so no fix closes it.
+   */
+  "history_gone",
   /** The recheck gave no verdict on it (it failed or timed out). */
   "recheck_failed",
   /** Not rechecked for another reason, in `detail`. */
@@ -141,6 +151,15 @@ const TEXT: Record<
           "Whoever has write access: mark it fixed (the dashboard, or `lgtmoose findings ack <id> fixed`); the next recheck closes it once it names the changed file that holds the fix.",
       },
     },
+  },
+  fix_not_applied: {
+    why: "The recheck says it's fixed, but this run couldn't close it: the pull request moved on during the run, or another attempt of it decided otherwise.",
+    unblock: NEXT_REVIEW,
+  },
+  history_gone: {
+    why: "It's in a protected category, and the commit it was raised at isn't in the pull request's history any more (a force-push or rebase), so no change can be dated after it and no fix closes it.",
+    unblock:
+      "A collaborator with write access, other than the pull request's author: decline it once the fix is in, or resolve its thread.",
   },
   recheck_failed: {
     why: "The recheck gave no verdict on it this run (it failed or timed out).",

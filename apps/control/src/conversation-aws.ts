@@ -312,9 +312,10 @@ export function drizzleConversationStore(
         .set({
           blocker: blocker.reason,
           blockerDetail: blocker.detail ?? null,
-          // No run's head: a person said this, between runs.
+          // No run's head: a person said this, between runs. On the database's clock, as a run's
+          // read time and a fix claim are, so a run that read the findings earlier leaves it.
           blockerSha: null,
-          blockerAt: now(),
+          blockerAt: sql`now()`,
         })
         .where(and(eq(findings.id, findingId), inArray(findings.status, ["open", "outdated"])));
     },

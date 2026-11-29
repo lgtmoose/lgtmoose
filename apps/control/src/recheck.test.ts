@@ -1066,6 +1066,51 @@ describe("claimed findings (NIC-1201)", () => {
       expect(capped.blockers).toEqual({ b1: { reason: "recheck_limit" } });
     });
 
+    it("checks a waited one against the merge base once a rebase took its commit", async () => {
+      const waited = { ...handlerFinding, blocker: { reason: "recheck_limit" as const } };
+      const { job, blockers } = await considered([waited], { inHistory: false });
+      expect(job?.targets.map((target) => target.findingId)).toEqual(["w1"]);
+      // The PR's own files related to it, from its merge base: the change it waited with.
+      expect(job?.targets[0]?.related).toEqual([ROUTE, HANDLER]);
+      expect(job?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
+      expect(blockers).toEqual({});
+      // A protected one can't be dated against the merge base: it says so, not "nothing changed".
+      const guarded = { ...waited, ruleCategory: "authz" };
+      expect((await considered([guarded], { inHistory: false })).blockers).toEqual({
+        w1: { reason: "history_gone" },
+      });
+    });
+
+    it("says a protected one on a full review can't close once its commit is gone", async () => {
+      const guard = record({
+        id: "p1",
+        fingerprint: "fp-p1",
+        ruleCategory: "authz",
+        path: ROUTE,
+        line: 2,
+        raisedAtSha: RAISED,
+      });
+      const job = await recheckJob({
+        repo: fakeRepo({ inHistory: false }).repo,
+        records: [guard],
+        skip: new Set(),
+        sinceSha: LAST,
+        headSha: HEAD,
+        baseSha: BASE,
+        index: 0,
+        mode: "full",
+        log: () => {},
+      });
+      expect(job?.targets).toMatchObject([{ findingId: "p1", related: [], historyGone: true }]);
+      // "Put the fix in a related file" could never help: no file counts for it.
+      const blockers = recheckBlockers(
+        { targets: job?.targets ?? [] },
+        [{ id: "F1", confirmed: false, reason: `Fixed in ${HANDLER}.` }],
+        { reraised: new Set(), closed: new Set(), skipped: new Set() },
+      );
+      expect(Object.fromEntries(blockers)).toEqual({ p1: { reason: "history_gone" } });
+    });
+
     it("says a protected claim waits for a head with its commit", async () => {
       expect((await considered([removedCheck], { inHistory: false })).blockers).toEqual({
         authz1: { reason: "claim_unverifiable", detail: "commit_not_in_history" },

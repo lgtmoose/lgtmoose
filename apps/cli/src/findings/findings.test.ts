@@ -104,6 +104,15 @@ describe("lgtmoose findings: why each is still open (NIC-1202)", () => {
     expect(text.stdout).toContain(`\n    Still open: ${why}`);
     expect(text.stdout).toContain("\n    Who can unblock it: Whoever can push");
     expect(text.stdout).not.toContain("waiting for recheck");
+    // Still says it was marked fixed, and by whom.
+    expect(text.stdout).toContain("Quantity drops the note (marked fixed)");
+    const by = deps({
+      reply: { body: { findings: [{ ...claimed, fixClaimedBy: "nick" }] } },
+    }).deps;
+    const named = await run(["findings", "acme/app#232", "--format", "text"], {
+      findingsDeps: async () => by,
+    });
+    expect(named.stdout).toContain("Quantity drops the note (marked fixed by nick)");
     const json = await run(["findings", "acme/app#232", "--format", "json"], {
       findingsDeps: async () => d,
     });

@@ -126,6 +126,11 @@ export const recheckEntrySchema = z.object({
    */
   claimHeldAt: z.string().optional(),
   claimHeldGone: z.boolean().optional(),
+  /**
+   * An unclaimed protected one on a full review whose commit isn't in head's history (NIC-1202):
+   * no file counts for its fix (`related` is empty), so no verdict closes it.
+   */
+  historyGone: z.boolean().optional(),
 });
 
 export type RecheckEntry = z.infer<typeof recheckEntrySchema>;
@@ -969,15 +974,38 @@ async function checkedRecheckJob(input: {
   // A file the review skips (generated, a lockfile, vendored) is never where a fix is named.
   const skipped = input.skipped ?? new Map<string, string>();
   const shown = (path: string) => !skipped.has(path);
-  // A waited one's related files changed since it was raised (NIC-1202): where its fix may be.
-  await readImports(open.filter(waitedOwn).map((record) => record.path));
-  await readImports(
-    [...new Set(open.filter(waitedOwn).flatMap(sinceRaised))].slice(0, MAX_IMPORT_FILES),
-  );
+  // A waited one whose commit isn't known to be in head's history (a rebase took it) is checked
+  // against the PR's merge base, as a claim is: everything the PR's own commits change. Not a
+  // protected or prompt-injection one: against the merge base, a file that already had the fix
+  // would look like one. That one can't close on a fix, and says so (NIC-1202).
+  const waitedBase = (record: FindingRecord) =>
+    waited(record) &&
+    record.raisedAtSha !== headSha &&
+    inHistory.get(record.raisedAtSha) !== true &&
+    theirs !== undefined &&
+    !strict(record);
+  for (const record of open) {
+    if (
+      waited(record) &&
+      record.raisedAtSha !== headSha &&
+      inHistory.get(record.raisedAtSha) !== true &&
+      strict(record)
+    ) {
+      note(record, { reason: "history_gone" });
+    }
+  }
+  // What changed since a waited one was raised (NIC-1202), or since the merge base for one whose
+  // commit is gone.
+  const waitedSince = (record: FindingRecord): readonly string[] => {
+    if (waitedOwn(record)) return sinceRaised(record);
+    return waitedBase(record) ? ownFirst([...(theirs ?? [])]) : [];
+  };
+  // Its related files among them: where its fix may be.
+  const waitedAt = open.filter((record) => waitedOwn(record) || waitedBase(record));
+  await readImports(waitedAt.map((record) => record.path));
+  await readImports([...new Set(waitedAt.flatMap(waitedSince))].slice(0, MAX_IMPORT_FILES));
   const waitedFiles = (record: FindingRecord) =>
-    waitedOwn(record)
-      ? sinceRaised(record).filter((path) => related(record.path, path) && shown(path))
-      : [];
+    waitedSince(record).filter((path) => related(record.path, path) && shown(path));
   // A protected or prompt-injection one whose commit isn't in head's history gets none: against
   // the merge base, a file that already had the fix would look like one, as for an unclaimed one.
   const claimFiles = (record: FindingRecord) => {
@@ -1092,7 +1120,18 @@ async function checkedRecheckJob(input: {
   }
   // One the limit kept out last run (NIC-1202) gets its own diff too, from where it was raised,
   // when that holds a related change: the change it waited with may predate the last review.
-  for (const record of selected.filter(waitedToCheck)) claimFrom.set(record.id, record.raisedAtSha);
+  // One whose commit a rebase took starts at the merge base; when that can't be read, it has no
+  // section, and goes by the main diff.
+  const waitedFromBase = new Set<string>();
+  for (const record of selected.filter(waitedToCheck)) {
+    const from = waitedBase(record) ? await todaysMergeBase() : record.raisedAtSha;
+    if (from === undefined) continue;
+    claimFrom.set(record.id, from);
+    if (waitedBase(record)) waitedFromBase.add(record.id);
+  }
+  // Checked against the merge base: a claim whose commit isn't in head's history, or a waited one.
+  const fromBase = (record: FindingRecord) =>
+    fromMergeBase.has(record.id) || waitedFromBase.has(record.id);
   // A claim with no commit to start its diff from (its merge base can't be read) isn't checked
   // this run: shown no diff, nothing could close it fairly. It stays, unmarked, for a run that can.
   const chosen = selected.filter((record) => !claimed(record) || claimFrom.has(record.id));
@@ -1125,13 +1164,21 @@ async function checkedRecheckJob(input: {
   // fix in any of the PR's own files changed since it was raised (or, when that commit is gone,
   // that the PR changes), related or not unless it's protected: the verdict must name it
   // (`fixedByRecheck`).
+  // Unclaimed protected ones on a full review whose commit isn't in head's history: no file
+  // counts for their fix, so their reason says that, not "name the fix" (NIC-1202).
+  const historyGone = (record: FindingRecord) =>
+    !claimed(record) &&
+    !waitedChosen.includes(record) &&
+    picked !== undefined &&
+    inHistory.get(record.raisedAtSha) !== true &&
+    isProtectedCategory(record.ruleCategory);
   const relatedOf = (record: FindingRecord) => {
     if (claimed(record)) return claimFiles(record);
     if (waitedChosen.includes(record)) return waitedFiles(record);
     let from: readonly string[] = changed;
     if (picked !== undefined && inHistory.get(record.raisedAtSha) === true) {
       from = sinceRaised(record);
-    } else if (picked !== undefined && isProtectedCategory(record.ruleCategory)) {
+    } else if (historyGone(record)) {
       input.log("protected finding can't close on this run: its commit isn't in head's history", {
         findingId: record.id,
         raisedAtSha: record.raisedAtSha,
@@ -1193,7 +1240,7 @@ async function checkedRecheckJob(input: {
     const from = claimFrom.get(record.id);
     if (from === undefined) continue;
     const section = inMain(from) ? "main" : from;
-    if (sinceRaised(record).includes(record.path)) want(section, record.path, 0);
+    if (waitedSince(record).includes(record.path)) want(section, record.path, 0);
     for (const path of waitedFiles(record)) want(section, path, 1);
   }
   const order = wanted.map((w, i) => ({ ...w, i })).sort((a, b) => a.rank - b.rank || a.i - b.i);
@@ -1296,6 +1343,7 @@ async function checkedRecheckJob(input: {
           ? {}
           : { githubCommentId: record.githubCommentId }),
         related,
+        ...(historyGone(record) ? { historyGone: true } : {}),
         ...(lineGone(record, lines) && record.side === "RIGHT" ? { outdated: true } : {}),
         ...(record.fixClaimedAt === undefined ? {} : { fixClaimedAt: record.fixClaimedAt }),
         ...(reviewedBefore.length === 0 ? {} : { reviewedBefore }),
@@ -1339,8 +1387,8 @@ async function checkedRecheckJob(input: {
   });
   type Sectioned = (typeof sectioned)[number];
   const groupOf = ({ record, from }: Sectioned) =>
-    `${from} ${fromMergeBase.has(record.id) ? "base" : "raised"}`;
-  const folded = ({ record, from }: Sectioned) => inMain(from) && !fromMergeBase.has(record.id);
+    `${from} ${fromBase(record) ? "base" : "raised"}`;
+  const folded = ({ record, from }: Sectioned) => inMain(from) && !fromBase(record);
   const claimsInMain = sectioned.filter(folded).map(({ id }) => id);
   const groups = [
     ...new Map(
@@ -1350,7 +1398,7 @@ async function checkedRecheckJob(input: {
   const claimDiffs = groups.map((first) => {
     const { from } = first;
     const members = sectioned.filter((claim) => groupOf(claim) === groupOf(first));
-    const base = fromMergeBase.has(first.record.id);
+    const base = fromBase(first.record);
     return {
       sinceSha: from,
       ids: members.map(({ id }) => id),
@@ -1737,6 +1785,8 @@ function goneButOpen(
 ): FindingBlocker {
   const named = namesRelatedFile(reason, entry.related ?? []);
   const claim = entry.fixClaimedAt !== undefined;
+  // No file counts for its fix: naming one couldn't help.
+  if (entry.historyGone === true) return { reason: "history_gone" };
   if (claim && entry.historyUnread === true && !named) {
     return { reason: "claim_unverifiable", detail: "history_unread" };
   }

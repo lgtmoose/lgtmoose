@@ -654,6 +654,7 @@ describe("drizzleFindingStore", () => {
         { fingerprint: "fpb:b", blocker: { reason: "recheck_limit" } },
       ],
       sha("2"),
+      new Date().toISOString(),
     );
     expect(await findingStore.trackedFindings(run.pullRequestId)).toMatchObject([
       { fingerprint: "fpb:a", blocker: { reason: "fix_not_named", detail: "claim" } },
@@ -677,9 +678,55 @@ describe("drizzleFindingStore", () => {
       run.pullRequestId,
       [{ fingerprint: "fpb:a", blocker: { reason: "still_present" } }],
       sha("3"),
+      new Date().toISOString(),
     );
     const [again] = await findingStore.trackedFindings(run.pullRequestId);
     expect(again?.blocker).toEqual({ reason: "still_present" });
+  });
+
+  it("stamps a run's reasons with when it read the findings, and leaves newer answers", async () => {
+    const run = await start("arn:exec:findings:blocker-at", 1203);
+    await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+      { finding: finding("Plain"), fingerprint: "fpt:plain" },
+      { finding: finding("Claimed"), fingerprint: "fpt:claimed" },
+      { finding: finding("Held"), fingerprint: "fpt:held" },
+    ]);
+    // The run read them at `readAt`, by the database's clock.
+    const readAt = await findingStore.clock?.();
+    if (readAt === undefined) throw new Error("no clock");
+    const after = new Date(new Date(readAt).getTime() + 60_000);
+    // Meanwhile someone marked one fixed, and `ignore` recorded another's reason.
+    await db
+      .update(findings)
+      .set({ fixClaimedAt: after })
+      .where(eq(findings.fingerprint, "fpt:claimed"));
+    await db
+      .update(findings)
+      .set({ blocker: "needs_other_decline", blockerDetail: "blocking", blockerAt: after })
+      .where(eq(findings.fingerprint, "fpt:held"));
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      ["fpt:plain", "fpt:claimed", "fpt:held"].map((fingerprint) => ({
+        fingerprint,
+        blocker: { reason: "no_related_change" as const },
+      })),
+      sha("2"),
+      readAt,
+    );
+    const rows = await db
+      .select({
+        fingerprint: findings.fingerprint,
+        blocker: findings.blocker,
+        at: findings.blockerAt,
+      })
+      .from(findings)
+      .where(eq(findings.pullRequestId, run.pullRequestId))
+      .orderBy(findings.fingerprint);
+    expect(rows).toEqual([
+      { fingerprint: "fpt:claimed", blocker: null, at: null },
+      { fingerprint: "fpt:held", blocker: "needs_other_decline", at: after },
+      { fingerprint: "fpt:plain", blocker: "no_related_change", at: new Date(readAt) },
+    ]);
   });
 
   it("keeps the comment ID and never lowers severity when a finding is saved again", async () => {

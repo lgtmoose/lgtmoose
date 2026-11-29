@@ -238,14 +238,21 @@ export interface FindingStore {
   /**
    * Records why each of the PR's open or outdated findings can't close yet (NIC-1202), by
    * fingerprint, as the run at `sha` saw it: what the summary, `lgtmoose findings` and the
-   * dashboard show. A finding closed meanwhile is left as it is. Optional: without it, none is
-   * recorded.
+   * dashboard show. Stamped `asOf`, when the run read the findings (`clock`): a finding closed,
+   * marked fixed, or given a reason (a held `ignore`) after that is left as it is. Optional:
+   * without it, none is recorded.
    */
   setBlockers?(
     pullRequestId: string,
     blockers: readonly { fingerprint: string; blocker: FindingBlocker }[],
     sha: string,
+    asOf: string,
   ): Promise<void>;
+  /**
+   * The database's time now, as an ISO time (NIC-1202): what a run's reasons are stamped with,
+   * on the clock fix claims are stamped with. Optional: without it, the control task's clock.
+   */
+  clock?(): Promise<string>;
   /** Records that we replied on a finding's thread (`replied` or `dispute_answered`). */
   recordReply?(
     findingId: string,
