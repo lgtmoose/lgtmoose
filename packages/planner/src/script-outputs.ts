@@ -35,7 +35,10 @@ const DASH_O_PROGRAMS = new Set([
 ]);
 
 /** Runners that start the program named after them: `npx x`, `pnpm exec x`, `yarn x`. */
-const RUNNERS = new Set(["npx", "pnpx", "bunx", "yarn", "exec", "dlx", "x", "pnpm", "bun", "npm"]);
+const RUNNERS = new Set(["npx", "pnpx", "bunx", "yarn", "pnpm", "bun", "npm"]);
+
+/** Subcommands that run a program, counted only right after a runner: `npm exec`, `bun x`. */
+const RUN_SUBCOMMANDS = new Set(["exec", "dlx", "x"]);
 
 /**
  * Each runner's flags that take the next word as a value (`pnpm --filter api exec x`). Per
@@ -45,7 +48,7 @@ const RUNNER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   npm: new Set(["-w", "--workspace", "--prefix", "-p", "--package"]),
   pnpm: new Set(["--filter", "-F", "-C", "--dir", "--package"]),
   yarn: new Set(["--cwd", "-p", "--package"]),
-  bun: new Set(["--cwd", "--filter"]),
+  bun: new Set(["--cwd", "--filter", "-p", "--package"]),
   npx: new Set(["-p", "--package"]),
   bunx: new Set(["-p", "--package"]),
   pnpx: new Set(["-p", "--package"]),
@@ -59,8 +62,9 @@ const ENV_WRAPPERS = new Set(["env", "cross-env", "dotenv", "dotenv-cli"]);
  * their flags, by its base name without a version (`openapi-typescript@7`, `@scope/cli@1`).
  */
 export function programOf(parts: readonly string[]): string | undefined {
-  // The runner whose flags come next, if any.
+  // The runner whose flags come next, if any, and whether its subcommand may come next.
   let runner: string | undefined;
+  let subcommandNext = false;
   for (let i = 0; i < parts.length; i++) {
     const word = parts[i] as string;
     if (runner !== undefined && RUNNER_VALUE_FLAGS[runner]?.has(word) === true) {
@@ -69,10 +73,16 @@ export function programOf(parts: readonly string[]): string | undefined {
     }
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) || word.startsWith("-")) continue;
     if (RUNNERS.has(word)) {
-      // `pnpm exec`, `npm exec`: the runner whose flags still count is the first.
-      if (runner === undefined || RUNNER_VALUE_FLAGS[word] !== undefined) runner = word;
+      runner = word;
+      subcommandNext = true;
       continue;
     }
+    // `npm exec`, `bun x`, `pnpm dlx`: only right after a runner, so a program named `x` counts.
+    if (subcommandNext && RUN_SUBCOMMANDS.has(word)) {
+      subcommandNext = false;
+      continue;
+    }
+    subcommandNext = false;
     if (ENV_WRAPPERS.has(word)) {
       // `dotenv -e .env -- cmd`: the program follows `--` when there is one.
       const end = parts.indexOf("--", i + 1);

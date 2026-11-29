@@ -621,16 +621,32 @@ export async function recheckJob(input: {
   // The commits the findings were raised at: for their order, the code they cited, whether their
   // line is still there and, on a full review, where the change is measured from.
   const trackedShas = [...new Set(tracked.map((record) => record.raisedAtSha))];
-  // A commit that isn't here after its fetch failed is unread, not gone (NIC-1201). After a
-  // batch failure each is fetched on its own, so only those that failed count.
+  // A commit that isn't here after its fetch failed is unread, not gone (NIC-1201). The fetch
+  // already tolerates commits that are gone, so a failure is the network, auth, or a SHA it
+  // refused. Only for that last are the commits fetched one by one, so the bad one alone counts;
+  // on any other error (or at the first while retrying) every one left counts as unread.
   const fetchFailedFor = new Set<string>();
+  const badSha = (error: unknown) =>
+    error instanceof Error && /Not a full commit SHA/.test(error.message);
   try {
     await repo.fetchCommits(trackedShas);
-  } catch {
-    for (const sha of trackedShas) {
-      // An excerpt that can't be read is left out; the recheck opens the file at head.
-      await repo.fetchCommits([sha]).catch(() => fetchFailedFor.add(sha));
+  } catch (error) {
+    if (badSha(error)) {
+      for (const [i, sha] of trackedShas.entries()) {
+        try {
+          await repo.fetchCommits([sha]);
+        } catch (retry) {
+          fetchFailedFor.add(sha);
+          if (!badSha(retry)) {
+            for (const rest of trackedShas.slice(i + 1)) fetchFailedFor.add(rest);
+            break;
+          }
+        }
+      }
+    } else {
+      for (const sha of trackedShas) fetchFailedFor.add(sha);
     }
+    // An excerpt that can't be read is left out; the recheck opens the file at head.
   }
   // The PR's own changed files (from its merge base): to put first, and those head has, which
   // are the only ones a review reads.
@@ -756,7 +772,8 @@ export async function recheckJob(input: {
       ? [...paths]
       : [...paths.filter((path) => theirs.has(path)), ...paths.filter((path) => !theirs.has(path))];
   const changedSince = async (sha: string) => {
-    await repo.fetchCommits([sha]);
+    // Not again for one whose fetch already failed; a failure here leaves the diff to say.
+    if (!fetchFailedFor.has(sha)) await repo.fetchCommits([sha]).catch(() => undefined);
     return ownFirst(names(await repo.git(["diff", "--name-only", "--no-renames", sha, headSha])));
   };
   // The repository's workspace packages at head (NIC-1201): a bare import of one relates files.
@@ -871,11 +888,10 @@ export async function recheckJob(input: {
   // Imports at head, of the findings' files and the changed ones.
   await readImports(open.map((record) => record.path));
   await readImports(changed.slice(0, MAX_IMPORT_FILES));
-  const chosen =
+  const selected =
     picked ??
     selectRechecks(open, changed, imports, limit, raisedAt, lines, { layout, claimFiles });
-  if (chosen.length === 0) return undefined;
-  const claimedChosen = chosen.filter(claimed);
+  if (selected.length === 0) return undefined;
   // The PR's merge base today: for old-side excerpts, and for claimed findings checked against it.
   let mergeBase: Promise<string | undefined> | undefined;
   const todaysMergeBase = () => {
@@ -892,10 +908,20 @@ export async function recheckJob(input: {
   // merge base when that isn't in head's history. Unclaimed findings keep the main diff, from
   // the last review (or, on a full review, the oldest chosen finding's commit).
   const claimFrom = new Map<string, string>();
-  for (const record of claimedChosen) {
+  for (const record of selected.filter(claimed)) {
     const from = fromMergeBase.has(record.id) ? await todaysMergeBase() : record.raisedAtSha;
     if (from !== undefined) claimFrom.set(record.id, from);
   }
+  // A claim with no commit to start its diff from (its merge base can't be read) isn't checked
+  // this run: shown no diff, nothing could close it fairly. It stays, unmarked, for a run that can.
+  const chosen = selected.filter((record) => !claimed(record) || claimFrom.has(record.id));
+  if (chosen.length < selected.length) {
+    input.log("fix claims wait: the merge base their diff starts at can't be read", {
+      findingIds: selected.filter((record) => !chosen.includes(record)).map((r) => r.id),
+    });
+  }
+  if (chosen.length === 0) return undefined;
+  const claimedChosen = chosen.filter(claimed);
   const sinceSha = changedFrom ?? claimFrom.values().next().value;
   if (sinceSha === undefined) {
     input.log("findings not rechecked: no commit to measure the change from", { mode });

@@ -127,6 +127,11 @@ describe("programOf (NIC-1201)", () => {
     expect(programOf(["pnpm", "--package", "quicktype", "dlx", "quicktype"])).toBe("quicktype");
     expect(programOf(["bun", "x", "openapi-typescript", "a.json"])).toBe("openapi-typescript");
     expect(programOf(["npm", "x", "curl"])).toBe("curl");
+    // A program named like a subcommand, with no runner before it.
+    expect(programOf(["x", "-o", "a.json"])).toBe("x");
+    expect(programOf(["bun", "-p", "openapi-typescript", "x", "openapi-typescript"])).toBe(
+      "openapi-typescript",
+    );
     expect(programOf(["yarn", "dlx", "-p", "@redocly/cli", "redocly"])).toBe("redocly");
     expect(programOf(["yarn", "dlx", "--package", "@redocly/cli", "redocly"])).toBe("redocly");
     // pnpm's -w is --workspace-root, a switch: what follows is the program.

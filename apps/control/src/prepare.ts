@@ -840,6 +840,9 @@ export async function prepare(
         prepared.plan.skipped.map((entry) => [entry.file.path, entry.reason]),
       );
       const again = await recheckFor(rechecking.mode ?? "incremental", { skipped });
+      // The second build reads history again; should it come out differently in anything that
+      // decides how a claim is judged (git answered otherwise, a claim was made meanwhile), the
+      // first build stands, which is always safe: only its prompt shows the skipped files.
       const key = (job: RecheckJob | undefined) =>
         JSON.stringify(
           job?.targets.map((target) => [
@@ -847,6 +850,8 @@ export async function prepare(
             target.fixClaimedAt,
             target.claimHeldAt,
             target.claimHeldGone,
+            target.fromMergeBase,
+            target.historyUnread,
           ]),
         );
       if (again !== undefined && key(again) === key(rechecking)) rechecking = again;

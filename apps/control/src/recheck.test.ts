@@ -776,6 +776,8 @@ describe("claimed findings (NIC-1201)", () => {
       fetchFails?: boolean;
       /** The PR's merge base with head can't be read. */
       mergeBaseFails?: boolean;
+      /** Every fetch fails as a network error would. */
+      fetchNetworkError?: boolean;
     } = {},
   ) {
     const sinceRaised = options.sinceRaised ?? [ROUTE, HANDLER, UNRELATED, MERGED];
@@ -797,6 +799,10 @@ describe("claimed findings (NIC-1201)", () => {
     const calls: string[][] = [];
     const repo = {
       fetchCommits: async (shas: readonly string[]) => {
+        calls.push(["fetch", ...shas]);
+        if (options.fetchNetworkError === true) {
+          throw new Error("fatal: unable to access: Could not resolve host: github.com");
+        }
         if (options.fetchFails === true && shas.includes(RAISED)) {
           throw new Error("fatal: could not fetch");
         }
@@ -1101,6 +1107,26 @@ describe("claimed findings (NIC-1201)", () => {
     const prompt = recheck?.prompt ?? "";
     expect(prompt).not.toContain("undefined");
     expect(prompt).not.toContain("from its merge base");
+    // Unread this run: not a target, so nothing can close it on a diff it wasn't shown.
+    expect(recheck?.targets.map((target) => target.findingId)).toEqual(["u1"]);
+  });
+
+  it("doesn't retry fetches one by one after a network failure", async () => {
+    const { repo, calls } = fakeRepo({ fetchNetworkError: true });
+    const others = ["6", "7", "8"].map((digit, i) =>
+      record({ id: `n${i}`, path: UNRELATED, line: 1, raisedAtSha: digit.repeat(40) }),
+    );
+    await recheckJob({
+      repo,
+      records: [rightClaim, ...others],
+      skip: new Set(),
+      sinceSha: LAST,
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      log: () => {},
+    });
+    expect(calls.filter((args) => args[0] === "fetch").length).toBeLessThanOrEqual(2);
   });
 
   it("counts a commit that only failed to fetch as unread, not gone", async () => {
