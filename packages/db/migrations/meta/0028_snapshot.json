@@ -1,5 +1,5 @@
 {
-  "id": "0c1d9b47-351d-4d26-b5c9-dde2b5fd9a8e",
+  "id": "a5006970-f879-4172-9031-a8e42185107d",
   "prevId": "50bff3a6-bbfe-4526-b79a-14b99c4d2136",
   "version": "7",
   "dialect": "postgresql",
@@ -2296,6 +2296,18 @@
         "event_at": {
           "name": "event_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "carried_requested_at": {
+          "name": "carried_requested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "carried_kind": {
+          "name": "carried_kind",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

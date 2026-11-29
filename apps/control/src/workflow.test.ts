@@ -19,7 +19,7 @@ import {
 import { GitHubError, ShadowPoster, type MarkedReview, type Poster } from "@lgtmoose/poster";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tarArchive } from "./aws.js";
-import { replaces, strength } from "./pending-review.js";
+import { strength } from "./pending-review.js";
 import { GraphQlError, type ReviewThread } from "./threads.js";
 import type {
   ArtifactStore,
@@ -161,6 +161,8 @@ interface Run extends RunRecord {
   coverResult?: Parameters<RunStore["coverRun"]>[1];
   /** Its event's time, as the job gave it. */
   eventAt?: Date;
+  /** The pending request it took on (NIC-1204). */
+  carries?: PendingReview;
 }
 
 /** Run IDs in the order runs start: RUN_ID first. */
@@ -344,22 +346,15 @@ function memoryRuns(): RunStore & {
     async forgetRequestedReview() {
       pause.head = undefined;
     },
-    async requestReview(_repo, _number, request) {
-      const before = pause.pending;
-      if (!replaces(before, request)) return;
-      const later =
-        before !== undefined &&
-        strength(before.kind) === strength(request.kind) &&
-        before.requestedAt > request.requestedAt;
-      pause.pending = later ? { ...request, requestedAt: before.requestedAt } : request;
-    },
     async pendingReview() {
       return pause.paused ? undefined : pause.pending;
     },
-    async dropPendingReview(_repo, _number, upTo) {
-      if (pause.pending !== undefined && pause.pending.requestedAt <= upTo) {
-        pause.pending = undefined;
-      }
+    async dropPendingReview(_repo, _number, requestedAt) {
+      if (pause.pending?.requestedAt.getTime() === requestedAt.getTime()) pause.pending = undefined;
+    },
+    async carryPendingReview(runId, pending) {
+      const run = runs.get(runId);
+      if (run !== undefined) run.carries = pending;
     },
     async noteRequestedRun(_repo, _number, runId) {
       pause.noted.push(runId);
@@ -1166,6 +1161,60 @@ describe("prepare", () => {
         await prepare(h.deps, push, EXECUTION, SETTINGS);
         await h.runs.failRun(EXECUTION, "States.TaskFailed");
         expect(h.runs.pause.pending).toEqual(command);
+      });
+
+      it("records the request a run takes on, so a failure counts against it", async () => {
+        const h = reviewedBefore();
+        h.runs.pause.pending = full;
+        await prepare(h.deps, push, EXECUTION, SETTINGS);
+        expect(nthRun(h, 0)?.carries).toEqual(full);
+      });
+
+      it("drops only the request a quietly capped run took on", async () => {
+        const capped = () => {
+          const h = reviewedBefore();
+          h.deps.spend = {
+            store: memorySpend({ monthUsd: 100 }, "monthly").store,
+            budgets: budgetsSchema.parse({ monthlyUsd: 10 }),
+          };
+          return h;
+        };
+        const asked = { ...command, actor: "dev" };
+        const taken = capped();
+        taken.runs.pause.pending = asked;
+        expect(await prepare(taken.deps, push, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: true,
+        });
+        expect(taken.logs).toContain("spend capped, nothing new to post");
+        expect(taken.runs.pause.pending).toBeUndefined();
+
+        // A full review recorded while the capped run prepares is another request: it stays.
+        const later = capped();
+        later.runs.pause.pending = asked;
+        const read = later.runs.pendingReview.bind(later.runs);
+        later.runs.pendingReview = async (repo, number) => {
+          const pending = await read(repo, number);
+          later.runs.pause.pending = { ...full, requestedAt: at(5) };
+          return pending;
+        };
+        await prepare(later.deps, push, EXECUTION, SETTINGS);
+        expect(later.logs).toContain("spend capped, nothing new to post");
+        expect(later.runs.pause.pending).toMatchObject({ kind: "full_review", requestedAt: at(5) });
+      });
+
+      it("drops a review label's request its label run's gate turns away: trigger: command", async () => {
+        const h = reviewedBefore("review:\n  trigger: command\n", ["lgtmoose:review"]);
+        h.runs.pause.pending = label;
+        const labeled = {
+          ...push,
+          kind: "pr_labeled" as const,
+          label: "lgtmoose:review",
+          actor: "lead",
+        };
+        expect(await prepare(h.deps, labeled, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: true,
+        });
+        expect(h.runs.pause.pending).toBeUndefined();
       });
 
       it("still starts nothing for a plain push under on_push: manual", async () => {

@@ -1,6 +1,7 @@
 import { parseRepoConfig, type RepoConfig } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
 import { describe, expect, it } from "vitest";
+import { backstopDeliveryId, executionName } from "./dispatch.js";
 import {
   labelDrifted,
   metricsLine,
@@ -475,7 +476,7 @@ describe("reconcile", () => {
     const requestedAt = new Date("2026-11-14T09:00:00Z");
     const iso = requestedAt.toISOString();
     const idFor = (kind: string, failures: number) =>
-      reconcileDeliveryId(`acme/shop#7@${HEAD}:pending:${kind}:${iso}:${failures}`);
+      backstopDeliveryId(`acme/shop#7@${HEAD}:pending:${kind}:${iso}:${failures}`);
     function stale(pending: StalePendingReview) {
       const { deps, sent } = setup({ records: new Map([[7, recorded()]]) });
       const asked: { before?: Date } = {};
@@ -551,6 +552,47 @@ describe("reconcile", () => {
         pendingReviewsDropped: 1,
       });
       expect(twice.dropped).toEqual([requestedAt]);
+    });
+
+    it("counts a failure of its job's execution before it had a run, and won't queue it forever", async () => {
+      const full = {
+        origin: "command",
+        kind: "full_review",
+        actor: "lead",
+        requestedAt,
+        failures: 0,
+      } as const;
+      const counted: string[] = [];
+      const sweep = (pending: StalePendingReview, statuses: Record<string, string>) => {
+        const run = stale(pending);
+        run.deps.store.recordPendingFailure = async (_repo, _number, _at, head) => {
+          counted.push(head);
+        };
+        run.deps.executionStatus = async (name) => statuses[name];
+        return run;
+      };
+      const nameFor = (failures: number) =>
+        executionName("acme/shop", 7, HEAD, idFor("full_review", failures));
+      // Its first job's execution failed in prepare, before it had a run: counted, queued once more.
+      const first = sweep(full, { [nameFor(0)]: "FAILED" });
+      expect(await reconcile(first.deps)).toMatchObject({ pendingReviewsQueued: 1 });
+      expect(counted).toEqual([HEAD]);
+      expect(first.sent.some((entry) => entry.job.deliveryId === idFor("full_review", 1))).toBe(
+        true,
+      );
+      // That one timed out too: counted, and dropped instead of queued again.
+      const second = sweep(
+        { ...full, failures: 1, failedHead: HEAD },
+        { [nameFor(1)]: "TIMED_OUT" },
+      );
+      expect(await reconcile(second.deps)).toMatchObject({
+        pendingReviewsQueued: 0,
+        pendingReviewsDropped: 1,
+      });
+      expect(second.dropped).toEqual([requestedAt]);
+      // One still running is left to finish.
+      const running = sweep(full, { [nameFor(0)]: "RUNNING" });
+      expect(await reconcile(running.deps)).toMatchObject({ pendingReviewsQueued: 0 });
     });
 
     it("queues none without its asker: never as the PR's author", async () => {

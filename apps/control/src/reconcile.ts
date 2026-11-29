@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { RepoConfig } from "@lgtmoose/config";
 import { SKIP_LABEL, reviewJobGroupId, type ReviewJob } from "@lgtmoose/core";
 import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
+import { backstopDeliveryId, executionName } from "./dispatch.js";
 import type { PendingReview } from "./ports.js";
 
 /**
@@ -31,8 +32,9 @@ import type { PendingReview } from "./ports.js";
  *   for: a job is queued as that request (its kind, origin and asker), once per request, head and
  *   failure. That's the backstop for any race that left it with no run to take it on: a push that
  *   superseded it before it prepared, a duplicate of a run for replies, a run that finished as a
- *   plain review of a full review asked for. After a run of it failed at the head, it's queued
- *   once more; after a second failure there, it's dropped.
+ *   plain review of a full review asked for. After a run of it failed at the head (or the
+ *   execution of such a job failed before it had a run), it's queued once more; after a second
+ *   failure there, it's dropped.
  * - A human comment newer than the comments the PR's record has been through (`commentsThrough`)
  *   is queued as a comment job. Until comment handling arrives (M5) nothing records that time,
  *   so nothing is queued for comments.
@@ -155,6 +157,16 @@ export interface ReconcileStore {
   stalePendingReviews?(repo: string, before: Date): Promise<Map<number, StalePendingReview>>;
   /** Drops the PR's pending request, if it's still the one asked for at `requestedAt`. */
   dropPendingReview?(repo: string, number: number, requestedAt: Date): Promise<void>;
+  /**
+   * Counts a failure at `head` against the PR's pending request, if it's still the one asked for
+   * at `requestedAt`: its execution failed before it had a run to count it.
+   */
+  recordPendingFailure?(
+    repo: string,
+    number: number,
+    requestedAt: Date,
+    head: string,
+  ): Promise<void>;
 }
 
 /** A pending request no run took on, with the runs of it that failed at `failedHead`. */
@@ -178,6 +190,12 @@ export interface ReconcileDeps {
   queue: ReconcileQueue;
   /** GitHub orgs or users whose repositories may be reviewed. */
   allowedOrgs: readonly string[];
+  /**
+   * The status of the review workflow's execution by that name (RUNNING, FAILED, TIMED_OUT…), if
+   * there is one: a pending request's job whose execution failed before it had a run (NIC-1204).
+   * Left out, only failures runs recorded count.
+   */
+  executionStatus?(name: string): Promise<string | undefined>;
   /** Labels are left alone in shadow mode: runs don't write them either. */
   shadow: boolean;
   /** Reviews are queued only for PRs updated this recently (milliseconds). */
@@ -581,7 +599,23 @@ async function queuePending(
   pending: StalePendingReview,
 ): Promise<void> {
   const { deps, repo } = context;
-  const failures = pending.failedHead === pull.headSha ? pending.failures : 0;
+  const idFor = (failures: number) =>
+    backstopDeliveryId(
+      `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:pending:${pending.kind}:${pending.requestedAt.toISOString()}:${failures}`,
+    );
+  let failures = pending.failedHead === pull.headSha ? pending.failures : 0;
+  if (failures < 2 && deps.executionStatus !== undefined) {
+    // The execution the last of these jobs started (its name is made from the job's delivery
+    // ID), if it failed or timed out before it had a run to count that: counted here.
+    const status = await deps.executionStatus(
+      executionName(repo, pull.number, pull.headSha, idFor(failures)),
+    );
+    if (status === "RUNNING") return;
+    if (status === "FAILED" || status === "TIMED_OUT") {
+      await deps.store.recordPendingFailure?.(repo, pull.number, pending.requestedAt, pull.headSha);
+      failures += 1;
+    }
+  }
   if (failures >= 2) {
     await deps.store.dropPendingReview?.(repo, pull.number, pending.requestedAt);
     context.counts.pendingReviewsDropped += 1;
@@ -595,9 +629,7 @@ async function queuePending(
     return;
   }
   if (pending.actor === undefined) return;
-  const deliveryId = reconcileDeliveryId(
-    `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:pending:${pending.kind}:${pending.requestedAt.toISOString()}:${failures}`,
-  );
+  const deliveryId = idFor(failures);
   const job: ReviewJob =
     pending.origin === "command"
       ? {

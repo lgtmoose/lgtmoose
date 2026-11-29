@@ -381,22 +381,21 @@ export interface RunStore {
   /** `runId` is the review someone asked for, so it does not count as an automatic one. */
   noteRequestedRun(repo: string, number: number, runId: string): Promise<void>;
   /**
-   * Makes `request` the pull request's pending one (NIC-1204), if it's at least as strong as what's
-   * pending (`replaces` in pending-review.ts). One guarded statement; nothing while it's closed.
-   * The prepare step writes a review label's here, once the label's gate let it through.
-   */
-  requestReview(repo: string, number: number, request: PendingReview): Promise<void>;
-  /**
    * The pull request's pending request: the next run that reviews takes it on. None while the
    * pull request is closed or paused. `succeedRun`, `coverRun` and `failRun` clear it when their
    * run did as much (`clearCoveredReview` in pending-review.ts).
    */
   pendingReview(repo: string, number: number): Promise<PendingReview | undefined>;
   /**
-   * Drops the pending request asked for at or before `upTo`: its label came off, or a spend cap
-   * answered it quietly. A newer one stays.
+   * Drops the pending request, if it's still the one asked for at `requestedAt`: the run that took
+   * it on was turned away by its gate, or a spend cap answered it quietly. A newer one stays.
    */
-  dropPendingReview(repo: string, number: number, upTo: Date): Promise<void>;
+  dropPendingReview(repo: string, number: number, requestedAt: Date): Promise<void>;
+  /**
+   * The run took on the pending request (NIC-1204): recorded on the run, so a failure of it counts
+   * against that request, whatever kind the run ends up.
+   */
+  carryPendingReview(runId: string, pending: PendingReview): Promise<void>;
 }
 
 /** Step Functions task tokens, for the prepare step (`waitForTaskToken`). */

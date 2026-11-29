@@ -671,6 +671,8 @@ export class WorkflowStack extends Stack {
       props.artifactBucket.encryptionKey.grantDecrypt(fn);
     }
     this.reviewWorkflow.stateMachine.grantStartExecution(fn);
+    // A pending request's execution that failed before it had a run counts as a failure (NIC-1204).
+    this.reviewWorkflow.stateMachine.grantExecution(fn, "states:DescribeExecution");
     // Batch outputs only, read-only: their reported usage settles runs post never reached
     // (NIC-1079). Not inputs, checkouts or transcripts.
     props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/output.json`);

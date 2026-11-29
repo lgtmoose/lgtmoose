@@ -12,7 +12,7 @@ import { syncStatusLabel } from "@lgtmoose/summary";
 import { and, asc, desc, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./database.js";
-import { NO_PENDING_REVIEW, pendingFrom } from "./pending-review.js";
+import { NO_PENDING_REVIEW, pendingFrom, recordPendingFailure } from "./pending-review.js";
 import { repoConfigAt } from "./repo-config.js";
 
 /** How long a recorded reply is left to the run its comment asked for before the reconciler asks again. */
@@ -171,10 +171,13 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
       }
       return stale;
     },
+    async recordPendingFailure(repo, number, requestedAt, head) {
+      await recordPendingFailure(db, repo, number, requestedAt, head, now());
+    },
     async dropPendingReview(repo, number, requestedAt) {
       await db
         .update(pullRequestDispatches)
-        .set({ ...NO_PENDING_REVIEW, updatedAt: new Date() })
+        .set({ ...NO_PENDING_REVIEW, updatedAt: now() })
         .where(
           and(
             eq(pullRequestDispatches.repo, repo.toLowerCase()),

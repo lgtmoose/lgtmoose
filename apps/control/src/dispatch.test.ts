@@ -10,6 +10,7 @@ import type { PendingReview } from "./ports.js";
 import { replaces } from "./pending-review.js";
 import {
   PUSH_DEBOUNCE_SECONDS,
+  backstopDeliveryId,
   dispatch,
   dispatchBatch,
   executionName,
@@ -661,6 +662,24 @@ describe("dispatch: pause and requested reviews", () => {
         [],
       );
       expect(f.pending.get(PR)).toMatchObject({ kind: "full_review" });
+    });
+
+    it("records a command over a pending label's request: `bug`, then `@lgtmoose review`", async () => {
+      const f = fakeDeps();
+      await dispatch(f.deps, job({ kind: "pr_labeled", label: "bug", eventAt: T1 }));
+      await dispatch(f.deps, job({ requested: "review", actor: "lead", deliveryId: "c-10" }));
+      expect(f.pending.get(PR)).toMatchObject({ origin: "command", kind: "review", actor: "lead" });
+    });
+
+    it("records nothing for a job the reconciler queued for what's pending already", async () => {
+      const f = fakeDeps();
+      const queued = job({
+        requested: "full_review",
+        actor: "lead",
+        deliveryId: backstopDeliveryId("acme/shop#12:pending"),
+      });
+      expect(await dispatch(f.deps, queued)).toMatchObject({ action: "retried" });
+      expect(f.calls.filter((call) => call.startsWith("pending "))).toEqual([]);
     });
 
     it("never lets a plain review replace a full review someone asked for", async () => {

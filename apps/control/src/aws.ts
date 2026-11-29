@@ -25,7 +25,6 @@ import {
   recordFailedReview,
   dropPendingReview,
   readPendingReview,
-  requestReview,
 } from "./pending-review.js";
 import {
   GitHubClient,
@@ -489,10 +488,8 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
         )
         .returning({
           pullRequestId: reviewRuns.pullRequestId,
-          kind: reviewRuns.kind,
           headSha: reviewRuns.headSha,
-          eventAt: reviewRuns.eventAt,
-          createdAt: reviewRuns.createdAt,
+          carriedRequestedAt: reviewRuns.carriedRequestedAt,
         });
       // A review someone asked for that this run failed stays pending (NIC-1204), with the
       // failure counted at its head: the reconciler queues it again once there, then drops it.
@@ -576,14 +573,17 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           ),
         );
     },
-    async requestReview(repo, number, request) {
-      await requestReview(db, repo, number, request, now());
-    },
     async pendingReview(repo, number) {
       return readPendingReview(db, repo, number);
     },
-    async dropPendingReview(repo, number, upTo) {
-      await dropPendingReview(db, repo, number, upTo, now());
+    async dropPendingReview(repo, number, requestedAt) {
+      await dropPendingReview(db, repo, number, requestedAt, now());
+    },
+    async carryPendingReview(runId, pending) {
+      await db
+        .update(reviewRuns)
+        .set({ carriedRequestedAt: pending.requestedAt, carriedKind: pending.kind })
+        .where(eq(reviewRuns.id, runId));
     },
     async noteRequestedRun(repo, number, runId) {
       await db

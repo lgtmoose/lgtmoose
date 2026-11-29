@@ -103,6 +103,17 @@ export function executionPrefix(repo: string, prNumber: number): string {
 }
 
 /**
+ * The delivery ID of a job the reconciler queues for a pending request (NIC-1204), from `key`:
+ * the same for the same request, head and failures. The dispatcher makes nothing pending for
+ * one: it's pending already, and asked for when it was, not when the reconciler queued it.
+ */
+export function backstopDeliveryId(key: string): string {
+  return `${BACKSTOP_PREFIX}${hex(key, 32)}`;
+}
+
+const BACKSTOP_PREFIX = "pending-";
+
+/**
  * The execution for a PR at a head: the same name for the same head, so starts dedupe. A retry
  * adds a hash of the delivery that asked for it, so a redelivery of that job dedupes too.
  */
@@ -201,12 +212,12 @@ export interface DispatchStore {
    * a run that takes another label's on drops it. Nothing for a closed PR.
    */
   requestReview(repo: string, prNumber: number, request: PendingReview): Promise<void>;
-  /** Drops what's pending if asked for at or before `upTo` (and of `kind`, if given). */
+  /** Drops what's pending if asked for at or before `upTo` and of `kind`. */
   dropPendingReview(
     repo: string,
     prNumber: number,
     upTo: Date,
-    kind?: PendingReview["kind"],
+    kind: PendingReview["kind"],
   ): Promise<void>;
   /**
    * Follows `actor` resolving or unresolving one of our review threads, by the thread's first
@@ -341,7 +352,9 @@ async function review(
   // A review someone asked for is pending from before its execution starts, so a run that
   // finishes fast finds it to clear, and a push that stops it before it prepares doesn't lose it.
   const request = askedFor(job, eventAt);
-  if (request !== undefined) await deps.store.requestReview(job.repo, job.prNumber, request);
+  if (request !== undefined && !fromBackstop(job)) {
+    await deps.store.requestReview(job.repo, job.prNumber, request);
+  }
   let name = executionName(job.repo, job.prNumber, job.headSha);
   let { started, executionArn } = await startExecution(deps, job, name, eventAt);
   let action: "started" | "retried" = "started";
@@ -397,6 +410,11 @@ function askedFor(job: ReviewJob & { headSha: string }, eventAt: Date): PendingR
   return undefined;
 }
 
+/** A job the reconciler queued for a request that's pending already (`backstopDeliveryId`). */
+function fromBackstop(job: ReviewJob): boolean {
+  return job.deliveryId.startsWith(BACKSTOP_PREFIX);
+}
+
 /** The execution running for the job's head, if one is: the base one, or an earlier retry. */
 async function runningFor(
   deps: DispatchDeps,
@@ -443,7 +461,7 @@ async function fullReview(
       return { action: "duplicate", name, stopped };
     }
     // Pending from before its execution starts (NIC-1204).
-    await deps.store.requestReview(job.repo, job.prNumber, request);
+    if (!fromBackstop(job)) await deps.store.requestReview(job.repo, job.prNumber, request);
   }
   // The head's review is under way: that run takes the pending request on as it prepares, or, if
   // it's past that, the reconciler queues the request once nothing runs for the PR.

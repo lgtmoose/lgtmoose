@@ -16,6 +16,8 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleFindingStore, drizzleRunStore } from "./aws.js";
+import { requestReview } from "./pending-review.js";
+import type { PendingReview } from "./ports.js";
 
 // The migrations create the vector extension (for learnings).
 const client = new PGlite({ extensions: { vector } });
@@ -118,6 +120,9 @@ describe("drizzleRunStore", () => {
       review: undefined,
     });
     const T = (minute: number) => new Date(Date.UTC(2026, 10, 14, 10, minute));
+    // What the dispatcher writes as it accepts a request.
+    const ask = (repo: string, number: number, request: PendingReview) =>
+      requestReview(db, repo, number, request, new Date());
     const asked = (kind: "review" | "full_review", minute: number, head = "a".repeat(40)) =>
       ({ origin: "command", kind, actor: "lead", requestedAt: T(minute), head }) as const;
     const setKind = (runId: string, kind: "first" | "incremental" | "full") =>
@@ -134,7 +139,7 @@ describe("drizzleRunStore", () => {
         );
 
     it("is cleared by a first review, and a full review only by a full one", async () => {
-      await store.requestReview("Acme/Shop", 92, asked("full_review", 1));
+      await ask("Acme/Shop", 92, asked("full_review", 1));
       expect(await store.pendingReview("acme/shop", 92)).toEqual(asked("full_review", 1));
       // A row the request made never moves the dispatcher's event watermark.
       const [row] = await db
@@ -146,7 +151,7 @@ describe("drizzleRunStore", () => {
       await store.succeedRun(first.runId, done());
       expect(await store.pendingReview("acme/shop", 92)).toBeUndefined();
 
-      await store.requestReview("acme/shop", 92, asked("full_review", 3));
+      await ask("acme/shop", 92, asked("full_review", 3));
       const plain = await start("arn:exec:pend-2", 92, "a".repeat(40), T(4));
       await setKind(plain.runId, "incremental");
       await store.succeedRun(plain.runId, done());
@@ -159,17 +164,17 @@ describe("drizzleRunStore", () => {
 
     it("isn't cleared by a run from before it, unless that run reviewed the head asked at", async () => {
       const early = await start("arn:exec:pend-4", 93, "a".repeat(40), T(1));
-      await store.requestReview("acme/shop", 93, asked("review", 2, "c".repeat(40)));
+      await ask("acme/shop", 93, asked("review", 2, "c".repeat(40)));
       await store.succeedRun(early.runId, done());
       expect(await store.pendingReview("acme/shop", 93)).toMatchObject({ kind: "review" });
 
       const same = await start("arn:exec:pend-5", 94, "a".repeat(40), T(1));
-      await store.requestReview("acme/shop", 94, asked("review", 2));
+      await ask("acme/shop", 94, asked("review", 2));
       await store.succeedRun(same.runId, done());
       expect(await store.pendingReview("acme/shop", 94)).toBeUndefined();
     });
 
-    it("isn't cleared by a failed run: the failure is counted at its head", async () => {
+    it("isn't cleared by a failed run: the failure counts against the request it took on", async () => {
       const failures = async () =>
         (
           await db
@@ -180,35 +185,40 @@ describe("drizzleRunStore", () => {
             .from(pullRequestDispatches)
             .where(eq(pullRequestDispatches.number, 95))
         )[0];
+      const request = asked("full_review", 1);
+      await ask("acme/shop", 95, request);
+      // A failure that changed no run counts for nothing, and nor does a run that took nothing on.
       const superseded = await start("arn:exec:pend-6", 95, "a".repeat(40), T(2));
-      await store.requestReview("acme/shop", 95, asked("review", 1));
-      // A failure that changed no run counts for nothing.
+      await store.carryPendingReview(superseded.runId, request);
       await store.supersedeRun(superseded.runId);
       await store.failRun("arn:exec:pend-6", "States.Aborted");
+      await start("arn:exec:pend-6b", 95, "a".repeat(40), T(2));
+      await store.failRun("arn:exec:pend-6b", "States.TaskFailed");
       expect(await failures()).toEqual({ count: 0, head: null });
+      // A full review that fails in prepare (its run still the `incremental` it started as) counts.
       for (const [arn, count] of [
         ["arn:exec:pend-7", 1],
         ["arn:exec:pend-7b", 2],
       ] as const) {
-        await start(arn, 95, "a".repeat(40), T(3));
+        const run = await start(arn, 95, "a".repeat(40), T(3));
+        await store.carryPendingReview(run.runId, request);
         await store.failRun(arn, "States.TaskFailed");
         expect(await failures()).toEqual({ count, head: "a".repeat(40) });
       }
       // At another head, the count starts over.
-      await start("arn:exec:pend-7c", 95, "c".repeat(40), T(4));
+      const moved = await start("arn:exec:pend-7c", 95, "c".repeat(40), T(4));
+      await store.carryPendingReview(moved.runId, request);
       await store.failRun("arn:exec:pend-7c", "States.TaskFailed");
       expect(await failures()).toEqual({ count: 1, head: "c".repeat(40) });
-      expect(await store.pendingReview("acme/shop", 95)).toMatchObject({ kind: "review" });
+      expect(await store.pendingReview("acme/shop", 95)).toMatchObject({ kind: "full_review" });
       // The same request again keeps them; a stronger one starts over.
-      await store.requestReview("acme/shop", 95, asked("review", 5));
+      await ask("acme/shop", 95, asked("full_review", 5));
       expect(await failures()).toEqual({ count: 1, head: "c".repeat(40) });
-      await store.requestReview("acme/shop", 95, asked("full_review", 6));
-      expect(await failures()).toEqual({ count: 0, head: null });
     });
 
     it("keeps a full review a plain one covered", async () => {
       await start("arn:exec:pend-8", 96, "a".repeat(40), T(0));
-      await store.requestReview("acme/shop", 96, asked("full_review", 1));
+      await ask("acme/shop", 96, asked("full_review", 1));
       const covered = await start("arn:exec:pend-9", 96, "a".repeat(40), T(2));
       await setKind(covered.runId, "full");
       await store.coverRun(covered.runId, { filesDone: 0, costUsd: undefined });
@@ -216,17 +226,17 @@ describe("drizzleRunStore", () => {
     });
 
     it("is replaced only by what's as strong, keeping the later time", async () => {
-      await store.requestReview("acme/shop", 97, asked("review", 2));
-      await store.requestReview("acme/shop", 97, { ...asked("full_review", 1), actor: "dev" });
+      await ask("acme/shop", 97, asked("review", 2));
+      await ask("acme/shop", 97, { ...asked("full_review", 1), actor: "dev" });
       expect(await store.pendingReview("acme/shop", 97)).toMatchObject({
         kind: "full_review",
         actor: "dev",
         requestedAt: T(1),
       });
-      await store.requestReview("acme/shop", 97, asked("review", 3));
+      await ask("acme/shop", 97, asked("review", 3));
       expect(await store.pendingReview("acme/shop", 97)).toMatchObject({ kind: "full_review" });
       // As strong: its asker wins, and the later of the two times is kept.
-      await store.requestReview("acme/shop", 97, asked("full_review", 0));
+      await ask("acme/shop", 97, asked("full_review", 0));
       expect(await store.pendingReview("acme/shop", 97)).toMatchObject({
         actor: "lead",
         requestedAt: T(1),
@@ -238,17 +248,25 @@ describe("drizzleRunStore", () => {
         label: "lgtmoose:review",
         requestedAt: T(4),
       } as const;
-      await store.requestReview("acme/shop", 97, label);
+      await ask("acme/shop", 97, label);
       expect(await store.pendingReview("acme/shop", 97)).toMatchObject({ origin: "command" });
-      await store.requestReview("acme/shop", 98, label);
-      await store.requestReview("acme/shop", 98, { ...label, label: "bug", requestedAt: T(5) });
+      await ask("acme/shop", 98, label);
+      await ask("acme/shop", 98, { ...label, label: "bug", requestedAt: T(5) });
       expect(await store.pendingReview("acme/shop", 98)).toMatchObject({
         label: "lgtmoose:review",
+      });
+      // A command replaces a label's at the same kind: `bug`, then `@lgtmoose review`.
+      await ask("acme/shop", 88, { ...label, label: "bug", requestedAt: T(5) });
+      await ask("acme/shop", 88, asked("review", 6));
+      expect(await store.pendingReview("acme/shop", 88)).toMatchObject({
+        origin: "command",
+        kind: "review",
+        requestedAt: T(6),
       });
     });
 
     it("is none while paused or closed, and drops only what was asked by a time", async () => {
-      await store.requestReview("acme/shop", 99, asked("review", 2));
+      await ask("acme/shop", 99, asked("review", 2));
       await store.dropPendingReview("acme/shop", 99, T(1));
       expect(await store.pendingReview("acme/shop", 99)).toBeDefined();
       await setDispatch(99, { pausedAt: new Date() });
@@ -258,7 +276,7 @@ describe("drizzleRunStore", () => {
       expect(await store.pendingReview("acme/shop", 99)).toBeUndefined();
       // Nothing is made pending for a closed pull request.
       await setDispatch(99, { closedAt: new Date() });
-      await store.requestReview("acme/shop", 99, asked("review", 3));
+      await ask("acme/shop", 99, asked("review", 3));
       await setDispatch(99, { pausedAt: null });
       const [row] = await db
         .select({ kind: pullRequestDispatches.pendingKind })

@@ -447,9 +447,14 @@ async function triggered(
   target: ReturnType<typeof jobTarget>,
   pr: PullRequest,
   runId: string,
-  executionArn: string,
   reviewedBefore: boolean,
-): Promise<{ mode: "review" | "conversation" | "skip"; notices?: string[]; job: WorkflowJob }> {
+): Promise<{
+  mode: "review" | "conversation" | "skip";
+  notices?: string[];
+  job: WorkflowJob;
+  /** The pending request this run took on (NIC-1204), if any. */
+  taken?: PendingReview;
+}> {
   let job = queued;
   if (github.reader.fileAt === undefined) return { mode: "review", job };
   const config = parseRepoConfigYaml(
@@ -531,14 +536,22 @@ async function triggered(
       gate = asLabel;
       carried = true;
       deps.log("carrying a requested review", { runId, kind: "review", origin: "label" });
-    } else if (
-      pending?.origin === "label" &&
-      !(pr.labels ?? []).some((name) => sameLabel(name, pending.label))
-    ) {
-      // The label came off: taking it off called the review off.
-      await deps.runs.dropPendingReview(job.repo, job.prNumber, pending.requestedAt);
     }
   }
+  // A review label's request its label run's gate turns away, for whatever reason (the label came
+  // off, or the trigger isn't the label's), asks for nothing any more (NIC-1204).
+  if (
+    !gate.review &&
+    pending?.origin === "label" &&
+    (carriedLabel !== undefined ||
+      (job.kind === "pr_labeled" && job.label !== undefined && sameLabel(job.label, pending.label)))
+  ) {
+    await deps.runs.dropPendingReview(job.repo, job.prNumber, pending.requestedAt);
+  }
+  // A run its gate lets through reviews at least what's pending: it takes the request on, and a
+  // failure of it counts against that request, whatever kind the run ends up (NIC-1204).
+  const taken = gate.review ? pending : undefined;
+  if (taken !== undefined) await deps.runs.carryPendingReview(runId, taken);
   // Its trigger says the review may start: it may still wait for the head's CI (NIC-1078).
   const ci = gate.review
     ? await waitForChecks(deps, github, job, target, pr, runId, config)
@@ -563,9 +576,12 @@ async function triggered(
         });
       }
     }
-    return ci?.notice === undefined
-      ? { mode: "review", job }
-      : { mode: "review", notices: [ci.notice], job };
+    return {
+      mode: "review",
+      ...(ci?.notice === undefined ? {} : { notices: [ci.notice] }),
+      job,
+      ...(taken === undefined ? {} : { taken }),
+    };
   }
   const waitMode = conversation ? "conversation" : "skip";
   if (!conversation) await deps.runs.supersedeRun(runId);
@@ -756,7 +772,6 @@ export async function prepare(
     target,
     pr,
     run.runId,
-    executionArn,
     lastReviewed !== undefined,
   );
   const { mode, notices } = triggering;
@@ -800,8 +815,11 @@ export async function prepare(
       (await quietlyCapped(deps.spend.store, run, job.requested, pr.headSha, probe.cap))
     ) {
       await deps.runs.supersedeRun(run.runId);
-      // A review someone asked for was answered, if quietly: a spend cap stopped it (NIC-1204).
-      await deps.runs.dropPendingReview(job.repo, job.prNumber, new Date());
+      // The review someone asked for that it took on was answered, if quietly: a spend cap stopped
+      // it (NIC-1204). Only that one: a request made since stays.
+      if (triggering.taken !== undefined) {
+        await deps.runs.dropPendingReview(job.repo, job.prNumber, triggering.taken.requestedAt);
+      }
       deps.log("spend capped, nothing new to post", { runId: run.runId, cap: probe.cap.kind });
       return { runId: run.runId, superseded: true, batches: [] };
     }
@@ -1032,7 +1050,9 @@ export async function prepare(
         (await quietlyCapped(deps.spend.store, run, job.requested, pr.headSha, cap))
       ) {
         await deps.runs.supersedeRun(run.runId);
-        await deps.runs.dropPendingReview(job.repo, job.prNumber, new Date());
+        if (triggering.taken !== undefined) {
+          await deps.runs.dropPendingReview(job.repo, job.prNumber, triggering.taken.requestedAt);
+        }
         deps.log("spend capped, nothing new to post", { runId: run.runId, cap: cap.kind });
         return { runId: run.runId, superseded: true, batches: [] };
       }

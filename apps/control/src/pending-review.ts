@@ -17,7 +17,7 @@ import type { PendingReview, ReviewRequest } from "./ports.js";
  * - **Clear:** a run that succeeds or is covered clears it if that run did as much
  *   (`clearCoveredReview`): it started after the request (or reviewed the head it was asked at)
  *   and its kind covers the request's. A close clears it too. A run of it that fails doesn't: it
- *   counts the failure at its head (`recordFailedReview`).
+ *   counts the failure at its head against the request it took on (`recordFailedReview`).
  * - **Backstop:** the reconciler queues one still pending after a while with nothing running for
  *   the pull request, as that request, so no race can lose it; after a failure at a head, once
  *   more, then it drops it.
@@ -75,9 +75,9 @@ export function pendingFrom(row: {
 export const strength = (kind: ReviewRequest["kind"]) => (kind === "full_review" ? 2 : 1);
 
 /**
- * Whether `next` replaces what's pending: a command replaces a command at least as strong (never
- * a full review with a plain one), and a label's request only when stronger (a full review). A
- * label's request replaces only the same label's. Undefined `pending` is replaced.
+ * Whether `next` replaces what's pending: a command replaces a request at least as strong (never
+ * a full review with a plain one); at the same kind a command is more than a label. A label's
+ * request replaces only the same label's. Undefined `pending` is replaced.
  */
 export function replaces(pending: ReviewRequest | undefined, next: ReviewRequest): boolean {
   if (pending === undefined) return true;
@@ -85,7 +85,8 @@ export function replaces(pending: ReviewRequest | undefined, next: ReviewRequest
     return pending.origin === "label" && pending.label.toLowerCase() === next.label.toLowerCase();
   }
   if (pending.origin === "command") return strength(next.kind) >= strength(pending.kind);
-  return strength(next.kind) > strength(pending.kind);
+  // A command is more than a label at the same kind.
+  return strength(next.kind) >= strength(pending.kind);
 }
 
 const t = pullRequestDispatches;
@@ -97,7 +98,7 @@ export function replacesCondition(next: ReviewRequest): SQL {
   const byOrigin =
     next.origin === "label"
       ? sql`(${t.pendingOrigin} = 'label' and lower(${t.pendingLabel}) = ${next.label.toLowerCase()})`
-      : sql`((${t.pendingOrigin} = 'command' and ${pendingStrength} <= ${wanted}) or (${t.pendingOrigin} = 'label' and ${pendingStrength} < ${wanted}))`;
+      : sql`((${t.pendingOrigin} = 'command' and ${pendingStrength} <= ${wanted}) or (${t.pendingOrigin} = 'label' and ${pendingStrength} <= ${wanted}))`;
   return sql`(${t.pendingKind} is null or ${t.pendingOrigin} is null or ${byOrigin})`;
 }
 
@@ -115,7 +116,8 @@ export async function requestReview(
   at: Date,
 ): Promise<boolean> {
   const values = pendingColumns(request);
-  const sameStrength = sql`${t.pendingKind} is not null and ${pendingStrength} = ${strength(request.kind)}`;
+  // The same request again: as strong, from the same origin.
+  const sameStrength = sql`${t.pendingKind} is not null and ${pendingStrength} = ${strength(request.kind)} and ${t.pendingOrigin} = ${request.origin}`;
   const written = await db
     .insert(t)
     // A row made here never moves the dispatcher's event watermark.
@@ -140,25 +142,79 @@ export async function requestReview(
 const thePull = (repo: string, number: number) =>
   and(eq(t.repo, repo.toLowerCase()), eq(t.number, number));
 
-/** Drops what's pending, if it was asked for at or before `upTo` (and is of `kind`, if given). */
+/** Drops what's pending, if it's still the request asked for at `requestedAt`. */
 export async function dropPendingReview(
   db: Pick<Db, "update">,
   repo: string,
   number: number,
-  upTo: Date,
+  requestedAt: Date,
   at: Date,
-  kind?: ReviewRequest["kind"],
 ): Promise<void> {
   await db
     .update(t)
     .set({ ...NO_PENDING_REVIEW, updatedAt: at })
+    .where(and(thePull(repo, number), eq(t.pendingRequestedAt, requestedAt)));
+}
+
+/** Drops what's pending, if it was asked for at or before `upTo` and is of `kind`. */
+export async function dropPendingUpTo(
+  db: Pick<Db, "update">,
+  repo: string,
+  number: number,
+  upTo: Date,
+  kind: ReviewRequest["kind"],
+  at: Date,
+): Promise<void> {
+  await db
+    .update(t)
+    .set({ ...NO_PENDING_REVIEW, updatedAt: at })
+    .where(and(thePull(repo, number), lte(t.pendingRequestedAt, upTo), eq(t.pendingKind, kind)));
+}
+
+/** Counts a failure at `head` against the pending request, if it's still the one asked at `requestedAt`. */
+function countFailure(head: string, at: Date) {
+  return {
+    pendingFailures: sql`case when ${t.pendingFailedHead} = ${head} then ${t.pendingFailures} + 1 else 1 end`,
+    pendingFailedHead: head,
+    updatedAt: at,
+  };
+}
+
+/**
+ * A run failed (the caller's own status update changed its row): the request it took on stays
+ * pending, with the failure counted at the run's head, whatever kind the run ended up, so the
+ * reconciler queues it again at most once there.
+ */
+export async function recordFailedReview(
+  tx: Pick<Db, "update">,
+  run: { pullRequestId: string; headSha: string; carriedRequestedAt: Date | null },
+  at: Date,
+): Promise<void> {
+  if (run.carriedRequestedAt === null) return;
+  await tx
+    .update(t)
+    .set(countFailure(run.headSha, at))
     .where(
       and(
-        thePull(repo, number),
-        lte(t.pendingRequestedAt, upTo),
-        ...(kind === undefined ? [] : [eq(t.pendingKind, kind)]),
+        sql`(${t.repo}, ${t.number}) = (select lower(${pullRequests.repo}), ${pullRequests.number} from ${pullRequests} where ${pullRequests.id} = ${run.pullRequestId})`,
+        eq(t.pendingRequestedAt, run.carriedRequestedAt),
       ),
     );
+}
+
+/** An execution of the pending request failed before it had a run (the reconciler saw it). */
+export async function recordPendingFailure(
+  db: Pick<Db, "update">,
+  repo: string,
+  number: number,
+  requestedAt: Date,
+  head: string,
+  at: Date,
+): Promise<void> {
+  await db
+    .update(t)
+    .set(countFailure(head, at))
+    .where(and(thePull(repo, number), eq(t.pendingRequestedAt, requestedAt)));
 }
 
 /** The kinds of request a run of `kind` does: a first or full review does both, any other one. */
@@ -168,7 +224,7 @@ function covered(kind: string | null): ReviewRequest["kind"][] {
   return [];
 }
 
-/** A finished run, as `clearCoveredReview` and `recordFailedReview` read it. */
+/** A finished run, as `clearCoveredReview` reads it. */
 interface FinishedRun {
   pullRequestId: string;
   kind: string | null;
@@ -206,28 +262,6 @@ export async function clearCoveredReview(
   await tx
     .update(t)
     .set({ ...NO_PENDING_REVIEW, updatedAt: at })
-    .where(condition);
-}
-
-/**
- * A run of the pending request failed (the caller's own status update changed its row): it stays
- * pending, with the failure counted at the run's head, so the reconciler queues it again at most
- * once there.
- */
-export async function recordFailedReview(
-  tx: Pick<Db, "update">,
-  run: FinishedRun,
-  at: Date,
-): Promise<void> {
-  const condition = ranFor(run);
-  if (condition === undefined) return;
-  await tx
-    .update(t)
-    .set({
-      pendingFailures: sql`case when ${t.pendingFailedHead} = ${run.headSha} then ${t.pendingFailures} + 1 else 1 end`,
-      pendingFailedHead: run.headSha,
-      updatedAt: at,
-    })
     .where(condition);
 }
 

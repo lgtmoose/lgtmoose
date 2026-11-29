@@ -8,6 +8,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleRunStore } from "./aws.js";
+import { requestReview } from "./pending-review.js";
 import { parseQueuedJob } from "./dispatch.js";
 import { reconcile } from "./reconcile.js";
 import { drizzleReconcileStore, installationGitHub, sqsReconcileQueue } from "./reconcile-aws.js";
@@ -114,7 +115,7 @@ describe("drizzleReconcileStore", () => {
     const soon = new Date(Date.now() + 60_000);
     // A run for replies is under way: it might still take the request on.
     const replies = await startRun(3, X, "arn:3x", new Date("2026-11-14T09:59:00Z"));
-    await runs.requestReview("acme/shop", 3, asked);
+    await requestReview(db, "acme/shop", 3, asked, new Date());
     expect((await store.stalePendingReviews?.("acme/shop", soon))?.get(3)).toBeUndefined();
     await runs.supersedeRun(replies.runId);
     // Too young, or its dispatch row touched since: nothing yet.

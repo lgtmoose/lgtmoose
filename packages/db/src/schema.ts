@@ -160,6 +160,13 @@ export const reviewRuns = pgTable(
      */
     eventAt: timestamp("event_at", { withTimezone: true }),
     /**
+     * The pull request's pending request this run took on (NIC-1204), by when it was asked for and
+     * its kind, recorded as its prepare step decides: a failure of the run counts against that
+     * request, whatever kind the run itself ended up.
+     */
+    carriedRequestedAt: timestamp("carried_requested_at", { withTimezone: true }),
+    carriedKind: text("carried_kind"),
+    /**
      * Whether the run wrote PR-level state (summary, label, the PR's record): set when it
      * succeeds, and when a covered run writes the PR's outputs. Older runs defer to such a run.
      */

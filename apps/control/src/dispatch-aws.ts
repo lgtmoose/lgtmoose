@@ -10,7 +10,7 @@ import {
   reviewRuns,
 } from "@lgtmoose/db";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import { dropPendingReview, NO_PENDING_REVIEW, requestReview } from "./pending-review.js";
+import { dropPendingUpTo, NO_PENDING_REVIEW, requestReview } from "./pending-review.js";
 import type { Db } from "./database.js";
 import { describeStatus, errorName } from "./sfn.js";
 import type { DispatchDeps, DispatchStore, Executions } from "./dispatch.js";
@@ -136,7 +136,7 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
       await requestReview(db, repo, number, request, now());
     },
     async dropPendingReview(repo, number, upTo, kind) {
-      await dropPendingReview(db, repo, number, upTo, now(), kind);
+      await dropPendingUpTo(db, repo, number, upTo, kind, now());
     },
     async record(repo, number, execution) {
       await db
