@@ -37,6 +37,9 @@ const DASH_O_PROGRAMS = new Set([
 /** Runners that start the program named after them: `npx x`, `pnpm exec x`, `yarn x`. */
 const RUNNERS = new Set(["npx", "pnpx", "bunx", "yarn", "exec", "dlx", "pnpm", "bun", "npm"]);
 
+/** Runner flags that take a value as the next word: `pnpm --filter api exec x`. */
+const RUNNER_VALUE_FLAGS = new Set(["--filter", "-F", "-C", "--dir", "-w", "--workspace", "--cwd"]);
+
 /** Wrappers that set the environment, then run the program after them. */
 const ENV_WRAPPERS = new Set(["env", "cross-env", "dotenv", "dotenv-cli"]);
 
@@ -47,6 +50,10 @@ const ENV_WRAPPERS = new Set(["env", "cross-env", "dotenv", "dotenv-cli"]);
 export function programOf(parts: readonly string[]): string | undefined {
   for (let i = 0; i < parts.length; i++) {
     const word = parts[i] as string;
+    if (RUNNER_VALUE_FLAGS.has(word)) {
+      i++;
+      continue;
+    }
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) || word.startsWith("-")) continue;
     if (RUNNERS.has(word)) continue;
     if (ENV_WRAPPERS.has(word)) {

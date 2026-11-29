@@ -19,6 +19,11 @@ describe("globRegex", () => {
     expect(globRegex("./apps/*/").test("apps/web")).toBe(true);
     expect(globRegex("apps/web-*").test("apps/web-admin")).toBe(true);
     expect(globRegex("apps/web.*").test("apps/webx")).toBe(false);
+    // `?` is one character of a segment.
+    expect(globRegex("apps/v?").test("apps/v2")).toBe(true);
+    expect(globRegex("apps/v?").test("apps/v?")).toBe(true);
+    expect(globRegex("apps/v?").test("apps/v")).toBe(false);
+    expect(globRegex("apps/v?").test("apps/v/x")).toBe(false);
   });
 });
 

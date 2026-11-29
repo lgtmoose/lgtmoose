@@ -102,6 +102,13 @@ describe("programOf (NIC-1201)", () => {
     expect(programOf(["cross-env", "FOO=1", "curl", "-o", "x.json"])).toBe("curl");
     expect(programOf(["env", "-i", "A=1", "wget", "x"])).toBe("wget");
     expect(programOf(["./node_modules/.bin/quicktype"])).toBe("quicktype");
+    // Runner flags that take a value.
+    for (const flag of ["--filter", "-F", "-C", "--dir", "-w", "--workspace", "--cwd"]) {
+      expect(programOf(["pnpm", flag, "api", "exec", "openapi-typescript", "a.json"])).toBe(
+        "openapi-typescript",
+      );
+    }
+    expect(programOf(["pnpm", "--filter=api", "exec", "curl"])).toBe("curl");
   });
 });
 

@@ -753,7 +753,7 @@ export async function prepare(
       (full || lastReviewed !== undefined);
     const recheckFor = async (
       mode: RecheckMode,
-      extra: { skipped?: ReadonlyMap<string, string>; drop?: boolean } = {},
+      extra: { skipped?: ReadonlyMap<string, string> } = {},
     ) =>
       recheckJob({
         repo,
@@ -770,18 +770,6 @@ export async function prepare(
         mode,
         reviewedFiles: reviewed,
         ...(extra.skipped === undefined ? {} : { skipped: extra.skipped }),
-        // A fix claim that can never be checked (its commit was force-pushed away, NIC-1201) is
-        // cleared, the reason logged, rather than taking a recheck slot on every run. Once.
-        dropClaims: async (claims, reason) => {
-          const clear = deps.findings.clearFixClaims?.bind(deps.findings);
-          if (clear === undefined || extra.drop === false) return;
-          await clear(claims);
-          deps.log("fix claims dropped: they can't be checked", {
-            runId: run.runId,
-            reason,
-            findingIds: claims.map((claim) => claim.findingId),
-          });
-        },
         log: (message, fields) => deps.log(message, fields),
       });
     let rechecking = canRecheck ? await recheckFor(full ? "full" : "incremental") : undefined;
@@ -851,7 +839,7 @@ export async function prepare(
       const skipped = new Map(
         prepared.plan.skipped.map((entry) => [entry.file.path, entry.reason]),
       );
-      const again = await recheckFor(rechecking.mode ?? "incremental", { skipped, drop: false });
+      const again = await recheckFor(rechecking.mode ?? "incremental", { skipped });
       const key = (job: RecheckJob | undefined) =>
         JSON.stringify(job?.targets.map((target) => [target.findingId, target.fixClaimedAt]));
       if (again !== undefined && key(again) === key(rechecking)) rechecking = again;

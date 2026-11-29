@@ -11,6 +11,7 @@ import {
   namesRelatedFile,
   rankRechecks,
   recheckJob,
+  recheckOutcome,
   recheckReply,
   relativeImports,
   selectRechecks,
@@ -599,13 +600,11 @@ describe("partake-app#282: findings on generated files, fixed in another package
       // A review before this run read the schema file as it is at head.
       expect(target.reviewedBefore).toEqual([FIX]);
     }
-    // The main diff stays since the last review; theirs starts where they were raised, since
-    // the fix came before the last review, in a section of its own.
+    // Theirs starts where they were raised, since the fix came before the last review, in a
+    // section of its own; with no unclaimed finding, there's no main diff at all.
     expect(recheck?.sinceSha).toBe(FIXED_AT);
     expect(recheck?.prompt).toContain("Someone says this one is fixed");
-    expect(recheck?.prompt).toContain(
-      `# What changed since the last review (${FIXED_AT}..${HEAD})`,
-    );
+    expect(recheck?.prompt).not.toContain("# What changed since the last review");
     expect(recheck?.prompt).toContain(
       `# What changed since F1, F2 were raised (${RAISED}..${HEAD})`,
     );
@@ -859,7 +858,8 @@ describe("claimed findings (NIC-1201)", () => {
   const run = (
     records: FindingRecord[],
     options: Parameters<typeof fakeRepo>[0] = {},
-    dropped: { claims: unknown[]; reason: string }[] = [],
+    limit?: number,
+    skipped?: ReadonlyMap<string, string>,
   ) =>
     recheckJob({
       repo: fakeRepo(options).repo,
@@ -869,11 +869,29 @@ describe("claimed findings (NIC-1201)", () => {
       headSha: HEAD,
       baseSha: BASE,
       index: 0,
-      dropClaims: async (claims, reason) => {
-        dropped.push({ claims: [...claims], reason });
-      },
+      ...(limit === undefined ? {} : { limit }),
+      ...(skipped === undefined ? {} : { skipped }),
       log: () => {},
     });
+  // A new-side claim on the route, whose own file the PR changed since it was raised.
+  const rightClaim = record({
+    id: "c1",
+    fingerprint: "fp-c1",
+    path: ROUTE,
+    line: 2,
+    raisedAtSha: RAISED,
+    fixClaimedAt: claimed,
+  });
+  /** Closes by the post step's rules: the handler was read this run, the route wasn't. */
+  const closes = (job: Awaited<ReturnType<typeof run>>, reason: string) =>
+    recheckOutcome(job ?? { targets: [] }, [{ id: "F1", confirmed: false, reason }], {
+      reraised: new Set(),
+      open: new Set(job?.targets.map((target) => target.findingId) ?? []),
+      counts: () => true,
+      reviewed: new Set([ROUTE, HANDLER]),
+      unreviewed: new Set(),
+      skipped: new Set(),
+    }).fixes.map((fix) => fix.entry.findingId);
 
   it("shows an old-side finding the code it cited, from the base it was raised against", async () => {
     const recheck = await run([removedCheck]);
@@ -924,22 +942,27 @@ describe("claimed findings (NIC-1201)", () => {
     expect(recheck?.targets[0]?.related).toEqual([ROUTE, HANDLER, UNRELATED]);
   });
 
-  it("drops a claim whose commit was force-pushed away; an old-side one isn't picked unclaimed either", async () => {
-    const dropped: { claims: unknown[]; reason: string }[] = [];
-    expect(await run([removedCheck], { inHistory: false }, dropped)).toBeUndefined();
-    expect(dropped).toEqual([
-      {
-        claims: [{ findingId: "authz1", fixClaimedAt: claimed }],
-        reason: "the commit the finding was raised at isn't in head's history any more",
-      },
-    ]);
+  it("keeps a claim whose commit a force-push removed, closing it only on a named fix", async () => {
+    // Claimed before head was committed: kept all the same, checked against the merge base.
+    const recheck = await run([rightClaim], { inHistory: false });
+    expect(recheck?.targets.map((target) => target.findingId)).toEqual(["c1"]);
+    expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
+    // An unnamed or broad "gone" never closes it, though its own file changed and was read.
+    expect(closes(recheck, "It's gone now.")).toEqual([]);
+    expect(closes(recheck, "The PR rewrote the routes, so it's fixed.")).toEqual([]);
+    expect(closes(recheck, `${HANDLER} now rejects the request first.`)).toEqual(["c1"]);
+  });
+
+  it("keeps a claim made before a rebase, and closes it on the named fix", async () => {
+    // Claim, then rebase: head's committer time is after the claim.
+    const recheck = await run([rightClaim], { inHistory: false, claimAfterHead: false });
+    expect(recheck?.targets[0]?.fixClaimedAt).toBe(claimed);
+    expect(closes(recheck, `Fixed in ${HANDLER}.`)).toEqual(["c1"]);
   });
 
   it("keeps a claim made after the rebase, and checks it against the merge base", async () => {
-    const dropped: { claims: unknown[]; reason: string }[] = [];
     const plain = { ...removedCheck, ruleCategory: "correctness" };
-    const recheck = await run([plain], { inHistory: false, claimAfterHead: true }, dropped);
-    expect(dropped).toEqual([]);
+    const recheck = await run([plain], { inHistory: false, claimAfterHead: true });
     expect(recheck?.targets[0]?.fixClaimedAt).toBe(claimed);
     // The PR's own files, from the merge base; never what only a merge of main changed.
     expect(recheck?.targets[0]?.related).toEqual([ROUTE, HANDLER, UNRELATED]);
@@ -949,31 +972,52 @@ describe("claimed findings (NIC-1201)", () => {
 
   it("never lets a protected claim close on a fix it can't date (its commit is gone)", async () => {
     // Against the merge base, a file that already had the check would look like the fix.
-    for (const inHistory of [false, "missing"] as const) {
+    for (const inHistory of [false, "missing", "error"] as const) {
       const recheck = await run([removedCheck], { inHistory, claimAfterHead: true });
       expect(recheck?.targets.find((t) => t.findingId === "authz1")?.related ?? []).toEqual([]);
     }
   });
 
+  it("never lets a claim that can't close take a slot from one that can", async () => {
+    // A protected claim whose commit is gone has no candidates: one slot, the other finding gets it.
+    const unclaimed = record({ id: "u1", path: UNRELATED, line: 1, raisedAtSha: LAST });
+    const recheck = await run([removedCheck, unclaimed], { inHistory: false }, 1);
+    expect(recheck?.targets.map((target) => target.findingId)).toEqual(["u1"]);
+    // A claim whose every candidate is a file the plan skipped can't close either.
+    const allSkipped = new Map([ROUTE, HANDLER, UNRELATED].map((path) => [path, "generated"]));
+    const skippedOnly = await run([rightClaim, { ...unclaimed, path: MERGED }], {}, 1, allSkipped);
+    expect(skippedOnly?.targets.map((target) => target.findingId) ?? []).not.toContain("c1");
+  });
+
+  it("shows no empty main diff when every chosen finding is claimed", async () => {
+    const recheck = await run([rightClaim]);
+    expect(recheck?.prompt).not.toContain("# What changed since the last review");
+    expect(recheck?.prompt).not.toContain("No diff is available.");
+  });
+
+  it("diffs a file once when a claim's section starts where the main diff does", async () => {
+    // Raised at the last review: its section and the main diff both start at LAST.
+    const claim = { ...rightClaim, raisedAtSha: LAST };
+    const unclaimed = record({ id: "u1", path: UNRELATED, line: 1, raisedAtSha: LAST });
+    const recheck = await run([claim, unclaimed], { sinceRaised: [UNRELATED] });
+    const prompt = recheck?.prompt ?? "";
+    expect(prompt.split(`diff --git a/${UNRELATED}`).length - 1).toBe(1);
+  });
+
   it("keeps a claim when its commit isn't here, and checks it against the merge base", async () => {
-    const dropped: { claims: unknown[]; reason: string }[] = [];
     const plain = { ...removedCheck, ruleCategory: "correctness" };
-    const recheck = await run([plain], { inHistory: "missing" }, dropped);
-    expect(dropped).toEqual([]);
+    const recheck = await run([plain], { inHistory: "missing" });
     expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
     expect(recheck?.prompt).toContain("no longer in the branch's history (a force-push");
   });
 
-  it("skips a claim this run when git can't say, with no gone flag and no widening", async () => {
-    const dropped: { claims: unknown[]; reason: string }[] = [];
-    const plain = { ...removedCheck, ruleCategory: "correctness" };
-    expect(await run([plain], { inHistory: "error" }, dropped)).toBeUndefined();
-    expect(dropped).toEqual([]);
-  });
-
-  it("skips claims this run when it can't tell which commits are here", async () => {
-    const plain = { ...removedCheck, ruleCategory: "correctness" };
-    expect(await run([plain], { hasCommitsFails: true })).toBeUndefined();
+  it("checks a claim against the merge base when git can't say, never holding the finding", async () => {
+    for (const options of [{ inHistory: "error" as const }, { hasCommitsFails: true }]) {
+      const recheck = await run([rightClaim], options);
+      expect(recheck?.targets.map((target) => target.findingId)).toEqual(["c1"]);
+      expect(recheck?.prompt).toContain(`from its merge base, for F1 (${BASE}..${HEAD})`);
+      expect(closes(recheck, "It's gone.")).toEqual([]);
+    }
   });
 
   it("doesn't take first a new-side claim whose file the PR no longer changes", async () => {
@@ -988,8 +1032,8 @@ describe("claimed findings (NIC-1201)", () => {
     expect(recheck?.targets.map((target) => target.findingId) ?? []).toEqual([]);
   });
 
-  it("keeps the last-review heading when the diff starts at the last review", async () => {
-    // Raised at the last review's commit: the diff runs from there.
+  it("heads a claim raised at the last review by its own commit, not as the main diff", async () => {
+    // Raised at the last review's commit: its diff runs from there.
     const recent = { ...removedCheck, ruleCategory: "correctness", raisedAtSha: LAST };
     const recheck = await recheckJob({
       repo: fakeRepo({ sinceRaised: [UNRELATED] }).repo,
@@ -1002,7 +1046,8 @@ describe("claimed findings (NIC-1201)", () => {
       log: () => {},
     });
     expect(recheck?.sinceSha).toBe(LAST);
-    expect(recheck?.prompt).toContain("# What changed since the last review");
+    expect(recheck?.prompt).toContain(`# What changed since F1 was raised (${LAST}..${HEAD})`);
+    expect(recheck?.prompt).not.toContain("No diff is available.");
   });
 });
 

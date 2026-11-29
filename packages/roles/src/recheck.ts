@@ -79,6 +79,8 @@ export interface ClaimDiff {
   ids: readonly string[];
   /** `sinceSha` is the PR's merge base: their commit isn't in the branch's history. */
   fromMergeBase?: boolean;
+  /** With `fromMergeBase`: because their commit's history couldn't be read, not known gone. */
+  historyUnread?: boolean;
   diff: string;
 }
 
@@ -220,6 +222,18 @@ function skippedNote(reason: string): string {
     : `Its file is ${kind}, which the review skips, so its diff isn't shown below.`;
 }
 
+/** What a claim section's diff can show about the fix. */
+function claimNote(section: ClaimDiff): string {
+  if (section.fromMergeBase !== true) {
+    return "Only a change in this diff, made after the finding was raised, can be its fix.";
+  }
+  const why =
+    section.historyUnread === true
+      ? "The history of the commit it was raised at couldn't be read on this run"
+      : "The commit it was raised at is no longer in the branch's history";
+  return `${why}: judge from the code at the latest commit, and name the file that holds the fix.`;
+}
+
 /** A claimed finding's own diff, under its own heading. */
 function claimSection(section: ClaimDiff, headSha: string): string {
   const range = `(${section.sinceSha}..${headSha})`;
@@ -228,9 +242,7 @@ function claimSection(section: ClaimDiff, headSha: string): string {
     section.fromMergeBase === true
       ? `# What the pull request changes, from its merge base, for ${which} ${range}`
       : `# What changed since ${which} ${section.ids.length === 1 ? "was" : "were"} raised ${range}`,
-    section.fromMergeBase === true
-      ? "The commit it was raised at is no longer in the branch's history: judge from the code at the latest commit."
-      : "Only a change in this diff, made after the finding was raised, can be its fix.",
+    claimNote(section),
     section.diff.trim() === "" ? "No diff is available." : wrapUntrusted("diff", section.diff),
   ].join("\n\n");
 }

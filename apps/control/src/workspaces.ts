@@ -34,10 +34,13 @@ export function globRegex(glob: string): RegExp {
         if (all.length === 1) return ".*";
         return i === all.length - 1 ? "\u0001" : "\u0002";
       }
-      return segment
-        .split("*")
-        .map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-        .join("[^/]*");
+      return (
+        segment
+          .split("*")
+          // Regex characters literal, then `?` as one character of the segment.
+          .map((piece) => piece.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("?", "[^/]"))
+          .join("[^/]*")
+      );
     })
     .join("/")
     .replaceAll("\u0002/", "(?:[^/]+/)*")
