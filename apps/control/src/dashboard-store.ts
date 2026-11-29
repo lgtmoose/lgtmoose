@@ -249,9 +249,16 @@ export interface DashboardStore {
   /**
    * Declines an open or outdated finding of ours for `login`, with their reason (NIC-1140), as an
    * accepted decline on its thread would: closed, with a `declined` event that outcome learning
-   * reads later. False when it isn't open or outdated.
+   * reads later. False when it isn't open or outdated. `authorAllowed`: the caller checked live
+   * that the PR's author may decline a blocking finding (`decline.blocking_by`, NIC-1203); never
+   * a protected or `prompt_injection` one, which the database refuses whatever it says.
    */
-  declineFinding(id: string, login: string, reason: string): Promise<boolean>;
+  declineFinding(
+    id: string,
+    login: string,
+    reason: string,
+    authorAllowed?: boolean,
+  ): Promise<boolean>;
   /**
    * The newest review runs in `repos`, at most `limit`. With a pull request `number` (NIC-1145),
    * only that PR's.
@@ -441,14 +448,16 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
       )) as unknown as { rows: { at: unknown }[] };
       return result.rows[0]?.at !== null && result.rows[0]?.at !== undefined;
     },
-    async declineFinding(id, login, reason) {
-      // Through `lgtmoose_decline_finding` (migration 0026), which also writes the `declined`
+    async declineFinding(id, login, reason, authorAllowed = false) {
+      // Through `lgtmoose_decline_finding` (migrations 0026, 0028), which also writes the `declined`
       // event with the reason and `learn_pending`, for the reconciler's outcome learning. The
       // reason is kept as a reply's body is, with secrets redacted, then capped to what the
       // function takes: redaction can make it longer.
       const stored = redactSensitive(reason).text.slice(0, MAX_DECLINE_REASON).trim();
       const result = (await answerCall(() =>
-        db.execute(sql`select lgtmoose_decline_finding(${id}::uuid, ${login}, ${stored}) as done`),
+        db.execute(
+          sql`select lgtmoose_decline_finding(${id}::uuid, ${login}, ${stored}, ${authorAllowed}::boolean) as done`,
+        ),
       )) as unknown as { rows: { done: unknown }[] };
       return result.rows[0]?.done === true;
     },
