@@ -2,9 +2,9 @@
 -- is listed at the default branch's tip and the PR is based on it, and says so with
 -- `p_author_allowed`. Nothing about it is stored. Whatever the flag says, the author can't
 -- decline a protected or `prompt_injection` finding; the flag only lets them decline another
--- blocking one. The three-argument function goes: a caller that doesn't pass the flag can't
--- call it by mistake.
-DROP FUNCTION IF EXISTS "lgtmoose_decline_finding"(uuid, text, text);--> statement-breakpoint
+-- blocking one. The three-argument function stays for one release, as a wrapper that passes
+-- false, so a dashboard still on the old code keeps working (and keeps its EXECUTE grant)
+-- during a rolling deploy.
 CREATE FUNCTION "lgtmoose_decline_finding"("p_finding" uuid, "p_login" text, "p_reason" text, "p_author_allowed" boolean)
 RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
@@ -37,4 +37,10 @@ BEGIN
     VALUES ("p_finding", 'declined', 'human', "p_login", "v_sha", btrim("p_reason"), true);
   RETURN true;
 END $$;--> statement-breakpoint
-REVOKE ALL ON FUNCTION "lgtmoose_decline_finding"(uuid, text, text, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION "lgtmoose_decline_finding"(uuid, text, text, boolean) FROM PUBLIC;--> statement-breakpoint
+CREATE OR REPLACE FUNCTION "lgtmoose_decline_finding"("p_finding" uuid, "p_login" text, "p_reason" text)
+RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT "lgtmoose_decline_finding"("p_finding", "p_login", "p_reason", false);
+$$;--> statement-breakpoint
+REVOKE ALL ON FUNCTION "lgtmoose_decline_finding"(uuid, text, text) FROM PUBLIC;

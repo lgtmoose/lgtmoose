@@ -145,7 +145,7 @@ decline:
   blocking_by: [nickm] # GitHub logins, up to 20; compared ignoring case
 ```
 
-- It's checked live every time it matters, and nothing about it is stored. GitHub is asked for the PR's base branch and the repository's default branch, and `.lgtmoose.yaml` is read at the default branch by name, so at its tip as it is then (kept a minute at most). It's never read at a PR's own base or head, so a PR can't add its own author.
+- It's checked live every time it matters, and nothing about it is stored. GitHub is asked for the PR's base branch and the repository's default branch, the default branch is resolved as a branch (`git/ref/heads/<branch>`) to its tip, and `.lgtmoose.yaml` is read at that commit (kept a minute at most). It's never read by the bare name, which a tag of the same name could shadow. It's never read at a PR's own base or head, so a PR can't add its own author.
 - It counts only for a PR based on the default branch, as GitHub says when it's checked. Retargeting a PR to a branch of one's own that lists oneself grants nothing, and a renamed default branch is followed at once.
 - A protected category, or a `prompt_injection` finding, still needs someone other than the author, whatever the list says, and every decline still needs write access. Write access is checked first.
 - If the config can't be read, or is invalid, the author is refused, and the reply says which: try again, or the keys that are invalid.

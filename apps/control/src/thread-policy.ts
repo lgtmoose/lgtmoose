@@ -34,7 +34,12 @@ export function needsTrustedResolver(finding: {
 }
 
 /** Why a resolution doesn't count, or undefined when it does. */
-export type HeldReason = "author" | "unknown_resolver" | "no_write_access";
+export type HeldReason =
+  | "author"
+  | "unknown_resolver"
+  | "no_write_access"
+  /** The PR's author, without write access: both rules hold it. */
+  | "author_without_write_access";
 
 /**
  * Findings the PR's author can never clear, whatever `decline.blocking_by` says: a protected
@@ -42,6 +47,18 @@ export type HeldReason = "author" | "unknown_resolver" | "no_write_access";
  */
 export function authorNeverClears(ruleCategory: string): boolean {
   return isProtectedCategory(ruleCategory) || ruleCategory === INJECTION_CATEGORY;
+}
+
+/**
+ * What a refusal says when the PR's author has no write access (NIC-1203): both reasons, since
+ * write access alone wouldn't be enough unless the repository lists them (never for a protected
+ * or `prompt_injection` finding). `verb` is how they tried: "decline", "ignore".
+ */
+export function authorWithoutWriteAccess(ruleCategory: string, verb: string): string {
+  const author = authorNeverClears(ruleCategory)
+    ? "and in a protected category the pull request's author can't, even with it"
+    : "and the pull request's author would also need the repository to list them in `decline.blocking_by`";
+  return `Only someone with write access can ${verb} this finding, ${author}.`;
 }
 
 /** `text`, then `hint` as a further sentence when there is one. */
@@ -66,8 +83,11 @@ export async function resolutionHeld(
 ): Promise<HeldReason | undefined> {
   if (!needsTrustedResolver(finding)) return undefined;
   if (resolver === undefined || resolver === "") return "unknown_resolver";
-  if (RANK[await permission(resolver)] < RANK.write) return "no_write_access";
-  if (resolver.toLowerCase() !== prAuthor.toLowerCase()) return undefined;
+  const isAuthor = resolver.toLowerCase() === prAuthor.toLowerCase();
+  if (RANK[await permission(resolver)] < RANK.write) {
+    return isAuthor ? "author_without_write_access" : "no_write_access";
+  }
+  if (!isAuthor) return undefined;
   if (authorNeverClears(finding.ruleCategory)) return "author";
   return authorAllowed !== undefined && (await authorAllowed()) ? undefined : "author";
 }

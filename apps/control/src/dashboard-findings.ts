@@ -129,16 +129,26 @@ let declineLists = declineListCache();
 /** `decline.blocking_by` read live with the person's token, when the GitHub port can. */
 function tokenDeclineSource(deps: DashboardDeps, token: string): DeclineSource | undefined {
   const { github } = deps;
-  if (github.pullBase === undefined || github.configAt === undefined) return undefined;
+  if (
+    github.pullBase === undefined ||
+    github.branchTip === undefined ||
+    github.configAt === undefined
+  ) {
+    return undefined;
+  }
   return {
     pullBase: async (repo, number) => {
       if (github.pullBase === undefined) throw new Error("The pull request can't be read.");
       return github.pullBase(token, repo, number);
     },
-    declineList: (repo, branch) =>
-      declineLists(repo, branch, async () => {
+    branchTip: async (repo, branch) => {
+      if (github.branchTip === undefined) throw new Error("The branch can't be resolved.");
+      return github.branchTip(token, repo, branch);
+    },
+    declineList: (repo, sha) =>
+      declineLists(repo, sha, async () => {
         if (github.configAt === undefined) throw new Error("The repo config can't be read.");
-        const config = parseRepoConfigYaml(await github.configAt(token, repo, branch));
+        const config = parseRepoConfigYaml(await github.configAt(token, repo, sha));
         return config.decline.blocking_by.map((login) => login.toLowerCase());
       }),
   };

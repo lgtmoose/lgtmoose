@@ -335,6 +335,12 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
     expect((await claim(await seed({ side: "LEFT" }), "erin")).rows[0]?.at).toBeNull();
     expect((await claim(await seed({ source: "human" }), "erin")).rows[0]?.at).toBeNull();
     expect((await decline(nit, "erin", "intended")).rows[0]?.done).toBe(true);
+    // The three-argument version stays callable for one release (NIC-1203), for old code.
+    const old = await dashboard.query<{ done: boolean }>(
+      "select lgtmoose_decline_finding($1, $2, $3) as done",
+      [await seed({}), "erin", "intended"],
+    );
+    expect(old.rows[0]?.done).toBe(true);
     // Closed now: no more answers.
     expect((await decline(nit, "erin", "again")).rows[0]?.done).toBe(false);
     expect((await claim(nit, "erin")).rows[0]?.at).toBeNull();

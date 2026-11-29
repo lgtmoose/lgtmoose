@@ -11,6 +11,8 @@ import {
 } from "./conversation.js";
 
 const HEAD = "c".repeat(40);
+/** Where the fake resolves the default branch, `main`, as a branch (NIC-1203). */
+const MAIN_TIP = "d".repeat(40);
 
 function job(overrides: Partial<ReviewJob> = {}): ReviewJob {
   return {
@@ -108,6 +110,11 @@ function fakeDeps(
         ...(options.declineBlockingBy === undefined
           ? {}
           : {
+              // Branches resolve as branches only: `main` to MAIN_TIP, whatever a tag says.
+              branchTip: async (_repo: string, branch: string) => {
+                asked.push(`tip@${branch}`);
+                return branch === "main" ? MAIN_TIP : "f".repeat(40);
+              },
               declineBlockingBy: async (_repo: string, ref: string) => {
                 asked.push(`decline@${ref}`);
                 const lists = options.declineBlockingBy;
@@ -912,14 +919,15 @@ describe("handleConversation", () => {
     const listed = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
       findings: new Map([[900, finding({ severity: "blocking" })]]),
       permissions: { author: "admin" },
-      declineBlockingBy: { main: ["author"] },
+      declineBlockingBy: { [MAIN_TIP]: ["author"] },
     });
     expect(
       await handleConversation(listed.deps, job({ kind: "review_comment", commentId: 901 })),
     ).toMatchObject({ ok: true });
     expect(listed.declined).toEqual(["f-1"]);
-    // Read at the default branch by name (its tip now), never at the PR's base commit.
-    expect(listed.asked).toContain("decline@main");
+    // The default branch resolved as a branch, then read at that commit: never the PR's base.
+    expect(listed.asked).toContain("tip@main");
+    expect(listed.asked).toContain(`decline@${MAIN_TIP}`);
     expect(listed.asked).not.toContain(`decline@${base}`);
     // Listed only at the PR's base or head commit, not at the tip: held, saying how to list them.
     const stale = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
@@ -936,7 +944,7 @@ describe("handleConversation", () => {
       const held = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
         findings: new Map([[900, finding({ severity: "blocking", ruleCategory })]]),
         permissions: { author: "admin" },
-        declineBlockingBy: { main: ["author"] },
+        declineBlockingBy: { [MAIN_TIP]: ["author"] },
       });
       await handleConversation(held.deps, job({ kind: "review_comment", commentId: 903 }));
       expect(held.declined).toEqual([]);
@@ -945,12 +953,24 @@ describe("handleConversation", () => {
     }
   });
 
+  it("never reads the config by the branch's name, which a tag could shadow (NIC-1203)", async () => {
+    // A tag named `main` points at a commit that lists the author; read by name, it might win.
+    const tagged = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
+      findings: new Map([[900, finding({ severity: "blocking" })]]),
+      permissions: { author: "admin" },
+      declineBlockingBy: { main: ["author"], [MAIN_TIP]: [] },
+    });
+    await handleConversation(tagged.deps, job({ kind: "review_comment", commentId: 901 }));
+    expect(tagged.declined).toEqual([]);
+    expect(tagged.asked).not.toContain("decline@main");
+  });
+
   it("grants nothing on a PR not based on the default branch, and says why the list can't help (NIC-1203)", async () => {
     // Retargeted to a branch of the author's own, whose config lists them: not read at all.
     const retargeted = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
       findings: new Map([[900, finding({ severity: "blocking" })]]),
       permissions: { author: "admin" },
-      declineBlockingBy: { main: ["author"], mine: ["author"] },
+      declineBlockingBy: { [MAIN_TIP]: ["author"], mine: ["author"] },
       baseRef: "mine",
     });
     await handleConversation(retargeted.deps, job({ kind: "review_comment", commentId: 901 }));

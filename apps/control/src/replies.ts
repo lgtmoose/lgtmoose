@@ -3,9 +3,11 @@ import { inline, paragraphs } from "@lgtmoose/summary";
 import { declineRefusal, type AuthorDecline } from "./author-decline.js";
 import {
   authorNeverClears,
+  authorWithoutWriteAccess,
   needsTrustedResolver,
   resolutionHeld,
   withHint,
+  type HeldReason,
   type Permission,
 } from "./thread-policy.js";
 
@@ -51,16 +53,30 @@ function authorHeldReply(ruleCategory: string, check: AuthorDecline | undefined)
   );
 }
 
+/** What we reply when a decline doesn't count, by why. */
+function declineHeldReply(
+  held: HeldReason,
+  ruleCategory: string,
+  check: AuthorDecline | undefined,
+): string {
+  if (held === "author") return authorHeldReply(ruleCategory, check);
+  if (held === "author_without_write_access") {
+    return `This finding holds the merge. ${authorWithoutWriteAccess(ruleCategory, "decline")}`;
+  }
+  return "This finding holds the merge, so only someone with write access can decline it.";
+}
+
 /**
  * Who may clear a finding that holds the merge, for a reply that leaves it open: someone other
- * than the author, or the author too when the repository lets them (NIC-1203).
+ * than the author, or the author too when the repository lists them (NIC-1203). Either way,
+ * only with write access.
  */
 function whoMayClear(ruleCategory: string, check: AuthorDecline | undefined): string {
   if (authorNeverClears(ruleCategory)) {
     return "It's in a protected category, so it still counts until someone other than the pull request's author, with write access, resolves this thread.";
   }
   if (check?.allowed === true) {
-    return "It holds the merge, so it still counts until someone with write access resolves this thread. The repository lists the pull request's author in `decline.blocking_by`, so they may.";
+    return "It holds the merge, so it still counts until someone with write access resolves this thread. The repository lists the pull request's author in `decline.blocking_by`, so they may too, with write access.";
   }
   return withHint(
     "It holds the merge, so it still counts until someone other than the pull request's author, with write access, resolves this thread.",
@@ -243,10 +259,7 @@ export async function decideReply(
       }
       return {
         resolveThread: false,
-        reply:
-          held === "author"
-            ? authorHeldReply(finding.ruleCategory, check)
-            : "This finding holds the merge, so only someone with write access can decline it.",
+        reply: declineHeldReply(held, finding.ruleCategory, check),
         replyEvent: "replied",
         reason: `decline held: ${held}`,
       };

@@ -28,7 +28,13 @@ import {
   type AuthorDecline,
   type DeclineSource,
 } from "./author-decline.js";
-import { authorNeverClears, resolutionHeld, withHint } from "./thread-policy.js";
+import {
+  authorNeverClears,
+  authorWithoutWriteAccess,
+  resolutionHeld,
+  withHint,
+  type HeldReason,
+} from "./thread-policy.js";
 
 /**
  * The conversation handler: comment jobs the dispatcher forwards, on a path that doesn't clone
@@ -101,11 +107,16 @@ export interface ConversationGitHub {
    */
   trustedBots?(repo: string, baseSha: string): Promise<readonly string[]>;
   /**
-   * The logins the repo config at the tip of `defaultBranch`, as it is now, lets decline a
-   * blocking finding on their own PR (`decline.blocking_by`, NIC-1203), lowercased. Throws a
-   * `ConfigError` when the config there is invalid. Optional: without it, nobody.
+   * The commit `branch` points at now, from `git/ref/heads/<branch>` (never a tag of the same
+   * name), for `decline.blocking_by` (NIC-1203). Optional: without it, nobody is listed.
    */
-  declineBlockingBy?(repo: string, defaultBranch: string): Promise<readonly string[]>;
+  branchTip?(repo: string, branch: string): Promise<string>;
+  /**
+   * The logins the repo config at commit `sha` lets decline a blocking finding on their own PR
+   * (`decline.blocking_by`, NIC-1203), lowercased. Throws a `ConfigError` when the config there
+   * is invalid. Optional: without it, nobody.
+   */
+  declineBlockingBy?(repo: string, sha: string): Promise<readonly string[]>;
   /** The paths the PR changes, at head. */
   files(repo: string, number: number): Promise<string[]>;
   /** The collaborators API: a login's permission on the repository; `none` when unread. */
@@ -587,7 +598,8 @@ function authorCantIgnore(ruleCategory: string, check: AuthorDecline | undefined
 
 /**
  * `decline.blocking_by` as the conversation Lambda reads it, with the App's token: the PR's base
- * and the default branch as GitHub says now, and the config at that branch by name (its tip).
+ * and the default branch as GitHub says now, the branch's tip resolved as a branch, and the
+ * config at that commit.
  */
 function conversationDeclineSource(github: ConversationGitHub): DeclineSource {
   return {
@@ -598,11 +610,28 @@ function conversationDeclineSource(github: ConversationGitHub): DeclineSource {
       }
       return { baseRef: pull.baseRef, defaultBranch: pull.defaultBranch };
     },
-    async declineList(repo, branch) {
+    async branchTip(repo, branch) {
+      if (github.branchTip === undefined) throw new Error("The branch can't be resolved.");
+      return github.branchTip(repo, branch);
+    },
+    async declineList(repo, sha) {
       if (github.declineBlockingBy === undefined) throw new Error("The repo config can't be read.");
-      return github.declineBlockingBy(repo, branch);
+      return github.declineBlockingBy(repo, sha);
     },
   };
+}
+
+/** What `ignore` says when it doesn't count, by why. */
+function ignoreHeldReply(
+  held: HeldReason,
+  ruleCategory: string,
+  check: AuthorDecline | undefined,
+): string {
+  if (held === "author") return authorCantIgnore(ruleCategory, check);
+  if (held === "author_without_write_access") {
+    return authorWithoutWriteAccess(ruleCategory, "ignore");
+  }
+  return "A blocking finding can only be ignored by someone with write access.";
 }
 
 async function ignoreCommand(context: Context): Promise<Outcome> {
@@ -645,10 +674,7 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
   if (held !== undefined) {
     return {
       ok: false,
-      reply:
-        held === "author"
-          ? authorCantIgnore(finding.ruleCategory, check)
-          : "A blocking finding can only be ignored by someone with write access.",
+      reply: ignoreHeldReply(held, finding.ruleCategory, check),
     };
   }
   const declined = await context.deps.store.decline(finding.id, context.comment.author, commentId);

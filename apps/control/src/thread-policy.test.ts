@@ -19,10 +19,10 @@ describe("resolutionHeld", () => {
   });
 
   it("checks write access before the author list, and asks for the list only then (NIC-1203)", async () => {
-    // Without write access: that's why, and the list isn't read at all.
+    // Without write access: both reasons, and the list isn't read at all.
     const list = vi.fn(async () => true);
     expect(await resolutionHeld(blocking, "dev", "dev", async () => "read", list)).toBe(
-      "no_write_access",
+      "author_without_write_access",
     );
     expect(list).not.toHaveBeenCalled();
     // With it, a listed author clears a blocking finding.

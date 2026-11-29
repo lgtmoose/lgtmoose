@@ -91,4 +91,9 @@ export async function ensureDashboardRole(
   await client.query(
     `grant execute on function lgtmoose_decline_finding(uuid, text, text, boolean) to ${name}`,
   );
+  // The three-argument version (migration 0028 keeps it for one release, NIC-1203), for a
+  // dashboard still on the old code during a deploy. It never lets the author decline.
+  await client.query(
+    `grant execute on function lgtmoose_decline_finding(uuid, text, text) to ${name}`,
+  );
 }

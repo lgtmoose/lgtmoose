@@ -62,10 +62,13 @@ const isBot = (user: { login: string; type?: string | undefined }) =>
 const commentPath = (kind: ReactableKind, repo: string, id: number) =>
   `${repoPath(split(repo))}/${kind === "comment" ? "issues" : "pulls"}/comments/${id}`;
 
-/** GitHub for one installation, as the conversation handler uses it. */
-/** `decline.blocking_by` by repository, shared by the Lambda's warm invocations (NIC-1203). */
+/** `decline.blocking_by` by repository and commit, shared by the Lambda's warm invocations (NIC-1203). */
 const declineLists = declineListCache();
 
+/** A git ref: the commit it points at. */
+const refReply = z.object({ object: z.object({ sha: z.string() }) });
+
+/** GitHub for one installation, as the conversation handler uses it. */
 export function githubConversation(
   client: Pick<GitHubClient, "request" | "list">,
   slug: () => Promise<string>,
@@ -128,13 +131,20 @@ export function githubConversation(
     async trustedBots(repo, baseSha) {
       return (await repoConfigAt(client, repo, baseSha)).review.trusted_bots;
     },
-    async declineBlockingBy(repo, defaultBranch) {
-      // By branch name: the contents API reads its tip as it is now (NIC-1203), kept a minute
-      // at most across this Lambda's invocations.
+    async branchTip(repo, branch) {
+      // As a branch, never a tag of the same name (NIC-1203).
+      const encoded = branch.split("/").map(encodeURIComponent).join("/");
+      const reply = refReply.parse(
+        await client.request("GET", `${repoPath(split(repo))}/git/ref/heads/${encoded}`),
+      );
+      return reply.object.sha;
+    },
+    async declineBlockingBy(repo, sha) {
+      // At the commit the branch was resolved to, kept a minute at most across invocations.
       return declineLists(
         repo,
-        defaultBranch,
-        async () => (await repoConfigAt(client, repo, defaultBranch)).decline.blocking_by,
+        sha,
+        async () => (await repoConfigAt(client, repo, sha)).decline.blocking_by,
       );
     },
     async files(repo, number) {

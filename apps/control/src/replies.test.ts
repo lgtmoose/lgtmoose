@@ -170,7 +170,10 @@ describe("decideReply", () => {
       declined,
       context({ finding: blocking, authorDecline: list }),
     );
-    expect(noWrite.reply).toContain("only someone with write access");
+    expect(noWrite.reply).toContain("Only someone with write access can decline this finding");
+    expect(noWrite.reply).toContain(
+      "also need the repository to list them in `decline.blocking_by`",
+    );
     expect(list).not.toHaveBeenCalled();
   });
 

@@ -293,13 +293,15 @@ describe("repoAccess", () => {
 });
 
 describe("decline.blocking_by reads (NIC-1203)", () => {
-  it("reads the PR's base and the config at the default branch by name, with the person's token", async () => {
+  it("resolves the branch as a branch and reads the config at that commit, with the person's token", async () => {
+    const TIP = "1".repeat(40);
     const config = Buffer.from("decline:\n  blocking_by: [bob]\n").toString("base64");
     const { fetch, calls } = fakeFetch({
       "/repos/acme/app/pulls/7": {
         body: { base: { ref: "main", repo: { default_branch: "main" } } },
       },
-      "/repos/acme/app/contents/.lgtmoose.yaml?ref=main": {
+      "/repos/acme/app/git/ref/heads/main": { body: { object: { sha: TIP } } },
+      [`/repos/acme/app/contents/.lgtmoose.yaml?ref=${TIP}`]: {
         body: { content: config, encoding: "base64" },
       },
     });
@@ -308,13 +310,31 @@ describe("decline.blocking_by reads (NIC-1203)", () => {
       baseRef: "main",
       defaultBranch: "main",
     });
-    expect(await github.configAt?.("ghp_person", "acme/app", "main")).toContain("blocking_by");
+    expect(await github.branchTip?.("ghp_person", "acme/app", "main")).toBe(TIP);
+    expect(await github.configAt?.("ghp_person", "acme/app", TIP)).toContain("blocking_by");
     expect(calls.map(({ init }) => new Headers(init.headers).get("authorization"))).toEqual([
       "Bearer ghp_person",
       "Bearer ghp_person",
+      "Bearer ghp_person",
     ]);
-    // No config: none. A PR it can't read: an error, so the author isn't allowed.
-    expect(await github.configAt?.("ghp_person", "acme/app", "trunk")).toBeUndefined();
+    // No config: none. A PR or branch it can't read: an error, so the author isn't allowed.
+    expect(await github.configAt?.("ghp_person", "acme/app", "2".repeat(40))).toBeUndefined();
     await expect(github.pullBase?.("ghp_person", "acme/app", 8)).rejects.toThrow();
+    await expect(github.branchTip?.("ghp_person", "acme/app", "gone")).rejects.toThrow();
+  });
+
+  it("throws GitHub's status when it refuses the config, before reading anything", async () => {
+    const TIP = "1".repeat(40);
+    const refusing = (status: number) =>
+      githubDashboard({
+        fetch: fakeFetch({
+          [`/repos/acme/app/contents/.lgtmoose.yaml?ref=${TIP}`]: { status, body: {} },
+        }).fetch,
+      });
+    for (const status of [401, 403, 500]) {
+      await expect(refusing(status).configAt?.("t", "acme/app", TIP)).rejects.toMatchObject({
+        status,
+      });
+    }
   });
 });
