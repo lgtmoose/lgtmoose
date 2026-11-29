@@ -42,10 +42,13 @@ const RUNNERS = new Set(["npx", "pnpx", "bunx", "yarn", "exec", "dlx", "pnpm", "
  * runner: pnpm's `-w` is a switch (`--workspace-root`), npm's takes a workspace.
  */
 const RUNNER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
-  npm: new Set(["-w", "--workspace", "--prefix"]),
-  pnpm: new Set(["--filter", "-F", "-C", "--dir"]),
+  npm: new Set(["-w", "--workspace", "--prefix", "-p", "--package"]),
+  pnpm: new Set(["--filter", "-F", "-C", "--dir", "--package"]),
   yarn: new Set(["--cwd"]),
+  bun: new Set(["--cwd", "--filter"]),
   npx: new Set(["-p", "--package"]),
+  bunx: new Set(["-p", "--package"]),
+  pnpx: new Set(["-p", "--package"]),
 };
 
 /** Wrappers that set the environment, then run the program after them. */

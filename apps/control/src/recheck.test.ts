@@ -772,6 +772,8 @@ describe("claimed findings (NIC-1201)", () => {
       bigDiffs?: boolean;
       /** What changed since the last review (LAST). */
       sinceLast?: string[];
+      /** Fetching the findings' commits fails, and RAISED isn't here. */
+      fetchFails?: boolean;
     } = {},
   ) {
     const sinceRaised = options.sinceRaised ?? [ROUTE, HANDLER, UNRELATED, MERGED];
@@ -792,11 +794,18 @@ describe("claimed findings (NIC-1201)", () => {
     };
     const calls: string[][] = [];
     const repo = {
-      fetchCommits: async () => {},
+      fetchCommits: async (shas: readonly string[]) => {
+        if (options.fetchFails === true && shas.includes(RAISED)) {
+          throw new Error("fatal: could not fetch");
+        }
+      },
       hasCommits: async (shas: Iterable<string>) => {
         if (options.hasCommitsFails === true) throw new Error("fatal: unable to read objects");
         return new Set(
-          [...shas].filter((sha) => options.inHistory !== "missing" || sha !== RAISED),
+          [...shas].filter(
+            (sha) =>
+              (options.inHistory !== "missing" && options.fetchFails !== true) || sha !== RAISED,
+          ),
         );
       },
       readBlobs: async () => new Map(),
@@ -829,7 +838,10 @@ describe("claimed findings (NIC-1201)", () => {
           if (text === undefined) throw new Error("not found");
           return text;
         }
-        if (args[0] === "merge-base" && args[1] === "--is-ancestor") return "";
+        if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+          if (options.inHistory === false && args[2] === RAISED) throw new Error("not ancestor");
+          return "";
+        }
         if (args[0] === "merge-base") {
           // In head's history: the commit itself; force-pushed away: exit 1, no output.
           if (args[2] === HEAD && (args[1] === RAISED || args[1] === LAST)) {
@@ -1025,9 +1037,63 @@ describe("claimed findings (NIC-1201)", () => {
     const recheck = await run([protectedClaim], { inHistory: false, sinceLast: [ROUTE] });
     const target = recheck?.targets.find((entry) => entry.findingId === "c1");
     expect(target).toBeDefined();
-    // As an unclaimed finding: no claim to settle, and only the unclaimed rules close it.
+    // As an unclaimed finding: only the unclaimed rules close it. The claim it holds is kept on
+    // the entry, so the post step can clear it.
     expect(target?.fixClaimedAt).toBeUndefined();
     expect(target?.fromMergeBase).toBeUndefined();
+    expect(target?.claimHeldAt).toBe(claimed);
+  });
+
+  it("clears a held protected claim when the finding is still there on a commit known gone", async () => {
+    const protectedClaim = { ...rightClaim, ruleCategory: "authz" };
+    const outcome = async (options: Parameters<typeof fakeRepo>[0], confirmed: boolean) => {
+      const recheck = await run([protectedClaim], { ...options, sinceLast: [ROUTE] });
+      return recheckOutcome(
+        recheck ?? { targets: [] },
+        [{ id: "F1", confirmed, reason: confirmed ? "Still missing." : "Gone." }],
+        {
+          reraised: new Set(),
+          open: new Set(["c1"]),
+          counts: () => true,
+          reviewed: new Set([ROUTE, HANDLER]),
+          unreviewed: new Set(),
+          skipped: new Set(),
+        },
+      );
+    };
+    // Known gone, still there: cleared.
+    expect((await outcome({ inHistory: false }, true)).settledClaims).toEqual(["c1"]);
+    // An unnamed "gone" neither closes it (protected) nor clears it.
+    const gone = await outcome({ inHistory: false }, false);
+    expect(gone.fixes).toEqual([]);
+    expect(gone.settledClaims).toEqual([]);
+    // History merely unread: still there keeps the claim.
+    expect((await outcome({ inHistory: "error" }, true)).settledClaims).toEqual([]);
+  });
+
+  it("keeps the merge-base note for a claim folded into a full review's merge-base diff", async () => {
+    // The commit is gone, so the full review's diff falls back to the merge base, where the
+    // claim's own diff starts too.
+    const unclaimed = record({ id: "u1", path: HANDLER, line: 1, raisedAtSha: RAISED });
+    const recheck = await recheckJob({
+      repo: fakeRepo({ inHistory: false }).repo,
+      records: [rightClaim, unclaimed],
+      skip: new Set(),
+      sinceSha: LAST,
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      mode: "full",
+      log: () => {},
+    });
+    expect(recheck?.prompt).not.toContain("was raised where this diff starts");
+    expect(recheck?.prompt).toContain("name the file that holds the fix");
+  });
+
+  it("counts a commit that only failed to fetch as unread, not gone", async () => {
+    const recheck = await run([rightClaim], { fetchFails: true });
+    expect(recheck?.targets[0]?.historyUnread).toBe(true);
+    expect(recheck?.prompt).not.toContain("no longer in the branch's history");
   });
 
   it("shows a claim raised at the last review its diff, in the main diff", async () => {

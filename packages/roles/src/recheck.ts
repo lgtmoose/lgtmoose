@@ -81,6 +81,8 @@ export interface ClaimDiff {
   fromMergeBase?: boolean;
   /** With `fromMergeBase`: because their commit's history couldn't be read, not known gone. */
   historyUnread?: boolean;
+  /** `sinceSha` is where the main diff starts too: their diff is the main one, not repeated. */
+  inMain?: boolean;
   diff: string;
 }
 
@@ -224,6 +226,18 @@ function skippedNote(reason: string): string {
     : `Its file is ${kind}, which the review skips, so its diff isn't shown below.`;
 }
 
+/** A claim section's diff, or where to find it. */
+function claimDiffBody(section: ClaimDiff): string {
+  if (section.inMain === true) return "Their diff is the main diff above.";
+  return section.diff.trim() === "" ? "No diff is available." : wrapUntrusted("diff", section.diff);
+}
+
+/** The main diff's note for claims raised where it starts. */
+function claimsInMainNote(ids: readonly string[]): string {
+  const one = ids.length === 1;
+  return `${ids.join(", ")} ${one ? "was" : "were"} raised where this diff starts: ${one ? "its" : "their"} diff is here, and only a change in it can be the fix.`;
+}
+
 /** What a claim section's diff can show about the fix. */
 function claimNote(section: ClaimDiff): string {
   if (section.fromMergeBase !== true) {
@@ -245,7 +259,7 @@ function claimSection(section: ClaimDiff, headSha: string): string {
       ? `# What the pull request changes, from its merge base, for ${which} ${range}`
       : `# What changed since ${which} ${section.ids.length === 1 ? "was" : "were"} raised ${range}`,
     claimNote(section),
-    section.diff.trim() === "" ? "No diff is available." : wrapUntrusted("diff", section.diff),
+    claimDiffBody(section),
   ].join("\n\n");
 }
 
@@ -279,9 +293,7 @@ export function buildRecheckPrompt(input: RecheckPromptInput): string {
           [
             diffHeading(input),
             ...((input.claimsInMain ?? []).length > 0
-              ? [
-                  `${(input.claimsInMain ?? []).join(", ")} ${(input.claimsInMain ?? []).length === 1 ? "was" : "were"} raised where this diff starts: its diff is here, and only a change in it can be the fix.`,
-                ]
+              ? [claimsInMainNote(input.claimsInMain ?? [])]
               : []),
             ...(input.fixAfterRaised === true
               ? [

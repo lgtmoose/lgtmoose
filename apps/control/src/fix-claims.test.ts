@@ -369,6 +369,13 @@ describe("clearFixClaims", () => {
     expect(cleared).toEqual([[{ findingId: "f2", fixClaimedAt: CLAIMED }]]);
   });
 
+  it("clears a held claim (judged as unclaimed) by the time the run saw it", async () => {
+    const { deps, manifest, cleared } = setup();
+    manifest.recheck?.targets.push(target("F4", "f4", false, "src/a.ts", { claimHeldAt: CLAIMED }));
+    await clearFixClaims(deps, RUN, manifest, writes([], ["f4"]));
+    expect(cleared).toEqual([[{ findingId: "f4", fixClaimedAt: CLAIMED }]]);
+  });
+
   it("clears nothing when the recheck settled nothing", async () => {
     const { deps, manifest, cleared, checked } = setup();
     await clearFixClaims(deps, RUN, manifest, writes([]));

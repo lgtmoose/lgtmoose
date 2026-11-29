@@ -659,12 +659,14 @@ export async function clearFixClaims(
 ): Promise<void> {
   const job = manifest.recheck;
   if (job === undefined) return;
+  // A held claim (judged as unclaimed, NIC-1201) is cleared by the time the run saw it too.
   const claimsOf = (ids: ReadonlySet<string>) =>
-    job.targets.flatMap((target) =>
-      target.fixClaimedAt === undefined || !ids.has(target.findingId)
+    job.targets.flatMap((target) => {
+      const at = target.fixClaimedAt ?? target.claimHeldAt;
+      return at === undefined || !ids.has(target.findingId)
         ? []
-        : [{ findingId: target.findingId, fixClaimedAt: target.fixClaimedAt }],
-    );
+        : [{ findingId: target.findingId, fixClaimedAt: at }];
+    });
   // Each write runs when the store has it, on its own: one missing or failing doesn't stop the
   // other.
   const clear = deps.findings.clearFixClaims?.bind(deps.findings);
