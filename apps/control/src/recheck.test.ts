@@ -204,21 +204,24 @@ describe("fixedByRecheck", () => {
 
 // Partake 3: a recheck that doesn't run took nobody's place, so nobody waits on its limit.
 describe("recheckNotRun (NIC-1202)", () => {
-  it("says why its targets weren't rechecked, and turns its limit into the same", () => {
+  it("says why its targets weren't rechecked, and turns its own limit into the same", () => {
     const blockers = new Map<string, FindingBlocker>([
       ["past", { reason: "recheck_limit" }],
+      // Kept from an earlier wait (git couldn't say where its commit is): still owed its place.
+      ["kept", { reason: "recheck_limit" }],
       ["quiet", { reason: "no_related_change" }],
     ]);
-    recheckNotRun(blockers, { targets: [entry({ findingId: "t1" })] }, "plan");
+    recheckNotRun(blockers, { targets: [entry({ findingId: "t1" })], pastLimit: ["past"] }, "plan");
     expect(Object.fromEntries(blockers)).toEqual({
       t1: { reason: "not_rechecked", detail: "plan" },
       past: { reason: "not_rechecked", detail: "plan" },
+      kept: { reason: "recheck_limit" },
       quiet: { reason: "no_related_change" },
     });
-    // With no job at all, its limit still took nobody's place.
-    const none = new Map<string, FindingBlocker>([["past", { reason: "recheck_limit" }]]);
-    recheckNotRun(none, undefined, "spend_cap");
-    expect(none.get("past")).toEqual({ reason: "not_rechecked", detail: "spend_cap" });
+    // No recheck built: nothing it planned didn't run.
+    const none = new Map<string, FindingBlocker>([["kept", { reason: "recheck_limit" }]]);
+    recheckNotRun(none, undefined, "plan");
+    expect(none.get("kept")).toEqual({ reason: "recheck_limit" });
   });
 });
 
@@ -749,6 +752,8 @@ describe("partake-app#282: findings on generated files, fixed in another package
       });
       expect(recheck?.targets.map((target) => target.findingId)).toEqual(["4435809a"]);
       expect(Object.fromEntries(blockers)).toEqual({ "4d7098c6": { reason: "recheck_limit" } });
+      // The job says which its limit kept out, should it not run after all.
+      expect(recheck?.pastLimit).toEqual(["4d7098c6"]);
     });
 
     it("keeps the reason a claim's check at this head gave, when it isn't taken again", async () => {
@@ -1126,14 +1131,28 @@ describe("claimed findings (NIC-1201)", () => {
         expect(blockers).toEqual({ w1: { reason: "history_gone" } });
       });
 
-      it("keeps recheck_limit when git couldn't say where the commit is", async () => {
+      // Partake 2: recheck_limit only when the limit kept it out this run, or it would promise
+      // the front of the next run for ever.
+      it("says the history couldn't be read when git couldn't say where the commit is", async () => {
+        for (const failure of [{ inHistory: "error" as const }, { fetchFails: true }]) {
+          const { blockers } = await considered([guarded], { ...quiet, ...failure }, 10, "full");
+          expect(blockers).toEqual({ w1: { reason: "not_rechecked", detail: "unreadable" } });
+        }
+      });
+
+      // Partake 1: a commit that's simply not here (force-pushed away) is gone, not unread.
+      it("says history_gone for a commit that isn't here at all", async () => {
         const { blockers } = await considered(
           [guarded],
-          { ...quiet, inHistory: "error" },
+          { ...quiet, inHistory: "missing" },
           10,
           "full",
         );
-        expect(blockers).toEqual({ w1: { reason: "recheck_limit" } });
+        expect(blockers).toEqual({ w1: { reason: "history_gone" } });
+        // Incremental: the usual rules.
+        expect((await considered([guarded], { inHistory: "missing" })).blockers).toEqual({
+          w1: { reason: "no_related_change" },
+        });
       });
 
       it("keeps a held claim's commit_not_in_history", async () => {
@@ -1161,6 +1180,10 @@ describe("claimed findings (NIC-1201)", () => {
       const { job } = await considered([guard], { inHistory: "error" }, 10, "full");
       expect(job?.targets).toMatchObject([{ findingId: "p2", related: [], historyUnknown: true }]);
       expect(job?.targets[0]?.historyGone).toBeUndefined();
+      // A commit that isn't here at all is gone for good.
+      const missing = await considered([guard], { inHistory: "missing" }, 10, "full");
+      expect(missing.job?.targets).toMatchObject([{ findingId: "p2", historyGone: true }]);
+      expect(missing.job?.targets[0]?.historyUnknown).toBeUndefined();
       const blockers = recheckBlockers(
         { targets: job?.targets ?? [] },
         [{ id: "F1", confirmed: false, reason: `Fixed in ${HANDLER}.` }],

@@ -911,9 +911,9 @@ export async function prepare(
           deps.log("full-review recheck left out: the plan came out differently", {
             runId: run.runId,
           });
+          // It doesn't run: its targets, and those its limit kept out, say so.
+          notRunNow(fullJob, "plan");
         }
-        // No recheck runs: none of its reasons can be its limit.
-        notRunNow(fullJob, "plan");
         rechecking = undefined;
       }
     }

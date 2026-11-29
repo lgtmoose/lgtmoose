@@ -1811,13 +1811,14 @@ export async function post(
             },
           );
     const reportAt = report;
-    const declinedNow = new Map([
-      ...authorDeclined,
-      ...(replied?.writes.authorDeclined ?? []).map(
+    // A reply's held decline is said once, so it stands until something newer applies; a
+    // thread's is seen again while the thread stays resolved.
+    const repliedNow = new Map(
+      (replied?.writes.authorDeclined ?? []).map(
         ({ findingId, detail }) =>
           [findingId, { reason: "needs_other_decline", detail }] as [string, FindingBlocker],
       ),
-    ]);
+    );
     // Each open finding's reason when the recheck's closes in `applied` go through: one the
     // recheck showed fixed that isn't closed after all says its fix wasn't applied.
     blockersFor = (applied) => {
@@ -1831,7 +1832,8 @@ export async function post(
         prepared: new Map(
           (manifest.blockers ?? []).map(({ findingId, ...blocker }) => [findingId, blocker]),
         ),
-        authorDeclined: declinedNow,
+        authorDeclined,
+        heldDeclines: repliedNow,
         reraised: new Set(reportAt.reraised),
         posted: reportAt.posted,
         readAt: findingsReadAt,
@@ -2088,7 +2090,11 @@ export async function post(
     if (said.length > 0) {
       await deps.findings.setBlockers?.(
         run.pullRequestId,
-        said.map(({ fingerprint, blocker }) => ({ fingerprint, blocker })),
+        said.map(({ fingerprint, blocker, headless }) => ({
+          fingerprint,
+          blocker,
+          ...(headless === true ? { headless } : {}),
+        })),
         pr.headSha,
         findingsReadAt,
       );

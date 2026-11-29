@@ -682,6 +682,23 @@ describe("drizzleFindingStore", () => {
     );
     const [again] = await findingStore.trackedFindings(run.pullRequestId);
     expect(again?.blocker).toEqual({ reason: "still_present" });
+    expect(again).toMatchObject({ blockerSha: sha("3"), blockerAt: expect.any(String) });
+    // A person's decline said once is saved with no run's head, so later runs carry it.
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      [
+        {
+          fingerprint: "fpb:a",
+          blocker: { reason: "needs_other_decline", detail: "blocking" },
+          headless: true,
+        },
+      ],
+      sha("4"),
+      new Date().toISOString(),
+    );
+    const [held] = await findingStore.trackedFindings(run.pullRequestId);
+    expect(held?.blocker).toEqual({ reason: "needs_other_decline", detail: "blocking" });
+    expect(held?.blockerSha).toBeUndefined();
   });
 
   it("stamps a run's reasons with when it read the findings, and leaves newer answers", async () => {

@@ -640,6 +640,9 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 ...(row.blocker === null || row.blockerSha === null
                   ? {}
                   : { blockerSha: row.blockerSha }),
+                ...(row.blocker === null || row.blockerAt === null
+                  ? {}
+                  : { blockerAt: row.blockerAt.toISOString() }),
               },
             ],
       );
@@ -652,16 +655,18 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
       const at = sql`${asOf}::timestamptz`;
       const groups = Map.groupBy(
         blockers,
-        ({ blocker }) => `${blocker.reason}\u0000${blocker.detail ?? ""}`,
+        ({ blocker, headless }) =>
+          `${blocker.reason}\u0000${blocker.detail ?? ""}\u0000${headless === true}`,
       );
       for (const group of groups.values()) {
-        const [{ blocker }] = group as [(typeof group)[number]];
+        const [{ blocker, headless }] = group as [(typeof group)[number]];
         await db
           .update(findings)
           .set({
             blocker: blocker.reason,
             blockerDetail: blocker.detail ?? null,
-            blockerSha: sha,
+            // A person's decline said once: no run's head, so later runs carry it.
+            blockerSha: headless === true ? null : sha,
             blockerAt: at,
           })
           .where(

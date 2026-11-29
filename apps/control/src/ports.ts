@@ -139,6 +139,8 @@ export interface FindingRecord {
    * between runs, or there's no reason.
    */
   blockerSha?: string;
+  /** When `blocker` was said, as an ISO time: a fix claim at or after it makes it stale. */
+  blockerAt?: string;
 }
 
 /** A finding to record, with its inline comment's ID when it was posted inline. */
@@ -250,7 +252,8 @@ export interface FindingStore {
    */
   setBlockers?(
     pullRequestId: string,
-    blockers: readonly { fingerprint: string; blocker: FindingBlocker }[],
+    /** `headless`: a person's decline said once, saved with no run's head (`RunBlocker`). */
+    blockers: readonly { fingerprint: string; blocker: FindingBlocker; headless?: boolean }[],
     sha: string,
     asOf: string,
   ): Promise<void>;

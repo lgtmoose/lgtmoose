@@ -6,41 +6,51 @@ export interface RunBlocker {
   fingerprint: string;
   blocker: FindingBlocker;
   /**
-   * A reason an earlier run (or a held `ignore`) recorded, which this run had nothing to say
-   * about: shown, but not saved again, so it keeps the head and time it was said at.
+   * A reason an earlier run (or a held `ignore`) recorded, which this run had nothing newer to
+   * say over: shown, but not saved again, so it keeps the head and time it was said at.
    */
   carried?: true;
+  /**
+   * A person's decline that didn't count, said once (a reply): saved with no run's head, so later
+   * runs carry it until something newer applies. A thread's hold is seen again by every run while
+   * the thread stays resolved, so it's saved with this run's head and holds only while it does.
+   */
+  headless?: true;
 }
 
 /**
  * Why each of a PR's open findings can't close yet (NIC-1202), as the post step records it from
  * what its run saw. Pure. In order, the first that applies:
  *
- * 1. the PR's author declined it (a reply, or resolving its thread) and that didn't count;
+ * 1. the PR's author resolved its thread, or declined it in a reply, and that didn't count;
  * 2. this run's review raised it again, or posted it again at a new place (an outdated one back);
  * 3. the recheck's verdict on it (`recheckBlockers`);
- * 4. a held `ignore` recorded since the last run (it has no run's head), unless someone has said
- *    it's fixed since: a hold a run derived applies only while a run sees it again;
- * 5. why prepare didn't take it (`RunManifest.blockers`);
- * 6. what it had (`carried`): this run didn't consider it (nothing new since the last review);
- * 7. nothing related changed.
+ * 4. prepare kept it out on the recheck limit: it's checked first next run;
+ * 5. a decline said once (a reply or `ignore`, stored with no run's head) that still stands;
+ * 6. why prepare didn't take it (`RunManifest.blockers`);
+ * 7. what it had (`carried`): this run had nothing to say about it (no new commits, say);
+ * 8. nothing related changed.
  *
- * A finding marked fixed after the run read the findings (`readAt`, to the millisecond, the same
- * one counting as after) gets none: no run has looked at that claim, and the dashboard says it
- * waits for one. A finding this review posted that the PR didn't have open is `new`.
+ * A stored reason older than a fix claim (the claim at or after it, as the dashboard reads it)
+ * no longer applies. A thread hold a run derived, that this run doesn't see again (the thread
+ * was unresolved), doesn't either. A finding marked fixed after the run read the findings
+ * (`readAt`, to the millisecond, the same one counting as after) gets none: no run has looked at
+ * that claim. A finding this review posted that the PR didn't have open is `new`.
  */
 export function runBlockers(input: {
   /** The PR's open and outdated findings as this run read them. */
   records: readonly Pick<
     FindingRecord,
-    "id" | "fingerprint" | "blocker" | "blockerSha" | "fixClaimedAt"
+    "id" | "fingerprint" | "blocker" | "blockerSha" | "blockerAt" | "fixClaimedAt"
   >[];
   /** The recheck's targets that stay open, by finding ID. */
   targets: ReadonlyMap<string, FindingBlocker>;
   /** Why prepare didn't take the others, by finding ID. */
   prepared: ReadonlyMap<string, FindingBlocker>;
-  /** Findings whose decline by the PR's author this run held, by finding ID. */
+  /** Findings whose thread the PR's author resolved, which this run held, by finding ID. */
   authorDeclined: ReadonlyMap<string, FindingBlocker>;
+  /** Findings the PR's author declined in a reply this run held, by finding ID. */
+  heldDeclines: ReadonlyMap<string, FindingBlocker>;
   /** The fingerprints of earlier findings this run's review raised again. */
   reraised: ReadonlySet<string>;
   /** What this run's review posted. */
@@ -50,29 +60,36 @@ export function runBlockers(input: {
 }): RunBlocker[] {
   const postedPrints = new Set(input.posted.map((entry) => entry.fingerprint));
   const reraised: FindingBlocker = { reason: "still_present", detail: "reraised" };
-  const readMs = Math.trunc(Date.parse(input.readAt));
-  const claimedSince = (at: string | undefined) => at !== undefined && !(Date.parse(at) < readMs);
+  const ms = (at: string) => Math.trunc(Date.parse(at));
+  const readMs = ms(input.readAt);
   const earlier = input.records.flatMap((record): RunBlocker[] => {
-    if (claimedSince(record.fixClaimedAt)) return [];
-    const stored = record.blocker;
-    const heldDecline = stored?.reason === "needs_other_decline";
-    // Written by a held `ignore` between runs: no run's head on it yet.
-    const heldBetween =
-      heldDecline && record.blockerSha === undefined && record.fixClaimedAt === undefined
-        ? stored
-        : undefined;
-    const again = input.reraised.has(record.fingerprint) || postedPrints.has(record.fingerprint);
-    const fresh =
-      input.authorDeclined.get(record.id) ??
-      (again ? reraised : undefined) ??
-      input.targets.get(record.id) ??
-      heldBetween ??
-      input.prepared.get(record.id);
-    const { fingerprint } = record;
-    if (fresh !== undefined) return [{ fingerprint, blocker: fresh }];
-    // A hold a run derived, and nobody saw again: it no longer applies.
-    if (stored !== undefined && !heldDecline)
-      return [{ fingerprint, blocker: stored, carried: true }];
+    const claim = record.fixClaimedAt;
+    if (claim !== undefined && !(ms(claim) < readMs)) return [];
+    // A claim at or after the stored reason was said makes it stale.
+    const stale =
+      claim !== undefined && (record.blockerAt === undefined || ms(claim) >= ms(record.blockerAt));
+    const stored = stale ? undefined : record.blocker;
+    const isHold = stored?.reason === "needs_other_decline";
+    // Said once, by a person, between or in runs: no run's head on it.
+    const standing = isHold && record.blockerSha === undefined ? stored : undefined;
+    const { fingerprint, id } = record;
+    const thread = input.authorDeclined.get(id);
+    if (thread !== undefined) return [{ fingerprint, blocker: thread }];
+    const reply = input.heldDeclines.get(id);
+    if (reply !== undefined) return [{ fingerprint, blocker: reply, headless: true }];
+    const again = input.reraised.has(fingerprint) || postedPrints.has(fingerprint);
+    if (again) return [{ fingerprint, blocker: reraised }];
+    const target = input.targets.get(id);
+    if (target !== undefined) return [{ fingerprint, blocker: target }];
+    const prepared = input.prepared.get(id);
+    if (prepared?.reason === "recheck_limit") return [{ fingerprint, blocker: prepared }];
+    if (standing !== undefined) return [{ fingerprint, blocker: standing, carried: true }];
+    if (prepared !== undefined) return [{ fingerprint, blocker: prepared }];
+    // A thread hold nobody sees again no longer applies.
+    if (stored !== undefined && !isHold) return [{ fingerprint, blocker: stored, carried: true }];
+    // Claimed since its reason, and nothing newer said: it waits for a run to check the claim,
+    // as the dashboard shows it.
+    if (stale && record.blocker !== undefined) return [];
     return [{ fingerprint, blocker: { reason: "no_related_change" } }];
   });
   const known = new Set(input.records.map((record) => record.fingerprint));

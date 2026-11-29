@@ -159,6 +159,11 @@ export interface RecheckJob {
   /** The files changed since `sinceSha`. */
   changed: string[];
   targets: RecheckEntry[];
+  /**
+   * The findings this build's limit kept out (NIC-1202): their reason is `recheck_limit`, which
+   * holds only if this recheck runs (`recheckNotRun`). Left out: none.
+   */
+  pastLimit?: string[];
 }
 
 const SOURCE_EXTENSIONS = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
@@ -873,13 +878,18 @@ async function checkedRecheckJob(input: {
       .filter((record) => claimed(record) && inHistory.get(record.raisedAtSha) !== true)
       .map((record) => record.id),
   );
-  // For the prompt's wording only: its commit isn't in head's history, or isn't here at all.
+  // Its commit isn't in head's history, or isn't here at all: for the prompt's wording, and
+  // (NIC-1202) for a protected finding's reason that no fix can close it.
   const commitGone = (record: FindingRecord) =>
     inHistory.get(record.raisedAtSha) === false ||
     (presentKnown &&
       !fetchFailedFor.has(record.raisedAtSha) &&
       record.raisedAtSha !== headSha &&
       !present.has(record.raisedAtSha));
+  // Git couldn't say where its commit is (listing failed, its fetch failed, or merge-base
+  // threw): a later run may (NIC-1202).
+  const historyUnread = (record: FindingRecord) =>
+    record.raisedAtSha !== headSha && !inHistory.has(record.raisedAtSha) && !commitGone(record);
   if (open.length === 0) return undefined;
   const raisedAt = await commitTimes(repo, [
     ...new Set([
@@ -959,6 +969,8 @@ async function checkedRecheckJob(input: {
     rest(open, blocker);
   };
   const noRelatedChange: FindingBlocker = { reason: "no_related_change" };
+  // Those this build's limit keeps out (NIC-1202).
+  const pastLimit: string[] = [];
   // A claimed one checked against the merge base: everything the PR changes.
   const sinceRaised = (record: FindingRecord) => {
     if (fromMergeBase.has(record.id)) return ownFirst([...(theirs ?? [])]);
@@ -989,14 +1001,15 @@ async function checkedRecheckJob(input: {
   // A protected waited one whose commit isn't in head's history. On a full review, known gone, it
   // can't close on any fix; on an incremental one it still can, on a related change since the
   // last review, so it goes by the rules for any finding. When git couldn't say where its commit
-  // is, it keeps its place at the front. A held claim keeps its own reason.
+  // is, it says so: `recheck_limit` is only for one this run's limit keeps out, or it would hold
+  // the front for ever. A held claim keeps its own reason.
   for (const record of open) {
     if (!waited(record) || record.raisedAtSha === headSha || !strict(record)) continue;
     if (held.has(record.id)) continue;
-    if (mode === "full" && inHistory.get(record.raisedAtSha) === false) {
-      note(record, { reason: "history_gone" });
-    } else if (!inHistory.has(record.raisedAtSha)) {
-      note(record, { reason: "recheck_limit" });
+    if (commitGone(record)) {
+      if (mode === "full") note(record, { reason: "history_gone" });
+    } else if (historyUnread(record)) {
+      note(record, { reason: "not_rechecked", detail: "unreadable" });
     }
   }
   // What changed since a waited one was raised (NIC-1202), or since the merge base for one whose
@@ -1041,7 +1054,10 @@ async function checkedRecheckJob(input: {
     );
     picked = eligible.slice(0, Math.max(0, limit));
     // Past the limit (NIC-1202): taken first next run.
-    for (const record of eligible.slice(picked.length)) note(record, { reason: "recheck_limit" });
+    for (const record of eligible.slice(picked.length)) {
+      note(record, { reason: "recheck_limit" });
+      pastLimit.push(record.id);
+    }
     if (picked.length === 0) {
       leftAt(noRelatedChange);
       return undefined;
@@ -1097,6 +1113,7 @@ async function checkedRecheckJob(input: {
     // Past the limit (NIC-1202): taken first next run.
     for (const record of eligible.slice(selected.length)) {
       note(record, { reason: "recheck_limit" });
+      pastLimit.push(record.id);
     }
   }
   if (selected.length === 0) {
@@ -1178,10 +1195,9 @@ async function checkedRecheckJob(input: {
     picked !== undefined &&
     inHistory.get(record.raisedAtSha) !== true &&
     isProtectedCategory(record.ruleCategory);
-  const historyGone = (record: FindingRecord) =>
-    protectedOffHistory(record) && inHistory.get(record.raisedAtSha) === false;
+  const historyGone = (record: FindingRecord) => protectedOffHistory(record) && commitGone(record);
   const historyUnknown = (record: FindingRecord) =>
-    protectedOffHistory(record) && !inHistory.has(record.raisedAtSha);
+    protectedOffHistory(record) && historyUnread(record);
   const relatedOf = (record: FindingRecord) => {
     if (claimed(record)) return claimFiles(record);
     if (waitedChosen.includes(record)) return waitedFiles(record);
@@ -1436,6 +1452,7 @@ async function checkedRecheckJob(input: {
     sinceSha,
     changed,
     targets: targets.map((target) => target.entry),
+    ...(pastLimit.length === 0 ? {} : { pastLimit }),
     prompt: buildRecheckPrompt({
       targets: targets.map(({ entry: _, ...target }) => target),
       headSha,
@@ -1829,19 +1846,22 @@ function goneButOpen(
 
 /**
  * A built recheck that doesn't run after all (NIC-1202): a spend cap, a capped review, or a plan
- * that came out differently (`detail`). Its targets say so; so do those its limit kept out, which
- * took nobody's place and so aren't owed the front of the next run. In place.
+ * that came out differently (`detail`). Its targets say so; so do those its limit kept out
+ * (`pastLimit`), which took nobody's place and so aren't owed the front of the next run. In place.
  */
 export function recheckNotRun(
   blockers: Map<string, FindingBlocker>,
-  job: Pick<RecheckJob, "targets"> | undefined,
+  job: Pick<RecheckJob, "targets" | "pastLimit"> | undefined,
   detail: string,
 ): void {
+  // None built: nothing it planned didn't run.
+  if (job === undefined) return;
   const notRun: FindingBlocker = { reason: "not_rechecked", detail };
-  for (const [id, blocker] of blockers) {
-    if (blocker.reason === "recheck_limit") blockers.set(id, notRun);
+  // Only those its own limit kept out lose their place; one kept from an earlier wait keeps it.
+  for (const id of job.pastLimit ?? []) {
+    if (blockers.get(id)?.reason === "recheck_limit") blockers.set(id, notRun);
   }
-  for (const target of job?.targets ?? []) blockers.set(target.findingId, notRun);
+  for (const target of job.targets) blockers.set(target.findingId, notRun);
 }
 
 /** What the post step decided about the run's recheck, saved once so a retry writes the same. */

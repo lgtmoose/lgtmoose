@@ -321,8 +321,9 @@ export function drizzleConversationStore(
           and(
             eq(findings.id, findingId),
             inArray(findings.status, ["open", "outdated"]),
-            // Marked fixed and waiting for a recheck: that's what it shows, not this.
-            isNull(findings.fixClaimedAt),
+            // Marked fixed and waiting for a recheck: that's what it shows, not this. One a
+            // recheck already checked at its head isn't waiting, and the decline is its reason.
+            or(isNull(findings.fixClaimedAt), isNotNull(findings.fixClaimCheckedSha)),
           ),
         );
     },
