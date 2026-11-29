@@ -10,7 +10,7 @@ import {
   reviewRuns,
 } from "@lgtmoose/db";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import { carriedColumns, NO_CARRIED_REVIEW } from "./carried-review.js";
+import { carriedColumns, NO_CARRIED_REVIEW, replacesCondition } from "./carried-review.js";
 import type { Db } from "./database.js";
 import { describeStatus, errorName } from "./sfn.js";
 import type { DispatchDeps, DispatchStore, Executions } from "./dispatch.js";
@@ -134,13 +134,10 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
     },
     async holdRequest(repo, number, request, executionArn) {
       const values = carriedColumns(request, executionArn);
-      // A label's request never replaces a command's: the dispatcher can't tell the review label
-      // from any other, so it holds a label only where nothing someone asked for is held.
-      const mayReplace =
-        request.origin === "command"
-          ? sql`${pullRequestDispatches.closedAt} is null`
-          : sql`${pullRequestDispatches.closedAt} is null and coalesce(${pullRequestDispatches.carriedReviewOrigin}, 'label') = 'label'`;
-      await db
+      // A new request: it replaces only what it's at least as strong as (`replaces` in
+      // carried-review.ts), whoever holds that.
+      const mayReplace = sql`${pullRequestDispatches.closedAt} is null and ${replacesCondition(request)}`;
+      const written = await db
         .insert(pullRequestDispatches)
         // A row made here never moves the event watermark: `advance` runs first anyway.
         .values({ repo: lower(repo), number, lastEventAt: new Date(0), ...values })
@@ -148,7 +145,21 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           target: [pullRequestDispatches.repo, pullRequestDispatches.number],
           set: { ...values, updatedAt: now() },
           setWhere: mayReplace,
-        });
+        })
+        .returning({ number: pullRequestDispatches.number });
+      return written.length > 0;
+    },
+    async releaseRequest(repo, number, executionArn) {
+      await db
+        .update(pullRequestDispatches)
+        .set({ ...NO_CARRIED_REVIEW, updatedAt: now() })
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, lower(repo)),
+            eq(pullRequestDispatches.number, number),
+            eq(pullRequestDispatches.carriedReviewExecution, executionArn),
+          ),
+        );
     },
     async record(repo, number, execution) {
       await db

@@ -7,6 +7,7 @@ import type { SendMessageCommand } from "@aws-sdk/client-sqs";
 import { describe, expect, it, vi } from "vitest";
 import { executionArnOf, sfnExecutions, sqsDeadLetter } from "./dispatch-aws.js";
 import type { CarriedReview } from "./ports.js";
+import { replaces } from "./carried-review.js";
 import {
   PUSH_DEBOUNCE_SECONDS,
   dispatch,
@@ -64,6 +65,8 @@ function fakeDeps() {
   const pausedPrs = new Set<string>();
   /** Requests held for the execution that runs them (NIC-1204), in order. */
   const held: { pr: string; request: CarriedReview; executionArn: string }[] = [];
+  /** What each PR holds now, by the rule the stores share (`replaces`). */
+  const carried = new Map<string, CarriedReview & { holder: string }>();
   /** Jobs forwarded to the conversation queue. */
   const forwarded: string[] = [];
   /** Our findings' status by their inline comment's ID, as `findings` would have it. */
@@ -130,7 +133,15 @@ function fakeDeps() {
         return pausedPrs.has(pr(repo, n));
       },
       async holdRequest(repo, n, request, executionArn) {
+        calls.push(`hold ${executionArn}`);
+        if (!replaces(carried.get(pr(repo, n)), request)) return false;
+        carried.set(pr(repo, n), { ...request, holder: executionArn });
         held.push({ pr: pr(repo, n), request, executionArn });
+        return true;
+      },
+      async releaseRequest(repo, n, executionArn) {
+        calls.push(`release ${executionArn}`);
+        if (carried.get(pr(repo, n))?.holder === executionArn) carried.delete(pr(repo, n));
       },
       async followThread(_repo, _n, commentId, resolved, actor) {
         calls.push(`thread ${commentId} ${resolved ? "resolved" : "unresolved"} by ${actor}`);
@@ -166,6 +177,7 @@ function fakeDeps() {
     reviewedHeads,
     pausedPrs,
     held,
+    carried,
     forwarded,
     threadFindings,
     calls,
@@ -548,50 +560,82 @@ describe("dispatch: pause and requested reviews", () => {
     expect(f.executions.size).toBe(2);
   });
 
-  it("holds a review someone asked for by the execution it starts, and nothing else (NIC-1204)", async () => {
-    const f = fakeDeps();
-    await dispatch(f.deps, job({ requested: "review", actor: "lead", deliveryId: "c-1" }));
-    expect(f.held).toEqual([
-      {
-        pr: "acme/shop#12",
-        request: { origin: "command", kind: "review", actor: "lead" },
-        executionArn: arn(nameOf(NEW)),
-      },
-    ]);
-    // A full review on a reviewed head: held by the new execution it starts.
-    f.reviewedHeads.add(NEW);
-    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
-    await dispatch(f.deps, job({ requested: "full_review", actor: "lead", deliveryId: "c-2" }));
-    expect(f.held[1]).toMatchObject({
-      request: { origin: "command", kind: "full_review" },
-      executionArn: arn(nameOf(NEW, "c-2")),
+  describe("a review someone asked for, held for the execution that runs it (NIC-1204)", () => {
+    const PR = "acme/shop#12";
+
+    it("holds a command for the execution it starts, before starting it", async () => {
+      const f = fakeDeps();
+      await dispatch(f.deps, job({ requested: "review", actor: "lead", deliveryId: "c-1" }));
+      expect(f.carried.get(PR)).toEqual({
+        origin: "command",
+        kind: "review",
+        actor: "lead",
+        holder: arn(nameOf(NEW)),
+      });
+      // Held first: an execution that finishes fast finds the request to release.
+      const calls = f.calls.filter((call) => call.startsWith("hold ") || call.startsWith("start "));
+      expect(calls).toEqual([`hold ${arn(nameOf(NEW))}`, `start ${nameOf(NEW)}`]);
+      // A full review on a reviewed head: held by the new execution it starts.
+      f.reviewedHeads.add(NEW);
+      must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+      await dispatch(f.deps, job({ requested: "full_review", actor: "lead", deliveryId: "c-2" }));
+      expect(f.carried.get(PR)).toMatchObject({
+        kind: "full_review",
+        holder: arn(nameOf(NEW, "c-2")),
+      });
     });
-    // A person's label, any label (the prepare step checks it), but not a bot's.
-    await dispatch(
-      f.deps,
-      job({ kind: "pr_labeled", label: "lgtmoose:review", headSha: OLD, eventAt: T3 }),
-    );
-    expect(f.held[2]).toMatchObject({
-      request: { origin: "label", label: "lgtmoose:review", actor: "dev" },
+
+    it("holds no label, the review label or another: the prepare step does", async () => {
+      const f = fakeDeps();
+      for (const label of ["lgtmoose:review", "bug"]) {
+        await dispatch(f.deps, job({ kind: "pr_labeled", label, eventAt: T3 }));
+      }
+      expect(f.held).toEqual([]);
     });
-    await dispatch(
-      f.deps,
-      job({
-        kind: "pr_labeled",
-        label: "lgtmoose:review",
-        actor: "claude[bot]",
-        botActor: true,
-        headSha: "c".repeat(40),
-        eventAt: "2026-11-14T00:00:04.000Z",
-      }),
-    );
-    // A plain push and a duplicate hold nothing.
-    await dispatch(f.deps, job({ headSha: "d".repeat(40), eventAt: "2026-11-14T00:00:05.000Z" }));
-    await dispatch(
-      f.deps,
-      job({ requested: "review", headSha: "d".repeat(40), eventAt: "2026-11-14T00:00:06.000Z" }),
-    );
-    expect(f.held).toHaveLength(3);
+
+    it("holds a duplicate's command for the push's execution waiting out its debounce", async () => {
+      const f = fakeDeps();
+      expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
+      // The push's execution is still running (its debounce): the command is a duplicate of it.
+      const asked = job({ requested: "review", actor: "lead", deliveryId: "c-3", eventAt: T3 });
+      expect(await dispatch(f.deps, asked)).toMatchObject({ action: "duplicate" });
+      expect(f.carried.get(PR)).toMatchObject({ origin: "command", holder: arn(nameOf(NEW)) });
+    });
+
+    it("holds a full review for the same head's execution under way", async () => {
+      const f = fakeDeps();
+      await dispatch(f.deps, job());
+      const full = job({ requested: "full_review", actor: "lead", deliveryId: "c-4", eventAt: T3 });
+      expect(await dispatch(f.deps, full)).toMatchObject({ action: "duplicate" });
+      expect(f.carried.get(PR)).toMatchObject({ kind: "full_review", holder: arn(nameOf(NEW)) });
+    });
+
+    it("lets the hold go for a duplicate nothing runs for, and for a start that throws", async () => {
+      const f = fakeDeps();
+      await dispatch(f.deps, job());
+      must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+      f.reviewedHeads.add(NEW);
+      const asked = job({ requested: "review", actor: "lead", deliveryId: "c-5", eventAt: T3 });
+      expect(await dispatch(f.deps, asked)).toMatchObject({ action: "duplicate" });
+      expect(f.carried.get(PR)).toBeUndefined();
+
+      const throwing = fakeDeps();
+      throwing.deps.executions.start = async () => {
+        throw new Error("throttled");
+      };
+      await expect(
+        dispatch(throwing.deps, job({ requested: "review", actor: "lead" })),
+      ).rejects.toThrow("throttled");
+      expect(throwing.carried.get(PR)).toBeUndefined();
+    });
+
+    it("never lets a plain review replace a full review someone asked for", async () => {
+      const f = fakeDeps();
+      await dispatch(f.deps, job({ requested: "full_review", actor: "lead", deliveryId: "c-6" }));
+      const newer = job({ requested: "review", actor: "dev", deliveryId: "c-7", eventAt: T3 });
+      await dispatch(f.deps, newer);
+      expect(f.carried.get(PR)).toMatchObject({ kind: "full_review", actor: "lead" });
+    });
   });
 
   it("starts a run for replies at a reviewed head, but not on a paused PR", async () => {

@@ -18,6 +18,7 @@ import {
   TICKET_CHECKER_TIER,
   buildReplyJudgePrompt,
 } from "@lgtmoose/roles";
+import { fulfils } from "./carried-review.js";
 import { EXPLAIN_TIMEOUT_MS, explainJobs, type ExplainJob } from "./explain.js";
 import { RECHECK_TIMEOUT_MS, recheckJob, type RecheckJob, type RecheckMode } from "./recheck.js";
 import { jobTarget, type WorkflowJob } from "./job.js";
@@ -490,7 +491,8 @@ async function triggered(
   if (job.requested === "review" || job.requested === "full_review") {
     if (!carried) await deps.runs.armRequestedReview(job.repo, job.prNumber, pr.headSha);
     // Held until a run of it finishes: if a push supersedes this one first, the next run carries
-    // it (NIC-1204). Held before the wait for CI, so a run waiting for CI hands it on too.
+    // it (NIC-1204). Held before the wait for CI, so a run waiting for CI hands it on too. A
+    // carried one is taken from the execution it was read from, and from no other.
     await deps.runs.holdRequestedReview(
       job.repo,
       job.prNumber,
@@ -500,6 +502,7 @@ async function triggered(
         ...(job.actor === undefined ? {} : { actor: job.actor }),
       },
       executionArn,
+      carried ? heldBy : undefined,
     );
   }
   let armedHead = await deps.runs.requestedReviewHead(job.repo, job.prNumber);
@@ -550,6 +553,7 @@ async function triggered(
         ...(job.actor === undefined ? {} : { actor: job.actor }),
       },
       executionArn,
+      carried ? heldBy : undefined,
     );
   }
   // Its trigger says the review may start: it may still wait for the head's CI (NIC-1078).
@@ -557,6 +561,22 @@ async function triggered(
     ? await waitForChecks(deps, github, job, target, pr, runId, config)
     : undefined;
   if (gate.review && ci?.wait !== true) {
+    // Whatever started it, this run reviews the head: it takes over a review someone asked for
+    // that it does (a full review only for a full review), so its finish releases it (NIC-1204).
+    // A run a finished check starts after a label run waited for CI, say.
+    if (!conversation) {
+      const held = await deps.runs.carriedReview(job.repo, job.prNumber);
+      const full = job.requested === "full_review";
+      if (held !== undefined && held.holder !== executionArn && fulfils(held.kind, full)) {
+        await deps.runs.takeOverRequestedReview(
+          job.repo,
+          job.prNumber,
+          executionArn,
+          full,
+          held.holder,
+        );
+      }
+    }
     const fulfillsRequest =
       job.requested === "review" ||
       job.requested === "full_review" ||
@@ -588,8 +608,7 @@ async function triggered(
     deps.log("not triggered", { runId, reason: "waiting for CI", conversation });
     return { mode: waitMode, job };
   }
-  // The trigger turned it away: a request this execution held (the dispatcher holds a label's,
-  // any label's) isn't carried on (NIC-1204).
+  // The trigger turned it away: a request this execution held isn't carried on (NIC-1204).
   if (!conversation) await deps.runs.releaseRequestedReview(job.repo, job.prNumber, executionArn);
   deps.log("not triggered", { runId, reason: gate.reason, waiting: gate.waiting, conversation });
   if (!gate.waiting) return { mode: waitMode, job };
@@ -758,6 +777,7 @@ export async function prepare(
   if (job.headSha !== undefined && job.headSha !== pr.headSha) {
     // A review someone asked for is held before this run gives way (NIC-1204), in case the
     // dispatcher couldn't (a job queued before it held them): the newer push's run carries it.
+    // Only if nothing, or this execution, holds one: a newer run that carried it keeps it.
     if (job.requested === "review" || job.requested === "full_review") {
       await deps.runs.holdRequestedReview(
         job.repo,

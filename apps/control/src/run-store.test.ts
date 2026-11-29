@@ -149,10 +149,17 @@ describe("drizzleRunStore", () => {
       });
       // A row the hold made never moves the dispatcher's event watermark.
       expect((await dispatch(92))[0]?.lastEventAt).toEqual(new Date(0));
-      // A push supersedes it: holding it again from that run does nothing now.
+      // A push supersedes it: the push's run carries it from the holder it read, and holding it
+      // again from the superseded run does nothing now.
       await store.supersedeRun(asked.runId);
       const pushed = await start("arn:exec:carry-2", 92, "c".repeat(40));
-      await store.holdRequestedReview("acme/shop", 92, full, "arn:exec:carry-2");
+      await store.holdRequestedReview(
+        "acme/shop",
+        92,
+        full,
+        "arn:exec:carry-2",
+        "arn:exec:carry-1",
+      );
       await store.holdRequestedReview("acme/shop", 92, full, "arn:exec:carry-1");
       expect(await store.carriedReview("acme/shop", 92)).toMatchObject({
         holder: "arn:exec:carry-2",
@@ -162,6 +169,8 @@ describe("drizzleRunStore", () => {
       expect(await store.carriedReview("acme/shop", 92)).toMatchObject({
         holder: "arn:exec:carry-2",
       });
+      // The carried run is a full review, as asked: its finish releases it.
+      await db.update(reviewRuns).set({ kind: "full" }).where(eq(reviewRuns.id, pushed.runId));
       await store.succeedRun(pushed.runId, done("c".repeat(40)));
       expect(await store.carriedReview("acme/shop", 92)).toBeUndefined();
     });
@@ -179,13 +188,28 @@ describe("drizzleRunStore", () => {
       expect(await store.carriedReview("acme/shop", 93)).toMatchObject({ origin: "command" });
       // The full review's run is covered by a plain review at that head: still owed.
       const covered = await start("arn:exec:carry-5", 93, "f".repeat(40));
-      await store.holdRequestedReview("acme/shop", 93, full, "arn:exec:carry-5");
+      await store.holdRequestedReview(
+        "acme/shop",
+        93,
+        full,
+        "arn:exec:carry-5",
+        "arn:exec:carry-3",
+      );
       await store.coverRun(covered.runId, { filesDone: 0, costUsd: undefined });
       expect(await store.carriedReview("acme/shop", 93)).toMatchObject({ kind: "full_review" });
-      // A full review of that head succeeded: covered by it, the request is done.
+      // A full review of that head takes it over as it starts, and its finish is the request done.
       const fullRun = await start("arn:exec:carry-6", 93, "f".repeat(40));
       await db.update(reviewRuns).set({ kind: "full" }).where(eq(reviewRuns.id, fullRun.runId));
+      await store.takeOverRequestedReview(
+        "acme/shop",
+        93,
+        "arn:exec:carry-6",
+        true,
+        "arn:exec:carry-5",
+      );
       await store.succeedRun(fullRun.runId, done("f".repeat(40)));
+      expect(await store.carriedReview("acme/shop", 93)).toBeUndefined();
+      // Asked again, and covered at a head a full review succeeded at: done too.
       const again = await start("arn:exec:carry-7", 93, "f".repeat(40));
       await store.holdRequestedReview("acme/shop", 93, full, "arn:exec:carry-7");
       await store.coverRun(again.runId, { filesDone: 0, costUsd: undefined });
@@ -214,6 +238,112 @@ describe("drizzleRunStore", () => {
       await start("arn:exec:carry-10", 94, "d".repeat(40));
       await store.holdRequestedReview("acme/shop", 94, full, "arn:exec:carry-10");
       expect((await dispatch(94))[0]?.carriedReview).toBeNull();
+    });
+
+    it("writes only from a live run, compare-and-set on the holder it read", async () => {
+      // No row yet, and no run for the execution: nothing is inserted.
+      await store.holdRequestedReview("acme/shop", 95, full, "arn:exec:cas-none");
+      expect(await dispatch(95)).toEqual([]);
+      await start("arn:exec:cas-a", 95);
+      await store.holdRequestedReview("acme/shop", 95, full, "arn:exec:cas-a");
+      await start("arn:exec:cas-b", 95, "c".repeat(40));
+      // B carries it from A, the holder it read.
+      await store.holdRequestedReview("acme/shop", 95, full, "arn:exec:cas-b", "arn:exec:cas-a");
+      // A, still running (its prepare came late, before it was superseded), can't take it back.
+      await store.holdRequestedReview("acme/shop", 95, full, "arn:exec:cas-a");
+      expect(await store.carriedReview("acme/shop", 95)).toMatchObject({
+        holder: "arn:exec:cas-b",
+      });
+      // Nor can a run that read a holder that's since changed.
+      await start("arn:exec:cas-c", 95, "d".repeat(40));
+      await store.holdRequestedReview("acme/shop", 95, full, "arn:exec:cas-c", "arn:exec:cas-a");
+      expect(await store.carriedReview("acme/shop", 95)).toMatchObject({
+        holder: "arn:exec:cas-b",
+      });
+    });
+
+    it("never downgrades a full review, and a label's replaces only the same label's", async () => {
+      await start("arn:exec:kind-a", 96);
+      await store.holdRequestedReview("acme/shop", 96, full, "arn:exec:kind-a");
+      await store.holdRequestedReview(
+        "acme/shop",
+        96,
+        { origin: "command", kind: "review", actor: "dev" },
+        "arn:exec:kind-a",
+      );
+      expect(await store.carriedReview("acme/shop", 96)).toMatchObject({
+        kind: "full_review",
+        actor: "lead",
+      });
+
+      const label = { origin: "label", kind: "review", label: "lgtmoose:review" } as const;
+      await start("arn:exec:kind-b", 97);
+      await store.holdRequestedReview("acme/shop", 97, label, "arn:exec:kind-b");
+      await store.holdRequestedReview(
+        "acme/shop",
+        97,
+        { ...label, label: "bug" },
+        "arn:exec:kind-b",
+      );
+      expect(await store.carriedReview("acme/shop", 97)).toMatchObject({
+        label: "lgtmoose:review",
+      });
+      // A command's replaces a label's only when stronger: a full review.
+      await store.holdRequestedReview(
+        "acme/shop",
+        97,
+        { origin: "command", kind: "review" },
+        "arn:exec:kind-b",
+      );
+      expect(await store.carriedReview("acme/shop", 97)).toMatchObject({ origin: "label" });
+      await store.holdRequestedReview("acme/shop", 97, full, "arn:exec:kind-b");
+      expect(await store.carriedReview("acme/shop", 97)).toMatchObject({ kind: "full_review" });
+    });
+
+    it("is taken over only from the holder read, and a full review only by a full review", async () => {
+      await start("arn:exec:take-a", 98);
+      await store.holdRequestedReview("acme/shop", 98, full, "arn:exec:take-a");
+      await store.takeOverRequestedReview(
+        "acme/shop",
+        98,
+        "arn:exec:take-b",
+        false,
+        "arn:exec:take-a",
+      );
+      expect(await store.carriedReview("acme/shop", 98)).toMatchObject({
+        holder: "arn:exec:take-a",
+      });
+      await store.takeOverRequestedReview(
+        "acme/shop",
+        98,
+        "arn:exec:take-b",
+        true,
+        "arn:exec:other",
+      );
+      expect(await store.carriedReview("acme/shop", 98)).toMatchObject({
+        holder: "arn:exec:take-a",
+      });
+      await store.takeOverRequestedReview(
+        "acme/shop",
+        98,
+        "arn:exec:take-b",
+        true,
+        "arn:exec:take-a",
+      );
+      expect(await store.carriedReview("acme/shop", 98)).toMatchObject({
+        holder: "arn:exec:take-b",
+      });
+    });
+
+    it("isn't released by a failure that changed no run", async () => {
+      const run = await start("arn:exec:fail-a", 99);
+      await store.holdRequestedReview("acme/shop", 99, full, "arn:exec:fail-a");
+      // Superseded first: the execution failing after that is no failure of its run.
+      await store.supersedeRun(run.runId);
+      await store.failRun("arn:exec:fail-a", "States.Aborted");
+      expect(await store.carriedReview("acme/shop", 99)).toMatchObject({
+        holder: "arn:exec:fail-a",
+      });
     });
   });
 

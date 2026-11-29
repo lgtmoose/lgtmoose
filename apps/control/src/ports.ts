@@ -378,14 +378,17 @@ export interface RunStore {
    * The execution `executionArn` takes a review someone asked for (NIC-1204), and holds it until
    * its run finishes: succeeded, covered by a run of the same kind or more, or failed. If a push
    * supersedes it first, the pull request's next run carries the request (`carriedReview`) and
-   * takes it in turn. Written only while the pull request is open and the execution's run is
-   * queued or running, so a prepare still in flight can't hold a request after a close.
+   * takes it in turn. One compare-and-set (`rehold` in carried-review.ts): written only while the
+   * pull request is open, the execution's run is queued or running, and what's held is nothing,
+   * this execution's, or `heldBy`'s (the holder the caller read), so a late, superseded execution
+   * can't take it back from the one that carried it.
    */
   holdRequestedReview(
     repo: string,
     number: number,
     request: CarriedReview,
     executionArn: string,
+    heldBy?: string,
   ): Promise<void>;
   /**
    * A review someone asked for that no run has finished: the next run reviews as asked. None
@@ -395,6 +398,19 @@ export interface RunStore {
     repo: string,
     number: number,
   ): Promise<(CarriedReview & { holder: string }) | undefined>;
+  /**
+   * The execution's run reviews the head now, whatever started it (NIC-1204): it takes over what's
+   * held, if it does what was asked (`full`: it's a full review, which does anything; otherwise
+   * only a plain review's request), so its finish releases it. Only from `heldBy`, the holder the
+   * caller read: one that took it since keeps it. Nothing while the PR is closed.
+   */
+  takeOverRequestedReview(
+    repo: string,
+    number: number,
+    executionArn: string,
+    full: boolean,
+    heldBy: string,
+  ): Promise<void>;
   /**
    * The execution's run won't do what was asked (the trigger turned it away, or a spend cap
    * stopped it quietly): the request is dropped, if this execution still holds it.

@@ -21,6 +21,7 @@ const db = drizzle(client);
 const store = drizzleDispatchStore(db);
 const T1 = new Date("2026-11-14T00:00:01.000Z");
 const T2 = new Date("2026-11-14T00:00:02.000Z");
+const T3 = new Date("2026-11-14T00:00:03.000Z");
 
 /** Rows as JSON, for an order-independent comparison. */
 const byJson = (a: unknown, b: unknown) => JSON.stringify(a).localeCompare(JSON.stringify(b));
@@ -63,7 +64,7 @@ describe("drizzleDispatchStore", () => {
     expect(await store.latest("acme/shop", 2)).toBeUndefined();
   });
 
-  it("holds a request from the dispatcher, and drops it when the PR closes (NIC-1204)", async () => {
+  it("holds a command from the dispatcher by the strength rule, and drops it on a close (NIC-1204)", async () => {
     const carried = async () =>
       (
         await db
@@ -79,19 +80,14 @@ describe("drizzleDispatchStore", () => {
             and(eq(pullRequestDispatches.repo, "acme/shop"), eq(pullRequestDispatches.number, 5)),
           )
       )[0];
-    const label = { origin: "label", kind: "review", label: "bug", actor: "dev" } as const;
+    const review = { origin: "command", kind: "review", actor: "dev" } as const;
+    const full = { origin: "command", kind: "full_review", actor: "lead" } as const;
     await store.advance("acme/shop", 5, T1, false);
-    // Any label is held while nothing else is: the prepare step decides whether it counts.
-    await store.holdRequest("acme/shop", 5, label, "arn:label");
-    expect(await carried()).toEqual({ ...label, holder: "arn:label" });
-    // A command's replaces it; a label's then doesn't replace the command's.
-    await store.holdRequest(
-      "Acme/Shop",
-      5,
-      { origin: "command", kind: "full_review", actor: "lead" },
-      "arn:full",
-    );
-    await store.holdRequest("acme/shop", 5, { ...label, label: "lgtmoose:review" }, "arn:label-2");
+    expect(await store.holdRequest("acme/shop", 5, review, "arn:review")).toBe(true);
+    expect(await carried()).toEqual({ ...review, label: null, holder: "arn:review" });
+    // A full review replaces it; a plain review then never replaces the full review.
+    expect(await store.holdRequest("Acme/Shop", 5, full, "arn:full")).toBe(true);
+    expect(await store.holdRequest("acme/shop", 5, review, "arn:review-2")).toBe(false);
     const held = {
       kind: "full_review",
       origin: "command",
@@ -99,6 +95,9 @@ describe("drizzleDispatchStore", () => {
       actor: "lead",
       holder: "arn:full",
     };
+    expect(await carried()).toEqual(held);
+    // A start that didn't happen lets go only its own hold.
+    await store.releaseRequest("acme/shop", 5, "arn:review-2");
     expect(await carried()).toEqual(held);
     // Other events keep it; a close drops it, and nothing is held while closed.
     await store.advance("acme/shop", 5, T2, false);
@@ -108,6 +107,10 @@ describe("drizzleDispatchStore", () => {
     const none = { kind: null, origin: null, label: null, actor: null, holder: null };
     expect(await carried()).toEqual(none);
     await store.holdRequest("acme/shop", 5, { origin: "command", kind: "review" }, "arn:late");
+    expect(await carried()).toEqual(none);
+    await store.advance("acme/shop", 5, T3, false);
+    await store.holdRequest("acme/shop", 5, review, "arn:again");
+    await store.releaseRequest("acme/shop", 5, "arn:again");
     expect(await carried()).toEqual(none);
   });
 

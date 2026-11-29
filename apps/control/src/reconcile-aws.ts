@@ -9,7 +9,7 @@ import {
   repoPath,
 } from "@lgtmoose/poster";
 import { syncStatusLabel } from "@lgtmoose/summary";
-import { and, asc, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./database.js";
 import { repoConfigAt } from "./repo-config.js";
@@ -127,6 +127,31 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         .orderBy(asc(pendingReplies.createdAt))
         .limit(1);
       return row;
+    },
+    async keptFullReviews(repo) {
+      const rows = await db
+        .select({
+          number: pullRequestDispatches.number,
+          holder: pullRequestDispatches.carriedReviewExecution,
+          actor: pullRequestDispatches.carriedReviewActor,
+        })
+        .from(pullRequestDispatches)
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, repo.toLowerCase()),
+            isNull(pullRequestDispatches.closedAt),
+            isNull(pullRequestDispatches.pausedAt),
+            eq(pullRequestDispatches.carriedReview, "full_review"),
+            // Its holder's run finished as a plain review: nothing else will do it.
+            sql`exists (select 1 from ${reviewRuns} where ${reviewRuns.executionArn} = ${pullRequestDispatches.carriedReviewExecution} and ${reviewRuns.status} in ('succeeded', 'covered'))`,
+          ),
+        );
+      const kept = new Map<number, { holder: string; actor: string | undefined }>();
+      for (const row of rows) {
+        if (row.holder !== null)
+          kept.set(row.number, { holder: row.holder, actor: row.actor ?? undefined });
+      }
+      return kept;
     },
     async checksWaits(repo) {
       const rows = await db

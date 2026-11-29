@@ -104,6 +104,20 @@ describe("drizzleReconcileStore", () => {
     });
   });
 
+  it("finds a full review someone asked for that its holder's run did as a plain one (NIC-1204)", async () => {
+    const full = { origin: "command", kind: "full_review", actor: "lead" } as const;
+    const run = await startRun(3, X, "arn:3x", new Date("2026-11-14T10:00:00Z"));
+    await runs.holdRequestedReview("acme/shop", 3, full, "arn:3x");
+    // While its run is under way it isn't kept: that run may still do it.
+    expect((await store.keptFullReviews?.("acme/shop"))?.get(3)).toBeUndefined();
+    // Covered by a plain review: the full review is still held, by a run that's done.
+    await runs.coverRun(run.runId, { filesDone: 0, costUsd: undefined });
+    expect((await store.keptFullReviews?.("Acme/Shop"))?.get(3)).toEqual({
+      holder: "arn:3x",
+      actor: "lead",
+    });
+  });
+
   it("finds no posted run for a head whose runs didn't post", async () => {
     const run = await startRun(2, X, "arn:2x", new Date("2026-11-14T10:00:00Z"));
     await runs.failRun("arn:2x", "boom");

@@ -19,6 +19,7 @@ import {
 import { GitHubError, ShadowPoster, type MarkedReview, type Poster } from "@lgtmoose/poster";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tarArchive } from "./aws.js";
+import { fulfils, rehold } from "./carried-review.js";
 import { GraphQlError, type ReviewThread } from "./threads.js";
 import type {
   ArtifactStore,
@@ -199,10 +200,11 @@ function memoryRuns(): RunStore & {
     carried: undefined,
   };
   // As the drizzle store does: the execution that holds the request releases it as its run
-  // finishes. A cover releases a full review only when a full review covered it.
-  const release = (executionArn: string | undefined, covered = false) => {
+  // finishes, if the run that reviewed the head did what was asked (`fulfils`). A cover here is
+  // never by a full review.
+  const release = (executionArn: string | undefined, reviewedBy?: { full: boolean }) => {
     if (executionArn === undefined || pause.carried?.holder !== executionArn) return;
-    if (covered && pause.carried.kind === "full_review") return;
+    if (reviewedBy !== undefined && !fulfils(pause.carried.kind, reviewedBy.full)) return;
     pause.carried = undefined;
   };
   const pr: Partial<RunRecord> = { summaryCommentId: 41 };
@@ -226,7 +228,7 @@ function memoryRuns(): RunStore & {
     async coverRun(runId, result) {
       const run = runs.get(runId);
       if (run) Object.assign(run, { status: "covered", covered: true, coverResult: result });
-      release(run?.executionArn, true);
+      release(run?.executionArn, { full: false });
     },
     async startRun(input) {
       for (const run of runs.values())
@@ -288,7 +290,7 @@ function memoryRuns(): RunStore & {
       const run = runs.get(id);
       if (!run) return;
       Object.assign(run, { status: "succeeded", result, finishedAt: tick() });
-      release(run.executionArn);
+      release(run.executionArn, { full: run.kind === "full" });
       // A shadow run's review was never on GitHub (NIC-1141): changed only with a review, as the
       // drizzle store does.
       if (result.review !== undefined) {
@@ -305,12 +307,15 @@ function memoryRuns(): RunStore & {
       });
     },
     async failRun(executionArn, error) {
+      let failed = false;
       for (const run of runs.values()) {
         if (run.executionArn === executionArn && run.status === "running") {
           Object.assign(run, { status: "failed", error });
+          failed = true;
         }
       }
-      release(executionArn);
+      // Only a run this failure changed lets the request go, as the drizzle store does.
+      if (failed) release(executionArn);
     },
     async automaticReviews() {
       return pause.reviews;
@@ -331,14 +336,17 @@ function memoryRuns(): RunStore & {
     async forgetRequestedReview() {
       pause.head = undefined;
     },
-    async holdRequestedReview(_repo, _number, request, executionArn) {
+    async holdRequestedReview(_repo, _number, request, executionArn, heldBy) {
       const live = [...runs.values()].some(
         (run) => run.executionArn === executionArn && run.status === "running",
       );
       if (!live) return;
-      const others = pause.carried !== undefined && pause.carried.holder !== executionArn;
-      if (request.origin === "label" && others && pause.carried?.origin === "command") return;
+      if (!rehold(pause.carried, request, executionArn, heldBy)) return;
       pause.carried = { ...request, holder: executionArn };
+    },
+    async takeOverRequestedReview(_repo, _number, executionArn, full, heldBy) {
+      if (pause.carried?.holder !== heldBy || !fulfils(pause.carried.kind, full)) return;
+      pause.carried = { ...pause.carried, holder: executionArn };
     },
     async carriedReview() {
       return pause.carried;
@@ -1139,6 +1147,112 @@ describe("prepare", () => {
         await prepare(h.deps, { ...push, kind: "pr_labeled", label: "bug" }, exec(3), SETTINGS);
         expect(h.logs).not.toContain("carrying a requested review");
         expect(h.runs.pause.carried).toMatchObject({ holder: exec(9) });
+      });
+
+      describe("one rule for who holds it", () => {
+        const running: HeadChecks = {
+          runs: [{ name: "build", status: "in_progress", conclusion: undefined }],
+          statuses: [],
+        };
+        const passed: HeadChecks = {
+          runs: [{ name: "build", status: "completed", conclusion: "success" }],
+          statuses: [],
+        };
+        const labeled = {
+          ...push,
+          kind: "pr_labeled" as const,
+          label: "lgtmoose:review",
+          actor: "lead",
+        };
+        /** A label run that waits for CI, holding the label's request. */
+        async function waitingLabelRun(labels = ["lgtmoose:review"]) {
+          const checks = { current: running };
+          const h = harness({
+            config: `${LABEL_MANUAL}  wait_for_checks: [build]\n`,
+            labels,
+            checks: () => checks.current,
+          });
+          h.runs.pr.lastReviewedSha = "a".repeat(40);
+          h.deps.checksWaits = memoryChecksWaits().store;
+          expect(await prepare(h.deps, labeled, EXECUTION, SETTINGS)).toMatchObject({
+            superseded: true,
+          });
+          expect(h.runs.pause.carried).toMatchObject({ origin: "label", holder: EXECUTION });
+          return { h, checks };
+        }
+
+        it("hands a label run's request to the run the checks start, whose finish releases it", async () => {
+          const { h, checks } = await waitingLabelRun();
+          checks.current = passed;
+
+          const ci = await prepare(h.deps, { ...push, kind: "pr_checks" }, exec(2), SETTINGS);
+
+          expect(ci).toMatchObject({ superseded: false });
+          // It reviews the head, so it takes the request over: its finish releases it.
+          expect(h.runs.pause.carried).toMatchObject({ origin: "label", holder: exec(2) });
+          await h.runs.coverRun(nthRun(h, 1)?.runId ?? "", { filesDone: 0, costUsd: undefined });
+          expect(h.runs.pause.carried).toBeUndefined();
+        });
+
+        it("keeps a review label's request when someone adds another label", async () => {
+          const { h } = await waitingLabelRun(["lgtmoose:review", "bug"]);
+          const bug = { ...labeled, label: "bug" };
+          expect(await prepare(h.deps, bug, exec(2), SETTINGS)).toMatchObject({
+            superseded: true,
+          });
+          expect(h.runs.pause.carried).toEqual({ ...label, holder: EXECUTION });
+        });
+
+        it("doesn't let a plain review take or replace a full review someone asked for", async () => {
+          const h = reviewedBefore();
+          const full = { ...command, kind: "full_review" } as const;
+          h.runs.pause.carried = { ...full, holder: exec(9) };
+          const asked = { ...push, requested: "review" as const, actor: "dev" };
+          expect(await prepare(h.deps, asked, EXECUTION, SETTINGS)).toMatchObject({
+            superseded: false,
+          });
+          // The full review is still to do: the next push carries it.
+          expect(h.runs.pause.carried).toEqual({ ...full, holder: exec(9) });
+          expect(await prepare(h.deps, push, exec(2), SETTINGS)).toMatchObject({
+            superseded: false,
+          });
+          expect(nthRun(h, 1)?.kind).toBe("full");
+          expect(h.runs.pause.carried).toMatchObject({ kind: "full_review", holder: exec(2) });
+        });
+
+        it("doesn't let a late, superseded execution take a carried request back", async () => {
+          const h = reviewedBefore();
+          // The dispatcher held the command for exec(1); a push's run carried it first.
+          h.runs.pause.carried = { ...command, holder: exec(1) };
+          expect(await prepare(h.deps, push, exec(2), SETTINGS)).toMatchObject({
+            superseded: false,
+          });
+          expect(h.runs.pause.carried).toMatchObject({ holder: exec(2) });
+          // exec(1)'s prepare comes late, for the head the push replaced.
+          const late = {
+            ...push,
+            requested: "review" as const,
+            actor: "lead",
+            headSha: "c".repeat(40),
+          };
+          expect(await prepare(h.deps, late, exec(1), SETTINGS)).toMatchObject({
+            superseded: true,
+          });
+          expect(h.runs.pause.carried).toMatchObject({ holder: exec(2) });
+        });
+
+        it("reviews a command asked during a push's debounce, under on_push: manual", async () => {
+          const h = reviewedBefore();
+          // The dispatcher found the push's execution running for the head: the command was a
+          // duplicate of it, so that execution holds the request.
+          h.runs.pause.carried = { ...command, holder: EXECUTION };
+          expect(await prepare(h.deps, push, EXECUTION, SETTINGS)).toMatchObject({
+            superseded: false,
+            batches: [{ index: 0 }],
+          });
+          expect(h.logs).toContain("carrying a requested review");
+          expect(h.runs.pause.carried).toMatchObject({ origin: "command", holder: EXECUTION });
+        });
       });
     });
 

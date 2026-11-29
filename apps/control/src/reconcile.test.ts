@@ -470,6 +470,26 @@ describe("reconcile", () => {
     expect(await reconcile(deps)).toMatchObject({ pendingReplies: 0 });
   });
 
+  it("queues a full review someone asked for that its holder's run did as a plain one (NIC-1204)", async () => {
+    const { deps, sent } = setup({ records: new Map([[7, recorded()]]) });
+    deps.store.keptFullReviews = async () =>
+      new Map([[7, { holder: "arn:exec:plain", actor: "lead" }]]);
+    expect(await reconcile(deps)).toMatchObject({ fullReviewsQueued: 1 });
+    expect(sent.filter((entry) => entry.job.requested === "full_review")).toMatchObject([
+      {
+        job: {
+          kind: "pr_updated",
+          requested: "full_review",
+          actor: "lead",
+          // Once per holder: the dispatcher's execution name, made from it, dedupes a repeat.
+          deliveryId: reconcileDeliveryId("acme/shop#7:full_review:arn:exec:plain"),
+          prNumber: 7,
+        },
+        groupId: "acme/shop#7",
+      },
+    ]);
+  });
+
   it("asks for a run for explains for an explain no run answered", async () => {
     const { deps, sent } = setup({ records: new Map([[7, recorded()]]) });
     deps.store.pendingReply = async () => ({ id: "r-2", attempts: 0, kind: "explain_pr" });
@@ -505,6 +525,7 @@ describe("metricsLine", () => {
           missedComments: 0,
           checksRechecked: 0,
           pendingReplies: 0,
+          fullReviewsQueued: 0,
           labelsResynced: 2,
           statesResynced: 0,
           unreviewed: 1,
@@ -522,7 +543,7 @@ describe("metricsLine", () => {
     };
     expect(line._aws.Timestamp).toBe(1000);
     expect(line._aws.CloudWatchMetrics[0]?.Namespace).toBe("LGTMoose");
-    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(15);
+    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(16);
     expect(line).toMatchObject({
       BootstrapsStarted: 1,
       MissedLabels: 6,

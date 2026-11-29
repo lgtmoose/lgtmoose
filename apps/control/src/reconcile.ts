@@ -25,6 +25,9 @@ import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
  *   label added) is synced back to the recorded one.
  * - A run started for its head but none posted (running, or failed): counted, nothing queued. A
  *   failed review isn't retried every interval; the next push or a reopen retries it.
+ * - A full review someone asked for, still held (NIC-1204) by an execution whose run finished as a
+ *   plain review (it covered, or ran while the full review was asked for): a full review job is
+ *   queued for the head, as the asker's, once per holder, so it runs without waiting for a push.
  * - A human comment newer than the comments the PR's record has been through (`commentsThrough`)
  *   is queued as a comment job. Until comment handling arrives (M5) nothing records that time,
  *   so nothing is queued for comments.
@@ -138,6 +141,18 @@ export interface ReconcileStore {
    * and what its check run last said. Optional: without it, no wait is checked again.
    */
   checksWaits?(repo: string): Promise<Map<number, ChecksWaitRow>>;
+  /**
+   * The repository's open, unpaused PRs, by number, that still hold a full review someone asked
+   * for (NIC-1204) whose holder's run finished without one (it succeeded or was covered as a
+   * plain review): the holder, and who asked. Optional: without it, none is queued.
+   */
+  keptFullReviews?(repo: string): Promise<Map<number, KeptFullReview>>;
+}
+
+/** A full review someone asked for that its holder's run didn't do (NIC-1204). */
+export interface KeptFullReview {
+  holder: string;
+  actor: string | undefined;
 }
 
 /** A PR waiting for its CI (`pull_request_dispatches`). */
@@ -191,6 +206,8 @@ export interface ReconcileCounts {
   checksRechecked: number;
   /** Runs for replies queued: replies waiting for the reply judge that no run took. */
   pendingReplies: number;
+  /** Full reviews someone asked for, queued because the run that held them was a plain one. */
+  fullReviewsQueued: number;
   /** Status labels synced back to the recorded one. */
   labelsResynced: number;
   /** PRs whose record was put back to their head's posted run. */
@@ -219,6 +236,7 @@ function emptyCounts(): ReconcileCounts {
     missedComments: 0,
     checksRechecked: 0,
     pendingReplies: 0,
+    fullReviewsQueued: 0,
     labelsResynced: 0,
     statesResynced: 0,
     unreviewed: 0,
@@ -317,6 +335,7 @@ async function reconcileRepo(
   if (pulls.length === 0) return;
   const recorded = await deps.store.pullRequests(repo);
   const waits = (await deps.store.checksWaits?.(repo)) ?? new Map<number, ChecksWaitRow>();
+  const kept = (await deps.store.keptFullReviews?.(repo)) ?? new Map<number, KeptFullReview>();
   // One config read per base commit: most of a repository's PRs share one.
   const configs = new Map<string, Promise<readonly string[]>>();
   const statusLabels = (baseSha: string) => {
@@ -331,7 +350,13 @@ async function reconcileRepo(
   for (const pull of pulls) {
     counts.openPullRequests += 1;
     try {
-      await reconcilePull(context, pull, recorded.get(pull.number), waits.get(pull.number));
+      await reconcilePull(
+        context,
+        pull,
+        recorded.get(pull.number),
+        waits.get(pull.number),
+        kept.get(pull.number),
+      );
     } catch (error) {
       counts.errors += 1;
       deps.log("reconcile: pull request not checked", {
@@ -357,6 +382,7 @@ async function reconcilePull(
   pull: OpenPull,
   record: RecordedPull | undefined,
   checksWait?: ChecksWaitRow,
+  keptFull?: KeptFullReview,
 ): Promise<void> {
   const { deps, counts, repo } = context;
   const fields = { repo, prNumber: pull.number, headSha: pull.headSha };
@@ -428,6 +454,28 @@ async function reconcilePull(
       { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
     );
     counts.pendingReplies += 1;
+  }
+  // A full review someone asked for that the run holding it did as a plain one: queued for the
+  // head, as the asker's, once per holder. The dispatcher holds it for the run it starts.
+  if (keptFull !== undefined) {
+    const deliveryId = reconcileDeliveryId(
+      `${repo.toLowerCase()}#${pull.number}:full_review:${keptFull.holder}`,
+    );
+    await deps.queue.send(
+      {
+        ...jobBase(context, pull),
+        kind: "pr_updated",
+        requested: "full_review",
+        deliveryId,
+        actor: keptFull.actor ?? pull.author,
+      },
+      { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
+    );
+    counts.fullReviewsQueued += 1;
+    deps.log("reconcile: queued a full review someone asked for", {
+      ...fields,
+      holder: keptFull.holder,
+    });
   }
   if (record.commentsThrough !== undefined) {
     const comment = await context.github.newestHumanComment(
@@ -594,6 +642,7 @@ export function metricsLine(counts: ReconcileCounts, at: Date): string {
     missedComments: "MissedComments",
     checksRechecked: "ChecksRechecked",
     pendingReplies: "PendingReplies",
+    fullReviewsQueued: "FullReviewsQueued",
     labelsResynced: "LabelsResynced",
     statesResynced: "StatesResynced",
     unreviewed: "Unreviewed",

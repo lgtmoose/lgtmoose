@@ -196,16 +196,19 @@ export interface DispatchStore {
   /**
    * A review someone asked for, held by the execution that will run it (NIC-1204), from the
    * moment the dispatcher accepts it: a push that stops that execution before its prepare step
-   * runs doesn't lose it. A command's replaces what's held; a label's (any label: the dispatcher
-   * can't read the repo's config, and the prepare step checks it) replaces only another label's.
-   * Nothing is held for a closed PR.
+   * runs doesn't lose it. Commands only: the dispatcher can't read the repo's config, so it can't
+   * tell the review label from any other (the prepare step holds a label's). What's held is
+   * replaced only by what's at least as strong (`replaces` in carried-review.ts). Nothing is held
+   * for a closed PR. Returns whether it was written.
    */
   holdRequest(
     repo: string,
     prNumber: number,
     request: CarriedReview,
     executionArn: string,
-  ): Promise<void>;
+  ): Promise<boolean>;
+  /** Drops the held request, if `executionArn` still holds it (a start that didn't happen). */
+  releaseRequest(repo: string, prNumber: number, executionArn: string): Promise<void>;
   /**
    * Follows `actor` resolving or unresolving one of our review threads, by the thread's first
    * comment (the one the finding records). Unresolved: one resolved that way is open again.
@@ -292,6 +295,30 @@ async function stopOlder(
   return stale.map((execution) => execution.executionArn);
 }
 
+/**
+ * Starts the named execution as `startExecution` does, holding the review the job asks for
+ * (NIC-1204) for it first: an execution that finishes fast can't release the request before it's
+ * held. A start that throws lets the hold go. `held` is whether this hold was written, for the
+ * caller to let go if the execution turns out a duplicate.
+ */
+async function startHolding(
+  deps: DispatchDeps,
+  job: ReviewJob & { headSha: string },
+  name: string,
+  eventAt: Date,
+  request: CarriedReview | undefined,
+): Promise<{ started: boolean; executionArn: string; held: boolean }> {
+  const arn = deps.executions.arnOf(name);
+  const held =
+    request !== undefined && (await deps.store.holdRequest(job.repo, job.prNumber, request, arn));
+  try {
+    return { ...(await startExecution(deps, job, name, eventAt)), held };
+  } catch (error) {
+    if (held) await deps.store.releaseRequest(job.repo, job.prNumber, arn);
+    throw error;
+  }
+}
+
 /** Records and starts the named execution. */
 async function startExecution(
   deps: DispatchDeps,
@@ -336,22 +363,30 @@ async function review(
   ) {
     return fullReview(deps, job, eventAt);
   }
+  // A review someone asked for is held by the execution that runs it, from before it starts,
+  // so a push that stops it before it prepares doesn't lose it.
+  const request = askedFor(job);
   let name = executionName(job.repo, job.prNumber, job.headSha);
-  let { started, executionArn } = await startExecution(deps, job, name, eventAt);
+  let { started, executionArn, held } = await startHolding(deps, job, name, eventAt, request);
   let action: "started" | "retried" = "started";
   const unstopped = await deps.store.unstopped(job.repo, job.prNumber);
   // A job for a head that was reviewed, or is being, is a duplicate.
   if (!started && (await needsRetry(deps, job, name, unstopped))) {
     name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
-    ({ started, executionArn } = await startExecution(deps, job, name, eventAt));
+    ({ started, executionArn, held } = await startHolding(deps, job, name, eventAt, request));
     action = "retried";
   }
-  // A review someone asked for is held by the execution that runs it, so a push that stops it
-  // before it prepares doesn't lose it. A duplicate holds nothing: its head was reviewed, or is
-  // being, and an execution that already finished would never release it.
-  const request = askedFor(job);
-  if (started && request !== undefined) {
-    await deps.store.holdRequest(job.repo, job.prNumber, request, executionArn);
+  if (!started && request !== undefined) {
+    // A duplicate's request is held by the execution running for its head (a push's, still
+    // waiting out its debounce, say), whose prepare carries it. For a head nothing runs for, the
+    // hold goes: an execution that finished would never release it.
+    const running = await runningFor(deps, job, name, unstopped);
+    if (running !== undefined && running !== executionArn) {
+      await deps.store.holdRequest(job.repo, job.prNumber, request, running);
+    }
+    if (held && running !== executionArn) {
+      await deps.store.releaseRequest(job.repo, job.prNumber, executionArn);
+    }
   }
   // This job is the PR's newest, so what older jobs started for other heads can go, duplicate
   // or not. Those for this head (this one, or a retry still running) are its review.
@@ -362,16 +397,32 @@ async function review(
 }
 
 /**
- * The review this job asks for, to hold (NIC-1204): a person's `review` or `full review`, or a
- * label a person added. A bot's label, and runs for replies or `explain`, ask for none.
+ * The review this job asks for, for the dispatcher to hold (NIC-1204): a person's `review` or
+ * `full review`. Never a label: which one is the review label is in the repo's config, which the
+ * prepare step reads. Runs for replies or `explain` ask for none.
  */
 function askedFor(job: ReviewJob): CarriedReview | undefined {
-  const actor = job.actor === undefined ? {} : { actor: job.actor };
-  if (job.requested === "review" || job.requested === "full_review") {
-    return { origin: "command", kind: job.requested, ...actor };
+  if (job.requested !== "review" && job.requested !== "full_review") return undefined;
+  return {
+    origin: "command",
+    kind: job.requested,
+    ...(job.actor === undefined ? {} : { actor: job.actor }),
+  };
+}
+
+/** The execution running for the job's head, if one is: the base one, or an earlier retry. */
+async function runningFor(
+  deps: DispatchDeps,
+  job: ReviewJob & { headSha: string },
+  name: string,
+  unstopped: readonly DispatchedExecution[],
+): Promise<string | undefined> {
+  const candidates = new Set([deps.executions.arnOf(name)]);
+  for (const execution of unstopped) {
+    if (execution.headSha === job.headSha) candidates.add(execution.executionArn);
   }
-  if (job.kind === "pr_labeled" && job.botActor !== true && job.label !== undefined) {
-    return { origin: "label", kind: "review", label: job.label, ...actor };
+  for (const arn of candidates) {
+    if ((await deps.executions.status(arn)) === "RUNNING") return arn;
   }
   return undefined;
 }
@@ -387,20 +438,31 @@ async function fullReview(
 ): Promise<DispatchResult> {
   const unstopped = await deps.store.unstopped(job.repo, job.prNumber);
   const name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
-  const sameHead = unstopped.filter((execution) => execution.headSha === job.headSha);
+  const sameHead = unstopped.filter(
+    (execution) =>
+      execution.headSha === job.headSha && execution.executionArn !== deps.executions.arnOf(name),
+  );
   const statuses = await Promise.all(
-    sameHead
-      .filter((execution) => execution.executionArn !== deps.executions.arnOf(name))
-      .map((execution) => deps.executions.status(execution.executionArn)),
+    sameHead.map((execution) => deps.executions.status(execution.executionArn)),
   );
   const stopped = await stopOlder(deps, unstopped, `Superseded by ${job.headSha}.`, eventAt, {
     keepHead: job.headSha,
   });
-  if (statuses.includes("RUNNING")) return { action: "duplicate", name, stopped };
-  const { started, executionArn } = await startExecution(deps, job, name, eventAt);
   const request = askedFor(job);
-  if (started && request !== undefined) {
-    await deps.store.holdRequest(job.repo, job.prNumber, request, executionArn);
+  const running = sameHead.find((_, index) => statuses[index] === "RUNNING");
+  if (running !== undefined) {
+    // The head's review is under way: that execution holds the request, so if a push stops it
+    // before it prepares, the next run carries it (NIC-1204). If it finishes as a plain review,
+    // the full review is still held, and the reconciler queues it.
+    if (request !== undefined) {
+      await deps.store.holdRequest(job.repo, job.prNumber, request, running.executionArn);
+    }
+    return { action: "duplicate", name, stopped };
+  }
+  const { started, executionArn, held } = await startHolding(deps, job, name, eventAt, request);
+  // A redelivery of a request whose execution already finished: its hold goes.
+  if (!started && held && (await deps.executions.status(executionArn)) !== "RUNNING") {
+    await deps.store.releaseRequest(job.repo, job.prNumber, executionArn);
   }
   return started
     ? { action: "retried", executionArn, stopped }
