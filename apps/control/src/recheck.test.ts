@@ -768,6 +768,8 @@ describe("claimed findings (NIC-1201)", () => {
       claimAfterHead?: boolean;
       /** `hasCommits` itself fails. */
       hasCommitsFails?: boolean;
+      /** Every file's diff is larger than the whole budget. */
+      bigDiffs?: boolean;
     } = {},
   ) {
     const sinceRaised = options.sinceRaised ?? [ROUTE, HANDLER, UNRELATED, MERGED];
@@ -806,7 +808,10 @@ describe("claimed findings (NIC-1201)", () => {
             return [ROUTE, HANDLER, UNRELATED].join("\n");
           return (args.includes(RAISED) ? sinceRaised : [UNRELATED]).join("\n");
         }
-        if (args[0] === "diff") return `diff --git a/${args.at(-1)} b/${args.at(-1)}\n`;
+        if (args[0] === "diff") {
+          const body = options.bigDiffs === true ? "+x\n".repeat(25_000) : "";
+          return `diff --git a/${args.at(-1)} b/${args.at(-1)}\n${body}`;
+        }
         if (args[0] === "cat-file") return "100";
         if (args[0] === "show" && args[1] === "-s") {
           if (args[3] === RAISED) return "1000";
@@ -987,6 +992,27 @@ describe("claimed findings (NIC-1201)", () => {
     const allSkipped = new Map([ROUTE, HANDLER, UNRELATED].map((path) => [path, "generated"]));
     const skippedOnly = await run([rightClaim, { ...unclaimed, path: MERGED }], {}, 1, allSkipped);
     expect(skippedOnly?.targets.map((target) => target.findingId) ?? []).not.toContain("c1");
+  });
+
+  it("keeps a claim's own file first when its section starts where the main diff does", async () => {
+    // A full review: the main diff runs from RAISED, where the claim was raised too. The route
+    // is near no unclaimed finding, so the main diff alone would put it after the web file.
+    const unclaimed = record({ id: "u1", path: UNRELATED, line: 1, raisedAtSha: RAISED });
+    const recheck = await recheckJob({
+      repo: fakeRepo({ bigDiffs: true }).repo,
+      records: [rightClaim, unclaimed],
+      skip: new Set(),
+      sinceSha: LAST,
+      headSha: HEAD,
+      baseSha: BASE,
+      index: 0,
+      mode: "full",
+      log: () => {},
+    });
+    const prompt = recheck?.prompt ?? "";
+    // Only one file fits: the claim's own.
+    expect(prompt).toContain(`diff --git a/${ROUTE}`);
+    expect(prompt).not.toContain(`diff --git a/${UNRELATED}`);
   });
 
   it("shows no empty main diff when every chosen finding is claimed", async () => {

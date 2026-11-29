@@ -894,8 +894,10 @@ export async function recheckJob(input: {
   const fromOf = (section: string) => (section === "main" ? changedFrom : section);
   const want = (section: string, path: string, rank: number) => {
     if (!shown(path)) return;
-    if (wanted.some((w) => fromOf(w.section) === fromOf(section) && w.path === path)) return;
-    wanted.push({ section, path, rank });
+    // Already wanted from the same commit: one entry, at the sooner of the two ranks.
+    const same = wanted.find((w) => fromOf(w.section) === fromOf(section) && w.path === path);
+    if (same !== undefined) same.rank = Math.min(same.rank, rank);
+    else wanted.push({ section, path, rank });
   };
   // No main diff when every chosen finding is claimed: each has its own section.
   const mainDiff = changedFrom !== undefined && unclaimedChosen.length > 0;
