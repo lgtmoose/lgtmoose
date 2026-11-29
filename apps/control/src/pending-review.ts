@@ -1,5 +1,5 @@
 import { pullRequestDispatches, pullRequests } from "@lgtmoose/db";
-import { and, eq, inArray, isNull, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, lte, sql, type SQL } from "drizzle-orm";
 import type { Db } from "./database.js";
 import type { PendingReview, ReviewRequest } from "./ports.js";
 
@@ -14,9 +14,9 @@ import type { PendingReview, ReviewRequest } from "./ports.js";
  * - **Use:** a run that reviews (a push, open, ready, a finished check, a command) takes it on:
  *   it reviews at least the pending kind, with the pending origin's privileges. A label that
  *   isn't the review label is dropped there.
- * - **Clear:** a run that succeeds or is covered clears it if that run did as much
- *   (`clearCoveredReview`): it started after the request (or reviewed the head it was asked at)
- *   and its kind covers the request's. A close clears it too. A run of it that fails doesn't: it
+ * - **Clear:** a run that succeeds or is covered clears the request it took on (recorded on the
+ *   run as its prepare step took it), if its kind covers it (`clearCoveredReview`). A run that
+ *   took none on, such as one for replies or `explain`, clears nothing. A close clears it too. A run of it that fails doesn't: it
  *   counts the failure at its head against the request it took on (`recordFailedReview`).
  * - **Backstop:** the reconciler queues one still pending after a while with nothing running for
  *   the pull request, as that request, so no race can lose it; after a failure at a head, once
@@ -228,23 +228,22 @@ function covered(kind: string | null): ReviewRequest["kind"][] {
 interface FinishedRun {
   pullRequestId: string;
   kind: string | null;
-  headSha: string;
-  eventAt: Date | null;
-  createdAt: Date;
+  /** The pending request it took on, by when it was asked for; null for none. */
+  carriedRequestedAt: Date | null;
 }
 
 /**
- * The pending request `run` was a run of: on its pull request, of a kind it covers, and asked for
- * before it started (its event's time, else when it was made) or at the very head it reviewed.
- * Undefined for a run that covers nothing.
+ * The pending request `run` took on, if it's still the one pending and the run's kind covers it.
+ * Undefined for a run that took none on (a run for replies or `explain` never does) or covers
+ * nothing.
  */
 function ranFor(run: FinishedRun): SQL | undefined {
   const kinds = covered(run.kind);
-  if (kinds.length === 0) return undefined;
+  if (kinds.length === 0 || run.carriedRequestedAt === null) return undefined;
   return and(
     sql`(${t.repo}, ${t.number}) = (select lower(${pullRequests.repo}), ${pullRequests.number} from ${pullRequests} where ${pullRequests.id} = ${run.pullRequestId})`,
     inArray(t.pendingKind, kinds),
-    or(lte(t.pendingRequestedAt, run.eventAt ?? run.createdAt), eq(t.pendingHead, run.headSha)),
+    eq(t.pendingRequestedAt, run.carriedRequestedAt),
   );
 }
 

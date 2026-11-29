@@ -758,6 +758,19 @@ export async function prepare(
     ...(job.eventAt === undefined ? {} : { eventAt: new Date(job.eventAt) }),
   });
   if (job.headSha !== undefined && job.headSha !== pr.headSha) {
+    // A label's run for a label taken off since: the request it made is called off (NIC-1204), or
+    // the reconciler would queue it again on every sweep.
+    if (job.kind === "pr_labeled" && job.label !== undefined) {
+      const label = job.label;
+      const pending = await deps.runs.pendingReview(job.repo, job.prNumber);
+      if (
+        pending?.origin === "label" &&
+        sameLabel(pending.label, label) &&
+        !(pr.labels ?? []).some((name) => sameLabel(name, label))
+      ) {
+        await deps.runs.dropPendingReview(job.repo, job.prNumber, pending.requestedAt);
+      }
+    }
     // A newer push has its own execution; this one reviews nothing.
     await deps.runs.supersedeRun(run.runId);
     deps.log("superseded", { runId: run.runId, queued: job.headSha, head: pr.headSha });

@@ -148,30 +148,34 @@ describe("drizzleRunStore", () => {
         .where(eq(pullRequestDispatches.number, 92));
       expect(row?.lastEventAt).toEqual(new Date(0));
       const first = await start("arn:exec:pend-1", 92, "a".repeat(40), T(2));
+      await store.carryPendingReview(first.runId, asked("full_review", 1));
       await store.succeedRun(first.runId, done());
       expect(await store.pendingReview("acme/shop", 92)).toBeUndefined();
 
       await ask("acme/shop", 92, asked("full_review", 3));
       const plain = await start("arn:exec:pend-2", 92, "a".repeat(40), T(4));
       await setKind(plain.runId, "incremental");
+      await store.carryPendingReview(plain.runId, asked("full_review", 3));
       await store.succeedRun(plain.runId, done());
       expect(await store.pendingReview("acme/shop", 92)).toMatchObject({ kind: "full_review" });
       const fullRun = await start("arn:exec:pend-3", 92, "a".repeat(40), T(5));
       await setKind(fullRun.runId, "full");
+      await store.carryPendingReview(fullRun.runId, asked("full_review", 3));
       await store.succeedRun(fullRun.runId, done());
       expect(await store.pendingReview("acme/shop", 92)).toBeUndefined();
     });
 
-    it("isn't cleared by a run from before it, unless that run reviewed the head asked at", async () => {
-      const early = await start("arn:exec:pend-4", 93, "a".repeat(40), T(1));
-      await ask("acme/shop", 93, asked("review", 2, "c".repeat(40)));
-      await store.succeedRun(early.runId, done());
+    it("is cleared only by a run that took it on: never a run for replies", async () => {
+      await ask("acme/shop", 93, asked("review", 2));
+      // A run for replies at the head asked for, after it: it took nothing on.
+      const replies = await start("arn:exec:pend-4", 93, "a".repeat(40), T(3));
+      await store.succeedRun(replies.runId, done());
       expect(await store.pendingReview("acme/shop", 93)).toMatchObject({ kind: "review" });
-
-      const same = await start("arn:exec:pend-5", 94, "a".repeat(40), T(1));
-      await ask("acme/shop", 94, asked("review", 2));
-      await store.succeedRun(same.runId, done());
-      expect(await store.pendingReview("acme/shop", 94)).toBeUndefined();
+      // A run that took on an earlier request clears nothing newer.
+      const earlier = await start("arn:exec:pend-5", 93, "a".repeat(40), T(4));
+      await store.carryPendingReview(earlier.runId, asked("review", 1));
+      await store.succeedRun(earlier.runId, done());
+      expect(await store.pendingReview("acme/shop", 93)).toMatchObject({ kind: "review" });
     });
 
     it("isn't cleared by a failed run: the failure counts against the request it took on", async () => {
@@ -221,6 +225,7 @@ describe("drizzleRunStore", () => {
       await ask("acme/shop", 96, asked("full_review", 1));
       const covered = await start("arn:exec:pend-9", 96, "a".repeat(40), T(2));
       await setKind(covered.runId, "full");
+      await store.carryPendingReview(covered.runId, asked("full_review", 1));
       await store.coverRun(covered.runId, { filesDone: 0, costUsd: undefined });
       expect(await store.pendingReview("acme/shop", 96)).toMatchObject({ kind: "full_review" });
     });

@@ -207,16 +207,17 @@ function memoryRuns(): RunStore & {
     pending: undefined,
     paused: false,
   };
-  // As `clearCoveredReview` does: a run that finished clears what's pending if it started after
-  // the request (or reviewed the head it was asked at) and its kind covers the request's. A run
-  // this fake never planned is a plain one.
+  // As `clearCoveredReview` does: a run that finished clears the request it took on, if its kind
+  // covers it. A run this fake never planned is a plain one.
   const clear = (run: Run | undefined, kind = run?.kind ?? "incremental") => {
     const pending = pause.pending;
     if (run === undefined || pending === undefined) return;
     const does: Record<string, number> = { first: 2, full: 2, incremental: 1 };
     if ((does[kind] ?? 0) < strength(pending.kind)) return;
-    const at = run.eventAt ?? new Date(8.64e15);
-    if (pending.requestedAt <= at || pending.head === run.headSha) pause.pending = undefined;
+    // Only the request the run took on, if it's still the one pending.
+    if (run.carries?.requestedAt.getTime() === pending.requestedAt.getTime()) {
+      pause.pending = undefined;
+    }
   };
   const pr: Partial<RunRecord> = { summaryCommentId: 41 };
   const current = (run: Run): Run =>
@@ -1215,6 +1216,53 @@ describe("prepare", () => {
           superseded: true,
         });
         expect(h.runs.pause.pending).toBeUndefined();
+      });
+
+      it("never has a run for replies touch what's pending, on success or a quiet cap", async () => {
+        const h = reviewedBefore();
+        h.runs.pause.pending = { ...command, head: headSha };
+        await prepare(h.deps, { ...push, requested: "replies" }, EXECUTION, SETTINGS);
+        expect(nthRun(h, 0)?.carries).toBeUndefined();
+        await cover(h, 0);
+        expect(h.runs.pause.pending).toMatchObject({ origin: "command", head: headSha });
+
+        const capped = reviewedBefore();
+        capped.deps.spend = {
+          store: memorySpend({ monthUsd: 100 }, "monthly").store,
+          budgets: budgetsSchema.parse({ monthlyUsd: 10 }),
+        };
+        capped.runs.pause.pending = command;
+        await prepare(capped.deps, { ...push, requested: "replies" }, EXECUTION, SETTINGS);
+        expect(capped.runs.pause.pending).toEqual(command);
+      });
+
+      it("drops a review label's request whose label came off, however its run is queued", async () => {
+        const job = {
+          ...push,
+          kind: "pr_labeled" as const,
+          label: "lgtmoose:review",
+          actor: "lead",
+        };
+        // The reconciler queued it for the head; the label is gone.
+        const queued = reviewedBefore(LABEL_MANUAL, []);
+        queued.runs.pause.pending = label;
+        expect(await prepare(queued.deps, job, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: true,
+        });
+        expect(queued.runs.pause.pending).toBeUndefined();
+        // Its run came after a push replaced its head: it supersedes itself, and drops it too.
+        const stale = reviewedBefore(LABEL_MANUAL, []);
+        stale.runs.pause.pending = label;
+        const old = { ...job, headSha: "c".repeat(40) };
+        expect(await prepare(stale.deps, old, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: true,
+        });
+        expect(stale.runs.pause.pending).toBeUndefined();
+        // Still on the PR, a stale run leaves it for the newer head's run.
+        const kept = reviewedBefore(LABEL_MANUAL, ["lgtmoose:review"]);
+        kept.runs.pause.pending = label;
+        await prepare(kept.deps, old, EXECUTION, SETTINGS);
+        expect(kept.runs.pause.pending).toEqual(label);
       });
 
       it("still starts nothing for a plain push under on_push: manual", async () => {

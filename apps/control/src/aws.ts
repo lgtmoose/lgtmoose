@@ -413,9 +413,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             pullRequestId: reviewRuns.pullRequestId,
             executionArn: reviewRuns.executionArn,
             kind: reviewRuns.kind,
-            headSha: reviewRuns.headSha,
-            eventAt: reviewRuns.eventAt,
-            createdAt: reviewRuns.createdAt,
+            carriedRequestedAt: reviewRuns.carriedRequestedAt,
           });
         if (run === undefined) throw new Error(`No review run ${runId}.`);
         // The PR's record is the newest posted run's: an older run that finished posting later
@@ -445,8 +443,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             executionArn: reviewRuns.executionArn,
             headSha: reviewRuns.headSha,
             kind: reviewRuns.kind,
-            eventAt: reviewRuns.eventAt,
-            createdAt: reviewRuns.createdAt,
+            carriedRequestedAt: reviewRuns.carriedRequestedAt,
           });
         if (run === undefined) throw new Error(`No review run ${runId}.`);
         if (result.pr !== undefined) await recordOnPr(tx, run, result.pr, now);
