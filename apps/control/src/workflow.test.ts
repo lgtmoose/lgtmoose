@@ -486,6 +486,14 @@ interface Setup {
    * Left out, the reader can't read files and every run reviews, as before.
    */
   config?: string;
+  /**
+   * The PR's base and default branch on GitHub now, and the `.lgtmoose.yaml` at the default
+   * branch's tip, for the post step's live `decline.blocking_by` check (NIC-1203). The test may
+   * change them between runs. Left out, GitHub gives no default branch and nobody is listed.
+   */
+  decline?: { baseRef: string; defaultBranch: string; config: string; tipReads: string[] };
+  /** Logins with write access, besides `lead`, a maintainer. */
+  writers?: string[];
   /** The PR's labels when it's read. */
   labels?: string[];
   /**
@@ -619,6 +627,9 @@ function harness(setup: Setup = {}) {
       ...pull(setup.head ?? headSha),
       state: setup.state ?? "open",
       ...(setup.labels === undefined ? {} : { labels: [...setup.labels] }),
+      ...(setup.decline === undefined
+        ? {}
+        : { baseRef: setup.decline.baseRef, defaultBranch: setup.decline.defaultBranch }),
     }),
     comments: async () => setup.comments?.() ?? [],
     ...(setup.checks === undefined
@@ -627,12 +638,20 @@ function harness(setup: Setup = {}) {
           checksAt: async () => (setup.checks as () => HeadChecks)(),
           requiredChecks: async () => [...(setup.required ?? [])],
         }),
-    ...(configText === undefined
+    ...(configText === undefined && setup.decline === undefined
       ? {}
       : {
           fileAt: async (_target: unknown, sha: string, path: string) => {
             fileReads.push(`${sha}:${path}`);
-            return configText;
+            return sha === DEFAULT_TIP ? setup.decline?.config : configText;
+          },
+        }),
+    ...(setup.decline === undefined
+      ? {}
+      : {
+          branchTip: async (_target: unknown, branch: string) => {
+            setup.decline?.tipReads.push(branch);
+            return DEFAULT_TIP;
           },
         }),
     ...(reviewOf === undefined
@@ -669,9 +688,11 @@ function harness(setup: Setup = {}) {
       return {
         reader,
         threads: { reviewThreads: async () => setup.threads?.() ?? [] },
-        // `lead` is a maintainer; anyone else has read access.
-        permission: async (_target, login) =>
-          login === "lead" ? ("maintain" as const) : ("read" as const),
+        // `lead` is a maintainer, `writers` may write; anyone else has read access.
+        permission: async (_target, login) => {
+          if (login === "lead") return "maintain" as const;
+          return (setup.writers ?? []).includes(login) ? ("write" as const) : ("read" as const);
+        },
         token: async () => "",
         poster: (runId) => {
           const shadow = new ShadowPoster({
@@ -771,6 +792,9 @@ function harness(setup: Setup = {}) {
 }
 
 const JOB = { installationId: 99, repo: "acme/shop", prNumber: 7 };
+
+/** The default branch's tip, as the fake reader resolves it (NIC-1203). */
+const DEFAULT_TIP = "c".repeat(40);
 
 function output(overrides: Partial<BatchOutput> = {}): BatchOutput {
   return { version: 1, index: 0, findings: [finding()], transcriptKeys: [], ...overrides };
@@ -2778,6 +2802,34 @@ describe("later runs", { timeout: 30_000 }, () => {
     const byLead = await review(h, 4);
     expect(h.findings.rows).toMatchObject([{ status: "resolved_by_human" }]);
     expect(byLead.posted).toMatchObject({ event: "APPROVE" });
+  });
+
+  it("lets a listed author clear a blocking finding by resolving its thread, checked live (NIC-1203)", async () => {
+    let threads: ReviewThread[] = [];
+    const decline = {
+      baseRef: "main",
+      defaultBranch: "main",
+      config: "decline:\n  blocking_by: [dev]\n",
+      tipReads: [] as string[],
+    };
+    const h = harness({ commentIds: true, threads: () => threads, decline, writers: ["dev"] });
+    await review(h, 1, [finding()]);
+
+    // Retargeted off the default branch since the run was prepared: held, as GitHub says now.
+    threads = [{ resolved: true, firstCommentId: 1000, resolvedBy: "dev" }];
+    decline.baseRef = "release";
+    headSha = await commit({ "src/other.ts": "export const rate = 6;\n" }, "unrelated");
+    await review(h, 2);
+    expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+    expect(decline.tipReads).toEqual([]);
+
+    // Back on the default branch, whose tip lists them: the resolution counts.
+    decline.baseRef = "main";
+    headSha = await commit({ "src/other.ts": "export const rate = 7;\n" }, "unrelated, again");
+    const byAuthor = await review(h, 3);
+    expect(decline.tipReads).toEqual(["main"]);
+    expect(h.findings.rows).toMatchObject([{ status: "resolved_by_human" }]);
+    expect(byAuthor.posted).toMatchObject({ event: "APPROVE" });
   });
 
   it("lets the PR's author resolve a should_fix finding", async () => {

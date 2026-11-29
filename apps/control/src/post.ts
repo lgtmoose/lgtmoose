@@ -60,6 +60,11 @@ import { JUDGE_REPLY_MARKER } from "./replies.js";
 import { ticketReview } from "./tickets.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { commandHandle, readManifest, type RunManifest } from "./prepare.js";
+import {
+  authorMayDeclineBlocking,
+  readerDeclineSource,
+  type AuthorDecline,
+} from "./author-decline.js";
 import { resolutionHeld, type Permission } from "./thread-policy.js";
 import { GraphQlError } from "./threads.js";
 
@@ -132,6 +137,7 @@ async function postConversation(
   }
   const replied = await settleRunReplies(deps, runId, manifest, {
     prAuthor: pr.author,
+    authorDecline: liveAuthorDecline(deps, github.reader, target, pr.author),
     permission,
     threadId: (firstCommentId) =>
       threads.find((thread) => thread.firstCommentId === firstCommentId)?.id,
@@ -422,6 +428,8 @@ async function settleRunReplies(
   manifest: RunManifest,
   context: {
     prAuthor: string;
+    /** Whether the PR's author may decline a blocking finding, checked live (NIC-1203). */
+    authorDecline?: () => Promise<AuthorDecline>;
     permission: (login: string) => Promise<Permission>;
     threadId: (firstCommentId: number) => string | undefined;
     pullRequestId: string;
@@ -461,6 +469,7 @@ async function settleRunReplies(
     findings: await findings.trackedFindings(context.pullRequestId),
     threadId: context.threadId,
     prAuthor: context.prAuthor,
+    ...(context.authorDecline === undefined ? {} : { authorDecline: context.authorDecline }),
     permission: context.permission,
     ...(context.slug === undefined ? {} : { slug: context.slug }),
     close,
@@ -773,6 +782,29 @@ async function saveReplyWrites(
 function once<T>(read: () => Promise<T>): () => Promise<T> {
   let result: Promise<T> | undefined;
   return () => (result ??= read());
+}
+
+/**
+ * Whether the PR's author may decline a blocking finding (`decline.blocking_by`, NIC-1203),
+ * checked live with the App's token when first asked, then shared by the run's thread sync and
+ * reply judge: the PR's base and the default branch as GitHub says now, and the config at that
+ * branch's tip now. Never the manifest's: the PR may have been retargeted since it was prepared.
+ */
+function liveAuthorDecline(
+  deps: ControlDeps,
+  reader: Parameters<typeof readerDeclineSource>[0],
+  target: { owner: string; repo: string; number: number },
+  prAuthor: string,
+): () => Promise<AuthorDecline> {
+  return once(() =>
+    authorMayDeclineBlocking(
+      readerDeclineSource(reader, target),
+      `${target.owner}/${target.repo}`,
+      target.number,
+      prAuthor,
+      (message, fields) => deps.log(message, fields),
+    ),
+  );
 }
 
 /** `read` per key, called once for each key. */
@@ -1467,6 +1499,7 @@ export async function post(
   // Our blocking or protected findings whose thread is resolved, but not by someone it counts
   // for (`resolutionHeld`): they stay open, and the summary says so.
   let heldResolutions = 0;
+  const authorDecline = liveAuthorDecline(deps, github.reader, target, pr.author);
   try {
     threads = await github.threads.reviewThreads(target);
     const before = await deps.findings.trackedFindings(run.pullRequestId);
@@ -1484,7 +1517,13 @@ export async function post(
         thread.firstCommentId === undefined ? undefined : byComment.get(thread.firstCommentId);
       const held =
         thread.resolved && record !== undefined
-          ? await resolutionHeld(record, thread.resolvedBy, pr.author, permission)
+          ? await resolutionHeld(
+              record,
+              thread.resolvedBy,
+              pr.author,
+              permission,
+              async () => (await authorDecline()).allowed,
+            )
           : undefined;
       if (held === undefined) {
         counted.push(thread);
@@ -1506,6 +1545,7 @@ export async function post(
   // claim, below.
   const replied = await settleRunReplies(deps, runId, manifest, {
     prAuthor: pr.author,
+    authorDecline,
     permission: memo(async (login: string) =>
       github.permission === undefined ? "none" : github.permission(target, login),
     ),

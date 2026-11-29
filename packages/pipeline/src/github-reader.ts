@@ -19,7 +19,7 @@ const pullSchema = z.object({
   base: z.object({
     sha: SHA,
     ref: z.string(),
-    repo: z.object({ private: z.boolean() }).nullish(),
+    repo: z.object({ private: z.boolean(), default_branch: z.string().optional() }).nullish(),
   }),
   labels: z.array(z.object({ name: z.string() })).optional(),
   draft: z.boolean().optional(),
@@ -68,6 +68,9 @@ const branchSchema = z.object({
 
 /** Pages of check runs read for one commit: 300 is far more than any repo's CI runs. */
 const CHECK_RUN_PAGES = 3;
+
+/** A git ref (`GET /git/ref/heads/<branch>`): the commit it points at. */
+const refSchema = z.object({ object: z.object({ sha: SHA }) });
 
 /** One file from the contents API: base64 for a file, an array for a directory. */
 const contentsSchema = z.object({
@@ -142,6 +145,9 @@ export function githubPullReader(get: GitHubGet): PullReader {
         ...(pr.base.repo === null || pr.base.repo === undefined
           ? {}
           : { repoPrivate: pr.base.repo.private }),
+        ...(pr.base.repo?.default_branch === undefined
+          ? {}
+          : { defaultBranch: pr.base.repo.default_branch }),
         headSha: pr.head.sha,
         headRef: pr.head.ref,
         baseSha: pr.base.sha,
@@ -222,6 +228,11 @@ export function githubPullReader(get: GitHubGet): PullReader {
       const file = contentsSchema.safeParse(reply);
       if (!file.success) return undefined;
       return Buffer.from(file.data.content, "base64").toString("utf8");
+    },
+    async branchTip(target, branch) {
+      const encoded = branch.split("/").map(encodeURIComponent).join("/");
+      const ref = refSchema.parse(await get(`${base(target)}/git/ref/heads/${encoded}`));
+      return ref.object.sha;
     },
     async comments(target, limit) {
       const [general, inline] = await Promise.all([

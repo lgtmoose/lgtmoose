@@ -323,12 +323,11 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
     };
     const claim = (id: string, login: string) =>
       dashboard.query<{ at: Date | null }>("select lgtmoose_claim_fix($1, $2) as at", [id, login]);
-    const decline = (id: string, login: string, reason: string) =>
-      dashboard.query<{ done: boolean }>("select lgtmoose_decline_finding($1, $2, $3) as done", [
-        id,
-        login,
-        reason,
-      ]);
+    const decline = (id: string, login: string, reason: string, authorAllowed = false) =>
+      dashboard.query<{ done: boolean }>(
+        "select lgtmoose_decline_finding($1, $2, $3, $4) as done",
+        [id, login, reason, authorAllowed],
+      );
 
     const nit = await seed({});
     expect((await claim(nit, "erin")).rows[0]?.at).toBeInstanceOf(Date);
@@ -342,6 +341,12 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
     ]);
     expect((await claim(wide, "erin")).rows[0]?.at).toBeNull();
     expect((await decline(nit, "erin", "intended")).rows[0]?.done).toBe(true);
+    // The three-argument version stays callable for one release (NIC-1203), for old code.
+    const old = await dashboard.query<{ done: boolean }>(
+      "select lgtmoose_decline_finding($1, $2, $3) as done",
+      [await seed({}), "erin", "intended"],
+    );
+    expect(old.rows[0]?.done).toBe(true);
     // Closed now: no more answers.
     expect((await decline(nit, "erin", "again")).rows[0]?.done).toBe(false);
     expect((await claim(nit, "erin")).rows[0]?.at).toBeNull();

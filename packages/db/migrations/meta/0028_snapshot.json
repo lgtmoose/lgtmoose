@@ -1,5 +1,5 @@
 {
-  "id": "c8d60f11-781b-4a4e-acd5-606a328c8248",
+  "id": "d772d1bf-3c20-4ad8-ad57-0408991d18ed",
   "prevId": "50bff3a6-bbfe-4526-b79a-14b99c4d2136",
   "version": "7",
   "dialect": "postgresql",
@@ -117,9 +117,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -195,10 +195,10 @@
             }
           ],
           "isUnique": false,
-          "where": "\"dispatched_executions\".\"stopped_at\" is null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"dispatched_executions\".\"stopped_at\" is null",
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -270,20 +270,20 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "feedback_finding_id_findings_id_fk": {
           "name": "feedback_finding_id_findings_id_fk",
           "tableFrom": "feedback",
-          "tableTo": "findings",
           "columnsFrom": ["finding_id"],
+          "tableTo": "findings",
           "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -360,20 +360,20 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "files_reviewed_run_id_review_runs_id_fk": {
           "name": "files_reviewed_run_id_review_runs_id_fk",
           "tableFrom": "files_reviewed",
-          "tableTo": "review_runs",
           "columnsFrom": ["run_id"],
+          "tableTo": "review_runs",
           "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -424,8 +424,8 @@
           "primaryKey": false,
           "notNull": false,
           "generated": {
-            "as": "actor_login is not null",
-            "type": "stored"
+            "type": "stored",
+            "as": "actor_login is not null"
           }
         },
         "counted": {
@@ -491,9 +491,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "finding_events_learn_pending_idx": {
           "name": "finding_events_learn_pending_idx",
@@ -506,21 +506,21 @@
             }
           ],
           "isUnique": false,
-          "where": "\"finding_events\".\"learn_pending\"",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"finding_events\".\"learn_pending\"",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "finding_events_finding_id_findings_id_fk": {
           "name": "finding_events_finding_id_findings_id_fk",
           "tableFrom": "finding_events",
-          "tableTo": "findings",
           "columnsFrom": ["finding_id"],
+          "tableTo": "findings",
           "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -678,12 +678,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "fix_claim_checked_sha": {
-          "name": "fix_claim_checked_sha",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -717,9 +711,9 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "findings_open_idx": {
           "name": "findings_open_idx",
@@ -732,30 +726,30 @@
             }
           ],
           "isUnique": false,
-          "where": "\"findings\".\"status\" = 'open'",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"findings\".\"status\" = 'open'",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "findings_pull_request_id_pull_requests_id_fk": {
           "name": "findings_pull_request_id_pull_requests_id_fk",
           "tableFrom": "findings",
-          "tableTo": "pull_requests",
           "columnsFrom": ["pull_request_id"],
+          "tableTo": "pull_requests",
           "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "findings_run_id_review_runs_id_fk": {
           "name": "findings_run_id_review_runs_id_fk",
           "tableFrom": "findings",
-          "tableTo": "review_runs",
           "columnsFrom": ["run_id"],
+          "tableTo": "review_runs",
           "columnsTo": ["id"],
-          "onDelete": "set null",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "set null"
         }
       },
       "compositePrimaryKeys": {},
@@ -843,9 +837,9 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "job_queue_waiting_idx": {
           "name": "job_queue_waiting_idx",
@@ -870,10 +864,10 @@
             }
           ],
           "isUnique": false,
-          "where": "\"job_queue\".\"done_at\" is null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"job_queue\".\"done_at\" is null",
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -925,29 +919,29 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "learning_bootstrap_items_learning_id_learnings_id_fk": {
           "name": "learning_bootstrap_items_learning_id_learnings_id_fk",
           "tableFrom": "learning_bootstrap_items",
-          "tableTo": "learnings",
           "columnsFrom": ["learning_id"],
+          "tableTo": "learnings",
           "columnsTo": ["id"],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "restrict"
         },
         "learning_bootstrap_items_bootstrap_id_learning_bootstraps_id_fk": {
           "name": "learning_bootstrap_items_bootstrap_id_learning_bootstraps_id_fk",
           "tableFrom": "learning_bootstrap_items",
-          "tableTo": "learning_bootstraps",
           "columnsFrom": ["bootstrap_id"],
+          "tableTo": "learning_bootstraps",
           "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -1097,9 +1091,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "learning_bootstraps_active_key": {
           "name": "learning_bootstraps_active_key",
@@ -1112,10 +1106,10 @@
             }
           ],
           "isUnique": true,
-          "where": "\"learning_bootstraps\".\"status\" in ('requested', 'running')",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"learning_bootstraps\".\"status\" in ('requested', 'running')",
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -1179,15 +1173,15 @@
           "primaryKey": false,
           "notNull": true,
           "identity": {
-            "type": "always",
             "name": "learning_events_seq_seq",
-            "schema": "public",
             "increment": "1",
-            "startWith": "1",
             "minValue": "1",
             "maxValue": "9223372036854775807",
+            "startWith": "1",
             "cache": "1",
-            "cycle": false
+            "cycle": false,
+            "schema": "public",
+            "type": "always"
           }
         },
         "created_at": {
@@ -1216,29 +1210,29 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "learning_events_learning_id_learnings_id_fk": {
           "name": "learning_events_learning_id_learnings_id_fk",
           "tableFrom": "learning_events",
-          "tableTo": "learnings",
           "columnsFrom": ["learning_id"],
+          "tableTo": "learnings",
           "columnsTo": ["id"],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "restrict"
         },
         "learning_events_finding_id_findings_id_fk": {
           "name": "learning_events_finding_id_findings_id_fk",
           "tableFrom": "learning_events",
-          "tableTo": "findings",
           "columnsFrom": ["finding_id"],
+          "tableTo": "findings",
           "columnsTo": ["id"],
-          "onDelete": "set null",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "set null"
         }
       },
       "compositePrimaryKeys": {},
@@ -1409,9 +1403,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "learnings_embedding_idx": {
           "name": "learnings_embedding_idx",
@@ -1425,9 +1419,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "hnsw",
-          "with": {}
+          "concurrently": false
         },
         "learnings_source_comment_key": {
           "name": "learnings_source_comment_key",
@@ -1446,9 +1440,9 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -1525,9 +1519,9 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "local_executions_running_idx": {
           "name": "local_executions_running_idx",
@@ -1540,10 +1534,10 @@
             }
           ],
           "isUnique": false,
-          "where": "\"local_executions\".\"status\" = 'RUNNING'",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"local_executions\".\"status\" = 'RUNNING'",
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -1708,9 +1702,9 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "pending_replies_pull_request_idx": {
           "name": "pending_replies_pull_request_idx",
@@ -1735,29 +1729,29 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "pending_replies_pull_request_id_pull_requests_id_fk": {
           "name": "pending_replies_pull_request_id_pull_requests_id_fk",
           "tableFrom": "pending_replies",
-          "tableTo": "pull_requests",
           "columnsFrom": ["pull_request_id"],
+          "tableTo": "pull_requests",
           "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         },
         "pending_replies_finding_id_findings_id_fk": {
           "name": "pending_replies_finding_id_findings_id_fk",
           "tableFrom": "pending_replies",
-          "tableTo": "findings",
           "columnsFrom": ["finding_id"],
+          "tableTo": "findings",
           "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -1896,20 +1890,20 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "provider_usage_run_id_review_runs_id_fk": {
           "name": "provider_usage_run_id_review_runs_id_fk",
           "tableFrom": "provider_usage",
-          "tableTo": "review_runs",
           "columnsFrom": ["run_id"],
+          "tableTo": "review_runs",
           "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -2163,9 +2157,9 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -2368,20 +2362,20 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "review_runs_pull_request_id_pull_requests_id_fk": {
           "name": "review_runs_pull_request_id_pull_requests_id_fk",
           "tableFrom": "review_runs",
-          "tableTo": "pull_requests",
           "columnsFrom": ["pull_request_id"],
+          "tableTo": "pull_requests",
           "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -2477,9 +2471,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "spend_ledger_repo_month_idx": {
           "name": "spend_ledger_repo_month_idx",
@@ -2498,9 +2492,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "spend_ledger_pr_day_idx": {
           "name": "spend_ledger_pr_day_idx",
@@ -2525,9 +2519,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "spend_ledger_unsettled_idx": {
           "name": "spend_ledger_unsettled_idx",
@@ -2546,9 +2540,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -2649,10 +2643,10 @@
     }
   },
   "schemas": {},
+  "views": {},
   "sequences": {},
   "roles": {},
   "policies": {},
-  "views": {},
   "_meta": {
     "columns": {},
     "schemas": {},
