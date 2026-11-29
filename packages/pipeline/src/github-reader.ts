@@ -70,6 +70,9 @@ const branchSchema = z.object({
 const CHECK_RUN_PAGES = 3;
 
 /** One file from the contents API: base64 for a file, an array for a directory. */
+/** A git ref (`GET /git/ref/heads/<branch>`): the commit it points at. */
+const refSchema = z.object({ object: z.object({ sha: SHA }) });
+
 const contentsSchema = z.object({
   type: z.literal("file"),
   encoding: z.literal("base64"),
@@ -225,6 +228,11 @@ export function githubPullReader(get: GitHubGet): PullReader {
       const file = contentsSchema.safeParse(reply);
       if (!file.success) return undefined;
       return Buffer.from(file.data.content, "base64").toString("utf8");
+    },
+    async branchTip(target, branch) {
+      const encoded = branch.split("/").map(encodeURIComponent).join("/");
+      const ref = refSchema.parse(await get(`${base(target)}/git/ref/heads/${encoded}`));
+      return ref.object.sha;
     },
     async comments(target, limit) {
       const [general, inline] = await Promise.all([

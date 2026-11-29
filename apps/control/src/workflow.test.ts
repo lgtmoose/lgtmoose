@@ -42,7 +42,7 @@ import {
 } from "./post.js";
 import {
   RESUME_RUNS,
-  defaultBranchDecline,
+  readDefaultBranchDecline,
   prepare,
   readManifest,
   type RunManifest,
@@ -171,6 +171,14 @@ const runId = (n: number) =>
   n === 0 ? RUN_ID : `0b6f6d8e-3c1a-4c3e-9a51-${String(n).padStart(12, "0")}`;
 
 /** One PR's runs, like `drizzleRunStore` keeps them. */
+/** `decline.blocking_by` as the post step keeps it for the repository (NIC-1203). */
+interface DeclineKept {
+  logins: readonly string[] | undefined;
+  atSha?: string;
+  observedAt?: Date;
+  fail?: boolean;
+}
+
 function memoryRuns(): RunStore & {
   runs: Map<string, Run>;
   pr: Partial<RunRecord>;
@@ -184,13 +192,9 @@ function memoryRuns(): RunStore & {
     noted: string[];
   };
   /** `decline.blocking_by` as the post step keeps it for the repository (NIC-1203). */
-  declineBlockingBy: { logins: readonly string[] | undefined; atSha?: string; fail?: boolean };
+  declineBlockingBy: DeclineKept;
 } {
-  const declineBlockingBy: {
-    logins: readonly string[] | undefined;
-    atSha?: string;
-    fail?: boolean;
-  } = { logins: undefined };
+  const declineBlockingBy: DeclineKept = { logins: undefined };
   const runs = new Map<string, Run>();
   /** Whether a newer run of the PR has posted, as the test sets it. */
   const newer = { posted: false };
@@ -223,10 +227,14 @@ function memoryRuns(): RunStore & {
     newer,
     pause,
     declineBlockingBy,
-    async recordDeclineBlockingBy(_runId, _repo, logins, atSha) {
+    async recordDeclineBlockingBy(_repo, logins, atSha, observedAt) {
       if (declineBlockingBy.fail === true) throw new Error("the database is down");
+      // As the store: only a newer observation of the tip replaces the kept list.
+      const kept = declineBlockingBy.observedAt;
+      if (kept !== undefined && kept.getTime() >= observedAt.getTime()) return;
       declineBlockingBy.logins = [...logins];
       declineBlockingBy.atSha = atSha;
+      declineBlockingBy.observedAt = observedAt;
     },
     async newerRunPosted() {
       return newer.posted;
@@ -506,6 +514,11 @@ interface Setup {
    * Left out, the reader can't read files and every run reviews, as before.
    */
   config?: string;
+  /**
+   * The default branch's tip and the `.lgtmoose.yaml` there, as the reader serves them for
+   * `decline.blocking_by` (NIC-1203). Left out, the reader can't resolve a branch: nobody.
+   */
+  defaultTip?: { sha: string; config: string | undefined };
   /** The PR's labels when it's read. */
   labels?: string[];
   /**
@@ -629,6 +642,8 @@ function harness(setup: Setup = {}) {
   const tasks = new Map<string, string>();
   /** What the reader was asked for with `fileAt`, as `<sha>:<path>`. */
   const fileReads: string[] = [];
+  /** The branches the reader resolved to their tip. */
+  const tipReads: string[] = [];
   /** How many clones were made. */
   const clones = { count: 0 };
   /** Labels taken off the PR. */
@@ -647,12 +662,20 @@ function harness(setup: Setup = {}) {
           checksAt: async () => (setup.checks as () => HeadChecks)(),
           requiredChecks: async () => [...(setup.required ?? [])],
         }),
-    ...(configText === undefined
+    ...(configText === undefined && setup.defaultTip === undefined
       ? {}
       : {
           fileAt: async (_target: unknown, sha: string, path: string) => {
             fileReads.push(`${sha}:${path}`);
-            return configText;
+            return sha === setup.defaultTip?.sha ? setup.defaultTip.config : configText;
+          },
+        }),
+    ...(setup.defaultTip === undefined
+      ? {}
+      : {
+          branchTip: async (_target: unknown, branch: string) => {
+            tipReads.push(branch);
+            return (setup.defaultTip as { sha: string }).sha;
           },
         }),
     ...(reviewOf === undefined
@@ -776,6 +799,7 @@ function harness(setup: Setup = {}) {
     checkRunsOnGitHub,
     checkRunAnnotations,
     fileReads,
+    tipReads,
     clones,
     removedLabels,
     /**
@@ -794,6 +818,20 @@ const JOB = { installationId: 99, repo: "acme/shop", prNumber: 7 };
 
 function output(overrides: Partial<BatchOutput> = {}): BatchOutput {
   return { version: 1, index: 0, findings: [finding()], transcriptKeys: [], ...overrides };
+}
+
+/** A default branch's `.lgtmoose.yaml` that lists Maint in `decline.blocking_by` (NIC-1203). */
+const TIP_LISTS_MAINT = "decline:\n  blocking_by: [Maint]\n";
+
+/** Prepares the run, and answers each of its batches with no findings. */
+async function prepareAndAnswer(h: ReturnType<typeof harness>): Promise<void> {
+  const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+  for (const batch of prepared.batches) {
+    h.objects.set(
+      runKeys(RUN_ID).batchOutput(batch.index),
+      JSON.stringify(output({ index: batch.index, findings: [] })),
+    );
+  }
 }
 
 /** The run marker at the end of a review body. */
@@ -2222,53 +2260,117 @@ describe("post", () => {
     expect(await post(h.deps, RUN_ID)).toMatchObject({ event: "APPROVE", complete: true });
   });
 
-  it("reads decline.blocking_by only for a PR based on the default branch (NIC-1203)", () => {
-    const config = { decline: { blocking_by: ["Maint"] } };
-    const base = { baseSha: "b".repeat(40) };
+  it("reads decline.blocking_by at the default branch's tip, only for a PR based on it (NIC-1203)", async () => {
+    const TIP = "c".repeat(40);
+    const reads: string[] = [];
+    const logs: string[] = [];
+    const reader = {
+      branchTip: async (_target: unknown, branch: string) => {
+        reads.push(`tip ${branch}`);
+        return TIP;
+      },
+      fileAt: async (_target: unknown, sha: string) => {
+        reads.push(`file ${sha}`);
+        return "decline:\n  blocking_by: [Maint]\n";
+      },
+    };
+    const target = { owner: "acme", repo: "shop", number: 1 };
+    const at = new Date("2026-11-20T10:00:00.000Z");
+    const log = (message: string) => logs.push(message);
     expect(
-      defaultBranchDecline({ ...base, baseRef: "main", defaultBranch: "main" }, config),
-    ).toEqual({ declineBlockingBy: { logins: ["maint"], atSha: "b".repeat(40) } });
-    // Retargeted to a branch of one's own, or the default branch unknown: nobody.
+      await readDefaultBranchDecline(
+        reader,
+        target,
+        { baseRef: "main", defaultBranch: "main" },
+        log,
+        () => at,
+      ),
+    ).toEqual({
+      declineBlockingBy: { logins: ["maint"], atSha: TIP, observedAt: at.toISOString() },
+    });
+    // The tip, never the PR's base: resolved first, then read there.
+    expect(reads).toEqual(["tip main", `file ${TIP}`]);
+    // Retargeted to a branch of one's own, or the default branch unknown: nobody, nothing read.
+    reads.length = 0;
     expect(
-      defaultBranchDecline({ ...base, baseRef: "mine", defaultBranch: "main" }, config),
+      await readDefaultBranchDecline(
+        reader,
+        target,
+        { baseRef: "mine", defaultBranch: "main" },
+        log,
+      ),
     ).toEqual({});
-    expect(defaultBranchDecline({ ...base, baseRef: "main" }, config)).toEqual({});
+    expect(await readDefaultBranchDecline(reader, target, { baseRef: "main" }, log)).toEqual({});
+    expect(reads).toEqual([]);
+    // An invalid config at the tip lists nobody, and is logged.
+    const invalid = { ...reader, fileAt: async () => 'decline:\n  blocking_by: ["not a login"]\n' };
+    expect(
+      await readDefaultBranchDecline(
+        invalid,
+        target,
+        { baseRef: "main", defaultBranch: "main" },
+        log,
+      ),
+    ).toEqual({});
+    expect(logs).toEqual(["decline.blocking_by unread"]);
   });
 
   it("posts anyway when keeping decline.blocking_by fails, and keeps the old list", async () => {
-    const h = harness();
+    const h = harness({ defaultTip: { sha: "c".repeat(40), config: TIP_LISTS_MAINT } });
     h.runs.declineBlockingBy.fail = true;
-    const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
-    for (const batch of prepared.batches) {
-      h.objects.set(
-        runKeys(RUN_ID).batchOutput(batch.index),
-        JSON.stringify(output({ index: batch.index, findings: [] })),
-      );
-    }
+    await prepareAndAnswer(h);
     expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true });
     expect(h.runs.declineBlockingBy.logins).toBeUndefined();
     expect(h.logs).toContain("decline.blocking_by not kept");
   });
 
-  it("keeps decline.blocking_by from the base for the repository, never the head's (NIC-1203)", async () => {
-    // The base lists Maint; the PR's own head adds its author, which must change nothing.
+  it("keeps decline.blocking_by from the default branch's tip, never the PR's base or head (NIC-1203)", async () => {
+    // The PR's base and head both list its author; the default branch's tip, read now, doesn't.
     await git(work, "checkout", "--quiet", "main");
-    baseSha = await commit({ ".lgtmoose.yaml": "decline:\n  blocking_by: [Maint]\n" }, "config");
+    baseSha = await commit({ ".lgtmoose.yaml": "decline:\n  blocking_by: [dev]\n" }, "config");
     await git(work, "checkout", "--quiet", "feature");
     await git(work, "rebase", "--quiet", "main");
     await commit({ ".lgtmoose.yaml": "decline:\n  blocking_by: [Maint, dev]\n" }, "add myself");
     headSha = await git(work, "rev-parse", "HEAD");
-    const h = harness();
-    const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
-    for (const batch of prepared.batches) {
-      h.objects.set(
-        runKeys(RUN_ID).batchOutput(batch.index),
-        JSON.stringify(output({ index: batch.index, findings: [] })),
-      );
-    }
+    const TIP = "c".repeat(40);
+    const h = harness({ defaultTip: { sha: TIP, config: TIP_LISTS_MAINT } });
+    await prepareAndAnswer(h);
+    const manifest = JSON.parse(h.objects.get(runKeys(RUN_ID).prepared) ?? "") as RunManifest;
+    // What the judge and the thread sync go by, too.
+    expect(manifest.declineBlockingBy).toMatchObject({ logins: ["maint"], atSha: TIP });
+    expect(h.tipReads).toEqual(["main"]);
     await post(h.deps, RUN_ID);
 
-    expect(h.runs.declineBlockingBy.logins).toEqual(["maint"]);
+    expect(h.runs.declineBlockingBy).toMatchObject({ logins: ["maint"], atSha: TIP });
+  });
+
+  it("never lets a late run put back a login a newer observation took off (NIC-1203)", async () => {
+    // A newer run saw the tip drop dev. This run looked earlier (its tip still listed dev) but
+    // posts later: what it read changes nothing.
+    const h = harness({
+      defaultTip: { sha: "c".repeat(40), config: "decline:\n  blocking_by: [Maint, dev]\n" },
+    });
+    await prepareAndAnswer(h);
+    Object.assign(h.runs.declineBlockingBy, {
+      logins: ["maint"],
+      atSha: "d".repeat(40),
+      observedAt: new Date(Date.now() + 60_000),
+    });
+    await post(h.deps, RUN_ID);
+    expect(h.runs.declineBlockingBy).toMatchObject({ logins: ["maint"], atSha: "d".repeat(40) });
+  });
+
+  it("keeps nothing from a manifest whose decline.blocking_by is malformed (NIC-1203)", async () => {
+    const h = harness({ defaultTip: { sha: "c".repeat(40), config: TIP_LISTS_MAINT } });
+    await prepareAndAnswer(h);
+    const key = runKeys(RUN_ID).prepared;
+    const manifest = JSON.parse(h.objects.get(key) ?? "") as Record<string, unknown>;
+    h.objects.set(
+      key,
+      JSON.stringify({ ...manifest, declineBlockingBy: { logins: "dev", atSha: 1 } }),
+    );
+    expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true });
+    expect(h.runs.declineBlockingBy.logins).toBeUndefined();
   });
 });
 

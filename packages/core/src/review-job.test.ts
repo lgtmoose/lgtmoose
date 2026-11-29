@@ -105,14 +105,11 @@ describe("toReviewJob: pull_request", () => {
     });
   });
 
-  it.each(["edited", "assigned", "converted_to_draft", "review_requested"])(
-    "ignores %s",
-    (action) => {
-      expect(toReviewJob("pull_request", prEvent(action), options)).toEqual({
-        ignored: `unsupported action: pull_request.${action}`,
-      });
-    },
-  );
+  it.each(["assigned", "converted_to_draft", "review_requested"])("ignores %s", (action) => {
+    expect(toReviewJob("pull_request", prEvent(action), options)).toEqual({
+      ignored: `unsupported action: pull_request.${action}`,
+    });
+  });
 
   it("carries the PR's updated_at as the event time, and drops one that isn't a time", () => {
     const at = toReviewJob(
@@ -413,6 +410,35 @@ describe("toReviewJob: ignore rules", () => {
     expect(toReviewJob("pull_request", payload, options)).toMatchObject({
       kind: "pr_closed",
       actor: "merge-bot[bot]",
+    });
+  });
+
+  it("maps a base change to pr_retargeted with whether the base is the default branch (NIC-1203)", () => {
+    const withDefault = { ...repository, default_branch: "main" };
+    const retarget = (ref: string, extra: Record<string, unknown> = {}) =>
+      prEvent(
+        "edited",
+        { base: { ref }, draft: true },
+        { repository: withDefault, changes: { base: { ref: { from: "main" } } }, ...extra },
+      );
+    expect(toReviewJob("pull_request", retarget("release"), options)).toEqual({
+      ...base,
+      kind: "pr_retargeted",
+      headSha: head,
+      baseIsDefault: false,
+    });
+    // Back to the default branch, by a bot too: bookkeeping, not a request for anything.
+    expect(
+      toReviewJob(
+        "pull_request",
+        retarget("main", { sender: { login: "retarget-bot[bot]", type: "Bot" } }),
+        options,
+      ),
+    ).toMatchObject({ kind: "pr_retargeted", baseIsDefault: true });
+    expect(
+      toReviewJob("pull_request", { ...prEvent("edited"), changes: { title: {} } }, options),
+    ).toEqual({
+      ignored: "edited without a base change",
     });
   });
 

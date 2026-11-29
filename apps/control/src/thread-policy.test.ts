@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   authorMayClear,
+  declineHint,
+  declineStanding,
   needsTrustedResolver,
   resolutionHeld,
   toPermission,
@@ -56,6 +58,22 @@ describe("resolutionHeld", () => {
     expect(await resolutionHeld(blocking, "dev", "dev", write, ["lead"])).toBe("author");
     expect(authorMayClear(blocking, "DEV", ["dev"])).toBe(true);
     expect(authorMayClear(protectedNit, "dev", ["dev"])).toBe(false);
+    // Nor a prompt_injection finding: the detector's, grouped with the protected ones.
+    const injected = { severity: "blocking" as const, ruleCategory: "prompt_injection" };
+    expect(authorMayClear(injected, "dev", ["dev"])).toBe(false);
+    expect(await resolutionHeld(injected, "dev", "dev", write, ["dev"])).toBe("author");
+  });
+
+  it("says where the author stands with decline.blocking_by, and hints only where it helps", () => {
+    expect(declineStanding("Dev", true, ["dev"])).toBe("listed");
+    expect(declineStanding("dev", true, ["lead"])).toBe("unlisted");
+    expect(declineStanding("dev", false, ["dev"])).toBe("other_base");
+    expect(declineStanding("dev", null, ["dev"])).toBe("unknown_base");
+    expect(declineStanding("dev", true, undefined)).toBe("unread");
+    expect(declineHint("listed")).toBeUndefined();
+    expect(declineHint("unread")).toBeUndefined();
+    expect(declineHint("other_base")).toContain("based on the default branch");
+    expect(declineHint("unknown_base")).toContain("isn't known yet");
   });
 
   it("lets anyone resolve a should_fix finding, the author included", async () => {

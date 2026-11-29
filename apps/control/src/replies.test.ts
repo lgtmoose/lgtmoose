@@ -126,20 +126,20 @@ describe("decideReply", () => {
     expect(
       await decideReply(
         { kind: "declined" },
-        context({ finding: blocking, declineBlockingBy: ["dev"] }, "admin"),
+        context({ finding: blocking, declineBlockingBy: ["dev"], baseIsDefault: true }, "admin"),
       ),
     ).toMatchObject({ status: "declined", resolveThread: true });
     const secrets = { ...blocking, ruleCategory: "secrets" };
     const held = await decideReply(
       { kind: "declined" },
-      context({ finding: secrets, declineBlockingBy: ["dev"] }, "admin"),
+      context({ finding: secrets, declineBlockingBy: ["dev"], baseIsDefault: true }, "admin"),
     );
     expect(held.status).toBeUndefined();
     expect(held.reply).toContain("protected category");
     // Unlisted, the reply says how a repository can allow it.
     const unlisted = await decideReply(
       { kind: "declined" },
-      context({ finding: blocking, declineBlockingBy: ["lead"] }, "admin"),
+      context({ finding: blocking, declineBlockingBy: ["lead"], baseIsDefault: true }, "admin"),
     );
     expect(unlisted.status).toBeUndefined();
     expect(unlisted.reply).toContain("decline.blocking_by");
@@ -149,7 +149,7 @@ describe("decideReply", () => {
     const disputed = { kind: "disputed" as const, still_valid: false, text: "It's guarded." };
     const listed = await decideReply(
       disputed,
-      context({ finding: blocking, declineBlockingBy: ["dev"] }, "admin"),
+      context({ finding: blocking, declineBlockingBy: ["dev"], baseIsDefault: true }, "admin"),
     );
     expect(listed.reply).toContain("lists the pull request's author");
     const unlisted = await decideReply(disputed, context({ finding: blocking }, "admin"));
@@ -160,6 +160,39 @@ describe("decideReply", () => {
     );
     expect(money.reply).toContain("protected category");
     expect(money.reply).not.toContain("decline.blocking_by");
+  });
+
+  it("suggests decline.blocking_by only where it could help (NIC-1203)", async () => {
+    const declined = { kind: "declined" as const };
+    // Not based on the default branch: the list can't apply, and the reply says so.
+    const elsewhere = await decideReply(
+      declined,
+      context({ finding: blocking, baseIsDefault: false }, "admin"),
+    );
+    expect(elsewhere.status).toBeUndefined();
+    expect(elsewhere.reply).toContain("applies only to pull requests based on the default branch");
+    expect(elsewhere.reply).not.toContain("can also name");
+    // Unlisted on the default branch: how to list them.
+    const unlisted = await decideReply(
+      declined,
+      context({ finding: blocking, declineBlockingBy: [], baseIsDefault: true }, "admin"),
+    );
+    expect(unlisted.reply).toContain("can also name its author in `decline.blocking_by`");
+    // A prompt_injection finding is never the author's to clear, listed or not.
+    const injected = await decideReply(
+      declined,
+      context(
+        {
+          finding: { ...blocking, ruleCategory: "prompt_injection" },
+          declineBlockingBy: ["dev"],
+          baseIsDefault: true,
+        },
+        "admin",
+      ),
+    );
+    expect(injected.status).toBeUndefined();
+    expect(injected.reply).toContain("protected category");
+    expect(injected.reply).not.toContain("decline.blocking_by");
   });
 
   it("holds a decline of a blocking finding by someone without write access", async () => {

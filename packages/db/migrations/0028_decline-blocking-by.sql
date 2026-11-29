@@ -2,14 +2,15 @@ CREATE TABLE "repo_settings" (
 	"repo" text PRIMARY KEY NOT NULL,
 	"decline_blocking_by" text[] DEFAULT '{}'::text[] NOT NULL,
 	"read_at_sha" text NOT NULL,
-	"read_at" timestamp with time zone NOT NULL,
+	"observed_at" timestamp with time zone NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-ALTER TABLE "pull_requests" ADD COLUMN "base_is_default" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "pull_requests" ADD COLUMN "base_is_default" boolean;--> statement-breakpoint
 -- `decline.blocking_by` (NIC-1203): the PR's author may decline a blocking finding when the
--- repository lists them, in the list read on its default branch (`repo_settings`), and the PR is
--- based on the default branch. A protected category still needs someone else, whatever the list
+-- repository lists them, in the list read at its default branch's tip (`repo_settings`), and the
+-- PR is known to be based on the default branch (null, not known yet, grants nothing). A
+-- protected category or a `prompt_injection` finding still needs someone else, whatever the list
 -- says. Same signature as in 0026, so the dashboard login's EXECUTE grant still applies.
 CREATE OR REPLACE FUNCTION "lgtmoose_decline_finding"("p_finding" uuid, "p_login" text, "p_reason" text)
 RETURNS boolean
@@ -25,11 +26,13 @@ BEGIN
     RAISE EXCEPTION 'a decline needs a reason of at most 2000 characters';
   END IF;
   -- The thread rule: the PR's author can't decline a protected finding, or a blocking one unless
-  -- the default branch lists them in decline.blocking_by and the PR is based on it.
+  -- the default branch lists them in decline.blocking_by, the PR is based on it, and it isn't a
+  -- prompt_injection finding.
   SELECT lower("p"."author") = lower("p_login")
          AND ("f"."rule_category" IN ('authz', 'tenant_scoping', 'money', 'secrets')
               OR ("f"."severity" = 'blocking'
-                  AND NOT ("p"."base_is_default"
+                  AND NOT (coalesce("p"."base_is_default", false)
+                           AND "f"."rule_category" <> 'prompt_injection'
                            AND lower("p_login") = ANY (coalesce("s"."decline_blocking_by", '{}'::text[])))))
     INTO "v_held"
     FROM "findings" "f"

@@ -84,8 +84,10 @@ export interface SettleDeps {
   /** A review thread's GraphQL node ID, by its first comment's ID. */
   threadId(firstCommentId: number): string | undefined;
   prAuthor: string;
-  /** `decline.blocking_by` from the repo config at the PR's base (NIC-1203). */
+  /** `decline.blocking_by` at the default branch's tip, for a PR based on it (NIC-1203). */
   declineBlockingBy?: readonly string[];
+  /** Whether the PR is based on the default branch; left out, not known. */
+  baseIsDefault?: boolean;
   permission: (login: string) => Promise<Permission>;
   /** The App's slug, for the `remember` offer on a decline (NIC-1081). */
   slug?: string;
@@ -153,6 +155,7 @@ export async function settleReplies(
       ...(deps.declineBlockingBy === undefined
         ? {}
         : { declineBlockingBy: deps.declineBlockingBy }),
+      ...(deps.baseIsDefault === undefined ? {} : { baseIsDefault: deps.baseIsDefault }),
       fileChanged: reply.fileChanged,
       disputeAnswered: answered.has(finding.id),
       permission: deps.permission,

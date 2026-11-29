@@ -110,10 +110,15 @@ export interface AnswerTarget {
   prAuthor: string;
   /**
    * Who may decline a blocking finding on this PR although they wrote it (`decline.blocking_by`,
-   * NIC-1203), lowercased: the repository's list as the newest run that posted read it on the
-   * default branch, and empty when the PR isn't based on the default branch.
+   * NIC-1203), lowercased: the repository's list as the newest observation of its default
+   * branch's tip by a run that posted, and empty unless the PR is known to be based on it.
    */
   declineBlockingBy: readonly string[];
+  /**
+   * Whether the PR is based on the default branch, as its last run or retarget recorded; null
+   * when not known yet. Only for what a refusal says: `declineBlockingBy` already follows it.
+   */
+  baseIsDefault: boolean | null;
   /**
    * Whether the recheck can take it, so a fix claim means something: on a line (`path` and
    * `line`) of the new side (RIGHT).
@@ -443,8 +448,10 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
       const { side, path, line, baseIsDefault, declineBlockingBy, ...target } = row;
       return {
         ...target,
-        // The default branch's list, and only for a PR based on it (as `lgtmoose_decline_finding`).
-        declineBlockingBy: baseIsDefault ? (declineBlockingBy ?? []) : [],
+        // The default branch's list, and only for a PR known to be based on it (as
+        // `lgtmoose_decline_finding`): null, not known yet, grants nothing.
+        declineBlockingBy: baseIsDefault === true ? (declineBlockingBy ?? []) : [],
+        baseIsDefault,
         recheckable: recheckable(side, path, line),
       };
     },

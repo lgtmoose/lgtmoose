@@ -247,7 +247,8 @@ export interface RunStore {
     eventAt?: Date;
     /**
      * Whether the PR is based on the repository's default branch, as GitHub said when the run
-     * started (NIC-1203): `decline.blocking_by` applies only then. Left out, it isn't.
+     * started (NIC-1203): `decline.blocking_by` applies only then. Left out (GitHub didn't say),
+     * a new PR's is unknown and a known PR's stays as it was.
      */
     baseIsDefault?: boolean;
   }): Promise<RunRecord>;
@@ -348,16 +349,16 @@ export interface RunStore {
    */
   recordShadow?(runId: string, shadow: boolean): Promise<void>;
   /**
-   * Keeps `decline.blocking_by`, read on the default branch at `atSha` by run `runId`, for its
-   * repository (NIC-1203): the CLI and dashboard, which answer findings with no clone, go by it.
-   * Only moves forward: a run whose event is older than the one that wrote the stored list
-   * changes nothing.
+   * Keeps `decline.blocking_by`, read at the default branch's tip `atSha`, for its repository
+   * (NIC-1203): the CLI and dashboard, which answer findings with no clone, go by it. Kept only
+   * when `observedAt` (when the run resolved the tip) is after the stored one's: every reader
+   * reads the tip, so the latest observation is the latest truth.
    */
   recordDeclineBlockingBy?(
-    runId: string,
     repo: string,
     logins: readonly string[],
     atSha: string,
+    observedAt: Date,
   ): Promise<void>;
   /**
    * Succeeded automatic reviews of the pull request (`first` or `incremental`, not a full review

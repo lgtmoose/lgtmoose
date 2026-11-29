@@ -1,5 +1,5 @@
 import { DASHBOARD_TOKEN_HEADER } from "@lgtmoose/config";
-import { answerRequestSchema, isProtectedCategory, plainLine } from "@lgtmoose/core";
+import { answerRequestSchema, plainLine } from "@lgtmoose/core";
 import { DashboardGitHubError, type RepoAccess } from "./dashboard-github.js";
 import {
   json,
@@ -8,8 +8,14 @@ import {
   type DashboardResponse,
 } from "./dashboard-http.js";
 import type { DashboardDeps } from "./dashboard.js";
-import { AnswerRefusedError, decisionReply } from "./dashboard-store.js";
-import { resolutionHeld } from "./thread-policy.js";
+import { AnswerRefusedError, decisionReply, type AnswerTarget } from "./dashboard-store.js";
+import {
+  authorNeverClears,
+  declineHint,
+  declineStanding,
+  resolutionHeld,
+  withHint,
+} from "./thread-policy.js";
 
 /**
  * Listing a pull request's findings and answering them (NIC-1140), for the CLI with the person's
@@ -294,6 +300,20 @@ async function runsForToken(
   return json(200, { runs: await deps.store.recentRuns([pr.repo], PR_RUNS_LIMIT, pr.number) });
 }
 
+/**
+ * Why the PR's author can't decline this finding (NIC-1203), saying what `decline.blocking_by`
+ * could do only where it could: not on a PR based elsewhere, and not when they're listed.
+ */
+function authorRefusal(target: AnswerTarget): string {
+  if (authorNeverClears(target.ruleCategory)) {
+    return "a protected finding can't be declined by the pull request's author; someone else with write access can";
+  }
+  return withHint(
+    "a blocking finding can't be declined by the pull request's author; someone else with write access can.",
+    declineHint(declineStanding(target.prAuthor, target.baseIsDefault, target.declineBlockingBy)),
+  );
+}
+
 /** `POST /api/findings/:id/ack`: answers one of our findings for `asker`. */
 export async function answerFinding(
   deps: DashboardDeps,
@@ -344,11 +364,7 @@ export async function answerFinding(
       target.declineBlockingBy,
     );
     if (held !== undefined) {
-      return json(403, {
-        error: isProtectedCategory(target.ruleCategory)
-          ? "a protected finding can't be declined by the pull request's author; someone else with write access can"
-          : "a blocking finding can't be declined by the pull request's author; someone else with write access can, or the repository can name its author in decline.blocking_by",
-      });
+      return json(403, { error: authorRefusal(target) });
     }
   }
   let done: boolean;

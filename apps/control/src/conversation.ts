@@ -1,4 +1,5 @@
-import { isProtectedCategory, type ReviewJob, type Severity } from "@lgtmoose/core";
+import { ConfigError } from "@lgtmoose/config";
+import type { ReviewJob, Severity } from "@lgtmoose/core";
 import {
   approveLearning,
   forgetLearning,
@@ -22,7 +23,15 @@ import {
 import { describeFinding } from "./explain.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
-import { needsTrustedResolver, resolutionHeld } from "./thread-policy.js";
+import {
+  authorNeverClears,
+  declineHint,
+  declineStanding,
+  needsTrustedResolver,
+  resolutionHeld,
+  withHint,
+  type DeclineStanding,
+} from "./thread-policy.js";
 
 /**
  * The conversation handler: comment jobs the dispatcher forwards, on a path that doesn't clone
@@ -94,10 +103,11 @@ export interface ConversationGitHub {
    */
   trustedBots?(repo: string, baseSha: string): Promise<readonly string[]>;
   /**
-   * The logins the repo config at `baseSha` lets decline a blocking finding on their own PR
-   * (`decline.blocking_by`, NIC-1203), lowercased. Optional: without it, nobody.
+   * The logins the repo config at the tip of `defaultBranch`, as it is now, lets decline a
+   * blocking finding on their own PR (`decline.blocking_by`, NIC-1203), lowercased. Throws a
+   * `ConfigError` when the config there is invalid. Optional: without it, nobody.
    */
-  declineBlockingBy?(repo: string, baseSha: string): Promise<readonly string[]>;
+  declineBlockingBy?(repo: string, defaultBranch: string): Promise<readonly string[]>;
   /** The paths the PR changes, at head. */
   files(repo: string, number: number): Promise<string[]>;
   /** The collaborators API: a login's permission on the repository; `none` when unread. */
@@ -567,11 +577,23 @@ async function explainCommand(
 }
 
 /** What `ignore` says when the PR's author can't ignore the finding (NIC-1203). */
-function authorCantIgnore(ruleCategory: string): string {
-  if (isProtectedCategory(ruleCategory)) {
+function authorCantIgnore(ruleCategory: string, standing: DeclineStanding): string {
+  if (authorNeverClears(ruleCategory)) {
     return "A protected finding can't be ignored by the pull request's author. Someone else with write access can.";
   }
-  return "A blocking finding can't be ignored by the pull request's author. Someone else with write access can, or the repository can name its author in `decline.blocking_by` in `.lgtmoose.yaml`.";
+  return withHint(
+    "A blocking finding can't be ignored by the pull request's author. Someone else with write access can.",
+    declineHint(standing),
+  );
+}
+
+/** What `ignore` says when `decline.blocking_by` couldn't be read for the PR's author. */
+function unreadDeclineList(error: unknown): string {
+  if (error instanceof ConfigError) {
+    const paths = error.issues.map((issue) => `\`${issue.path || "(root)"}\``).join(", ");
+    return `The repository's \`.lgtmoose.yaml\` on its default branch is invalid (${paths}), so this blocking finding can't be ignored by the pull request's author. Fix the config, or ask someone else with write access.`;
+  }
+  return "The repository's `.lgtmoose.yaml` couldn't be read just now, so this blocking finding can't be ignored by the pull request's author. Try again later, or ask someone else with write access.";
 }
 
 async function ignoreCommand(context: Context): Promise<Outcome> {
@@ -592,31 +614,29 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
   // Same rule as resolving its thread: a finding that holds a merge isn't self-service.
   const pull = await context.pull();
   // `decline.blocking_by`, asked for only when the author is the one ignoring, and only for a PR
-  // based on the default branch, from its config there: a PR retargeted to a branch of one's own
-  // that lists oneself gets nothing. A config that can't be read lists nobody, and says so.
-  let allowed: readonly string[] = [];
+  // based on the default branch, from the config at that branch's tip now: never the PR's own
+  // base or head, so a PR retargeted to a branch of one's own that lists oneself gets nothing. A
+  // config that can't be read lists nobody, and says so.
+  let allowed: readonly string[] | undefined;
   const github = context.github;
-  const onDefault = pull.defaultBranch !== undefined && pull.baseRef === pull.defaultBranch;
+  const baseIsDefault =
+    pull.defaultBranch === undefined ? undefined : pull.baseRef === pull.defaultBranch;
   if (
     github.declineBlockingBy !== undefined &&
-    pull.baseSha !== undefined &&
-    onDefault &&
-    context.comment.author.toLowerCase() === pull.author.toLowerCase()
+    pull.defaultBranch !== undefined &&
+    baseIsDefault === true &&
+    context.comment.author.toLowerCase() === pull.author.toLowerCase() &&
+    needsTrustedResolver(finding) &&
+    !authorNeverClears(finding.ruleCategory)
   ) {
     try {
-      allowed = await github.declineBlockingBy(context.job.repo, pull.baseSha);
+      allowed = await github.declineBlockingBy(context.job.repo, pull.defaultBranch);
     } catch (error) {
       context.deps.log("decline.blocking_by unread", {
         repo: context.job.repo,
         error: error instanceof Error ? error.message : String(error),
       });
-      if (needsTrustedResolver(finding) && !isProtectedCategory(finding.ruleCategory)) {
-        return {
-          ok: false,
-          reply:
-            "The repository's `.lgtmoose.yaml` couldn't be read just now, so this blocking finding can't be ignored by the pull request's author. Try again later, or ask someone else with write access.",
-        };
-      }
+      return { ok: false, reply: unreadDeclineList(error) };
     }
   }
   const held = await resolutionHeld(
@@ -624,14 +644,17 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
     context.comment.author,
     pull.author,
     context.permission,
-    allowed,
+    allowed ?? [],
   );
   if (held !== undefined) {
     return {
       ok: false,
       reply:
         held === "author"
-          ? authorCantIgnore(finding.ruleCategory)
+          ? authorCantIgnore(
+              finding.ruleCategory,
+              declineStanding(pull.author, baseIsDefault, allowed),
+            )
           : "A blocking finding can only be ignored by someone with write access.",
     };
   }

@@ -1,3 +1,4 @@
+import { ConfigError } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
 import { memoryLearningStore, type OrgRole, type Permission } from "@lgtmoose/learnings";
 import { describe, expect, it } from "vitest";
@@ -59,10 +60,10 @@ function fakeDeps(
     /** The repo config's `review.trusted_bots`; left out, the fake can't read it. */
     trustedBots?: string[];
     /**
-     * `decline.blocking_by` by commit: the fake reads it only at the commit asked for, so a list
-     * at the PR's head and not its base reads as nobody.
+     * `decline.blocking_by` by ref (a branch or commit): the fake reads it only at the ref asked
+     * for, so a list at the PR's base or head commit and not the default branch reads as nobody.
      */
-    declineBlockingBy?: Record<string, string[]> | "unreadable";
+    declineBlockingBy?: Record<string, string[]> | "unreadable" | "invalid";
     /** The PR's base branch; `main`, the default branch, when left out. */
     baseRef?: string;
     /** The App's slug; `lgtmoose` when left out. */
@@ -107,11 +108,19 @@ function fakeDeps(
         ...(options.declineBlockingBy === undefined
           ? {}
           : {
-              declineBlockingBy: async (_repo: string, sha: string) => {
-                asked.push(`decline@${sha}`);
+              declineBlockingBy: async (_repo: string, ref: string) => {
+                asked.push(`decline@${ref}`);
                 const lists = options.declineBlockingBy;
                 if (lists === "unreadable") throw new Error("GitHub answered 502");
-                return lists?.[sha] ?? [];
+                if (lists === "invalid") {
+                  throw new ConfigError(".lgtmoose.yaml", [
+                    {
+                      path: "decline.blocking_by[0]",
+                      message: "decline.blocking_by holds GitHub logins",
+                    },
+                  ]);
+                }
+                return lists?.[ref] ?? [];
               },
             }),
         files: async () => ["src/a.ts", "docs/b.md"],
@@ -898,51 +907,62 @@ describe("handleConversation", () => {
     expect(maint.declined).toEqual(["f-1"]);
   });
 
-  it("lets an author listed at the base ignore a blocking finding, not a protected one (NIC-1203)", async () => {
+  it("lets an author listed at the default branch's tip ignore a blocking finding, not a protected one (NIC-1203)", async () => {
     const base = "b".repeat(40);
     const listed = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
       findings: new Map([[900, finding({ severity: "blocking" })]]),
       permissions: { author: "admin" },
-      declineBlockingBy: { [base]: ["author"] },
+      declineBlockingBy: { main: ["author"] },
     });
     expect(
       await handleConversation(listed.deps, job({ kind: "review_comment", commentId: 901 })),
     ).toMatchObject({ ok: true });
     expect(listed.declined).toEqual(["f-1"]);
-    expect(listed.asked).toContain(`decline@${base}`);
-    // Listed only at the PR's head: read at the base, where it isn't, so it's held.
-    const headOnly = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
+    // Read at the default branch by name (its tip now), never at the PR's base commit.
+    expect(listed.asked).toContain("decline@main");
+    expect(listed.asked).not.toContain(`decline@${base}`);
+    // Listed only at the PR's base or head commit, not at the tip: held, saying how to list them.
+    const stale = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
       findings: new Map([[900, finding({ severity: "blocking" })]]),
       permissions: { author: "admin" },
-      declineBlockingBy: { [HEAD]: ["author"] },
+      declineBlockingBy: { [base]: ["author"], [HEAD]: ["author"] },
     });
-    await handleConversation(headOnly.deps, job({ kind: "review_comment", commentId: 902 }));
-    expect(headOnly.declined).toEqual([]);
-    expect(headOnly.replies[0]?.body).toContain("decline.blocking_by");
-    // A protected category still needs someone else.
-    const authz = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
-      findings: new Map([[900, finding({ severity: "blocking", ruleCategory: "authz" })]]),
-      permissions: { author: "admin" },
-      declineBlockingBy: { [base]: ["author"] },
-    });
-    await handleConversation(authz.deps, job({ kind: "review_comment", commentId: 903 }));
-    expect(authz.declined).toEqual([]);
-    expect(authz.replies[0]?.body).toContain("protected");
+    await handleConversation(stale.deps, job({ kind: "review_comment", commentId: 902 }));
+    expect(stale.declined).toEqual([]);
+    expect(stale.replies[0]?.body).toContain("can also name its author in `decline.blocking_by`");
+    // A protected category or a prompt_injection finding still needs someone else, and the list
+    // isn't suggested: it couldn't help.
+    for (const ruleCategory of ["authz", "prompt_injection"]) {
+      const held = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
+        findings: new Map([[900, finding({ severity: "blocking", ruleCategory })]]),
+        permissions: { author: "admin" },
+        declineBlockingBy: { main: ["author"] },
+      });
+      await handleConversation(held.deps, job({ kind: "review_comment", commentId: 903 }));
+      expect(held.declined).toEqual([]);
+      expect(held.replies[0]?.body).toContain("protected");
+      expect(held.replies[0]?.body).not.toContain("decline.blocking_by");
+    }
   });
 
-  it("grants nothing on a PR not based on the default branch, and says when the config can't be read", async () => {
-    const base = "b".repeat(40);
+  it("grants nothing on a PR not based on the default branch, and says why the list can't help (NIC-1203)", async () => {
     // Retargeted to a branch of the author's own, whose config lists them: not read at all.
     const retargeted = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
       findings: new Map([[900, finding({ severity: "blocking" })]]),
       permissions: { author: "admin" },
-      declineBlockingBy: { [base]: ["author"] },
+      declineBlockingBy: { main: ["author"], mine: ["author"] },
       baseRef: "mine",
     });
     await handleConversation(retargeted.deps, job({ kind: "review_comment", commentId: 901 }));
     expect(retargeted.declined).toEqual([]);
-    expect(retargeted.asked).not.toContain(`decline@${base}`);
-    // The config couldn't be read: refused, saying why, not suggesting the list.
+    expect(retargeted.asked.some((line) => line.startsWith("decline@"))).toBe(false);
+    expect(retargeted.replies[0]?.body).toContain(
+      "applies only to pull requests based on the default branch",
+    );
+  });
+
+  it("says when the default branch's config can't be read, or is invalid (NIC-1203)", async () => {
+    // The config couldn't be read: refused, saying to try again, not suggesting the list.
     const unread = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
       findings: new Map([[900, finding({ severity: "blocking" })]]),
       permissions: { author: "admin" },
@@ -952,6 +972,16 @@ describe("handleConversation", () => {
     expect(unread.declined).toEqual([]);
     expect(unread.replies[0]?.body).toContain("couldn't be read");
     expect(unread.logs.some((line) => line.message === "decline.blocking_by unread")).toBe(true);
+    // Invalid: says where, and that waiting won't help.
+    const invalid = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
+      findings: new Map([[900, finding({ severity: "blocking" })]]),
+      permissions: { author: "admin" },
+      declineBlockingBy: "invalid",
+    });
+    await handleConversation(invalid.deps, job({ kind: "review_comment", commentId: 903 }));
+    expect(invalid.declined).toEqual([]);
+    expect(invalid.replies[0]?.body).toContain("is invalid (`decline.blocking_by[0]`)");
+    expect(invalid.replies[0]?.body).not.toContain("Try again later");
   });
 
   it("only ignores in a finding's thread", async () => {

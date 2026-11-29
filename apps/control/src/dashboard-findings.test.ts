@@ -9,6 +9,7 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { drizzleFindingStore, drizzleRunStore } from "./aws.js";
 import { CALLBACK_PATH, handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
+import { drizzleDispatchStore } from "./dispatch-aws.js";
 import { TOKEN_HEADER, clearTokenCache } from "./dashboard-findings.js";
 import { DashboardGitHubError, type DashboardGitHub, type RepoAccess } from "./dashboard-github.js";
 import { SESSION_COOKIE, SIGN_IN_COOKIE, type DashboardRequest } from "./dashboard-http.js";
@@ -728,15 +729,16 @@ describe("answering a finding with a token", () => {
   });
 
   /**
-   * A run on the PR, based on the default branch or not, that kept `logins` as the repository's
-   * `decline.blocking_by` with its event at `eventAt` (as a posted run's post step does).
+   * A run on the PR (based on the default branch, unless `baseIsDefault` says otherwise) that
+   * kept `logins` as the repository's `decline.blocking_by`, read at the default branch's tip at
+   * `observedAt`, as a posted run's post step does.
    */
   async function keptList(
     logins: string[],
-    options: { eventAt?: Date; baseIsDefault?: boolean } = {},
+    options: { observedAt?: Date; baseIsDefault?: boolean; tip?: string } = {},
   ): Promise<void> {
     const runs = drizzleRunStore(db);
-    const run = await runs.startRun({
+    await runs.startRun({
       installationId: 1,
       repo: "acme/api",
       number: 232,
@@ -744,27 +746,44 @@ describe("answering a finding with a token", () => {
       headSha: "a".repeat(40),
       baseSha: "b".repeat(40),
       executionArn: `arn:keep:${Math.random()}`,
-      eventAt: options.eventAt ?? NOW,
+      eventAt: NOW,
       baseIsDefault: options.baseIsDefault ?? true,
     });
-    await runs.recordDeclineBlockingBy?.(run.runId, "Acme/API", logins, "c".repeat(40));
+    await runs.recordDeclineBlockingBy?.(
+      "Acme/API",
+      logins,
+      options.tip ?? "c".repeat(40),
+      options.observedAt ?? NOW,
+    );
   }
+
+  const errorOf = (response: { body: string }) =>
+    (JSON.parse(response.body) as { error: string }).error;
 
   it("lets an author the repository lists decline a blocking finding, not a protected one (NIC-1203)", async () => {
     await keptList(["Bob"]);
     const blocking = await finding({ severity: "blocking", fingerprint: "b" });
     const money = await finding({ severity: "blocking", ruleCategory: "money", fingerprint: "m" });
+    const injected = await finding({
+      severity: "blocking",
+      ruleCategory: "prompt_injection",
+      fingerprint: "i",
+    });
     const why = { outcome: "declined", reason: "Only one maintainer here." };
     expect((await ack(blocking, AUTHOR, why)).status).toBe(200);
     const [row] = await db.select().from(findings).where(eq(findings.id, blocking));
     expect(row?.status).toBe("declined");
-    const refused = await ack(money, AUTHOR, why);
-    expect(refused.status).toBe(403);
-    expect((JSON.parse(refused.body) as { error: string }).error).toContain("protected");
-    // The database's function holds the same rule if the API is bypassed.
-    await expect(deps.store.declineFinding(money, "bob", "a reason")).rejects.toBeInstanceOf(
-      AnswerRefusedError,
-    );
+    // A protected or prompt_injection finding: never the author, and no hint about the list.
+    for (const id of [money, injected]) {
+      const refused = await ack(id, AUTHOR, why);
+      expect(refused.status).toBe(403);
+      expect(errorOf(refused)).toContain("protected");
+      expect(errorOf(refused)).not.toContain("decline.blocking_by");
+      // The database's function holds the same rule if the API is bypassed.
+      await expect(deps.store.declineFinding(id, "bob", "a reason")).rejects.toBeInstanceOf(
+        AnswerRefusedError,
+      );
+    }
   });
 
   it("refuses an unlisted author in the database too", async () => {
@@ -772,7 +791,7 @@ describe("answering a finding with a token", () => {
     const blocking = await finding({ severity: "blocking", fingerprint: "b" });
     const refused = await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" });
     expect(refused.status).toBe(403);
-    expect((JSON.parse(refused.body) as { error: string }).error).toContain("decline.blocking_by");
+    expect(errorOf(refused)).toContain("can also name its author in `decline.blocking_by`");
     await expect(deps.store.declineFinding(blocking, "bob", "a reason")).rejects.toBeInstanceOf(
       AnswerRefusedError,
     );
@@ -780,24 +799,63 @@ describe("answering a finding with a token", () => {
     expect(await deps.store.declineFinding(blocking, "carol", "a reason")).toBe(true);
   });
 
-  it("grants nothing on a PR not based on the default branch, in the API and the database", async () => {
+  it("grants nothing on a PR not based on the default branch, and says the list can't help", async () => {
     // The list is the default branch's; the PR is based on another branch.
     await keptList(["bob"], { baseIsDefault: false });
     const blocking = await finding({ severity: "blocking", fingerprint: "b" });
-    expect((await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" })).status).toBe(403);
+    const refused = await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" });
+    expect(refused.status).toBe(403);
+    expect(errorOf(refused)).toContain("applies only to pull requests based on the default branch");
     await expect(deps.store.declineFinding(blocking, "bob", "a reason")).rejects.toBeInstanceOf(
       AnswerRefusedError,
     );
   });
 
-  it("keeps the list only forward: an older run never puts back what a newer one replaced", async () => {
-    await keptList(["bob"], { eventAt: new Date("2026-11-20T10:00:00Z") });
-    // A newer run read the default branch after Bob was taken off.
-    await keptList([], { eventAt: new Date("2026-11-20T12:00:00Z") });
-    // An older run that finishes late still read Bob.
-    await keptList(["bob"], { eventAt: new Date("2026-11-20T11:00:00Z") });
+  it("refuses a listed author once the PR is retargeted off the default branch (NIC-1203)", async () => {
+    await keptList(["bob"]);
+    const blocking = await finding({ severity: "blocking", fingerprint: "b" });
+    // `pull_request.edited` with a new base: the dispatcher records it, with no run.
+    const dispatchStore = drizzleDispatchStore(db);
+    expect(await dispatchStore.recordBase("acme/api", 232, false)).toBe(true);
+    const refused = await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" });
+    expect(refused.status).toBe(403);
+    expect(errorOf(refused)).toContain("based on the default branch");
+    await expect(deps.store.declineFinding(blocking, "bob", "a reason")).rejects.toBeInstanceOf(
+      AnswerRefusedError,
+    );
+    // Back on the default branch, the list applies again.
+    await dispatchStore.recordBase("acme/api", 232, true);
+    expect((await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" })).status).toBe(200);
+  });
+
+  it("says a PR's base isn't known yet when no run has recorded it (NIC-1203)", async () => {
+    // The PR's row predates base_is_default (null), though the repository lists its author.
+    await keptList(["bob"]);
+    await db.update(pullRequests).set({ baseIsDefault: null });
+    const blocking = await finding({ severity: "blocking", fingerprint: "b" });
+    const refused = await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" });
+    expect(refused.status).toBe(403);
+    expect(errorOf(refused)).toContain("base isn't known yet");
+    await expect(deps.store.declineFinding(blocking, "bob", "a reason")).rejects.toBeInstanceOf(
+      AnswerRefusedError,
+    );
+  });
+
+  it("keeps only a newer observation of the tip: a late run never puts back a removed login", async () => {
+    const at = (time: string) => new Date(`2026-11-20T${time}:00Z`);
+    await keptList(["bob"], { observedAt: at("10:00"), tip: "1".repeat(40) });
+    // A newer run saw the tip after Bob was taken off.
+    await keptList([], { observedAt: at("12:00"), tip: "2".repeat(40) });
+    // An old PR's run that looked earlier, when Bob was still listed, posts late.
+    await keptList(["bob"], { observedAt: at("11:00"), tip: "1".repeat(40) });
+    // Or one that looked at the same moment: not newer, so it doesn't count either.
+    await keptList(["bob"], { observedAt: at("12:00"), tip: "1".repeat(40) });
     const [kept] = await db.select().from(repoSettings);
-    expect(kept).toMatchObject({ repo: "acme/api", declineBlockingBy: [] });
+    expect(kept).toMatchObject({
+      repo: "acme/api",
+      declineBlockingBy: [],
+      readAtSha: "2".repeat(40),
+    });
     const blocking = await finding({ severity: "blocking", fingerprint: "b" });
     expect((await ack(blocking, AUTHOR, { outcome: "declined", reason: "fine" })).status).toBe(403);
   });

@@ -278,7 +278,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           author: input.author,
           headSha: input.headSha,
           baseSha: input.baseSha,
-          baseIsDefault: input.baseIsDefault === true,
+          baseIsDefault: input.baseIsDefault ?? null,
         })
         .onConflictDoUpdate({
           target: [pullRequests.repo, pullRequests.number],
@@ -287,7 +287,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             author: input.author,
             headSha: input.headSha,
             baseSha: input.baseSha,
-            baseIsDefault: input.baseIsDefault === true,
+            ...(input.baseIsDefault === undefined ? {} : { baseIsDefault: input.baseIsDefault }),
             updatedAt: now(),
           },
         })
@@ -449,20 +449,14 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
     async recordShadow(runId, shadow) {
       await db.update(reviewRuns).set({ shadow }).where(eq(reviewRuns.id, runId));
     },
-    async recordDeclineBlockingBy(runId, repo, logins, atSha) {
-      const [run] = await db
-        .select({ at: runOrder })
-        .from(reviewRuns)
-        .where(eq(reviewRuns.id, runId));
-      if (run === undefined) return;
-      const readAt = new Date(run.at);
+    async recordDeclineBlockingBy(repo, logins, atSha, observedAt) {
       const values = {
         repo: repo.toLowerCase(),
         declineBlockingBy: [...new Set(logins.map((login) => login.toLowerCase()))],
         readAtSha: atSha,
-        readAt,
+        observedAt,
       };
-      // Only forward: a later-finishing run that read an older default branch keeps out.
+      // Only a newer observation of the tip: a late run that looked earlier keeps out.
       await db
         .insert(repoSettings)
         .values(values)
@@ -471,10 +465,10 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           set: {
             declineBlockingBy: values.declineBlockingBy,
             readAtSha: atSha,
-            readAt,
+            observedAt,
             updatedAt: now(),
           },
-          setWhere: sql`${repoSettings.readAt} <= ${readAt}`,
+          setWhere: sql`${repoSettings.observedAt} < ${observedAt}`,
         });
     },
     async supersedeRun(runId) {

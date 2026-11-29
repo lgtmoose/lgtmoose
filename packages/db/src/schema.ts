@@ -134,10 +134,11 @@ export const pullRequests = pgTable(
     reviewShadow: boolean("review_shadow"),
     /**
      * Whether the PR is based on the repository's default branch, as GitHub said when its last
-     * run started (NIC-1203). `decline.blocking_by` applies only then, so retargeting a PR to a
-     * branch of one's own grants nothing.
+     * run started or it was last retargeted (NIC-1203). `decline.blocking_by` applies only when
+     * true, so retargeting a PR to a branch of one's own grants nothing. Null: not known yet (a
+     * PR with no run since this was added), which grants nothing either.
      */
-    baseIsDefault: boolean("base_is_default").notNull().default(false),
+    baseIsDefault: boolean("base_is_default"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -151,20 +152,21 @@ export const pullRequests = pgTable(
 export const repoSettings = pgTable("repo_settings", {
   repo: text("repo").primaryKey(),
   /**
-   * `decline.blocking_by` from the repo config on the default branch, lowercased, as the newest
-   * run that posted read it.
+   * `decline.blocking_by` from the repo config at the default branch's tip, lowercased, as the
+   * newest observation of a run that posted read it.
    */
   declineBlockingBy: text("decline_blocking_by")
     .array()
     .notNull()
     .default(sql`'{}'::text[]`),
-  /** The default-branch commit it was read at. */
+  /** The default branch's tip it was read at. */
   readAtSha: text("read_at_sha").notNull(),
   /**
-   * When the event of the run that read it happened: a run only replaces the list read by an
-   * older one, so a late run never puts back a list the repository has since changed.
+   * When the run resolved that tip, by its own clock, taken before the read. Every reader reads
+   * the tip, so the latest observation is the latest truth: a write is kept only when it was
+   * observed after the stored one, so a late run never puts back a list since changed.
    */
-  readAt: timestamp("read_at", { withTimezone: true }).notNull(),
+  observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
   updatedAt: updatedAt(),
 });
 

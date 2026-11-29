@@ -197,6 +197,14 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         .limit(1);
       return row !== undefined;
     },
+    async recordBase(repo, number, baseIsDefault) {
+      const rows = await db
+        .update(pullRequests)
+        .set({ baseIsDefault, updatedAt: sql`now()` })
+        .where(and(eq(pullRequests.repo, repo), eq(pullRequests.number, number)))
+        .returning({ id: pullRequests.id });
+      return rows.length > 0;
+    },
     async followThread(repo, number, firstCommentId, resolved, actor) {
       // Unresolving also reopens a finding we closed after a reply and resolved the thread of
       // (fixed, disputed, declined): the person disagrees, and their latest action wins.

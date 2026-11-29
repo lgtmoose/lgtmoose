@@ -5,14 +5,15 @@ import { z } from "zod";
 const contentReply = z.object({ content: z.string(), encoding: z.string() });
 
 /**
- * The repo config (`.lgtmoose.yaml`) at a commit, read with the contents API: the defaults when
- * there's none, as the review uses. Read at the PR's base, never its head, so a PR can't change
- * how it's handled. Throws when the config can't be read or isn't valid.
+ * The repo config (`.lgtmoose.yaml`) at a commit or branch (`ref`), read with the contents API:
+ * the defaults when there's none, as the review uses. Read at the PR's base or the default
+ * branch, never its head, so a PR can't change how it's handled. Throws when the config can't be
+ * read, and a `ConfigError` when it isn't valid.
  */
 export async function repoConfigAt(
   client: Pick<GitHubClient, "request">,
   repo: string,
-  sha: string,
+  ref: string,
 ): Promise<RepoConfig> {
   const [owner = "", name = ""] = repo.split("/");
   let text: string | undefined;
@@ -20,7 +21,7 @@ export async function repoConfigAt(
     const reply = contentReply.parse(
       await client.request(
         "GET",
-        `${repoPath({ owner, repo: name })}/contents/.lgtmoose.yaml?ref=${encodeURIComponent(sha)}`,
+        `${repoPath({ owner, repo: name })}/contents/.lgtmoose.yaml?ref=${encodeURIComponent(ref)}`,
       ),
     );
     if (reply.encoding !== "base64") throw new Error("The repo config isn't base64-encoded.");

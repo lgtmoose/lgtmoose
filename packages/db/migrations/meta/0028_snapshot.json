@@ -1,5 +1,5 @@
 {
-  "id": "4286c198-c502-4648-91ce-394c787fd970",
+  "id": "63e511bc-5485-4c7d-9cdc-d042434a98a4",
   "prevId": "50bff3a6-bbfe-4526-b79a-14b99c4d2136",
   "version": "7",
   "dialect": "postgresql",
@@ -2128,8 +2128,7 @@
           "name": "base_is_default",
           "type": "boolean",
           "primaryKey": false,
-          "notNull": true,
-          "default": false
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -2199,8 +2198,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "read_at": {
-          "name": "read_at",
+        "observed_at": {
+          "name": "observed_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true

@@ -145,9 +145,15 @@ decline:
   blocking_by: [nickm] # GitHub logins, up to 20; compared ignoring case
 ```
 
-- It counts only on the repository's **default branch**, and only for a PR based on it. It's read from the PR's base, never its head, so a PR can't add its own author; and a PR based on any other branch gets nothing, so retargeting a PR to a branch of one's own that lists oneself grants nothing.
-- A protected category still needs someone other than the author, whatever the list says, and every decline still needs write access.
-- It applies to resolving a thread, `ignore`, a reply the judge reads as declining, and the CLI and dashboard. GitHub replies and resolved threads go by the base the run read; `ignore` reads the base when it's used, and if the config can't be read it refuses the author and says so. The CLI and dashboard, which answer with no clone, go by the list kept for the repository: each run that posts on a PR based on the default branch keeps what it read, and a run never replaces the list kept by a newer one. So a change to the list (taking someone off, say) applies there from the next posted run anywhere in the repository; until then the previous list counts.
+- It's read at the tip of the repository's **default branch**, as it is when it's read: never at a PR's own base or head, so a PR can't add its own author and an old PR can't go by an old list.
+- It counts only for a PR based on the default branch. A PR based on any other branch gets nothing, so retargeting a PR to a branch of one's own that lists oneself grants nothing. LGTMoose notes a retarget when it happens, with no review.
+- A protected category, or a `prompt_injection` finding, still needs someone other than the author, whatever the list says, and every decline still needs write access.
+- It applies to resolving a thread, `ignore`, a reply the judge reads as declining, and the CLI and dashboard:
+  - GitHub replies and resolved threads go by the list the run read when it started.
+  - `ignore` reads the list when it's used. If the config can't be read, or is invalid, it refuses the author and says which.
+  - The CLI and dashboard, which answer with no clone, go by the list kept for the repository. Each run that posts on a PR based on the default branch keeps what it read, and a list read earlier never replaces one read later. So a change to the list (taking someone off, say) applies there from the next posted run anywhere in the repository; until then the previous list counts.
+  - A PR with no run since this setting arrived has no known base yet: the CLI and dashboard refuse its author, and say so, until its next review.
+- A refusal mentions `decline.blocking_by` only where it could help: not on a protected or `prompt_injection` finding, not when the author is listed already, and on a PR based elsewhere it says the setting applies only to PRs based on the default branch.
 
 ## When LGTMoose's threads are resolved
 

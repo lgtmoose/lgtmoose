@@ -412,38 +412,69 @@ export function coveringReviews(
   return [...done, ...(complete ? [] : incomplete)];
 }
 
+/** The shape `readDefaultBranchDecline` writes; a manifest is JSON, so it's checked on reading. */
+const declineReadSchema = z.object({
+  logins: z.array(z.string()),
+  atSha: z.string().min(1),
+  observedAt: z.iso.datetime(),
+});
+
 /**
- * Who may decline a blocking finding on their own PR (`decline.blocking_by`, NIC-1203): what the
- * run's prepare step read, only when the PR is based on the default branch
- * (`defaultBranchDecline`). A manifest without it (another base, or one prepared before the
- * setting existed) means nobody.
+ * The run's `decline.blocking_by` read (NIC-1203), as the prepare step wrote it at the default
+ * branch's tip (`readDefaultBranchDecline`), or undefined when there's none or it's malformed: a
+ * PR based elsewhere, a failed read, or a manifest from before the setting. Undefined means
+ * nobody.
  */
-export function declineBlockingBy(manifest: RunManifest): readonly string[] {
-  const logins = manifest.declineBlockingBy?.logins;
-  return Array.isArray(logins)
-    ? logins.filter((login): login is string => typeof login === "string")
-    : [];
+export function declineRead(
+  manifest: RunManifest,
+): { logins: string[]; atSha: string; observedAt: string } | undefined {
+  const parsed = declineReadSchema.safeParse(manifest.declineBlockingBy);
+  return parsed.success
+    ? { ...parsed.data, logins: parsed.data.logins.map((login) => login.toLowerCase()) }
+    : undefined;
+}
+
+/** Who may decline a blocking finding on their own PR: `declineRead`'s logins, or nobody. */
+export function declineBlockingBy(manifest: RunManifest): readonly string[] | undefined {
+  return declineRead(manifest)?.logins;
+}
+
+/**
+ * `decline.blocking_by` for the reply judge's decisions: the list when the run read one, and
+ * whether the PR is based on the default branch (for what a refusal says), when GitHub said.
+ */
+function decliners(manifest: RunManifest): {
+  declineBlockingBy?: readonly string[];
+  baseIsDefault?: boolean;
+} {
+  const logins = declineBlockingBy(manifest);
+  const { pr } = manifest.review;
+  return {
+    ...(logins === undefined ? {} : { declineBlockingBy: logins }),
+    ...(pr.defaultBranch === undefined ? {} : { baseIsDefault: pr.baseRef === pr.defaultBranch }),
+  };
 }
 
 /**
  * Keeps the run's `decline.blocking_by` for its repository, for the CLI and dashboard (NIC-1203):
- * only from a run that posted, only when it read the list on the default branch, and the store
- * moves it only forward. A failed write leaves the stored list as it was: it never widens on error.
+ * only from a run that posted, only a well-formed read of the default branch's tip, and the store
+ * keeps it only when it was observed after the stored one. A failed write leaves the stored list
+ * as it was: it never widens on error.
  */
 async function keepDeclineBlockingBy(
   deps: ControlDeps,
   runId: string,
   manifest: RunManifest,
 ): Promise<void> {
-  const read = manifest.declineBlockingBy;
+  const read = declineRead(manifest);
   if (read === undefined || deps.runs.recordDeclineBlockingBy === undefined) return;
   const { target } = manifest.review;
   try {
     await deps.runs.recordDeclineBlockingBy(
-      runId,
       `${target.owner}/${target.repo}`,
       read.logins,
       read.atSha,
+      new Date(read.observedAt),
     );
   } catch (error) {
     deps.log("decline.blocking_by not kept", {
@@ -503,7 +534,7 @@ async function settleRunReplies(
     findings: await findings.trackedFindings(context.pullRequestId),
     threadId: context.threadId,
     prAuthor: context.prAuthor,
-    declineBlockingBy: declineBlockingBy(manifest),
+    ...decliners(manifest),
     permission: context.permission,
     ...(context.slug === undefined ? {} : { slug: context.slug }),
     close,
@@ -1506,7 +1537,7 @@ export async function post(
               thread.resolvedBy,
               pr.author,
               permission,
-              declineBlockingBy(manifest),
+              declineBlockingBy(manifest) ?? [],
             )
           : undefined;
       if (held === undefined) {
