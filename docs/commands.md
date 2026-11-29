@@ -145,9 +145,9 @@ decline:
   blocking_by: [nickm] # GitHub logins, up to 20; compared ignoring case
 ```
 
-- It's read from the PR's base branch, never its head, so a PR can't add its own author.
+- It counts only on the repository's **default branch**, and only for a PR based on it. It's read from the PR's base, never its head, so a PR can't add its own author; and a PR based on any other branch gets nothing, so retargeting a PR to a branch of one's own that lists oneself grants nothing.
 - A protected category still needs someone other than the author, whatever the list says, and every decline still needs write access.
-- It applies to resolving a thread, `ignore`, a reply the judge reads as declining, and the CLI and dashboard. GitHub replies and resolved threads go by the base the run read; `ignore` reads the base when it's used. The CLI and dashboard, which answer with no clone, go by the list as the PR's last posted run read it, so a change to the list on the base branch applies there from the PR's next run.
+- It applies to resolving a thread, `ignore`, a reply the judge reads as declining, and the CLI and dashboard. GitHub replies and resolved threads go by the base the run read; `ignore` reads the base when it's used, and if the config can't be read it refuses the author and says so. The CLI and dashboard, which answer with no clone, go by the list kept for the repository: each run that posts on a PR based on the default branch keeps what it read, and a run never replaces the list kept by a newer one. So a change to the list (taking someone off, say) applies there from the next posted run anywhere in the repository; until then the previous list counts.
 
 ## When LGTMoose's threads are resolved
 

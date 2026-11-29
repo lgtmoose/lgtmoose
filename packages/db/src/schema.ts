@@ -133,20 +133,40 @@ export const pullRequests = pgTable(
      */
     reviewShadow: boolean("review_shadow"),
     /**
-     * Who may decline a blocking finding on this PR although they wrote it (`decline.blocking_by`,
-     * NIC-1203): lowercased logins from the repo config at the PR's base, as the last run that
-     * posted read it. The CLI and dashboard answer with no clone, so they go by this, and so does
-     * `lgtmoose_decline_finding`. Empty: nobody.
+     * Whether the PR is based on the repository's default branch, as GitHub said when its last
+     * run started (NIC-1203). `decline.blocking_by` applies only then, so retargeting a PR to a
+     * branch of one's own grants nothing.
      */
-    declineBlockingBy: text("decline_blocking_by")
-      .array()
-      .notNull()
-      .default(sql`'{}'::text[]`),
+    baseIsDefault: boolean("base_is_default").notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [uniqueIndex("pull_requests_repo_number_key").on(t.repo, t.number)],
 );
+
+/**
+ * Settings of a repository that answers without a clone need (NIC-1203): the CLI, the dashboard
+ * and `lgtmoose_decline_finding` go by these. One row per repository, by its lowercased name.
+ */
+export const repoSettings = pgTable("repo_settings", {
+  repo: text("repo").primaryKey(),
+  /**
+   * `decline.blocking_by` from the repo config on the default branch, lowercased, as the newest
+   * run that posted read it.
+   */
+  declineBlockingBy: text("decline_blocking_by")
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
+  /** The default-branch commit it was read at. */
+  readAtSha: text("read_at_sha").notNull(),
+  /**
+   * When the event of the run that read it happened: a run only replaces the list read by an
+   * older one, so a late run never puts back a list the repository has since changed.
+   */
+  readAt: timestamp("read_at", { withTimezone: true }).notNull(),
+  updatedAt: updatedAt(),
+});
 
 export const reviewRuns = pgTable(
   "review_runs",

@@ -106,6 +106,26 @@ export interface RunManifest {
    * else. No review, check run, summary or label, and the PR's last reviewed head stays put.
    */
   conversationOnly?: true;
+  /**
+   * `decline.blocking_by` (NIC-1203), only when the PR is based on the repository's default
+   * branch: the list from the repo config at the PR's base, which is then a default-branch commit,
+   * lowercased. Left out (another base, or the default branch unknown), nobody: retargeting a PR
+   * to a branch of one's own that lists oneself grants nothing.
+   */
+  declineBlockingBy?: { logins: string[]; atSha: string };
+}
+
+/**
+ * The manifest's `declineBlockingBy`: the list from the config the review read at the base, only
+ * when that base is the repository's default branch.
+ */
+export function defaultBranchDecline(
+  pr: Pick<PullRequest, "baseRef" | "baseSha" | "defaultBranch">,
+  config: { decline?: { blocking_by?: readonly string[] } },
+): Pick<RunManifest, "declineBlockingBy"> {
+  if (pr.defaultBranch === undefined || pr.baseRef !== pr.defaultBranch) return {};
+  const logins = [...(config.decline?.blocking_by ?? [])].map((login) => login.toLowerCase());
+  return { declineBlockingBy: { logins, atSha: pr.baseSha } };
 }
 
 /** What a ticket a spend cap kept from being checked says instead of its checklist. */
@@ -651,6 +671,7 @@ export async function prepare(
     baseSha: pr.baseSha,
     executionArn,
     ...(job.eventAt === undefined ? {} : { eventAt: new Date(job.eventAt) }),
+    baseIsDefault: pr.defaultBranch !== undefined && pr.baseRef === pr.defaultBranch,
   });
   if (job.headSha !== undefined && job.headSha !== pr.headSha) {
     // A newer push has its own execution; this one reviews nothing.
@@ -1082,6 +1103,7 @@ export async function prepare(
             },
           }),
       ...(conversationOnly ? { conversationOnly: true as const } : {}),
+      ...defaultBranchDecline(pr, prepared.config),
       ...(notices === undefined ? {} : { notices }),
     };
     await deps.store.putText(keys.prepared, JSON.stringify(manifest));

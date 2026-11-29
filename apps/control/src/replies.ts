@@ -1,6 +1,11 @@
 import { isProtectedCategory, type Judgement } from "@lgtmoose/core";
 import { inline, paragraphs } from "@lgtmoose/summary";
-import { needsTrustedResolver, resolutionHeld, type Permission } from "./thread-policy.js";
+import {
+  authorMayClear,
+  needsTrustedResolver,
+  resolutionHeld,
+  type Permission,
+} from "./thread-policy.js";
 
 /**
  * The reply judge's policy (NIC-833): what LGTMoose does about a person's reply on one of its
@@ -38,7 +43,25 @@ function authorHeldReply(ruleCategory: string): string {
   if (isProtectedCategory(ruleCategory)) {
     return "This finding is in a protected category, so the pull request's author can't decline it. Someone else with write access can resolve this thread.";
   }
-  return "This finding holds the merge, so the pull request's author can't decline it. Someone else with write access can resolve this thread, or the repository can name its author in `decline.blocking_by` in `.lgtmoose.yaml`.";
+  return `This finding holds the merge, so the pull request's author can't decline it. Someone else with write access can resolve this thread, or ${LIST_HINT}.`;
+}
+
+/** How a repository lets its author clear a blocking finding (NIC-1203). */
+const LIST_HINT =
+  "the repository can name its author in `decline.blocking_by` in `.lgtmoose.yaml` on its default branch";
+
+/**
+ * Who may clear a finding that holds the merge, for a reply that leaves it open: someone other
+ * than the author, or the author too when the repository lists them (`authorListed`, NIC-1203).
+ */
+function whoMayClear(ruleCategory: string, authorListed: boolean): string {
+  if (isProtectedCategory(ruleCategory)) {
+    return "It's in a protected category, so it still counts until someone other than the pull request's author, with write access, resolves this thread.";
+  }
+  if (authorListed) {
+    return "It holds the merge, so it still counts until someone with write access resolves this thread. The repository lists the pull request's author in `decline.blocking_by`, so they may.";
+  }
+  return `It holds the merge, so it still counts until someone other than the pull request's author, with write access, resolves this thread, or ${LIST_HINT}.`;
 }
 
 /**
@@ -226,7 +249,7 @@ export async function decideReply(
       if (judgement.still_valid === false) {
         return {
           resolveThread: false,
-          reply: `Checked again: this may be wrong.${said(judgement.text)}\n\nIt holds the merge, so it still counts until someone other than the pull request's author, with write access, resolves this thread.`,
+          reply: `Checked again: this may be wrong.${said(judgement.text)}\n\n${whoMayClear(finding.ruleCategory, authorMayClear(finding, context.prAuthor, context.declineBlockingBy ?? []))}`,
           replyEvent: "dispute_answered",
           reason: "dispute plausible, finding guarded",
         };

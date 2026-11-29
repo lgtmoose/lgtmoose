@@ -62,7 +62,9 @@ function fakeDeps(
      * `decline.blocking_by` by commit: the fake reads it only at the commit asked for, so a list
      * at the PR's head and not its base reads as nobody.
      */
-    declineBlockingBy?: Record<string, string[]>;
+    declineBlockingBy?: Record<string, string[]> | "unreadable";
+    /** The PR's base branch; `main`, the default branch, when left out. */
+    baseRef?: string;
     /** The App's slug; `lgtmoose` when left out. */
     slug?: string;
   } = {},
@@ -89,6 +91,8 @@ function fakeDeps(
         pull: async () => ({
           headSha: HEAD,
           baseSha: "b".repeat(40),
+          baseRef: options.baseRef ?? "main",
+          defaultBranch: "main",
           author: options.pullAuthor ?? "author",
           open: options.open ?? true,
         }),
@@ -105,7 +109,9 @@ function fakeDeps(
           : {
               declineBlockingBy: async (_repo: string, sha: string) => {
                 asked.push(`decline@${sha}`);
-                return options.declineBlockingBy?.[sha] ?? [];
+                const lists = options.declineBlockingBy;
+                if (lists === "unreadable") throw new Error("GitHub answered 502");
+                return lists?.[sha] ?? [];
               },
             }),
         files: async () => ["src/a.ts", "docs/b.md"],
@@ -922,6 +928,30 @@ describe("handleConversation", () => {
     await handleConversation(authz.deps, job({ kind: "review_comment", commentId: 903 }));
     expect(authz.declined).toEqual([]);
     expect(authz.replies[0]?.body).toContain("protected");
+  });
+
+  it("grants nothing on a PR not based on the default branch, and says when the config can't be read", async () => {
+    const base = "b".repeat(40);
+    // Retargeted to a branch of the author's own, whose config lists them: not read at all.
+    const retargeted = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
+      findings: new Map([[900, finding({ severity: "blocking" })]]),
+      permissions: { author: "admin" },
+      declineBlockingBy: { [base]: ["author"] },
+      baseRef: "mine",
+    });
+    await handleConversation(retargeted.deps, job({ kind: "review_comment", commentId: 901 }));
+    expect(retargeted.declined).toEqual([]);
+    expect(retargeted.asked).not.toContain(`decline@${base}`);
+    // The config couldn't be read: refused, saying why, not suggesting the list.
+    const unread = fakeDeps(from("author", "@lgtmoose ignore", { threadRootId: 900 }), {
+      findings: new Map([[900, finding({ severity: "blocking" })]]),
+      permissions: { author: "admin" },
+      declineBlockingBy: "unreadable",
+    });
+    await handleConversation(unread.deps, job({ kind: "review_comment", commentId: 902 }));
+    expect(unread.declined).toEqual([]);
+    expect(unread.replies[0]?.body).toContain("couldn't be read");
+    expect(unread.logs.some((line) => line.message === "decline.blocking_by unread")).toBe(true);
   });
 
   it("only ignores in a finding's thread", async () => {

@@ -40,7 +40,13 @@ import {
   reviewMarker,
   type PostAttempt,
 } from "./post.js";
-import { RESUME_RUNS, prepare, readManifest, type RunManifest } from "./prepare.js";
+import {
+  RESUME_RUNS,
+  defaultBranchDecline,
+  prepare,
+  readManifest,
+  type RunManifest,
+} from "./prepare.js";
 import { settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
 import { POST_FAILED, PREPARE_FAILED, runCommand, type StepDeps } from "./run.js";
 
@@ -138,6 +144,7 @@ function pull(sha = headSha): PullRequest {
     headRef: "feature",
     baseSha,
     baseRef: "main",
+    defaultBranch: "main",
     state: "open",
   };
 }
@@ -176,10 +183,14 @@ function memoryRuns(): RunStore & {
     arms: string[];
     noted: string[];
   };
-  /** `decline.blocking_by` as the post step keeps it on the PR (NIC-1203). */
-  declineBlockingBy: { logins: readonly string[] | undefined };
+  /** `decline.blocking_by` as the post step keeps it for the repository (NIC-1203). */
+  declineBlockingBy: { logins: readonly string[] | undefined; atSha?: string; fail?: boolean };
 } {
-  const declineBlockingBy: { logins: readonly string[] | undefined } = { logins: undefined };
+  const declineBlockingBy: {
+    logins: readonly string[] | undefined;
+    atSha?: string;
+    fail?: boolean;
+  } = { logins: undefined };
   const runs = new Map<string, Run>();
   /** Whether a newer run of the PR has posted, as the test sets it. */
   const newer = { posted: false };
@@ -212,8 +223,10 @@ function memoryRuns(): RunStore & {
     newer,
     pause,
     declineBlockingBy,
-    async recordDeclineBlockingBy(_pullRequestId, logins) {
+    async recordDeclineBlockingBy(_runId, _repo, logins, atSha) {
+      if (declineBlockingBy.fail === true) throw new Error("the database is down");
       declineBlockingBy.logins = [...logins];
+      declineBlockingBy.atSha = atSha;
     },
     async newerRunPosted() {
       return newer.posted;
@@ -2209,7 +2222,35 @@ describe("post", () => {
     expect(await post(h.deps, RUN_ID)).toMatchObject({ event: "APPROVE", complete: true });
   });
 
-  it("keeps decline.blocking_by from the base on the PR, never the head's (NIC-1203)", async () => {
+  it("reads decline.blocking_by only for a PR based on the default branch (NIC-1203)", () => {
+    const config = { decline: { blocking_by: ["Maint"] } };
+    const base = { baseSha: "b".repeat(40) };
+    expect(
+      defaultBranchDecline({ ...base, baseRef: "main", defaultBranch: "main" }, config),
+    ).toEqual({ declineBlockingBy: { logins: ["maint"], atSha: "b".repeat(40) } });
+    // Retargeted to a branch of one's own, or the default branch unknown: nobody.
+    expect(
+      defaultBranchDecline({ ...base, baseRef: "mine", defaultBranch: "main" }, config),
+    ).toEqual({});
+    expect(defaultBranchDecline({ ...base, baseRef: "main" }, config)).toEqual({});
+  });
+
+  it("posts anyway when keeping decline.blocking_by fails, and keeps the old list", async () => {
+    const h = harness();
+    h.runs.declineBlockingBy.fail = true;
+    const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    for (const batch of prepared.batches) {
+      h.objects.set(
+        runKeys(RUN_ID).batchOutput(batch.index),
+        JSON.stringify(output({ index: batch.index, findings: [] })),
+      );
+    }
+    expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true });
+    expect(h.runs.declineBlockingBy.logins).toBeUndefined();
+    expect(h.logs).toContain("decline.blocking_by not kept");
+  });
+
+  it("keeps decline.blocking_by from the base for the repository, never the head's (NIC-1203)", async () => {
     // The base lists Maint; the PR's own head adds its author, which must change nothing.
     await git(work, "checkout", "--quiet", "main");
     baseSha = await commit({ ".lgtmoose.yaml": "decline:\n  blocking_by: [Maint]\n" }, "config");

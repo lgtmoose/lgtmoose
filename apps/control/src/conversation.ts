@@ -22,7 +22,7 @@ import {
 import { describeFinding } from "./explain.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
-import { resolutionHeld } from "./thread-policy.js";
+import { needsTrustedResolver, resolutionHeld } from "./thread-policy.js";
 
 /**
  * The conversation handler: comment jobs the dispatcher forwards, on a path that doesn't clone
@@ -67,6 +67,12 @@ export interface PullInfo {
   headSha: string;
   /** The base commit: where the repo config is read. Left out by older fakes. */
   baseSha?: string;
+  /**
+   * The PR's base branch and the repository's default branch (NIC-1203): `decline.blocking_by`
+   * applies only to a PR based on the default branch. Left out, it doesn't apply.
+   */
+  baseRef?: string;
+  defaultBranch?: string;
   author: string;
   open: boolean;
 }
@@ -585,14 +591,34 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
   }
   // Same rule as resolving its thread: a finding that holds a merge isn't self-service.
   const pull = await context.pull();
-  // From the repo config at the PR's base, only asked for when the author is the one ignoring.
-  // Unread (no base, an invalid config), nobody is listed.
-  const allowed =
-    context.github.declineBlockingBy !== undefined &&
+  // `decline.blocking_by`, asked for only when the author is the one ignoring, and only for a PR
+  // based on the default branch, from its config there: a PR retargeted to a branch of one's own
+  // that lists oneself gets nothing. A config that can't be read lists nobody, and says so.
+  let allowed: readonly string[] = [];
+  const github = context.github;
+  const onDefault = pull.defaultBranch !== undefined && pull.baseRef === pull.defaultBranch;
+  if (
+    github.declineBlockingBy !== undefined &&
     pull.baseSha !== undefined &&
+    onDefault &&
     context.comment.author.toLowerCase() === pull.author.toLowerCase()
-      ? await context.github.declineBlockingBy(context.job.repo, pull.baseSha).catch(() => [])
-      : [];
+  ) {
+    try {
+      allowed = await github.declineBlockingBy(context.job.repo, pull.baseSha);
+    } catch (error) {
+      context.deps.log("decline.blocking_by unread", {
+        repo: context.job.repo,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (needsTrustedResolver(finding) && !isProtectedCategory(finding.ruleCategory)) {
+        return {
+          ok: false,
+          reply:
+            "The repository's `.lgtmoose.yaml` couldn't be read just now, so this blocking finding can't be ignored by the pull request's author. Try again later, or ask someone else with write access.",
+        };
+      }
+    }
+  }
   const held = await resolutionHeld(
     finding,
     context.comment.author,

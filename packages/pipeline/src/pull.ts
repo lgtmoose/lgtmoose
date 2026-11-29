@@ -62,6 +62,12 @@ export interface PullRequest {
   headRef: string;
   baseSha: string;
   baseRef: string;
+  /**
+   * The repository's default branch (`base.repo.default_branch`), when GitHub gave it. Settings
+   * only the default branch may grant, such as `decline.blocking_by`, apply only to a PR based on
+   * it, so retargeting a PR to a branch of one's own grants nothing (NIC-1203).
+   */
+  defaultBranch?: string;
   state: string;
   /** The PR's label names as GitHub has them now, when it gave them. */
   labels?: string[];

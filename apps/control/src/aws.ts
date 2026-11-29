@@ -14,6 +14,7 @@ import {
   postgresSpend,
   pullRequestDispatches,
   pullRequests,
+  repoSettings,
   reviewRuns,
 } from "@lgtmoose/db";
 import { budgetsSchema, type Budgets } from "@lgtmoose/config";
@@ -277,6 +278,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           author: input.author,
           headSha: input.headSha,
           baseSha: input.baseSha,
+          baseIsDefault: input.baseIsDefault === true,
         })
         .onConflictDoUpdate({
           target: [pullRequests.repo, pullRequests.number],
@@ -285,6 +287,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             author: input.author,
             headSha: input.headSha,
             baseSha: input.baseSha,
+            baseIsDefault: input.baseIsDefault === true,
             updatedAt: now(),
           },
         })
@@ -446,11 +449,33 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
     async recordShadow(runId, shadow) {
       await db.update(reviewRuns).set({ shadow }).where(eq(reviewRuns.id, runId));
     },
-    async recordDeclineBlockingBy(pullRequestId, logins) {
+    async recordDeclineBlockingBy(runId, repo, logins, atSha) {
+      const [run] = await db
+        .select({ at: runOrder })
+        .from(reviewRuns)
+        .where(eq(reviewRuns.id, runId));
+      if (run === undefined) return;
+      const readAt = new Date(run.at);
+      const values = {
+        repo: repo.toLowerCase(),
+        declineBlockingBy: [...new Set(logins.map((login) => login.toLowerCase()))],
+        readAtSha: atSha,
+        readAt,
+      };
+      // Only forward: a later-finishing run that read an older default branch keeps out.
       await db
-        .update(pullRequests)
-        .set({ declineBlockingBy: logins.map((login) => login.toLowerCase()) })
-        .where(eq(pullRequests.id, pullRequestId));
+        .insert(repoSettings)
+        .values(values)
+        .onConflictDoUpdate({
+          target: repoSettings.repo,
+          set: {
+            declineBlockingBy: values.declineBlockingBy,
+            readAtSha: atSha,
+            readAt,
+            updatedAt: now(),
+          },
+          setWhere: sql`${repoSettings.readAt} <= ${readAt}`,
+        });
     },
     async supersedeRun(runId) {
       // A run that already finished (or failed) keeps its status.

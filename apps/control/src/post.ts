@@ -413,16 +413,44 @@ export function coveringReviews(
 }
 
 /**
- * Who may decline a blocking finding on their own PR (`decline.blocking_by`, NIC-1203): from the
- * repo config at the PR's base that the run's prepare step read. A manifest prepared before the
- * setting existed has none, which means nobody.
+ * Who may decline a blocking finding on their own PR (`decline.blocking_by`, NIC-1203): what the
+ * run's prepare step read, only when the PR is based on the default branch
+ * (`defaultBranchDecline`). A manifest without it (another base, or one prepared before the
+ * setting existed) means nobody.
  */
 export function declineBlockingBy(manifest: RunManifest): readonly string[] {
-  const decline = (manifest.review.config as { decline?: { blocking_by?: unknown } }).decline;
-  const logins = decline?.blocking_by;
+  const logins = manifest.declineBlockingBy?.logins;
   return Array.isArray(logins)
     ? logins.filter((login): login is string => typeof login === "string")
     : [];
+}
+
+/**
+ * Keeps the run's `decline.blocking_by` for its repository, for the CLI and dashboard (NIC-1203):
+ * only from a run that posted, only when it read the list on the default branch, and the store
+ * moves it only forward. A failed write leaves the stored list as it was: it never widens on error.
+ */
+async function keepDeclineBlockingBy(
+  deps: ControlDeps,
+  runId: string,
+  manifest: RunManifest,
+): Promise<void> {
+  const read = manifest.declineBlockingBy;
+  if (read === undefined || deps.runs.recordDeclineBlockingBy === undefined) return;
+  const { target } = manifest.review;
+  try {
+    await deps.runs.recordDeclineBlockingBy(
+      runId,
+      `${target.owner}/${target.repo}`,
+      read.logins,
+      read.atSha,
+    );
+  } catch (error) {
+    deps.log("decline.blocking_by not kept", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /**
@@ -1428,8 +1456,6 @@ export async function post(
   if (preparedText === undefined) throw new Error(`Run ${runId} has no prepared review.`);
   // Written by this run's own prepare step with the control task's role; still shape-checked.
   const manifest = readManifest(preparedText);
-  // Kept on the PR for the CLI and dashboard, which answer with no clone (NIC-1203).
-  await deps.runs.recordDeclineBlockingBy?.(run.pullRequestId, declineBlockingBy(manifest));
   if (manifest.conversationOnly === true) {
     // Its judge and explainer batches ran: settle them as for any run (NIC-1079).
     const { target } = manifest.review;
@@ -2459,6 +2485,7 @@ export async function post(
   }
 
   await record();
+  await keepDeclineBlockingBy(deps, runId, manifest);
   await releaseLogged(headClaim, head.etag);
   deps.log("posted", {
     runId,

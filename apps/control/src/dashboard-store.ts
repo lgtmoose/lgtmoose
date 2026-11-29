@@ -5,6 +5,7 @@ import {
   providerCooldowns,
   providerUsage,
   pullRequests,
+  repoSettings,
   reviewRuns,
 } from "@lgtmoose/db";
 import {
@@ -109,7 +110,8 @@ export interface AnswerTarget {
   prAuthor: string;
   /**
    * Who may decline a blocking finding on this PR although they wrote it (`decline.blocking_by`,
-   * NIC-1203), lowercased, as the last run to post read it at the PR's base.
+   * NIC-1203), lowercased: the repository's list as the newest run that posted read it on the
+   * default branch, and empty when the PR isn't based on the default branch.
    */
   declineBlockingBy: readonly string[];
   /**
@@ -425,19 +427,26 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
           ruleCategory: findings.ruleCategory,
           source: findings.source,
           prAuthor: pullRequests.author,
-          declineBlockingBy: pullRequests.declineBlockingBy,
+          baseIsDefault: pullRequests.baseIsDefault,
+          declineBlockingBy: repoSettings.declineBlockingBy,
           side: findings.side,
           path: findings.path,
           line: findings.line,
         })
         .from(findings)
         .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
+        .leftJoin(repoSettings, eq(repoSettings.repo, sql`lower(${pullRequests.repo})`))
         // Live, one the list hides (an unposted shadow finding) isn't there to answer either.
         .where(and(eq(findings.id, id), visible))
         .limit(1);
       if (row === undefined) return undefined;
-      const { side, path, line, ...target } = row;
-      return { ...target, recheckable: recheckable(side, path, line) };
+      const { side, path, line, baseIsDefault, declineBlockingBy, ...target } = row;
+      return {
+        ...target,
+        // The default branch's list, and only for a PR based on it (as `lgtmoose_decline_finding`).
+        declineBlockingBy: baseIsDefault ? (declineBlockingBy ?? []) : [],
+        recheckable: recheckable(side, path, line),
+      };
     },
     async claimFix(id, login) {
       // Through `lgtmoose_claim_fix` (migration 0026): the dashboard's login may call it, not

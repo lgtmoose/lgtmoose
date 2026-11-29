@@ -245,6 +245,11 @@ export interface RunStore {
     executionArn: string;
     /** When the job's event happened, which orders the PR's runs. */
     eventAt?: Date;
+    /**
+     * Whether the PR is based on the repository's default branch, as GitHub said when the run
+     * started (NIC-1203): `decline.blocking_by` applies only then. Left out, it isn't.
+     */
+    baseIsDefault?: boolean;
   }): Promise<RunRecord>;
   getRun(runId: string): Promise<RunRecord | undefined>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
@@ -343,11 +348,17 @@ export interface RunStore {
    */
   recordShadow?(runId: string, shadow: boolean): Promise<void>;
   /**
-   * Keeps `decline.blocking_by` from the repo config at the PR's base on the PR (NIC-1203): the
-   * CLI and dashboard, which answer findings with no clone, go by it. Each run's post step writes
-   * what its prepare step read, so it's the list as of the last run to post.
+   * Keeps `decline.blocking_by`, read on the default branch at `atSha` by run `runId`, for its
+   * repository (NIC-1203): the CLI and dashboard, which answer findings with no clone, go by it.
+   * Only moves forward: a run whose event is older than the one that wrote the stored list
+   * changes nothing.
    */
-  recordDeclineBlockingBy?(pullRequestId: string, logins: readonly string[]): Promise<void>;
+  recordDeclineBlockingBy?(
+    runId: string,
+    repo: string,
+    logins: readonly string[],
+    atSha: string,
+  ): Promise<void>;
   /**
    * Succeeded automatic reviews of the pull request (`first` or `incremental`, not a full review
    * and not one a spend cap stopped) that started after `resume` or a review someone asked for.

@@ -19,7 +19,7 @@ const pullSchema = z.object({
   base: z.object({
     sha: SHA,
     ref: z.string(),
-    repo: z.object({ private: z.boolean() }).nullish(),
+    repo: z.object({ private: z.boolean(), default_branch: z.string().optional() }).nullish(),
   }),
   labels: z.array(z.object({ name: z.string() })).optional(),
   draft: z.boolean().optional(),
@@ -142,6 +142,9 @@ export function githubPullReader(get: GitHubGet): PullReader {
         ...(pr.base.repo === null || pr.base.repo === undefined
           ? {}
           : { repoPrivate: pr.base.repo.private }),
+        ...(pr.base.repo?.default_branch === undefined
+          ? {}
+          : { defaultBranch: pr.base.repo.default_branch }),
         headSha: pr.head.sha,
         headRef: pr.head.ref,
         baseSha: pr.base.sha,

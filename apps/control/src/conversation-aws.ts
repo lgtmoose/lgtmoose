@@ -40,7 +40,11 @@ const reviewReply = z.object({
 const pullReply = z.object({
   state: z.string(),
   head: z.object({ sha: z.string() }),
-  base: z.object({ sha: z.string() }),
+  base: z.object({
+    sha: z.string(),
+    ref: z.string().optional(),
+    repo: z.object({ default_branch: z.string().optional() }).nullish(),
+  }),
   user: userSchema,
 });
 const fileReply = z.array(z.object({ filename: z.string() }));
@@ -109,6 +113,10 @@ export function githubConversation(
       return {
         headSha: reply.head.sha,
         baseSha: reply.base.sha,
+        ...(reply.base.ref === undefined ? {} : { baseRef: reply.base.ref }),
+        ...(reply.base.repo?.default_branch === undefined
+          ? {}
+          : { defaultBranch: reply.base.repo.default_branch }),
         author: reply.user?.login ?? "ghost",
         open: reply.state === "open",
       };

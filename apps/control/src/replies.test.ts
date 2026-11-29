@@ -145,6 +145,23 @@ describe("decideReply", () => {
     expect(unlisted.reply).toContain("decline.blocking_by");
   });
 
+  it("words a plausible dispute on a blocking finding by who may clear it (NIC-1203)", async () => {
+    const disputed = { kind: "disputed" as const, still_valid: false, text: "It's guarded." };
+    const listed = await decideReply(
+      disputed,
+      context({ finding: blocking, declineBlockingBy: ["dev"] }, "admin"),
+    );
+    expect(listed.reply).toContain("lists the pull request's author");
+    const unlisted = await decideReply(disputed, context({ finding: blocking }, "admin"));
+    expect(unlisted.reply).toContain("decline.blocking_by");
+    const money = await decideReply(
+      disputed,
+      context({ finding: { ...blocking, ruleCategory: "money" }, declineBlockingBy: ["dev"] }),
+    );
+    expect(money.reply).toContain("protected category");
+    expect(money.reply).not.toContain("decline.blocking_by");
+  });
+
   it("holds a decline of a blocking finding by someone without write access", async () => {
     const action = await decideReply(
       { kind: "declined" },
