@@ -13,6 +13,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleChecksWaits, drizzleDispatchStore } from "./dispatch-aws.js";
+import type { Carried } from "./job.js";
 import { drizzleReconcileStore } from "./reconcile-aws.js";
 
 // The migrations create the vector extension (for learnings).
@@ -74,50 +75,41 @@ describe("drizzleDispatchStore", () => {
     });
     await store.advance("acme/shop", 7, T3, false, "b");
     expect((await store.latest("acme/shop", 7))?.headSha).toBe("b");
-    // An execution recorded again with a request keeps it; one with none keeps what it had.
-    const request = { origin: "command", kind: "review", actor: "lead" } as const;
-    await store.record("acme/shop", 7, { executionArn: "arn:q", headSha: "b", eventAt: T3 });
+    // An execution recorded again is left as it is: what a duplicate asks for is merged apart.
+    const request: Carried = { command: { kind: "review", actor: "lead" }, labels: [] };
     await store.record("acme/shop", 7, {
       executionArn: "arn:q",
       headSha: "b",
       eventAt: T3,
       request,
-      deliveryId: "c-1",
     });
     await store.record("acme/shop", 7, { executionArn: "arn:q", headSha: "b", eventAt: T3 });
     expect(await store.unstopped("acme/shop", 7)).toEqual([
       { executionArn: "arn:q", headSha: "b", eventAt: T3, request },
     ]);
-    expect(await store.startedFor("acme/shop", 7, "c-1")).toBe(true);
-    expect(await store.startedFor("acme/shop", 7, "c-2")).toBe(false);
   });
 
-  it("keeps the strongest request on an execution recorded again, the stored one on a tie (NIC-1204)", async () => {
-    const at = { executionArn: "arn:eb", headSha: "b", eventAt: T1 };
-    const command = { origin: "command", kind: "review", actor: "lead" } as const;
-    const label = { origin: "label", label: "lgtmoose:review", actor: "dev" } as const;
-    const requestOf = async () =>
-      (await store.unstopped("acme/shop", 8)).find((e) => e.executionArn === "arn:eb")?.request;
-    await store.record("acme/shop", 8, { ...at, request: command });
-    // A label job that's a duplicate of it doesn't take the command's place.
-    await store.record("acme/shop", 8, { ...at, request: label });
-    expect(await requestOf()).toEqual(command);
-    // Another command as strong: the stored one stays.
-    await store.record("acme/shop", 8, { ...at, request: { ...command, actor: "other" } });
-    expect(await requestOf()).toEqual(command);
+  it("merges what duplicates ask for: the stronger command, every label (NIC-1204)", async () => {
+    await store.record("acme/shop", 8, { executionArn: "arn:eb", headSha: "b", eventAt: T1 });
+    const mergedOf = async () =>
+      (await store.unstopped("acme/shop", 8)).find((e) => e.executionArn === "arn:eb")?.merged;
+    const command: Carried = { command: { kind: "review", actor: "lead" }, labels: [] };
+    await store.carry("arn:eb", command);
+    // A label doesn't take the command's place, and is kept beside it.
+    await store.carry("arn:eb", { labels: [{ label: "lgtmoose:review", actor: "dev" }] });
+    // Another command as strong: the stored one stays. Then bug, after the review label.
+    await store.carry("arn:eb", { command: { kind: "review", actor: "other" }, labels: [] });
+    await store.carry("arn:eb", { labels: [{ label: "bug", actor: "dev" }] });
+    expect(await mergedOf()).toEqual({
+      command: { kind: "review", actor: "lead" },
+      labels: [
+        { label: "bug", actor: "dev" },
+        { label: "lgtmoose:review", actor: "dev" },
+      ],
+    });
     // A full review is stronger.
-    const full = { ...command, kind: "full_review" } as const;
-    await store.record("acme/shop", 8, { ...at, request: full });
-    expect(await requestOf()).toEqual(full);
-  });
-
-  it("keeps the newer of two labels on an execution recorded again (NIC-1204)", async () => {
-    const at = { executionArn: "arn:el", headSha: "b", eventAt: T1 };
-    const bug = { origin: "label", label: "bug", actor: "dev" } as const;
-    const review = { origin: "label", label: "lgtmoose:review", actor: "dev" } as const;
-    await store.record("acme/shop", 9, { ...at, request: bug });
-    await store.record("acme/shop", 9, { ...at, request: review });
-    expect((await store.unstopped("acme/shop", 9))[0]?.request).toEqual(review);
+    await store.carry("arn:eb", { command: { kind: "full_review", actor: "dev" }, labels: [] });
+    expect((await mergedOf())?.command).toEqual({ kind: "full_review", actor: "dev" });
   });
 
   it("remembers every command delivery it handled (NIC-1204)", async () => {
@@ -132,7 +124,7 @@ describe("drizzleDispatchStore", () => {
   });
 
   it("keeps the request an execution's job is (NIC-1204)", async () => {
-    const request = { origin: "label", label: "lgtmoose:review", actor: "lead" } as const;
+    const request: Carried = { labels: [{ label: "lgtmoose:review", actor: "lead" }] };
     await store.record("acme/shop", 6, {
       executionArn: "arn:r",
       headSha: "a",
@@ -297,7 +289,7 @@ describe("the wait for CI (NIC-1078)", () => {
 
   it("keeps the request waiting on a head when a run without one waits there too (NIC-1204)", async () => {
     await store.advance("acme/shop", 172, T1, false);
-    const request = { origin: "command", kind: "full_review", actor: "lead" } as const;
+    const request: Carried = { command: { kind: "full_review", actor: "lead" }, labels: [] };
     await waits.wait("acme/shop", 172, A, "pending", T1, request);
     // A run for replies on the same head waits, asking for nothing itself.
     await waits.wait("acme/shop", 172, A, "failed:test", T2);
@@ -307,7 +299,7 @@ describe("the wait for CI (NIC-1078)", () => {
 
   it("keeps the request that waits, until the wait is cleared (NIC-1204)", async () => {
     await store.advance("acme/shop", 171, T1, false);
-    const request = { origin: "command", kind: "full_review", actor: "lead" } as const;
+    const request: Carried = { command: { kind: "full_review", actor: "lead" }, labels: [] };
     await waits.wait("acme/shop", 171, A, "pending", T1, request);
     expect(await waits.get("acme/shop", 171)).toEqual({
       headSha: A,

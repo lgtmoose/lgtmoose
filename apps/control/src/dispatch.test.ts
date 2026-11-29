@@ -6,7 +6,7 @@ import {
 import type { SendMessageCommand } from "@aws-sdk/client-sqs";
 import { describe, expect, it, vi } from "vitest";
 import { executionArnOf, sfnExecutions, sqsDeadLetter } from "./dispatch-aws.js";
-import { strongest, type ReviewRequest } from "./job.js";
+import { merge, type Carried } from "./job.js";
 import {
   PUSH_DEBOUNCE_SECONDS,
   dispatch,
@@ -113,22 +113,19 @@ function fakeDeps() {
         const known = recorded.get(execution.executionArn);
         if (known === undefined) {
           recorded.set(execution.executionArn, { ...execution, pr: pr(repo, n), stopped: false });
-        } else {
-          // The stronger of the two, as the drizzle store keeps: the stored command on a tie, the
-          // newer label.
-          const labels = execution.request?.origin === "label" && known.request?.origin === "label";
-          const kept = labels ? execution.request : strongest([execution.request, known.request]);
-          if (kept !== undefined) known.request = kept;
         }
+      },
+      async carry(executionArn, carried) {
+        calls.push(`carry ${executionArn}`);
+        const known = recorded.get(executionArn);
+        if (known !== undefined)
+          known.merged = merge(known.merged ?? { labels: [] }, carried, "older");
       },
       async noteDelivery(repo, n, deliveryId) {
         deliveries.add(`${pr(repo, n)} ${deliveryId}`);
       },
       async startedFor(repo, n, deliveryId) {
-        return (
-          deliveries.has(`${pr(repo, n)} ${deliveryId}`) ||
-          [...recorded.values()].some((r) => r.pr === pr(repo, n) && r.deliveryId === deliveryId)
-        );
+        return deliveries.has(`${pr(repo, n)} ${deliveryId}`);
       },
       async underWay(executionArn) {
         const status = runs.get(executionArn);
@@ -137,10 +134,11 @@ function fakeDeps() {
       async unstopped(repo, n) {
         return [...recorded.values()]
           .filter((r) => r.pr === pr(repo, n) && !r.stopped)
-          .map(({ executionArn, headSha, eventAt, request }) => ({
+          .map(({ executionArn, headSha, eventAt, request, merged }) => ({
             executionArn,
             headSha,
             eventAt,
+            ...(merged === undefined ? {} : { merged }),
             ...(request === undefined ? {} : { request }),
           }));
       },
@@ -620,7 +618,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
   const THIRD = "c".repeat(40);
   const inputOf = (f: ReturnType<typeof fakeDeps>, name: string) =>
     must(f.executions.get(name)).input;
-  function waitingFor(f: ReturnType<typeof fakeDeps>, request: ReviewRequest) {
+  function waitingFor(f: ReturnType<typeof fakeDeps>, request: Carried) {
     const cleared: string[] = [];
     f.deps.checksWaits = {
       get: async () => ({ headSha: OLD, since: new Date(T1), state: "pending", request }),
@@ -690,12 +688,13 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
       f.deps,
       job({ kind: "pr_labeled", label: "bug", actor: "dev", headSha: OLD, eventAt: T1 }),
     );
-    waitingFor(f, { origin: "label", label: "lgtmoose:review", actor: "lead" });
+    waitingFor(f, { labels: [{ label: "lgtmoose:review", actor: "lead" }] });
     await dispatch(f.deps, job());
-    expect(inputOf(f, nameOf(NEW)).carriedLabel).toEqual({
-      label: "lgtmoose:review",
-      actor: "lead",
-    });
+    // Every label: the review label's run's gate is the one that lets it through.
+    expect(inputOf(f, nameOf(NEW)).carriedLabels).toEqual([
+      { label: "lgtmoose:review", actor: "lead" },
+      { label: "bug", actor: "dev" },
+    ]);
   });
 
   it("starts nothing for a redelivered command that ran already, however stale", async () => {
@@ -750,7 +749,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
       job({ requested: "full_review", actor: "lead", headSha: OLD, eventAt: T1, deliveryId: "c" }),
     );
     // A label's run waits for CI on OLD too; the running full review is stronger.
-    const cleared = waitingFor(f, { origin: "label", label: "lgtmoose:review", actor: "dev" });
+    const cleared = waitingFor(f, { labels: [{ label: "lgtmoose:review", actor: "dev" }] });
     await dispatch(f.deps, job());
     expect(inputOf(f, nameOf(NEW))).toMatchObject({ requested: "full_review" });
     expect(cleared).toEqual(["acme/shop#12"]);
@@ -790,6 +789,124 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     f.latest.set("acme/shop#12", { eventAt: new Date(T2), closed: false });
     const command = job({ requested: "review", actor: "lead", headSha: OLD, eventAt: T1 });
     expect(await dispatch(f.deps, command)).toMatchObject({ action: "stale" });
+    // Not without a word.
+    expect(f.logs).toContainEqual({
+      message: "requested review dropped: no head recorded",
+      fields: { level: "warn", repo: "acme/shop", prNumber: 12, deliveryId: "d-new" },
+    });
+  });
+
+  it("carries every label people added, whichever order they came in", async () => {
+    for (const order of [
+      ["lgtmoose:review", "bug"],
+      ["bug", "lgtmoose:review"],
+    ]) {
+      const f = fakeDeps();
+      for (const [index, label] of order.entries()) {
+        await dispatch(
+          f.deps,
+          job({
+            kind: "pr_labeled",
+            label,
+            actor: "dev",
+            headSha: OLD,
+            eventAt: T1,
+            deliveryId: `l-${index}`,
+          }),
+        );
+      }
+      await dispatch(f.deps, job());
+      const carried = inputOf(f, nameOf(NEW)).carriedLabels?.map((request) => request.label);
+      expect(carried?.sort()).toEqual(["bug", "lgtmoose:review"]);
+    }
+  });
+
+  it("puts a carried request on the execution under way for the head, not a finished one", async () => {
+    // H was reviewed by its base execution; a retry of H (H-d1) is under way.
+    const f = fakeDeps();
+    await dispatch(f.deps, job({ eventAt: T1, deliveryId: "d-h" }));
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.reviewedHeads.add(NEW);
+    const retry = nameOf(NEW, "d-1");
+    f.executions.set(retry, { input: { ...job(), debounceSeconds: 0 }, status: "RUNNING" });
+    f.recorded.set(arn(retry), {
+      executionArn: arn(retry),
+      headSha: NEW,
+      eventAt: new Date(T1),
+      pr: "acme/shop#12",
+      stopped: false,
+    });
+    f.runs.set(arn(retry), "running");
+    // A full review asked on OLD runs; a push back to H carries it.
+    const fullName = nameOf(OLD, "c-f");
+    const full = job({ requested: "full_review", actor: "lead", headSha: OLD, eventAt: T2 });
+    f.executions.set(fullName, { input: { ...full, debounceSeconds: 0 }, status: "RUNNING" });
+    f.recorded.set(arn(fullName), {
+      executionArn: arn(fullName),
+      headSha: OLD,
+      eventAt: new Date(T2),
+      request: { command: { kind: "full_review", actor: "lead" }, labels: [] },
+      pr: "acme/shop#12",
+      stopped: false,
+    });
+    expect(await dispatch(f.deps, job({ eventAt: T3, deliveryId: "d-back" }))).toMatchObject({
+      action: "duplicate",
+    });
+    expect(f.calls).toContain(`carry ${arn(retry)}`);
+    expect(must(f.recorded.get(arn(retry))).merged).toEqual({
+      command: { kind: "full_review", actor: "lead" },
+      labels: [],
+    });
+    // A push that stops H-d1 carries the full review on.
+    const THIRD = "c".repeat(40);
+    await dispatch(f.deps, job({ headSha: THIRD, eventAt: T4, deliveryId: "d-third" }));
+    expect(inputOf(f, nameOf(THIRD))).toMatchObject({ requested: "full_review", actor: "lead" });
+  });
+
+  it("stops its own head's plain execution in its debounce to run what it carries", async () => {
+    // The base execution of H is a plain push's, still waiting out its debounce.
+    const f = fakeDeps();
+    await dispatch(
+      f.deps,
+      job({
+        kind: "pr_labeled",
+        label: "lgtmoose:review",
+        actor: "lead",
+        headSha: OLD,
+        eventAt: T1,
+      }),
+    );
+    const base = nameOf(NEW);
+    f.executions.set(base, { input: { ...job(), debounceSeconds: 60 }, status: "RUNNING" });
+    f.recorded.set(arn(base), {
+      executionArn: arn(base),
+      headSha: NEW,
+      eventAt: new Date(T2),
+      pr: "acme/shop#12",
+      stopped: false,
+    });
+    // A push event for H again, carrying the label whose run it stops.
+    expect(await dispatch(f.deps, job({ eventAt: T3, deliveryId: "d-again" }))).toMatchObject({
+      action: "retried",
+    });
+    expect(inputOf(f, nameOf(NEW, "d-again")).carriedLabels).toEqual([
+      { label: "lgtmoose:review", actor: "lead" },
+    ]);
+    expect(f.calls).toContain(`stop ${arn(nameOf(NEW))}`);
+  });
+
+  it("puts a wait's request on the head's review under way when the push is a duplicate", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    f.runs.set(arn(nameOf(NEW)), "running");
+    const cleared = waitingFor(f, { labels: [{ label: "lgtmoose:review", actor: "dev" }] });
+    expect(await dispatch(f.deps, job({ eventAt: T3, deliveryId: "d-dup" }))).toMatchObject({
+      action: "duplicate",
+    });
+    expect(must(f.recorded.get(arn(nameOf(NEW)))).merged).toEqual({
+      labels: [{ label: "lgtmoose:review", actor: "dev" }],
+    });
+    expect(cleared).toEqual(["acme/shop#12"]);
   });
 
   it("ends a wait on another head even when the push's own start is a duplicate", async () => {
@@ -804,7 +921,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
         headSha: OLD,
         since: new Date(T1),
         state: "pending",
-        request: { origin: "command", kind: "review", actor: "lead" },
+        request: { command: { kind: "review", actor: "lead" }, labels: [] },
       }),
       clear: async (repo, n) => {
         cleared.push(`${repo}#${n}`);
@@ -829,13 +946,36 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
       executionArn: arn(fullName),
       headSha: OLD,
       eventAt: new Date(T1),
-      request: { origin: "command", kind: "full_review", actor: "lead" },
+      request: { command: { kind: "full_review", actor: "lead" }, labels: [] },
       pr: "acme/shop#12",
       stopped: false,
     });
     const push = job({ eventAt: T3, deliveryId: "d-again" });
     expect(await dispatch(f.deps, push)).toMatchObject({ action: "duplicate" });
     expect(f.executions.has(nameOf(NEW, "d-again"))).toBe(false);
+  });
+
+  it("runs a stale command's redelivery when its first try failed to start", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job({ eventAt: T2 }));
+    const command = job({
+      requested: "full_review",
+      actor: "lead",
+      headSha: OLD,
+      eventAt: T1,
+      deliveryId: "command-8-full",
+    });
+    const executions = f.deps.executions;
+    f.deps.executions = {
+      ...executions,
+      start: async () => {
+        throw new Error("throttled");
+      },
+    };
+    await expect(dispatch(f.deps, command)).rejects.toThrow("throttled");
+    f.deps.executions = executions;
+    expect(await dispatch(f.deps, command)).toMatchObject({ action: "retried" });
+    expect(inputOf(f, nameOf(NEW, "command-8-full"))).toMatchObject({ requested: "full_review" });
   });
 
   it("carries it on across two pushes, the strongest when several are stopped", async () => {
@@ -871,7 +1011,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     await dispatch(f.deps, job());
     expect(inputOf(f, nameOf(NEW))).toMatchObject({
       kind: "pr_updated",
-      carriedLabel: { label: "lgtmoose:review", actor: "lead" },
+      carriedLabels: [{ label: "lgtmoose:review", actor: "lead" }],
     });
     expect(inputOf(f, nameOf(NEW)).requested).toBeUndefined();
     // A bot's label is no request.
@@ -887,20 +1027,21 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
       }),
     );
     await dispatch(bot.deps, job());
-    expect(inputOf(bot, nameOf(NEW)).carriedLabel).toBeUndefined();
+    expect(inputOf(bot, nameOf(NEW)).carriedLabels).toBeUndefined();
   });
 
   it("carries the request waiting for CI on the old head, and ends that wait", async () => {
-    for (const [request, expected] of [
+    const cases: [Carried, Record<string, unknown>][] = [
       [
-        { origin: "command", kind: "full_review", actor: "lead" },
+        { command: { kind: "full_review", actor: "lead" }, labels: [] },
         { requested: "full_review", actor: "lead" },
       ],
       [
-        { origin: "label", label: "lgtmoose:review", actor: "lead" },
-        { carriedLabel: { label: "lgtmoose:review", actor: "lead" } },
+        { labels: [{ label: "lgtmoose:review", actor: "lead" }] },
+        { carriedLabels: [{ label: "lgtmoose:review", actor: "lead" }] },
       ],
-    ] as const) {
+    ];
+    for (const [request, expected] of cases) {
       const f = fakeDeps();
       const cleared = waitingFor(f, request);
       await dispatch(f.deps, job());
@@ -916,7 +1057,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
         headSha: NEW,
         since: new Date(T1),
         state: "pending",
-        request: { origin: "command", kind: "full_review", actor: "lead" },
+        request: { command: { kind: "full_review", actor: "lead" }, labels: [] },
       }),
     };
     await dispatch(f.deps, job());

@@ -20,7 +20,7 @@ import {
 } from "@lgtmoose/roles";
 import { EXPLAIN_TIMEOUT_MS, explainJobs, type ExplainJob } from "./explain.js";
 import { RECHECK_TIMEOUT_MS, recheckJob, type RecheckJob, type RecheckMode } from "./recheck.js";
-import { jobTarget, requestOf, type WorkflowJob } from "./job.js";
+import { asksFor, carriedOf, jobTarget, type WorkflowJob } from "./job.js";
 import { TICKET_TIMEOUT_MS, prepareTickets, type TicketsManifest } from "./tickets.js";
 import { reviewGate, waitingCheckRun } from "./trigger.js";
 import {
@@ -479,18 +479,19 @@ async function triggered(
   const automaticReviews = await deps.runs.automaticReviews(job.repo, job.prNumber);
   const labels = { labels: pr.labels ?? [] };
   let gate = reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
-  // A label's request a push carried from the run it superseded (NIC-1204): if the push's own
-  // trigger turns it away, it's that label's run, with a label run's gate and nothing more. The
-  // label must still be on the PR (taking it off called the review off), `label_once` still
-  // takes it off, and a label that isn't the review label starts nothing.
-  if (!gate.review && queued.carriedLabel !== undefined) {
+  // Labels a push carried from the runs it superseded (NIC-1204), newest first: if the push's
+  // own trigger turns it away, it's the first of them whose label run's gate lets it through,
+  // with a label run's gate and nothing more. The label must still be on the PR (taking it off
+  // called the review off), `label_once` still takes it off, and a label that isn't the review
+  // label starts nothing.
+  for (const carried of gate.review ? [] : (queued.carriedLabels ?? [])) {
     const labelRun: WorkflowJob = {
       ...queued,
       kind: "pr_labeled",
-      label: queued.carriedLabel.label,
-      actor: queued.carriedLabel.actor,
+      label: carried.label,
+      actor: carried.actor,
     };
-    delete labelRun.carriedLabel;
+    delete labelRun.carriedLabels;
     delete labelRun.botActor;
     delete labelRun.requested;
     const asLabel = reviewGate(config.review, labelRun, labels, reviewedBefore, automaticReviews);
@@ -498,6 +499,7 @@ async function triggered(
       job = labelRun;
       gate = asLabel;
       deps.log("carrying a requested review", { runId, origin: "label" });
+      break;
     }
   }
   // Its trigger says the review may start: it may still wait for the head's CI (NIC-1078).
@@ -622,7 +624,15 @@ async function waitForChecks(
   }
   const said = waitState(decision.checks);
   // A review someone asked for waits with it, for a push that supersedes the wait (NIC-1204).
-  const previous = await waits.wait(job.repo, job.prNumber, pr.headSha, said, now, requestOf(job));
+  const asked = carriedOf(job);
+  const previous = await waits.wait(
+    job.repo,
+    job.prNumber,
+    pr.headSha,
+    said,
+    now,
+    asksFor(asked) ? asked : undefined,
+  );
   deps.log("waiting for CI", {
     runId,
     failed: decision.checks.failed.length,

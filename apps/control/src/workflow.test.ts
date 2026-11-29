@@ -1012,9 +1012,9 @@ describe("prepare", () => {
 
       it("runs a push carrying a label as a label run: the label must be there, and comes off", async () => {
         const h = reviewedBefore(`${LABEL_MANUAL}  label_once: true\n`, ["lgtmoose:review"]);
-        expect(await prepare(h.deps, { ...push, carriedLabel }, EXECUTION, SETTINGS)).toMatchObject(
-          { superseded: false },
-        );
+        expect(
+          await prepare(h.deps, { ...push, carriedLabels: [carriedLabel] }, EXECUTION, SETTINGS),
+        ).toMatchObject({ superseded: false });
         expect(h.removedLabels).toEqual(["lgtmoose:review"]);
         expect(h.logs).toContain("carrying a requested review");
         // A label's run, not a command's: the automatic-review count isn't started over.
@@ -1023,14 +1023,26 @@ describe("prepare", () => {
         // Taken off since: nothing.
         const gone = reviewedBefore(LABEL_MANUAL, []);
         expect(
-          await prepare(gone.deps, { ...push, carriedLabel }, EXECUTION, SETTINGS),
+          await prepare(gone.deps, { ...push, carriedLabels: [carriedLabel] }, EXECUTION, SETTINGS),
         ).toMatchObject({ superseded: true });
         expect(gone.clones.count).toBe(0);
       });
 
+      it("tries each carried label in turn: the review label runs, behind another", async () => {
+        const h = reviewedBefore(LABEL_MANUAL, ["lgtmoose:review", "bug"]);
+        const both = {
+          ...push,
+          carriedLabels: [{ label: "bug", actor: "dev" }, carriedLabel],
+        };
+        expect(await prepare(h.deps, both, EXECUTION, SETTINGS)).toMatchObject({
+          superseded: false,
+        });
+        expect(h.logs).toContain("carrying a requested review");
+      });
+
       it("never carries a label that isn't the review label", async () => {
         const h = reviewedBefore(LABEL_MANUAL, ["bug"]);
-        const bug = { ...push, carriedLabel: { label: "bug", actor: "lead" } };
+        const bug = { ...push, carriedLabels: [{ label: "bug", actor: "lead" }] };
         expect(await prepare(h.deps, bug, EXECUTION, SETTINGS)).toMatchObject({
           superseded: true,
         });
@@ -1051,11 +1063,11 @@ describe("prepare", () => {
         for (const [job, request] of [
           [
             { ...push, requested: "full_review" as const, actor: "dev" },
-            { origin: "command", kind: "full_review", actor: "dev" },
+            { command: { kind: "full_review", actor: "dev" }, labels: [] },
           ],
           [
             { ...push, kind: "pr_labeled" as const, label: "lgtmoose:review", actor: "lead" },
-            { origin: "label", label: "lgtmoose:review", actor: "lead" },
+            { labels: [{ label: "lgtmoose:review", actor: "lead" }] },
           ],
         ] as const) {
           const h = harness({

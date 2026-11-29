@@ -577,7 +577,7 @@ export const pullRequestDispatches = pgTable(
      * command's kind and asker, or a label's name and who added it. A push that supersedes the
      * wait carries it to its own run.
      */
-    checksWaitRequest: jsonb("checks_wait_request").$type<Record<string, unknown>>(),
+    checksWaitRequest: jsonb("checks_wait_request"),
     /**
      * When the PR's one-time hint that commands here use the App's real handle, not `@lgtmoose`
      * (NIC-1119), was claimed, by which comment or review, and whether it was then posted. An
@@ -613,9 +613,12 @@ export const dispatchedExecutions = pgTable(
      * command's kind and asker, or a label's name and who added it. A push that stops it while
      * it runs carries it to its own run.
      */
-    request: jsonb("request").$type<Record<string, unknown>>(),
-    /** The delivery of the job that started it, so a redelivered command starts nothing more. */
-    deliveryId: text("delivery_id"),
+    request: jsonb("request"),
+    /**
+     * What jobs that were duplicates of it while it ran asked for (NIC-1204), merged: its run
+     * doesn't do them, but a push that stops it carries them on.
+     */
+    mergedRequest: jsonb("merged_request"),
     /** When the dispatcher stopped it, or found it had already ended. */
     stoppedAt: timestamp("stopped_at", { withTimezone: true }),
     createdAt: createdAt(),

@@ -31,93 +31,117 @@ export const workflowJobSchema = z.object({
   label: z.string().min(1).max(100).optional(),
   botActor: z.literal(true).optional(),
   /**
-   * A label's request this job inherited from a run a push superseded (NIC-1204): if the job's
-   * own trigger turns it away, it's that label's run, with the label run's gate.
+   * Labels people added that this job inherited from runs a push superseded (NIC-1204), newest
+   * first: if the job's own trigger turns it away, it's the first of them whose label run's gate
+   * lets it through.
    */
-  carriedLabel: z
-    .object({ label: z.string().min(1).max(100), actor: z.string().min(1).max(100) })
+  carriedLabels: z
+    .array(z.object({ label: z.string().min(1).max(100), actor: z.string().min(1).max(100) }))
+    .max(5)
     .optional(),
 });
 
 export type WorkflowJob = z.infer<typeof workflowJobSchema>;
 
 /**
- * A review someone asked for (NIC-1204): a person's `review` or `full review` (`command`), or a
- * label a person added (`label`; the dispatcher can't tell the review label from another, so the
- * label run's gate decides). A push that supersedes the job's run takes it on.
+ * The reviews someone asked for that a job is, or carries from runs a push superseded (NIC-1204):
+ * at most one command (`review` or `full review`, with who asked) and the labels people added
+ * (at most `MAX_LABELS`, newest first; the dispatcher can't tell the review label from another,
+ * so a label run's gate decides which, if any, starts a review).
  */
-export type ReviewRequest =
-  | { origin: "command"; kind: "review" | "full_review"; actor: string }
-  | { origin: "label"; label: string; actor: string };
+export interface Carried {
+  command?: { kind: "review" | "full_review"; actor: string };
+  labels: { label: string; actor: string }[];
+}
 
-export const reviewRequestSchema = z.discriminatedUnion("origin", [
-  z.object({
-    origin: z.literal("command"),
-    kind: z.enum(["review", "full_review"]),
-    actor: z.string().min(1).max(100),
-  }),
-  z.object({
-    origin: z.literal("label"),
-    label: z.string().min(1).max(100),
-    actor: z.string().min(1).max(100),
-  }),
-]);
+/** Labels carried at most: a few people adding labels in a burst. */
+export const MAX_LABELS = 5;
 
-/** The review a job asks for, if it's a request: its own, or one it inherited. */
-export function requestOf(job: WorkflowJob): ReviewRequest | undefined {
-  if ((job.requested === "review" || job.requested === "full_review") && job.actor !== undefined) {
-    return { origin: "command", kind: job.requested, actor: job.actor };
-  }
-  if (
+const labelRequest = z.object({
+  label: z.string().min(1).max(100),
+  actor: z.string().min(1).max(100),
+});
+
+export const carriedSchema = z.object({
+  command: z
+    .object({ kind: z.enum(["review", "full_review"]), actor: z.string().min(1).max(100) })
+    .optional(),
+  labels: z.array(labelRequest).max(MAX_LABELS).default([]),
+});
+
+export const NOTHING_CARRIED: Carried = { labels: [] };
+
+/** Whether `carried` asks for anything. */
+export function asksFor(carried: Carried | undefined): carried is Carried {
+  return carried !== undefined && (carried.command !== undefined || carried.labels.length > 0);
+}
+
+/** What a job asks for: its own command or label, and the labels it carries. */
+export function carriedOf(job: WorkflowJob): Carried {
+  const command =
+    (job.requested === "review" || job.requested === "full_review") && job.actor !== undefined
+      ? { kind: job.requested, actor: job.actor }
+      : undefined;
+  const own =
     job.kind === "pr_labeled" &&
     job.botActor !== true &&
     job.label !== undefined &&
     job.actor !== undefined
-  ) {
-    return { origin: "label", label: job.label, actor: job.actor };
-  }
-  if (job.carriedLabel !== undefined) return { origin: "label", ...job.carriedLabel };
-  return undefined;
+      ? [{ label: job.label, actor: job.actor }]
+      : [];
+  return merged({ labels: job.carriedLabels ?? [] }, { labels: own }, command);
 }
 
-/** How much a request asks for: a full review, then a review command, then a label. */
-function strength(request: ReviewRequest): number {
-  if (request.origin === "label") return 1;
-  return request.kind === "full_review" ? 3 : 2;
+const strength = (kind: "review" | "full_review") => (kind === "full_review" ? 2 : 1);
+
+/**
+ * `older` and `newer` together. The command is the stronger of the two (a full review, then a
+ * `review`); of two as strong, `older`'s with `keep: "older"` (a request recorded already stays),
+ * else `newer`'s. The labels are `newer`'s then `older`'s, one per label (any case), at most
+ * `MAX_LABELS`.
+ */
+export function merge(older: Carried, newer: Carried, keep: "older" | "newer" = "newer"): Carried {
+  const [a, b] = [older.command, newer.command];
+  let command = a ?? b;
+  if (a !== undefined && b !== undefined) {
+    const stronger = strength(b.kind) - strength(a.kind);
+    command = stronger > 0 || (stronger === 0 && keep === "newer") ? b : a;
+  }
+  return merged(older, newer, command);
+}
+
+function merged(older: Carried, newer: Carried, command: Carried["command"]): Carried {
+  const seen = new Set<string>();
+  const labels = [...newer.labels, ...older.labels].filter((request) => {
+    const key = request.label.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return {
+    ...(command === undefined ? {} : { command }),
+    labels: labels.slice(0, MAX_LABELS),
+  };
 }
 
 /**
- * The strongest of `requests`: a full review, then a `review` command, then any label. Of two as
- * strong, the later in `requests` wins, so a caller lists them oldest first and the one it trusts
- * most last (the dispatcher puts a wait for CI's request last: its label passed the gate).
+ * `job`, carrying `carried` (NIC-1204): a command's kind and asker, and the labels to fall back on
+ * if the job's own trigger turns it away.
  */
-export function strongest(
-  requests: readonly (ReviewRequest | undefined)[],
-): ReviewRequest | undefined {
-  let best: ReviewRequest | undefined;
-  for (const request of requests) {
-    if (request !== undefined && (best === undefined || strength(request) >= strength(best))) {
-      best = request;
-    }
+export function carrying<T extends WorkflowJob>(job: T, carried: Carried): T {
+  const next: T = { ...job };
+  if (carried.command !== undefined) {
+    next.requested = carried.command.kind;
+    next.actor = carried.command.actor;
   }
-  return best;
+  if (carried.labels.length > 0) next.carriedLabels = carried.labels;
+  else delete next.carriedLabels;
+  return next;
 }
-
-/** `job`, carrying `request` (NIC-1204): a command's kind and asker, or a label to fall back on. */
-export function carrying<T extends WorkflowJob>(job: T, request: ReviewRequest): T {
-  if (request.origin === "command") {
-    const carried: T = { ...job, requested: request.kind, actor: request.actor };
-    delete carried.carriedLabel;
-    return carried;
-  }
-  return { ...job, carriedLabel: { label: request.label, actor: request.actor } };
-}
-
 export function parseJob(text: string | undefined): WorkflowJob {
   if (text === undefined || text.trim() === "") throw new Error("LGTMOOSE_JOB is not set.");
   return workflowJobSchema.parse(JSON.parse(text));
 }
-
 export function jobTarget(job: WorkflowJob): { owner: string; repo: string; number: number } {
   const [owner = "", repo = ""] = job.repo.split("/");
   return { owner, repo, number: job.prNumber };

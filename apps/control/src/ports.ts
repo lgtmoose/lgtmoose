@@ -1,4 +1,4 @@
-import type { ReviewRequest } from "./job.js";
+import type { Carried } from "./job.js";
 import type { Budgets } from "@lgtmoose/config";
 import type { Finding, HoldReason, ReviewEvent } from "@lgtmoose/core";
 import type { CloneOptions, Repo } from "@lgtmoose/git";
@@ -500,8 +500,8 @@ export interface ChecksWait {
   headSha: string;
   since: Date;
   state: string | undefined;
-  /** The review someone asked for that waits (NIC-1204), if the waiting run was one. */
-  request?: ReviewRequest;
+  /** The reviews someone asked for that wait (NIC-1204), if the waiting run asked for any. */
+  request?: Carried;
 }
 
 /** `pull_request_dispatches`' wait for CI. `repo` is passed as the job has it. */
@@ -519,7 +519,7 @@ export interface ChecksWaitStore {
     headSha: string,
     state: string,
     now: Date,
-    request?: ReviewRequest,
+    request?: Carried,
   ): Promise<ChecksWait | undefined>;
   /** The PR no longer waits: its review started, or nothing is to be waited for. */
   clear(repo: string, number: number): Promise<void>;

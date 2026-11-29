@@ -9,8 +9,8 @@ import {
   pullRequests,
   reviewRuns,
 } from "@lgtmoose/db";
-import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
-import { reviewRequestSchema, type ReviewRequest } from "./job.js";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { asksFor, carriedSchema, merge, type Carried } from "./job.js";
 import type { Db } from "./database.js";
 import { describeStatus, errorName } from "./sfn.js";
 import type { DispatchDeps, DispatchStore, Executions } from "./dispatch.js";
@@ -100,15 +100,13 @@ export function sqsConversationQueue(
 
 const lower = (repo: string) => repo.toLowerCase();
 
-/** A stored request's strength in SQL, as `strongest` ranks it: 0 for none. */
-function requestRank(request: SQL): SQL {
-  return sql`(case when ${request} ->> 'origin' = 'command' and ${request} ->> 'kind' = 'full_review' then 3 when ${request} ->> 'origin' = 'command' then 2 when ${request} ->> 'origin' = 'label' then 1 else 0 end)`;
-}
-
 /** A stored request (NIC-1204), or undefined for none or one this version can't read. */
-function readRequest(stored: unknown): ReviewRequest | undefined {
-  const parsed = reviewRequestSchema.safeParse(stored);
-  return parsed.success ? parsed.data : undefined;
+function readRequest(stored: unknown): Carried | undefined {
+  const parsed = carriedSchema.safeParse(stored);
+  if (!parsed.success) return undefined;
+  const { command, labels } = parsed.data;
+  const carried: Carried = { ...(command === undefined ? {} : { command }), labels };
+  return asksFor(carried) ? carried : undefined;
 }
 
 /** The dispatcher's tables, and `review_runs` for the runs of the executions it stops. */
@@ -151,17 +149,24 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
       await db
         .insert(dispatchedExecutions)
         .values({ repo: lower(repo), number, ...execution })
-        // Recorded again (a job whose start is a duplicate of it): the stronger of the request
-        // stored and the job's stays on the row (NIC-1204), so a push that stops the execution
-        // carries it. Of two commands as strong the stored one stays; of two labels the newer.
-        // Nothing else changes.
-        .onConflictDoUpdate({
-          target: dispatchedExecutions.executionArn,
-          set: {
-            request: sql`case when ${requestRank(sql`excluded.request`)} > ${requestRank(sql`${dispatchedExecutions.request}`)} or (${requestRank(sql`excluded.request`)} = 1 and ${requestRank(sql`${dispatchedExecutions.request}`)} = 1) then excluded.request else ${dispatchedExecutions.request} end`,
-            deliveryId: sql`coalesce(${dispatchedExecutions.deliveryId}, excluded.delivery_id)`,
-          },
-        });
+        // Recorded again (a job whose start is a duplicate of it): left as it is.
+        .onConflictDoNothing();
+    },
+    async carry(executionArn, carried) {
+      await db.transaction(async (tx) => {
+        const [row] = await tx
+          .select({ merged: dispatchedExecutions.mergedRequest })
+          .from(dispatchedExecutions)
+          .where(eq(dispatchedExecutions.executionArn, executionArn))
+          .for("update");
+        if (row === undefined) return;
+        // A command recorded already stays on a tie; every label is kept (NIC-1204).
+        const merged = merge(readRequest(row.merged) ?? { labels: [] }, carried, "older");
+        await tx
+          .update(dispatchedExecutions)
+          .set({ mergedRequest: merged })
+          .where(eq(dispatchedExecutions.executionArn, executionArn));
+      });
     },
     async noteDelivery(repo, number, deliveryId) {
       const deliveries = pullRequestDispatches.commandDeliveries;
@@ -190,19 +195,7 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           ),
         )
         .limit(1);
-      if (noted !== undefined) return true;
-      const [row] = await db
-        .select({ arn: dispatchedExecutions.executionArn })
-        .from(dispatchedExecutions)
-        .where(
-          and(
-            eq(dispatchedExecutions.repo, lower(repo)),
-            eq(dispatchedExecutions.number, number),
-            eq(dispatchedExecutions.deliveryId, deliveryId),
-          ),
-        )
-        .limit(1);
-      return row !== undefined;
+      return noted !== undefined;
     },
     async underWay(executionArn) {
       const [row] = await db
@@ -211,6 +204,8 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         .where(
           and(
             eq(reviewRuns.executionArn, executionArn),
+            // Not `failed`: the failure path (`fail`) marks the run failed and posts nothing after,
+            // so an execution still RUNNING with a failed run is only ending.
             inArray(reviewRuns.status, ["running", "succeeded", "covered"]),
           ),
         )
@@ -224,6 +219,7 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           headSha: dispatchedExecutions.headSha,
           eventAt: dispatchedExecutions.eventAt,
           request: dispatchedExecutions.request,
+          merged: dispatchedExecutions.mergedRequest,
         })
         .from(dispatchedExecutions)
         .where(
@@ -234,9 +230,14 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           ),
         )
         .then((rows) =>
-          rows.map(({ request, ...execution }) => {
-            const read = readRequest(request);
-            return read === undefined ? execution : { ...execution, request: read };
+          rows.map(({ request, merged, ...execution }) => {
+            const own = readRequest(request);
+            const others = readRequest(merged);
+            return {
+              ...execution,
+              ...(own === undefined ? {} : { request: own }),
+              ...(others === undefined ? {} : { merged: others }),
+            };
           }),
         );
     },
@@ -399,6 +400,7 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
           row?.headSha === headSha && row.since !== null
             ? { headSha, since: row.since, state: row.state ?? undefined }
             : undefined;
+        const kept = before === undefined ? null : (row?.request ?? null);
         await tx
           .update(pullRequestDispatches)
           .set({
@@ -407,7 +409,7 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
             checksWaitState: state,
             // A run without a request waiting on the same head (one for replies, say) leaves the
             // request that waits there (NIC-1204).
-            checksWaitRequest: request ?? (before === undefined ? null : (row?.request ?? null)),
+            checksWaitRequest: asksFor(request) ? request : kept,
             updatedAt: now,
           })
           .where(where(repo, number));

@@ -1,5 +1,5 @@
 {
-  "id": "07cffcb5-48d4-4a1a-8545-60b3f64115c1",
+  "id": "d4267902-7458-432f-a10e-8403ec9be2eb",
   "prevId": "d772d1bf-3c20-4ad8-ad57-0408991d18ed",
   "version": "7",
   "dialect": "postgresql",
@@ -169,9 +169,9 @@
           "primaryKey": false,
           "notNull": false
         },
-        "delivery_id": {
-          "name": "delivery_id",
-          "type": "text",
+        "merged_request": {
+          "name": "merged_request",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
