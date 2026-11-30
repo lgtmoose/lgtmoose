@@ -11,6 +11,7 @@ import {
   readBlocker,
   severityRank,
   type FindingBlocker,
+  type FindingPlace,
   type ReviewEvent,
 } from "@lgtmoose/core";
 import {
@@ -564,6 +565,30 @@ function blockerOf(row: { blocker: string | null; blockerDetail: string | null }
   return blocker === undefined ? {} : { blocker };
 }
 
+/** A row's other places of the same issue (NIC-1220), well formed ones only. */
+function alsoAtOf(row: { alsoAt: unknown }): { alsoAt?: FindingPlace[] } {
+  if (!Array.isArray(row.alsoAt)) return {};
+  const places = row.alsoAt.flatMap((item: unknown): FindingPlace[] => {
+    if (typeof item !== "object" || item === null) return [];
+    const { path, line, start_line: startLine, side } = item as Record<string, unknown>;
+    if (
+      typeof path !== "string" ||
+      !Number.isInteger(line) ||
+      (side !== "LEFT" && side !== "RIGHT")
+    )
+      return [];
+    return [
+      {
+        path,
+        line: line as number,
+        ...(Number.isInteger(startLine) ? { start_line: startLine as number } : {}),
+        side,
+      },
+    ];
+  });
+  return places.length === 0 ? {} : { alsoAt: places };
+}
+
 /** Our own findings in `findings`, with a `finding_events` row for each change. */
 export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()): FindingStore {
   return {
@@ -598,6 +623,7 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 raisedAtSha: row.raisedAtSha,
                 githubCommentId: row.githubCommentId ?? undefined,
                 basePath: row.basePath ?? undefined,
+                ...alsoAtOf(row),
               },
             ],
       );
@@ -643,6 +669,7 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                   ? {}
                   : { fixClaimCheckedSha: row.fixClaimCheckedSha }),
                 ...(row.unpostedShadow === true ? { unpostedShadow: true } : {}),
+                ...alsoAtOf(row),
                 ...blockerOf(row),
                 ...(row.blocker === null || row.blockerSha === null
                   ? {}
@@ -708,24 +735,29 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
             .values(
               posted
                 .slice(i, i + INSERT_CHUNK)
-                .map(({ finding, fingerprint, githubCommentId, basePath, learningIds }) => ({
-                  pullRequestId,
-                  runId,
-                  fingerprint,
-                  ruleCategory: finding.rule_category,
-                  severity: finding.severity,
-                  path: finding.path,
-                  line: finding.line,
-                  startLine: finding.start_line ?? null,
-                  side: finding.side,
-                  title: finding.title,
-                  body: finding.body,
-                  raisedAtSha: headSha,
-                  githubCommentId: githubCommentId ?? null,
-                  basePath: basePath ?? null,
-                  learningIds:
-                    learningIds === undefined || learningIds.length === 0 ? null : [...learningIds],
-                })),
+                .map(
+                  ({ finding, fingerprint, githubCommentId, basePath, learningIds, alsoAt }) => ({
+                    pullRequestId,
+                    runId,
+                    fingerprint,
+                    ruleCategory: finding.rule_category,
+                    severity: finding.severity,
+                    path: finding.path,
+                    line: finding.line,
+                    startLine: finding.start_line ?? null,
+                    side: finding.side,
+                    title: finding.title,
+                    body: finding.body,
+                    raisedAtSha: headSha,
+                    githubCommentId: githubCommentId ?? null,
+                    basePath: basePath ?? null,
+                    learningIds:
+                      learningIds === undefined || learningIds.length === 0
+                        ? null
+                        : [...learningIds],
+                    alsoAt: alsoAt === undefined || alsoAt.length === 0 ? null : [...alsoAt],
+                  }),
+                ),
             )
             .onConflictDoUpdate({
               target: [findings.pullRequestId, findings.fingerprint],
@@ -743,6 +775,8 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 basePath: sql`coalesce(excluded.base_path, ${findings.basePath})`,
                 // The batch that raised it this time: its learnings are the ones that count.
                 learningIds: sql`excluded.learning_ids`,
+                // Its places as raised now (NIC-1220), like its line.
+                alsoAt: sql`excluded.also_at`,
                 line: sql`excluded.line`,
                 startLine: sql`excluded.start_line`,
                 side: sql`excluded.side`,

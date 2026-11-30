@@ -138,6 +138,11 @@ export const recheckEntrySchema = z.object({
    * after all, it keeps that place.
    */
   waited: z.boolean().optional(),
+  /**
+   * The files of its other places (NIC-1220): the same issue reported elsewhere and merged into
+   * it. A verdict counts only when no review left one of them changed and unread. Left out: none.
+   */
+  alsoIn: z.array(z.string()).optional(),
 });
 
 export type RecheckEntry = z.infer<typeof recheckEntrySchema>;
@@ -261,6 +266,14 @@ export function isRelated(
       changedPackage !== pathPackage &&
       (imports.get(changed)?.has(packageKey(pathPackage)) ?? false))
   );
+}
+
+/**
+ * The files a finding is in: its own, then those of its other places when it was merged from
+ * several reports of one issue (NIC-1220). A change related to any of them may fix it.
+ */
+export function placesOf(record: Pick<FindingRecord, "path" | "alsoAt">): string[] {
+  return [...new Set([record.path, ...(record.alsoAt ?? []).map((place) => place.path)])];
 }
 
 const SEVERITY_RANK = { blocking: 0, should_fix: 1, nit: 2 } as const;
@@ -424,12 +437,15 @@ export function selectRechecks(
       if (options.claimFiles !== undefined) return options.claimFiles(record).length > 0;
       const since = options.sinceRaised?.get(record.raisedAtSha) ?? changed;
       return (
-        claimCandidates(record, since, (path) => isRelated(record.path, path, imports, layout))
-          .length > 0
+        claimCandidates(record, since, (path) =>
+          placesOf(record).some((at) => isRelated(at, path, imports, layout)),
+        ).length > 0
       );
     }
-    if (lineGone(record, lines)) return changed.includes(record.path);
-    return changed.some((path) => isRelated(record.path, path, imports, layout));
+    if (lineGone(record, lines)) return placesOf(record).some((at) => changed.includes(at));
+    return changed.some((path) =>
+      placesOf(record).some((at) => isRelated(at, path, imports, layout)),
+    );
   });
   return rankRechecks(affected, limit, raisedAt, lines);
 }
@@ -938,6 +954,9 @@ async function checkedRecheckJob(input: {
   };
   const related = (path: string, changedPath: string) =>
     isRelated(path, changedPath, imports, layout);
+  // A merged finding (NIC-1220) is related to a change at any of its places.
+  const relatedTo = (record: FindingRecord, changedPath: string) =>
+    placesOf(record).some((path) => related(path, changedPath));
   // What changed since each finding was raised, by that commit: on a full review for every
   // finding, and for a claimed one (NIC-1201) on any review, since its fix may predate the last.
   // One the limit kept out last run (NIC-1202) is measured the same way when its commit is in
@@ -985,7 +1004,7 @@ async function checkedRecheckJob(input: {
   // of the base brought in was never reviewed, so it can't be where the fix is.
   const claimSince = (record: FindingRecord) =>
     sinceRaised(record).filter((path) => theirs === undefined || theirs.has(path));
-  await readImports(open.filter(claimed).map((record) => record.path));
+  await readImports(open.filter(claimed).flatMap(placesOf));
   await readImports(
     [...new Set(open.filter(claimed).flatMap(claimSince))].slice(0, MAX_IMPORT_FILES),
   );
@@ -1025,16 +1044,16 @@ async function checkedRecheckJob(input: {
   };
   // Its related files among them: where its fix may be.
   const waitedAt = open.filter((record) => waitedOwn(record) || waitedBase(record));
-  await readImports(waitedAt.map((record) => record.path));
+  await readImports(waitedAt.flatMap(placesOf));
   await readImports([...new Set(waitedAt.flatMap(waitedSince))].slice(0, MAX_IMPORT_FILES));
   const waitedFiles = (record: FindingRecord) =>
-    waitedSince(record).filter((path) => related(record.path, path) && shown(path));
+    waitedSince(record).filter((path) => relatedTo(record, path) && shown(path));
   // A protected or prompt-injection one whose commit isn't in head's history gets none: against
   // the merge base, a file that already had the fix would look like one, as for an unclaimed one.
   const claimFiles = (record: FindingRecord) => {
     // A backstop: such a claim is judged as unclaimed above (`held`), so none reaches here.
     if (strict(record) && inHistory.get(record.raisedAtSha) !== true) return [];
-    return claimCandidates(record, claimSince(record), (path) => related(record.path, path)).filter(
+    return claimCandidates(record, claimSince(record), (path) => relatedTo(record, path)).filter(
       shown,
     );
   };
@@ -1045,13 +1064,13 @@ async function checkedRecheckJob(input: {
   let picked: FindingRecord[] | undefined;
   if (mode === "full") {
     const pool = open.filter((record) => record.raisedAtSha !== headSha);
-    await readImports(pool.map((record) => record.path));
+    await readImports(pool.flatMap(placesOf));
     await readImports([...new Set([...ownChanged.values()].flat())].slice(0, MAX_IMPORT_FILES));
     const eligible = rankRechecks(
       pool.filter((record) =>
         claimed(record)
           ? claimFiles(record).length > 0
-          : sinceRaised(record).some((path) => related(record.path, path)),
+          : sinceRaised(record).some((path) => relatedTo(record, path)),
       ),
       Infinity,
       raisedAt,
@@ -1110,7 +1129,7 @@ async function checkedRecheckJob(input: {
     return giveUp(noRelatedChange);
   }
   // Imports at head, of the findings' files and the changed ones.
-  await readImports(open.map((record) => record.path));
+  await readImports(open.flatMap(placesOf));
   await readImports(changed.slice(0, MAX_IMPORT_FILES));
   let selected = picked;
   if (selected === undefined) {
@@ -1222,7 +1241,7 @@ async function checkedRecheckJob(input: {
       });
       return [];
     }
-    return from.filter((path) => related(record.path, path) && shown(path));
+    return from.filter((path) => relatedTo(record, path) && shown(path));
   };
   // The diffs in the prompt, in an order the budget can't turn against a fix (NIC-1124,
   // NIC-1201). A file the review skips (`skipped`: generated, a lockfile, vendored) is never
@@ -1250,9 +1269,10 @@ async function checkedRecheckJob(input: {
   if (mainDiff) {
     for (const path of changed) {
       const own = unclaimedChosen.some(
-        (record) => record.path === path && (picked !== undefined || lineGone(record, lines)),
+        (record) =>
+          placesOf(record).includes(path) && (picked !== undefined || lineGone(record, lines)),
       );
-      const near = unclaimedChosen.some((record) => related(record.path, path));
+      const near = unclaimedChosen.some((record) => relatedTo(record, path));
       if (!isOwn(path)) {
         if (own || near || picked !== undefined) want("main", path, 4);
       } else if (own) want("main", path, 0);
@@ -1267,9 +1287,9 @@ async function checkedRecheckJob(input: {
     const from = claimFrom.get(record.id);
     if (from === undefined) continue;
     const section = inMain(from) ? "main" : from;
-    if (claimSince(record).includes(record.path)) want(section, record.path, 0);
+    for (const at of placesOf(record)) if (claimSince(record).includes(at)) want(section, at, 0);
     for (const path of claimFiles(record)) {
-      want(section, path, related(record.path, path) ? 1 : 2);
+      want(section, path, relatedTo(record, path) ? 1 : 2);
     }
   }
   // A waited one's own section (NIC-1202): its file and the related files changed since raised.
@@ -1277,7 +1297,7 @@ async function checkedRecheckJob(input: {
     const from = claimFrom.get(record.id);
     if (from === undefined) continue;
     const section = inMain(from) ? "main" : from;
-    if (waitedSince(record).includes(record.path)) want(section, record.path, 0);
+    for (const at of placesOf(record)) if (waitedSince(record).includes(at)) want(section, at, 0);
     for (const path of waitedFiles(record)) want(section, path, 1);
   }
   const order = wanted.map((w, i) => ({ ...w, i })).sort((a, b) => a.rank - b.rank || a.i - b.i);
@@ -1369,6 +1389,17 @@ async function checkedRecheckJob(input: {
         ? { raisedCommitGone: true }
         : {}),
       ...(skipReason === undefined ? {} : { fileSkipped: skipReason }),
+      // NIC-1220: the same issue's other places, all checked.
+      ...(record.alsoAt === undefined || record.alsoAt.length === 0
+        ? {}
+        : {
+            alsoAt: record.alsoAt.map((place) => ({
+              path: place.path,
+              line: place.line,
+              ...(place.start_line === undefined ? {} : { startLine: place.start_line }),
+              ...(place.side === "LEFT" ? { oldSide: true } : {}),
+            })),
+          }),
       entry: {
         id,
         findingId: record.id,
@@ -1380,6 +1411,9 @@ async function checkedRecheckJob(input: {
           ? {}
           : { githubCommentId: record.githubCommentId }),
         related,
+        ...(placesOf(record).length > 1
+          ? { alsoIn: placesOf(record).filter((path) => path !== record.path) }
+          : {}),
         ...(historyGone(record) ? { historyGone: true } : {}),
         ...(historyUnknown(record) ? { historyUnknown: true } : {}),
         ...(waited(record) ? { waited: true } : {}),
@@ -1580,6 +1614,9 @@ export function verdictCounts(context: {
 }): (entry: RecheckEntry) => boolean {
   const { mode, pathNow, outdated, reviewed, unreviewed } = context;
   return (entry) => {
+    // A merged finding (NIC-1220): "not raised again" says nothing about a place whose file
+    // changed and wasn't read.
+    if ((entry.alsoIn ?? []).some((path) => unreviewed.has(path))) return false;
     const path = pathNow.get(entry.findingId);
     if (path === undefined) {
       // Its line is gone: only a review of its file now says anything about it. Only when

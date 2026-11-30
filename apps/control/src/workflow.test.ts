@@ -387,7 +387,7 @@ function memoryFindings(
       );
     },
     async saveFindings(_pr, runId, headSha, posted) {
-      for (const { finding, fingerprint, githubCommentId, basePath } of posted) {
+      for (const { finding, fingerprint, githubCommentId, basePath, alsoAt } of posted) {
         const row: StoredFinding = {
           id: `f${rows.length}`,
           fingerprint,
@@ -403,6 +403,7 @@ function memoryFindings(
           status: "open",
           githubCommentId,
           basePath,
+          ...(alsoAt === undefined || alsoAt.length === 0 ? {} : { alsoAt: [...alsoAt] }),
           ...(shadowRun(runId) ? { shadowRun: true } : {}),
         };
         const at = rows.findIndex((known) => known.fingerprint === fingerprint);
@@ -3284,6 +3285,44 @@ describe("later runs", { timeout: 30_000 }, () => {
     expect(h.findings.rows).toMatchObject([{ status: "open", raisedAtSha: headSha }]);
   });
 
+  it("posts one issue raised in two files once, and keeps it open until every place is fixed (NIC-1220)", async () => {
+    const h = harness();
+    headSha = await commit({ "src/sum.ts": HEAD_TOTAL }, "copy the loop");
+    const onSum = finding({ path: "src/sum.ts" });
+    const first = await review(h, 1, [finding(), onSum]);
+    // One finding, at the first place by path, with the other kept and listed.
+    expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES", findings: 1 });
+    expect(h.findings.rows).toHaveLength(1);
+    expect(h.findings.rows[0]).toMatchObject({
+      status: "open",
+      path: "src/sum.ts",
+      alsoAt: [{ path: "src/total.ts", line: 3, side: "RIGHT" }],
+    });
+    expect(h.findings.rows[0]?.body).toContain("The same issue is also at:\nsrc/total.ts:3");
+
+    // Fixed in src/sum.ts only: still open, at its place in src/total.ts.
+    headSha = await commit(
+      { "src/sum.ts": TOTAL.replace("i < items.length; i++", "i <= items.length - 1; i++") },
+      "fix one copy",
+    );
+    const second = await review(h, 2);
+    expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+    expect(second.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+
+    // Raised again at the other place: matched to it, not a new finding.
+    await review(h, 3, [finding()]);
+    expect(h.findings.rows).toHaveLength(1);
+
+    // Fixed at both: its lines are gone.
+    headSha = await commit(
+      { "src/total.ts": TOTAL.replace("i < items.length; i++", "i <= items.length - 1; i++") },
+      "fix the other copy",
+    );
+    const last = await review(h, 4);
+    expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+    expect(last.posted).toMatchObject({ event: "APPROVE" });
+  });
+
   it("reviews every file afresh after a force-push loses the earlier review's commit", async () => {
     const h = harness();
     await addOther();
@@ -3581,6 +3620,34 @@ describe("later runs", { timeout: 30_000 }, () => {
     headSha = await commit({ "src/total.ts": without }, "drop the return again");
     // Deleted again: it reopens, and the reviewer, reading the file again, raises it again.
     await review(h, 4, [left]);
+    expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+  });
+
+  it("keeps a merged finding's old-side place across runs, so a re-raise there matches it (NIC-1220)", async () => {
+    const h = harness();
+    // The PR deletes "return sum;" from src/total.ts and adds src/sum.ts with one.
+    const without = HEAD_TOTAL.replace("  return sum;\n", "");
+    headSha = await commit({ "src/total.ts": without, "src/sum.ts": HEAD_TOTAL }, "move it");
+    const left = finding({
+      side: "LEFT",
+      line: 6,
+      title: "Return was removed",
+      evidence: "return sum;",
+    });
+    const onSum = finding({ path: "src/sum.ts", line: 6, title: "Return was removed" });
+    await review(h, 1, [left, onSum]);
+    expect(h.findings.rows).toHaveLength(1);
+    expect(h.findings.rows[0]).toMatchObject({
+      path: "src/sum.ts",
+      side: "RIGHT",
+      alsoAt: [{ path: "src/total.ts", line: 6, side: "LEFT" }],
+    });
+
+    // An unrelated push, then the reviewer raises it on the deleted line alone: matched to the
+    // merged finding through its old-side place, not a new one.
+    headSha = await commit({ "src/other.ts": "export const rate = 6;\n" }, "unrelated");
+    await review(h, 2, [left]);
+    expect(h.findings.rows).toHaveLength(1);
     expect(h.findings.rows).toMatchObject([{ status: "open" }]);
   });
 
@@ -5912,10 +5979,15 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
 
   it("checks at most ten findings in one batch, blocking ones first", async () => {
     const { h } = rechecking();
-    const many = [1, 2, 3, 4, 5, 6].flatMap((line) => [
-      finding({ line, severity: "should_fix", title: `Should fix number ${line} here` }),
-      finding({ line, title: `Blocking problem number ${line} here` }),
-    ]);
+    // Twelve different problems, told in different words, so none is merged (NIC-1220).
+    const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
+    const many = [1, 2, 3, 4, 5, 6].flatMap((line) => {
+      const word = words[line - 1] ?? "";
+      return [
+        finding({ line, severity: "should_fix", title: `Fix ${word}`, body: `About ${word}.` }),
+        finding({ line, title: `Block ${word}`, body: `Blocks ${word}.` }),
+      ];
+    });
     await run(h, 1, many);
     expect(h.findings.rows.filter((row) => row.status === "open")).toHaveLength(12);
     await fixElsewhere();

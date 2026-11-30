@@ -312,6 +312,16 @@ export const findings = pgTable(
     blockerDetail: text("blocker_detail"),
     blockerSha: text("blocker_sha"),
     blockerAt: timestamp("blocker_at", { withTimezone: true }),
+    /**
+     * The other places of the same issue (NIC-1220), when the run that raised it merged findings
+     * about one issue into this one: `[{ path, line, start_line?, side }]`, line numbers at
+     * `raised_at_sha`. Its body lists them too. A re-raise at any of them matches this finding,
+     * and its recheck considers them all. Null: one place.
+     */
+    alsoAt:
+      jsonb("also_at").$type<
+        { path: string; line: number; start_line?: number | undefined; side: "LEFT" | "RIGHT" }[]
+      >(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

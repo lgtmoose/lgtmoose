@@ -67,6 +67,11 @@ export interface RecheckTarget {
    * `lockfile`, `vendored`, …): its diff isn't shown, and the prompt says why.
    */
   fileSkipped?: string;
+  /**
+   * The same issue's other places (NIC-1220), when it was merged from several reports: line
+   * numbers when it was raised, like `line`. It is gone only when it's gone at every place.
+   */
+  alsoAt?: { path: string; line: number; startLine?: number; oldSide?: boolean }[];
 }
 
 /**
@@ -147,21 +152,36 @@ Return only a JSON object that matches this JSON Schema, with no other text:
 ${OUTPUT_SCHEMA}
 \`\`\``;
 
+function rangeText(line: number, startLine: number | undefined): string {
+  return startLine === undefined || startLine === line
+    ? `line ${line}`
+    : `lines ${startLine}-${line}`;
+}
+
 function renderTarget(target: RecheckTarget): string {
-  const range =
-    target.startLine === undefined || target.startLine === target.line
-      ? `line ${target.line}`
-      : `lines ${target.startLine}-${target.line}`;
+  const range = rangeText(target.line, target.startLine);
+  // NIC-1220: one issue reported at several places, merged into this finding.
+  const also = (target.alsoAt ?? []).map(
+    (place) =>
+      `also_at: ${place.path} ${rangeText(place.line, place.startLine)}${place.oldSide === true ? " (old side)" : ""}`,
+  );
   const fields = [
     `rule_category: ${target.ruleCategory}`,
     `severity: ${target.severity}`,
     `where: ${target.path} ${range}, when raised at ${target.raisedAtSha}`,
+    ...also,
     `title: ${target.title}`,
     "",
     "body:",
     target.body,
   ].join("\n");
   const parts = [`## Finding ${target.id}`, "", wrapUntrusted("finding", fields)];
+  if (also.length > 0) {
+    parts.push(
+      "",
+      "This is one problem reported at several places: `where` and each `also_at` (line numbers when it was raised). Check every place. It is gone only if it is gone at all of them; if it is still there at any place, it is still there.",
+    );
+  }
   if (target.raisedCommitGone === true) {
     parts.push(
       "",

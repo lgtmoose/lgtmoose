@@ -25,6 +25,7 @@ export {
   type BatchReport,
   type DroppedReport,
   type EarlierFinding,
+  type PostedFinding,
   type FinishOptions,
   type JudgeOutcome,
   type RecheckOutcome,
