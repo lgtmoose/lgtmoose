@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { effectiveCaps, statusLabels } from "@lgtmoose/config";
-import type { Finding, FindingBlocker, ReviewEvent, Verdict } from "@lgtmoose/core";
+import type { Finding, FindingBlocker, FindingPlace, ReviewEvent, Verdict } from "@lgtmoose/core";
 import {
   changedPaths,
   diffCommits,
@@ -1060,7 +1060,11 @@ function toTrack<T extends TrackedRecord>(
     (record) =>
       followAll(record) ||
       (record.side === "RIGHT"
-        ? atHead.has(names.nameAtHead(record.path))
+        ? atHead.has(names.nameAtHead(record.path)) ||
+          // Or one of a merged finding's other places (NIC-1220).
+          (record.alsoAt ?? []).some(
+            (place) => place.side === "RIGHT" && atHead.has(names.nameAtHead(place.path)),
+          )
         : changedBase.has(names.baseNow(record))),
   );
 }
@@ -1243,15 +1247,20 @@ function prPaths(changes: readonly ChangedPath[]): PrPaths {
 
 /**
  * One of our recorded findings as an earlier finding at `place` (its recorded one by default),
- * `followed` there from the commit it was raised at, or not.
+ * `followed` there from the commit it was raised at, or not. A merged finding (NIC-1220) has
+ * its other places followed to this head in `alsoAt`; `startLine`, when given, is the range's
+ * start at `place` (one of those other places, when its own line is gone).
  */
 function recordToEarlier(
   record: TrackedRecord,
   place: LineRef = { path: record.path, line: record.line },
   followed = true,
+  merged: { alsoAt: readonly FindingPlace[]; startLine?: number | undefined } = { alsoAt: [] },
 ): EarlierFinding {
   const shift = place.line - record.line;
-  const startLine = record.startLine === undefined ? undefined : record.startLine + shift;
+  let startLine = record.startLine === undefined ? undefined : record.startLine + shift;
+  // At another of a merged finding's places (NIC-1220): that place's own range.
+  if ("startLine" in merged) startLine = merged.startLine;
   return {
     finding: {
       rule_category: record.ruleCategory,
@@ -1267,6 +1276,7 @@ function recordToEarlier(
     },
     fingerprint: record.fingerprint,
     ...(record.githubCommentId === undefined ? {} : { commentId: record.githubCommentId }),
+    ...(merged.alsoAt.length === 0 ? {} : { alsoAt: merged.alsoAt }),
     ...(followed ? {} : { followed: false }),
   };
 }
@@ -1314,18 +1324,42 @@ async function standing(
   const at = new Map<TrackedRecord, LineRef | undefined>();
   // New-side lines: from the head they were raised at to this head (renames followed).
   const right = followable.filter((record) => record.side === "RIGHT");
+  // A merged finding's other new-side places (NIC-1220), followed with it: where each is now.
+  const othersAt = new Map<TrackedRecord, FindingPlace[]>();
   await pool(
     [...Map.groupBy(right, (record) => record.raisedAtSha)],
     FOLLOW_AT_ONCE,
     async ([sha, group]) => {
+      const others = group.flatMap((record) =>
+        (record.alsoAt ?? [])
+          .filter((place) => place.side === "RIGHT")
+          .map((place) => ({ record, place })),
+      );
       const moved = await trackLines(
         repo,
         sha,
         headSha,
-        refs(group, (record) => record.path),
+        [
+          ...refs(group, (record) => record.path),
+          ...others.map(({ place }) => ({ path: place.path, line: place.line })),
+        ],
         since.get(sha),
       );
       for (const [i, record] of group.entries()) at.set(record, moved[i]);
+      for (const [i, { record, place }] of others.entries()) {
+        const now = moved[group.length + i];
+        if (now === undefined) continue;
+        const start =
+          place.start_line === undefined ? undefined : place.start_line + now.line - place.line;
+        const list = othersAt.get(record) ?? [];
+        list.push({
+          path: now.path,
+          line: now.line,
+          ...(start === undefined || start < 1 ? {} : { start_line: start }),
+          side: "RIGHT",
+        });
+        othersAt.set(record, list);
+      }
     },
   );
   // Old-side lines: from the base the PR had when they were raised to today's merge base, by
@@ -1391,13 +1425,22 @@ async function standing(
     // Not in `at`: it can't be followed exactly, so it doesn't stand.
     let place = at.get(record);
     if (place !== undefined && !isLeft && !atHead.has(place.path)) place = undefined;
+    // A merged finding (NIC-1220) stands while any of its places does: a fix at one place
+    // leaves the issue open at the others, at the first of them.
+    const others = (othersAt.get(record) ?? []).filter((other) => atHead.has(other.path));
+    let merged: Parameters<typeof recordToEarlier>[3] = { alsoAt: others };
+    if (place === undefined && at.has(record) && others.length > 0) {
+      const [first, ...rest] = others as [FindingPlace, ...FindingPlace[]];
+      place = { path: first.path, line: first.line };
+      merged = { alsoAt: rest, startLine: first.start_line };
+    }
     if (place === undefined) {
       if (record.status === "open") outdated.push(record.id);
       continue;
     }
     if (record.status === "outdated") reopened.push(record.id);
     // Followed to its place now.
-    open.push({ ...recordToEarlier(record, place), id: record.id });
+    open.push({ ...recordToEarlier(record, place, true, merged), id: record.id });
   }
   return { open, outdated, reopened };
 }

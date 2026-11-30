@@ -1,6 +1,12 @@
 import type { Carried } from "./job.js";
 import type { Budgets } from "@lgtmoose/config";
-import type { Finding, FindingBlocker, HoldReason, ReviewEvent } from "@lgtmoose/core";
+import type {
+  Finding,
+  FindingBlocker,
+  FindingPlace,
+  HoldReason,
+  ReviewEvent,
+} from "@lgtmoose/core";
 import type { CloneOptions, Repo } from "@lgtmoose/git";
 import type { LearningsForBatch, PullReader, PullTarget } from "@lgtmoose/pipeline";
 import type { Poster, PullRef } from "@lgtmoose/poster";
@@ -141,6 +147,11 @@ export interface FindingRecord {
   blockerSha?: string;
   /** When `blocker` was said, as an ISO time: a fix claim at or after it makes it stale. */
   blockerAt?: string;
+  /**
+   * The other places of the same issue (NIC-1220), at `raisedAtSha` like `line`: a re-raise at
+   * any of them matches this finding, and its recheck considers them all. Left out: one place.
+   */
+  alsoAt?: FindingPlace[];
 }
 
 /** A finding to record, with its inline comment's ID when it was posted inline. */
@@ -152,6 +163,8 @@ export interface FindingToSave {
   basePath?: string;
   /** The learnings in its batch's prompt (NIC-1081). */
   learningIds?: readonly string[];
+  /** Its other places, when it was merged from several (NIC-1220). */
+  alsoAt?: readonly FindingPlace[];
 }
 
 /** `findings` and `finding_events`, for our own findings. */

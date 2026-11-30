@@ -10,6 +10,7 @@ import {
   fingerprint,
   fingerprintParts,
   judgementSchema,
+  mergeSameIssue,
   recheckOutputSchema,
   reviewerOutputSchema,
   severityRank,
@@ -21,6 +22,7 @@ import {
   type Explanation,
   type Finding,
   type FindingBlocker,
+  type FindingPlace,
   type HoldReason,
   type Judgement,
   type Verdict,
@@ -128,8 +130,19 @@ export interface BatchReport {
 
 export interface DroppedReport {
   finding: Finding;
-  /** `duplicate`: already raised on the PR or in this run. `misplaced`: not on a batch file. */
-  reason: "duplicate" | "misplaced";
+  /**
+   * `duplicate`: already raised on the PR or in this run. `misplaced`: not on a batch file.
+   * `merged` (NIC-1220): the same issue as another of this run's findings, which lists its place.
+   */
+  reason: "duplicate" | "misplaced" | "merged";
+}
+
+/** A new finding to record, with its fingerprint and, when merged (NIC-1220), its other places. */
+export interface PostedFinding {
+  finding: Finding;
+  fingerprint: string;
+  /** The other places of the same issue, listed in its body (NIC-1220). Left out: none. */
+  alsoAt?: FindingPlace[];
 }
 
 export interface ReviewReport {
@@ -154,8 +167,11 @@ export interface ReviewReport {
   summary: string;
   /** Whether the run reviewed only what changed since the last review. */
   kind: "full" | "incremental";
-  /** This run's new findings (`inline` and `body`), each with its fingerprint, to record. */
-  posted: { finding: Finding; fingerprint: string }[];
+  /**
+   * This run's new findings (`inline` and `body`), each with its fingerprint, to record. One
+   * merged from several places (NIC-1220) has the others in `alsoAt`.
+   */
+  posted: PostedFinding[];
   /**
    * Earlier findings the reviewer raised again at a higher severity (a duplicate matched to
    * the finding itself): counted at that severity, and to store with it.
@@ -194,6 +210,11 @@ export interface EarlierFinding {
   fingerprint: string;
   /** Its inline review comment's GitHub ID, when it has one: that comment stands for it. */
   commentId?: number;
+  /**
+   * Its other places (NIC-1220), as followed to this head: a re-raise at any of them is matched
+   * to it. Left out: none, or none of them could be followed.
+   */
+  alsoAt?: readonly FindingPlace[];
   /**
    * False when its place at this head isn't known: its line is gone, or it wasn't followed (a
    * closed finding on a file the PR no longer changes). Today's code at its recorded place says
@@ -717,6 +738,10 @@ async function knownFindings(
  * ever match exactly. One that couldn't be followed is known by its stored fingerprint only:
  * the code at its recorded place may be something else now. `storedOf` gets each current
  * fingerprint that differs from the stored one, mapped to the stored one.
+ *
+ * A merged finding (NIC-1220) is also known at each of its other places followed to this head,
+ * under the fingerprint at that place, mapped to its stored one: a re-raise of the same issue at
+ * any of its places matches it instead of opening a new finding.
  */
 async function recordedKnown(
   entries: readonly EarlierFinding[],
@@ -726,14 +751,31 @@ async function recordedKnown(
   const known = await Promise.all(
     entries.map(async (entry): Promise<KnownFinding[]> => {
       if (entry.followed === false) return [{ fingerprint: entry.fingerprint }];
-      const parts = await partsOf(entry.finding);
-      const here = fingerprint(parts);
-      if (here === entry.fingerprint) return [{ fingerprint: here, parts }];
-      storedOf.set(here, entry.fingerprint);
-      return [
-        { fingerprint: entry.fingerprint, parts },
-        { fingerprint: here, parts },
-      ];
+      const at = async (finding: Finding): Promise<KnownFinding[]> => {
+        const parts = await partsOf(finding);
+        const here = fingerprint(parts);
+        if (here === entry.fingerprint) return [{ fingerprint: here, parts }];
+        storedOf.set(here, entry.fingerprint);
+        return [
+          { fingerprint: entry.fingerprint, parts },
+          { fingerprint: here, parts },
+        ];
+      };
+      const places = await Promise.all(
+        (entry.alsoAt ?? []).map((place) => {
+          // The same finding at that place: its own range, not the primary's.
+          const there: Finding = {
+            ...entry.finding,
+            path: place.path,
+            line: place.line,
+            side: place.side,
+          };
+          delete there.start_line;
+          if (place.start_line !== undefined) there.start_line = place.start_line;
+          return at(there);
+        }),
+      );
+      return [...(await at(entry.finding)), ...places.flat()];
     }),
   );
   return known.flat();
@@ -1376,6 +1418,26 @@ export async function finishReview(
   });
   inline.push(...injection.findings);
 
+  // NIC-1220: findings about the same issue, from any batch, merged into one at its most
+  // specific place, which stays inline or in the body as it was placed; the others are listed in
+  // its body and kept as its `alsoAt`.
+  const wasInline = new Set(inline);
+  const merges = mergeSameIssue([...inline, ...body]);
+  const mergedAway = merges.flatMap((entry) => entry.merged);
+  const othersOf = new Map(
+    merges.flatMap((entry) => (entry.merged.length === 0 ? [] : [[entry.finding, entry] as const])),
+  );
+  inline.splice(
+    0,
+    inline.length,
+    ...merges.filter((entry) => wasInline.has(entry.primary)).map((entry) => entry.finding),
+  );
+  body.splice(
+    0,
+    body.length,
+    ...merges.filter((entry) => !wasInline.has(entry.primary)).map((entry) => entry.finding),
+  );
+
   const statuses = batchFileStatuses(prepared, batches);
 
   // Duplicates: anything already raised on the PR, or twice in this run.
@@ -1402,8 +1464,18 @@ export async function finishReview(
   const oursKnown = await recordedKnown(ours, partsOf, storedOf);
   const closedKnown = await recordedKnown(closed, partsOf, storedOf);
   const comments = await knownFindings(prepared.comments, byPath, readLines, [...ours, ...closed]);
+  // A merged one is a duplicate when any of its places is (NIC-1220).
   const candidates = await Promise.all(
-    [...inline, ...body].map(async (finding) => ({ finding, parts: await partsOf(finding) })),
+    [...inline, ...body].map(async (finding) => {
+      const merge = othersOf.get(finding);
+      return {
+        finding,
+        parts: await partsOf(finding),
+        ...(merge === undefined
+          ? {}
+          : { others: await Promise.all(merge.merged.map((other) => partsOf(other))) }),
+      };
+    }),
   );
   const deduped = dedupeFindings(candidates, [...oursKnown, ...closedKnown, ...comments]);
   // Earlier findings stay open until their lines go (outdated) or a person resolves or declines
@@ -1450,7 +1522,10 @@ export async function finishReview(
     }
   }
   const final = (finding: Finding) => raised.get(finding) ?? finding;
-  const posted = deduped.kept.map((entry) => ({ ...entry, finding: final(entry.finding) }));
+  const posted = deduped.kept.map((entry): PostedFinding => {
+    const alsoAt = othersOf.get(entry.finding)?.alsoAt ?? [];
+    return { ...entry, finding: final(entry.finding), ...(alsoAt.length === 0 ? {} : { alsoAt }) };
+  });
   const kept = new Set(deduped.kept.map((entry) => entry.finding));
   const keptOf = (findings: readonly Finding[]) =>
     findings.filter((finding) => kept.has(finding)).map(final);
@@ -1569,6 +1644,7 @@ export async function finishReview(
     body: keptOf(body),
     dropped: [
       ...misplaced.map((finding) => ({ finding, reason: "misplaced" as const })),
+      ...mergedAway.map((finding) => ({ finding, reason: "merged" as const })),
       ...deduped.dropped.map(({ finding }) => ({
         finding,
         reason: "duplicate" as const,
@@ -1603,6 +1679,7 @@ export async function finishReview(
         ...ownOpen,
         ...closed.map((entry) => entry.finding),
         ...deduped.dropped.map((entry) => entry.finding),
+        ...mergedAway,
       ],
     ),
   };

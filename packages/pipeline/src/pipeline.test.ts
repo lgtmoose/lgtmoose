@@ -1573,3 +1573,112 @@ describe("generated files (NIC-1201)", () => {
     ]);
   });
 });
+
+describe("findings about the same issue (NIC-1220)", () => {
+  const SCHEMA = '{\n  "Order": {\n    "status": { "enum": ["open", "paid"] }\n  }\n}\n';
+  const TYPES = 'export interface Order {\n  id: string;\n  status: "open" | "paid";\n}\n';
+  const BODY =
+    "The `status` enum leaves out `archived`, which the API returns for closed orders, so clients reject those responses. Add `archived` to the enum.";
+  // The pilot's generated-file shape: one schema bug, reported on the document and the types.
+  const onSchema = finding({
+    rule_category: "contracts",
+    severity: "should_fix",
+    path: "api/openapi.json",
+    line: 3,
+    title: "Order `status` enum is missing `archived`",
+    body: BODY,
+    evidence: '    "status": { "enum": ["open", "paid"] }',
+  });
+  const onTypes = finding({
+    rule_category: "contracts",
+    severity: "should_fix",
+    path: "src/types.d.ts",
+    line: 3,
+    title: "Order `status` enum is missing `archived`",
+    body: BODY,
+    evidence: '  status: "open" | "paid";',
+  });
+
+  async function setUp() {
+    headSha = await commit({ "api/openapi.json": SCHEMA, "src/types.d.ts": TYPES }, "schema");
+    const repo = await cloneAtSha({
+      url: pathToFileURL(remote).href,
+      dir: await mkdtemp(join(root, "checkout-")),
+      headSha,
+      otherShas: [baseSha],
+    });
+    const prepared = await prepareReview(
+      { github: deps().deps.github, progress: () => {} },
+      OPTIONS.target,
+      repo,
+      pull(),
+    );
+    // Each finding goes to the batch that reviews its file, as the reviewer would return it.
+    const finish = (findings: Finding[], options: Parameters<typeof finishReview>[4] = {}) =>
+      finishReview(
+        repo,
+        prepared,
+        prepared.jobs
+          .filter((job) => job.prompt !== undefined)
+          .map((job) => ({
+            index: job.index,
+            findings: findings.filter((f) => job.files.includes(f.path)),
+            transcriptKeys: [],
+          })),
+        headSha,
+        options,
+      );
+    return { finish };
+  }
+
+  it("posts one bug reported on a file and its generated types once, listing the other place", async () => {
+    const { finish } = await setUp();
+    const report = await finish([onTypes, onSchema]);
+    expect(report.posted).toHaveLength(1);
+    const [posted] = report.posted;
+    // At the source, not the generated file, with the other place kept and listed.
+    expect(posted?.finding.path).toBe("api/openapi.json");
+    expect(posted?.alsoAt).toEqual([{ path: "src/types.d.ts", line: 3, side: "RIGHT" }]);
+    expect(posted?.finding.body).toContain("The same issue is also at:\nsrc/types.d.ts:3");
+    expect([...report.inline, ...report.body]).toHaveLength(1);
+    expect(report.dropped).toEqual([{ finding: onTypes, reason: "merged" }]);
+    expect(report.decision.counts).toMatchObject({ should_fix: 1 });
+  });
+
+  it("keeps two different issues on adjacent lines as two findings", async () => {
+    const { finish } = await setUp();
+    const idType = finding({
+      rule_category: "contracts",
+      severity: "nit",
+      path: "src/types.d.ts",
+      line: 2,
+      title: "`id` should be a branded type",
+      body: "A plain string lets any id be passed as an order id.",
+      evidence: "  id: string;",
+    });
+    const report = await finish([idType, onTypes]);
+    expect(report.posted.map((entry) => entry.finding)).toEqual([idType, onTypes]);
+    expect(report.posted.every((entry) => entry.alsoAt === undefined)).toBe(true);
+  });
+
+  it("keeps the merged finding's fingerprint across runs, and matches a re-raise at another place", async () => {
+    const { finish } = await setUp();
+    const [first] = (await finish([onSchema, onTypes])).posted;
+    if (first === undefined) throw new Error("expected a posted finding");
+    // Raised again in the other order: the same place, the same fingerprint.
+    const [again] = (await finish([onTypes, onSchema])).posted;
+    expect(again?.fingerprint).toBe(first.fingerprint);
+
+    const earlier = [
+      { finding: first.finding, fingerprint: first.fingerprint, alsoAt: first.alsoAt ?? [] },
+    ];
+    // Next run, the reviewer raises it on the generated file only: matched to the merged one.
+    const reraised = await finish([onTypes], { earlier });
+    expect(reraised.posted).toEqual([]);
+    expect(reraised.reraised).toEqual([first.fingerprint]);
+    // Raised at both places again: still the one finding.
+    const both = await finish([onSchema, onTypes], { earlier });
+    expect(both.posted).toEqual([]);
+    expect(both.reraised).toEqual([first.fingerprint]);
+  });
+});

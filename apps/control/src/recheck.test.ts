@@ -10,6 +10,7 @@ import {
   importsOf,
   isRelated,
   namesRelatedFile,
+  placesOf,
   rankRechecks,
   recheckBlockers,
   recheckJob,
@@ -19,6 +20,7 @@ import {
   relativeImports,
   selectRechecks,
   settledFixClaims,
+  verdictCounts,
   type RecheckEntry,
 } from "./recheck.js";
 
@@ -129,6 +131,38 @@ describe("selectRechecks", () => {
     expect(
       selectRechecks(records, ["src/pay/x.ts"], new Map(), 10, raisedAt).map((row) => row.id),
     ).toEqual(["early", "late", "unknown", "fix-early"]);
+  });
+
+  it("takes a merged finding when a change is near any of its places (NIC-1220)", () => {
+    const merged = record({
+      id: "merged",
+      path: "api/openapi.json",
+      alsoAt: [{ path: "packages/client/src/types.d.ts", line: 88, side: "RIGHT" }],
+    });
+    const single = record({ id: "single", path: "api/openapi.json" });
+    const changed = ["packages/client/src/index.ts"];
+    expect(selectRechecks([merged, single], changed, new Map()).map((row) => row.id)).toEqual([
+      "merged",
+    ]);
+    expect(placesOf(merged)).toEqual(["api/openapi.json", "packages/client/src/types.d.ts"]);
+    expect(placesOf(single)).toEqual(["api/openapi.json"]);
+  });
+});
+
+describe("verdictCounts for a merged finding (NIC-1220)", () => {
+  const counts = verdictCounts({
+    mode: "incremental",
+    pathNow: new Map([["f1", "api/openapi.json"]]),
+    outdated: new Set(),
+    reviewed: new Set(["api/openapi.json"]),
+    unreviewed: new Set(["packages/client/src/types.d.ts"]),
+  });
+
+  it("doesn't count a verdict when another of its places changed and wasn't read", () => {
+    const base = entry({ path: "api/openapi.json" });
+    expect(counts(base)).toBe(true);
+    expect(counts({ ...base, alsoIn: ["packages/client/src/types.d.ts"] })).toBe(false);
+    expect(counts({ ...base, alsoIn: ["packages/client/src/other.ts"] })).toBe(true);
   });
 });
 
