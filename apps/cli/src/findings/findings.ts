@@ -16,6 +16,7 @@ import {
   outcomeLabel,
   plainLine,
   runDecisionSchema,
+  runStatusLabel,
   type AgentFinding,
   type AgentRun,
   type RunDecision,
@@ -380,7 +381,9 @@ export const RUNS_HELP = `Usage:
 A pull request's recent review runs, newest first, through the deployment's dashboard API: when
 each ran, the commit, the kind of review, how it ended, what it decided (approve, changes
 requested or comment), the open findings it counted, its cost, and whether it was in shadow
-mode, where nothing is posted to GitHub. A covered, superseded or failed run decided nothing.
+mode, where nothing is posted to GitHub. A covered, superseded, turned away or failed run decided
+nothing. A run its trigger, the wait for CI or a spend cap turned away says which: "turned away:
+waiting for a trigger", "turned away: waiting for CI" or "turned away: spend cap".
 
 Your GitHub token and the access it needs are as for \`${CLI} findings\`: read access to the
 repository, as a member of the org that owns it.
@@ -402,7 +405,8 @@ function runLine(run: AgentRun): string {
     plainLine(run.startedAt ?? run.createdAt),
     run.headSha.slice(0, 7),
     plainLine(run.kind),
-    plainLine(run.status),
+    // A turned-away run says why: "turned away: waiting for CI" (NIC-1221).
+    plainLine(runStatusLabel(run)),
     `${decided}${counts === undefined ? "" : ` (${counts})`}`,
   ]
     .join("  ")

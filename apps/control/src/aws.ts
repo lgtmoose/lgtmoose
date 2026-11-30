@@ -444,7 +444,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
       return newerRunPosted(db, run);
     },
     async failRun(executionArn, error) {
-      // A run that already finished (or was superseded) keeps its status.
+      // A run that already finished (or was superseded or turned away) keeps its status.
       await db
         .update(reviewRuns)
         .set({ status: "failed", error, finishedAt: now() })
@@ -463,6 +463,13 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
       await db
         .update(reviewRuns)
         .set({ status: "superseded", finishedAt: now() })
+        .where(and(eq(reviewRuns.id, runId), inArray(reviewRuns.status, ["queued", "running"])));
+    },
+    async turnAwayRun(runId, reason) {
+      // As `supersedeRun` (NIC-1221): a run that already finished keeps its status.
+      await db
+        .update(reviewRuns)
+        .set({ status: "turned_away", turnedAway: reason, finishedAt: now() })
         .where(and(eq(reviewRuns.id, runId), inArray(reviewRuns.status, ["queued", "running"])));
     },
     async automaticReviews(repo, number) {

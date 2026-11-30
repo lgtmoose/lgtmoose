@@ -547,6 +547,25 @@ describe("drizzleRunStore", () => {
     expect(await runRow(failed.runId)).toMatchObject({ status: "failed" });
   });
 
+  it("turns away only a queued or running run, with its reason (NIC-1221)", async () => {
+    const run = await start("arn:exec:turned-1", 214);
+    await store.turnAwayRun(run.runId, "checks");
+    expect(await runRow(run.runId)).toMatchObject({ status: "turned_away", turnedAway: "checks" });
+    // Finished: kept as it is, as by `supersedeRun` and `failRun`.
+    await store.turnAwayRun(run.runId, "trigger");
+    await store.supersedeRun(run.runId);
+    await store.failRun("arn:exec:turned-1", "States.Timeout");
+    expect(await runRow(run.runId)).toMatchObject({
+      status: "turned_away",
+      turnedAway: "checks",
+      error: null,
+    });
+    const failed = await start("arn:exec:turned-2", 215);
+    await store.failRun("arn:exec:turned-2", "States.TaskFailed");
+    await store.turnAwayRun(failed.runId, "spend_cap");
+    expect(await runRow(failed.runId)).toMatchObject({ status: "failed", turnedAway: null });
+  });
+
   it("fails only an unfinished run of the execution", async () => {
     const run = await start("arn:exec:4", 4);
     await store.failRun("arn:exec:4", "States.TaskFailed");

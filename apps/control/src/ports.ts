@@ -1,6 +1,12 @@
 import type { Carried } from "./job.js";
 import type { Budgets } from "@lgtmoose/config";
-import type { Finding, FindingBlocker, HoldReason, ReviewEvent } from "@lgtmoose/core";
+import type {
+  Finding,
+  FindingBlocker,
+  HoldReason,
+  ReviewEvent,
+  TurnedAwayReason,
+} from "@lgtmoose/core";
 import type { CloneOptions, Repo } from "@lgtmoose/git";
 import type { LearningsForBatch, PullReader, PullTarget } from "@lgtmoose/pipeline";
 import type { Poster, PullRef } from "@lgtmoose/poster";
@@ -316,9 +322,9 @@ export interface RunStore {
   /** Records file versions a posted run reviewed. Recording one twice is a no-op. */
   recordFiles(runId: string, files: readonly FileRecord[]): Promise<void>;
   /**
-   * The PR's runs since its last posted one that didn't post (stopped, superseded or failed),
-   * newest first, at most `limit`, leaving out `exceptRunId`. Their finished batches can be
-   * picked up.
+   * The PR's runs since its last posted one that didn't post (stopped, superseded, turned away
+   * or failed), newest first, at most `limit`, leaving out `exceptRunId`. Their finished batches
+   * can be picked up.
    */
   unpostedRuns(pullRequestId: string, exceptRunId: string, limit: number): Promise<string[]>;
   /**
@@ -385,6 +391,12 @@ export interface RunStore {
   ): Promise<void>;
   /** Marks a queued or running run superseded: a newer head or a close made it moot. */
   supersedeRun(runId: string): Promise<void>;
+  /**
+   * Marks a queued or running run turned away (NIC-1221): its gate said no in the prepare step
+   * (its trigger, the wait for CI or a spend cap), so it reviews nothing, and `reason` says why.
+   * Everything that counts runs treats it as it does a superseded one.
+   */
+  turnAwayRun(runId: string, reason: TurnedAwayReason): Promise<void>;
   /**
    * Records whether the run's post is in shadow mode (NIC-1141), which decides whether its
    * findings were posted. The post step calls it holding its claims, before it writes its review;
