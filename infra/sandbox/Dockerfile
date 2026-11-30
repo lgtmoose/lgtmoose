@@ -67,7 +67,10 @@ FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1
 ARG CLAUDE_CODE_VERSION=2.1.311
 ARG CODEX_VERSION=0.166.0
 
+# The base image can lag Debian's security fixes, so apply what's pending (the image scans
+# fail on HIGH findings that have a fix).
 RUN apt-get update \
+  && apt-get upgrade -y --no-install-recommends \
   && apt-get install -y --no-install-recommends git ca-certificates tini \
   && rm -rf /var/lib/apt/lists/*
 
