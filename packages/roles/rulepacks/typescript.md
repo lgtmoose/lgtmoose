@@ -3,6 +3,7 @@ id: typescript
 title: TypeScript
 description: Rules for TypeScript and JavaScript code.
 rules:
+  # NIC-1218: the body says a ! in a test isn't an unsafe cast.
   - id: unsafe-cast
     category: correctness
     severity: should_fix
@@ -52,3 +53,5 @@ rules:
     example: |
       new Date(2026, 11, 1); // December, not November
 ---
+
+In a test, unsafe-cast doesn't apply to a ! or a cast on a value the test itself looks up or sets up. If the value is missing the test throws, and a thrown error fails the test.

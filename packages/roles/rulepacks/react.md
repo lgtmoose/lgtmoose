@@ -53,3 +53,5 @@ rules:
     example: |
       const key = process.env.NEXT_PUBLIC_STRIPE_SECRET_KEY;
 ---
+
+In tests, act() runs a synchronous callback and applies its updates before it returns, so act(() => { … }) with a synchronous callback needs no await and gives no warning, in React 18 and 19. Only act with an async callback must be awaited.
