@@ -222,6 +222,56 @@ describe("lgtmoose runs <repo>#<pr> (NIC-1145)", () => {
     ]);
   });
 
+  it("says why a turned-away run never reviewed, and tells it from a superseded one (NIC-1221)", async () => {
+    const quiet = {
+      ...RUN,
+      decision: undefined,
+      blocking: undefined,
+      shouldFix: undefined,
+      nits: undefined,
+      shadow: undefined,
+      costUsd: undefined,
+    };
+    const runs = [
+      {
+        ...quiet,
+        id: "11111111-1111-4222-8333-444455556666",
+        status: "turned_away",
+        turnedAway: "trigger",
+      },
+      {
+        ...quiet,
+        id: "22222222-1111-4222-8333-444455556666",
+        status: "turned_away",
+        turnedAway: "checks",
+      },
+      {
+        ...quiet,
+        id: "33333333-1111-4222-8333-444455556666",
+        status: "turned_away",
+        turnedAway: "spend_cap",
+      },
+      // A reason from a newer version: the run is still listed.
+      {
+        ...quiet,
+        id: "44444444-1111-4222-8333-444455556666",
+        status: "turned_away",
+        turnedAway: "new",
+      },
+      { ...quiet, id: "55555555-1111-4222-8333-444455556666", status: "superseded" },
+    ];
+    const { deps: d } = deps({ reply: { body: { runs } } });
+    const result = await run(["runs", "acme/app#232"], { findingsDeps: async () => d });
+    expect(result.stdout.split("\n")).toEqual([
+      "2026-11-23T09:54:00.000Z  abc1234  incremental  turned away: waiting for a trigger  —  run 11111111",
+      "2026-11-23T09:54:00.000Z  abc1234  incremental  turned away: waiting for CI  —  run 22222222",
+      "2026-11-23T09:54:00.000Z  abc1234  incremental  turned away: spend cap  —  run 33333333",
+      "2026-11-23T09:54:00.000Z  abc1234  incremental  turned away  —  run 44444444",
+      "2026-11-23T09:54:00.000Z  abc1234  incremental  superseded  —  run 55555555",
+      "",
+    ]);
+  });
+
   it("passes on a refusal, and says what it needs", async () => {
     const { deps: refused } = deps({
       reply: { status: 404, body: { error: "no such repository" } },

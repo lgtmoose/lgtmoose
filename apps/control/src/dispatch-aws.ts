@@ -227,6 +227,7 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
       // an execution still RUNNING with a failed run is only ending. A running run once it's
       // planned: reviewing code (an empty plan still is), or only judging replies and answering
       // explains. One still preparing may yet be turned away by its trigger: it doesn't count.
+      // A turned-away run (NIC-1221) is waiting, as a superseded one: it reviews nothing.
       if (row.status !== "running" || row.reviewsCode === null) return "waiting";
       return row.reviewsCode ? "reviewing" : "conversation";
     },

@@ -105,6 +105,7 @@ function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSessio
         headSha: "a".repeat(40),
         kind: "first",
         status: "succeeded",
+        turnedAway: undefined,
         costUsd: 0.5,
         filesDone: 1,
         filesTotal: 1,

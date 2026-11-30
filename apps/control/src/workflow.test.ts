@@ -146,6 +146,8 @@ function pull(sha = headSha): PullRequest {
 
 interface Run extends RunRecord {
   status: string;
+  /** Why a turned-away run never reviewed (NIC-1221). */
+  turnedAway?: string;
   executionArn: string;
   filesTotal?: number;
   kind?: string;
@@ -329,6 +331,11 @@ function memoryRuns(): RunStore & {
     async supersedeRun(runId) {
       const run = runs.get(runId);
       if (run?.status === "running") run.status = "superseded";
+    },
+    async turnAwayRun(runId, reason) {
+      const run = runs.get(runId);
+      if (run?.status === "running")
+        Object.assign(run, { status: "turned_away", turnedAway: reason });
     },
   };
 }
@@ -874,7 +881,9 @@ describe("prepare", () => {
     const result = await prepare(h.deps, { ...JOB, headSha: baseSha }, EXECUTION, SETTINGS);
 
     expect(result).toEqual({ runId: RUN_ID, superseded: true, batches: [] });
+    // Stopped by something newer: superseded, with no turned-away reason (NIC-1221).
     expect(h.runs.runs.get(RUN_ID)?.status).toBe("superseded");
+    expect(h.runs.runs.get(RUN_ID)?.turnedAway).toBeUndefined();
     expect(h.objects.size).toBe(0);
   });
 
@@ -887,7 +896,11 @@ describe("prepare", () => {
       const result = await prepare(h.deps, push, EXECUTION, SETTINGS);
 
       expect(result).toEqual({ runId: RUN_ID, superseded: true, batches: [] });
-      expect(h.runs.runs.get(RUN_ID)?.status).toBe("superseded");
+      // Turned away by its trigger, not superseded: nothing newer stopped it (NIC-1221).
+      expect(h.runs.runs.get(RUN_ID)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "trigger",
+      });
       expect(h.clones.count).toBe(0);
       // The config is read at the base: the PR can't change its own trigger.
       expect(h.fileReads).toEqual([`${baseSha}:.lgtmoose.yaml`]);
@@ -943,6 +956,11 @@ describe("prepare", () => {
         const h = harness({ config: LABEL_CONFIG, labels: ["lgtmoose:review", "bug"] });
         expect(await prepare(h.deps, job, EXECUTION, SETTINGS)).toMatchObject({
           superseded: true,
+        });
+        // Its event isn't a trigger at all (NIC-1221).
+        expect(h.runs.runs.get(RUN_ID)).toMatchObject({
+          status: "turned_away",
+          turnedAway: "not_a_trigger",
         });
         expect(h.clones.count).toBe(0);
         expect([...h.objects.keys()]).toEqual([]);
@@ -1026,6 +1044,11 @@ describe("prepare", () => {
         const h = reviewedBefore();
         expect(await prepare(h.deps, push, EXECUTION, SETTINGS)).toMatchObject({
           superseded: true,
+        });
+        // Waiting for a trigger, not superseded (NIC-1221).
+        expect(h.runs.runs.get(RUN_ID)).toMatchObject({
+          status: "turned_away",
+          turnedAway: "trigger",
         });
         expect(h.clones.count).toBe(0);
       });
@@ -1153,6 +1176,8 @@ describe("waiting for CI (NIC-1078)", () => {
       superseded: true,
       batches: [],
     });
+    // Waiting for CI, not superseded (NIC-1221).
+    expect(h.runs.runs.get(RUN_ID)).toMatchObject({ status: "turned_away", turnedAway: "checks" });
     expect(h.clones.count).toBe(0);
     expect(waits.row).toMatchObject({ headSha, state: "pending" });
     const [check] = shadowRecords(h.objects, "check-run");
@@ -1320,6 +1345,11 @@ describe("waiting for CI (NIC-1078)", () => {
     expect(
       await prepare(h.deps, { ...push, kind: "pr_checks" }, EXECUTION, SETTINGS),
     ).toMatchObject({ superseded: true });
+    // A check on a PR that isn't one to review is no trigger (NIC-1221).
+    expect(h.runs.runs.get(RUN_ID)).toMatchObject({
+      status: "turned_away",
+      turnedAway: "not_a_trigger",
+    });
     expect(h.clones.count).toBe(0);
   });
 });
@@ -4461,7 +4491,11 @@ describe("spend caps (NIC-1079)", () => {
     const spend = memorySpend({ monthUsd: 100 }, "monthly");
     h.deps.spend = { store: spend.store, budgets: budgets({ monthlyUsd: 100 }) };
     expect(await prepare(h.deps, JOB, EXECUTION, SETTINGS)).toMatchObject({ superseded: true });
-    expect(h.runs.runs.get(RUN_ID)?.status).toBe("superseded");
+    // Held by the cap, not superseded (NIC-1221).
+    expect(h.runs.runs.get(RUN_ID)).toMatchObject({
+      status: "turned_away",
+      turnedAway: "spend_cap",
+    });
     // Before the clone: no checkout was written.
     expect(h.files.size).toBe(0);
   });

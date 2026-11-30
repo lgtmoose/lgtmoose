@@ -280,6 +280,36 @@ describe("drizzleDashboardStore", () => {
     expect((await store.recentRuns(["acme/secret"], 10))[0]?.providers).toEqual(["gemini"]);
   });
 
+  it("lists why a turned-away run never reviewed, and only a reason it knows (NIC-1221)", async () => {
+    const pr = await pullRequest("Acme/Gated", 4);
+    for (const [headChar, turnedAway] of [
+      ["a", "checks"],
+      ["b", "trigger"],
+      ["c", "made-up"],
+    ] as const) {
+      await db.insert(reviewRuns).values({
+        pullRequestId: pr,
+        headSha: headChar.repeat(40),
+        kind: "incremental",
+        status: "turned_away",
+        turnedAway,
+      });
+    }
+    const runs = await store.recentRuns(["acme/gated"], 10, 4);
+    expect(
+      runs
+        .map((run) => [run.headSha[0], run.status, run.turnedAway])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ["a", "turned_away", "checks"],
+      ["b", "turned_away", "trigger"],
+      ["c", "turned_away", undefined],
+    ]);
+    // Turned away decides nothing.
+    expect(runs.every((run) => run.decision === undefined)).toBe(true);
+    expect(await store.latestDecision("acme/gated", 4)).toBe("none");
+  });
+
   it("adds up provider usage and limit hits in scope since a date", async () => {
     const since = new Date("2000-01-01T00:00:00Z");
     const use = await store.providerUse(["acme/api"], since);

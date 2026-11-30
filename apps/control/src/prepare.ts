@@ -139,7 +139,10 @@ interface LegacyManifest {
 /** What the prepare step hands the state machine: the run and the batches to map over. */
 export interface PrepareOutput {
   runId: string;
-  /** True when the PR's head moved on before the run started; nothing else runs then. */
+  /**
+   * True when nothing else runs: the PR's head moved on before the run started (superseded), or
+   * its gate turned it away (NIC-1221). The workflow's name for both, kept for running executions.
+   */
   superseded: boolean;
   /** The batches with a prompt, for the map state. Moved-only batches aren't listed. */
   batches: { index: number }[];
@@ -454,7 +457,7 @@ export async function commandHandle(
  * before anything is cloned:
  *
  * - `review`: the usual run. With `review.label_once`, the label comes off as it starts.
- * - `skip`: nothing, ended like a superseded run. One that waits for a trigger says so in its
+ * - `skip`: nothing, the run turned away (NIC-1221). One that waits for a trigger says so in its
  *   check run; one that isn't a trigger at all (a label that isn't the review label) posts
  *   nothing.
  * - `conversation`: a run for replies or `explain` while the code waits for a trigger. It judges
@@ -485,7 +488,8 @@ async function triggered(
     job.kind === "pr_checks" &&
     (pr.state !== "open" || pr.draft === true || (pr.labels ?? []).includes(SKIP_LABEL))
   ) {
-    await deps.runs.supersedeRun(runId);
+    // Turned away, not superseded: nothing newer stopped it (NIC-1221).
+    await deps.runs.turnAwayRun(runId, "not_a_trigger");
     deps.log("not triggered", { runId, reason: "the PR isn't one to review" });
     return { mode: "skip" };
   }
@@ -556,7 +560,14 @@ async function triggered(
   // can't review: as a conversation-only run, which reviews no code and moves nothing.
   const answers = conversation || queued.answersConversation === true;
   const waitMode = answers ? "conversation" : "skip";
-  if (!answers) await deps.runs.supersedeRun(runId);
+  // Turned away by its gate, not superseded (NIC-1221): waiting for CI, waiting for a trigger,
+  // or an event that isn't one.
+  if (!answers) {
+    await deps.runs.turnAwayRun(
+      runId,
+      gate.review ? "checks" : gate.waiting ? "trigger" : "not_a_trigger",
+    );
+  }
   if (gate.review) {
     // Waits for CI: `waitForChecks` posted its check run when it had something new to say.
     deps.log("not triggered", { runId, reason: "waiting for CI", conversation });
@@ -762,7 +773,7 @@ export async function prepare(
       probe.cap !== undefined &&
       (await quietlyCapped(deps.spend.store, run, job.requested, pr.headSha, probe.cap))
     ) {
-      await deps.runs.supersedeRun(run.runId);
+      await deps.runs.turnAwayRun(run.runId, "spend_cap");
       deps.log("spend capped, nothing new to post", { runId: run.runId, cap: probe.cap.kind });
       return { runId: run.runId, superseded: true, batches: [] };
     }
@@ -1059,7 +1070,7 @@ export async function prepare(
         notRunBatches === wanted.filter((batch) => batch.kind !== "recheck").length &&
         (await quietlyCapped(deps.spend.store, run, job.requested, pr.headSha, cap))
       ) {
-        await deps.runs.supersedeRun(run.runId);
+        await deps.runs.turnAwayRun(run.runId, "spend_cap");
         deps.log("spend capped, nothing new to post", { runId: run.runId, cap: cap.kind });
         return { runId: run.runId, superseded: true, batches: [] };
       }
