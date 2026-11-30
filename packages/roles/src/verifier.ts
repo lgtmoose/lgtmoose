@@ -13,6 +13,7 @@ import {
   renderConventions,
   renderPullRequest,
   renderRulePacks,
+  TEST_FINDING_SEVERITY,
   type PullRequestComment,
   type PullRequestInfo,
 } from "./reviewer.js";
@@ -85,7 +86,7 @@ For each finding:
 2. Look for what would make it wrong: an earlier check or guard, validation in a caller, a type that rules the case out, a test that covers it, config that sets it, or code elsewhere in the repository that already handles it. Open the files you need.
 3. Check that the problem can actually happen: name the input or path that triggers it. A problem that needs something impossible is not real.
 4. Confirm only when you found concrete evidence that it is real and you can say where. If you can't show it, or the evidence is mixed, reject it. Don't confirm because the finding sounds plausible.
-5. If it's real but the severity is wrong, give the right one in adjusted_severity. blocking: merging would break something (wrong results, crashes, data loss, a security hole, a broken build or deploy). should_fix: a real problem that isn't immediately breaking. nit: a small, optional improvement a rule pack or convention file asks for.
+5. If it's real but the severity is wrong, give the right one in adjusted_severity. blocking: merging would break something (wrong results, crashes, data loss, a security hole, a broken build or deploy). should_fix: a real problem that isn't immediately breaking. nit: a small, optional improvement a rule pack or convention file asks for. ${TEST_FINDING_SEVERITY}
 
 Give a verdict for every finding in this prompt, using its id. The reason states the evidence in a few plain sentences, naming files and lines.
 

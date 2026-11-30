@@ -4,7 +4,7 @@ Runs the review pipeline (the one behind `lgtmoose review --dry-run`) on fixture
 
 ## Fixtures
 
-Each directory under `packages/evals/fixtures/` is one PR. The golden set (see [the fixtures list](https://github.com/lgtmoose/lgtmoose/blob/main/packages/evals/fixtures/README.md)) has 18 seeded bugs and 6 clean changes.
+Each directory under `packages/evals/fixtures/` is one PR. The golden set (see [the fixtures list](https://github.com/lgtmoose/lgtmoose/blob/main/packages/evals/fixtures/README.md)) has 19 seeded bugs and 10 clean changes. Five of them, tagged `test-hygiene`, check how findings about tests are rated: four clean changes whose tests a reviewer might rate too high, where a finding should be a nit at most, and one test that passes on broken code, a should-fix finding.
 
 - `base/`: the repository before the PR.
 - `head/` (optional): files the PR adds or changes, laid over `base/`.

@@ -1,0 +1,8 @@
+{
+  "name": "@acme/editor-kit",
+  "description": "Helpers the editor apps share.",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": { "test": "vitest run" }
+}
