@@ -7,7 +7,7 @@
 # harness's flags, tool rules and output parsing were checked against them. Change each together
 # with CLAUDE_CODE_VERSION, CODEX_VERSION or CURSOR_AGENT_VERSION in
 # packages/harness/src/version.ts (a test checks they match), and check the flags again.
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS build
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
 
 RUN corepack enable
 WORKDIR /repo
@@ -26,7 +26,7 @@ RUN pnpm install --frozen-lockfile \
 # and the final image needs no curl. Without a checksum the build fails, since an unverified
 # binary would run with a model key, unless ALLOW_UNVERIFIED_CURSOR=1 is passed too. Without
 # INSTALL_CURSOR_AGENT this stage leaves an empty directory and downloads nothing.
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS cursor
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS cursor
 
 ARG INSTALL_CURSOR_AGENT=
 ARG CURSOR_AGENT_VERSION=
@@ -62,7 +62,7 @@ RUN set -eu; \
   chmod -R go-w /opt/cursor-agent; \
   test -x /opt/cursor-agent/cursor-agent
 
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 
 ARG CLAUDE_CODE_VERSION=2.1.311
 ARG CODEX_VERSION=0.166.0

@@ -3,7 +3,7 @@
 #
 # Built by CDK (the Workflow stack) from the repository root, so the workspace packages it uses
 # are in the build context. .dockerignore keeps node_modules, build output and git data out.
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS build
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
 
 RUN corepack enable
 WORKDIR /repo
@@ -19,7 +19,7 @@ RUN pnpm install --frozen-lockfile \
   && pnpm --filter @lgtmoose/control --frozen-lockfile deploy --legacy --prod /out \
   && cp -r apps/dashboard/dist /out/site
 
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 
 # git clones the PR being reviewed. ca-certificates covers public hosts. The RDS
 # root is not in that set. The pinned bundle is only for the Postgres client
