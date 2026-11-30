@@ -1,6 +1,11 @@
 import { join } from "node:path";
 import { effectiveCaps, parseRepoConfigYaml, tierPrices, type Tier } from "@lgtmoose/config";
-import { SKIP_LABEL, findingSchema, type FindingBlocker } from "@lgtmoose/core";
+import {
+  SKIP_LABEL,
+  findingSchema,
+  type FindingBlocker,
+  type TurnedAwayReason,
+} from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import {
   batchInputSchema,
@@ -563,10 +568,10 @@ async function triggered(
   // Turned away by its gate, not superseded (NIC-1221): waiting for CI, waiting for a trigger,
   // or an event that isn't one.
   if (!answers) {
-    await deps.runs.turnAwayRun(
-      runId,
-      gate.review ? "checks" : gate.waiting ? "trigger" : "not_a_trigger",
-    );
+    let reason: TurnedAwayReason = "not_a_trigger";
+    if (gate.review) reason = "checks";
+    else if (gate.waiting) reason = "trigger";
+    await deps.runs.turnAwayRun(runId, reason);
   }
   if (gate.review) {
     // Waits for CI: `waitForChecks` posted its check run when it had something new to say.
