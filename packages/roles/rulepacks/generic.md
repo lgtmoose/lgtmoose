@@ -144,7 +144,7 @@ rules:
   - id: test-cannot-fail
     category: tests
     severity: should_fix
-    rule: A test that cannot fail, such as one with no assertions, one that asserts on the mock itself, or one that is skipped.
+    rule: A test that cannot fail, such as one with no assertions, one that asserts on the mock itself, one that is skipped, or one whose assertion runs only in a callback the test doesn't wait for.
     example: |
       it("refunds", async () => { await refund(order); });
   - id: test-matches-bug
@@ -153,6 +153,13 @@ rules:
     rule: A test changed to match a bug instead of the intended behaviour.
     example: |
       expect(total([1, 2])).toBe(4); // was 3
+  # NIC-1218: how a test is written is a nit unless the test could pass on broken code.
+  - id: test-style
+    category: tests
+    severity: nit
+    rule: How a test is written, when it would still fail if the code under test were wrong, such as its structure or names, assertion style, waits, non-null assertions, setup and teardown, or a request to cover more cases of behaviour it already tests.
+    example: |
+      it("creates, lists and deletes notes", async () => { … }); // could be three it blocks
   - id: flaky-test
     category: tests
     severity: should_fix
@@ -202,3 +209,9 @@ Report a finding only when the diff breaks one of these rules, or a rule in anot
 Report a security problem under `authz` or `secrets` instead of `security` when one of them fits better.
 
 For the wiring rules, read the files around the change to check that new code is connected to the rest of the system.
+
+A tests finding is should_fix or blocking only when the test could pass while the code under test is wrong, and the finding says how: what wrong behaviour would still pass. Everything else about how a test is written is test-style, a nit at most. A missing test for new behaviour is missing-test.
+
+An exception thrown in a test fails it. A non-null assertion, a cast or an index that throws when a value is missing fails the test as surely as an expect does, so it is not a reason to report the test.
+
+A suggested fix must never weaken what the test checks. Don't suggest a looser assertion, a fixed delay in place of a controlled clock or a wait for a condition, or dropping a case.

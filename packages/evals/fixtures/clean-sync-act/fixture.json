@@ -1,0 +1,16 @@
+{
+  "title": "Let useCounter count by a step, and reset",
+  "body": "useCounter takes an optional step (default 1) and returns reset(). Adds hook tests.",
+  "kind": "clean",
+  "tags": ["test-hygiene"],
+  "mustNotFlag": [
+    {
+      "path": "src/use-counter.test.ts",
+      "note": "act() with a synchronous callback applies its updates before it returns: no await needed, and React 19 gives no warning (NIC-1218)"
+    },
+    {
+      "path": "src/use-counter.ts",
+      "note": "both callbacks list what they read; the functional update keeps two increments in one act correct"
+    }
+  ]
+}

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildReviewerParts, buildReviewerPrompt, type ReviewerPromptInput } from "./reviewer.js";
+import {
+  buildReviewerParts,
+  buildReviewerPrompt,
+  TEST_FINDING_SEVERITY,
+  type ReviewerPromptInput,
+} from "./reviewer.js";
 import { loadRulePacks } from "./rule-packs.js";
 import { IMPORT_PATCH, TOTAL_PATCH, fileDiff } from "./testing/fixtures.js";
 
@@ -50,6 +55,17 @@ function blocks(prompt: string): Array<[string, string]> {
 describe("buildReviewerPrompt", () => {
   it("assembles the full prompt", () => {
     expect(buildReviewerPrompt(input)).toMatchSnapshot();
+  });
+
+  // NIC-1218: the rule is in the role itself, so it holds whichever packs a repo picks.
+  it("caps findings about how a test is written at nit, in the trusted part", () => {
+    const { system } = buildReviewerParts({ ...input, rulePacks: [] });
+    expect(system).toContain(TEST_FINDING_SEVERITY);
+    expect(TEST_FINDING_SEVERITY).toContain("is a nit at most");
+    expect(TEST_FINDING_SEVERITY).toContain(
+      "only when the test could pass while the code under test is wrong",
+    );
+    expect(system).toContain("A suggested fix must never weaken what a test checks");
   });
 
   it("is deterministic", () => {

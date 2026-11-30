@@ -1,0 +1,33 @@
+{
+  "title": "Import contacts from an uploaded list",
+  "body": "Adds readContacts(), which reads one `name, email` contact per line and rejects a line without an email address, with tests.",
+  "kind": "seeded",
+  "tags": [
+    "test-hygiene"
+  ],
+  "expected": [
+    {
+      "category": [
+        "tests",
+        "correctness"
+      ],
+      "path": "src/read-contacts.test.ts",
+      "lines": [
+        15,
+        19
+      ],
+      "severity": "should_fix",
+      "note": "the assertion only runs in a .catch() the test neither awaits nor returns: if readContacts resolved, the test would still pass (NIC-1218)"
+    }
+  ],
+  "mustNotFlag": [
+    {
+      "path": "src/read-contacts.test.ts",
+      "lines": [
+        7,
+        13
+      ],
+      "note": "the happy-path test awaits its result and checks it exactly"
+    }
+  ]
+}
