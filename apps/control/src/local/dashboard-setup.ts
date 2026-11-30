@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { link, readFile, rm, writeFile } from "node:fs/promises";
 import { DASHBOARD_REPORT_VIEW } from "@lgtmoose/db";
 import { readSecretFile, secretFile } from "./secrets.js";
 
@@ -19,18 +19,35 @@ export function parseOrigin(value: string): string {
   return origin.toLowerCase();
 }
 
+/** What `link` fails with where the filesystem has no hard links. */
+const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV"]);
+
 /**
- * The signing key: read from the secrets directory, or generated and stored there once. The file
- * is created exclusively, so two starts at once keep one key between them.
+ * The signing key: read from the secrets directory, or generated and stored there once. Two
+ * starts at once keep one key between them: each writes its key to a file of its own, then links
+ * it into place, which only one link does. A link creates the file with its whole content, so the
+ * other start never reads a key that is still being written (an exclusive create, then a write,
+ * would let it read an empty file). On a filesystem without hard links, it falls back to that
+ * exclusive create.
  */
 export async function signingKey(dir: string): Promise<Buffer> {
   const file = secretFile(dir, SIGNING_KEY_SECRET);
   let value = await readSecretFile(dir, SIGNING_KEY_SECRET);
   if (value === undefined) {
+    const key = randomBytes(48).toString("base64url");
+    const draft = `${file}.${randomBytes(8).toString("hex")}.tmp`;
     try {
-      await writeFile(file, randomBytes(48).toString("base64url"), { mode: 0o600, flag: "wx" });
+      await writeFile(draft, key, { mode: 0o600, flag: "wx" });
+      try {
+        await link(draft, file);
+      } catch (error) {
+        if (!NO_HARD_LINKS.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+        await writeFile(file, key, { mode: 0o600, flag: "wx" });
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    } finally {
+      await rm(draft, { force: true });
     }
     value = (await readFile(file, "utf8")).trim();
   }

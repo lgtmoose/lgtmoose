@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -236,6 +236,20 @@ describe("the dashboard's settings", () => {
       expect((await stat(file)).mode & 0o777).toBe(0o600);
     } finally {
       await rm(secrets, { recursive: true, force: true });
+    }
+  });
+
+  // Many starts at once all read the one key, never a file still being written.
+  it("gives every concurrent start the same whole key", async () => {
+    for (let round = 0; round < 20; round++) {
+      const secrets = await mkdtemp(join(tmpdir(), "lgtmoose-dashboard-secrets-"));
+      try {
+        const keys = await Promise.all(Array.from({ length: 8 }, () => signingKey(secrets)));
+        for (const key of keys) expect(key.equals(keys[0] as Buffer)).toBe(true);
+        expect((await readdir(secrets)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+      } finally {
+        await rm(secrets, { recursive: true, force: true });
+      }
     }
   });
 
