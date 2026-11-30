@@ -11,10 +11,12 @@ import {
   MAX_DECLINE_REASON,
   readBlocker,
   runOutcomes,
+  TURNED_AWAY_REASONS,
   type FindingBlocker,
   type RunDecision,
   type RunHold,
   type RunOutcome,
+  type TurnedAwayReason,
 } from "@lgtmoose/core";
 import { redactSensitive } from "@lgtmoose/learnings";
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
@@ -151,6 +153,8 @@ export interface RunSummary {
   headSha: string;
   kind: string;
   status: string;
+  /** Why a `turned_away` run never reviewed (NIC-1221); undefined for any other run. */
+  turnedAway: TurnedAwayReason | undefined;
   costUsd: number | undefined;
   filesDone: number;
   filesTotal: number | undefined;
@@ -161,7 +165,7 @@ export interface RunSummary {
   createdAt: string;
   /**
    * What it decided, and the open findings it counted (NIC-1145). Undefined for a run that
-   * recorded no decision: covered, superseded, failed, or older than the column.
+   * recorded no decision: covered, superseded, turned away, failed, or older than the column.
    */
   decision: RunOutcome | undefined;
   blocking: number | undefined;
@@ -505,6 +509,7 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
           headSha: reviewRuns.headSha,
           kind: reviewRuns.kind,
           status: reviewRuns.status,
+          turnedAway: reviewRuns.turnedAway,
           costUsd: reviewRuns.costUsd,
           filesDone: reviewRuns.filesDone,
           filesTotal: reviewRuns.filesTotal,
@@ -548,6 +553,8 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         headSha: row.headSha,
         kind: row.kind,
         status: row.status,
+        // Only a reason we know: anything else reads as none, as a decision we can't read does.
+        turnedAway: TURNED_AWAY_REASONS.find((reason) => reason === row.turnedAway),
         costUsd: row.costUsd === null ? undefined : Number(row.costUsd),
         filesDone: row.filesDone,
         filesTotal: row.filesTotal ?? undefined,

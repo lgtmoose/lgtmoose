@@ -260,7 +260,7 @@ export interface DispatchStore {
    * plan still is), or finished having reviewed it (succeeded or covered). `conversation`:
    * planned only to judge replies and answer explains, reviewing no code. `waiting`: anything
    * else: still queued, not recorded yet or preparing (its trigger may yet turn it away), or
-   * superseded or failed (it reviews nothing).
+   * superseded, turned away (NIC-1221) or failed (it reviews nothing).
    */
   runState(executionArn: string): Promise<RunState>;
   /** Marks the execution's run superseded, if it has one that hasn't finished. */

@@ -41,7 +41,7 @@ async function run(
   number: number,
   executionArn: string,
   headSha: string,
-  status: "running" | "succeeded" | "covered" | "superseded",
+  status: "running" | "succeeded" | "covered" | "superseded" | "turned_away",
 ) {
   const [pull] = await db
     .insert(pullRequests)
@@ -200,6 +200,9 @@ describe("drizzleDispatchStore", () => {
     // Its post done, a conversation-only run ends superseded: it reviews nothing.
     await run(92, "arn:u3", "h1", "superseded");
     expect(await store.runState("arn:u3")).toBe("waiting");
+    // Turned away by its gate (NIC-1221): waiting, as a superseded run is.
+    await run(93, "arn:u4", "h1", "turned_away");
+    expect(await store.runState("arn:u4")).toBe("waiting");
   });
 
   it("lists a PR's executions until they're marked stopped; recording twice is a no-op", async () => {

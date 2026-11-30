@@ -97,6 +97,34 @@ export function outcomeLabel(decision: RunOutcome, shadow: boolean): string {
 }
 
 /**
+ * Why a run never reviewed because its gate said no (NIC-1221), with the status `turned_away`:
+ * it waits for a trigger, its event doesn't start reviews, it waits for CI, or a spend cap.
+ */
+export const TURNED_AWAY_REASONS = ["trigger", "not_a_trigger", "checks", "spend_cap"] as const;
+export type TurnedAwayReason = (typeof TURNED_AWAY_REASONS)[number];
+
+const TURNED_AWAY_WORDS: Record<TurnedAwayReason, string> = {
+  trigger: "waiting for a trigger",
+  not_a_trigger: "not a review trigger",
+  checks: "waiting for CI",
+  spend_cap: "spend cap",
+};
+
+const isTurnedAwayReason = (value: string | undefined): value is TurnedAwayReason =>
+  (TURNED_AWAY_REASONS as readonly (string | undefined)[]).includes(value);
+
+/**
+ * A run's status in words, as the dashboard and `lgtmoose runs` show it: a turned-away run says
+ * why, "turned away: waiting for CI" (NIC-1221). Any other status is shown as stored.
+ */
+export function runStatusLabel(run: { status: string; turnedAway?: string | undefined }): string {
+  if (run.status !== "turned_away") return run.status;
+  return isTurnedAwayReason(run.turnedAway)
+    ? `turned away: ${TURNED_AWAY_WORDS[run.turnedAway]}`
+    : "turned away";
+}
+
+/**
  * The open findings a decision counted: "1 blocking · 2 should-fix · 0 nits". Undefined when they
  * weren't kept (a run from before they were).
  */

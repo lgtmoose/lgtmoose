@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { AgentFinding, RunDecision } from "./agent-markdown.js";
+import { TURNED_AWAY_REASONS, type AgentFinding, type RunDecision } from "./agent-markdown.js";
 import { BLOCKER_REASONS } from "./finding-blocker.js";
 
 /**
@@ -24,8 +24,11 @@ export {
   decisionLine,
   outcomeLabel,
   plainLine,
+  runStatusLabel,
+  TURNED_AWAY_REASONS,
   type AgentFinding,
   type RunDecision,
+  type TurnedAwayReason,
   type RunHold,
   type RunOutcome,
 } from "./agent-markdown.js";
@@ -137,6 +140,11 @@ export const agentRunSchema = z.object({
   headSha: commitSha,
   kind: z.string(),
   status: z.string(),
+  /**
+   * Why a `turned_away` run never reviewed (NIC-1221). A reason this version doesn't know is
+   * dropped, not the run: its status still says it was turned away.
+   */
+  turnedAway: z.enum(TURNED_AWAY_REASONS).optional().catch(undefined),
   /** What it decided; absent for a run that recorded no decision (covered, failed, older). */
   decision: z.enum(runOutcomes).optional(),
   blocking: count.optional(),
@@ -145,7 +153,7 @@ export const agentRunSchema = z.object({
   /** In shadow mode; absent for a run that decided nothing, whose mode may not be its own. */
   shadow: z.boolean().optional(),
   costUsd: z.number().optional(),
-  /** When it started; absent for one that never did (queued, or superseded first). */
+  /** When it started; absent for one that never did (queued, or superseded or turned away first). */
   startedAt: z.string().optional(),
   createdAt: z.string(),
   finishedAt: z.string().optional(),

@@ -77,6 +77,10 @@ export const runStatus = pgEnum("run_status", [
   // Posted nothing: another run's review already covered its head. Its head counts as
   // reviewed, but it never counts as a newer run that posted.
   "covered",
+  // Never reviewed because its gate said no (NIC-1221): its trigger, the wait for CI or a spend
+  // cap turned it away in the prepare step. `turned_away` on the run says which. Counted like a
+  // superseded run everywhere: it reviewed nothing and posted nothing.
+  "turned_away",
 ]);
 export const reviewDepth = pgEnum("review_depth", ["full", "move", "mechanical", "skipped"]);
 export const learningKind = pgEnum("learning_kind", [
@@ -185,6 +189,13 @@ export const reviewRuns = pgTable(
      */
     spendCap: text("spend_cap"),
     /**
+     * Why a `turned_away` run never reviewed (NIC-1221): `trigger` (it waits for a trigger),
+     * `not_a_trigger` (its event doesn't start reviews), `checks` (it waits for CI) or
+     * `spend_cap`. Null for every other run, and for runs from before it was kept, which were
+     * recorded as superseded.
+     */
+    turnedAway: text("turned_away"),
+    /**
      * Whether the run's post was in shadow mode, so wrote nothing to GitHub (NIC-1141). The post
      * step sets it, holding its claims, before it writes its review and saves findings. Shadow by
      * default: runs from before it was kept, and runs of older control code still finishing during
@@ -204,7 +215,7 @@ export const reviewRuns = pgTable(
      * findings it counted, by severity. `skipped` when its head moved before it decided, which
      * is never shown as a decision: it tells a run of this version from an older one. Set by every run that succeeds, a quiet one included (it
      * posts no new review, but still decides); unlike `review_event`, which is only the review a
-     * run posted or recorded. Null for a covered, superseded or failed run, and for runs from
+     * run posted or recorded. Null for a covered, superseded, turned away or failed run, and for runs from
      * before it was kept that recorded no review.
      */
     decision: text("decision"),

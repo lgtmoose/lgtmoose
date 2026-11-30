@@ -5,6 +5,7 @@ import {
   decisionCounts,
   decisionLine,
   outcomeLabel,
+  runStatusLabel,
   type AgentFinding,
   type RunDecision,
   type RunOutcome,
@@ -154,6 +155,8 @@ interface Run {
   headSha: string;
   kind: string;
   status: string;
+  /** Why a turned-away run never reviewed (NIC-1221); absent for any other run. */
+  turnedAway?: string | undefined;
   costUsd: number | undefined;
   filesDone: number;
   filesTotal: number | undefined;
@@ -623,7 +626,8 @@ async function renderRuns(repo: string | undefined, pr: number | undefined): Pro
                   link({ page: "runs", repo: run.repo, pr: run.number }, "Just this PR"),
                 ),
             run.kind,
-            run.status,
+            // A turned-away run says why: "turned away: waiting for CI" (NIC-1221).
+            runStatusLabel(run),
             decisionCell(run),
             run.filesTotal === undefined
               ? String(run.filesDone)

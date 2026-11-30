@@ -779,11 +779,11 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(f.executions.size).toBe(before);
   });
 
-  it("runs a command over a push whose run was turned away (superseded), not under way", async () => {
+  it("runs a command over a push whose run was turned away, not under way", async () => {
     const f = fakeDeps();
     await dispatch(f.deps, job());
-    // on_push: manual: its prepare superseded its run; the execution is still finishing.
-    f.runs.set(arn(nameOf(NEW)), "superseded");
+    // on_push: manual: its prepare turned its run away (NIC-1221); the execution is still finishing.
+    f.runs.set(arn(nameOf(NEW)), "turned_away");
     const asked = job({ requested: "review", actor: "lead", deliveryId: "c-s", eventAt: T3 });
     expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
     expect(f.calls).toContain(`stop ${arn(nameOf(NEW))}`);
@@ -1018,8 +1018,8 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
   it("runs a command over a label's run its gate turned away, carrying the label", async () => {
     const f = fakeDeps();
     await dispatch(f.deps, job({ kind: "pr_labeled", label: "bug", actor: "dev", eventAt: T2 }));
-    // The label run's prepare turned it away; its execution is still finishing.
-    f.runs.set(arn(nameOf(NEW)), "superseded");
+    // The label run's prepare turned it away (NIC-1221); its execution is still finishing.
+    f.runs.set(arn(nameOf(NEW)), "turned_away");
     const asked = job({ requested: "review", actor: "lead", deliveryId: "c-b", eventAt: T3 });
     expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
     expect(inputOf(f, nameOf(NEW, "c-b"))).toMatchObject({

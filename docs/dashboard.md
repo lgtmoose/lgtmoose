@@ -26,9 +26,13 @@ The stack's outputs `DashboardUrl` and `OAuthCallbackUrl` hold the same URLs.
 
 Findings, runs and repositories can be filtered to one repository. Findings' and learnings' text is shown as plain text, never rendered as HTML or Markdown.
 
+### Statuses
+
+A run's Status says how it ended: `succeeded`, `covered` (another run's review already covered its head), `failed`, `superseded` (something newer stopped it: a newer push, or the pull request closing), or `turned away`. A run is turned away when its gate said no before it reviewed anything, and the status says why: "turned away: waiting for a trigger" (`review.on_push: manual` after the first review, a label or command trigger that hasn't fired, or automatic reviews paused), "turned away: waiting for CI" (`review.wait_for_checks`), "turned away: spend cap", or "turned away: not a review trigger" (an event that doesn't start reviews here, such as a label that isn't the review label). A turned-away run costs nothing and counts as a superseded one does everywhere else. Runs recorded before turned-away runs were kept (NIC-1221) show `superseded` for both.
+
 ### Decisions
 
-Each review run decides: approve, changes requested or comment, from the open findings it counted. **Review runs** shows that in a Decision column, with "(shadow)" when the run was in shadow mode and nothing was posted, and the counts of open blocking, should-fix and nit findings. A covered, superseded or failed run decided nothing and shows `—`, as does one whose head moved before it decided (skipped), which never counts as the pull request's latest decision. **Just this PR** next to a pull request lists only its runs.
+Each review run decides: approve, changes requested or comment, from the open findings it counted. **Review runs** shows that in a Decision column, with "(shadow)" when the run was in shadow mode and nothing was posted, and the counts of open blocking, should-fix and nit findings. A covered, superseded, turned away or failed run decided nothing and shows `—`, as does one whose head moved before it decided (skipped), which never counts as the pull request's latest decision. **Just this PR** next to a pull request lists only its runs.
 
 A pull request's findings page starts with its latest decision, the newest run's that decided anything, with a link to all its runs: for example, "Latest decision: Changes requested (shadow) at abc1234 · 1 blocking · 2 should-fix · 0 nits · run 5eba8380". When the decision counted more findings at some severity than the page lists open (its counts can include other reviewers' findings, unmet ticket requirements, or findings answered since), the page says so. "Copy for agent" starts with the same line, followed by what held approval back, as `lgtmoose findings --format md` does.
 

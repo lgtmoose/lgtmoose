@@ -5,6 +5,7 @@ import {
   agentFindingSchema,
   agentFindingsMarkdown,
   agentRunSchema,
+  runStatusLabel,
   answerRequestSchema,
   countsNote,
   decisionLine,
@@ -421,5 +422,39 @@ describe("why a decision held (NIC-1145)", () => {
     ];
     expect(countsNote({ ...base, blocking: 1 }, outdated)).toBeDefined();
     expect(countsNote(undefined, listed)).toBeUndefined();
+  });
+});
+
+describe("a turned-away run's status (NIC-1221)", () => {
+  const run = {
+    id: "5eba8380-1111-4222-8333-444455556666",
+    headSha: "a".repeat(40),
+    kind: "incremental",
+    status: "turned_away",
+    createdAt: "2026-11-24T00:00:00.000Z",
+  };
+
+  it("says why in words, and shows any other status as stored", () => {
+    expect(runStatusLabel({ status: "turned_away", turnedAway: "trigger" })).toBe(
+      "turned away: waiting for a trigger",
+    );
+    expect(runStatusLabel({ status: "turned_away", turnedAway: "checks" })).toBe(
+      "turned away: waiting for CI",
+    );
+    expect(runStatusLabel({ status: "turned_away", turnedAway: "spend_cap" })).toBe(
+      "turned away: spend cap",
+    );
+    expect(runStatusLabel({ status: "turned_away", turnedAway: "not_a_trigger" })).toBe(
+      "turned away: not a review trigger",
+    );
+    expect(runStatusLabel({ status: "turned_away" })).toBe("turned away");
+    expect(runStatusLabel({ status: "superseded" })).toBe("superseded");
+  });
+
+  it("keeps a run whose reason it doesn't know, without the reason", () => {
+    expect(agentRunSchema.parse({ ...run, turnedAway: "checks" }).turnedAway).toBe("checks");
+    const parsed = agentRunSchema.safeParse({ ...run, turnedAway: "something new" });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.turnedAway).toBeUndefined();
   });
 });
