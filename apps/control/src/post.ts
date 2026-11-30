@@ -1060,12 +1060,14 @@ function toTrack<T extends TrackedRecord>(
     (record) =>
       followAll(record) ||
       (record.side === "RIGHT"
-        ? atHead.has(names.nameAtHead(record.path)) ||
-          // Or one of a merged finding's other places (NIC-1220).
-          (record.alsoAt ?? []).some(
-            (place) => place.side === "RIGHT" && atHead.has(names.nameAtHead(place.path)),
-          )
-        : changedBase.has(names.baseNow(record))),
+        ? atHead.has(names.nameAtHead(record.path))
+        : changedBase.has(names.baseNow(record))) ||
+      // Or one of a merged finding's other places (NIC-1220), on its side.
+      (record.alsoAt ?? []).some((place) =>
+        place.side === "RIGHT"
+          ? atHead.has(names.nameAtHead(place.path))
+          : changedBase.has(names.baseNow({ ...record, path: place.path, basePath: undefined })),
+      ),
   );
 }
 
@@ -1171,9 +1173,14 @@ async function readHistory(
       }
     }
   }
-  // The base each old-side finding's commit had: its merge base with today's.
+  // The base each old-side finding's commit had: its merge base with today's. Also for one with
+  // an old-side place among its others (NIC-1220).
   const leftShas = [
-    ...new Set(followable.filter((r) => r.side === "LEFT").map((r) => r.raisedAtSha)),
+    ...new Set(
+      followable
+        .filter((r) => r.side === "LEFT" || (r.alsoAt ?? []).some((p) => p.side === "LEFT"))
+        .map((r) => r.raisedAtSha),
+    ),
   ];
   const leftBases = await pool(leftShas, FOLLOW_AT_ONCE, async (sha) =>
     // No common history: exit 1, no output.
@@ -1365,23 +1372,37 @@ async function standing(
   // Old-side lines: from the base the PR had when they were raised to today's merge base, by
   // their name at that base; one diff per such base. They stand while the PR still deletes
   // that line, so only the patches of the files they end up in are read.
-  const left = followable.filter(
-    (record) => record.side === "LEFT" && raisedBase.get(record.raisedAtSha) !== "",
-  );
-  const leftPlaces = new Map<TrackedRecord, LineRef | undefined>();
+  // A merged finding's old-side places (NIC-1220) are followed the same way, from its base.
+  type LeftRef = { record: TrackedRecord; other?: FindingPlace };
+  const leftRefs: LeftRef[] = followable
+    .filter((record) => raisedBase.get(record.raisedAtSha) !== "")
+    .flatMap((record) => [
+      ...(record.side === "LEFT" ? [{ record }] : []),
+      ...(record.alsoAt ?? [])
+        .filter((other) => other.side === "LEFT")
+        .map((other) => ({ record, other })),
+    ]);
+  const leftPlaces = new Map<LeftRef, LineRef | undefined>();
   await pool(
-    [...Map.groupBy(left, (record) => raisedBase.get(record.raisedAtSha) ?? "")],
+    [...Map.groupBy(leftRefs, (ref) => raisedBase.get(ref.record.raisedAtSha) ?? "")],
     FOLLOW_AT_ONCE,
     async ([base, group]) => {
       // Old-side names only: never a name only head has. Its recorded base-side name is its
       // name at that base; rows without one go back from today's.
-      const atBase = (record: TrackedRecord) => {
-        if (record.basePath !== undefined) return record.basePath;
-        const merged = baseNow(record);
+      const atBase = ({ record, other }: LeftRef) => {
+        if (other === undefined && record.basePath !== undefined) return record.basePath;
+        const merged = baseNow(
+          other === undefined ? record : { ...record, path: other.path, basePath: undefined },
+        );
         return nameAtBase.get(base)?.get(merged) ?? merged;
       };
-      const moved = await trackLines(repo, base, mergeBase, refs(group, atBase));
-      for (const [i, record] of group.entries()) leftPlaces.set(record, moved[i]);
+      const moved = await trackLines(
+        repo,
+        base,
+        mergeBase,
+        group.map((ref) => ({ path: atBase(ref), line: ref.other?.line ?? ref.record.line })),
+      );
+      for (const [i, ref] of group.entries()) leftPlaces.set(ref, moved[i]);
     },
   );
   const leftPaths = [...leftPlaces.values()].flatMap((place) =>
@@ -1407,15 +1428,26 @@ async function standing(
       ),
     ]),
   );
-  for (const [record, place] of leftPlaces) {
+  for (const [{ record, other }, place] of leftPlaces) {
     // Stands only while the PR still deletes that line, under the file's name at head.
     const deleted = place !== undefined && deletedLines.get(place.path)?.has(place.line);
-    at.set(
-      record,
-      deleted === true
+    const now =
+      deleted === true && place !== undefined
         ? { path: fromBase.get(place.path) ?? place.path, line: place.line }
-        : undefined,
-    );
+        : undefined;
+    if (other === undefined) {
+      at.set(record, now);
+    } else if (now !== undefined) {
+      const start =
+        other.start_line === undefined ? undefined : other.start_line + now.line - other.line;
+      const list = othersAt.get(record) ?? [];
+      list.push({
+        ...now,
+        ...(start === undefined || start < 1 ? {} : { start_line: start }),
+        side: "LEFT",
+      });
+      othersAt.set(record, list);
+    }
   }
   const open: (EarlierFinding & { id: string })[] = [];
   const outdated: string[] = [];
@@ -1427,12 +1459,16 @@ async function standing(
     if (place !== undefined && !isLeft && !atHead.has(place.path)) place = undefined;
     // A merged finding (NIC-1220) stands while any of its places does: a fix at one place
     // leaves the issue open at the others, at the first of them.
-    const others = (othersAt.get(record) ?? []).filter((other) => atHead.has(other.path));
+    // An old-side place stands while the PR deletes its line, as the finding's own does.
+    const others = (othersAt.get(record) ?? []).filter(
+      (other) => other.side === "LEFT" || atHead.has(other.path),
+    );
     let merged: Parameters<typeof recordToEarlier>[3] = { alsoAt: others };
-    if (place === undefined && at.has(record) && others.length > 0) {
-      const [first, ...rest] = others as [FindingPlace, ...FindingPlace[]];
-      place = { path: first.path, line: first.line };
-      merged = { alsoAt: rest, startLine: first.start_line };
+    // It moves only to a place on its own side, which its record keeps.
+    const next = others.find((other) => other.side === record.side);
+    if (place === undefined && at.has(record) && next !== undefined) {
+      place = { path: next.path, line: next.line };
+      merged = { alsoAt: others.filter((other) => other !== next), startLine: next.start_line };
     }
     if (place === undefined) {
       if (record.status === "open") outdated.push(record.id);

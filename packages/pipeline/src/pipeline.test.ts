@@ -1681,4 +1681,34 @@ describe("findings about the same issue (NIC-1220)", () => {
     expect(both.posted).toEqual([]);
     expect(both.reraised).toEqual([first.fingerprint]);
   });
+
+  it("posts a new place of an issue already on the PR, rather than dropping it with the known one", async () => {
+    const { finish } = await setUp();
+    // Run 1 raises it on the schema only.
+    const [schemaOnly] = (await finish([onSchema])).posted;
+    if (schemaOnly === undefined) throw new Error("expected a posted finding");
+    const earlier = [{ finding: schemaOnly.finding, fingerprint: schemaOnly.fingerprint }];
+
+    // Run 2 raises it on the schema and the types: the schema place is the earlier finding's;
+    // the types place is new, and is posted on its own, so a fix at the schema can't hide it.
+    const report = await finish([onSchema, onTypes], { earlier });
+    expect(report.reraised).toEqual([schemaOnly.fingerprint]);
+    expect(report.posted.map((entry) => entry.finding)).toEqual([onTypes]);
+    expect(report.posted[0]?.alsoAt).toBeUndefined();
+    expect(report.dropped).toEqual([{ finding: onSchema, reason: "duplicate" }]);
+
+    // Run 3, both again: both known, nothing new.
+    const [typesFinding] = report.posted;
+    if (typesFinding === undefined) throw new Error("expected a posted finding");
+    const third = await finish([onTypes, onSchema], {
+      earlier: [
+        ...earlier,
+        { finding: typesFinding.finding, fingerprint: typesFinding.fingerprint },
+      ],
+    });
+    expect(third.posted).toEqual([]);
+    expect(third.reraised.toSorted()).toEqual(
+      [schemaOnly.fingerprint, typesFinding.fingerprint].toSorted(),
+    );
+  });
 });

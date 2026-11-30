@@ -3593,6 +3593,34 @@ describe("later runs", { timeout: 30_000 }, () => {
     expect(h.findings.rows).toMatchObject([{ status: "open" }]);
   });
 
+  it("keeps a merged finding's old-side place across runs, so a re-raise there matches it (NIC-1220)", async () => {
+    const h = harness();
+    // The PR deletes "return sum;" from src/total.ts and adds src/sum.ts with one.
+    const without = HEAD_TOTAL.replace("  return sum;\n", "");
+    headSha = await commit({ "src/total.ts": without, "src/sum.ts": HEAD_TOTAL }, "move it");
+    const left = finding({
+      side: "LEFT",
+      line: 6,
+      title: "Return was removed",
+      evidence: "return sum;",
+    });
+    const onSum = finding({ path: "src/sum.ts", line: 6, title: "Return was removed" });
+    await review(h, 1, [left, onSum]);
+    expect(h.findings.rows).toHaveLength(1);
+    expect(h.findings.rows[0]).toMatchObject({
+      path: "src/sum.ts",
+      side: "RIGHT",
+      alsoAt: [{ path: "src/total.ts", line: 6, side: "LEFT" }],
+    });
+
+    // An unrelated push, then the reviewer raises it on the deleted line alone: matched to the
+    // merged finding through its old-side place, not a new one.
+    headSha = await commit({ "src/other.ts": "export const rate = 6;\n" }, "unrelated");
+    await review(h, 2, [left]);
+    expect(h.findings.rows).toHaveLength(1);
+    expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+  });
+
   it("outdates an old-side finding whose raised-at commit shares no history with the base", async () => {
     const h = harness();
     const left = finding({

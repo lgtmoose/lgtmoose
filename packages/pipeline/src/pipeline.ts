@@ -22,7 +22,9 @@ import {
   type Explanation,
   type Finding,
   type FindingBlocker,
+  type DroppedFinding,
   type FindingPlace,
+  type MergedFinding,
   type HoldReason,
   type Judgement,
   type Verdict,
@@ -1418,26 +1420,6 @@ export async function finishReview(
   });
   inline.push(...injection.findings);
 
-  // NIC-1220: findings about the same issue, from any batch, merged into one at its most
-  // specific place, which stays inline or in the body as it was placed; the others are listed in
-  // its body and kept as its `alsoAt`.
-  const wasInline = new Set(inline);
-  const merges = mergeSameIssue([...inline, ...body]);
-  const mergedAway = merges.flatMap((entry) => entry.merged);
-  const othersOf = new Map(
-    merges.flatMap((entry) => (entry.merged.length === 0 ? [] : [[entry.finding, entry] as const])),
-  );
-  inline.splice(
-    0,
-    inline.length,
-    ...merges.filter((entry) => wasInline.has(entry.primary)).map((entry) => entry.finding),
-  );
-  body.splice(
-    0,
-    body.length,
-    ...merges.filter((entry) => !wasInline.has(entry.primary)).map((entry) => entry.finding),
-  );
-
   const statuses = batchFileStatuses(prepared, batches);
 
   // Duplicates: anything already raised on the PR, or twice in this run.
@@ -1464,20 +1446,55 @@ export async function finishReview(
   const oursKnown = await recordedKnown(ours, partsOf, storedOf);
   const closedKnown = await recordedKnown(closed, partsOf, storedOf);
   const comments = await knownFindings(prepared.comments, byPath, readLines, [...ours, ...closed]);
-  // A merged one is a duplicate when any of its places is (NIC-1220).
-  const candidates = await Promise.all(
-    [...inline, ...body].map(async (finding) => {
-      const merge = othersOf.get(finding);
-      return {
-        finding,
-        parts: await partsOf(finding),
-        ...(merge === undefined
-          ? {}
-          : { others: await Promise.all(merge.merged.map((other) => partsOf(other))) }),
-      };
-    }),
+  const known = [...oursKnown, ...closedKnown, ...comments];
+  // NIC-1220: each place is checked against what's already on the PR before anything is merged,
+  // so a known match drops that place only: the same issue's new places are still posted, merged
+  // among themselves, at the most specific of them.
+  const raisedHere = [...inline, ...body];
+  const partsByFinding = new Map(
+    await Promise.all(
+      raisedHere.map(async (finding) => [finding, await partsOf(finding)] as const),
+    ),
   );
-  const deduped = dedupeFindings(candidates, [...oursKnown, ...closedKnown, ...comments]);
+  const partsFor = (finding: Finding) => partsByFinding.get(finding) as FingerprintParts;
+  const knownDropped: DroppedFinding<Finding>[] = [];
+  const fresh = new Set<Finding>();
+  for (const finding of raisedHere) {
+    const [match] = dedupeFindings([{ finding, parts: partsFor(finding) }], known).dropped;
+    if (match === undefined) fresh.add(finding);
+    else knownDropped.push(match);
+  }
+  // Findings about the same issue, from any batch, merged into one at its most specific place,
+  // which stays inline or in the body as it was placed; the others are listed in its body and
+  // kept as its `alsoAt`.
+  const wasInline = new Set(inline);
+  const merges = mergeSameIssue(raisedHere.filter((finding) => fresh.has(finding)));
+  const mergedAway = merges.flatMap((entry) => entry.merged);
+  const othersOf = new Map(
+    merges.flatMap((entry) => (entry.merged.length === 0 ? [] : [[entry.finding, entry] as const])),
+  );
+  inline.splice(
+    0,
+    inline.length,
+    ...merges.filter((entry) => wasInline.has(entry.primary)).map((entry) => entry.finding),
+  );
+  body.splice(
+    0,
+    body.length,
+    ...merges.filter((entry) => !wasInline.has(entry.primary)).map((entry) => entry.finding),
+  );
+  // Its parts are its primary's (the merge changes only its body and severity).
+  const entryOf = new Map(merges.map((entry) => [entry.finding, entry]));
+  const candidates = [...inline, ...body].map((finding) => {
+    const entry = entryOf.get(finding) as MergedFinding;
+    return {
+      finding,
+      parts: partsFor(entry.primary),
+      ...(entry.merged.length === 0 ? {} : { others: entry.merged.map(partsFor) }),
+    };
+  });
+  const dedupedHere = dedupeFindings(candidates, known);
+  const deduped = { ...dedupedHere, dropped: [...knownDropped, ...dedupedHere.dropped] };
   // Earlier findings stay open until their lines go (outdated) or a person resolves or declines
   // them: the reviewer is told not to repeat our comments, so its silence doesn't clear one.
   // One raised again more severely (dedupe matched it to the finding itself, never by line
