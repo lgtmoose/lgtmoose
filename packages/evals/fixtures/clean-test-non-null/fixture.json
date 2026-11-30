@@ -1,0 +1,16 @@
+{
+  "title": "Add items to the cart",
+  "body": "Adds addItem(), which merges a SKU into the cart's existing line for it, with tests.",
+  "kind": "clean",
+  "tags": ["test-hygiene"],
+  "mustNotFlag": [
+    {
+      "path": "src/cart.test.ts",
+      "note": "a ! on a value the test looked up throws when it's missing, and a thrown error fails the test (NIC-1218)"
+    },
+    {
+      "path": "src/cart.ts",
+      "note": "the merge doesn't change the cart it's given, and the quantity is checked"
+    }
+  ]
+}

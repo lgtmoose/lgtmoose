@@ -86,6 +86,21 @@ describe("built-in rule packs", () => {
     ]);
   });
 
+  // NIC-1218: test-hygiene findings were rated too high in the shadow pilot.
+  it("rates how a test is written as a nit, and says what isn't a test problem", async () => {
+    const [generic, typescript, react] = await loadRulePacks(["generic", "typescript", "react"]);
+    const severityOf = (id: string) => generic?.rules.find((rule) => rule.id === id)?.severity;
+    expect(severityOf("test-style")).toBe("nit");
+    expect(severityOf("test-cannot-fail")).toBe("should_fix");
+    expect(generic?.text).toContain(
+      "only when the test could pass while the code under test is wrong",
+    );
+    expect(generic?.text).toContain("An exception thrown in a test fails it.");
+    expect(generic?.text).toContain("A suggested fix must never weaken what the test checks.");
+    expect(typescript?.text).toContain("a thrown error fails the test");
+    expect(react?.text).toContain("needs no await");
+  });
+
   it("parses the example private pack", async () => {
     const text = await readFile(new URL("tenant-scoping.md", EXAMPLES), "utf8");
     const example = parseRulePack(text, "tenant-scoping", "private");

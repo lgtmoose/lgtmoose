@@ -6,6 +6,7 @@ import {
   renderConventions,
   renderPullRequest,
   renderRulePacks,
+  TEST_FINDING_SEVERITY,
   type PullRequestComment,
   type PullRequestInfo,
 } from "./reviewer.js";
@@ -130,6 +131,8 @@ Don't repeat line-by-line review of single files; the batch reviewers did that. 
 - blocking: merging would break something. Wrong results, crashes, data loss, a security hole, a broken build or deploy.
 - should_fix: a real problem that is not immediately breaking. A new export or setting that is not wired up, a sibling that was missed, a missing test for new behaviour.
 - nit: a small, optional improvement that a convention file or rule pack asks for. Use it rarely.
+
+${TEST_FINDING_SEVERITY}
 
 # Where a finding goes
 
