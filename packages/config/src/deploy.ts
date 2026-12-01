@@ -675,9 +675,9 @@ export const deployConfigSchema = z
           .int()
           .min(1)
           .max(4)
-          .default(1)
+          .default(2)
           .describe(
-            "Sandbox tasks one person's token may run at once, across reviews. Batches past it wait a while, then use the provider chain.",
+            "Sandbox tasks one person's token may run at once, across reviews. The default, 2, matches other plan credentials. Batches past it wait up to about 5 minutes, then use the provider chain.",
           ),
         models: z
           .partialRecord(z.enum(TIERS), modelName)
@@ -687,7 +687,7 @@ export const deployConfigSchema = z
           ),
       })
       .strict()
-      .default({ claude: false, concurrency: 1 })
+      .default({ claude: false, concurrency: 2 })
       .describe(
         "Personal credentials: review each PR on its author's own stored Claude token. Off by default; see docs/credentials.md.",
       ),

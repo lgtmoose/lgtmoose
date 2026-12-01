@@ -1,6 +1,6 @@
 import { runKeys, type BatchOutput } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
-import type { CredentialSecrets } from "../credentials.js";
+import { sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
 import {
   dockerBatchRunner,
@@ -311,7 +311,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         store.objects.delete(key);
       },
     });
-    await store.putText(keys.batchInput(0), '{"input":true}');
+    for (const index of [0, 1, 2]) await store.putText(keys.batchInput(index), '{"input":true}');
     await store.putText(keys.checkout, "tarball");
     const fake = fakeDocker(behave);
     const audit: string[] = [];
@@ -331,7 +331,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         random: () => 0,
         audit: (event, fields) => audit.push(`${event} ${JSON.stringify(fields)}`),
         problem: () => undefined,
-        personal: { limit: 1, problem: () => undefined },
+        personal: { limit: 1, problem: () => undefined, seal: sealWithFreshKey },
       },
       providers: [codex],
       personal: { model: "sonnet", fastModel: "haiku", leaseWaitMs: 0 },
@@ -346,10 +346,31 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       sleep: async () => undefined,
       log: () => undefined,
     });
-    const run = () =>
-      runner({ runId: RUN, index: 0, executionArn: "arn", person: { userId: USER } });
+    const run = (index = 0) =>
+      runner({ runId: RUN, index, executionArn: "arn", person: { userId: USER } });
     return { store, fake, audit, run };
   }
+
+  it("tries an exhausted token on the first batch only: the next batches go straight to the providers", async () => {
+    const t = await personSetup(true, (_files, env) => ({
+      [name(keys.batchOutput(0))]:
+        env.LGTMOOSE_HARNESS === "claude-code"
+          ? output({ error: "plan_limit: usage limit reached" })
+          : output({ findings: [] }),
+    }));
+    await t.run(0);
+    await t.run(1);
+    await t.run(2);
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual([
+      "claude-code",
+      "codex",
+      "codex",
+      "codex",
+    ]);
+    expect(
+      t.audit.filter((line) => line.startsWith("personal credential lease taken")),
+    ).toHaveLength(1);
+  });
 
   it("reviews on the author's token, handed over sealed, never in the container's environment", async () => {
     const t = await personSetup(true, () => ({

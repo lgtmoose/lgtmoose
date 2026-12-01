@@ -146,7 +146,15 @@ describe("credential broker", () => {
 
   it("reaches only leases and batch objects, and never a credential's value", () => {
     const granted = stack.statements(stack.broker()!.fn);
-    const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
+    const all = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
+    // Listing, under runs/ only, so a missing batch output is NoSuchKey (NIC-1230).
+    const lists = all.filter((s) => actions([s]).includes("s3:ListBucket"));
+    expect(lists).toHaveLength(1);
+    expect(actions(lists)).toEqual(["s3:ListBucket"]);
+    expect((lists[0] as { Condition?: unknown }).Condition).toEqual({
+      StringLike: { "s3:prefix": ["runs/*"] },
+    });
+    const s3 = all.filter((s) => !lists.includes(s));
     expect(s3.length).toBeGreaterThan(0);
     for (const statement of s3) {
       for (const resource of [statement.Resource].flat()) {

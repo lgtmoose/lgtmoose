@@ -105,7 +105,60 @@ export interface PersonSecretsSender {
 }
 
 /** People's tokens in AWS Secrets Manager. */
-export function secretsManagerPersonStore(client: PersonSecretsSender): PersonCredentialStore {
+/** Waits before each DescribeSecret that checks whether a failed update landed. */
+const LANDED_CHECK_WAITS_MS = [0, 300, 1000];
+
+/**
+ * After an UpdateSecret failed: did its version become current anyway? A timeout or a dropped
+ * connection can fail a call AWS still applied, and DescribeSecret can lag, so it asks a few
+ * times. True once it shows as current; undefined otherwise, since not seeing it doesn't prove it
+ * isn't coming. As `versionLanded` in the CLI's provider store.
+ */
+async function versionLanded(
+  client: PersonSecretsSender,
+  name: string,
+  versionId: string,
+  sleep: (ms: number) => Promise<void>,
+): Promise<true | undefined> {
+  for (const [attempt, wait] of LANDED_CHECK_WAITS_MS.entries()) {
+    if (attempt > 0) await sleep(wait);
+    try {
+      const { VersionIdsToStages } = await client.send(
+        new DescribeSecretCommand({ SecretId: name }),
+      );
+      if (VersionIdsToStages?.[versionId]?.includes("AWSCURRENT")) return true;
+    } catch {
+      // No answer this time; ask again.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The restore worked but the new token didn't land, so the OLD token is live again: schedule the
+ * deletion again, with the same window, and say so. As `undoRestore` in the CLI's provider store.
+ */
+async function undoRestore(client: PersonSecretsSender, name: string, cause: unknown) {
+  try {
+    await client.send(
+      new DeleteSecretCommand({ SecretId: name, RecoveryWindowInDays: PERSON_RECOVERY_DAYS }),
+    );
+  } catch (deleteError) {
+    throw new Error(
+      `Restored ${name} but couldn't store the new token, and scheduling its deletion again ` +
+        `failed too (${errorName(deleteError) ?? "error"}). It holds the OLD token: remove it ` +
+        "with lgtmoose auth remove --mine.",
+      { cause },
+    );
+  }
+}
+
+export function secretsManagerPersonStore(
+  client: PersonSecretsSender,
+  options: { sleep?: (ms: number) => Promise<void> } = {},
+): PersonCredentialStore {
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   return {
     async store(userId, login, token) {
       const name = SECRET_NAMES.person(userId);
@@ -131,14 +184,26 @@ export function secretsManagerPersonStore(client: PersonSecretsSender): PersonCr
         outcome = scheduled ? "restored" : "updated";
       }
       if (outcome === "restored") await client.send(new RestoreSecretCommand({ SecretId: name }));
-      await client.send(
-        new UpdateSecretCommand({
-          SecretId: name,
-          SecretString: value,
-          Description: description,
-          ClientRequestToken: randomUUID(),
-        }),
-      );
+      // Our own version id, so a failed call can be checked for whether it landed anyway.
+      const versionId = randomUUID();
+      try {
+        await client.send(
+          new UpdateSecretCommand({
+            SecretId: name,
+            SecretString: value,
+            Description: description,
+            ClientRequestToken: versionId,
+          }),
+        );
+      } catch (error) {
+        // It may have landed anyway (a timeout, a dropped connection): then all is well.
+        if ((await versionLanded(client, name, versionId, sleep)) !== true) {
+          // A restored secret holds the OLD token, which may be why it was removed: unless the
+          // new one surely landed, it's scheduled for deletion again, never left live.
+          if (outcome === "restored") await undoRestore(client, name, error);
+          throw error;
+        }
+      }
       // The login may have changed since it was first stored.
       await client.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
       return { outcome };

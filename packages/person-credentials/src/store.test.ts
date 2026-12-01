@@ -101,6 +101,61 @@ describe("secretsManagerPersonStore", () => {
     expect(removed.sent.map((s) => s.command)).toContain("RestoreSecretCommand");
   });
 
+  it("never leaves an old, restored token live when the new one doesn't land", async () => {
+    // The update is refused outright after the restore.
+    const refused = sender({
+      CreateSecretCommand: named("InvalidRequestException", "It's scheduled for deletion."),
+      UpdateSecretCommand: named("ValidationException"),
+    });
+    const noSleep = { sleep: async () => undefined };
+    await expect(
+      secretsManagerPersonStore(refused.client, noSleep).store(42, "dev", TOKEN),
+    ).rejects.toThrow();
+    expect(refused.sent.map((s) => s.command)).toEqual([
+      "CreateSecretCommand",
+      "RestoreSecretCommand",
+      "UpdateSecretCommand",
+      "DescribeSecretCommand",
+      "DescribeSecretCommand",
+      "DescribeSecretCommand",
+      "DeleteSecretCommand",
+    ]);
+    expect(refused.sent.at(-1)?.input).toEqual({
+      SecretId: "lgtmoose/person/42",
+      RecoveryWindowInDays: PERSON_RECOVERY_DAYS,
+    });
+    // A failure that landed anyway leaves the new token, restored.
+    let token = "";
+    const landed: PersonSecretsSender = {
+      async send(command) {
+        const name = command.constructor.name;
+        if (name === "CreateSecretCommand") {
+          throw named("InvalidRequestException", "marked for deletion");
+        }
+        if (name === "UpdateSecretCommand") {
+          token = String((command.input as { ClientRequestToken?: string }).ClientRequestToken);
+          throw named("TimeoutError");
+        }
+        if (name === "DescribeSecretCommand")
+          return { VersionIdsToStages: { [token]: ["AWSCURRENT"] } };
+        if (name === "DeleteSecretCommand") throw new Error("must not delete");
+        return {};
+      },
+    };
+    await expect(
+      secretsManagerPersonStore(landed, noSleep).store(42, "dev", TOKEN),
+    ).resolves.toEqual({ outcome: "restored" });
+    // An existing secret (not restored) is never deleted for a failed update.
+    const existing = sender({
+      CreateSecretCommand: named("ResourceExistsException"),
+      UpdateSecretCommand: named("ValidationException"),
+    });
+    await expect(
+      secretsManagerPersonStore(existing.client, noSleep).store(42, "dev", TOKEN),
+    ).rejects.toThrow();
+    expect(existing.sent.map((s) => s.command)).not.toContain("DeleteSecretCommand");
+  });
+
   it("refuses a bad token, user ID or login before calling AWS", async () => {
     const { client, sent } = sender();
     const store = secretsManagerPersonStore(client);

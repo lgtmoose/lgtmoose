@@ -1,18 +1,49 @@
+import type { DecryptCommand } from "@aws-sdk/client-kms";
 import type { Harness, HarnessRunOptions } from "@lgtmoose/harness";
-import { newHandoffKey, sealHandoff } from "@lgtmoose/pipeline";
+import { handoffContext, kmsHandoffBody, newHandoffKey, sealHandoff } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import { runSandboxBatch, type SandboxDeps } from "./batch.js";
 import { credentialEnv, harnessEnv } from "./credential.js";
 import { readSandboxEnv } from "./env.js";
+import { keyHandoffOpener, kmsHandoffOpener } from "./handoff.js";
 
 const RUN_ID = "0b6f6d8e-3c1a-4c3e-9a51-6f1f0e0c2a11";
 const BASE = "https://bucket.s3.eu-west-1.amazonaws.com";
 const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
+const USER = 583231;
+
+/**
+ * KMS as the task role sees it: Decrypt gives the token back only for the blob the broker made,
+ * under the context it was sealed with.
+ */
+function fakeKms(options: { refuse?: boolean } = {}) {
+  const context = handoffContext(RUN_ID, 1, USER);
+  const calls: Record<string, string>[] = [];
+  return {
+    calls,
+    body: kmsHandoffBody(Buffer.from("opaque-blob"), context),
+    async send(command: DecryptCommand) {
+      calls.push(command.input.EncryptionContext ?? {});
+      if (
+        options.refuse === true ||
+        JSON.stringify(command.input.EncryptionContext) !== JSON.stringify(context) ||
+        Buffer.from(command.input.CiphertextBlob ?? new Uint8Array()).toString() !== "opaque-blob"
+      ) {
+        throw Object.assign(new Error("denied"), { name: "AccessDeniedException" });
+      }
+      return { Plaintext: Buffer.from(TOKEN) };
+    },
+  };
+}
 
 /** A task for a PR author's own token: its batch has a sealed handoff (NIC-1230). */
-function setup(options: { key?: string; handoff?: boolean; gone?: boolean } = {}) {
+function setup(
+  options: { refuse?: boolean; handoff?: boolean; gone?: boolean; compose?: boolean } = {},
+) {
+  const kms = fakeKms(options.refuse === true ? { refuse: true } : {});
   const key = newHandoffKey();
-  let sealed: string | undefined = sealHandoff(TOKEN, key, { runId: RUN_ID, index: 1 });
+  let sealed: string | undefined =
+    options.compose === true ? sealHandoff(TOKEN, key, { runId: RUN_ID, index: 1 }) : kms.body;
   if (options.gone === true) sealed = undefined;
   const calls: string[] = [];
   const logs: string[] = [];
@@ -76,7 +107,7 @@ function setup(options: { key?: string; handoff?: boolean; gone?: boolean } = {}
     harness,
     workDir: "/work",
     log: (message, fields) => logs.push(`${message} ${JSON.stringify(fields ?? {})}`),
-    ...(options.key === undefined ? { handoffKey: key } : { handoffKey: options.key }),
+    handoff: options.compose === true ? keyHandoffOpener(key) : kmsHandoffOpener(kms),
   };
   return { deps, calls, logs, handed, isGone: () => sealed === undefined };
 }
@@ -107,15 +138,35 @@ describe("a PR author's own token in the sandbox (NIC-1230)", () => {
     expect(s.handed).toEqual([]);
   });
 
-  it("refuses a handoff it can't open, and a batch whose task and handoff don't match", async () => {
-    const wrong = setup({ key: newHandoffKey() });
-    const error = await runSandboxBatch(wrong.deps, URLS).catch((e: unknown) => e as Error);
-    expect(error).toBeInstanceOf(Error);
+  it("decrypts with KMS under the batch's own context, and fails when KMS refuses", async () => {
+    const s = setup();
+    await runSandboxBatch(s.deps, URLS);
+    const refused = setup({ refuse: true });
+    const error = await runSandboxBatch(refused.deps, URLS).catch((e: unknown) => e as Error);
+    expect((error as Error).message).toContain("KMS wouldn't open");
     expect((error as Error).message).not.toContain(TOKEN);
+    expect(refused.handed).toEqual([]);
+  });
+
+  it("refuses a handoff sealed for another batch before asking KMS", async () => {
+    const kms = fakeKms();
+    await expect(kmsHandoffOpener(kms).open(kms.body, { runId: RUN_ID, index: 2 })).rejects.toThrow(
+      "another batch",
+    );
+    expect(kms.calls).toEqual([]);
+  });
+
+  it("opens a compose handoff with the runner's key", async () => {
+    const s = setup({ compose: true });
+    await runSandboxBatch(s.deps, URLS);
+    expect(s.handed).toEqual([TOKEN]);
+  });
+
+  it("refuses a batch whose task and handoff don't match", async () => {
     const missing = setup({ handoff: false });
     await expect(runSandboxBatch(missing.deps, URLS)).rejects.toThrow("no credential handoff");
     const provider = setup();
-    delete provider.deps.handoffKey;
+    delete provider.deps.handoff;
     await expect(runSandboxBatch(provider.deps, URLS)).rejects.toThrow("has a handoff");
   });
 

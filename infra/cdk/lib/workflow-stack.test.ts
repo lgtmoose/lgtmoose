@@ -600,6 +600,12 @@ describe("review state machine", () => {
     const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
     expect(s3.length).toBeGreaterThan(0);
     for (const statement of s3) {
+      if (actions([statement]).includes("s3:ListBucket")) {
+        // Listing the bucket, under runs/ only (NIC-1230): a missing output is NoSuchKey.
+        expect(actions([statement])).toEqual(["s3:ListBucket"]);
+        expect(statement.Condition).toEqual({ StringLike: { "s3:prefix": ["runs/*"] } });
+        continue;
+      }
       for (const resource of [statement.Resource].flat()) {
         expect(JSON.stringify(resource)).toContain("/runs/*");
       }

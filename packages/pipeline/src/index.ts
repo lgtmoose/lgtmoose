@@ -75,7 +75,17 @@ export {
   type BatchOutput,
   type BatchUrls,
 } from "./workflow.js";
-export { HANDOFF_PREFIX, handoffKey, newHandoffKey, openHandoff, sealHandoff } from "./handoff.js";
+export {
+  HANDOFF_PREFIX,
+  handoffContext,
+  handoffKey,
+  kmsHandoffBody,
+  newHandoffKey,
+  openHandoff,
+  parseKmsHandoff,
+  sealHandoff,
+  type HandoffContext,
+} from "./handoff.js";
 export { FileTranscriptStore } from "./transcripts.js";
 export {
   INJECTION_CATEGORY,

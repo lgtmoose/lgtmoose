@@ -159,7 +159,8 @@ Options:
   --access-token            codex: paste a Codex access token instead of signing in
   --accept-vendor-terms     Don't ask before storing a subscription plan credential
   --mine                    claude, remove: your own token, not a provider's
-  --secrets-dir <dir>       With --mine: the docker compose secrets directory, not AWS
+  --secrets-dir <dir>       With --mine: docker compose's people's secrets directory
+                            (deploy/compose/secrets/person), not AWS
   -y, --yes                 remove: don't ask for confirmation
   -h, --help
 `;

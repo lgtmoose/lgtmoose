@@ -112,10 +112,10 @@ describe("auth claude --mine", () => {
       "--mine",
       "--paste",
       "--secrets-dir",
-      "deploy/compose/secrets",
+      "deploy/compose/secrets/person",
     ]);
     expect(result.exitCode).toBe(0);
-    expect(h.where).toEqual([{ secretsDir: "deploy/compose/secrets" }]);
+    expect(h.where).toEqual([{ secretsDir: "deploy/compose/secrets/person" }]);
     expect(result.stdout).toContain("personalCredentials.claude is off");
     expect(h.run).not.toHaveBeenCalled();
   });

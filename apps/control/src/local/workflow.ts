@@ -215,7 +215,7 @@ export async function runExecution(
         runId: prepared.runId,
         index: batch.index,
         executionArn: arn,
-        ...(prepared.person === undefined ? {} : { person: prepared.person }),
+        ...(batch.person === undefined ? {} : { person: batch.person }),
       });
     } catch (error) {
       control.log("batch failed", {

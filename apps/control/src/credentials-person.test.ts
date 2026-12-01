@@ -1,6 +1,16 @@
-import { HANDOFF_PREFIX, handoffKey, openHandoff, parseAttempt, runKeys } from "@lgtmoose/pipeline";
-import { describe, expect, it } from "vitest";
+import type { EncryptCommand } from "@aws-sdk/client-kms";
 import {
+  HANDOFF_PREFIX,
+  handoffKey,
+  parseAttempt,
+  parseKmsHandoff,
+  runKeys,
+} from "@lgtmoose/pipeline";
+import { describe, expect, it } from "vitest";
+import { kmsSeal } from "./credentials-aws.js";
+import {
+  PERSON_COOLDOWN_MS,
+  personCooldownObject,
   CredentialBusyError,
   OAUTH_TOKEN_WARN_AFTER_MS,
   PERSON_LEASE_PREFIX,
@@ -55,9 +65,17 @@ function memoryStore() {
 }
 
 function setup(
-  options: { value?: string; exists?: boolean; deleting?: boolean; since?: Date } = {},
+  options: {
+    value?: string;
+    exists?: boolean;
+    deleting?: boolean;
+    since?: Date;
+    limit?: number;
+    sealFails?: boolean;
+  } = {},
 ) {
   const store = memoryStore();
+  const kms = fakeKms();
   const reads: string[] = [];
   const described: string[] = [];
   const secrets: CredentialSecrets = {
@@ -96,9 +114,63 @@ function setup(
     random: () => 0,
     audit: (event, fields) => audit.push({ event, fields }),
     problem: (...args) => providerProblems.push(args),
-    personal: { limit: 1, problem: (userId, reason) => personProblems.push({ userId, reason }) },
+    personal: {
+      limit: options.limit ?? 1,
+      problem: (userId, reason) => personProblems.push({ userId, reason }),
+      seal: async (sealing, batch) => {
+        if (options.sealFails === true)
+          throw Object.assign(new Error("down"), { name: "KMSInternal" });
+        return kmsSeal(kms, KMS_KEY)(sealing, batch);
+      },
+    },
   };
-  return { deps, store, reads, described, audit, providerProblems, personProblems, clock, running };
+  return {
+    deps,
+    store,
+    reads,
+    described,
+    audit,
+    providerProblems,
+    personProblems,
+    clock,
+    running,
+    kms,
+  };
+}
+
+const KMS_KEY = "arn:aws:kms:us-east-1:1:key/handoff";
+
+/**
+ * A stand-in for KMS: Encrypt keeps the plaintext and its context behind an opaque blob, and
+ * Decrypt gives it back only for the same context, as KMS does.
+ */
+function fakeKms() {
+  const sealed = new Map<string, { plaintext: string; context: Record<string, string> }>();
+  const calls: { KeyId?: string | undefined; EncryptionContext?: Record<string, string> }[] = [];
+  let n = 0;
+  return {
+    calls,
+    async send(command: EncryptCommand) {
+      calls.push({
+        KeyId: command.input.KeyId,
+        EncryptionContext: command.input.EncryptionContext ?? {},
+      });
+      const id = `blob-${++n}`;
+      sealed.set(id, {
+        plaintext: Buffer.from(command.input.Plaintext ?? new Uint8Array()).toString("utf8"),
+        context: command.input.EncryptionContext ?? {},
+      });
+      return { CiphertextBlob: Buffer.from(id) };
+    },
+    decrypt(body: string, batch: { runId: string; index: number }): string {
+      const { ciphertext, context } = parseKmsHandoff(body, batch);
+      const entry = sealed.get(Buffer.from(ciphertext).toString("utf8"));
+      if (entry === undefined || JSON.stringify(entry.context) !== JSON.stringify(context)) {
+        throw new Error("InvalidCiphertextException");
+      }
+      return entry.plaintext;
+    },
+  };
 }
 
 const acquire = (deps: BrokerDeps, runId = RUN, index = 0, executionArn = EXEC) =>
@@ -124,8 +196,8 @@ const output = (error?: string) =>
   });
 
 describe("a PR author's own token (NIC-1230)", () => {
-  it("leases it, and hands it over only sealed, by the batch's handoff and a key", async () => {
-    const { deps, store, reads, audit } = setup();
+  it("leases it, and hands it over only sealed with KMS for this run, batch and person", async () => {
+    const { deps, store, reads, audit, kms } = setup();
     const lease = held(await acquire(deps, RUN, 2));
     // Only their own secret, by numeric user ID.
     expect(reads).toEqual([`lgtmoose/person/${USER}`]);
@@ -133,7 +205,18 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(personLeaseKey(USER, 0).startsWith(PERSON_LEASE_PREFIX)).toBe(true);
     const sealed = store.objects.get(handoffKey(RUN, 2))!.text;
     expect(sealed).not.toContain(TOKEN);
-    expect(openHandoff(sealed, lease.handoffKey, { runId: RUN, index: 2 })).toBe(TOKEN);
+    expect(kms.calls).toEqual([
+      {
+        KeyId: KMS_KEY,
+        EncryptionContext: { run: RUN, batch: "2", person: String(USER) },
+      },
+    ]);
+    expect(kms.decrypt(sealed, { runId: RUN, index: 2 })).toBe(TOKEN);
+    // Nothing that opens it goes back to the state machine: no key at all.
+    expect(lease).not.toHaveProperty("handoffKey");
+    expect(Object.keys(lease).sort()).toEqual(["holder", "slot"]);
+    // A handoff moved to another batch doesn't open there.
+    expect(() => kms.decrypt(sealed, { runId: RUN, index: 3 })).toThrow();
     // The broker log names the person and the version: never the token or the key.
     expect(audit).toEqual([
       {
@@ -148,11 +231,48 @@ describe("a PR author's own token (NIC-1230)", () => {
         }),
       },
     ]);
-    const logged = JSON.stringify(audit);
-    expect(logged).not.toContain(TOKEN);
-    expect(logged).not.toContain(lease.handoffKey);
-    // What goes back to the state machine holds no token either.
-    expect(JSON.stringify(lease)).not.toContain(TOKEN);
+    expect(JSON.stringify(audit)).not.toContain(TOKEN);
+  });
+
+  it("gives the slot back when the handoff can't be sealed or written", async () => {
+    const { deps, store, audit } = setup({ sealFails: true });
+    expect(await acquire(deps)).toEqual({ none: expect.stringContaining("handoff couldn't") });
+    expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
+    expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
+    expect(audit.at(-1)?.event).toBe("personal credential not used");
+    // And a handoff write that fails gives it back too.
+    const writing = setup();
+    writing.deps.store.putText = async () => {
+      throw Object.assign(new Error("denied"), { name: "AccessDenied" });
+    };
+    expect(await acquire(writing.deps)).toEqual({ none: expect.stringContaining("AccessDenied") });
+    expect(writing.store.objects.has(personLeaseKey(USER, 0))).toBe(false);
+  });
+
+  it("puts the token in a cooldown at once after a plan limit, so the run's next batches skip it", async () => {
+    const { deps, store, kms, clock } = setup({ limit: 2 });
+    // Batch 0 runs on the token and hits the plan's limit.
+    const first = held(await acquire(deps, RUN, 0));
+    const result = await releasePersonLease(
+      deps,
+      { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(first) },
+      output("plan_limit: usage limit reached"),
+    );
+    expect(result).toEqual({ fallback: true, reason: "plan_limit" });
+    expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toEqual({
+      until: clock.now + PERSON_COOLDOWN_MS.plan_limit!,
+      reason: "plan_limit",
+    });
+    // Batches 1 to 3 of the same run don't try it: straight to the chain, no secret read.
+    for (const index of [1, 2, 3]) {
+      expect(await acquire(deps, RUN, index)).toEqual({
+        none: "cooling down after plan_limit",
+      });
+    }
+    expect(kms.calls).toHaveLength(1);
+    // Once the cooldown is over, it's tried again.
+    clock.now += PERSON_COOLDOWN_MS.plan_limit!;
+    held(await acquire(deps, RUN, 4));
   });
 
   it("uses the provider chain when the author stored no token, or it's being deleted", async () => {
@@ -170,7 +290,8 @@ describe("a PR author's own token (NIC-1230)", () => {
       value: "sk-ant-api03-not-a-plan-token",
     });
     expect(await acquire(deps)).toEqual({ none: "not a Claude token" });
-    expect(store.objects.size).toBe(0);
+    expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
+    expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
     expect(personProblems).toEqual([{ userId: USER, reason: expect.stringContaining("isn't") }]);
     expect(providerProblems).toEqual([]);
   });

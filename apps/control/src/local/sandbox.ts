@@ -450,6 +450,8 @@ async function personAttempt(
   let output: string | undefined;
   let failed = false;
   try {
+    if (lease.handoffKey === undefined)
+      throw new Error("The runner seals with a key: none came back.");
     output = await runContainer(deps, personSandbox(personal), batch, lease.handoffKey);
   } catch (error) {
     failed = true;

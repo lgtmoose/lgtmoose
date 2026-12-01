@@ -71,9 +71,12 @@ export const PERSON_CREDENTIAL_TAGS = {
   auth: "lgtmoose:auth",
 } as const;
 
+/** Every person's token's cooldown key in `provider_cooldowns` starts with this. */
+export const PERSON_COOLDOWN_PREFIX = "person:";
+
 /** The cooldown key of a person's token in `provider_cooldowns` (NIC-1230). */
 export function personCooldownKey(githubUserId: number): string {
-  return `person:${assertGitHubUserId(githubUserId)}`;
+  return `${PERSON_COOLDOWN_PREFIX}${assertGitHubUserId(githubUserId)}`;
 }
 
 /** A GitHub user ID: a positive whole number. Anything else never names a secret. */

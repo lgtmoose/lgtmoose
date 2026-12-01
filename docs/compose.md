@@ -50,13 +50,13 @@ its App ID, private key and webhook secret), and a credential for each provider.
 2. Put the secrets in `deploy/compose/secrets/`, one file each, readable only by you. A secret's
    file is its name with `/` written as `__`:
 
-   | File                           | Holds                                                                                                                      |
-   | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-   | `lgtmoose__github-app`         | JSON: `{ "appId": 123, "privateKey": "-----BEGIN RSA PRIVATE KEY-----…" }`                                                 |
-   | `lgtmoose__provider__<id>`     | Each provider's credential, as `lgtmoose auth` would store it (see [credentials](credentials.md))                          |
-   | `lgtmoose__tickets__linear`    | The Linear API key, if `tickets.provider` is `linear`                                                                      |
-   | `lgtmoose__embeddings__openai` | The OpenAI key, if `learnings.embeddings.provider` is `openai`                                                             |
-   | `lgtmoose__person__<user id>`  | A PR author's own Claude token, with `personalCredentials.claude` (see [credentials](credentials.md#under-docker-compose)) |
+   | File                                 | Holds                                                                                                                                                     |
+   | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `lgtmoose__github-app`               | JSON: `{ "appId": 123, "privateKey": "-----BEGIN RSA PRIVATE KEY-----…" }`                                                                                |
+   | `lgtmoose__provider__<id>`           | Each provider's credential, as `lgtmoose auth` would store it (see [credentials](credentials.md))                                                         |
+   | `lgtmoose__tickets__linear`          | The Linear API key, if `tickets.provider` is `linear`                                                                                                     |
+   | `lgtmoose__embeddings__openai`       | The OpenAI key, if `learnings.embeddings.provider` is `openai`                                                                                            |
+   | `person/lgtmoose__person__<user id>` | A PR author's own Claude token, in the `person/` subdirectory, with `personalCredentials.claude` (see [credentials](credentials.md#under-docker-compose)) |
 
    ```bash
    chmod 700 secrets

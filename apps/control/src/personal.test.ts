@@ -1,62 +1,94 @@
+import { budgetsSchema } from "@lgtmoose/config";
 import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
-import { PERSON_COOLDOWN_MS, recordCredentialUse } from "./post.js";
-import { personalCredentialFor } from "./prepare.js";
+import { PERSON_COOLDOWN_MS } from "./credentials.js";
+import { settleSpend } from "./post.js";
+import { personForBatch, personalCredentialFor } from "./prepare.js";
 
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 
-describe("recordCredentialUse (NIC-1230)", () => {
-  it("records each batch's attempts with its role, and puts a person who hit a limit in a cooldown", async () => {
-    const at = new Date().toISOString();
-    const records = new Map<string, string>();
-    const put = (index: number, attempt: BatchAttempt) =>
-      records.set(runKeys(RUN).batchAttempt(index, attempt.position), JSON.stringify(attempt));
-    put(0, {
-      position: 0,
-      credential: { kind: "person", userId: 42 },
-      outcome: "fell_back",
-      reason: "plan_limit",
-      at,
-    });
-    put(0, {
-      position: 1,
-      credential: { kind: "provider", providerId: "bedrock" },
-      outcome: "reviewed",
-      reason: "reviewed",
-      at,
-    });
-    put(3, {
-      position: 0,
-      credential: { kind: "person", userId: 42 },
-      outcome: "reviewed",
-      reason: "reviewed",
-      at,
-    });
-    const recorded: unknown[] = [];
-    const cooled: { key: string; until: Date; reason: string }[] = [];
-    const logs: [string, Record<string, unknown>][] = [];
-    const deps = {
-      store: { getText: async (key: string) => records.get(key) },
-      runs: {
-        recordBatchCredentials: async (_runId: string, batches: unknown) => {
-          recorded.push(batches);
-        },
-        personCooldowns: {
-          cooledUntil: async () => new Map(),
-          coolDown: async (key: string, until: Date, reason: string) => {
-            cooled.push({ key, until, reason });
-          },
+/** A run whose batch 0 fell back from the author's token to Bedrock, and batch 3 ran on it. */
+function run(options: { recordFails?: boolean } = {}) {
+  const at = new Date().toISOString();
+  const objects = new Map<string, string>();
+  const put = (index: number, attempt: BatchAttempt) =>
+    objects.set(runKeys(RUN).batchAttempt(index, attempt.position), JSON.stringify(attempt));
+  put(0, {
+    position: 0,
+    credential: { kind: "person", userId: 42 },
+    outcome: "fell_back",
+    reason: "plan_limit",
+    at,
+  });
+  put(0, {
+    position: 1,
+    credential: { kind: "provider", providerId: "bedrock" },
+    outcome: "reviewed",
+    reason: "reviewed",
+    at,
+  });
+  put(3, {
+    position: 0,
+    credential: { kind: "person", userId: 42 },
+    outcome: "reviewed",
+    reason: "reviewed",
+    at,
+  });
+  // Both batches report what they cost, as a provider batch would.
+  for (const index of [0, 3]) {
+    objects.set(
+      runKeys(RUN).batchOutput(index),
+      JSON.stringify({
+        version: 1,
+        index,
+        findings: [],
+        transcriptKeys: [],
+        usage: { costUsd: 0.5 },
+      }),
+    );
+  }
+  const recorded: unknown[] = [];
+  const cooled: { key: string; until: Date; reason: string }[] = [];
+  const settled: number[] = [];
+  const logs: [string, Record<string, unknown>][] = [];
+  const deps = {
+    store: { getText: async (key: string) => objects.get(key) },
+    runs: {
+      recordBatchCredentials: async (_runId: string, batches: unknown) => {
+        if (options.recordFails === true) throw new Error("database is down");
+        recorded.push(batches);
+      },
+      personCooldowns: {
+        cooledUntil: async () => new Map(),
+        coolDown: async (key: string, until: Date, reason: string) => {
+          cooled.push({ key, until, reason });
         },
       },
-      log: (message: string, fields: Record<string, unknown> = {}) => logs.push([message, fields]),
-    } as unknown as ControlDeps;
-    const manifest = {
-      review: { jobs: [{ index: 0, prompt: "p" }, { index: 1 }] },
-      judgements: [{ index: 3 }],
-    };
-    await recordCredentialUse(deps, RUN, manifest as never);
-    expect(recorded).toEqual([
+    },
+    spend: {
+      budgets: budgetsSchema.parse({}),
+      store: {
+        settle: async (_runId: string, costUsd: number) => {
+          settled.push(costUsd);
+          return { reservedUsd: 1, wasSettled: true };
+        },
+      },
+    },
+    log: (message: string, fields: Record<string, unknown> = {}) => logs.push([message, fields]),
+  } as unknown as ControlDeps;
+  const manifest = {
+    review: { jobs: [{ index: 0, prompt: "p" }, { index: 1 }], config: {} },
+    judgements: [{ index: 3 }],
+  };
+  return { deps, manifest, recorded, cooled, settled, logs, at };
+}
+
+describe("the post step's record of batch credentials (NIC-1230)", () => {
+  it("records each batch's attempts with its role, and puts a person who hit a limit in a cooldown", async () => {
+    const r = run();
+    await settleSpend(r.deps, RUN, r.manifest as never, "acme/shop");
+    expect(r.recorded).toEqual([
       [
         {
           index: 0,
@@ -73,35 +105,86 @@ describe("recordCredentialUse (NIC-1230)", () => {
         },
       ],
     ]);
-    expect(cooled).toEqual([{ key: "person:42", until: expect.any(Date), reason: "plan_limit" }]);
-    expect(cooled[0]!.until.getTime() - Date.parse(at)).toBe(PERSON_COOLDOWN_MS.plan_limit);
+    expect(r.cooled).toEqual([{ key: "person:42", until: expect.any(Date), reason: "plan_limit" }]);
+    expect(r.cooled[0]!.until.getTime() - Date.parse(r.at)).toBe(PERSON_COOLDOWN_MS.plan_limit);
     // The run's record shows the batch reviewed on the person's token.
-    expect(logs.find(([message]) => message === "batch credentials recorded")?.[1]).toMatchObject({
-      reviewedOnPersonalToken: [42],
-    });
+    expect(r.logs.find(([message]) => message === "batch credentials recorded")?.[1]).toMatchObject(
+      { reviewedOnPersonalToken: [42] },
+    );
+  });
+
+  it("leaves batches reviewed on the author's own plan out of the deployment's spend", async () => {
+    const r = run();
+    await settleSpend(r.deps, RUN, r.manifest as never, "acme/shop");
+    // Batch 0 fell back to Bedrock and counts; batch 3 ran on the author's plan and doesn't.
+    expect(r.settled).toHaveLength(1);
+    expect(
+      r.logs.find(
+        ([message]) => message === "spend leaves out batches on a PR author's own token",
+      )?.[1],
+    ).toMatchObject({ batches: 1 });
+    // Without any attempt records (personal tokens off), every batch counts, as before.
+    const off = run();
+    const store = off.deps.store as { getText: (key: string) => Promise<string | undefined> };
+    const read = store.getText;
+    store.getText = async (key) => (key.includes("/attempts/") ? undefined : read(key));
+    await settleSpend(off.deps, RUN, off.manifest as never, "acme/shop");
+    expect(off.settled[0]!).toBeGreaterThan(r.settled[0]!);
+  });
+
+  it("logs a record that can't be written, and settles the spend anyway", async () => {
+    const r = run({ recordFails: true });
+    await expect(settleSpend(r.deps, RUN, r.manifest as never, "acme/shop")).resolves.toBe(
+      undefined,
+    );
+    expect(r.logs.some(([message]) => message === "batch credentials not recorded")).toBe(true);
+    expect(r.settled).toHaveLength(1);
+  });
+});
+
+describe("personForBatch (NIC-1230)", () => {
+  const person = { userId: 42 };
+
+  it("runs the author's own PR work on their token: review, recheck and ticket checks", () => {
+    for (const kind of ["review", "recheck", "ticket"] as const) {
+      expect(personForBatch(person, "Dev", kind)).toEqual(person);
+    }
+  });
+
+  it("runs a reply judgement or an explain on it only when the author asked", () => {
+    for (const kind of ["judge", "explain"] as const) {
+      expect(personForBatch(person, "Dev", kind, "dev")).toEqual(person);
+      // Someone else's request never spends the author's plan.
+      expect(personForBatch(person, "Dev", kind, "reviewer")).toBeUndefined();
+      expect(personForBatch(person, "Dev", kind)).toBeUndefined();
+    }
+  });
+
+  it("names nobody without an eligible author", () => {
+    expect(personForBatch(undefined, "Dev", "review")).toBeUndefined();
   });
 });
 
 describe("personalCredentialFor (NIC-1230)", () => {
-  const person = { authorId: 583231, authorType: "human" as const, fromFork: false };
+  const author = { authorId: 583231, authorType: "human" as const, fromFork: false };
 
   it("names a person's PR from the base repository, by numeric user ID", () => {
-    expect(personalCredentialFor(person, true)).toEqual({ userId: 583231 });
+    expect(personalCredentialFor(author, true)).toEqual({ userId: 583231 });
   });
 
   it("names nobody when personal tokens are off", () => {
-    expect(personalCredentialFor(person, false)).toBeUndefined();
+    expect(personalCredentialFor(author, false)).toBeUndefined();
   });
 
   it("names nobody for a bot, a fork, or anything GitHub didn't say", () => {
     for (const pr of [
-      { ...person, authorType: "bot" as const },
-      { ...person, fromFork: true },
+      { ...author, authorType: "bot" as const },
+      { ...author, fromFork: true },
       { authorId: 583231, authorType: "human" as const },
       { authorType: "human" as const, fromFork: false },
       { authorId: 583231, fromFork: false },
-      { ...person, authorId: 0 },
-      { ...person, authorId: 1.5 },
+      { ...author, authorId: 0 },
+      { ...author, authorId: 1.5 },
     ]) {
       expect(personalCredentialFor(pr, true)).toBeUndefined();
     }

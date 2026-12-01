@@ -19,7 +19,21 @@ import {
   type TurnedAwayReason,
 } from "@lgtmoose/core";
 import { redactSensitive } from "@lgtmoose/learnings";
-import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  notLike,
+  or,
+  sql,
+} from "drizzle-orm";
+import { PERSON_COOLDOWN_PREFIX } from "@lgtmoose/config";
 import type { Db } from "./database.js";
 import { unpostedShadow } from "./shadow-findings.js";
 
@@ -535,9 +549,13 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
           .selectDistinct({ runId: providerUsage.runId, providerId: providerUsage.providerId })
           .from(providerUsage)
           .where(
-            inArray(
-              providerUsage.runId,
-              rows.map((row) => row.id),
+            and(
+              inArray(
+                providerUsage.runId,
+                rows.map((row) => row.id),
+              ),
+              // Providers only: a person's own token isn't one (NIC-1230).
+              isNull(providerUsage.personId),
             ),
           );
         for (const row of usage) {
@@ -647,7 +665,10 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         .from(providerUsage)
         .innerJoin(reviewRuns, eq(providerUsage.runId, reviewRuns.id))
         .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-        .where(and(inRepos(repos), gt(providerUsage.createdAt, since)))
+        // A PR author's own token (NIC-1230) isn't a provider: it's on the contributors page.
+        .where(
+          and(inRepos(repos), gt(providerUsage.createdAt, since), isNull(providerUsage.personId)),
+        )
         .groupBy(providerUsage.providerId)
         .orderBy(providerUsage.providerId);
       return rows.map((row) => ({
@@ -676,7 +697,13 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
       const rows = await db
         .select()
         .from(providerCooldowns)
-        .where(gt(providerCooldowns.until, now))
+        // People's tokens' cooldowns (`person:<id>`, NIC-1230) aren't providers'.
+        .where(
+          and(
+            gt(providerCooldowns.until, now),
+            notLike(providerCooldowns.providerId, `${PERSON_COOLDOWN_PREFIX}%`),
+          ),
+        )
         .orderBy(providerCooldowns.providerId);
       return rows.map((row) => ({
         providerId: row.providerId,

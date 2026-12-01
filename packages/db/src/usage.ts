@@ -96,7 +96,7 @@ export interface BatchCredentialAttempt {
 }
 
 /** What `provider_id` says for an attempt on a PR author's own token: the harness that ran it. */
-export const PERSON_USAGE_PROVIDER = "claude-code";
+export const PERSON_USAGE_PROVIDER = "person";
 
 /** `details.source` on the rows the review workflow's post step writes. */
 export const WORKFLOW_USAGE_SOURCE = "workflow";

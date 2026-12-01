@@ -93,6 +93,7 @@ export {
 } from "./model-checks.js";
 export {
   PERSON_CREDENTIAL_KIND,
+  PERSON_COOLDOWN_PREFIX,
   PERSON_CREDENTIAL_TAGS,
   PERSON_SECRET_PREFIX,
   assertGitHubUserId,

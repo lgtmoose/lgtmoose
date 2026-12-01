@@ -342,4 +342,36 @@ describe("drizzleDashboardStore", () => {
       { providerId: "claude", until: "2026-11-15T11:00:00.000Z", reason: "plan_limit" },
     ]);
   });
+
+  it("keeps PR authors' own tokens out of the providers' usage, runs and cooldowns (NIC-1230)", async () => {
+    const pr = await pullRequest("acme/people", 1);
+    const [run] = await db
+      .insert(reviewRuns)
+      .values({ pullRequestId: pr, headSha: "c".repeat(40), kind: "first" })
+      .returning({ id: reviewRuns.id });
+    const runId = run?.id ?? "";
+    await db.insert(providerUsage).values([
+      {
+        runId,
+        providerId: "person",
+        personId: 42,
+        role: "reviewer",
+        limitHit: true,
+        fellBackTo: "bedrock",
+      },
+      { runId, providerId: "bedrock", role: "reviewer" },
+    ]);
+    await db.insert(providerCooldowns).values({
+      providerId: "person:42",
+      until: new Date("2026-11-15T12:00:00Z"),
+      reason: "plan_limit",
+    });
+    const use = await store.providerUse(["acme/people"], new Date("2000-01-01T00:00:00Z"));
+    expect(use.map((row) => row.providerId)).toEqual(["bedrock"]);
+    const [listed] = await store.recentRuns(["acme/people"], 10, 1);
+    expect(listed?.providers).toEqual(["bedrock"]);
+    expect(
+      (await store.cooldowns(new Date("2026-11-15T10:00:00Z"))).map((row) => row.providerId),
+    ).toEqual(["claude"]);
+  });
 });

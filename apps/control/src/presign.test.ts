@@ -156,6 +156,20 @@ describe("checkOutcome", () => {
       outcome: "fell_back",
       reason: "attempt failed",
     });
+    // A record that can't be written is a logged warning: the batch's outcome stands.
+    const failing = reading(output({ error: "plan_limit: done" }));
+    await expect(
+      checkOutcome(
+        {
+          ...failing.deps,
+          putText: async () => {
+            throw Object.assign(new Error("denied"), { name: "AccessDenied" });
+          },
+        },
+        { ...event, position: 1 },
+      ),
+    ).resolves.toEqual({ fallback: true });
+    expect(failing.logs.at(-1)).toMatchObject({ error: "AccessDenied" });
     // Without a position, nothing is recorded, as before.
     written.clear();
     await record(output({ findings: [] }), {});

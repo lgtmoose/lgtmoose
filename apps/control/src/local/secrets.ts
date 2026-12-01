@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { PERSON_SECRET_PREFIX } from "@lgtmoose/config";
 import type { CredentialSecrets } from "../credentials.js";
 
 /**
@@ -39,10 +40,24 @@ function version(value: string): string {
  * holds as with Secrets Manager. A write replaces the file atomically (write, then rename), so a
  * sandbox starting meanwhile reads the old value or the new one, never half of either.
  */
-export function fileCredentialSecrets(dir: string): CredentialSecrets {
+export function fileCredentialSecrets(
+  dir: string,
+  options: {
+    /**
+     * Where people's own tokens (`lgtmoose/person/*`, NIC-1230) are, when not in `dir`: the
+     * subdirectory the dashboard shares for its token form (NIC-1231), so the dashboard never
+     * mounts the rest of the secrets.
+     */
+    personDir?: string;
+  } = {},
+): CredentialSecrets {
+  const dirFor = (secretId: string) =>
+    options.personDir !== undefined && secretId.startsWith(PERSON_SECRET_PREFIX)
+      ? options.personDir
+      : dir;
   return {
     async describe(secretId) {
-      const file = secretFile(dir, secretId);
+      const file = secretFile(dirFor(secretId), secretId);
       try {
         const [value, info] = await Promise.all([readFile(file, "utf8"), stat(file)]);
         return {
@@ -62,12 +77,12 @@ export function fileCredentialSecrets(dir: string): CredentialSecrets {
       }
     },
     async read(secretId) {
-      const value = await readSecretFile(dir, secretId);
+      const value = await readSecretFile(dirFor(secretId), secretId);
       if (value === undefined) throw new Error(`No secret ${secretId} in the secrets directory.`);
       return value;
     },
     async write(secretId, value) {
-      const file = secretFile(dir, secretId);
+      const file = secretFile(dirFor(secretId), secretId);
       const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
       await writeFile(temporary, value, { mode: 0o600 });
       await rename(temporary, file);

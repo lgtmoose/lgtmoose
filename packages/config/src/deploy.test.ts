@@ -92,7 +92,7 @@ describe("parseDeployConfig", () => {
         bootstrapMaxCostUsd: 5,
       },
       // PR authors' own tokens are off unless asked for (NIC-1230).
-      personalCredentials: { claude: false, concurrency: 1 },
+      personalCredentials: { claude: false, concurrency: 2 },
       dashboard: true,
     });
   });
@@ -108,7 +108,7 @@ describe("parseDeployConfig", () => {
       personalCredentials: { claude: true, models: { standard: "opus" } },
     });
     const personal = personalClaude(on);
-    expect(personal).toEqual({ limit: 1, models: { standard: "opus" } });
+    expect(personal).toEqual({ limit: 2, models: { standard: "opus" } });
     expect(personalModelFor(personal!, "standard")).toBe("opus");
     expect(personalModelFor(personal!, "fast")).toBe("haiku");
     expect(() =>

@@ -60,7 +60,11 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     version: LGTMOOSE_VERSION,
     alarms: config.alarms,
   });
-  const network = new NetworkStack(app, STACK_NAMES.network, { env, profile: config.profile });
+  const network = new NetworkStack(app, STACK_NAMES.network, {
+    env,
+    profile: config.profile,
+    kmsEndpoint: config.personalCredentials.claude,
+  });
   const data = new DataStack(app, STACK_NAMES.data, {
     env,
     profile: config.profile,

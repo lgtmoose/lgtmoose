@@ -5,15 +5,19 @@ import { assertRunId } from "./workflow.js";
 /**
  * The one-time handoff of a PR author's own token to the one sandbox task that reviews a batch
  * on it (NIC-1230). The credential broker reads the person's secret when it takes the lease and
- * seals it here with a fresh AES-256-GCM key for that lease alone. The sealed object goes to
- * `handoffKey(runId, index)`, which the sandbox reads through a presigned GET and deletes at
- * once through a presigned DELETE (both in its `urls.json`); the key goes to the task in its
- * RunTask overrides. Neither holds the token: the object is ciphertext to whoever can read the
- * bucket, and the key opens nothing once the object is gone. The broker deletes the object when
- * the lease is given back or taken over, and the bucket expires the prefix after a day.
+ * seals it. The sealed object goes to `handoffKey(runId, index)`, which the sandbox reads through
+ * a presigned GET and deletes at once through a presigned DELETE (both in its `urls.json`). The
+ * broker deletes the object when the lease is given back or taken over, and the bucket expires
+ * the prefix after a day.
  *
- * The run and batch are the cipher's associated data, so an object can't be moved to another
- * batch's key and still open.
+ * Two ways to seal it:
+ *
+ * - **On AWS, with KMS** (`kmsHandoffBody`): the broker encrypts the token with a key only it may
+ *   encrypt with and only the personal sandbox task role may decrypt with, under the encryption
+ *   context `{ run, batch, person }`. No key travels anywhere: the object and its URL are useless
+ *   without that task role, and a ciphertext moved to another batch doesn't decrypt.
+ * - **Under docker compose, with AES-256-GCM** (`sealHandoff`): a fresh key for the lease, which
+ *   the runner gives the container. The run and batch are the associated data.
  */
 
 /** Where handoffs live: outside `runs/`, so only the broker and the presigned URLs reach them. */
@@ -95,4 +99,61 @@ export function openHandoff(
   } catch {
     throw new Error("The credential handoff doesn't open with this task's key, or was altered.");
   }
+}
+
+/** The KMS encryption context of one batch's handoff: names the run, the batch and the person. */
+export interface HandoffContext {
+  run: string;
+  batch: string;
+  person: string;
+}
+
+/** The encryption context for a batch's handoff, as both the broker and the sandbox build it. */
+export function handoffContext(runId: string, index: number, userId: number): HandoffContext {
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
+  if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error(`Not a user ID: ${userId}`);
+  return { run: assertRunId(runId), batch: String(index), person: String(userId) };
+}
+
+const kmsSealedSchema = z
+  .object({
+    version: z.literal(2),
+    context: z
+      .object({
+        run: z.string(),
+        batch: z.string().regex(/^\d{1,6}$/),
+        person: z.string().regex(/^\d{1,16}$/),
+      })
+      .strict(),
+    ciphertext: z.string().regex(/^[A-Za-z0-9+/]{1,8192}={0,2}$/),
+  })
+  .strict();
+
+/** A KMS-sealed handoff's body: the ciphertext, and the context it decrypts under. Not secret. */
+export function kmsHandoffBody(ciphertext: Uint8Array, context: HandoffContext): string {
+  return JSON.stringify({
+    version: 2,
+    context,
+    ciphertext: Buffer.from(ciphertext).toString("base64"),
+  });
+}
+
+/**
+ * Reads a KMS-sealed handoff for one batch: the ciphertext and its context, which must name this
+ * run and batch (the sandbox never decrypts another batch's). Throws without quoting the body.
+ */
+export function parseKmsHandoff(
+  body: string,
+  batch: { runId: string; index: number },
+): { ciphertext: Uint8Array; context: HandoffContext } {
+  let sealed: z.infer<typeof kmsSealedSchema>;
+  try {
+    sealed = kmsSealedSchema.parse(JSON.parse(body));
+  } catch {
+    throw new Error("The credential handoff isn't a KMS-sealed handoff.");
+  }
+  if (sealed.context.run !== batch.runId || sealed.context.batch !== String(batch.index)) {
+    throw new Error("The credential handoff is for another batch.");
+  }
+  return { ciphertext: Buffer.from(sealed.ciphertext, "base64"), context: sealed.context };
 }
