@@ -382,17 +382,28 @@ describe("review state machine", () => {
       "runId.$": "$.runId",
       "index.$": "$.index",
       providerId: "claude",
+      // Recorded as the chain's first provider (NIC-1230).
+      position: 1,
     });
     expect(items["FallBack?"]).toMatchObject({
       Choices: [{ Variable: "$.outcome.fallback", BooleanEquals: true, Next: "Attempt-bedrock" }],
       Default: "BatchDone",
     });
-    // An attempt that failed outright moves on too.
-    expect(items.Attempt?.Catch?.[0]?.Next).toBe("Attempt-bedrock");
-    // The last provider's outcome stands, and a failure there fails the batch.
-    expect(items["Attempt-bedrock"]?.Next).toBeUndefined();
-    expect(items["Attempt-bedrock"]?.End).toBe(true);
-    expect(items["Attempt-bedrock"]?.Catch?.[0]?.Next).toBe("BatchFailed");
+    // An attempt that failed outright is recorded, then moves on too, recorded or not.
+    expect(items.Attempt?.Catch?.[0]?.Next).toBe("RecordFailed");
+    expect(items.RecordFailed?.Parameters).toMatchObject({ failed: true, position: 1 });
+    expect(items.RecordFailed?.Next).toBe("Attempt-bedrock");
+    expect(items.RecordFailed?.Catch?.[0]?.Next).toBe("Attempt-bedrock");
+    // The last provider's outcome stands: it's only recorded, and a failure there fails the batch.
+    expect(items["Attempt-bedrock"]?.Next).toBe("CheckOutcome-bedrock");
+    expect(items["CheckOutcome-bedrock"]?.Parameters).toMatchObject({
+      providerId: "bedrock",
+      position: 2,
+      last: true,
+    });
+    expect(items["CheckOutcome-bedrock"]?.Next).toBe("BatchDone-bedrock");
+    expect(items["Attempt-bedrock"]?.Catch?.[0]?.Next).toBe("RecordFailed-bedrock");
+    expect(items["RecordFailed-bedrock"]?.Next).toBe("BatchFailed");
     // Each provider's attempt runs its own sandbox task.
     const branch = items["Attempt-bedrock"]?.Branches?.[0]?.States ?? {};
     expect(branch["Review-bedrock"]?.Parameters?.TaskDefinition).toBe(
@@ -542,7 +553,9 @@ describe("review state machine", () => {
     // A batch that fails for good, on every provider, leaves no output; the review is
     // incomplete, not failed.
     const items = States.Batches?.ItemProcessor?.States ?? {};
-    expect(items["Attempt-bedrock"]?.Catch?.[0]?.Next).toBe("BatchFailed");
+    expect(items["Attempt-bedrock"]?.Catch?.[0]?.Next).toBe("RecordFailed-bedrock");
+    expect(items["RecordFailed-bedrock"]?.Next).toBe("BatchFailed");
+    expect(items["RecordFailed-bedrock"]?.Catch?.[0]?.Next).toBe("BatchFailed");
     expect(items.BatchFailed?.Type).toBe("Pass");
   });
 
@@ -587,6 +600,12 @@ describe("review state machine", () => {
     const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
     expect(s3.length).toBeGreaterThan(0);
     for (const statement of s3) {
+      if (actions([statement]).includes("s3:ListBucket")) {
+        // Listing the bucket, unconditioned (NIC-1230): a missing output is NoSuchKey.
+        expect(actions([statement])).toEqual(["s3:ListBucket"]);
+        expect(statement.Condition).toBeUndefined();
+        continue;
+      }
       for (const resource of [statement.Resource].flat()) {
         expect(JSON.stringify(resource)).toContain("/runs/*");
       }
@@ -849,6 +868,7 @@ describe("reconciler", () => {
     }
     const reads = s3.filter((s) => !writes.includes(s));
     expect(reads.length).toBeGreaterThan(0);
+    const seenObjects: string[] = [];
     for (const statement of reads) {
       const granted = actions([statement]);
       expect(
@@ -866,10 +886,14 @@ describe("reconciler", () => {
         (part) => part.startsWith("/") && part.length > 1,
       );
       for (const object of objects) {
-        expect(["/runs/*/batches/*/output.json", `/${BOOTSTRAP_REQUEST_PREFIX}*`]).toContain(
-          object,
-        );
+        expect([
+          "/runs/*/batches/*/output.json",
+          // Attempt records: batches a PR author's plan paid for aren't charged (NIC-1230).
+          "/runs/*/batches/*/attempts/*",
+          `/${BOOTSTRAP_REQUEST_PREFIX}*`,
+        ]).toContain(object);
       }
+      if (granted.includes("s3:GetObject*")) seenObjects.push(...objects);
       if (granted.includes("s3:DeleteObject")) {
         expect(objects).toEqual([`/${BOOTSTRAP_REQUEST_PREFIX}*`]);
       }
@@ -878,6 +902,10 @@ describe("reconciler", () => {
         expect(JSON.stringify(statement.Condition)).toContain(BOOTSTRAP_REQUEST_PREFIX);
       }
     }
+    // It reads batch outputs and attempt records, to settle stale runs (NIC-1079, NIC-1230).
+    expect(seenObjects).toEqual(
+      expect.arrayContaining(["/runs/*/batches/*/output.json", "/runs/*/batches/*/attempts/*"]),
+    );
   });
 
   it("writes the feedback report to the artifact bucket, with the config's settings", () => {

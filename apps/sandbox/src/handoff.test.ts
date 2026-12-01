@@ -1,0 +1,215 @@
+import type { DecryptCommand } from "@aws-sdk/client-kms";
+import type { Harness, HarnessRunOptions } from "@lgtmoose/harness";
+import { handoffContext, kmsHandoffBody, newHandoffKey, sealHandoff } from "@lgtmoose/pipeline";
+import { describe, expect, it } from "vitest";
+import { runSandboxBatch, type SandboxDeps } from "./batch.js";
+import { credentialEnv, harnessEnv, personalHarnessEnv } from "./credential.js";
+import { readSandboxEnv } from "./env.js";
+import { keyHandoffOpener, kmsHandoffOpener } from "./handoff.js";
+
+const RUN_ID = "0b6f6d8e-3c1a-4c3e-9a51-6f1f0e0c2a11";
+const BASE = "https://bucket.s3.eu-west-1.amazonaws.com";
+const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
+const USER = 583231;
+
+/**
+ * KMS as the task role sees it: Decrypt gives the token back only for the blob the broker made,
+ * under the context it was sealed with.
+ */
+function fakeKms(options: { refuse?: boolean } = {}) {
+  const context = handoffContext(RUN_ID, 1, USER);
+  const calls: Record<string, string>[] = [];
+  return {
+    calls,
+    body: kmsHandoffBody(Buffer.from("opaque-blob"), context),
+    async send(command: DecryptCommand) {
+      calls.push(command.input.EncryptionContext ?? {});
+      if (
+        options.refuse === true ||
+        JSON.stringify(command.input.EncryptionContext) !== JSON.stringify(context) ||
+        Buffer.from(command.input.CiphertextBlob ?? new Uint8Array()).toString() !== "opaque-blob"
+      ) {
+        throw Object.assign(new Error("denied"), { name: "AccessDeniedException" });
+      }
+      return { Plaintext: Buffer.from(TOKEN) };
+    },
+  };
+}
+
+/** A task for a PR author's own token: its batch has a sealed handoff (NIC-1230). */
+function setup(
+  options: { refuse?: boolean; handoff?: boolean; gone?: boolean; compose?: boolean } = {},
+) {
+  const kms = fakeKms(options.refuse === true ? { refuse: true } : {});
+  const key = newHandoffKey();
+  let sealed: string | undefined =
+    options.compose === true ? sealHandoff(TOKEN, key, { runId: RUN_ID, index: 1 }) : kms.body;
+  if (options.gone === true) sealed = undefined;
+  const calls: string[] = [];
+  const logs: string[] = [];
+  const handed: (string | undefined)[] = [];
+  const objects: Record<string, unknown> = {
+    "/runs/urls.json": {
+      checkout: `${BASE}/runs/checkout.tar.gz?X-Amz-Signature=s`,
+      input: `${BASE}/runs/input.json?X-Amz-Signature=s`,
+      output: `${BASE}/runs/output.json?X-Amz-Signature=s`,
+      transcripts: {},
+      ...(options.handoff === false
+        ? {}
+        : {
+            handoff: {
+              get: `${BASE}/credentials/handoffs/h.json?X-Amz-Signature=g`,
+              delete: `${BASE}/credentials/handoffs/h.json?X-Amz-Signature=d`,
+            },
+          }),
+    },
+    "/runs/input.json": {
+      version: 1,
+      runId: RUN_ID,
+      index: 1,
+      prompt: "Review src/total.ts",
+      model: "sonnet",
+      timeoutMs: 60_000,
+    },
+  };
+  const fakeFetch = (async (url: string | URL, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname;
+    const method = init?.method ?? "GET";
+    calls.push(`${method} ${path}`);
+    if (path === "/credentials/handoffs/h.json") {
+      if (method === "DELETE") {
+        sealed = undefined;
+        return new Response(null, { status: 204 });
+      }
+      return sealed === undefined
+        ? new Response("NoSuchKey", { status: 404 })
+        : new Response(sealed);
+    }
+    if (method === "PUT") return new Response(null, { status: 200 });
+    if (path === "/runs/checkout.tar.gz") return new Response(new Uint8Array([1]));
+    return Response.json(objects[path]);
+  }) as typeof fetch;
+  const harness = (_t: unknown, _r: unknown, handedOver?: string): Harness => {
+    handed.push(handedOver);
+    return {
+      id: "fake",
+      run: async <T>(run: HarnessRunOptions<T>) => ({
+        output: run.schema.parse({ findings: [] }),
+        transcriptKey: "t",
+      }),
+    };
+  };
+  const deps: SandboxDeps = {
+    fetch: fakeFetch,
+    writeFile: async () => undefined,
+    extract: async () => undefined,
+    dropSymlinks: async () => [],
+    harness,
+    workDir: "/work",
+    log: (message, fields) => logs.push(`${message} ${JSON.stringify(fields ?? {})}`),
+    handoff: options.compose === true ? keyHandoffOpener(key) : kmsHandoffOpener(kms),
+  };
+  return { deps, calls, logs, handed, isGone: () => sealed === undefined };
+}
+
+const URLS = `${BASE}/runs/urls.json?X-Amz-Signature=s`;
+
+describe("a PR author's own token in the sandbox (NIC-1230)", () => {
+  it("takes the handoff before the checkout, deletes it at once and gives the token to the harness only", async () => {
+    const s = setup();
+    await runSandboxBatch(s.deps, URLS);
+    expect(s.handed).toEqual([TOKEN]);
+    expect(s.isGone()).toBe(true);
+    const handoffCalls = s.calls.filter((call) => call.includes("handoffs"));
+    expect(handoffCalls).toEqual([
+      "GET /credentials/handoffs/h.json",
+      "DELETE /credentials/handoffs/h.json",
+    ]);
+    expect(s.calls.indexOf("DELETE /credentials/handoffs/h.json")).toBeLessThan(
+      s.calls.indexOf("GET /runs/checkout.tar.gz"),
+    );
+    // Never in a log line.
+    expect(s.logs.join("\n")).not.toContain(TOKEN);
+  });
+
+  it("fails when the handoff was already taken: one read only", async () => {
+    const s = setup({ gone: true });
+    await expect(runSandboxBatch(s.deps, URLS)).rejects.toThrow("already taken");
+    expect(s.handed).toEqual([]);
+  });
+
+  it("decrypts with KMS under the batch's own context, and fails when KMS refuses", async () => {
+    const s = setup();
+    await runSandboxBatch(s.deps, URLS);
+    const refused = setup({ refuse: true });
+    const error = await runSandboxBatch(refused.deps, URLS).catch((e: unknown) => e as Error);
+    expect((error as Error).message).toContain("KMS wouldn't open");
+    expect((error as Error).message).not.toContain(TOKEN);
+    expect(refused.handed).toEqual([]);
+  });
+
+  it("refuses a handoff sealed for another batch before asking KMS", async () => {
+    const kms = fakeKms();
+    await expect(kmsHandoffOpener(kms).open(kms.body, { runId: RUN_ID, index: 2 })).rejects.toThrow(
+      "another batch",
+    );
+    expect(kms.calls).toEqual([]);
+  });
+
+  it("opens a compose handoff with the runner's key", async () => {
+    const s = setup({ compose: true });
+    await runSandboxBatch(s.deps, URLS);
+    expect(s.handed).toEqual([TOKEN]);
+  });
+
+  it("refuses a batch whose task and handoff don't match", async () => {
+    const missing = setup({ handoff: false });
+    await expect(runSandboxBatch(missing.deps, URLS)).rejects.toThrow("no credential handoff");
+    const provider = setup();
+    delete provider.deps.handoff;
+    await expect(runSandboxBatch(provider.deps, URLS)).rejects.toThrow("has a handoff");
+  });
+
+  it("gives the personal CLI no AWS credentials or settings, so it can't reach the task role", () => {
+    const task = {
+      PATH: "/bin",
+      HOME: "/tmp",
+      HTTPS_PROXY: "http://proxy:3128",
+      AWS_REGION: "eu-west-1",
+      AWS_DEFAULT_REGION: "eu-west-1",
+      AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/abc",
+      AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.2/v2/credentials",
+      AWS_CONTAINER_AUTHORIZATION_TOKEN: "secret-auth",
+      AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE: "/var/run/token",
+    };
+    const env = personalHarnessEnv(task, TOKEN);
+    expect(Object.keys(env).filter((name) => name.startsWith("AWS_"))).toEqual([]);
+    expect(env).toEqual({
+      PATH: "/bin",
+      HOME: "/tmp",
+      HTTPS_PROXY: "http://proxy:3128",
+      CLAUDE_CODE_OAUTH_TOKEN: TOKEN,
+    });
+    // A provider's CLI keeps what it had (Bedrock needs the task role).
+    expect(harnessEnv(task, {})).toHaveProperty("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI");
+    expect(() => personalHarnessEnv(task, undefined)).toThrow();
+  });
+
+  it("hands the CLI the token as CLAUDE_CODE_OAUTH_TOKEN, and nothing of the task's own", () => {
+    const env = harnessEnv(
+      { PATH: "/bin", LGTMOOSE_HANDOFF_KEY: "k", LGTMOOSE_BATCH_URLS: "u" },
+      credentialEnv("claude-code", "oauth-token", TOKEN),
+    );
+    expect(env).toEqual({ PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: TOKEN });
+    expect(
+      readSandboxEnv({
+        LGTMOOSE_PROVIDER: "person",
+        HTTPS_PROXY: "http://proxy",
+        LGTMOOSE_HARNESS: "claude-code",
+        LGTMOOSE_AUTH: "oauth-token",
+        LGTMOOSE_BATCH_URLS: "u",
+        LGTMOOSE_CREDENTIAL_SOURCE: "handoff",
+      }),
+    ).toMatchObject({ credentialSource: "handoff" });
+  });
+});

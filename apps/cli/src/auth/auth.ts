@@ -1,11 +1,13 @@
 import { parseArgs } from "node:util";
 import {
+  PLAN_CREDENTIAL_HEADER,
   PROVIDER_ID_PATTERN,
   SECRET_NAMES,
   BEDROCK_MODEL_ID,
   MODEL_ALIAS_FAMILIES,
   MODEL_MODIFIER,
   TIERS,
+  claudeOauthTermsAdvice,
   isPlanCredential,
   modelFor,
   providerNeedsSecret,
@@ -15,6 +17,13 @@ import {
   type ProviderConfig,
   type Tier,
 } from "@lgtmoose/config";
+import {
+  COMPOSE_RUNNER_UID,
+  PERSON_RECOVERY_DAYS,
+  checkPersonToken,
+  personalTokenWarning,
+  type PersonCredentialStore,
+} from "@lgtmoose/person-credentials";
 import { CLI, loadDeployConfig } from "../paths.js";
 import { isPromptCancel } from "../setup/prompter.js";
 import type { SetupFiles } from "../setup/setup.js";
@@ -25,6 +34,7 @@ import {
   type ModelAccess,
 } from "./bedrock.js";
 import { codexLogin, LoginInterrupted } from "./codex-login.js";
+import { IdentityError, type GitHubIdentity } from "./identity.js";
 import { RECOVERY_DAYS, type CredentialStore } from "./credential-store.js";
 import { CommandNotFound, type InteractiveRunner, type SignalTrap } from "./process.js";
 import { errorMessage } from "../errors.js";
@@ -54,6 +64,13 @@ export interface AuthDeps {
   out: (text: string) => void;
   /** Reads `auth vertex`'s service-account key file. */
   readKeyFile: (path: string) => Promise<string>;
+  /**
+   * People's own tokens (`--mine`, NIC-1230): in Secrets Manager in the region, or in a docker
+   * compose secrets directory.
+   */
+  personCredentials?: (where: { region: string } | { secretsDir: string }) => PersonCredentialStore;
+  /** Who the person is, from their own GitHub token (`verifyGitHubIdentity`). */
+  whoAmI?: (allowedOrgs: readonly string[] | undefined) => Promise<GitHubIdentity>;
 }
 
 export interface CommandResult {
@@ -67,23 +84,15 @@ export interface CommandResult {
  * and docs say, summed up from docs/providers.md, which quotes them and links the sources
  * (NIC-820). The first line is the same for every vendor.
  */
-export const PLAN_CREDENTIAL_HEADER =
-  "Warning: this stores a credential tied to one person's subscription plan.";
+export { PLAN_CREDENTIAL_HEADER };
 
 /** A plan credential `isPlanCredential` recognises, as harness/auth. */
 type PlanCredentialKind =
   "claude-code/oauth-token" | "codex/chatgpt-login" | "codex/access-token" | "cursor-agent/api-key";
 
 const PLAN_CREDENTIAL_ADVICE: Record<PlanCredentialKind, string> = {
-  "claude-code/oauth-token": `Pro, Max and Ultra plans fall under Anthropic's consumer terms, which forbid making your
-account available to anyone else; Team and Enterprise fall under its commercial terms.
-Neither says a bot may review other people's pull requests on one person's seat. Anthropic
-documents API keys for automation. On a Max, Ultra or Team plan, a key from the plan's linked
-Console organization may draw on the plan's monthly API credits (see docs/providers.md for
-when they apply; requests stop when they run out, unless the organization has other credits or auto-reload). To use one, set this
-provider's auth to "api-key" in lgtmoose.config.ts, run the command below, then ${CLI} deploy:
-  ${CLI} auth api-key --provider anthropic
-Bedrock (auth "bedrock", then ${CLI} deploy) needs no key at all.`,
+  // Shared with the dashboard's token form (NIC-1231).
+  "claude-code/oauth-token": claudeOauthTermsAdvice(CLI),
   "codex/chatgpt-login": `OpenAI's terms appear to forbid sharing account credentials or making your account
 available to others (see docs/providers.md). OpenAI recommends an API key for automation: set this provider's auth to "api-key"
 in lgtmoose.config.ts, run the command below, then ${CLI} deploy:
@@ -137,6 +146,11 @@ Methods:
                             the control task only, never by a sandbox
   list                    Show every provider credential, and which providers lack one
   remove <id>               Delete provider <id>'s credential (recoverable for 7 days)
+  claude --mine             Store your own Claude token, for reviews of the pull requests you
+                            open (personalCredentials in lgtmoose.config.ts). GitHub says who
+                            you are, from your GitHub token; it's stored under your numeric
+                            GitHub user ID as lgtmoose/person/<id>, never anyone else's
+  remove --mine             Delete your own Claude token (recoverable for 7 days on AWS)
 
 Options:
   --id <id>                 The provider in lgtmoose.config.ts to store it for. Needed only
@@ -145,6 +159,9 @@ Options:
   --device-auth             codex: sign in with a device code instead of a browser
   --access-token            codex: paste a Codex access token instead of signing in
   --accept-vendor-terms     Don't ask before storing a subscription plan credential
+  --mine                    claude, remove: your own token, not a provider's
+  --secrets-dir <dir>       With --mine: docker compose's people's secrets directory
+                            (deploy/compose/secrets/person), not AWS
   -y, --yes                 remove: don't ask for confirmation
   -h, --help
 `;
@@ -231,6 +248,8 @@ interface Flags {
   deviceAuth: boolean;
   accessToken: boolean;
   acceptVendorTerms: boolean;
+  mine: boolean;
+  secretsDir: string | undefined;
   yes: boolean;
   help: boolean;
   positionals: string[];
@@ -251,6 +270,8 @@ function parseFlags(argv: readonly string[]): Flags {
         "device-auth": { type: "boolean" },
         "access-token": { type: "boolean" },
         "accept-vendor-terms": { type: "boolean" },
+        mine: { type: "boolean" },
+        "secrets-dir": { type: "string" },
         yes: { type: "boolean", short: "y" },
         help: { type: "boolean", short: "h" },
       },
@@ -262,6 +283,8 @@ function parseFlags(argv: readonly string[]): Flags {
       deviceAuth: values["device-auth"] === true,
       accessToken: values["access-token"] === true,
       acceptVendorTerms: values["accept-vendor-terms"] === true,
+      mine: values.mine === true,
+      secretsDir: values["secrets-dir"],
       yes: values.yes === true,
       help: values.help === true,
       positionals,
@@ -274,7 +297,7 @@ function parseFlags(argv: readonly string[]): Flags {
 
 /** Flags only some methods take; any other method rejects them, so a typo isn't ignored. */
 const METHOD_FLAGS: Record<string, readonly (keyof Flags)[]> = {
-  claude: ["id", "paste", "acceptVendorTerms"],
+  claude: ["id", "paste", "acceptVendorTerms", "mine", "secretsDir"],
   codex: ["id", "deviceAuth", "accessToken", "acceptVendorTerms"],
   cursor: ["id", "acceptVendorTerms"],
   bedrock: ["id"],
@@ -282,7 +305,7 @@ const METHOD_FLAGS: Record<string, readonly (keyof Flags)[]> = {
   vertex: ["id"],
   linear: [],
   list: [],
-  remove: ["yes"],
+  remove: ["yes", "mine", "secretsDir"],
 };
 
 const FLAG_NAMES: Partial<Record<keyof Flags, string>> = {
@@ -292,6 +315,8 @@ const FLAG_NAMES: Partial<Record<keyof Flags, string>> = {
   deviceAuth: "--device-auth",
   accessToken: "--access-token",
   acceptVendorTerms: "--accept-vendor-terms",
+  mine: "--mine",
+  secretsDir: "--secrets-dir",
   yes: "--yes",
 };
 
@@ -305,13 +330,29 @@ function checkFlags(method: string, flags: Flags): void {
       throw new UsageError(`auth ${method} doesn't take ${name}.`);
     }
   }
-  const extra = flags.positionals.slice(method === "remove" || method === "vertex" ? 2 : 1);
-  if (extra.length > 0) throw new UsageError(`Unexpected argument "${extra[0]}".`);
+  const takesId = (method === "remove" && !flags.mine) || method === "vertex";
+  const extra = flags.positionals.slice(takesId ? 2 : 1);
+  if (extra.length > 0) {
+    // There's no naming whose token: --mine is always the caller's own.
+    throw new UsageError(
+      flags.mine
+        ? `--mine takes no id: it's always your own token, as GitHub says who you are.`
+        : `Unexpected argument "${extra[0]}".`,
+    );
+  }
   if (method === "vertex" && flags.positionals[1] === undefined) {
     throw new UsageError(`auth vertex needs the key file: ${CLI} auth vertex <key-file>.`);
   }
-  if (method === "remove" && flags.positionals[1] === undefined) {
-    throw new UsageError(`auth remove needs the provider id: ${CLI} auth remove <id>.`);
+  if (method === "remove" && !flags.mine && flags.positionals[1] === undefined) {
+    throw new UsageError(
+      `auth remove needs the provider id: ${CLI} auth remove <id>, or --mine for your own token.`,
+    );
+  }
+  if (flags.mine && flags.id !== undefined) {
+    throw new UsageError("--mine is your own token, not a provider's: leave out --id.");
+  }
+  if (flags.secretsDir !== undefined && !flags.mine) {
+    throw new UsageError("--secrets-dir goes with --mine.");
   }
   for (const id of [flags.id, method === "remove" ? flags.positionals[1] : undefined]) {
     if (id !== undefined && !PROVIDER_ID_PATTERN.test(id)) {
@@ -439,7 +480,147 @@ async function ask(kind: CredentialKind, deps: AuthDeps): Promise<string> {
   return value.trim();
 }
 
+/** Runs `claude setup-token` for the person to copy a token from, unless `--paste`. */
+async function runSetupToken(flags: Flags, deps: AuthDeps): Promise<void> {
+  if (flags.paste) return;
+  deps.out(
+    "\nRunning claude setup-token. Sign in, then copy the token it prints. " +
+      "You'll paste it here next; LGTMoose doesn't read Claude's output.\n\n",
+  );
+  const code = await deps.run("claude", ["setup-token"], {}).catch((error: unknown) => {
+    throw error instanceof CommandNotFound
+      ? new AuthError(`${error.message} Install Claude Code, or paste a token with --paste.`)
+      : error;
+  });
+  if (code !== 0) {
+    throw new AuthError(
+      `claude setup-token exited with code ${code ?? "unknown"}. Nothing stored. ` +
+        "If you already have a token, run this again with --paste.",
+    );
+  }
+}
+
+/** Where `--mine` keeps people's tokens: Secrets Manager, or a compose secrets directory. */
+function personStore(config: DeployConfig, flags: Flags, deps: AuthDeps) {
+  if (deps.personCredentials === undefined) throw new Error("No store for personal tokens.");
+  return deps.personCredentials(
+    flags.secretsDir === undefined ? { region: config.region } : { secretsDir: flags.secretsDir },
+  );
+}
+
+/**
+ * Who's asking, from their own GitHub token: the only ID `--mine` ever uses. With
+ * `allowedOrgs`, they must be a member of one of them (to store); without, GitHub only says who
+ * they are (to remove their own, even after leaving the org).
+ */
+async function whoAmI(
+  allowedOrgs: readonly string[] | undefined,
+  deps: AuthDeps,
+): Promise<GitHubIdentity> {
+  if (deps.whoAmI === undefined) throw new Error("No way to ask GitHub who you are.");
+  try {
+    return await deps.whoAmI(allowedOrgs);
+  } catch (error) {
+    if (error instanceof IdentityError) throw new AuthError(`${error.message} Nothing changed.`);
+    throw error;
+  }
+}
+
+/**
+ * `auth claude --mine` (NIC-1230): stores the caller's own Claude token for the PRs they open.
+ * GitHub says who they are, from their GitHub token; the token is stored under their numeric
+ * GitHub user ID and nobody else's: no option names another person.
+ */
+async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
+  const config = await loadConfig(deps);
+  const me = await whoAmI(config.allowedOrgs, deps);
+  deps.out(`GitHub says you're ${me.login} (user ID ${me.id}).\n`);
+  deps.out(personalTokenWarning(CLI));
+  if (flags.acceptVendorTerms) {
+    deps.out("Going on: --accept-vendor-terms was given.\n");
+  } else {
+    const go = await deps.prompter.confirm({
+      message: "Your plan's terms allow this use. Store your token?",
+      default: false,
+    });
+    if (!go) throw new AuthError("Nothing stored.");
+  }
+  await runSetupToken(flags, deps);
+  const token = await deps.prompter.password({
+    message: "Paste the Claude Code OAuth token:",
+    validate: checkPersonToken,
+  });
+  const { outcome, runnerCannotRead } = await personStore(config, flags, deps).store(
+    me.id,
+    me.login,
+    token,
+  );
+  const verb = { created: "Stored", updated: "Replaced", restored: "Restored and replaced" }[
+    outcome
+  ];
+  const where =
+    flags.secretsDir === undefined
+      ? `${SECRET_NAMES.person(me.id)} (${config.region})`
+      : `the secrets directory as ${SECRET_NAMES.person(me.id).replaceAll("/", "__")}`;
+  const remove = `Remove it with ${CLI} auth remove --mine.\n`;
+  if (runnerCannotRead !== undefined && runnerCannotRead.length > 0) {
+    // Compose: written as this user, mode 0600, so the runner (uid 10001) can't read it yet.
+    return (
+      `${verb} your Claude token in ${where}, but the runner (uid ${COMPOSE_RUNNER_UID}) can't read it yet, ` +
+      `so reviews don't use it. Give it to the runner:\n` +
+      `  sudo chown ${COMPOSE_RUNNER_UID} ${runnerCannotRead.map(shellQuote).join(" ")}\n${remove}`
+    );
+  }
+  const off = config.personalCredentials.claude
+    ? "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them to the configured providers.\n"
+    : "personalCredentials.claude is off in lgtmoose.config.ts, so nothing uses it until it's turned on and deployed.\n";
+  return `${verb} your Claude token in ${where}.\n${off}${remove}`;
+}
+
+/** A path as one shell word: as is when it's plain, else single-quoted. */
+function shellQuote(path: string): string {
+  return /^[A-Za-z0-9_./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * `auth remove --mine` (NIC-1230): removes the caller's own token, and only theirs. It needs
+ * only who they are, not a membership: someone who left the org can still take theirs back.
+ */
+async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
+  const config = await loadConfig(deps);
+  const me = await whoAmI(undefined, deps);
+  const name = SECRET_NAMES.person(me.id);
+  if (!flags.yes) {
+    const go = await deps.prompter.confirm({
+      message: `Delete your Claude token (${name}, GitHub user ${me.login})?`,
+      default: false,
+    });
+    if (!go) throw new AuthError("Nothing deleted.");
+  }
+  const result = await personStore(config, flags, deps).remove(me.id);
+  switch (result.status) {
+    case "missing":
+      throw new AuthError(`You have no Claude token stored (${name}).`);
+    case "already-removed":
+      return `${name} was already scheduled for deletion. Storing a token again restores it.\n`;
+    default: {
+      if (flags.secretsDir !== undefined)
+        return `Deleted your Claude token from the secrets directory.\n`;
+      const when =
+        result.deletionDate === undefined
+          ? `in ${PERSON_RECOVERY_DAYS} days`
+          : `on ${result.deletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+      return (
+        `Scheduled ${name} for deletion ${when}; reviews of your pull requests use the ` +
+        `configured providers from now on. ${CLI} auth claude --mine before then restores it ` +
+        "with the new token.\n"
+      );
+    }
+  }
+}
+
 async function authClaude(flags: Flags, deps: AuthDeps): Promise<string> {
+  if (flags.mine) return authClaudeMine(flags, deps);
   const config = await loadConfig(deps);
   const provider = pickProvider(
     config,
@@ -448,23 +629,7 @@ async function authClaude(flags: Flags, deps: AuthDeps): Promise<string> {
     "auth claude",
   );
   await confirmPlanCredential(provider, flags, deps);
-  if (!flags.paste) {
-    deps.out(
-      "\nRunning claude setup-token. Sign in, then copy the token it prints. " +
-        "You'll paste it here next; LGTMoose doesn't read Claude's output.\n\n",
-    );
-    const code = await deps.run("claude", ["setup-token"], {}).catch((error: unknown) => {
-      throw error instanceof CommandNotFound
-        ? new AuthError(`${error.message} Install Claude Code, or paste a token with --paste.`)
-        : error;
-    });
-    if (code !== 0) {
-      throw new AuthError(
-        `claude setup-token exited with code ${code ?? "unknown"}. Nothing stored. ` +
-          "If you already have a token, run this again with --paste.",
-      );
-    }
-  }
+  await runSetupToken(flags, deps);
   return store(config, provider, await ask(KINDS.claudeOauth, deps), deps, flags);
 }
 
@@ -1014,6 +1179,7 @@ async function authList(deps: AuthDeps): Promise<string> {
 }
 
 async function authRemove(flags: Flags, deps: AuthDeps): Promise<string> {
+  if (flags.mine) return authRemoveMine(flags, deps);
   const id = flags.positionals[1] ?? "";
   const config = await loadConfig(deps);
   const name = SECRET_NAMES.provider(id);

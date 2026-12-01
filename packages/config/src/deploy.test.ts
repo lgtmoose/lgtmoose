@@ -6,10 +6,13 @@ import {
   isPlanCredential,
   modelFor,
   parseDeployConfig,
+  personalClaude,
+  personalModelFor,
   providerChain,
   resolveRoles,
   type DeployConfigInput,
 } from "./deploy.js";
+import { egressAllowlist } from "./egress.js";
 
 const minimal = {
   allowedOrgs: ["lgtmoose"],
@@ -88,8 +91,32 @@ describe("parseDeployConfig", () => {
         repeatThreshold: 2,
         bootstrapMaxCostUsd: 5,
       },
+      // PR authors' own tokens are off unless asked for (NIC-1230).
+      personalCredentials: { claude: false, concurrency: 2 },
       dashboard: true,
     });
+  });
+
+  it("turns on PR authors' own Claude tokens only when asked (NIC-1230)", () => {
+    const base = {
+      allowedOrgs: ["acme"],
+      providers: [{ id: "b", harness: "claude-code", auth: "bedrock" }],
+    };
+    expect(personalClaude(parseDeployConfig(base))).toBeUndefined();
+    const on = parseDeployConfig({
+      ...base,
+      personalCredentials: { claude: true, models: { standard: "opus" } },
+    });
+    const personal = personalClaude(on);
+    expect(personal).toEqual({ limit: 2, models: { standard: "opus" } });
+    expect(personalModelFor(personal!, "standard")).toBe("opus");
+    expect(personalModelFor(personal!, "fast")).toBe("haiku");
+    expect(() =>
+      parseDeployConfig({ ...base, personalCredentials: { claude: true, concurrency: 5 } }),
+    ).toThrow();
+    // Its API is reachable only when it's on.
+    expect(egressAllowlist({ ...parseDeployConfig(base) })).not.toContain("api.anthropic.com");
+    expect(egressAllowlist(on)).toContain("api.anthropic.com");
   });
 
   it("builds the images by default, or takes a release's images pinned by digest", () => {

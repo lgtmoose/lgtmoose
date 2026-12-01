@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   credentialsFromEnv,
   executionRunning,
+  personalLimitFromEnv,
+  reportPersonProblem,
   reportProblem,
   secretsManagerCredentials,
 } from "./credentials-aws.js";
@@ -81,6 +83,32 @@ describe("executionRunning", () => {
     expect(await running("busy")).toBe(true);
     expect(await running("stopped")).toBe(false);
     expect(await running("gone")).toBe(false);
+  });
+});
+
+describe("reportPersonProblem (NIC-1230)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("flags one person's token on a metric of its own, never a provider's CredentialProblem", () => {
+    const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    reportPersonProblem(583231, "a review run on their token was refused for auth");
+    const line = JSON.parse(String(write.mock.calls[0]?.[0]));
+    expect(line).toMatchObject({
+      message: "personal credential problem",
+      audit: true,
+      userId: 583231,
+      Person: "583231",
+      PersonalCredentialProblem: 1,
+      _aws: { CloudWatchMetrics: [{ Dimensions: [["Person"]] }] },
+    });
+    expect(line).not.toHaveProperty("Provider");
+    expect(line).not.toHaveProperty("CredentialProblem");
+  });
+
+  it("reads the per-person slot limit, off when unset", () => {
+    expect(personalLimitFromEnv({})).toBeUndefined();
+    expect(personalLimitFromEnv({ LGTMOOSE_PERSONAL_LIMIT: "2" })).toBe(2);
+    expect(() => personalLimitFromEnv({ LGTMOOSE_PERSONAL_LIMIT: "9" })).toThrow();
   });
 });
 

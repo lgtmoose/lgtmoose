@@ -34,7 +34,16 @@ export interface SandboxDeps {
   harness(
     transcripts: TranscriptStore,
     onAuthRefreshed: (credential: string) => Promise<void>,
+    /** The PR author's own token, from the batch's handoff (`handoff`). */
+    handedOver?: string,
   ): Harness;
+  /**
+   * How this task opens its credential handoff, for a task that runs a PR author's own token
+   * (NIC-1230): KMS `Decrypt` with the task role on AWS, or the AES key the runner gave it under
+   * docker compose. With it, the batch must have a handoff: the sandbox reads it, deletes it at
+   * once and opens it. Without it, a batch with a handoff is refused.
+   */
+  handoff?: { open(sealed: string, batch: { runId: string; index: number }): Promise<string> };
   /** A writable directory for the checkout. */
   workDir: string;
   /**
@@ -85,6 +94,47 @@ async function put(deps: SandboxDeps, url: string, body: string): Promise<void> 
   if (!response.ok) throw new Error(`PUT ${where(url)} failed with HTTP ${response.status}.`);
 }
 
+/**
+ * Takes this task's credential handoff (NIC-1230): reads the sealed object, deletes it at once so
+ * nobody else can read it after, and opens it (`deps.handoff`). A handoff that's already gone
+ * (someone else read it first, or it expired) fails the task: its lease is given back, and the
+ * batch is tried again or goes to the provider chain. Never logs the object or the token.
+ * Undefined for a task that doesn't run a person's token, whose batch must have no handoff.
+ */
+async function takeHandoff(
+  deps: SandboxDeps,
+  urls: BatchUrls,
+  input: { runId: string; index: number },
+): Promise<string | undefined> {
+  if (deps.handoff === undefined) {
+    if (urls.handoff !== undefined) {
+      throw new Error("This task doesn't run a person's token, but its batch has a handoff.");
+    }
+    return undefined;
+  }
+  if (urls.handoff === undefined) {
+    throw new Error("This task runs a person's token, but its batch has no credential handoff.");
+  }
+  const response = await deps.fetch(urls.handoff.get);
+  if (!response.ok) {
+    throw new Error(
+      // A presigned GET of a missing object is a 403 when the signer can't list the bucket.
+      response.status === 404 || response.status === 403
+        ? "The credential handoff is gone: it was already taken, or it expired."
+        : `GET the credential handoff failed with HTTP ${response.status}.`,
+    );
+  }
+  const sealed = await response.text();
+  const deleted = await deps.fetch(urls.handoff.delete, { method: "DELETE" });
+  if (!deleted.ok) {
+    // The broker deletes it when the lease is given back; say so, and go on.
+    deps.log("the credential handoff couldn't be deleted yet", { status: deleted.status });
+  }
+  const token = await deps.handoff.open(sealed, { runId: input.runId, index: input.index });
+  deps.log("took the credential handoff");
+  return token;
+}
+
 /** Transcripts go to their presigned PUTs. A key without one is logged and dropped. */
 function presignedTranscripts(deps: SandboxDeps, urls: BatchUrls): TranscriptStore {
   return {
@@ -109,6 +159,8 @@ function presignedTranscripts(deps: SandboxDeps, urls: BatchUrls): TranscriptSto
 export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Promise<BatchOutput> {
   const urls = batchUrlsSchema.parse(await (await get(deps, batchUrls)).json());
   const input = batchInputSchema.parse(await (await get(deps, urls.input)).json());
+  // A PR author's own token comes first, before anything slow, so its handoff lives briefly.
+  const handedOver = await takeHandoff(deps, urls, input);
 
   const archive = join(deps.workDir, "checkout.tar.gz");
   const checkout = join(deps.workDir, "checkout");
@@ -135,7 +187,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
     await put(deps, urls.credential, credential);
     deps.log("handed the refreshed credential back");
   };
-  const harness = deps.harness(presignedTranscripts(deps, urls), onAuthRefreshed);
+  const harness = deps.harness(presignedTranscripts(deps, urls), onAuthRefreshed, handedOver);
   if (input.role === "judge") {
     const judged = await runJudge(
       harness,

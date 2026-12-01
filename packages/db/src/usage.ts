@@ -1,4 +1,5 @@
-import { and, gt, inArray, sql } from "drizzle-orm";
+import { isCooldownReason } from "@lgtmoose/config";
+import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { providerCooldowns, providerUsage } from "./schema.js";
 
@@ -28,7 +29,6 @@ export interface ProviderUsageAttempt {
 
 export type ProviderUsageRow = typeof providerUsage.$inferInsert;
 
-const LIMIT_OUTCOMES: ReadonlySet<string> = new Set(["rate_limit", "plan_limit", "auth"]);
 /** Longest error text kept in `details`: enough to see the reason, never a whole transcript. */
 const ERROR_LIMIT = 500;
 
@@ -53,7 +53,7 @@ export function providerUsageRows(
       inputTokens: usage?.inputTokens ?? null,
       outputTokens: usage?.outputTokens ?? null,
       costUsd: usage?.costUsd === undefined ? null : usage.costUsd.toFixed(4),
-      limitHit: LIMIT_OUTCOMES.has(attempt.outcome),
+      limitHit: isCooldownReason(attempt.outcome),
       fellBackTo: movedOn && next !== undefined ? next.providerId : null,
       details: {
         outcome: attempt.outcome,
@@ -79,6 +79,121 @@ export async function insertProviderUsage(
 ): Promise<void> {
   if (rows.length === 0) return;
   await db.insert(providerUsage).values([...rows]);
+}
+
+/**
+ * One attempt at a review batch (NIC-1230), as `@lgtmoose/pipeline`'s `BatchAttempt` records it.
+ * Declared here by shape so the database package doesn't depend on the pipeline.
+ */
+export interface BatchCredentialAttempt {
+  position: number;
+  credential:
+    | { kind: "person"; userId: number; versionId?: string | undefined }
+    | { kind: "provider"; providerId: string };
+  outcome: "reviewed" | "fell_back" | "failed";
+  reason: string;
+  at: string;
+}
+
+/**
+ * What `provider_id` says for an attempt on a PR author's own token, beside its `person_id`. The
+ * dashboard's provider lists leave out every row with a `person_id`, so this never merges with a
+ * provider's usage, whatever the providers are called.
+ */
+export const PERSON_USAGE_PROVIDER = "person";
+
+/** `details.source` on the rows the review workflow's post step writes. */
+export const WORKFLOW_USAGE_SOURCE = "workflow";
+
+/** What a batch's output reported (`usage` in its `output.json`), and its cost at its tier. */
+export interface BatchOutputUsage {
+  inputTokens?: number | undefined;
+  outputTokens?: number | undefined;
+  cacheReadTokens?: number | undefined;
+  cacheWriteTokens?: number | undefined;
+  costUsd?: number | undefined;
+}
+
+/**
+ * The `provider_usage` rows for a run's batch attempts (NIC-1230): one per attempt, in order. A
+ * person's token has `person_id` set and `provider_id` `person`; a provider's has its id and no
+ * `person_id`. An attempt that moved on records the next one as `fell_back_to`, a limit or refusal as
+ * `limit_hit`, and for a person's token the reason as `details.personFallback`.
+ *
+ * The batch's usage, from its output, goes on the attempt that produced that output (the one
+ * `reviewed`): only that attempt has tokens and cost. Attempts that fell back or failed carry
+ * none, so a batch that fell back is counted, and costed, once.
+ */
+export function batchUsageRows(
+  runId: string,
+  batches: readonly {
+    index: number;
+    role: string;
+    attempts: readonly BatchCredentialAttempt[];
+    usage?: BatchOutputUsage | undefined;
+  }[],
+): ProviderUsageRow[] {
+  const nameOf = (attempt: BatchCredentialAttempt) =>
+    attempt.credential.kind === "provider" ? attempt.credential.providerId : PERSON_USAGE_PROVIDER;
+  return batches.flatMap((batch) =>
+    batch.attempts.map((attempt, i) => {
+      const next = batch.attempts[i + 1];
+      const person = attempt.credential.kind === "person" ? attempt.credential : undefined;
+      const limit = isCooldownReason(attempt.reason) && attempt.outcome !== "reviewed";
+      const usage = attempt.outcome === "reviewed" ? batch.usage : undefined;
+      return {
+        runId,
+        providerId: nameOf(attempt),
+        role: batch.role,
+        personId: person?.userId ?? null,
+        inputTokens: usage?.inputTokens ?? null,
+        outputTokens: usage?.outputTokens ?? null,
+        costUsd: usage?.costUsd === undefined ? null : usage.costUsd.toFixed(4),
+        limitHit: limit,
+        fellBackTo: attempt.outcome === "fell_back" && next !== undefined ? nameOf(next) : null,
+        details: {
+          source: WORKFLOW_USAGE_SOURCE,
+          batchIndex: batch.index,
+          attempt: attempt.position,
+          outcome: attempt.outcome,
+          reason: attempt.reason.slice(0, ERROR_LIMIT),
+          at: attempt.at,
+          ...(usage?.cacheReadTokens === undefined
+            ? {}
+            : { cacheReadTokens: usage.cacheReadTokens }),
+          ...(usage?.cacheWriteTokens === undefined
+            ? {}
+            : { cacheWriteTokens: usage.cacheWriteTokens }),
+          ...(person?.versionId === undefined ? {} : { secretVersionId: person.versionId }),
+          ...(person !== undefined && limit && attempt.outcome === "fell_back"
+            ? { personFallback: attempt.reason }
+            : {}),
+        },
+      };
+    }),
+  );
+}
+
+/**
+ * Writes a run's batch-attempt rows (`batchUsageRows`), replacing any the run's post step wrote
+ * before: a retried post writes the same rows again rather than twice.
+ */
+export async function replaceBatchUsage(
+  db: Database,
+  runId: string,
+  rows: readonly ProviderUsageRow[],
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(providerUsage)
+      .where(
+        and(
+          eq(providerUsage.runId, runId),
+          sql`${providerUsage.details}->>'source' = ${WORKFLOW_USAGE_SOURCE}`,
+        ),
+      );
+    if (rows.length > 0) await tx.insert(providerUsage).values([...rows]);
+  });
 }
 
 /**

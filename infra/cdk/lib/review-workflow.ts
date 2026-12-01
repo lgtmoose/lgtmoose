@@ -21,6 +21,7 @@ import {
   Map as MapState,
   Parallel,
   Pass,
+  Result,
   StateMachine,
   Succeed,
   TaskInput,
@@ -36,6 +37,9 @@ import {
   type TaskEnvironmentVariable,
 } from "aws-cdk-lib/aws-stepfunctions-tasks";
 import { Construct } from "constructs";
+import type { IKey } from "aws-cdk-lib/aws-kms";
+import { PERSON_SECRET_PREFIX } from "@lgtmoose/config";
+import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX } from "@lgtmoose/pipeline";
 import { lgtmooseFunction } from "./lambda.js";
 import { secretArnPattern, secretId } from "./secret-ref.js";
 
@@ -45,6 +49,52 @@ const BROKER_HANDLER = join(REPO_ROOT, "apps/control/src/credentials-lambda.ts")
 
 /** Where the broker keeps credential leases (`LEASE_PREFIX` in @lgtmoose/control). */
 const LEASE_PREFIX = "credentials/leases/";
+// A person's own token's leases (`PERSON_LEASE_PREFIX`), and the sealed one-time handoffs of
+// those tokens (`HANDOFF_PREFIX`), as @lgtmoose/pipeline names them (NIC-1230). Only the broker
+// writes either; only a task's presigned GET and DELETE reach a handoff.
+
+/**
+ * The encryption context every handoff is sealed under (`handoffContext` in @lgtmoose/pipeline):
+ * KMS Encrypt and Decrypt on the handoff key are allowed only with exactly these keys.
+ */
+export const HANDOFF_CONTEXT_KEYS = ["run", "batch", "person"] as const;
+
+/** The IAM condition that limits the handoff key's use to the handoff encryption context. */
+export function handoffContextCondition(): Record<string, Record<string, unknown>> {
+  return {
+    "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": [...HANDOFF_CONTEXT_KEYS] },
+    Null: Object.fromEntries(
+      HANDOFF_CONTEXT_KEYS.map((key) => [`kms:EncryptionContext:${key}`, "false"]),
+    ),
+  };
+}
+
+/**
+ * Listing the artifact bucket, with no condition: with it, S3 answers a read of a missing object
+ * (a batch that wrote no output, a lease already given back) with NoSuchKey, which reads as
+ * missing, instead of AccessDenied, which is a real error. It has to be unconditioned: a GetObject
+ * request carries no `s3:prefix`, so a prefix-conditioned grant never applies to it. As
+ * `grantRead` gives the control task and the reconciler. Listing shows keys (run IDs, batch
+ * numbers), never an object's contents.
+ */
+export function listBucket(bucket: IBucket): PolicyStatement {
+  return new PolicyStatement({
+    effect: Effect.ALLOW,
+    actions: ["s3:ListBucket"],
+    resources: [bucket.bucketArn],
+  });
+}
+
+/**
+ * How long a batch waits for a free slot on its author's own token before it uses the provider
+ * chain instead: 5 minutes, asking again every 30 seconds, with no jitter or backoff so the total
+ * is what it says (as under docker compose). One person's token has few slots, and a review that
+ * waited long for it would be worse than one on the chain.
+ */
+export const PERSON_LEASE_WAIT = {
+  interval: Duration.seconds(30),
+  attempts: 10,
+};
 
 /** Errors the broker throws on purpose (credentials.ts in @lgtmoose/control). */
 export const CREDENTIAL_BUSY = "Lgtmoose.CredentialBusy";
@@ -130,6 +180,18 @@ export interface ReviewWorkflowProps {
   batchStaggerSeconds: number;
   /** How long the broker's audit log is kept. */
   auditRetention: RetentionDays;
+  /**
+   * PR authors' own Claude tokens (`personalCredentials.claude`, NIC-1230): the sandbox task they
+   * run in (no secret, `LGTMOOSE_CREDENTIAL_SOURCE=handoff`), how many tasks one person's token
+   * may run at once, and the KMS key handoffs are sealed with: the broker may encrypt with it and
+   * that task's role decrypt, both only under the handoff context. Each batch whose prepare step
+   * named its author tries their token first, then the provider chain. Left out: off.
+   */
+  personal?: {
+    sandbox: { taskDefinition: TaskDefinition; container: ContainerDefinition };
+    limit: number;
+    handoffKey: IKey;
+  };
 }
 
 /** One provider a batch can be reviewed on: its sandbox task, and its credential if stored. */
@@ -264,7 +326,8 @@ export class ReviewWorkflow extends Construct {
     // URLs are signed with this role's credentials, assumed for a fixed hour on each
     // invocation: a URL signed with temporary credentials stops working when they expire, and
     // the function's own may be close to expiring. Only run objects, so this is all a URL can
-    // ever reach; no List either, since a batch's URLs name its objects.
+    // ever reach (a URL is one request on one object). It may list the bucket, so that a batch
+    // output that isn't there reads as missing (NoSuchKey), not as access denied.
     const presigner = new Role(this, "PresignerRole", {
       assumedBy: presignFunction.role!,
       maxSessionDuration: PRESIGNER_SESSION,
@@ -277,6 +340,18 @@ export class ReviewWorkflow extends Construct {
         resources: [props.artifactBucket.arnForObjects(`${RUN_PREFIX}*`)],
       }),
     );
+    presigner.addToPolicy(listBucket(props.artifactBucket));
+    if (props.personal !== undefined) {
+      // A PR author's sealed token (NIC-1230): a GET and a DELETE for its task, nothing more. The
+      // presigner can't write one; only the broker does.
+      presigner.addToPolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:GetObject", "s3:DeleteObject"],
+          resources: [props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`)],
+        }),
+      );
+    }
     presigner.grantAssumeRole(presignFunction.role!);
     presignFunction.addEnvironment("LGTMOOSE_PRESIGNER_ROLE_ARN", presigner.roleArn);
     presignFunction.addEnvironment(
@@ -294,7 +369,9 @@ export class ReviewWorkflow extends Construct {
     // couldn't take the prompt, or left no usable output (`checkOutcome`). The last provider's
     // outcome stands: a batch that failed there is a failed batch, so the review is incomplete
     // and can't approve.
-    // Built from the last provider back, so each attempt knows where its batch goes next.
+    // Built from the last provider back, so each attempt knows where its batch goes next. Every
+    // attempt is recorded in the batch's attempts/<position>.json (NIC-1230): which provider, and why the
+    // batch moved on or stopped there.
     let onward: IChainable = batchFailed;
     const last = props.providers.length - 1;
     for (let i = last; i >= 0; i -= 1) {
@@ -302,42 +379,63 @@ export class ReviewWorkflow extends Construct {
       // The reviewer's states keep their plain names; a fallback's carry its provider's id.
       const suffix = i === 0 ? "" : `-${provider.providerId}`;
       const attempt = this.attempt(props, presignFunction, provider, suffix);
+      const outcome = (extra: Record<string, unknown>) =>
+        new LambdaInvoke(
+          this,
+          `${extra.failed === true ? "RecordFailed" : "CheckOutcome"}${suffix}`,
+          {
+            lambdaFunction: presignFunction,
+            payload: TaskInput.fromObject({
+              action: "outcome",
+              runId: JsonPath.stringAt("$.runId"),
+              index: JsonPath.numberAt("$.index"),
+              providerId: provider.providerId,
+              // Its place in the batch's chain: 0 is the PR author's own token.
+              position: i + 1,
+              ...(i === last ? { last: true } : {}),
+              ...extra,
+            }),
+            payloadResponseOnly: true,
+            resultPath: extra.failed === true ? JsonPath.DISCARD : "$.outcome",
+            taskTimeout: Timeout.duration(Duration.minutes(1)),
+          },
+        );
       // An attempt that failed outright (its retries spent, no credential slot, an unusable
-      // credential) goes on to the next provider, or fails the batch after the last.
-      attempt.addCatch(onward, { errors: [Errors.ALL], resultPath: "$.error" });
+      // credential) is recorded, then goes on to the next provider, or fails the batch after the
+      // last. A record that can't be written doesn't hold the batch up.
+      const recordFailed = outcome({ failed: true });
+      recordFailed.addCatch(onward, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
+      recordFailed.next(onward);
+      attempt.addCatch(recordFailed, { errors: [Errors.ALL], resultPath: "$.error" });
+      const check = outcome({});
+      check.addRetry({
+        errors: [Errors.ALL],
+        maxAttempts: 3,
+        interval: Duration.seconds(5),
+        backoffRate: 2,
+        jitterStrategy: JitterType.FULL,
+      });
+      // The output can't be read: leave it as it is for the post step to judge.
+      check.addCatch(new Succeed(this, `OutcomeUnknown${suffix}`), {
+        errors: [Errors.ALL],
+        resultPath: JsonPath.DISCARD,
+      });
       if (i < last) {
-        const check = new LambdaInvoke(this, `CheckOutcome${suffix}`, {
-          lambdaFunction: presignFunction,
-          payload: TaskInput.fromObject({
-            action: "outcome",
-            runId: JsonPath.stringAt("$.runId"),
-            index: JsonPath.numberAt("$.index"),
-            providerId: provider.providerId,
-          }),
-          payloadResponseOnly: true,
-          resultPath: "$.outcome",
-          taskTimeout: Timeout.duration(Duration.minutes(1)),
-        });
-        check.addRetry({
-          errors: [Errors.ALL],
-          maxAttempts: 3,
-          interval: Duration.seconds(5),
-          backoffRate: 2,
-          jitterStrategy: JitterType.FULL,
-        });
-        // The output can't be read: leave it as it is for the post step to judge.
-        check.addCatch(new Succeed(this, `OutcomeUnknown${suffix}`), {
-          errors: [Errors.ALL],
-          resultPath: JsonPath.DISCARD,
-        });
         const choice = new Choice(this, `FallBack${suffix}?`)
           .when(Condition.booleanEquals("$.outcome.fallback", true), onward)
           .otherwise(new Succeed(this, `BatchDone${suffix}`));
         attempt.next(check).next(choice);
+      } else {
+        // The last provider's outcome stands; it's only recorded.
+        attempt.next(check).next(new Succeed(this, `BatchDone${suffix}`));
       }
       onward = attempt;
     }
-    const batch = onward;
+    // With personal tokens on, a batch whose PR names its author tries their token first.
+    const batch =
+      props.personal === undefined
+        ? onward
+        : this.personalAttempt(props, props.personal, presignFunction, onward);
 
     // Every batch starts on the reviewer's provider, so at most as many run at once as its
     // credential allows (`credentialConcurrency`); the broker's leases also cap it across
@@ -349,6 +447,10 @@ export class ReviewWorkflow extends Construct {
       itemSelector: {
         runId: JsonPath.stringAt("$.prepared.runId"),
         index: JsonPath.numberAt("$$.Map.Item.Value.index"),
+        // The batch as prepare listed it: with `person` when it tries the PR author's own token
+        // first (`PrepareOutput.batches`). The whole item, which is always there, so a batch
+        // without one reads no missing path.
+        ...(props.personal === undefined ? {} : { item: JsonPath.objectAt("$$.Map.Item.Value") }),
       },
       resultPath: JsonPath.DISCARD,
     });
@@ -569,8 +671,187 @@ export class ReviewWorkflow extends Construct {
   }
 
   /**
+   * A batch that prepare marked with its PR author (`item.person`) tries their own Claude token
+   * first (NIC-1230), then the provider chain (`chain`). The broker takes a lease on the person's
+   * token and seals it with KMS into the batch's one-time handoff (`{ none }` when they stored
+   * none, or it's cooling down: straight to the chain). The batch's URLs add a GET and a DELETE
+   * for the handoff; the task reads it, deletes it, and decrypts it with its own role. Nothing in
+   * the state or the task's overrides opens it. Release gives the lease back, deletes any
+   * handoff left, records the attempt, and says whether to fall back: a plan limit, a rate limit,
+   * an auth refusal or no usable output does. A task that fails is retried like any attempt, its
+   * lease given back each time; one that never gets a slot within `PERSON_LEASE_WAIT` is recorded
+   * as busy and goes to the chain.
+   */
+  private personalAttempt(
+    props: ReviewWorkflowProps,
+    personal: NonNullable<ReviewWorkflowProps["personal"]>,
+    presignFunction: NodejsFunction,
+    chain: IChainable,
+  ): IChainable {
+    const fn = this.broker(props);
+    // Upper case: no provider id can have it, so no fallback provider's state shares a name.
+    const suffix = "-Person";
+    const ref = {
+      userId: JsonPath.numberAt("$.item.person.userId"),
+      runId: JsonPath.stringAt("$.runId"),
+      index: JsonPath.numberAt("$.index"),
+    };
+    const invoke = (id: string, payload: Record<string, unknown>, resultPath: string) =>
+      new LambdaInvoke(this, id, {
+        lambdaFunction: fn,
+        payload: TaskInput.fromObject(payload),
+        payloadResponseOnly: true,
+        resultPath,
+        taskTimeout: Timeout.duration(Duration.minutes(1)),
+      });
+
+    const lease = invoke(
+      `Lease${suffix}`,
+      { action: "acquire-person", ...ref, executionArn: JsonPath.stringAt("$$.Execution.Id") },
+      "$.personLease",
+    );
+    lease.addRetry({
+      errors: [CREDENTIAL_BUSY],
+      interval: PERSON_LEASE_WAIT.interval,
+      backoffRate: 1,
+      maxAttempts: PERSON_LEASE_WAIT.attempts,
+      jitterStrategy: JitterType.NONE,
+    });
+
+    const presign = new LambdaInvoke(this, `Presign${suffix}`, {
+      lambdaFunction: presignFunction,
+      payload: TaskInput.fromObject({
+        runId: JsonPath.stringAt("$.runId"),
+        index: JsonPath.numberAt("$.index"),
+        handoff: true,
+      }),
+      payloadResponseOnly: true,
+      resultPath: "$.presigned",
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
+    });
+    presign.addRetry({
+      errors: [Errors.ALL],
+      maxAttempts: 3,
+      interval: Duration.seconds(5),
+      backoffRate: 2,
+      jitterStrategy: JitterType.FULL,
+    });
+
+    const sandbox = new EcsRunTask(this, `Review${suffix}`, {
+      cluster: props.cluster,
+      taskDefinition: personal.sandbox.taskDefinition,
+      launchTarget: new EcsFargateLaunchTarget(),
+      subnets: props.sandboxSubnets,
+      securityGroups: [props.sandboxSecurityGroup],
+      assignPublicIp: false,
+      integrationPattern: IntegrationPattern.RUN_JOB,
+      containerOverrides: [
+        {
+          containerDefinition: personal.sandbox.container,
+          // The batch's URLs only: never the token, nor anything that opens its handoff. The
+          // task's own role decrypts that with KMS.
+          environment: [
+            { name: "LGTMOOSE_BATCH_URLS", value: JsonPath.stringAt("$.presigned.urls") },
+          ],
+        },
+      ],
+      resultPath: JsonPath.DISCARD,
+      taskTimeout: Timeout.duration(BATCH_TIMEOUT.plus(SANDBOX_OVERHEAD)),
+    });
+
+    const leaseRef = {
+      slot: JsonPath.numberAt("$.personLease.slot"),
+      holder: JsonPath.stringAt("$.personLease.holder"),
+    };
+    const release = (id: string, failed: boolean) => {
+      const step = invoke(
+        id,
+        { action: "release-person", ...ref, lease: leaseRef, ...(failed ? { failed: true } : {}) },
+        failed ? JsonPath.DISCARD : "$.personOutcome",
+      );
+      step.addRetry({
+        errors: [Errors.ALL],
+        interval: Duration.seconds(5),
+        maxAttempts: 4,
+        backoffRate: 2,
+        jitterStrategy: JitterType.FULL,
+      });
+      return step;
+    };
+    // A release that keeps failing: the outcome is unknown, so the batch goes on to the chain
+    // rather than end without a review. The lease expires (`LEASE_TTL`), and the bucket expires
+    // any handoff left.
+    const unknown = new Pass(this, `OutcomeUnknown${suffix}`, {
+      result: Result.fromObject({ fallback: true }),
+      resultPath: "$.personOutcome",
+    });
+    const releaseAfterTask = release(`Release${suffix}`, false);
+    releaseAfterTask.addCatch(unknown, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
+    const attemptFailed = new Fail(this, `AttemptFailed${suffix}`, {
+      error: SANDBOX_FAILED,
+      cause: "The sandbox attempt failed; its credential lease was given back.",
+    });
+    const releaseAfterFailure = release(`ReleaseAfterFailure${suffix}`, true);
+    releaseAfterFailure.addCatch(attemptFailed, {
+      errors: [Errors.ALL],
+      resultPath: JsonPath.DISCARD,
+    });
+    const failedAfterLease = releaseAfterFailure.next(attemptFailed);
+    for (const step of [presign, sandbox]) {
+      step.addCatch(failedAfterLease, { errors: [Errors.ALL], resultPath: "$.attemptError" });
+    }
+
+    // No token stored (or one that can't be used): the chain, as for a PR without one.
+    const noToken = new Pass(this, `NoToken${suffix}`, {
+      result: Result.fromObject({ fallback: true }),
+      resultPath: "$.personOutcome",
+    });
+    lease.next(
+      new Choice(this, `Token${suffix}?`)
+        .when(Condition.isPresent("$.personLease.holder"), presign)
+        .otherwise(noToken),
+    );
+    presign.next(sandbox).next(releaseAfterTask);
+
+    const attempt = new Parallel(this, `Attempt${suffix}`, {
+      resultSelector: { "fallback.$": "$[0].personOutcome.fallback" },
+      resultPath: "$.personal",
+    });
+    attempt.branch(lease);
+    // No retry for a busy token: it waited in its lease step already.
+    attempt.addRetry({ errors: [CREDENTIAL_BUSY], maxAttempts: 0 });
+    attempt.addRetry({
+      errors: [Errors.ALL],
+      maxAttempts: SANDBOX_ATTEMPTS - 1,
+      interval: Duration.seconds(30),
+      backoffRate: 2,
+      jitterStrategy: JitterType.FULL,
+    });
+    // Every slot stayed busy: recorded, then the chain. Anything else that failed for good: the
+    // chain (its release recorded why).
+    const busy = invoke(
+      `Busy${suffix}`,
+      { action: "skip-person", ...ref, reason: "busy" },
+      JsonPath.DISCARD,
+    );
+    busy.addCatch(chain, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
+    busy.next(chain);
+    attempt.addCatch(busy, { errors: [CREDENTIAL_BUSY], resultPath: "$.error" });
+    attempt.addCatch(chain, { errors: [Errors.ALL], resultPath: "$.error" });
+    attempt.next(
+      new Choice(this, `FallBack${suffix}?`)
+        .when(Condition.booleanEquals("$.personal.fallback", true), chain)
+        .otherwise(new Succeed(this, `BatchDone${suffix}`)),
+    );
+    return new Choice(this, "Personal?")
+      .when(Condition.isPresent("$.item.person.userId"), attempt)
+      .otherwise(chain);
+  }
+
+  /**
    * The credential broker Lambda, made on first use, for every provider of the chain with a
-   * stored credential: one lease table, and IAM for each of their secrets.
+   * stored credential, and for PR authors' own tokens: one lease table, and IAM for each of
+   * their secrets.
    */
   private broker(props: ReviewWorkflowProps): NodejsFunction {
     if (this.brokerFunction !== undefined) return this.brokerFunction;
@@ -587,6 +868,12 @@ export class ReviewWorkflow extends Construct {
       environment: {
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         LGTMOOSE_LEASE_TTL_SECONDS: String(LEASE_TTL.toSeconds()),
+        ...(props.personal === undefined
+          ? {}
+          : {
+              LGTMOOSE_PERSONAL_LIMIT: String(props.personal.limit),
+              LGTMOOSE_HANDOFF_KMS_KEY: props.personal.handoffKey.keyArn,
+            }),
         LGTMOOSE_CREDENTIALS: JSON.stringify(
           Object.fromEntries(
             stored.map((credential) => [
@@ -634,13 +921,67 @@ export class ReviewWorkflow extends Construct {
       }),
     );
     // Their state and version, never their values...
-    fn.addToRolePolicy(
-      new PolicyStatement({
-        effect: Effect.ALLOW,
-        actions: ["secretsmanager:DescribeSecret", "secretsmanager:ListSecretVersionIds"],
-        resources: stored.map((credential) => secretArnPattern(credential.secret)),
-      }),
-    );
+    if (stored.length > 0) {
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["secretsmanager:DescribeSecret", "secretsmanager:ListSecretVersionIds"],
+          resources: stored.map((credential) => secretArnPattern(credential.secret)),
+        }),
+      );
+    }
+    if (props.personal !== undefined) {
+      // PR authors' own tokens (NIC-1230): the broker alone reads them, to seal each one into
+      // the one-time handoff for the task that runs it. No task definition, task role or
+      // execution role can read them.
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: [
+            "secretsmanager:DescribeSecret",
+            "secretsmanager:ListSecretVersionIds",
+            "secretsmanager:GetSecretValue",
+          ],
+          resources: [
+            Stack.of(this).formatArn({
+              service: "secretsmanager",
+              resource: "secret",
+              resourceName: `${PERSON_SECRET_PREFIX}*`,
+              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+            }),
+          ],
+        }),
+      );
+      // Their leases, the sealed handoffs, and each batch's record of the attempt.
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+          resources: [
+            bucket.arnForObjects(`${PERSON_LEASE_PREFIX}*`),
+            bucket.arnForObjects(`${HANDOFF_PREFIX}*`),
+          ],
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:PutObject"],
+          resources: [bucket.arnForObjects(`${RUN_PREFIX}*/batches/*/attempts/*`)],
+        }),
+      );
+      // Sealing: Encrypt with the handoff key, only under the handoff context. Never Decrypt.
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["kms:Encrypt"],
+          resources: [props.personal.handoffKey.keyArn],
+          conditions: handoffContextCondition(),
+        }),
+      );
+    }
+    // Objects that may be missing (a batch's output, a lease given back) read as NoSuchKey.
+    fn.addToRolePolicy(listBucket(bucket));
     // ...except for a ChatGPT sign-in, whose refreshed auth.json it stores after checking it's
     // for the same account.
     const signIns = stored.filter((credential) => credential.auth === "chatgpt-login");

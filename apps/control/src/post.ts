@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { effectiveCaps, statusLabels } from "@lgtmoose/config";
+import {
+  DEFAULT_COOLDOWN_MS,
+  effectiveCaps,
+  isCooldownReason,
+  personCooldownKey,
+  statusLabels,
+} from "@lgtmoose/config";
 import type { Finding, FindingBlocker, FindingPlace, ReviewEvent, Verdict } from "@lgtmoose/core";
 import {
   changedPaths,
@@ -17,7 +23,10 @@ import {
   finishReview,
   headKeys,
   otherReviewerFindings,
+  paidByPerson,
+  readAttempts,
   runKeys,
+  type BatchAttempt,
   type BatchOutcome,
   type EarlierFinding,
   type PreparedReview,
@@ -36,7 +45,14 @@ import { syncStatusLabel } from "@lgtmoose/summary";
 import { z } from "zod";
 import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
-import { SPEND_CAP_TITLE, runCost, spendAlerts, type DispatchedBatch } from "./spend.js";
+import {
+  SPEND_CAP_TITLE,
+  batchUsage,
+  runCost,
+  spendAlerts,
+  type BatchUsage,
+  type DispatchedBatch,
+} from "./spend.js";
 import {
   confirmFixes,
   replyWritesSchema,
@@ -959,42 +975,213 @@ function staleReason(now: { state: string; headSha: string }, headSha: string): 
   return undefined;
 }
 
+/** The run's batches the workflow ran: every batch with a prompt that no spend cap kept back. */
+function dispatchedBatches(manifest: RunManifest): DispatchedBatch[] {
+  const capped = new Set(manifest.spendCap?.batches ?? []);
+  return [
+    ...manifest.review.jobs.flatMap((job) =>
+      job.prompt === undefined || capped.has(job.index)
+        ? []
+        : [{ index: job.index, tier: "standard" as const }],
+    ),
+    ...(manifest.judgements ?? []).map((judge) => ({
+      index: judge.index,
+      tier: "fast" as const,
+    })),
+    ...(manifest.tickets?.tickets ?? []).flatMap((ticket) =>
+      ticket.index === undefined ? [] : [{ index: ticket.index, tier: "fast" as const }],
+    ),
+    ...(manifest.explanations ?? []).flatMap((explain) =>
+      explain.index === undefined ? [] : [{ index: explain.index, tier: "fast" as const }],
+    ),
+    ...(manifest.recheck === undefined
+      ? []
+      : [{ index: manifest.recheck.index, tier: "fast" as const }]),
+  ];
+}
+
+/** The role each of the run's batches ran, as `provider_usage.role` names it. */
+function batchRoles(manifest: RunManifest): Map<number, string> {
+  const roles = new Map<number, string>();
+  for (const job of manifest.review.jobs) roles.set(job.index, "reviewer");
+  for (const judge of manifest.judgements ?? []) roles.set(judge.index, "replyJudge");
+  for (const ticket of manifest.tickets?.tickets ?? []) {
+    if (ticket.index !== undefined) roles.set(ticket.index, "ticketChecker");
+  }
+  for (const explain of manifest.explanations ?? []) {
+    if (explain.index !== undefined) roles.set(explain.index, "explainer");
+  }
+  if (manifest.recheck !== undefined) roles.set(manifest.recheck.index, "recheck");
+  return roles;
+}
+
+/**
+ * Puts a PR author's own token in a cooldown (`person:<id>` in `provider_cooldowns`) when one of
+ * the run's batches fell back from it for a limit or refusal, so the author's next runs start on
+ * the provider chain until it's over (NIC-1230). Logged, never thrown.
+ */
+export async function coolDownPeople(
+  deps: ControlDeps,
+  runId: string,
+  attempts: readonly BatchAttempt[],
+): Promise<void> {
+  const cooldowns = deps.runs.personCooldowns;
+  if (cooldowns === undefined) return;
+  const now = Date.now();
+  for (const attempt of attempts) {
+    if (
+      attempt.credential.kind !== "person" ||
+      attempt.outcome !== "fell_back" ||
+      !isCooldownReason(attempt.reason)
+    ) {
+      continue;
+    }
+    const ms = DEFAULT_COOLDOWN_MS[attempt.reason];
+    try {
+      const at = Date.parse(attempt.at);
+      await cooldowns.coolDown(
+        personCooldownKey(attempt.credential.userId),
+        new Date((Number.isFinite(at) ? Math.min(at, now) : now) + ms),
+        attempt.reason,
+      );
+    } catch (error) {
+      deps.log("personal token cooldown not stored", {
+        runId,
+        personalUserId: attempt.credential.userId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
+/** A run's batches with the attempts recorded for them, and each one's role. */
+type AttemptedBatch = {
+  index: number;
+  role: string;
+  attempts: BatchAttempt[];
+  /** What the batch's output reported: it goes on the attempt that produced the output. */
+  usage?: BatchUsage;
+};
+
+/**
+ * Each of the run's batches' recorded attempts (NIC-1230), from the records only the broker and
+ * the outcome check write, with the usage its output reported. A batch with no attempts is left
+ * out. A read that fails is logged, and reads as no records: nothing is excluded from spend or
+ * recorded then.
+ */
+async function attemptedBatches(
+  deps: ControlDeps,
+  runId: string,
+  manifest: RunManifest,
+): Promise<AttemptedBatch[]> {
+  try {
+    const roles = batchRoles(manifest);
+    const batches: AttemptedBatch[] = [];
+    for (const batch of dispatchedBatches(manifest)) {
+      const { index } = batch;
+      const attempts = await readAttempts((key) => deps.store.getText(key), runId, index);
+      if (attempts.length === 0) continue;
+      const usage = await batchUsage(deps.store, runId, batch, deps.spend?.budgets);
+      batches.push({
+        index,
+        role: roles.get(index) ?? "reviewer",
+        attempts,
+        ...(usage === undefined ? {} : { usage }),
+      });
+    }
+    return batches;
+  } catch (error) {
+    deps.log("batch attempts not read", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return [];
+  }
+}
+
+/**
+ * The batches a PR author's own plan paid for (`paidByPerson`): reviewed on their token, or
+ * failed there with nothing after. Not the deployment's spend.
+ */
+export function paidByPeople(batches: readonly AttemptedBatch[]): Set<number> {
+  return new Set(batches.flatMap((batch) => (paidByPerson(batch.attempts) ? [batch.index] : [])));
+}
+
+/**
+ * Records which credential each of the run's batches used, attempt by attempt (NIC-1230): a PR
+ * author's own token by GitHub user ID, or a provider by id, with why a batch fell back. A failure
+ * is logged, not thrown: it's the dashboard's record, and the review stands either way.
+ */
+export async function recordCredentialUse(
+  deps: ControlDeps,
+  runId: string,
+  batches: readonly AttemptedBatch[],
+): Promise<void> {
+  if (batches.length === 0) return;
+  // Each step logs its own failure: a usage record that can't be written mustn't keep a person
+  // whose token hit a limit out of their cooldown, nor the other way round.
+  await coolDownPeople(
+    deps,
+    runId,
+    batches.flatMap((batch) => batch.attempts),
+  );
+  const runs = deps.runs;
+  if (runs.recordBatchCredentials === undefined) return;
+  try {
+    await runs.recordBatchCredentials(runId, batches);
+    const people = new Set(
+      batches.flatMap((batch) =>
+        batch.attempts.flatMap((attempt) =>
+          attempt.credential.kind === "person" && attempt.outcome === "reviewed"
+            ? [attempt.credential.userId]
+            : [],
+        ),
+      ),
+    );
+    deps.log("batch credentials recorded", {
+      runId,
+      batches: batches.length,
+      ...(people.size === 0 ? {} : { reviewedOnPersonalToken: [...people] }),
+    });
+  } catch (error) {
+    deps.log("batch credentials not recorded", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 /**
  * Settles the run in the spend ledger (NIC-1079) at what its dispatched batches reported, priced
- * by tier, and raises the monthly caps' alerts. A failure here is logged, not thrown: the review
- * is posted either way, and the reservation still counts for a day.
+ * by tier, and raises the monthly caps' alerts. A batch reviewed on its PR author's own token
+ * (NIC-1230) is left out: the author's plan paid for it, not the deployment. A failure here is
+ * logged, not thrown: the review is posted either way, and the reservation still counts for a day.
  */
-async function settleSpend(
+export async function settleSpend(
   deps: ControlDeps,
   runId: string,
   manifest: RunManifest,
   repo: string,
 ): Promise<void> {
+  // Which credential each batch ran on (NIC-1230): recorded whatever the spend ledger does.
+  const attempted = await attemptedBatches(deps, runId, manifest);
+  await recordCredentialUse(deps, runId, attempted);
   const { spend } = deps;
   if (spend === undefined) return;
   try {
-    const capped = new Set(manifest.spendCap?.batches ?? []);
-    const dispatched: DispatchedBatch[] = [
-      ...manifest.review.jobs.flatMap((job) =>
-        job.prompt === undefined || capped.has(job.index)
-          ? []
-          : [{ index: job.index, tier: "standard" as const }],
-      ),
-      ...(manifest.judgements ?? []).map((judge) => ({
-        index: judge.index,
-        tier: "fast" as const,
-      })),
-      ...(manifest.tickets?.tickets ?? []).flatMap((ticket) =>
-        ticket.index === undefined ? [] : [{ index: ticket.index, tier: "fast" as const }],
-      ),
-      ...(manifest.explanations ?? []).flatMap((explain) =>
-        explain.index === undefined ? [] : [{ index: explain.index, tier: "fast" as const }],
-      ),
-      ...(manifest.recheck === undefined
-        ? []
-        : [{ index: manifest.recheck.index, tier: "fast" as const }]),
-    ];
-    if (dispatched.length === 0) return;
+    const personal = paidByPeople(attempted);
+    const dispatched = dispatchedBatches(manifest).filter((batch) => !personal.has(batch.index));
+    if (personal.size > 0) {
+      deps.log("spend leaves out batches on a PR author's own token", {
+        runId,
+        batches: personal.size,
+      });
+    }
+    if (dispatched.length === 0) {
+      // Nothing the deployment paid for: settle at nothing, so the reservation doesn't count.
+      if (personal.size > 0) await spend.store.settle(runId, 0);
+      return;
+    }
     const costUsd = await runCost(deps.store, runId, dispatched, spend.budgets);
     const settled = await spend.store.settle(runId, costUsd);
     if (settled === undefined) return;

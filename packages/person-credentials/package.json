@@ -1,0 +1,30 @@
+{
+  "name": "@lgtmoose/person-credentials",
+  "version": "0.0.0",
+  "private": true,
+  "description": "PR authors' own Claude tokens (NIC-1230): storing, removing and describing one person's token in Secrets Manager or the compose secrets directory, never reading it back.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware --deny-warnings -c ../../.oxlintrc.json .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.1169.0",
+    "@lgtmoose/config": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
+  }
+}

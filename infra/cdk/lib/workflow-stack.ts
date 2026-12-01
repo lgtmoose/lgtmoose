@@ -16,6 +16,7 @@ import {
   type ContainerDefinition,
 } from "aws-cdk-lib/aws-ecs";
 import { Effect, PolicyStatement } from "aws-cdk-lib/aws-iam";
+import { Key } from "aws-cdk-lib/aws-kms";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
@@ -31,17 +32,21 @@ import {
   FEEDBACK_REPORT_KEY,
   CLI_COMMAND,
   modelFor,
+  personalClaude,
+  personalModelFor,
   planModelChecks,
   providerModelEnv,
   SECRET_NAMES,
   STACK_OUTPUTS,
   type DeployConfig,
 } from "@lgtmoose/config";
+import { HANDOFF_PREFIX } from "@lgtmoose/pipeline";
 import { lgtmooseFunction } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
 import { bedrockStatements, modelCheckStatements } from "./bedrock.js";
 import {
   BATCH_TIMEOUT,
+  handoffContextCondition,
   RUN_PREFIX,
   ReviewWorkflow,
   type ReviewProvider,
@@ -186,6 +191,12 @@ export interface WorkflowStackProps extends StackProps {
   allowUnverifiedCursor?: boolean;
   /** Where the control and sandbox images come from (`images` in the deploy config). */
   images?: DeployConfig["images"];
+  /**
+   * PR authors' own Claude tokens (`personalCredentials`, NIC-1230). With `claude` on, a sandbox
+   * task definition of their own (claude-code, oauth-token, no secret) and the broker's personal
+   * leases. Left out or off: none of it.
+   */
+  personalCredentials?: DeployConfig["personalCredentials"];
 }
 
 /**
@@ -214,6 +225,8 @@ export class WorkflowStack extends Stack {
   readonly controlTaskDefinition: FargateTaskDefinition;
   /** Provider id → its sandbox task definition. */
   readonly sandboxTaskDefinitions: ReadonlyMap<string, FargateTaskDefinition>;
+  /** PR authors' own tokens' sandbox task definition (NIC-1230), when they're on. */
+  readonly personalSandboxTaskDefinition: FargateTaskDefinition | undefined;
   readonly reviewWorkflow: ReviewWorkflow;
   readonly dispatchFunction: NodejsFunction;
   /** Provider id → the alarm on its credential's `CredentialProblem`. */
@@ -233,6 +246,10 @@ export class WorkflowStack extends Stack {
     const lean = props.profile === "lean";
     const retention = lean ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH;
     const embeddings = props.embeddings ?? { provider: "none" };
+    const personal =
+      props.personalCredentials === undefined
+        ? undefined
+        : personalClaude({ personalCredentials: props.personalCredentials });
 
     this.cluster = new Cluster(this, "Cluster", { vpc: props.vpc });
 
@@ -278,12 +295,23 @@ export class WorkflowStack extends Stack {
         LGTMOOSE_BOOTSTRAP_MAX_COST_USD: String(props.bootstrapMaxCostUsd ?? 5),
         LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD: String(props.repeatThreshold ?? 2),
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
+        // Name each eligible PR author for their own token (NIC-1230).
+        ...(personal === undefined ? {} : { LGTMOOSE_PERSONAL_CLAUDE: "true" }),
       },
     });
     const controlRole = this.controlTaskDefinition.taskRole;
     props.githubAppSecret.grantRead(controlRole);
     props.databaseSecret.grantRead(controlRole);
     props.artifactBucket.grantReadWrite(controlRole);
+    // The control task reads and writes the whole bucket, except PR authors' sealed tokens
+    // (NIC-1230): only the broker writes those, and only a task's presigned URLs read them.
+    controlRole.addToPrincipalPolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["s3:*"],
+        resources: [props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`)],
+      }),
+    );
     // Learnings are ranked in the control task, never in the sandbox: only it may embed.
     if (embeddings.provider === "bedrock") {
       controlRole.addToPrincipalPolicy(
@@ -365,6 +393,56 @@ export class WorkflowStack extends Stack {
     }
     this.sandboxTaskDefinitions = sandboxes;
 
+    // PR authors' own Claude tokens (NIC-1230): one task definition for all of them, with no
+    // secret. Each task gets its author's token from the batch's sealed, one-time handoff, and
+    // only the CLI's environment ever holds it. Its role, like every sandbox's, reads no secret.
+    let personalSandbox:
+      { taskDefinition: FargateTaskDefinition; container: ContainerDefinition } | undefined;
+    let handoffKey: Key | undefined;
+    if (personal !== undefined) {
+      // The key handoffs are sealed with: the broker may only encrypt with it, and this task's
+      // role may only decrypt, both only under the handoff context `{ run, batch, person }`.
+      // Nothing that opens a handoff travels in the state machine or the task's overrides.
+      handoffKey = new Key(this, "PersonalHandoffKey", {
+        description: "Seals PR authors' own Claude tokens for the one sandbox task that runs each.",
+        enableKeyRotation: true,
+        removalPolicy: RemovalPolicy.DESTROY,
+        pendingWindow: Duration.days(7),
+      });
+      const definition = this.taskDefinition("PersonalSandbox", {
+        cpu: 2048,
+        memoryLimitMiB: 4096,
+        ephemeralStorageGiB: 30,
+      });
+      const container = this.container(definition, "sandbox", {
+        image: sandboxImage,
+        retention,
+        environment: {
+          LGTMOOSE_PROVIDER: "person",
+          // The agent-sdk harness refuses OAuth tokens: a person's runs on claude-code only.
+          LGTMOOSE_HARNESS: "claude-code",
+          LGTMOOSE_AUTH: "oauth-token",
+          LGTMOOSE_CREDENTIAL_SOURCE: "handoff",
+          HTTPS_PROXY: props.proxyUrl,
+          // KMS through its VPC endpoint, to open the handoff.
+          NO_PROXY: `${noProxy(this.region)},kms.${this.region}.amazonaws.com`,
+          AWS_REGION: this.region,
+          LGTMOOSE_MODEL: personalModelFor(personal, "standard"),
+          LGTMOOSE_FAST_MODEL: personalModelFor(personal, "fast"),
+        },
+      });
+      definition.taskRole.addToPrincipalPolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["kms:Decrypt"],
+          resources: [handoffKey.keyArn],
+          conditions: handoffContextCondition(),
+        }),
+      );
+      personalSandbox = { taskDefinition: definition, container };
+    }
+    this.personalSandboxTaskDefinition = personalSandbox?.taskDefinition;
+
     // A batch is reviewed on the reviewer's provider, then on the others in config order when it
     // hits a limit there (`providerChain` in @lgtmoose/config).
     const reviewer = props.providers.find((provider) => provider.id === props.reviewerProviderId);
@@ -406,6 +484,9 @@ export class WorkflowStack extends Stack {
       maxConcurrency: props.maxConcurrency,
       batchStaggerSeconds: props.batchStaggerSeconds,
       auditRetention: lean ? RetentionDays.THREE_MONTHS : RetentionDays.ONE_YEAR,
+      ...(personal === undefined || personalSandbox === undefined || handoffKey === undefined
+        ? {}
+        : { personal: { sandbox: personalSandbox, limit: personal.limit, handoffKey } }),
     });
 
     const health = this.credentialHealth(props, retention);
@@ -672,8 +753,10 @@ export class WorkflowStack extends Stack {
     }
     this.reviewWorkflow.stateMachine.grantStartExecution(fn);
     // Batch outputs only, read-only: their reported usage settles runs post never reached
-    // (NIC-1079). Not inputs, checkouts or transcripts.
+    // (NIC-1079). Not inputs, checkouts or transcripts. And each batch's attempt records, so a
+    // batch a PR author's own plan paid for isn't charged to the deployment (NIC-1230).
     props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/output.json`);
+    props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/attempts/*`);
     new Schedule(this, "ReconcileSchedule", {
       description: "Runs the reconciler.",
       schedule: ScheduleExpression.rate(Duration.minutes(props.reconcileIntervalMinutes)),

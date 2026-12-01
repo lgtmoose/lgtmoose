@@ -9,14 +9,14 @@ import type {
   TurnedAwayReason,
 } from "@lgtmoose/core";
 import type { CloneOptions, Repo } from "@lgtmoose/git";
-import type { LearningsForBatch, PullReader, PullTarget } from "@lgtmoose/pipeline";
+import type { BatchAttempt, LearningsForBatch, PullReader, PullTarget } from "@lgtmoose/pipeline";
 import type { Poster, PullRef } from "@lgtmoose/poster";
 import type { TicketProvider } from "@lgtmoose/tickets";
 import type { ReviewThread, ReviewThreadReader } from "./threads.js";
 import type { Permission } from "./thread-policy.js";
 import type { ReplyStore } from "./replies.js";
 import type { BootstrapDeps } from "./bootstrap.js";
-import type { SpendStore } from "./spend.js";
+import type { BatchUsage, SpendStore } from "./spend.js";
 
 /** A run's decision as it's stored on the run (NIC-1145). */
 export interface RunDecisionRecord {
@@ -301,6 +301,8 @@ export interface RunStore {
     repo: string;
     number: number;
     author: string;
+    /** The author's numeric GitHub user ID, when GitHub gave it (NIC-1230). */
+    authorId?: number;
     headSha: string;
     baseSha: string;
     executionArn: string;
@@ -370,6 +372,30 @@ export interface RunStore {
   ): Promise<void>;
   /** Marks the execution's run failed, if it got as far as having one. */
   failRun(executionArn: string, error: string): Promise<void>;
+  /**
+   * Records which credential each attempt at the run's batches used, in `provider_usage`
+   * (NIC-1230): a PR author's own token by `person_id`, a provider by id, and why a batch fell
+   * back. The batch's `usage`, from its output, goes on the attempt that produced it. A retried
+   * post replaces what it recorded before. Left out (tests), nothing is recorded.
+   */
+  recordBatchCredentials?(
+    runId: string,
+    batches: readonly {
+      index: number;
+      role: string;
+      attempts: readonly BatchAttempt[];
+      usage?: BatchUsage | undefined;
+    }[],
+  ): Promise<void>;
+  /**
+   * PR authors' own tokens sitting out after a limit or refusal (NIC-1230), in
+   * `provider_cooldowns` under `person:<id>`: prepare doesn't name an author whose token is
+   * cooling down, and post puts one there. Left out, there are no cooldowns.
+   */
+  personCooldowns?: {
+    cooledUntil(keys: readonly string[], now: Date): Promise<Map<string, Date>>;
+    coolDown(key: string, until: Date, reason: string): Promise<void>;
+  };
   /**
    * Whether a run of the same PR for a later event has written PR-level state: it succeeded,
    * or it was covered and wrote the PR's outputs (`coverRun` with `pr`). Its summary comment

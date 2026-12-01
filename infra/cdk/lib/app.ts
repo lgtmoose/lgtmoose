@@ -60,7 +60,11 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     version: LGTMOOSE_VERSION,
     alarms: config.alarms,
   });
-  const network = new NetworkStack(app, STACK_NAMES.network, { env, profile: config.profile });
+  const network = new NetworkStack(app, STACK_NAMES.network, {
+    env,
+    profile: config.profile,
+    kmsEndpoint: config.personalCredentials.claude,
+  });
   const data = new DataStack(app, STACK_NAMES.data, {
     env,
     profile: config.profile,
@@ -130,6 +134,7 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
       process.env[ALLOW_UNVERIFIED_CURSOR_ENV] === "1" ||
       isTrue(app.node.tryGetContext(CDK_CONTEXT.allowUnverifiedCursor)),
     images: config.images,
+    personalCredentials: config.personalCredentials,
   });
   workflow.addDependency(data);
   // Sandbox tasks can only reach model APIs once the proxy runs.

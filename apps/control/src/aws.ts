@@ -18,6 +18,9 @@ import {
   filesReviewed,
   findingEvents,
   findings,
+  DbCooldownStore,
+  batchUsageRows,
+  replaceBatchUsage,
   postgresSpend,
   pullRequestDispatches,
   pullRequests,
@@ -282,6 +285,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           repo: input.repo,
           number: input.number,
           author: input.author,
+          ...(input.authorId === undefined ? {} : { authorId: input.authorId }),
           headSha: input.headSha,
           baseSha: input.baseSha,
         })
@@ -290,6 +294,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           set: {
             installationId: input.installationId,
             author: input.author,
+            ...(input.authorId === undefined ? {} : { authorId: input.authorId }),
             headSha: input.headSha,
             baseSha: input.baseSha,
             updatedAt: now(),
@@ -383,6 +388,10 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
         .limit(limit);
       return rows.map((row) => row.id);
     },
+    async recordBatchCredentials(runId, batches) {
+      await replaceBatchUsage(db, runId, batchUsageRows(runId, batches));
+    },
+    personCooldowns: new DbCooldownStore(db),
     async succeedRun(runId, result) {
       await db.transaction(async (tx) => {
         // It posted, so it succeeded, even if it was superseded or failed while posting.

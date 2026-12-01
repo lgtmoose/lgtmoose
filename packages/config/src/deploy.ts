@@ -656,6 +656,41 @@ export const deployConfigSchema = z
       .describe(
         "Ticket coverage: check each PR against the tickets it names. Left out: off. The provider receives no code; the model checks coverage in the sandbox.",
       ),
+    /**
+     * Personal credentials (NIC-1230): a PR whose author stored their own Claude token with
+     * `lgtmoose auth claude --mine` is reviewed on that token, on the `claude-code` harness. Bots,
+     * forks and authors without a token use the provider chain as before, and a limit or refusal
+     * on the person's token moves the batch to it. Off by default.
+     */
+    personalCredentials: z
+      .object({
+        claude: z
+          .boolean()
+          .default(false)
+          .describe(
+            "Review a PR on its author's own Claude token (lgtmoose auth claude --mine), when they stored one. The provider chain stays the fallback.",
+          ),
+        concurrency: z
+          .number()
+          .int()
+          .min(1)
+          .max(4)
+          .default(2)
+          .describe(
+            "Sandbox tasks one person's token may run at once, across reviews. The default, 2, matches other plan credentials. Batches past it wait 5 minutes for a slot, then use the provider chain.",
+          ),
+        models: z
+          .partialRecord(z.enum(TIERS), modelName)
+          .optional()
+          .describe(
+            "Model per tier (fast, standard, deep) on a person's token. Tiers left out use Claude Code's aliases: haiku, sonnet and opus.",
+          ),
+      })
+      .strict()
+      .default({ claude: false, concurrency: 2 })
+      .describe(
+        "Personal credentials: review each PR on its author's own stored Claude token. Off by default; see docs/credentials.md.",
+      ),
     dashboard: z
       .boolean()
       .default(true)
@@ -725,6 +760,27 @@ export function credentialConcurrency(
   if (provider.auth === "chatgpt-login") return 1;
   if (provider.concurrency !== undefined) return provider.concurrency;
   return isPlanCredential(provider) ? 2 : 16;
+}
+
+/**
+ * The personal Claude token's settings when they're on (`personalCredentials.claude`), else
+ * undefined. A person's token is a `claude-code` / `oauth-token` credential: the `agent-sdk`
+ * harness refuses OAuth tokens, so it never runs one.
+ */
+export function personalClaude(
+  config: Pick<DeployConfig, "personalCredentials">,
+): { limit: number; models: Partial<Record<Tier, string>> } | undefined {
+  const personal = config.personalCredentials;
+  if (!personal.claude) return undefined;
+  return { limit: personal.concurrency, models: personal.models ?? {} };
+}
+
+/** The model a person's token runs for a tier: the configured one, else Claude Code's alias. */
+export function personalModelFor(
+  personal: { models: Partial<Record<Tier, string>> },
+  tier: Tier,
+): string {
+  return personal.models[tier] ?? DEFAULT_TIER_MODELS["claude-code"][tier] ?? "default";
 }
 
 /** Typed helper for lgtmoose.config.ts. It returns its argument; validation happens at load time. */

@@ -239,6 +239,13 @@
       "when": 1796074994617,
       "tag": "0034_finding-also-at",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796140341999,
+      "tag": "0035_person-credentials",
+      "breakpoints": true
     }
   ]
 }

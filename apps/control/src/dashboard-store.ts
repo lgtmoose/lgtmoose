@@ -19,7 +19,21 @@ import {
   type TurnedAwayReason,
 } from "@lgtmoose/core";
 import { redactSensitive } from "@lgtmoose/learnings";
-import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  notLike,
+  or,
+  sql,
+} from "drizzle-orm";
+import { PERSON_COOLDOWN_PREFIX } from "@lgtmoose/config";
 import type { Db } from "./database.js";
 import { unpostedShadow } from "./shadow-findings.js";
 
@@ -323,6 +337,13 @@ const SEVERITY_ORDER = sql`case ${findings.severity} when 'blocking' then 0 when
 const iso = (value: Date | null): string | undefined => value?.toISOString();
 
 /**
+ * A `provider_usage` row for the attempt that produced its batch's output: `reviewed` for the
+ * workflow's rows (NIC-1230), `ok` (or no outcome) for a fallback chain's (`providerUsageRows`).
+ * An attempt that fell back or failed ran nothing of its own.
+ */
+const PRODUCED_OUTPUT = sql`coalesce(${providerUsage.details}->>'outcome', 'ok') in ('reviewed', 'ok')`;
+
+/**
  * `live`: the deployment is out of shadow mode. Then findings raised in shadow mode that were never
  * posted and nobody answered (`unpostedShadow`) don't count as open: nobody can see them, and a
  * PR that never gets a live run (merged during the shadow period, say) never retires them. They
@@ -535,9 +556,15 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
           .selectDistinct({ runId: providerUsage.runId, providerId: providerUsage.providerId })
           .from(providerUsage)
           .where(
-            inArray(
-              providerUsage.runId,
-              rows.map((row) => row.id),
+            and(
+              inArray(
+                providerUsage.runId,
+                rows.map((row) => row.id),
+              ),
+              // Providers only: a person's own token isn't one (NIC-1230).
+              isNull(providerUsage.personId),
+              // Those that ran the batch, not ones it fell back from or failed on.
+              PRODUCED_OUTPUT,
             ),
           );
         for (const row of usage) {
@@ -637,7 +664,8 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
       const rows = await db
         .select({
           providerId: providerUsage.providerId,
-          batches: sql<number>`count(*)`,
+          // A batch counts once, under the attempt that produced its output.
+          batches: sql<number>`count(*) filter (where ${PRODUCED_OUTPUT})`,
           inputTokens: sql<number>`coalesce(sum(${providerUsage.inputTokens}), 0)`,
           outputTokens: sql<number>`coalesce(sum(${providerUsage.outputTokens}), 0)`,
           costUsd: sql<string>`coalesce(sum(${providerUsage.costUsd}), 0)`,
@@ -647,7 +675,10 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         .from(providerUsage)
         .innerJoin(reviewRuns, eq(providerUsage.runId, reviewRuns.id))
         .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-        .where(and(inRepos(repos), gt(providerUsage.createdAt, since)))
+        // A PR author's own token (NIC-1230) isn't a provider: it's on the contributors page.
+        .where(
+          and(inRepos(repos), gt(providerUsage.createdAt, since), isNull(providerUsage.personId)),
+        )
         .groupBy(providerUsage.providerId)
         .orderBy(providerUsage.providerId);
       return rows.map((row) => ({
@@ -676,7 +707,13 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
       const rows = await db
         .select()
         .from(providerCooldowns)
-        .where(gt(providerCooldowns.until, now))
+        // People's tokens' cooldowns (`person:<id>`, NIC-1230) aren't providers'.
+        .where(
+          and(
+            gt(providerCooldowns.until, now),
+            notLike(providerCooldowns.providerId, `${PERSON_COOLDOWN_PREFIX}%`),
+          ),
+        )
         .orderBy(providerCooldowns.providerId);
       return rows.map((row) => ({
         providerId: row.providerId,

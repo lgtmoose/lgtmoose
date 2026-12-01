@@ -1,6 +1,14 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { FEEDBACK_REPORT_KEY, SECRET_NAMES, fetchStatus, planModelChecks } from "@lgtmoose/config";
+import { join } from "node:path";
+import {
+  FEEDBACK_REPORT_KEY,
+  SECRET_NAMES,
+  fetchStatus,
+  personalClaude,
+  personalModelFor,
+  planModelChecks,
+} from "@lgtmoose/config";
 import {
   ensureDashboardRole,
   ensureGatewayRole,
@@ -22,7 +30,7 @@ import { controlDepsFor } from "../aws.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleConversationStore, githubConversation } from "../conversation-aws.js";
 import { conversationBatch } from "../conversation-lambda.js";
-import { checkCredentials } from "../credentials.js";
+import { checkCredentials, sealWithFreshKey } from "../credentials.js";
 import { reportModel, reportProblem } from "../credentials-aws.js";
 import { healthCheck } from "../model-health.js";
 import { drizzleChecksWaits, drizzleDispatchStore } from "../dispatch-aws.js";
@@ -166,7 +174,11 @@ async function main(): Promise<void> {
   // Sandboxes runners that have stopped left behind; never a live runner's.
   await removeStrandedSandboxes(docker, owner, await runners.live(staleMs));
 
-  const secrets = fileCredentialSecrets(secretsDir);
+  // People's own tokens (NIC-1230) in a subdirectory of their own, which the dashboard shares for
+  // its token form (NIC-1231): `<secrets dir>/person` unless set.
+  const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
+  const secrets = fileCredentialSecrets(secretsDir, { personDir });
+  const personal = personalClaude(config);
   const runBatch = dockerBatchRunner({
     docker,
     store,
@@ -180,9 +192,30 @@ async function main(): Promise<void> {
     memoryBytes: whole("LGTMOOSE_SANDBOX_MEMORY_MB", 4096, 512, 65_536) * 1024 * 1024,
     cpus: whole("LGTMOOSE_SANDBOX_CPUS", 2, 0.5, 64),
     leaseWaitMs: 3 * 60 * 60_000,
+    // PR authors' own tokens (NIC-1230), from the secrets directory, as on AWS.
+    ...(personal === undefined
+      ? {}
+      : {
+          personal: {
+            model: personalModelFor(personal, "standard"),
+            fastModel: personalModelFor(personal, "fast"),
+            leaseWaitMs: 5 * 60_000,
+          },
+        }),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     log,
     broker: {
+      ...(personal === undefined
+        ? {}
+        : {
+            personal: {
+              limit: personal.limit,
+              problem: (userId: number, reason: string) =>
+                log("personal credential problem", { audit: true, userId, reason }),
+              // No KMS here: a fresh AES key per lease, which the runner gives the container.
+              seal: sealWithFreshKey,
+            },
+          }),
       store,
       executionRunning: async (arn) => (await executions.status(arn)) === "RUNNING",
       leaseTtlMs: 40 * 60_000,
@@ -210,6 +243,7 @@ async function main(): Promise<void> {
         batchTimeoutMs: 20 * 60_000,
         maxReplyJudgements: config.maxReplyJudgements,
         maxExplanations: config.maxExplanations,
+        personalClaude: config.personalCredentials.claude,
       },
       maxConcurrency: config.maxConcurrency,
       runnerAlive: async (id) => (await runners.live(staleMs)).has(id),

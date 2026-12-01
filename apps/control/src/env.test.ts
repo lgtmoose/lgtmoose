@@ -63,7 +63,15 @@ describe("readReviewSettings", () => {
       shadow: true,
       maxReplyJudgements: 10,
       maxExplanations: 5,
+      personalClaude: false,
     });
+  });
+
+  it("names PR authors for their own tokens only when the stack says true (NIC-1230)", () => {
+    expect(readReviewSettings({ LGTMOOSE_PERSONAL_CLAUDE: "true" }).personalClaude).toBe(true);
+    for (const value of ["", "false", "1", "yes"]) {
+      expect(readReviewSettings({ LGTMOOSE_PERSONAL_CLAUDE: value }).personalClaude).toBe(false);
+    }
   });
 
   it("reads the most explains answered by a model per run", () => {

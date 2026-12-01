@@ -53,15 +53,19 @@ export function providerEgressHosts(provider: ProviderConfig, region: string): s
 
 /**
  * Every host sandbox tasks may reach through the egress proxy: the model APIs of the enabled
- * providers and the config's `extraEgressHosts`, deduplicated and sorted. GitHub and everything
- * else is refused.
+ * providers, Claude's API when PR authors' own Claude tokens are on (`personalCredentials`), and
+ * the config's `extraEgressHosts`, deduplicated and sorted. GitHub and everything else is refused.
  */
 export function egressAllowlist(
-  config: Pick<DeployConfig, "providers" | "region" | "extraEgressHosts">,
+  config: Pick<DeployConfig, "providers" | "region" | "extraEgressHosts"> &
+    Partial<Pick<DeployConfig, "personalCredentials">>,
 ): string[] {
   const hosts = new Set<string>();
   for (const provider of config.providers) {
     for (const host of providerEgressHosts(provider, config.region)) hosts.add(host);
+  }
+  if (config.personalCredentials?.claude === true) {
+    for (const host of PROVIDER_HOSTS["claude-code"]["oauth-token"] ?? []) hosts.add(host);
   }
   for (const host of config.extraEgressHosts) hosts.add(host);
   return [...hosts].sort();

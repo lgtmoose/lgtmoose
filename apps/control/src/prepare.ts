@@ -1,5 +1,11 @@
 import { join } from "node:path";
-import { effectiveCaps, parseRepoConfigYaml, tierPrices, type Tier } from "@lgtmoose/config";
+import {
+  effectiveCaps,
+  parseRepoConfigYaml,
+  personCooldownKey,
+  tierPrices,
+  type Tier,
+} from "@lgtmoose/config";
 import {
   SKIP_LABEL,
   findingSchema,
@@ -66,6 +72,62 @@ export interface PrepareSettings {
   maxReplyJudgements?: number;
   /** The most `explain`s the explainer answers in this run. Left out: none. */
   maxExplanations?: number;
+  /**
+   * PR authors' own Claude tokens are on (`personalCredentials.claude`, NIC-1230): the output
+   * names an eligible author (`personalCredentialFor`). Left out: off.
+   */
+  personalClaude?: boolean;
+}
+
+/**
+ * The author whose own token the run's batches try, unless their token sits out after a limit or
+ * refusal (`person:<id>` in `provider_cooldowns`, which post sets): the run then uses the
+ * provider chain from the start. A cooldown store that can't be read doesn't hold a run up.
+ */
+async function notCoolingDown(
+  deps: ControlDeps,
+  runId: string,
+  person: { userId: number } | undefined,
+): Promise<{ userId: number } | undefined> {
+  const cooldowns = deps.runs.personCooldowns;
+  if (person === undefined || cooldowns === undefined) return person;
+  try {
+    const key = personCooldownKey(person.userId);
+    const until = (await cooldowns.cooledUntil([key], new Date())).get(key);
+    if (until === undefined) return person;
+    deps.log("personal token cooling down: the provider chain reviews this run", {
+      runId,
+      personalUserId: person.userId,
+      until: until.toISOString(),
+    });
+    return undefined;
+  } catch (error) {
+    deps.log("personal token cooldown not read", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return person;
+  }
+}
+
+/**
+ * Whose own Claude token a PR's batches try first (NIC-1230): its author's, by numeric GitHub
+ * user ID, when personal tokens are on and the author is a person whose PR comes from the base
+ * repository. A bot, a fork (or a deleted head repository), or anything GitHub didn't say
+ * gets none, and the batches use the provider chain as before. Whether a token is stored is the
+ * broker's to find out: it reads the secret, the control task can't.
+ */
+export function personalCredentialFor(
+  pr: Pick<PullRequest, "authorId" | "authorType" | "fromFork">,
+  enabled: boolean,
+): { userId: number } | undefined {
+  if (!enabled) return undefined;
+  if (pr.authorId === undefined || !Number.isSafeInteger(pr.authorId) || pr.authorId <= 0) {
+    return undefined;
+  }
+  if (pr.authorType !== "human") return undefined;
+  if (pr.fromFork !== false) return undefined;
+  return { userId: pr.authorId };
 }
 
 /**
@@ -149,8 +211,36 @@ export interface PrepareOutput {
    * its gate turned it away (NIC-1221). The workflow's name for both, kept for running executions.
    */
   superseded: boolean;
-  /** The batches with a prompt, for the map state. Moved-only batches aren't listed. */
-  batches: { index: number }[];
+  /**
+   * The batches with a prompt, for the map state. Moved-only batches aren't listed. A batch with
+   * `person` tries the PR author's own Claude token first (NIC-1230, `personForBatch`), by GitHub
+   * user ID; the others use the provider chain.
+   */
+  batches: { index: number; person?: { userId: number } }[];
+}
+
+/** What a batch does, for whether it may run on the PR author's own token. */
+export type PersonalBatchKind = "review" | "recheck" | "ticket" | "judge" | "explain";
+
+/**
+ * Whether a batch runs on the PR author's own token (NIC-1230): the review, the recheck and the
+ * ticket checks do, as the author's own PR's work. A reply judgement or an explain does only when
+ * the author asked for it (`triggeredBy`, a login), so someone else's request never spends the
+ * author's plan; theirs use the provider chain.
+ */
+export function personForBatch(
+  person: { userId: number } | undefined,
+  author: string,
+  kind: PersonalBatchKind,
+  triggeredBy?: string,
+): { userId: number } | undefined {
+  if (person === undefined) return undefined;
+  if (kind === "judge" || kind === "explain") {
+    return triggeredBy !== undefined && triggeredBy.toLowerCase() === author.toLowerCase()
+      ? person
+      : undefined;
+  }
+  return person;
 }
 
 /**
@@ -719,6 +809,7 @@ export async function prepare(
     repo: job.repo,
     number: job.prNumber,
     author: pr.author,
+    ...(pr.authorId === undefined ? {} : { authorId: pr.authorId }),
     headSha: job.headSha ?? pr.headSha,
     baseSha: pr.baseSha,
     executionArn,
@@ -785,6 +876,11 @@ export async function prepare(
   }
 
   const keys = runKeys(run.runId);
+  const person = await notCoolingDown(
+    deps,
+    run.runId,
+    personalCredentialFor(pr, settings.personalClaude === true),
+  );
   // A full review someone asked for leaves earlier reviews out: every file is reviewed again,
   // as on a first review. Duplicates of what earlier reviews posted are still dropped. A
   // conversation-only run reviews nothing, so it picks up no earlier run's batches.
@@ -1126,7 +1222,11 @@ export async function prepare(
     await deps.archive(checkout, archive);
     await deps.store.putFile(keys.checkout, archive, "application/gzip");
 
-    const batches: { index: number }[] = [];
+    const batches: PrepareOutput["batches"] = [];
+    const withPerson = (index: number, kind: PersonalBatchKind, triggeredBy?: string) => {
+      const who = personForBatch(person, pr.author, kind, triggeredBy);
+      return who === undefined ? { index } : { index, person: who };
+    };
     for (const batch of prepared.jobs) {
       if (batch.prompt === undefined || !spent.runs(batch.index)) continue;
       const input: BatchInput = batchInputSchema.parse({
@@ -1140,7 +1240,7 @@ export async function prepare(
         timeoutMs: settings.batchTimeoutMs,
       });
       await deps.store.putText(keys.batchInput(batch.index), JSON.stringify(input));
-      batches.push({ index: batch.index });
+      batches.push(withPerson(batch.index, "review"));
     }
     for (const judge of keptJudges) {
       const input: BatchInput = batchInputSchema.parse({
@@ -1154,7 +1254,7 @@ export async function prepare(
         timeoutMs: Math.min(settings.batchTimeoutMs, JUDGE_TIMEOUT_MS),
       });
       await deps.store.putText(keys.batchInput(judge.index), JSON.stringify(input));
-      batches.push({ index: judge.index });
+      batches.push(withPerson(judge.index, "judge", judge.author));
     }
     for (const ticket of tickets.batches) {
       if (!spent.runs(ticket.index)) continue;
@@ -1169,7 +1269,7 @@ export async function prepare(
         timeoutMs: Math.min(settings.batchTimeoutMs, TICKET_TIMEOUT_MS),
       });
       await deps.store.putText(keys.batchInput(ticket.index), JSON.stringify(input));
-      batches.push({ index: ticket.index });
+      batches.push(withPerson(ticket.index, "ticket"));
     }
     for (const explain of keptExplains) {
       if (explain.index === undefined || explain.prompt === undefined) continue;
@@ -1184,7 +1284,7 @@ export async function prepare(
         timeoutMs: Math.min(settings.batchTimeoutMs, EXPLAIN_TIMEOUT_MS),
       });
       await deps.store.putText(keys.batchInput(explain.index), JSON.stringify(input));
-      batches.push({ index: explain.index });
+      batches.push(withPerson(explain.index, "explain", explain.author));
     }
     if (keptRecheck !== undefined) {
       const input: BatchInput = batchInputSchema.parse({
@@ -1198,7 +1298,7 @@ export async function prepare(
         timeoutMs: Math.min(settings.batchTimeoutMs, RECHECK_TIMEOUT_MS),
       });
       await deps.store.putText(keys.batchInput(keptRecheck.index), JSON.stringify(input));
-      batches.push({ index: keptRecheck.index });
+      batches.push(withPerson(keptRecheck.index, "recheck"));
     }
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
@@ -1249,6 +1349,12 @@ export async function prepare(
       carriedBatches: prepared.carried.length,
       carriedFindings: prepared.carried.flatMap((batch) => batch.findings).length,
       ...(prepared.fallbackReason === undefined ? {} : { fallback: prepared.fallbackReason }),
+      ...(person === undefined
+        ? {}
+        : {
+            personalUserId: person.userId,
+            personalBatches: batches.filter((batch) => batch.person !== undefined).length,
+          }),
     });
     return { runId: run.runId, superseded: false, batches };
   } finally {

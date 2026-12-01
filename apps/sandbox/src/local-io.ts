@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -33,7 +33,8 @@ export function localBatchFile(dir: string, url: string): string | undefined {
 }
 
 /**
- * A `fetch` for local batch URLs: GET reads the file, PUT writes it. Any other URL or method is
+ * A `fetch` for local batch URLs: GET reads the file, PUT writes it, DELETE removes it (the
+ * credential handoff, once read). Any other URL or method is
  * refused, so the sandbox's batch code can't reach out by this route.
  */
 export function localBatchFetch(dir: string): typeof fetch {
@@ -58,6 +59,11 @@ export function localBatchFetch(dir: string): typeof fetch {
       await mkdir(dir, { recursive: true });
       await writeFile(file, body, { mode: 0o600 });
       return new Response(null, { status: 200 });
+    }
+    if (method === "DELETE") {
+      // The credential handoff (NIC-1230): gone once read, as on S3.
+      await rm(file, { force: true });
+      return new Response(null, { status: 204 });
     }
     return new Response("method not allowed", { status: 405 });
   };

@@ -1,6 +1,6 @@
 import { runKeys, type BatchOutput } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
-import type { CredentialSecrets } from "../credentials.js";
+import { sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
 import {
   dockerBatchRunner,
@@ -295,5 +295,135 @@ describe("removeStrandedSandboxes", () => {
     const live = new Set(["runner-a", "runner-b"]);
     expect(await removeStrandedSandboxes(docker, "runner-a", live)).toBe(3);
     expect(removed.sort()).toEqual(["mine", "stale", "unlabelled"]);
+  });
+});
+
+describe("a PR author's own token under docker compose (NIC-1230)", () => {
+  const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
+  const USER = 583231;
+
+  async function personSetup(
+    stored: boolean,
+    behave: (files: Map<string, Buffer>, env: Record<string, string>) => Record<string, string>,
+  ) {
+    const store = Object.assign(memoryStore(), {
+      async delete(key: string) {
+        store.objects.delete(key);
+      },
+    });
+    for (const index of [0, 1, 2]) await store.putText(keys.batchInput(index), '{"input":true}');
+    await store.putText(keys.checkout, "tarball");
+    const fake = fakeDocker(behave);
+    const audit: string[] = [];
+    const runner = dockerBatchRunner({
+      docker: fake.docker,
+      store,
+      secrets: secrets({
+        "lgtmoose/providers/codex": "codex-key",
+        ...(stored ? { [`lgtmoose/person/${USER}`]: TOKEN } : {}),
+      }),
+      broker: {
+        store,
+        executionRunning: async () => true,
+        leaseTtlMs: 60_000,
+        now: Date.now,
+        newToken: () => "token-0123456789abcdef",
+        random: () => 0,
+        audit: (event, fields) => audit.push(`${event} ${JSON.stringify(fields)}`),
+        problem: () => undefined,
+        personal: { limit: 1, problem: () => undefined, seal: sealWithFreshKey },
+      },
+      providers: [codex],
+      personal: { model: "sonnet", fastModel: "haiku", leaseWaitMs: 0 },
+      image: "lgtmoose-sandbox:test",
+      network: "lgtmoose-sandbox",
+      runnerId: "runner-test",
+      proxyUrl: "http://egress-proxy:3128",
+      timeoutMs: 60_000,
+      memoryBytes: 1 << 30,
+      cpus: 1,
+      leaseWaitMs: 0,
+      sleep: async () => undefined,
+      log: () => undefined,
+    });
+    const run = (index = 0) =>
+      runner({ runId: RUN, index, executionArn: "arn", person: { userId: USER } });
+    return { store, fake, audit, run };
+  }
+
+  it("tries an exhausted token on the first batch only: the next batches go straight to the providers", async () => {
+    const t = await personSetup(true, (_files, env) => ({
+      [name(keys.batchOutput(0))]:
+        env.LGTMOOSE_HARNESS === "claude-code"
+          ? output({ error: "plan_limit: usage limit reached" })
+          : output({ findings: [] }),
+    }));
+    await t.run(0);
+    await t.run(1);
+    await t.run(2);
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual([
+      "claude-code",
+      "codex",
+      "codex",
+      "codex",
+    ]);
+    expect(
+      t.audit.filter((line) => line.startsWith("personal credential lease taken")),
+    ).toHaveLength(1);
+  });
+
+  it("reviews on the author's token, handed over sealed, never in the container's environment", async () => {
+    const t = await personSetup(true, () => ({
+      [name(keys.batchOutput(0))]: output({ findings: [] }),
+    }));
+    await t.run();
+    expect(t.fake.created).toHaveLength(1);
+    const [container] = t.fake.created;
+    expect(container?.spec.env).toMatchObject({
+      LGTMOOSE_HARNESS: "claude-code",
+      LGTMOOSE_AUTH: "oauth-token",
+      LGTMOOSE_CREDENTIAL_SOURCE: "handoff",
+      LGTMOOSE_MODEL: "sonnet",
+    });
+    expect(container?.spec.env).not.toHaveProperty("LGTMOOSE_PROVIDER_CREDENTIAL");
+    expect(JSON.stringify(container?.spec)).not.toContain(TOKEN);
+    // The sealed handoff is copied in with the batch, and gone from the store after.
+    const sealed = [...(container?.copiedIn.entries() ?? [])].find(([file]) =>
+      file.includes(encodeURIComponent("credentials/handoffs/")),
+    );
+    expect(sealed?.[1].toString()).not.toContain(TOKEN);
+    expect([...t.store.objects.keys()].some((key) => key.startsWith("credentials/handoffs/"))).toBe(
+      false,
+    );
+    // The broker log and the batch's record show it ran on the person's token.
+    expect(t.audit.some((line) => line.startsWith("personal credential lease taken"))).toBe(true);
+    expect(t.audit.join("\n")).not.toContain(TOKEN);
+    expect(await t.store.getText(keys.batchAttempt(0, 0))).toContain('"outcome":"reviewed"');
+  });
+
+  it("falls back to the providers after a plan limit, and when the author stored no token", async () => {
+    let calls = 0;
+    const t = await personSetup(true, () => {
+      calls += 1;
+      return {
+        [name(keys.batchOutput(0))]:
+          calls === 1
+            ? output({ error: "plan_limit: usage limit reached" })
+            : output({ findings: [] }),
+      };
+    });
+    await t.run();
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual([
+      "claude-code",
+      "codex",
+    ]);
+    expect(await t.store.getText(keys.batchAttempt(0, 0))).toContain('"reason":"plan_limit"');
+    expect(await t.store.getText(keys.batchAttempt(0, 1))).toContain('"outcome":"reviewed"');
+
+    const none = await personSetup(false, () => ({
+      [name(keys.batchOutput(0))]: output({ findings: [] }),
+    }));
+    await none.run();
+    expect(none.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["codex"]);
   });
 });
