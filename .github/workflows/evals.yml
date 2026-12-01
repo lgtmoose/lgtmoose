@@ -97,7 +97,9 @@ jobs:
           RECHECK: ${{ inputs.recheck }}
         run: |
           args=(--out "$RUNNER_TEMP/evals")
-          for name in $ONLY; do
+          # Split on whitespace without expanding globs, then check each name.
+          read -r -a names <<< "$ONLY"
+          for name in "${names[@]}"; do
             if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
               echo "Not a fixture or scenario name: $name" >&2
               exit 1
