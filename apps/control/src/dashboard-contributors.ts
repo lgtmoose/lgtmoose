@@ -188,7 +188,10 @@ interface Deps {
 }
 
 /** How a token's age stands: `soon` from `TOKEN_WARNING_DAYS`, `expired` from a year. */
-export function tokenExpiry(storedAt: Date, now: Date): {
+export function tokenExpiry(
+  storedAt: Date,
+  now: Date,
+): {
   expiresAt: Date;
   expiry: "ok" | "soon" | "expired";
 } {
@@ -301,7 +304,8 @@ export async function listContributors(
         : { lastReviewedAt: person.lastReviewedAt.toISOString() }),
       token: tokenState(person.userId, stored, token),
       // Whose credential their reviews run on now.
-      runsOn: token !== undefined && contributors.enabled && !isBot(person.login) ? "own" : "shared",
+      runsOn:
+        token !== undefined && contributors.enabled && !isBot(person.login) ? "own" : "shared",
       ...(token === undefined
         ? {}
         : {

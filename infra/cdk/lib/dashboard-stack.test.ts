@@ -7,6 +7,7 @@ import { AssetHashType } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import {
   FEEDBACK_REPORT_KEY,
+  PERSON_SECRET_PREFIX_STUB,
   SECRET_NAMES,
   STACK_OUTPUTS,
   parseDeployConfig,
@@ -159,13 +160,65 @@ describe("DashboardStack", () => {
       Environment: { Variables: Match.objectLike({ ARTIFACT_BUCKET: Match.anyValue() }) },
       VpcConfig: Match.anyValue(),
     });
-    const policies = apiRolePolicies();
+    // The person-secret pattern (NIC-1231) is the one wildcard, and it isn't in the bucket.
+    const policies = apiRolePolicies().replaceAll(`${PERSON_SECRET_PREFIX_STUB}*`, "");
     expect(policies).toContain(`/${FEEDBACK_REPORT_KEY}`);
     expect(policies).toContain("s3:GetObject");
     // No wildcard over the bucket's objects, and no writes.
     expect(policies).not.toMatch(/\/\*"/);
     expect(policies).not.toContain("s3:PutObject");
     expect(policies).not.toContain("s3:DeleteObject");
+  });
+
+  it("lets the API write and describe people's own Claude tokens, never read one (NIC-1231)", () => {
+    const statements = Object.values(template.findResources("AWS::IAM::Policy"))
+      .filter((policy) =>
+        JSON.stringify(policy.Properties?.Roles ?? []).includes("DashboardApiFunction"),
+      )
+      .flatMap(
+        (policy) =>
+          (policy.Properties?.PolicyDocument?.Statement ?? []) as {
+            Effect: string;
+            Action: string | string[];
+            Resource: unknown;
+            Condition?: unknown;
+          }[],
+      );
+    const person = statements.filter((statement) =>
+      JSON.stringify(statement.Resource).includes(`${PERSON_SECRET_PREFIX_STUB}*`),
+    );
+    const actions = (effect: string) =>
+      person
+        .filter((statement) => statement.Effect === effect)
+        .flatMap((statement) => [statement.Action].flat())
+        .sort();
+    expect(actions("Allow")).toEqual([
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:PutSecretValue",
+      "secretsmanager:RestoreSecret",
+      "secretsmanager:TagResource",
+    ]);
+    expect(actions("Deny")).toEqual(["secretsmanager:GetSecretValue"]);
+    // A secret it creates must say it's a person credential.
+    expect(
+      person.find((statement) => [statement.Action].flat().includes("secretsmanager:CreateSecret"))
+        ?.Condition,
+    ).toEqual({ StringEquals: { "aws:RequestTag/lgtmoose:kind": "person-credential" } });
+    // Only that prefix: no other secret is written, and nothing at all is listed.
+    for (const statement of statements) {
+      const write = [statement.Action]
+        .flat()
+        .some((action) => /secretsmanager:(Create|Put|Delete|Tag|Restore)/.test(action));
+      if (write) expect(JSON.stringify(statement.Resource)).toContain(PERSON_SECRET_PREFIX_STUB);
+    }
+    expect(apiRolePolicies()).not.toContain("secretsmanager:ListSecrets");
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      Environment: {
+        Variables: Match.objectLike({ LGTMOOSE_PERSONAL_CREDENTIALS: "false" }),
+      },
+    });
   });
 
   it("publishes the dashboard's origin for its API, and the URLs operators need", () => {

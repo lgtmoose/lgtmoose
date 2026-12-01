@@ -80,7 +80,11 @@ function fakeCredentials(): PersonCredentialStore & {
   fail: Error | undefined;
 } {
   const tokens = new Map<number, { login: string; token: string; storedAt: Date }>();
-  tokens.set(BOB, { login: "bob", token: "bob-token", storedAt: new Date(NOW.getTime() - 340 * DAY) });
+  tokens.set(BOB, {
+    login: "bob",
+    token: "bob-token",
+    storedAt: new Date(NOW.getTime() - 340 * DAY),
+  });
   const calls: string[] = [];
   const self = {
     tokens,
@@ -208,7 +212,12 @@ describe("the Contributors page (NIC-1231)", () => {
       "old-timer",
       "dependabot[bot]",
     ]);
-    expect(body.rows[0]).toMatchObject({ you: true, userId: ALICE, token: "none", runsOn: "shared" });
+    expect(body.rows[0]).toMatchObject({
+      you: true,
+      userId: ALICE,
+      token: "none",
+      runsOn: "shared",
+    });
   });
 
   it("says whose credential each runs on, when it was stored and expires, and its last use", async () => {
@@ -400,7 +409,10 @@ describe("the token form (NIC-1231)", () => {
     );
     expect(signedOut.status).toBe(401);
     // Only a POST changes it.
-    const get = await handleDashboardRequest(deps, request("member", "GET", "/api/me/claude-token"));
+    const get = await handleDashboardRequest(
+      deps,
+      request("member", "GET", "/api/me/claude-token"),
+    );
     expect(get.status).toBe(404);
     expect(credentials.calls).toEqual([]);
   });

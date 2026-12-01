@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  ArnFormat,
   AssetHashType,
   CfnOutput,
   DockerImage,
@@ -39,6 +40,9 @@ import type { Construct } from "constructs";
 import {
   DASHBOARD_CSP,
   FEEDBACK_REPORT_KEY,
+  PERSON_CREDENTIAL_KIND_STUB,
+  PERSON_CREDENTIAL_TAGS_STUB,
+  PERSON_SECRET_PREFIX_STUB,
   SECRET_NAMES,
   STACK_OUTPUTS,
   type DeployConfig,
@@ -97,6 +101,11 @@ export interface DashboardStackProps extends StackProps {
    * in shadow mode that were never posted and nobody answered (NIC-1141). Defaults to on.
    */
   shadow?: boolean;
+  /**
+   * Whether reviews use people's own Claude tokens (NIC-1230's `personalCredentials`). The
+   * Contributors page says whose credential each person's reviews run on. Defaults to off.
+   */
+  personalCredentials?: boolean;
 }
 
 /**
@@ -106,7 +115,8 @@ export interface DashboardStackProps extends StackProps {
  *
  * The API Lambda is separate from the internet-facing gateway and holds only what it needs: the
  * database, the App's OAuth client (`SECRET_NAMES.githubAppOAuth`, never the App's private key)
- * and a signing key this stack generates.
+ * and a signing key this stack generates. It may also write and describe people's own Claude
+ * tokens (`lgtmoose/person/*`, NIC-1231), never read one.
  */
 export class DashboardStack extends Stack {
   readonly apiFunction: NodejsFunction;
@@ -147,6 +157,8 @@ export class DashboardStack extends Stack {
         // The spend caps, for the Usage page (NIC-1079).
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
         LGTMOOSE_SHADOW: String(props.shadow ?? true),
+        // The Contributors page (NIC-1231): whether stored tokens are used.
+        LGTMOOSE_PERSONAL_CREDENTIALS: String(props.personalCredentials ?? false),
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
       },
       bundling: { externalModules: ["pg-native"] },
@@ -160,6 +172,49 @@ export class DashboardStack extends Stack {
     signingKey.grantRead(this.apiFunction);
     // The acceptance report only: not transcripts, run data or anything else in the bucket.
     props.artifactBucket.grantRead(this.apiFunction, FEEDBACK_REPORT_KEY);
+    // People's own Claude tokens (NIC-1231): the token form creates, replaces, tags and removes
+    // `lgtmoose/person/*` secrets, and the Contributors page describes them. Never a value: no
+    // GetSecretValue here, and an explicit deny in case another policy ever grants one. Which
+    // person's secret a request may touch is decided in code: only the session's own user ID.
+    const personSecrets = this.formatArn({
+      service: "secretsmanager",
+      resource: "secret",
+      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+      resourceName: `${PERSON_SECRET_PREFIX_STUB}*`,
+    });
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: [
+          "secretsmanager:DescribeSecret",
+          "secretsmanager:PutSecretValue",
+          "secretsmanager:DeleteSecret",
+          "secretsmanager:RestoreSecret",
+          "secretsmanager:TagResource",
+        ],
+        resources: [personSecrets],
+      }),
+    );
+    // Only as a person credential: a new secret must carry the kind tag.
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["secretsmanager:CreateSecret"],
+        resources: [personSecrets],
+        conditions: {
+          StringEquals: {
+            [`aws:RequestTag/${PERSON_CREDENTIAL_TAGS_STUB.kind}`]: PERSON_CREDENTIAL_KIND_STUB,
+          },
+        },
+      }),
+    );
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["secretsmanager:GetSecretValue"],
+        resources: [personSecrets],
+      }),
+    );
     // By ARN, not by the parameter resource: the parameter needs CloudFront, which needs the API.
     this.apiFunction.addToRolePolicy(
       new PolicyStatement({

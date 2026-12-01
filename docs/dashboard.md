@@ -23,6 +23,7 @@ The stack's outputs `DashboardUrl` and `OAuthCallbackUrl` hold the same URLs.
 | Learn from history | Start a [bootstrap](learning.md#starting-with-your-history) on a repository you can write to, follow the bootstraps of your repositories, and approve or reject what they proposed, each with links to the comments it rests on, one at a time or with **Approve all** and **Reject all** |
 | Usage              | Each provider's batches, tokens, cost, limit hits and fallbacks in your repositories over the last 30 days, this month's estimated spend against the [spend caps](costs.md#spend-caps), and the providers sitting out a cooldown now                                                      |
 | Acceptance         | The [feedback report](feedback.md)'s acceptance by rule category, and its declined findings in your repositories                                                                                                                                                                          |
+| Contributors       | Who opened a pull request LGTMoose reviewed, and whether their reviews run on their own Claude token or the shared provider; and a form to add, replace or remove your own token. See [Contributors and your own Claude token](#contributors-and-your-own-claude-token)                   |
 
 Findings, runs and repositories can be filtered to one repository. Findings' and learnings' text is shown as plain text, never rendered as HTML or Markdown.
 
@@ -68,20 +69,46 @@ The dashboard learns your access when you sign in: the repositories listing GitH
 - Usage counts batches in your repositories only. This month's spend is shown per repository, against `budgets.perRepoMonthlyUsd`; the deployment's total, against `budgets.monthlyUsd`, only to an owner of one of the deployment's orgs. A repository's own lower caps in `.lgtmoose.yaml` aren't shown. Cooldowns apply to every review in the deployment, so everyone signed in sees them.
 - The acceptance numbers per category cover every repository LGTMoose reviews, as the reconciler's report does; the dashboard can't split them by repository. Its list of declined findings shows only those in your repositories. Without a report yet (the reconciler writes one each day), the page says so.
 
+### Contributors and your own Claude token
+
+A pull request's reviews can run on its author's own Claude token instead of the shared provider (Bedrock, by default), when the author has stored one and the deployment has `personalCredentials` on. See [Credentials](credentials.md). The **Contributors** page shows where each person stands, and is where you store your own token.
+
+**Who you see:**
+
+- An owner of an allowed org sees everyone who opened a pull request LGTMoose reviewed (a run that succeeded) in that org's repositories that they could see at sign-in. For a user account in `allowedOrgs`, its owner sees its repositories' contributors.
+- Anyone else sees only their own row.
+- Nobody is ever shown a token: the dashboard can describe a stored token, never read it.
+
+**What each row says:**
+
+| Column         | What it means                                                                                                                                                                                                                                                                                 |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reviews run on | **Own Claude token** when they've stored one and the deployment uses them; otherwise **Shared provider**. Bots always use the shared provider. A person whose pull requests were reviewed before user IDs were recorded shows as shared, with "no user ID recorded yet", until their next one |
+| Stored         | When the token's current version was stored                                                                                                                                                                                                                                                   |
+| Expires        | A year after it was stored, as `claude setup-token` tokens last. From day 330 it's flagged to replace                                                                                                                                                                                         |
+| Last used      | When a review batch last ran on it                                                                                                                                                                                                                                                            |
+| Last use       | Whether that batch went through, or was refused or hit a plan or rate limit and fell back to the next provider in the chain                                                                                                                                                                   |
+| Cooling down   | Until when the person's token sits out after a limit or a refusal. It doesn't affect anyone else                                                                                                                                                                                              |
+
+**Your token:** below the table, **Your Claude token** adds, replaces or removes your own token. Run `claude setup-token`, paste the token it prints (it starts with `sk-ant-oat`), read the warning about your plan's terms, the same one `lgtmoose auth claude --mine` shows, and confirm it. The token is stored under your numeric GitHub user ID, as `lgtmoose/person/<id>`, exactly as `lgtmoose auth claude --mine` stores it. **Remove token** deletes it; it can be recovered for 7 days.
+
+You can only change your own token. The API takes your user ID from your session, which GitHub gave at sign-in, never from the request, and has no way to name anyone else. A session from before the dashboard kept user IDs can't change a token: sign out and in again.
+
 ## How sign-in works
 
 - The dashboard is one CloudFront distribution: the page from a private S3 bucket, and its API at `/api/*`. The browser only ever talks to that one origin, so there's no CORS and the session cookie is first-party.
 - **Sign in with GitHub** uses the App's OAuth with a `state` value and PKCE. The code GitHub sends back is exchanged by the dashboard API, with the client secret, never in the browser.
 - With your GitHub token, the API checks that you're an active member of an allowed org (for a user account in `allowedOrgs`, that you're that user) and whether you own it, and lists the repositories you can see through the App's installations there, with your permission on each. Then it drops the token: it's never stored or sent to the browser.
-- You get a session for 8 hours, or less if GitHub's token expires sooner. The browser keeps a random token in an HttpOnly, Secure, SameSite=Lax cookie (`__Host-lgtmoose_session`); the database keeps only its SHA-256, with your login, orgs, the orgs you own, your repositories and the ones you can write to. Signing out deletes it.
+- You get a session for 8 hours, or less if GitHub's token expires sooner. The browser keeps a random token in an HttpOnly, Secure, SameSite=Lax cookie (`__Host-lgtmoose_session`); the database keeps only its SHA-256, with your login, your numeric GitHub user ID, orgs, the orgs you own, your repositories and the ones you can write to. Signing out deletes it.
 - Every API answer is limited to the repositories you could see at sign-in. A repository you can't see answers "not found".
 
 ## Security
 
-- The dashboard API is its own Lambda, separate from the internet-facing webhook gateway. It can read the database, `lgtmoose/github-app-oauth`, a signing key the stack generates, and one object in the artifact bucket: the feedback report, `reports/feedback/latest.json`. It can't read the App's private key, the webhook secret, any model credential, transcripts or anything else in that bucket.
-- Requests that change anything (signing out, approving and rejecting learnings, answering a finding) must be POSTs from the dashboard's own origin (`Origin`, and `Sec-Fetch-Site` when the browser sends it), with the session cookie.
+- The dashboard API is its own Lambda, separate from the internet-facing webhook gateway. It can read the database, `lgtmoose/github-app-oauth`, a signing key the stack generates, and one object in the artifact bucket: the feedback report, `reports/feedback/latest.json`. It can't read the App's private key, the webhook secret, any model credential, transcripts or anything else in that bucket. For the token form it may create, replace, tag, describe and delete `lgtmoose/person/*` secrets, and nothing else; it can never read one's value (an explicit deny on `GetSecretValue`). Which person's secret a request may touch is decided in code: only the session's own user ID.
+- Requests that change anything (signing out, approving and rejecting learnings, answering a finding, storing or removing your Claude token) must be POSTs from the dashboard's own origin (`Origin`, and `Sec-Fetch-Site` when the browser sends it), with the session cookie.
 - The API also serves [`lgtmoose findings`](commands.md#findings-outside-github-lgtmoose-findings) and [`lgtmoose runs`](commands.md#a-pull-requests-runs-lgtmoose-runs): a pull request's findings list, answers to them, and its runs, with the person's GitHub token in an `x-lgtmoose-github-token` header instead of a session. Only those three endpoints take one, and only for one pull request, and a request with a token never reads the session cookie. GitHub says whose token it is and what they can do on the repository, and answering also needs a token GitHub shows can write (the `repo` scope). As at sign-in, a token sees only repositories of an allowed org its person is an active member of (or their own account's), so it must be able to read that membership (`read:org`, or a fine-grained token's Members permission); reading a public repository isn't enough. The token is never stored or logged. A token that isn't shaped like one, or an installation token (`ghs_`), is refused without asking GitHub. By the token's hash, a token GitHub refused is refused again for ten minutes without asking, and a verified login is kept for an hour after its last use; membership and permissions are read again after a minute. These caches are per Lambda instance (or per compose server), and nothing caps lookups across them: the abuse limit is API Gateway's throttle (compose: the server's rate limit). The remaining risk is that a flood of distinct bad tokens, within that throttle, makes as many `/user` calls to GitHub from the dashboard's address.
 - A learning outside your repositories and orgs answers "not found", whether or not it exists.
+- A Claude token sent from the token form goes only to the person-credential store. No API answer holds it (not even an error about it), the page clears the field as soon as it's sent, and the API logs only who stored or removed a token, never the token or a store error's message. A body that isn't JSON is refused without quoting it.
 - CloudFront sends these headers on every response: a Content-Security-Policy that allows scripts, styles and connections only from the dashboard itself and no framing, HSTS for two years, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 - The API is throttled to 10 requests a second (bursts of 20).
 
@@ -99,4 +126,6 @@ See [Security](security.md) and the threat model in `SECURITY.md`.
 - Runs show their providers only where usage was recorded; otherwise "—".
 - Acceptance by category is deployment-wide, not per repository (see above). Its per-category numbers say nothing about any one repository's findings.
 - The learnings page shows the newest 200 learnings of a status, without paging.
+- The Contributors page lists at most 500 people, most recently reviewed first. An owner's view is fixed at sign-in like everything else: someone who stops owning the org still sees everyone's status until their session ends. It shows status only, never a token.
+- People whose pull requests were all reviewed before NIC-1230 recorded authors' user IDs are listed by login, with no token status, until their next reviewed pull request.
 - `lgtmoose destroy` leaves `lgtmoose/github-app-oauth` in Secrets Manager, like the App's other secrets.
