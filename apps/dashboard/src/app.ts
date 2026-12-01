@@ -18,6 +18,8 @@ import {
   DECLINE_REASON_LIMIT,
   expiryLabel,
   lastUseLabel,
+  NOT_HERE,
+  runsOnLabel,
   tokenFormState,
   tokenRefusal,
   tokenSubmission,
@@ -1167,18 +1169,6 @@ interface Contributors {
   lifetimeDays: number;
   warningDays: number;
   rows: ContributorRow[];
-}
-
-/** Where the dashboard can't see tokens (docker compose). */
-const NOT_HERE = "Not available here";
-
-function runsOnLabel(row: ContributorRow): string {
-  if (row.bot) return "Shared provider (bot)";
-  if (row.runsOn === "unknown") return NOT_HERE;
-  if (row.token === "unknown" && row.userId === undefined) {
-    return "Shared provider (no user ID recorded yet)";
-  }
-  return row.runsOn === "own" ? "Own Claude token" : "Shared provider";
 }
 
 /**

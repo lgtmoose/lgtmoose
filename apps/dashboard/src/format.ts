@@ -224,6 +224,31 @@ export function tokenSubmission(
   return { send: true, token: value };
 }
 
+/** Where the dashboard can't see tokens (docker compose). */
+export const NOT_HERE = "Not available here";
+
+/**
+ * Whose credential a person's reviews run on, in words for the Contributors page (NIC-1231).
+ * "Couldn't check" when the store didn't answer just now: never "Shared provider" by default.
+ * The viewer's own row without a user ID (a session from before they were kept) says to sign in
+ * again; other people's say no ID is recorded for them yet.
+ */
+export function runsOnLabel(row: {
+  bot: boolean;
+  you: boolean;
+  userId?: number | undefined;
+  token: string;
+  runsOn: string;
+}): string {
+  if (row.bot) return "Shared provider (bot)";
+  if (row.token === "unavailable") return NOT_HERE;
+  if (row.userId === undefined) {
+    return row.you ? "Unknown: sign in again" : "Shared provider (no user ID recorded yet)";
+  }
+  if (row.runsOn === "unknown") return "Couldn't check";
+  return row.runsOn === "own" ? "Own Claude token" : "Shared provider";
+}
+
 /** The limits NIC-1230 records as a person's fallback reason, in words. */
 const LIMIT_NAMES: Record<string, string> = {
   rate_limit: "rate limit",

@@ -130,6 +130,7 @@ function fakeCredentials(): PersonCredentialStore & {
   tokens: Map<number, { login: string; token: string; storedAt: Date }>;
   calls: string[];
   fail: Error | undefined;
+  describeFails: boolean;
 } {
   const tokens = new Map<number, { login: string; token: string; storedAt: Date }>();
   tokens.set(BOB, {
@@ -142,6 +143,7 @@ function fakeCredentials(): PersonCredentialStore & {
     tokens,
     calls,
     fail: undefined as Error | undefined,
+    describeFails: false,
     async store(userId: number, login: string, token: string) {
       calls.push(`store:${userId}:${login}`);
       if (self.fail !== undefined) throw self.fail;
@@ -157,6 +159,7 @@ function fakeCredentials(): PersonCredentialStore & {
     },
     async describe(userId: number) {
       calls.push(`describe:${userId}`);
+      if (self.describeFails) throw new Error("ThrottlingException");
       const entry = tokens.get(userId);
       // With the value too, as a careless store might: the page must never pass it on.
       return entry === undefined
@@ -432,6 +435,21 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(body.canChange).toBe(true);
   });
 
+  it("says it couldn't check, not 'shared', when the store doesn't answer", async () => {
+    const { deps, credentials } = setup();
+    credentials.describeFails = true;
+    const own = (await rows(deps, "member")).rows[0];
+    // Bob does have a token: a failed check mustn't say his reviews run on the shared provider.
+    expect(own).toMatchObject({ login: "bob", token: "unknown", runsOn: "unknown" });
+  });
+
+  it("gives an old session's own row no user ID, and an unknown token", async () => {
+    const { deps } = setup();
+    const own = (await rows(deps, "legacy")).rows[0];
+    expect(own).toMatchObject({ login: "dave", you: true, token: "unknown" });
+    expect(own).not.toHaveProperty("userId");
+  });
+
   it("says a stored token isn't used while the deployment has personal credentials off", async () => {
     const { deps } = setup({ enabled: false });
     const body = await rows(deps, "member");
@@ -542,6 +560,11 @@ describe("the token form (NIC-1231)", () => {
         "That's an Anthropic API key. Paste the token from claude setup-token instead: it starts with sk-ant-oat.",
       ghp_abcdefghijklmnop:
         "That isn't a token from claude setup-token: it starts with sk-ant-oat.",
+      // Cut short, or with a "…" from a copy that was: the same rule as the store's check.
+      "sk-ant-oat01-abc":
+        "This looks like a token from claude setup-token, but it's cut short or has characters a token can't have. Copy it again.",
+      "sk-ant-oat01-abcdefghijklmnop…":
+        "This looks like a token from claude setup-token, but it's cut short or has characters a token can't have. Copy it again.",
     };
     for (const [token, reason] of Object.entries(reasons)) {
       const response = await send(deps, "member", { token, confirm: true });

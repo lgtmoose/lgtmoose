@@ -1,4 +1,4 @@
-import { CLI_COMMAND, personCooldownKey } from "@lgtmoose/config";
+import { CLI_COMMAND, isClaudeOauthToken, personCooldownKey } from "@lgtmoose/config";
 import { providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
 import {
   PERSON_RECOVERY_DAYS,
@@ -340,7 +340,8 @@ function tokenState(
 /** Whose credential a person's reviews run on, as far as the dashboard can tell. */
 function runsOn(login: string, described: unknown, enabled: boolean): "own" | "shared" | "unknown" {
   if (isBot(login) || !enabled) return "shared";
-  if (described === "unavailable") return "unknown";
+  // Where tokens can't be seen (compose), or the store couldn't say just now: not "shared".
+  if (described === "unavailable" || described === "unknown") return "unknown";
   return typeof described === "object" && described !== null ? "own" : "shared";
 }
 
@@ -493,6 +494,11 @@ export function tokenProblem(token: string): string {
   if (/\s/.test(value)) return "Paste just the token, on one line, with no spaces.";
   if (value.startsWith("sk-ant-api")) {
     return "That's an Anthropic API key. Paste the token from claude setup-token instead: it starts with sk-ant-oat.";
+  }
+  // Starts right, but fails the same check the store makes (`isClaudeOauthToken`): too short,
+  // too long, or a character a token can't have, such as a "…" from a copy cut short.
+  if (value.startsWith("sk-ant-oat") && !isClaudeOauthToken(value)) {
+    return "This looks like a token from claude setup-token, but it's cut short or has characters a token can't have. Copy it again.";
   }
   return "That isn't a token from claude setup-token: it starts with sk-ant-oat.";
 }

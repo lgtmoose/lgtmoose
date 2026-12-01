@@ -19,6 +19,8 @@ import {
   expiryLabel,
   findingsQuery,
   lastUseLabel,
+  NOT_HERE,
+  runsOnLabel,
   tokenFormState,
   tokenRefusal,
   tokenSubmission,
@@ -224,6 +226,22 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(expiryLabel(undefined, undefined)).toBe("—");
     expect(expiryLabel("2027-01-01T00:00:00Z", "soon")).toContain("expires soon");
     expect(expiryLabel("2027-01-01T00:00:00Z", "expired")).toMatch(/^Expired /);
+  });
+
+  it("says whose credential reviews run on, and 'Couldn't check' rather than guessing", () => {
+    const row = { bot: false, you: false, userId: 7, token: "stored", runsOn: "own" };
+    expect(runsOnLabel(row)).toBe("Own Claude token");
+    expect(runsOnLabel({ ...row, token: "none", runsOn: "shared" })).toBe("Shared provider");
+    // The store didn't answer: not "Shared provider", which could be wrong.
+    expect(runsOnLabel({ ...row, token: "unknown", runsOn: "unknown" })).toBe("Couldn't check");
+    expect(runsOnLabel({ ...row, bot: true, runsOn: "shared" })).toBe("Shared provider (bot)");
+    expect(runsOnLabel({ ...row, token: "unavailable", runsOn: "unknown" })).toBe(NOT_HERE);
+  });
+
+  it("tells your own row without a user ID to sign in again, and others' that none is recorded", () => {
+    const noId = { bot: false, userId: undefined, token: "unknown", runsOn: "shared" };
+    expect(runsOnLabel({ ...noId, you: true })).toBe("Unknown: sign in again");
+    expect(runsOnLabel({ ...noId, you: false })).toBe("Shared provider (no user ID recorded yet)");
   });
 
   it("offers Replace and Remove when your token couldn't be checked, not 'none stored'", () => {
