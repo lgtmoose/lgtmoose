@@ -648,23 +648,55 @@ export async function recordAttempt(
   }
 }
 
+/** A cooldown object's contents; undefined when it's unreadable. */
+function parseCooldown(text: string): z.infer<typeof cooldownSchema> | undefined {
+  try {
+    const parsed = cooldownSchema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Whether the person's token is cooling down now, and why. The cooldown object is created empty
- * the first time (a conditional write) and read after; one that's missing reads as no cooldown.
+ * Whether the person's token is cooling down now, and why. A missing or unreadable cooldown
+ * object reads as no cooldown.
  */
 async function coolingDown(deps: BrokerDeps, userId: number): Promise<string | undefined> {
+  const current = await deps.store.getTagged(personCooldownObject(userId));
+  const cooldown = current === undefined ? undefined : parseCooldown(current.text);
+  return cooldown !== undefined && cooldown.until > deps.now() ? cooldown.reason : undefined;
+}
+
+/** How many times a cooldown write that raced another is tried again. */
+const COOLDOWN_WRITE_TRIES = 5;
+
+/**
+ * Puts the person's token in a cooldown until `until`, never shortening one already there: a
+ * later, shorter cooldown (a rate limit's minute) leaves an earlier, longer one (a plan limit's
+ * hour) as it is. Each write is conditional on the object being what was read (its ETag, or
+ * absent), and tried again when another release wrote first. Returns the cooldown's end as it
+ * stands.
+ */
+async function extendCooldown(
+  deps: BrokerDeps,
+  userId: number,
+  until: number,
+  reason: string,
+): Promise<number> {
   const key = personCooldownObject(userId);
-  const empty = JSON.stringify({ until: 0, reason: "" });
-  if ((await deps.store.createText(key, empty)) !== undefined) return undefined;
-  const current = await deps.store.getTagged(key);
-  if (current === undefined) return undefined;
-  try {
-    const parsed = cooldownSchema.safeParse(JSON.parse(current.text));
-    if (parsed.success && parsed.data.until > deps.now()) return parsed.data.reason;
-  } catch {
-    // Unreadable: not cooling down.
+  const body = JSON.stringify({ until, reason });
+  for (let attempt = 0; attempt < COOLDOWN_WRITE_TRIES; attempt += 1) {
+    const current = await deps.store.getTagged(key);
+    if (current === undefined) {
+      if ((await deps.store.createText(key, body)) !== undefined) return until;
+      continue;
+    }
+    const existing = parseCooldown(current.text);
+    if (existing !== undefined && existing.until >= until) return existing.until;
+    if ((await deps.store.replaceText(key, body, current.etag)) !== undefined) return until;
   }
-  return undefined;
+  throw new Error("The cooldown kept changing while it was written.");
 }
 
 /**
@@ -832,12 +864,8 @@ export async function releasePersonLease(
   // A limit or a refusal: the token sits out now, so the run's later batches skip it at once.
   const coolMs = result.fallback ? PERSON_COOLDOWN_MS[result.reason] : undefined;
   if (coolMs !== undefined) {
-    const until = deps.now() + coolMs;
     try {
-      await blind.putText(
-        personCooldownObject(userId),
-        JSON.stringify({ until, reason: result.reason }),
-      );
+      const until = await extendCooldown(deps, userId, deps.now() + coolMs, result.reason);
       deps.audit("personal credential cooling down", {
         credential: "person",
         userId,
@@ -852,6 +880,20 @@ export async function releasePersonLease(
       });
     }
   }
+  if (ours && current !== undefined) await deps.store.deleteIfMatch(key, current.etag);
+  deps.audit("personal credential lease given back", {
+    credential: "person",
+    userId,
+    runId,
+    index,
+    slot: lease.slot,
+    held: ours,
+    ...(versionId === undefined ? {} : { versionId }),
+    outcome: result.outcome,
+    reason: result.reason,
+  });
+  // Recorded last: a release that fails before this records nothing, so a batch the chain then
+  // reviews isn't read as one the author's plan paid for (`paidByPerson`).
   await recordAttempt(
     blind,
     runId,
@@ -865,18 +907,6 @@ export async function releasePersonLease(
     new Date(deps.now()),
     (event, fields) => deps.audit(event, fields),
   );
-  if (ours && current !== undefined) await deps.store.deleteIfMatch(key, current.etag);
-  deps.audit("personal credential lease given back", {
-    credential: "person",
-    userId,
-    runId,
-    index,
-    slot: lease.slot,
-    held: ours,
-    ...(versionId === undefined ? {} : { versionId }),
-    outcome: result.outcome,
-    reason: result.reason,
-  });
   return { fallback: result.fallback, reason: result.reason };
 }
 

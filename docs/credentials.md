@@ -162,7 +162,7 @@ pnpm lgtmoose auth claude --mine
 
 ### Fallback
 
-A plan limit, a rate limit or an auth refusal on the person's token moves the batch to the provider chain (the reviewer's provider, then the others, as configured), as does a run that leaves no usable output or a task that keeps failing. A batch that waits about 5 minutes without a free slot on the person's token also goes to the chain.
+A plan limit, a rate limit or an auth refusal on the person's token moves the batch to the provider chain (the reviewer's provider, then the others, as configured), as does a run that leaves no usable output or a task that keeps failing. A batch that waits 5 minutes without a free slot on the person's token (asking every 30 seconds) also goes to the chain.
 
 After a limit or a refusal, the token sits out at once: for a minute after a rate limit, an hour after a plan limit and ten minutes after an auth refusal (the harness's own cooldowns). The broker records it beside the person's leases when it gives the lease back, so the run's later batches go straight to the chain without trying the token again. The post step also records it in `provider_cooldowns`, as `person:<id>`, so the author's next runs start on the chain until it's over.
 

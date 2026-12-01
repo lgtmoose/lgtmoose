@@ -16,7 +16,7 @@ import { KMSClient } from "@aws-sdk/client-kms";
 import { runSandboxBatch } from "./batch.js";
 import { keyHandoffOpener, kmsHandoffOpener } from "./handoff.js";
 import { dropSymlinks } from "./checkout.js";
-import { credentialEnv, harnessEnv } from "./credential.js";
+import { credentialEnv, harnessEnv, personalHarnessEnv } from "./credential.js";
 import { readSandboxEnv } from "./env.js";
 import { localBatchFetch } from "./local-io.js";
 
@@ -101,10 +101,9 @@ async function main(): Promise<void> {
       dropSymlinks,
       ...(handoff === undefined ? {} : { handoff }),
       harness: (transcripts, onAuthRefreshed, handedOver): Harness => {
-        // Only the CLI's own environment ever holds the person's token.
-        const harnessVars =
-          providerVars ??
-          harnessEnv(process.env, credentialEnv("claude-code", "oauth-token", handedOver));
+        // Only the CLI's own environment ever holds the person's token, and it gets no AWS
+        // credentials: the task role may decrypt handoffs.
+        const harnessVars = providerVars ?? personalHarnessEnv(process.env, handedOver);
         const options = { transcripts, env: harnessVars, tmpRoot: TMP };
         if (env.harness === "codex") return new CodexHarness({ ...options, onAuthRefreshed });
         if (env.harness === "cursor-agent") return new CursorHarness(options);

@@ -164,11 +164,15 @@ describe("personal Claude tokens on", () => {
       Choices: [{ Variable: "$.item.person.userId", IsPresent: true, Next: "Attempt-Person" }],
       Default: "Attempt",
     });
-    // A busy token is waited for about five minutes at most.
+    // A busy token is waited for 5 minutes: every 30 s, 10 times, with no jitter or backoff to
+    // shorten or stretch it (as under docker compose).
     const lease = items["Attempt-Person"]?.Branches?.[0]?.States["Lease-Person"];
-    expect(
-      lease?.Retry?.find((r) => r.ErrorEquals.includes("Lgtmoose.CredentialBusy")),
-    ).toMatchObject({ MaxAttempts: 6 });
+    const busy = lease?.Retry?.find((r) => r.ErrorEquals.includes("Lgtmoose.CredentialBusy")) as
+      Record<string, unknown> | undefined;
+    expect(busy).toMatchObject({ MaxAttempts: 10, IntervalSeconds: 30, BackoffRate: 1 });
+    expect(busy?.JitterStrategy ?? "NONE").toBe("NONE");
+    expect(busy).not.toHaveProperty("MaxDelaySeconds");
+    expect(Number(busy?.IntervalSeconds) * Number(busy?.MaxAttempts)).toBe(300);
     // A limit, a refusal or no usable output: the provider chain (Bedrock here).
     expect(items["Attempt-Person"]?.Next).toBe("FallBack-Person?");
     expect(items["FallBack-Person?"]).toMatchObject({

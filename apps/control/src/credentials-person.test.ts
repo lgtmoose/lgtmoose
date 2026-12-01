@@ -390,6 +390,86 @@ describe("a PR author's own token (NIC-1230)", () => {
     });
   });
 
+  it("never shortens a cooldown: a rate limit after a plan limit leaves the hour", async () => {
+    const { deps, store, clock } = setup({ limit: 2 });
+    const first = held(await acquire(deps, RUN, 0));
+    const second = held(await acquire(deps, RUN, 1));
+    const release = (lease: PersonLeaseResult, index: number, error: string) =>
+      releasePersonLease(
+        deps,
+        {
+          action: "release-person",
+          userId: USER,
+          runId: RUN,
+          index,
+          lease: slotOf(held(lease)),
+        },
+        output(error),
+      );
+    await release(first, 0, "plan_limit: usage limit reached");
+    const planUntil = clock.now + PERSON_COOLDOWN_MS.plan_limit!;
+    clock.now += 1_000;
+    await release(second, 1, "rate_limit: slow down");
+    expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toEqual({
+      until: planUntil,
+      reason: "plan_limit",
+    });
+  });
+
+  it("writes the cooldown conditionally, never over a longer one another release wrote meanwhile", async () => {
+    const { deps, store, clock } = setup();
+    const lease = held(await acquire(deps));
+    // Another release's longer cooldown (a plan limit's hour) lands between this one's read and
+    // its write: this one's ten minutes must not replace it.
+    const replace = store.replaceText.bind(store);
+    let raced = false;
+    store.replaceText = async (key, body, etag) => {
+      if (key === personCooldownObject(USER) && !raced) {
+        raced = true;
+        store.objects.set(key, {
+          text: JSON.stringify({
+            until: clock.now + PERSON_COOLDOWN_MS.plan_limit!,
+            reason: "plan_limit",
+          }),
+          etag: '"other"',
+        });
+      }
+      return replace(key, body, etag);
+    };
+    store.objects.set(personCooldownObject(USER), {
+      text: JSON.stringify({ until: 0, reason: "" }),
+      etag: '"empty"',
+    });
+    await releasePersonLease(
+      deps,
+      { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(lease) },
+      output("auth: token revoked"),
+    );
+    expect(raced).toBe(true);
+    expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toEqual({
+      until: clock.now + PERSON_COOLDOWN_MS.plan_limit!,
+      reason: "plan_limit",
+    });
+  });
+
+  it("records the attempt last, so a release that fails after a review leaves no record", async () => {
+    const { deps, store } = setup();
+    const lease = held(await acquire(deps));
+    store.deleteIfMatch = async () => {
+      throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+    };
+    await expect(
+      releasePersonLease(
+        deps,
+        { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(lease) },
+        output(),
+      ),
+    ).rejects.toThrow("throttled");
+    // No "reviewed" record at position 0: when the chain then reviews the batch, its record is
+    // the one read, and the provider's cost counts.
+    expect(store.objects.has(runKeys(RUN).batchAttempt(0, 0))).toBe(false);
+  });
+
   it("still cleans up and records when its lease is already gone and the batch left no output", async () => {
     const { deps, store } = setup();
     const lease = held(await acquire(deps));

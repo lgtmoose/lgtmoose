@@ -84,3 +84,20 @@ export function harnessEnv(
   }
   return { ...env, ...credential };
 }
+
+/**
+ * The CLI's environment for a PR author's own token (NIC-1230): as `harnessEnv`, with no AWS
+ * variable at all. An OAuth-token run needs no AWS credentials, and the personal sandbox's task
+ * role may decrypt handoffs: the CLI, and anything it starts, must never reach it. The sandbox
+ * process decrypts the handoff itself before the CLI starts.
+ */
+export function personalHarnessEnv(
+  task: Readonly<Record<string, string | undefined>>,
+  token: string | undefined,
+): Record<string, string> {
+  const env = harnessEnv(task, credentialEnv("claude-code", "oauth-token", token));
+  for (const name of Object.keys(env)) {
+    if (name.startsWith("AWS_")) delete env[name];
+  }
+  return env;
+}

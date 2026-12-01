@@ -111,7 +111,7 @@ export const outcomeEventSchema = z
     providerId: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
     /**
      * The attempt's place in the batch's chain (`BatchAttempt.position`): with it, the attempt is
-     * recorded in the batch's `attempts.json` (NIC-1230). The first provider is 1; 0 is the PR
+     * recorded in the batch's `attempts/<position>.json` (NIC-1230). The first provider is 1; 0 is the PR
      * author's own token.
      */
     position: z.number().int().min(1).max(64).optional(),

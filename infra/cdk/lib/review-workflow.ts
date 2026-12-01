@@ -90,13 +90,13 @@ export function listBucket(bucket: IBucket): PolicyStatement {
 
 /**
  * How long a batch waits for a free slot on its author's own token before it uses the provider
- * chain instead: about 5 minutes (20 s, then up to a minute between asks). One person's token has
- * few slots, and a review that waited long for it would be worse than one on the chain.
+ * chain instead: 5 minutes, asking again every 30 seconds, with no jitter or backoff so the total
+ * is what it says (as under docker compose). One person's token has few slots, and a review that
+ * waited long for it would be worse than one on the chain.
  */
 export const PERSON_LEASE_WAIT = {
-  first: Duration.seconds(20),
-  max: Duration.minutes(1),
-  attempts: 6,
+  interval: Duration.seconds(30),
+  attempts: 10,
 };
 
 /** Errors the broker throws on purpose (credentials.ts in @lgtmoose/control). */
@@ -373,7 +373,7 @@ export class ReviewWorkflow extends Construct {
     // outcome stands: a batch that failed there is a failed batch, so the review is incomplete
     // and can't approve.
     // Built from the last provider back, so each attempt knows where its batch goes next. Every
-    // attempt is recorded in the batch's attempts.json (NIC-1230): which provider, and why the
+    // attempt is recorded in the batch's attempts/<position>.json (NIC-1230): which provider, and why the
     // batch moved on or stopped there.
     let onward: IChainable = batchFailed;
     const last = props.providers.length - 1;
@@ -715,11 +715,10 @@ export class ReviewWorkflow extends Construct {
     );
     lease.addRetry({
       errors: [CREDENTIAL_BUSY],
-      interval: PERSON_LEASE_WAIT.first,
-      maxDelay: PERSON_LEASE_WAIT.max,
-      backoffRate: 1.5,
+      interval: PERSON_LEASE_WAIT.interval,
+      backoffRate: 1,
       maxAttempts: PERSON_LEASE_WAIT.attempts,
-      jitterStrategy: JitterType.FULL,
+      jitterStrategy: JitterType.NONE,
     });
 
     const presign = new LambdaInvoke(this, `Presign${suffix}`, {

@@ -677,7 +677,7 @@ export const deployConfigSchema = z
           .max(4)
           .default(2)
           .describe(
-            "Sandbox tasks one person's token may run at once, across reviews. The default, 2, matches other plan credentials. Batches past it wait up to about 5 minutes, then use the provider chain.",
+            "Sandbox tasks one person's token may run at once, across reviews. The default, 2, matches other plan credentials. Batches past it wait 5 minutes for a slot, then use the provider chain.",
           ),
         models: z
           .partialRecord(z.enum(TIERS), modelName)

@@ -3,7 +3,7 @@ import type { Harness, HarnessRunOptions } from "@lgtmoose/harness";
 import { handoffContext, kmsHandoffBody, newHandoffKey, sealHandoff } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import { runSandboxBatch, type SandboxDeps } from "./batch.js";
-import { credentialEnv, harnessEnv } from "./credential.js";
+import { credentialEnv, harnessEnv, personalHarnessEnv } from "./credential.js";
 import { readSandboxEnv } from "./env.js";
 import { keyHandoffOpener, kmsHandoffOpener } from "./handoff.js";
 
@@ -168,6 +168,31 @@ describe("a PR author's own token in the sandbox (NIC-1230)", () => {
     const provider = setup();
     delete provider.deps.handoff;
     await expect(runSandboxBatch(provider.deps, URLS)).rejects.toThrow("has a handoff");
+  });
+
+  it("gives the personal CLI no AWS credentials or settings, so it can't reach the task role", () => {
+    const task = {
+      PATH: "/bin",
+      HOME: "/tmp",
+      HTTPS_PROXY: "http://proxy:3128",
+      AWS_REGION: "eu-west-1",
+      AWS_DEFAULT_REGION: "eu-west-1",
+      AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/abc",
+      AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.2/v2/credentials",
+      AWS_CONTAINER_AUTHORIZATION_TOKEN: "secret-auth",
+      AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE: "/var/run/token",
+    };
+    const env = personalHarnessEnv(task, TOKEN);
+    expect(Object.keys(env).filter((name) => name.startsWith("AWS_"))).toEqual([]);
+    expect(env).toEqual({
+      PATH: "/bin",
+      HOME: "/tmp",
+      HTTPS_PROXY: "http://proxy:3128",
+      CLAUDE_CODE_OAUTH_TOKEN: TOKEN,
+    });
+    // A provider's CLI keeps what it had (Bedrock needs the task role).
+    expect(harnessEnv(task, {})).toHaveProperty("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI");
+    expect(() => personalHarnessEnv(task, undefined)).toThrow();
   });
 
   it("hands the CLI the token as CLAUDE_CODE_OAUTH_TOKEN, and nothing of the task's own", () => {
