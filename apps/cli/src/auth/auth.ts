@@ -1,11 +1,13 @@
 import { parseArgs } from "node:util";
 import {
+  PLAN_CREDENTIAL_HEADER,
   PROVIDER_ID_PATTERN,
   SECRET_NAMES,
   BEDROCK_MODEL_ID,
   MODEL_ALIAS_FAMILIES,
   MODEL_MODIFIER,
   TIERS,
+  claudeOauthTermsAdvice,
   isPlanCredential,
   modelFor,
   providerNeedsSecret,
@@ -17,9 +19,7 @@ import {
 } from "@lgtmoose/config";
 import {
   PERSON_RECOVERY_DAYS,
-  PLAN_CREDENTIAL_HEADER,
   checkPersonToken,
-  claudeOauthTermsAdvice,
   personalTokenWarning,
   type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
@@ -69,7 +69,7 @@ export interface AuthDeps {
    */
   personCredentials?: (where: { region: string } | { secretsDir: string }) => PersonCredentialStore;
   /** Who the person is, from their own GitHub token (`verifyGitHubIdentity`). */
-  whoAmI?: (allowedOrgs: readonly string[]) => Promise<GitHubIdentity>;
+  whoAmI?: (allowedOrgs: readonly string[] | undefined) => Promise<GitHubIdentity>;
 }
 
 export interface CommandResult {
@@ -507,11 +507,18 @@ function personStore(config: DeployConfig, flags: Flags, deps: AuthDeps) {
   );
 }
 
-/** Who's asking, from their own GitHub token: the only ID `--mine` ever uses. */
-async function whoAmI(config: DeployConfig, deps: AuthDeps): Promise<GitHubIdentity> {
+/**
+ * Who's asking, from their own GitHub token: the only ID `--mine` ever uses. With
+ * `allowedOrgs`, they must be a member of one of them (to store); without, GitHub only says who
+ * they are (to remove their own, even after leaving the org).
+ */
+async function whoAmI(
+  allowedOrgs: readonly string[] | undefined,
+  deps: AuthDeps,
+): Promise<GitHubIdentity> {
   if (deps.whoAmI === undefined) throw new Error("No way to ask GitHub who you are.");
   try {
-    return await deps.whoAmI(config.allowedOrgs);
+    return await deps.whoAmI(allowedOrgs);
   } catch (error) {
     if (error instanceof IdentityError) throw new AuthError(`${error.message} Nothing changed.`);
     throw error;
@@ -525,7 +532,7 @@ async function whoAmI(config: DeployConfig, deps: AuthDeps): Promise<GitHubIdent
  */
 async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
   const config = await loadConfig(deps);
-  const me = await whoAmI(config, deps);
+  const me = await whoAmI(config.allowedOrgs, deps);
   deps.out(`GitHub says you're ${me.login} (user ID ${me.id}).\n`);
   deps.out(personalTokenWarning(CLI));
   if (flags.acceptVendorTerms) {
@@ -556,10 +563,13 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
   return `${verb} your Claude token in ${where}.\n${off}Remove it with ${CLI} auth remove --mine.\n`;
 }
 
-/** `auth remove --mine` (NIC-1230): removes the caller's own token, and only theirs. */
+/**
+ * `auth remove --mine` (NIC-1230): removes the caller's own token, and only theirs. It needs
+ * only who they are, not a membership: someone who left the org can still take theirs back.
+ */
 async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
   const config = await loadConfig(deps);
-  const me = await whoAmI(config, deps);
+  const me = await whoAmI(undefined, deps);
   const name = SECRET_NAMES.person(me.id);
   if (!flags.yes) {
     const go = await deps.prompter.confirm({

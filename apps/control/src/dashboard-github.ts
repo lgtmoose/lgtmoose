@@ -1,4 +1,4 @@
-import { hasOrgScope, membershipRefusal } from "@lgtmoose/config";
+import { forbiddenMembership, membershipRefusal } from "@lgtmoose/config";
 import { z } from "zod";
 
 /**
@@ -296,10 +296,11 @@ export function githubDashboard(
         if (
           error instanceof DashboardGitHubError &&
           error.status === 403 &&
-          !error.sso &&
-          !error.rateLimited &&
-          error.oauthScopes !== null &&
-          !hasOrgScope(error.oauthScopes)
+          forbiddenMembership({
+            sso: error.sso,
+            rateLimited: error.rateLimited,
+            scopes: error.oauthScopes,
+          }) === "unreadable"
         ) {
           return "unreadable";
         }

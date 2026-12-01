@@ -1,4 +1,5 @@
 import type { EncryptCommand } from "@aws-sdk/client-kms";
+import { DEFAULT_COOLDOWN_MS } from "@lgtmoose/config";
 import {
   HANDOFF_PREFIX,
   handoffKey,
@@ -9,7 +10,6 @@ import {
 import { describe, expect, it } from "vitest";
 import { kmsSeal } from "./credentials-aws.js";
 import {
-  PERSON_COOLDOWN_MS,
   personCooldownObject,
   CredentialBusyError,
   OAUTH_TOKEN_WARN_AFTER_MS,
@@ -260,7 +260,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     );
     expect(result).toEqual({ fallback: true, reason: "plan_limit" });
     expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toEqual({
-      until: clock.now + PERSON_COOLDOWN_MS.plan_limit!,
+      until: clock.now + DEFAULT_COOLDOWN_MS.plan_limit,
       reason: "plan_limit",
     });
     // Batches 1 to 3 of the same run don't try it: straight to the chain, no secret read.
@@ -271,7 +271,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     }
     expect(kms.calls).toHaveLength(1);
     // Once the cooldown is over, it's tried again.
-    clock.now += PERSON_COOLDOWN_MS.plan_limit!;
+    clock.now += DEFAULT_COOLDOWN_MS.plan_limit;
     held(await acquire(deps, RUN, 4));
   });
 
@@ -440,7 +440,7 @@ describe("a PR author's own token (NIC-1230)", () => {
         output(error),
       );
     await release(first, 0, "plan_limit: usage limit reached");
-    const planUntil = clock.now + PERSON_COOLDOWN_MS.plan_limit!;
+    const planUntil = clock.now + DEFAULT_COOLDOWN_MS.plan_limit;
     clock.now += 1_000;
     await release(second, 1, "rate_limit: slow down");
     expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toEqual({
@@ -461,7 +461,7 @@ describe("a PR author's own token (NIC-1230)", () => {
         raced = true;
         store.objects.set(key, {
           text: JSON.stringify({
-            until: clock.now + PERSON_COOLDOWN_MS.plan_limit!,
+            until: clock.now + DEFAULT_COOLDOWN_MS.plan_limit,
             reason: "plan_limit",
           }),
           etag: '"other"',
@@ -480,7 +480,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     );
     expect(raced).toBe(true);
     expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toEqual({
-      until: clock.now + PERSON_COOLDOWN_MS.plan_limit!,
+      until: clock.now + DEFAULT_COOLDOWN_MS.plan_limit,
       reason: "plan_limit",
     });
   });

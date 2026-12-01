@@ -21,6 +21,7 @@ export {
   replaceBatchUsage,
   insertProviderUsage,
   type BatchCredentialAttempt,
+  type BatchOutputUsage,
   providerUsageRows,
   type Database,
   type ProviderUsageAttempt,

@@ -20,7 +20,12 @@ export {
   isCooldownReason,
   type CooldownReason,
 } from "./cooldowns.js";
-export { ORG_SCOPES, hasOrgScope, membershipRefusal } from "./github-scopes.js";
+export {
+  ORG_SCOPES,
+  forbiddenMembership,
+  hasOrgScope,
+  membershipRefusal,
+} from "./github-scopes.js";
 export {
   DEFAULT_TIER_MODELS,
   HARNESS_AUTH,
@@ -74,6 +79,7 @@ export {
   vertexHost,
 } from "./models.js";
 export { jsonSchemas, serializeSchema } from "./json-schema.js";
+export { PLAN_CREDENTIAL_HEADER, claudeOauthTermsAdvice } from "./vendor-terms.js";
 export {
   BedrockNotFound,
   CLI_COMMAND,

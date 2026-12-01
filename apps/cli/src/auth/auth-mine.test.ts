@@ -13,10 +13,13 @@ function harness(
     confirm?: boolean;
     identity?: { id: number; login: string } | Error;
     personal?: boolean;
+    /** False: GitHub says who they are, but they're no longer a member of an allowed org. */
+    member?: boolean;
   } = {},
 ) {
   const stored: { userId: number; login: string; token: string }[] = [];
   const removed: number[] = [];
+  const asked: (readonly string[] | undefined)[] = [];
   const where: unknown[] = [];
   const out: string[] = [];
   const answers = [...(options.answers ?? [TOKEN])];
@@ -66,9 +69,13 @@ function harness(
       where.push(target);
       return store;
     },
-    whoAmI: async () => {
+    whoAmI: async (allowedOrgs) => {
       const identity = options.identity ?? { id: 583231, login: "dev" };
       if (identity instanceof Error) throw identity;
+      asked.push(allowedOrgs);
+      if (allowedOrgs !== undefined && options.member === false) {
+        throw new IdentityError(`${identity.login} isn't an active member of acme.`);
+      }
       return identity;
     },
   };
@@ -76,7 +83,7 @@ function harness(
     const result = await runAuth(argv, async () => deps);
     return { ...result, all: [...out, result.stdout, result.stderr].join("") };
   };
-  return { go, stored, removed, where, run: deps.run };
+  return { go, stored, removed, where, asked, run: deps.run };
 }
 
 describe("auth claude --mine", () => {
@@ -130,6 +137,27 @@ describe("auth remove --mine", () => {
     expect(result.stdout).toContain("lgtmoose/person/583231");
   });
 
+  it("lets someone who left the org remove their own token, but not store one or remove anyone else's", async () => {
+    const h = harness({ member: false });
+    // Storing needs the membership.
+    expect((await h.go(["claude", "--mine", "--accept-vendor-terms"])).exitCode).toBe(1);
+    expect(h.stored).toEqual([]);
+    expect(h.asked[0]).toEqual(["acme"]);
+    // Removing their own needs only who they are.
+    const removed = await h.go(["remove", "--mine", "--yes"]);
+    expect(removed.exitCode).toBe(0);
+    expect(h.removed).toEqual([583231]);
+    expect(h.asked[1]).toBeUndefined();
+    // Nothing names another person's token.
+    for (const argv of [
+      ["remove", "--mine", "--yes", "42"],
+      ["remove", "--mine", "--yes", "--id", "42"],
+    ]) {
+      expect((await h.go(argv)).exitCode).not.toBe(0);
+    }
+    expect(h.removed).toEqual([583231]);
+  });
+
   it("removes nothing for someone GitHub doesn't vouch for", async () => {
     const h = harness({
       identity: new IdentityError("GitHub didn't accept your token (HTTP 401)."),
@@ -141,7 +169,11 @@ describe("auth remove --mine", () => {
 
 describe("verifyGitHubIdentity", () => {
   const GH_TOKEN = "gho_SECRETGITHUBTOKEN";
-  const github = (routes: Record<string, [number, unknown]>, scopes?: string) => {
+  /** GitHub answering these routes; `headers` go on every answer (a string is the scopes). */
+  const github = (
+    routes: Record<string, [number, unknown]>,
+    headers?: string | Record<string, string>,
+  ) => {
     const seen: { url: string; auth: string | null }[] = [];
     const fetchFn = (async (url: string, init?: RequestInit) => {
       const path = new URL(url).pathname;
@@ -149,7 +181,7 @@ describe("verifyGitHubIdentity", () => {
       const [status, body] = routes[path] ?? [404, { message: "Not Found" }];
       return Response.json(body, {
         status,
-        ...(scopes === undefined ? {} : { headers: { "x-oauth-scopes": scopes } }),
+        headers: typeof headers === "string" ? { "x-oauth-scopes": headers } : (headers ?? {}),
       });
     }) as typeof fetch;
     return { fetchFn, seen };
@@ -199,11 +231,51 @@ describe("verifyGitHubIdentity", () => {
   });
 
   it("says how to get a token that can show memberships", async () => {
-    const { fetchFn } = github({
-      "/user": [200, { id: 9, login: "dev", type: "User" }],
-      "/user/memberships/orgs/acme": [403, { message: "Resource not accessible" }],
-    });
+    const { fetchFn } = github(
+      {
+        "/user": [200, { id: 9, login: "dev", type: "User" }],
+        "/user/memberships/orgs/acme": [403, { message: "Resource not accessible" }],
+      },
+      "repo",
+    );
     await expect(verifyGitHubIdentity(fetchFn, GH_TOKEN, ["acme"])).rejects.toThrow("read:org");
+  });
+
+  it("tells a 403 for SSO, a rate limit or another refusal apart from a missing read:org", async () => {
+    const routes: Record<string, [number, unknown]> = {
+      "/user": [200, { id: 9, login: "dev", type: "User" }],
+      "/user/memberships/orgs/acme": [403, { message: "Resource protected by SAML enforcement" }],
+    };
+    const refused = (headers: Record<string, string>) =>
+      verifyGitHubIdentity(github(routes, headers).fetchFn, GH_TOKEN, ["acme"]).catch(
+        (e: unknown) => (e as Error).message,
+      );
+    const sso = await refused({
+      "x-oauth-scopes": "repo, read:org",
+      "x-github-sso": "required; url=https://github.com/orgs/acme/sso?authorization_request=x",
+    });
+    expect(sso).toContain("single sign-on");
+    expect(sso).not.toContain("read:org");
+    // Even a classic token without read:org is told about SSO first: that's what GitHub asked.
+    expect(await refused({ "x-oauth-scopes": "repo", "x-github-sso": "required" })).toContain(
+      "single sign-on",
+    );
+    expect(await refused({ "x-oauth-scopes": "read:org", "x-ratelimit-remaining": "0" })).toContain(
+      "rate limit",
+    );
+    const other = await refused({ "x-oauth-scopes": "repo, read:org" });
+    expect(other).toContain("refused");
+    expect(other).not.toContain("needs the read:org");
+    expect(other).not.toContain(GH_TOKEN);
+  });
+
+  it("checks only who someone is, with no membership call, to remove their own token", async () => {
+    const { fetchFn, seen } = github({ "/user": [200, { id: 9, login: "left", type: "User" }] });
+    expect(await verifyGitHubIdentity(fetchFn, GH_TOKEN, undefined)).toEqual({
+      id: 9,
+      login: "left",
+    });
+    expect(seen.map((call) => call.url)).toEqual(["/user"]);
   });
 
   it("tells a classic token without read:org, which GitHub answers with a 404, that it needs the scope", async () => {

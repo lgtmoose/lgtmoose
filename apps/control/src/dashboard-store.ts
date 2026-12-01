@@ -655,7 +655,10 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
       const rows = await db
         .select({
           providerId: providerUsage.providerId,
-          batches: sql<number>`count(*)`,
+          // A batch counts once, under the attempt that produced its output: `reviewed` for the
+          // workflow's rows (NIC-1230), `ok` for a fallback chain's (`providerUsageRows`). An
+          // attempt that fell back or failed isn't a batch of its own.
+          batches: sql<number>`count(*) filter (where coalesce(${providerUsage.details}->>'outcome', 'ok') in ('reviewed', 'ok'))`,
           inputTokens: sql<number>`coalesce(sum(${providerUsage.inputTokens}), 0)`,
           outputTokens: sql<number>`coalesce(sum(${providerUsage.outputTokens}), 0)`,
           costUsd: sql<string>`coalesce(sum(${providerUsage.costUsd}), 0)`,

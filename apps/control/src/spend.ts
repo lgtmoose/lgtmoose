@@ -1,4 +1,5 @@
 import {
+  DEFAULT_TIER_PRICES,
   budgetsSchema,
   estimateCost,
   tierPrices,
@@ -7,7 +8,13 @@ import {
   type Tier,
   type TierPrice,
 } from "@lgtmoose/config";
-import { batchOutputSchema, paidByPerson, readAttempts, runKeys } from "@lgtmoose/pipeline";
+import {
+  batchOutputSchema,
+  paidByPerson,
+  readAttempts,
+  runKeys,
+  type BatchOutput,
+} from "@lgtmoose/pipeline";
 import type { ArtifactStore } from "./ports.js";
 
 /**
@@ -243,6 +250,52 @@ export interface DispatchedBatch {
 
 const tierOf = (tier: string): Tier => (tier === "fast" || tier === "deep" ? tier : "standard");
 
+/** A batch's output object, or undefined when there's none or it isn't valid. */
+async function readBatchOutput(
+  store: Pick<ArtifactStore, "getText">,
+  runId: string,
+  index: number,
+): Promise<BatchOutput | undefined> {
+  try {
+    const text = await store.getText(runKeys(runId).batchOutput(index));
+    const parsed = text === undefined ? undefined : batchOutputSchema.safeParse(JSON.parse(text));
+    return parsed?.success === true ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What a batch reported in its output: its tokens, and its cost at its tier's price. */
+export interface BatchUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  costUsd: number;
+}
+
+/**
+ * The usage a dispatched batch reported in its output object, priced as `runCost` prices it.
+ * Undefined when the batch left no readable output, or its output reports no usage.
+ */
+export async function batchUsage(
+  store: Pick<ArtifactStore, "getText">,
+  runId: string,
+  batch: DispatchedBatch,
+  budgets: Pick<Budgets, "prices"> | undefined,
+): Promise<BatchUsage | undefined> {
+  const usage = (await readBatchOutput(store, runId, batch.index))?.usage;
+  if (usage === undefined) return undefined;
+  const prices = budgets === undefined ? DEFAULT_TIER_PRICES : tierPrices(budgets);
+  return {
+    ...(usage.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
+    ...(usage.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
+    ...(usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens }),
+    ...(usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: usage.cacheWriteTokens }),
+    costUsd: estimateCost(usage, prices[tierOf(batch.tier)]),
+  };
+}
+
 /**
  * What the run's dispatched batches cost, from their output objects: each one's reported usage
  * at its tier's price. A batch with no readable output (it never finished) counts at
@@ -256,18 +309,9 @@ export async function runCost(
   missingUsd?: number,
 ): Promise<number> {
   const prices = tierPrices(budgets);
-  const keys = runKeys(runId);
   const costs = await Promise.all(
     batches.map(async (batch) => {
-      let output;
-      try {
-        const text = await store.getText(keys.batchOutput(batch.index));
-        const parsed =
-          text === undefined ? undefined : batchOutputSchema.safeParse(JSON.parse(text));
-        output = parsed?.success === true ? parsed.data : undefined;
-      } catch {
-        output = undefined;
-      }
+      const output = await readBatchOutput(store, runId, batch.index);
       if (output === undefined && missingUsd !== undefined) return missingUsd;
       return estimateCost(output?.usage, prices[tierOf(batch.tier)]);
     }),

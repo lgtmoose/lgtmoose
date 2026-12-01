@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { DEFAULT_COOLDOWN_MS, type CooldownReason } from "@lgtmoose/config";
+import { DEFAULT_COOLDOWN_MS, isCooldownReason, type CooldownReason } from "@lgtmoose/config";
 import {
   HarnessError,
   type Harness,
@@ -99,9 +99,6 @@ export interface FallbackResult<T> extends HarnessResult<T> {
  * credential broker uses for people's own tokens too).
  */
 export { DEFAULT_COOLDOWN_MS };
-
-/** Failures the chain moves on from. Anything else is about the batch, not the provider. */
-const FALLBACK_KINDS: ReadonlySet<string> = new Set(["rate_limit", "plan_limit", "auth"]);
 
 /** The latest cooldown the error allows, from its reset time or retry-after, else the default. */
 function cooldownEnd(error: HarnessError, now: Date, defaultMs: number): Date {
@@ -208,7 +205,7 @@ export class FallbackHarness implements Harness {
           lastSkip = failure;
           continue;
         }
-        if (failure === undefined || kind === undefined || !FALLBACK_KINDS.has(kind)) {
+        if (failure === undefined || kind === undefined || !isCooldownReason(kind)) {
           record({
             providerId: provider.providerId,
             tier,
@@ -219,7 +216,7 @@ export class FallbackHarness implements Harness {
           });
           throw error;
         }
-        const reason = kind as CooldownReason;
+        const reason: CooldownReason = kind;
         const now = this.now();
         const end = cooldownEnd(
           failure,
@@ -310,7 +307,7 @@ function add(
     fallbacks: 0,
   };
   if (attempt.outcome === "ok") entry.runs += 1;
-  if (FALLBACK_KINDS.has(attempt.outcome)) entry.limitHits += 1;
+  if (isCooldownReason(attempt.outcome)) entry.limitHits += 1;
   if (movedOn && attempt.outcome !== "ok" && attempt.outcome !== "failed") entry.fallbacks += 1;
   entry.inputTokens += attempt.usage?.inputTokens ?? 0;
   entry.outputTokens += attempt.usage?.outputTokens ?? 0;

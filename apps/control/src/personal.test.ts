@@ -1,8 +1,7 @@
-import { budgetsSchema } from "@lgtmoose/config";
+import { DEFAULT_COOLDOWN_MS, budgetsSchema } from "@lgtmoose/config";
 import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
-import { PERSON_COOLDOWN_MS } from "./credentials.js";
 import { settleSpend } from "./post.js";
 import { personForBatch, personalCredentialFor } from "./prepare.js";
 
@@ -97,16 +96,19 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
             expect.objectContaining({ position: 0 }),
             expect.objectContaining({ position: 1 }),
           ],
+          // What the batch's output reported, for the attempt that produced it.
+          usage: { costUsd: 0.5 },
         },
         {
           index: 3,
           role: "replyJudge",
           attempts: [expect.objectContaining({ outcome: "reviewed" })],
+          usage: { costUsd: 0.5 },
         },
       ],
     ]);
     expect(r.cooled).toEqual([{ key: "person:42", until: expect.any(Date), reason: "plan_limit" }]);
-    expect(r.cooled[0]!.until.getTime() - Date.parse(r.at)).toBe(PERSON_COOLDOWN_MS.plan_limit);
+    expect(r.cooled[0]!.until.getTime() - Date.parse(r.at)).toBe(DEFAULT_COOLDOWN_MS.plan_limit);
     // The run's record shows the batch reviewed on the person's token.
     expect(r.logs.find(([message]) => message === "batch credentials recorded")?.[1]).toMatchObject(
       { reviewedOnPersonalToken: [42] },

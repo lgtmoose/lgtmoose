@@ -149,9 +149,9 @@ pnpm lgtmoose auth claude --mine
 ```
 
 - GitHub says who you are, from your GitHub token (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`), as for `lgtmoose findings`. You must be a person (not an App or a bot) and an active member of an org in `allowedOrgs`, or one of the user accounts listed there. The GitHub token is used for these calls and not kept.
-- It shows the same vendor-terms warning as `auth claude`, then runs `claude setup-token` (or, with `--paste`, takes a token you have) and asks you to paste the token.
+- It shows a warning of its own for a personal token: what it's used for (only reviews of the pull requests you open, on your plan), what Anthropic's terms say about your plan, and how to remove it. It then runs `claude setup-token` (or, with `--paste`, takes a token you have) and asks you to paste the token.
 - The token is stored as `lgtmoose/person/<your numeric GitHub user ID>`. The ID, not the login, since a login can be renamed. There is no option that names another person: the ID always comes from GitHub, for the token you ran it with. So nobody can store or remove someone else's token through LGTMoose. Whoever administers the AWS account (or the compose host) can still change any secret directly, as for every credential.
-- `pnpm lgtmoose auth remove --mine` schedules it for deletion, recoverable for 7 days. Storing a token again before then restores it with the new value.
+- `pnpm lgtmoose auth remove --mine` schedules it for deletion, recoverable for 7 days. Storing a token again before then restores it with the new value. Removing needs only GitHub to say who you are, not an org membership, so you can remove yours after leaving the org.
 
 ### Which batches use it
 

@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { effectiveCaps, isCooldownReason, personCooldownKey, statusLabels } from "@lgtmoose/config";
+import {
+  DEFAULT_COOLDOWN_MS,
+  effectiveCaps,
+  isCooldownReason,
+  personCooldownKey,
+  statusLabels,
+} from "@lgtmoose/config";
 import type { Finding, FindingBlocker, FindingPlace, ReviewEvent, Verdict } from "@lgtmoose/core";
 import {
   changedPaths,
@@ -39,8 +45,14 @@ import { syncStatusLabel } from "@lgtmoose/summary";
 import { z } from "zod";
 import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
-import { SPEND_CAP_TITLE, runCost, spendAlerts, type DispatchedBatch } from "./spend.js";
-import { PERSON_COOLDOWN_MS } from "./credentials.js";
+import {
+  SPEND_CAP_TITLE,
+  batchUsage,
+  runCost,
+  spendAlerts,
+  type BatchUsage,
+  type DispatchedBatch,
+} from "./spend.js";
 import {
   confirmFixes,
   replyWritesSchema,
@@ -1024,7 +1036,7 @@ export async function coolDownPeople(
     ) {
       continue;
     }
-    const ms = PERSON_COOLDOWN_MS[attempt.reason];
+    const ms = DEFAULT_COOLDOWN_MS[attempt.reason];
     try {
       const at = Date.parse(attempt.at);
       await cooldowns.coolDown(
@@ -1043,12 +1055,19 @@ export async function coolDownPeople(
 }
 
 /** A run's batches with the attempts recorded for them, and each one's role. */
-type AttemptedBatch = { index: number; role: string; attempts: BatchAttempt[] };
+type AttemptedBatch = {
+  index: number;
+  role: string;
+  attempts: BatchAttempt[];
+  /** What the batch's output reported: it goes on the attempt that produced the output. */
+  usage?: BatchUsage;
+};
 
 /**
  * Each of the run's batches' recorded attempts (NIC-1230), from the records only the broker and
- * the outcome check write. A batch with none is left out. A read that fails is logged, and reads
- * as no records: nothing is excluded from spend or recorded then.
+ * the outcome check write, with the usage its output reported. A batch with no attempts is left
+ * out. A read that fails is logged, and reads as no records: nothing is excluded from spend or
+ * recorded then.
  */
 async function attemptedBatches(
   deps: ControlDeps,
@@ -1058,11 +1077,17 @@ async function attemptedBatches(
   try {
     const roles = batchRoles(manifest);
     const batches: AttemptedBatch[] = [];
-    for (const { index } of dispatchedBatches(manifest)) {
+    for (const batch of dispatchedBatches(manifest)) {
+      const { index } = batch;
       const attempts = await readAttempts((key) => deps.store.getText(key), runId, index);
-      if (attempts.length > 0) {
-        batches.push({ index, role: roles.get(index) ?? "reviewer", attempts });
-      }
+      if (attempts.length === 0) continue;
+      const usage = await batchUsage(deps.store, runId, batch, deps.spend?.budgets);
+      batches.push({
+        index,
+        role: roles.get(index) ?? "reviewer",
+        attempts,
+        ...(usage === undefined ? {} : { usage }),
+      });
     }
     return batches;
   } catch (error) {

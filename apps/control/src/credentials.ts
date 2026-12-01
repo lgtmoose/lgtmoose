@@ -3,7 +3,6 @@ import {
   SECRET_NAMES,
   isClaudeOauthToken,
   isCooldownReason,
-  type CooldownReason,
 } from "@lgtmoose/config";
 import {
   assertRunId,
@@ -597,9 +596,6 @@ export function personCooldownObject(userId: number): string {
 
 const cooldownSchema = z.object({ until: z.number(), reason: z.string().max(40) }).strict();
 
-/** How long a person's token sits out after each kind of failure: the harness's own defaults. */
-export const PERSON_COOLDOWN_MS: Readonly<Record<CooldownReason, number>> = DEFAULT_COOLDOWN_MS;
-
 /** What the person's acquire step returns: a lease, or why the token isn't used. */
 export type PersonLeaseResult =
   | (HeldLease & {
@@ -873,7 +869,7 @@ export async function releasePersonLease(
   // A limit or a refusal: the token sits out now, so the run's later batches skip it at once.
   const coolMs =
     result.fallback && isCooldownReason(result.reason)
-      ? PERSON_COOLDOWN_MS[result.reason]
+      ? DEFAULT_COOLDOWN_MS[result.reason]
       : undefined;
   if (coolMs !== undefined) {
     try {

@@ -1,12 +1,24 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { findings, providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
+import { budgetsSchema, estimateCost, tierPrices } from "@lgtmoose/config";
+import {
+  batchUsageRows,
+  findings,
+  providerCooldowns,
+  providerUsage,
+  pullRequests,
+  replaceBatchUsage,
+  reviewRuns,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { drizzleDashboardStore } from "./dashboard-store.js";
+import type { ControlDeps } from "./ports.js";
+import { settleSpend } from "./post.js";
 
 const client = new PGlite({ extensions: { vector } });
 const db = drizzle(client);
@@ -341,6 +353,137 @@ describe("drizzleDashboardStore", () => {
     expect(await store.cooldowns(new Date("2026-11-15T10:00:00Z"))).toEqual([
       { providerId: "claude", until: "2026-11-15T11:00:00.000Z", reason: "plan_limit" },
     ]);
+  });
+
+  describe("usage the review workflow's post step records (NIC-1230)", () => {
+    const budgets = budgetsSchema.parse({});
+    const at = new Date().toISOString();
+    const provider = (providerId: string) => ({ kind: "provider" as const, providerId });
+
+    /** Posts a run whose batches left these attempts and outputs, as post's spend step does. */
+    async function postRun(
+      repo: string,
+      batches: { attempts: BatchAttempt[]; usage?: Record<string, number> }[],
+    ) {
+      const pr = await pullRequest(repo, 1);
+      const [row] = await db
+        .insert(reviewRuns)
+        .values({ pullRequestId: pr, headSha: "d".repeat(40), kind: "first" })
+        .returning({ id: reviewRuns.id });
+      const runId = row?.id ?? "";
+      const objects = new Map<string, string>();
+      batches.forEach((batch, index) => {
+        for (const attempt of batch.attempts) {
+          objects.set(
+            runKeys(runId).batchAttempt(index, attempt.position),
+            JSON.stringify(attempt),
+          );
+        }
+        if (batch.usage !== undefined) {
+          objects.set(
+            runKeys(runId).batchOutput(index),
+            JSON.stringify({
+              version: 1,
+              index,
+              findings: [],
+              transcriptKeys: [],
+              usage: batch.usage,
+            }),
+          );
+        }
+      });
+      const deps = {
+        store: { getText: async (key: string) => objects.get(key) },
+        runs: {
+          recordBatchCredentials: (id: string, attempted: Parameters<typeof batchUsageRows>[1]) =>
+            replaceBatchUsage(db, id, batchUsageRows(id, attempted)),
+        },
+        spend: {
+          budgets,
+          store: { settle: async () => ({ reservedUsd: 1, wasSettled: true }) },
+        },
+        log: () => undefined,
+      } as unknown as ControlDeps;
+      const manifest = {
+        review: { jobs: batches.map((_, index) => ({ index, prompt: "p" })), config: {} },
+      };
+      await settleSpend(deps, runId, manifest as never, repo);
+    }
+
+    it("shows a Bedrock-only run's tokens and cost as its batches reported them", async () => {
+      const reviewed = (position: number): BatchAttempt => ({
+        position,
+        credential: provider("bedrock"),
+        outcome: "reviewed",
+        reason: "reviewed",
+        at,
+      });
+      await postRun("acme/bedrock", [
+        { attempts: [reviewed(1)], usage: { inputTokens: 1000, outputTokens: 200, costUsd: 0.01 } },
+        { attempts: [reviewed(1)], usage: { inputTokens: 500, outputTokens: 100 } },
+      ]);
+      const prices = tierPrices(budgets).standard;
+      const expected =
+        estimateCost({ inputTokens: 1000, outputTokens: 200 }, prices) +
+        estimateCost({ inputTokens: 500, outputTokens: 100 }, prices);
+      const [use] = await store.providerUse(["acme/bedrock"], new Date("2000-01-01T00:00:00Z"));
+      expect(use).toMatchObject({
+        providerId: "bedrock",
+        batches: 2,
+        inputTokens: 1500,
+        outputTokens: 300,
+        limitHits: 0,
+        fallbacks: 0,
+      });
+      expect(use?.costUsd).toBeCloseTo(expected, 4);
+      expect(use?.costUsd).toBeGreaterThan(0);
+    });
+
+    it("counts a batch that fell back once, under the provider that produced its output", async () => {
+      await postRun("acme/fallback", [
+        {
+          attempts: [
+            {
+              position: 1,
+              credential: provider("anthropic"),
+              outcome: "fell_back",
+              reason: "plan_limit",
+              at,
+            },
+            {
+              position: 2,
+              credential: provider("bedrock"),
+              outcome: "reviewed",
+              reason: "reviewed",
+              at,
+            },
+          ],
+          usage: { inputTokens: 800, outputTokens: 80, costUsd: 0.02 },
+        },
+      ]);
+      const use = await store.providerUse(["acme/fallback"], new Date("2000-01-01T00:00:00Z"));
+      expect(use).toEqual([
+        {
+          providerId: "anthropic",
+          batches: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 0,
+          limitHits: 1,
+          fallbacks: 1,
+        },
+        {
+          providerId: "bedrock",
+          batches: 1,
+          inputTokens: 800,
+          outputTokens: 80,
+          costUsd: expect.any(Number),
+          limitHits: 0,
+          fallbacks: 0,
+        },
+      ]);
+      expect(use[1]?.costUsd).toBeGreaterThan(0);
+    });
   });
 
   it("keeps PR authors' own tokens out of the providers' usage, runs and cooldowns (NIC-1230)", async () => {
