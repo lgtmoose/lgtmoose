@@ -115,7 +115,7 @@ beforeAll(async () => {
     // Over already.
     { providerId: "person:101", until: at(1), reason: "auth" },
   ]);
-});
+}, 60_000);
 
 afterAll(async () => {
   await client.close();

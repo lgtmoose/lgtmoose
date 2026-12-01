@@ -1,5 +1,8 @@
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { memoryLearningStore } from "@lgtmoose/learnings";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import {
   lastUseOutcome,
@@ -12,7 +15,10 @@ import {
 import type { DashboardGitHub } from "./dashboard-github.js";
 import { SESSION_COOKIE, sha256Hex, type DashboardRequest } from "./dashboard-http.js";
 import type { DashboardSession, DashboardStore } from "./dashboard-store.js";
-import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
+import {
+  secretsManagerPersonStore,
+  type PersonCredentialStore,
+} from "@lgtmoose/person-credentials";
 
 const ORIGIN = "https://d123.cloudfront.net";
 const NOW = new Date("2026-12-01T10:00:00Z");
@@ -124,7 +130,6 @@ function fakeCredentials(): PersonCredentialStore & {
   tokens: Map<number, { login: string; token: string; storedAt: Date }>;
   calls: string[];
   fail: Error | undefined;
-  cannotRead: boolean;
 } {
   const tokens = new Map<number, { login: string; token: string; storedAt: Date }>();
   tokens.set(BOB, {
@@ -137,15 +142,12 @@ function fakeCredentials(): PersonCredentialStore & {
     tokens,
     calls,
     fail: undefined as Error | undefined,
-    cannotRead: false,
     async store(userId: number, login: string, token: string) {
       calls.push(`store:${userId}:${login}`);
       if (self.fail !== undefined) throw self.fail;
       const outcome = tokens.has(userId) ? ("updated" as const) : ("created" as const);
       tokens.set(userId, { login, token, storedAt: NOW });
-      return self.cannotRead
-        ? { outcome, runnerCannotRead: ["/run/lgtmoose/person-secrets/lgtmoose__person__202"] }
-        : { outcome };
+      return { outcome };
     },
     async remove(userId: number) {
       calls.push(`remove:${userId}`);
@@ -193,6 +195,26 @@ const SESSIONS: Record<string, DashboardSession> = {
     ownerOrgs: [],
     expiresAt: new Date(NOW.getTime() + 3600_000),
   },
+  // An Enterprise Managed User: the login has an underscore.
+  emu: {
+    login: "jdoe_acme",
+    userId: 909,
+    orgs: ["acme"],
+    repos: ["acme/api"],
+    writeRepos: [],
+    ownerOrgs: [],
+    expiresAt: new Date(NOW.getTime() + 3600_000),
+  },
+  // A login no GitHub account has, to see the store's refusal reach the page.
+  oddLogin: {
+    login: "not.a.login",
+    userId: 910,
+    orgs: ["acme"],
+    repos: ["acme/api"],
+    writeRepos: [],
+    ownerOrgs: [],
+    expiresAt: new Date(NOW.getTime() + 3600_000),
+  },
   // The owner, signed in before user IDs were kept.
   ownerLegacy: {
     login: "Alice",
@@ -205,7 +227,14 @@ const SESSIONS: Record<string, DashboardSession> = {
 };
 
 function setup(
-  options: { enabled?: boolean; contributors?: false; people?: Record<string, Contributor[]> } = {},
+  options: {
+    enabled?: boolean;
+    contributors?: false;
+    people?: Record<string, Contributor[]>;
+    /** Docker compose: no credential store, so the token is managed with the CLI. */
+    compose?: boolean;
+    credentials?: PersonCredentialStore;
+  } = {},
 ) {
   const sessions = new Map(
     Object.entries(SESSIONS).map(([token, session]) => [sha256Hex(token), session]),
@@ -232,7 +261,8 @@ function setup(
       : {
           contributors: {
             store: contributors,
-            credentials,
+            credentials:
+              options.compose === true ? undefined : (options.credentials ?? credentials),
             enabled: options.enabled ?? true,
           },
         }),
@@ -534,20 +564,6 @@ describe("the token form (NIC-1231)", () => {
     expect(JSON.stringify(logs)).not.toContain("could not store");
   });
 
-  it("says when compose stored the token where the runner can't read it yet", async () => {
-    const { deps, credentials, logs } = setup();
-    credentials.cannotRead = true;
-    const response = await send(deps, "member", { token: TOKEN, confirm: true });
-    expect(response.status).toBe(200);
-    expect(JSON.parse(response.body)).toMatchObject({ stored: true, runnerCannotRead: true });
-    // The paths go to the operator's log, not the browser.
-    expect(response.body).not.toContain("/run/lgtmoose");
-    expect(logs.map((entry) => entry.message)).toContain(
-      "dashboard claude token stored, but the runner can't read it",
-    );
-    expect(JSON.stringify(logs)).not.toContain(TOKEN);
-  });
-
   it("removes the person's own token", async () => {
     const { deps, credentials } = setup();
     const response = await send(deps, "member", {}, "/remove");
@@ -594,6 +610,96 @@ describe("the token form (NIC-1231)", () => {
     );
     expect(get.status).toBe(404);
     expect(credentials.calls).toEqual([]);
+  });
+
+  it("stores an Enterprise Managed User's token through the real Secrets Manager store", async () => {
+    const sent: { command: string; input: unknown }[] = [];
+    const store = secretsManagerPersonStore({
+      async send(command) {
+        sent.push({ command: command.constructor.name, input: command.input });
+        return {};
+      },
+    });
+    const { deps } = setup({ credentials: store });
+    const response = await send(deps, "emu", { token: TOKEN, confirm: true });
+    expect(response.status).toBe(200);
+    expect(sent[0]).toMatchObject({
+      command: "CreateSecretCommand",
+      input: {
+        Name: "lgtmoose/person/909",
+        Tags: expect.arrayContaining([{ Key: "lgtmoose:login", Value: "jdoe_acme" }]),
+      },
+    });
+    // A login the store can't take is a 400 that says so, not a 502 "try again".
+    const odd = await send(deps, "oddLogin", { token: TOKEN, confirm: true });
+    expect(odd.status).toBe(400);
+    expect(JSON.parse(odd.body)).toMatchObject({
+      error: "refused",
+      reason: expect.stringContaining("login LGTMoose can't store a token under"),
+    });
+    expect(odd.body).not.toContain(TOKEN);
+  });
+});
+
+describe("under docker compose (NIC-1231)", () => {
+  const send = (deps: DashboardDeps, path: string, body: unknown) =>
+    handleDashboardRequest(
+      deps,
+      request("member", "POST", `/api/me/claude-token${path}`, { body: JSON.stringify(body) }),
+    );
+
+  it("refuses to store or remove a token, pointing to the CLI on the host", async () => {
+    const { deps, credentials } = setup({ compose: true });
+    for (const [path, body] of [
+      ["", { token: TOKEN, confirm: true }],
+      ["/remove", {}],
+    ] as const) {
+      const response = await send(deps, path, body);
+      expect(response.status).toBe(409);
+      expect(JSON.parse(response.body)).toEqual({
+        error: "use-the-cli",
+        reason: expect.stringContaining(
+          "auth claude --mine --secrets-dir deploy/compose/secrets/person",
+        ),
+      });
+      expect(response.body).not.toContain(TOKEN);
+    }
+    expect(credentials.calls).toEqual([]);
+  });
+
+  it("shows token status as not available here, and last use from the database", async () => {
+    const { deps, credentials } = setup({ compose: true });
+    const body = await rows(deps, "member");
+    expect(body).toMatchObject({
+      manage: "cli",
+      canChange: false,
+      cliCommand: "pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person",
+    });
+    expect(body.rows[0]).toMatchObject({ login: "bob", token: "unavailable", runsOn: "unknown" });
+    expect(body.rows[0]).not.toHaveProperty("storedAt");
+    expect(body.rows[0]).toHaveProperty("lastUsedAt");
+    expect(credentials.calls).toEqual([]);
+  });
+});
+
+describe("the compose file (NIC-1231)", () => {
+  it("never gives the dashboard people's tokens", async () => {
+    const file = fileURLToPath(new URL("../../../deploy/compose/compose.yaml", import.meta.url));
+    const compose = parse(await readFile(file, "utf8")) as {
+      services: Record<string, { volumes?: string[]; environment?: Record<string, string> }>;
+    };
+    const dashboard = compose.services.dashboard;
+    expect(dashboard).toBeDefined();
+    const mounts = dashboard?.volumes ?? [];
+    expect(mounts.map((mount) => mount.split(":")[0])).toEqual([
+      "./secrets/dashboard",
+      "./lgtmoose.config.json",
+    ]);
+    expect(Object.keys(dashboard?.environment ?? {})).not.toContain("LGTMOOSE_PERSON_SECRETS_DIR");
+    // The runner still reads them from secrets/person/.
+    expect(compose.services.runner?.environment?.LGTMOOSE_PERSON_SECRETS_DIR).toBe(
+      "/run/lgtmoose/secrets/person",
+    );
   });
 });
 

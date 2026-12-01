@@ -18,7 +18,9 @@ import {
   DECLINE_REASON_LIMIT,
   expiryLabel,
   lastUseLabel,
+  tokenFormState,
   tokenRefusal,
+  tokenSubmission,
   declineReasonProblem,
   findingsQuery,
   duration,
@@ -1135,10 +1137,13 @@ interface ContributorRow {
   you: boolean;
   bot: boolean;
   lastReviewedAt?: string;
-  /** Whether they've stored a token; `unknown` when no user ID is recorded for them yet. */
-  token: "stored" | "none" | "unknown";
-  /** Whose credential their reviews run on now. */
-  runsOn: "own" | "shared";
+  /**
+   * Whether they've stored a token: `unknown` when no user ID is recorded for them yet or it
+   * couldn't be checked, `unavailable` under docker compose, where the dashboard can't see tokens.
+   */
+  token: "stored" | "none" | "unknown" | "unavailable";
+  /** Whose credential their reviews run on now; `unknown` where tokens can't be seen. */
+  runsOn: "own" | "shared" | "unknown";
   storedAt?: string;
   expiresAt?: string;
   expiry?: "ok" | "soon" | "expired";
@@ -1154,19 +1159,25 @@ interface Contributors {
   available: boolean;
   enabled: boolean;
   canChange: boolean;
+  /** `cli` under docker compose: people manage their token with the CLI on the host. */
+  manage?: "dashboard" | "cli";
+  cliCommand?: string;
+  cliRemoveCommand?: string;
   warning?: string;
   lifetimeDays: number;
   warningDays: number;
   rows: ContributorRow[];
 }
 
-/** What the form says when the token is stored but the compose runner can't read it yet. */
-const RUNNER_CANNOT_READ =
-  "Your token is stored, but LGTMoose's runner can't read it yet, so your reviews still run on the shared provider. Ask whoever runs this deployment to run chown 10001 on secrets/person/ and its files.";
+/** Where the dashboard can't see tokens (docker compose). */
+const NOT_HERE = "Not available here";
 
 function runsOnLabel(row: ContributorRow): string {
   if (row.bot) return "Shared provider (bot)";
-  if (row.token === "unknown") return "Shared provider (no user ID recorded yet)";
+  if (row.runsOn === "unknown") return NOT_HERE;
+  if (row.token === "unknown" && row.userId === undefined) {
+    return "Shared provider (no user ID recorded yet)";
+  }
   return row.runsOn === "own" ? "Own Claude token" : "Shared provider";
 }
 
@@ -1178,7 +1189,27 @@ function runsOnLabel(row: ContributorRow): string {
 function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLElement {
   const status = el("p", { role: "status", class: "muted" });
   const section = el("section", { class: "token-form" }, el("h2", {}, "Your Claude token"));
-  if (!data.canChange) {
+  const state = tokenFormState(data, own);
+  if (state.mode === "cli") {
+    // Docker compose: the dashboard never mounts people's tokens, so the CLI on the host does it.
+    section.append(
+      el(
+        "p",
+        {},
+        "Under docker compose, store your token with the CLI, on the host LGTMoose runs on, from its repository:",
+      ),
+      el("pre", { class: "body" }, data.cliCommand ?? ""),
+      el("p", {}, "To remove it:"),
+      el("pre", { class: "body" }, data.cliRemoveCommand ?? ""),
+      el(
+        "p",
+        { class: "muted" },
+        "The dashboard can't see stored tokens here, so it doesn't show when yours was stored or expires.",
+      ),
+    );
+    return section;
+  }
+  if (state.mode === "sign-in-again") {
     section.append(
       el(
         "p",
@@ -1188,18 +1219,11 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
     );
     return section;
   }
-  const stored = own?.token === "stored";
   section.append(
     el(
       "div",
       {},
-      el(
-        "p",
-        {},
-        stored
-          ? `Stored ${when(own?.storedAt)}. Expires: ${expiryLabel(own?.expiresAt, own?.expiry)}.`
-          : "You haven't stored one. Reviews of your pull requests run on the shared provider.",
-      ),
+      el("p", {}, state.status),
       data.enabled
         ? undefined
         : el(
@@ -1219,7 +1243,7 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
     placeholder: "sk-ant-oat…",
   });
   const confirm = el("input", { type: "checkbox", id: "confirm-terms" });
-  const save = el("button", { type: "submit" }, stored ? "Replace token" : "Store token");
+  const save = el("button", { type: "submit" }, state.save);
   const remove = el("button", { type: "button" }, "Remove token");
   const form = el(
     "form",
@@ -1236,21 +1260,20 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
       confirm,
       " I've read the warning, and my plan's terms allow this use.",
     ),
-    el("div", {}, save, stored ? " " : undefined, stored ? remove : undefined),
+    el(
+      "div",
+      {},
+      save,
+      state.offerRemove ? " " : undefined,
+      state.offerRemove ? remove : undefined,
+    ),
   );
   const controls = [input, confirm, save, remove];
   const send = async (path: string, payload: Record<string, unknown>): Promise<void> => {
     for (const control of controls) control.disabled = true;
     try {
       const { status: code, body } = await post(path, payload);
-      if (code === 200) {
-        await render();
-        // Under docker compose: stored, but the runner can't read the file until it's chowned.
-        if (body.runnerCannotRead === true) {
-          main().prepend(el("p", { role: "alert", class: "warning" }, RUNNER_CANNOT_READ));
-        }
-        return undefined;
-      }
+      if (code === 200) return render();
       // The API's reason for a refused token never quotes it (NIC-1230's checkPersonToken).
       const reason = typeof body.reason === "string" ? body.reason : undefined;
       replace(
@@ -1267,19 +1290,20 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
   };
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    const token = input.value;
-    // Out of the page at once, whatever the API says.
-    input.value = "";
-    if (!confirm.checked) {
-      replace(status, tokenRefusal(400, "confirm-terms"));
+    const submission = tokenSubmission(input.value, confirm.checked);
+    if (!submission.send) {
+      // The paste stays in the field: ticking the box shouldn't mean pasting it again.
+      replace(status, submission.problem);
       return;
     }
-    void send("/api/me/claude-token", { token, confirm: true });
+    // Sent: out of the page at once, whatever the API says.
+    input.value = "";
+    void send("/api/me/claude-token", { token: submission.token, confirm: true });
   });
   remove.addEventListener("click", () => {
     if (
       !window.confirm(
-        "Remove your Claude token? On AWS it can be recovered for 7 days by storing one again; under docker compose it's deleted at once.",
+        "Remove your Claude token? It can be recovered for 7 days by storing one again.",
       )
     )
       return;
@@ -1316,12 +1340,14 @@ async function renderContributors(): Promise<void> {
       data.rows.map((row) => [
         row.you ? `${row.login} (you)` : row.login,
         runsOnLabel(row),
-        when(row.storedAt),
-        el(
-          "span",
-          { class: row.expiry === "ok" || row.expiry === undefined ? "" : "sev-should_fix" },
-          expiryLabel(row.expiresAt, row.expiry),
-        ),
+        row.token === "unavailable" ? NOT_HERE : when(row.storedAt),
+        row.token === "unavailable"
+          ? NOT_HERE
+          : el(
+              "span",
+              { class: row.expiry === "ok" || row.expiry === undefined ? "" : "sev-should_fix" },
+              expiryLabel(row.expiresAt, row.expiry),
+            ),
         when(row.lastUsedAt),
         el(
           "span",

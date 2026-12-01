@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
+  PersonTokenError,
   checkPersonToken,
   normalizePersonToken,
   personSecretFile,
@@ -163,6 +164,23 @@ describe("secretsManagerPersonStore", () => {
     expect(existing.sent.map((s) => s.command)).not.toContain("DeleteSecretCommand");
   });
 
+  it("stores under an Enterprise Managed User's login, which has an underscore", async () => {
+    const { client, sent } = sender();
+    await secretsManagerPersonStore(client).store(42, "jdoe_acme", TOKEN);
+    expect(sent[0]?.input).toMatchObject({
+      Tags: expect.arrayContaining([{ Key: "lgtmoose:login", Value: "jdoe_acme" }]),
+    });
+  });
+
+  it("refuses a login that isn't one with a message, not a bare error", async () => {
+    const { client, sent } = sender();
+    const store = secretsManagerPersonStore(client);
+    for (const login of ["../dev", "_dev", "-dev", "dev.name", "a".repeat(40), ""]) {
+      await expect(store.store(42, login, TOKEN)).rejects.toThrow(PersonTokenError);
+    }
+    expect(sent).toEqual([]);
+  });
+
   it("refuses a bad token, user ID or login before calling AWS", async () => {
     const { client, sent } = sender();
     const store = secretsManagerPersonStore(client);
@@ -245,6 +263,13 @@ describe("secretsDirPersonStore", () => {
     expect(await store.remove(42)).toEqual({ status: "removed" });
     expect(await store.remove(42)).toEqual({ status: "missing" });
     expect(await store.describe(42)).toBeUndefined();
+  });
+
+  it("stores under an Enterprise Managed User's login, and refuses one that isn't a login", async () => {
+    const store = secretsDirPersonStore(dir, { uid: COMPOSE_RUNNER_UID });
+    expect(await store.store(42, "jdoe_acme", TOKEN)).toEqual({ outcome: "created" });
+    expect((await store.describe(42))?.login).toBe("jdoe_acme");
+    await expect(store.store(43, "../dev", TOKEN)).rejects.toThrow(PersonTokenError);
   });
 
   it("creates a missing person directory, private, instead of failing", async () => {

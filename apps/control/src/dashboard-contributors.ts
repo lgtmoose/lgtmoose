@@ -262,10 +262,12 @@ export function drizzleContributorStore(db: Db): ContributorStore {
 export interface ContributorsDeps {
   store: ContributorStore;
   /**
-   * Where people's own Claude tokens are (NIC-1230): Secrets Manager on AWS, the secrets
-   * directory under compose. It describes and writes; it never reads a value.
+   * Where people's own Claude tokens are (NIC-1230), on AWS: Secrets Manager, which this role
+   * may describe and write, never read. Undefined under docker compose, where the dashboard
+   * never mounts the tokens (a file it could write is one it could read): people manage theirs
+   * with the CLI on the host (`CLI_TOKEN_COMMAND`), and the page shows no token status.
    */
-  credentials: PersonCredentialStore;
+  credentials: PersonCredentialStore | undefined;
   /** Whether the deployment uses people's own tokens (`personalCredentials`). */
   enabled: boolean;
 }
@@ -321,15 +323,34 @@ async function mapLimited<T, R>(items: readonly T[], read: (item: T) => Promise<
 
 const isBot = (login: string) => login.toLowerCase().endsWith("[bot]");
 
-/** `unknown`: no user ID recorded for them yet, or the store couldn't say. */
+/**
+ * `unavailable`: the dashboard can't see tokens here (docker compose). `unknown`: no user ID
+ * recorded for them yet, or the store couldn't say.
+ */
 function tokenState(
   userId: number | undefined,
   described: unknown,
   token: unknown,
-): "unknown" | "stored" | "none" {
+): "unavailable" | "unknown" | "stored" | "none" {
+  if (described === "unavailable") return "unavailable";
   if (userId === undefined || described === "unknown") return "unknown";
   return token === undefined ? "none" : "stored";
 }
+
+/** Whose credential a person's reviews run on, as far as the dashboard can tell. */
+function runsOn(login: string, described: unknown, enabled: boolean): "own" | "shared" | "unknown" {
+  if (isBot(login) || !enabled) return "shared";
+  if (described === "unavailable") return "unknown";
+  return typeof described === "object" && described !== null ? "own" : "shared";
+}
+
+/** How people manage their own token under docker compose: the CLI, on the host. */
+export const CLI_TOKEN_COMMAND = `${CLI_COMMAND} auth claude --mine --secrets-dir deploy/compose/secrets/person`;
+
+export const CLI_REMOVE_COMMAND = `${CLI_COMMAND} auth remove --mine --secrets-dir deploy/compose/secrets/person`;
+
+/** What the token endpoints say under docker compose, where the dashboard can't reach tokens. */
+const USE_THE_CLI = `Under docker compose the dashboard can't store or remove tokens. Manage yours with the CLI on the host: ${CLI_TOKEN_COMMAND} stores it, and ${CLI_REMOVE_COMMAND} removes it.`;
 
 /** `GET /api/contributors`. */
 export async function listContributors(
@@ -384,10 +405,13 @@ export async function listContributors(
       : await contributors.store.personUse(othersIds, now, ownedRepos(session))),
     ...(selfId === undefined ? [] : await contributors.store.personUse([selfId], now)),
   ]);
+  const credentials = contributors.credentials;
   const described = await mapLimited(people, async (person) => {
-    if (person.userId === undefined || isBot(person.login)) return "none" as const;
+    if (isBot(person.login)) return "none" as const;
+    if (credentials === undefined) return "unavailable" as const;
+    if (person.userId === undefined) return "none" as const;
     try {
-      return (await contributors.credentials.describe(person.userId)) ?? ("none" as const);
+      return (await credentials.describe(person.userId)) ?? ("none" as const);
     } catch (error) {
       deps.log("dashboard person credential undescribed", {
         userId: person.userId,
@@ -414,9 +438,8 @@ export async function listContributors(
         ? {}
         : { lastReviewedAt: person.lastReviewedAt.toISOString() }),
       token: tokenState(person.userId, stored, token),
-      // Whose credential their reviews run on now.
-      runsOn:
-        token !== undefined && contributors.enabled && !isBot(person.login) ? "own" : "shared",
+      // Whose credential their reviews run on now: `unknown` where tokens can't be seen.
+      runsOn: runsOn(person.login, stored, contributors.enabled),
       ...(age === undefined
         ? {}
         : {
@@ -446,8 +469,12 @@ export async function listContributors(
     ...base,
     available: true,
     enabled: contributors.enabled,
+    // Where people manage their token: here, or under docker compose with the CLI on the host.
+    ...(credentials === undefined
+      ? { manage: "cli", cliCommand: CLI_TOKEN_COMMAND, cliRemoveCommand: CLI_REMOVE_COMMAND }
+      : { manage: "dashboard" }),
     // The form needs the user ID GitHub gave at sign-in: an older session signs in again first.
-    canChange: session.userId !== undefined,
+    canChange: credentials !== undefined && session.userId !== undefined,
     // The same words `lgtmoose auth claude --mine` shows (NIC-1230's `personalTokenWarning`).
     warning: personalTokenWarning(CLI_COMMAND).trim(),
     rows,
@@ -490,12 +517,15 @@ export async function changeOwnToken(
 ): Promise<DashboardResponse> {
   const contributors = deps.contributors;
   if (contributors === undefined) return json(404, { error: "not found" });
+  // Docker compose: the dashboard can't reach tokens at all; the CLI on the host does it.
+  const credentials = contributors.credentials;
+  if (credentials === undefined) return json(409, { error: "use-the-cli", reason: USE_THE_CLI });
   const userId = session.userId;
   if (userId === undefined) return json(409, { error: "sign-in-again" });
   if (action === "remove") {
     let removed;
     try {
-      removed = await contributors.credentials.remove(userId);
+      removed = await credentials.remove(userId);
     } catch (error) {
       deps.log("dashboard claude token not removed", {
         userId,
@@ -539,22 +569,13 @@ export async function changeOwnToken(
     return json(400, { error: "not-a-claude-token", reason: tokenProblem(token) });
   }
   let outcome;
-  let runnerCannotRead = false;
   try {
-    const stored = await contributors.credentials.store(userId, session.login, token);
-    outcome = stored.outcome;
-    // Compose only: the files are written, but the runner (uid 10001) can't read them until the
-    // operator `chown`s them, so reviews don't use the token yet. The paths stay in the log.
-    runnerCannotRead = (stored.runnerCannotRead?.length ?? 0) > 0;
-    if (runnerCannotRead) {
-      deps.log("dashboard claude token stored, but the runner can't read it", {
-        userId,
-        paths: stored.runnerCannotRead,
-      });
-    }
+    ({ outcome } = await credentials.store(userId, session.login, token));
   } catch (error) {
+    // The token passed the same check above, so the store refused something else, such as the
+    // login: its message says what, and never quotes the token (redacted all the same).
     if (error instanceof PersonTokenError) {
-      return json(400, { error: "not-a-claude-token", reason: tokenProblem(token) });
+      return json(400, { error: "refused", reason: redactToken(error.message, token) });
     }
     // Only the error's name, redacted, in case a store ever quotes what it was given.
     deps.log("dashboard claude token not stored", {
@@ -564,11 +585,10 @@ export async function changeOwnToken(
     return json(502, { error: "store-failed" });
   }
   deps.log("dashboard claude token stored", { login: session.login, userId, outcome });
-  const described = await contributors.credentials.describe(userId).catch(() => undefined);
+  const described = await credentials.describe(userId).catch(() => undefined);
   return json(200, {
     stored: true,
     outcome,
-    ...(runnerCannotRead ? { runnerCannotRead: true } : {}),
     ...(described?.storedAt === undefined ? {} : { storedAt: described.storedAt.toISOString() }),
   });
 }

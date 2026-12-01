@@ -1,6 +1,5 @@
 import { SECRET_NAMES } from "@lgtmoose/config";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
-import { secretsDirPersonStore } from "@lgtmoose/person-credentials";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
@@ -31,8 +30,6 @@ import { readBudgets } from "../spend.js";
  * ALLOWED_ORGS: who may sign in, as the gateway's.
  * TRUST_PROXY_HOPS: proxies in front that append to X-Forwarded-For (default 0).
  * LGTMOOSE_SECRETS_DIR: the dashboard's secrets directory (default /run/lgtmoose/secrets).
- * LGTMOOSE_PERSON_SECRETS_DIR: people's own Claude tokens (NIC-1231), a directory shared with the
- *   runner for them alone. Unset: no Contributors page or token form.
  * LGTMOOSE_SITE_DIR: the built page (default /app/site). PORT: where to listen (default 3001).
  * LGTMOOSE_CONFIG: the deploy config, read-only, for the spend caps on the Usage page. Unset,
  *   LGTMOOSE_BUDGETS (JSON) or none.
@@ -80,7 +77,6 @@ async function main(): Promise<void> {
     settings === undefined
       ? process.env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true"
       : settings.config.personalCredentials.claude;
-  const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || undefined;
   const key = await signingKey(secretsDir);
 
   const databaseUrl = required("DATABASE_URL");
@@ -95,17 +91,14 @@ async function main(): Promise<void> {
     store: drizzleDashboardStore(db, { live: !shadow }),
     learnings: drizzleLearningStore(db),
     bootstraps: { store: drizzleBootstrapStore(db), maxPrs: BOOTSTRAP_DEFAULTS.maxPrs },
-    // People's own Claude tokens (NIC-1231), in the directory it shares with the runner for them
-    // alone: never the rest of the secrets. Left unset, the page lists no one and has no form.
-    ...(personDir === undefined
-      ? {}
-      : {
-          contributors: {
-            store: drizzleContributorStore(db),
-            credentials: secretsDirPersonStore(personDir),
-            enabled: personalCredentials,
-          },
-        }),
+    // The Contributors page (NIC-1231), from the database only. The dashboard never mounts
+    // people's tokens under compose: a file it could write is one it could read, which the
+    // internet-facing service mustn't. People store theirs with the CLI on the host instead.
+    contributors: {
+      store: drizzleContributorStore(db),
+      credentials: undefined,
+      enabled: personalCredentials,
+    },
     feedbackReport: viewFeedbackReport(pool),
     github: githubDashboard({ timeoutMs: 8000 }),
     // Read on each sign-in until it's there, so storing it later needs no restart.

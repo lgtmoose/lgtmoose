@@ -162,9 +162,78 @@ export function tokenRefusal(status: number, error: string | undefined): string 
   }
 }
 
+/**
+ * What the "Your Claude token" section offers (NIC-1231):
+ *
+ * - `cli`: docker compose, where the dashboard can't reach tokens: the CLI on the host does it.
+ * - `sign-in-again`: the session doesn't know the person's GitHub user ID.
+ * - `form`: the form, with what it says about the stored token. When the dashboard couldn't
+ *   check (`unknown`), it says so and still offers Replace and Remove, rather than claiming
+ *   there's none.
+ */
+export function tokenFormState(
+  data: { manage?: string | undefined; canChange: boolean },
+  own:
+    | {
+        token: string;
+        storedAt?: string | undefined;
+        expiresAt?: string | undefined;
+        expiry?: string | undefined;
+      }
+    | undefined,
+):
+  | { mode: "cli" }
+  | { mode: "sign-in-again" }
+  | { mode: "form"; status: string; save: string; offerRemove: boolean } {
+  if (data.manage === "cli") return { mode: "cli" };
+  if (!data.canChange) return { mode: "sign-in-again" };
+  switch (own?.token) {
+    case "stored":
+      return {
+        mode: "form",
+        status: `Stored ${when(own.storedAt)}. Expires: ${expiryLabel(own.expiresAt, own.expiry)}.`,
+        save: "Replace token",
+        offerRemove: true,
+      };
+    case "none":
+      return {
+        mode: "form",
+        status: "You haven't stored one. Reviews of your pull requests run on the shared provider.",
+        save: "Store token",
+        offerRemove: false,
+      };
+    default:
+      return {
+        mode: "form",
+        status: "Couldn't check your token just now. You can still replace or remove it.",
+        save: "Store or replace token",
+        offerRemove: true,
+      };
+  }
+}
+
+/**
+ * Whether the token form sends what's in its field: only once the warning is confirmed. Until
+ * then the field keeps what was pasted, so ticking the box doesn't mean pasting it again.
+ */
+export function tokenSubmission(
+  value: string,
+  confirmed: boolean,
+): { send: true; token: string } | { send: false; problem: string } {
+  if (!confirmed) return { send: false, problem: tokenRefusal(400, "confirm-terms") };
+  return { send: true, token: value };
+}
+
+/** The limits NIC-1230 records as a person's fallback reason, in words. */
+const LIMIT_NAMES: Record<string, string> = {
+  rate_limit: "rate limit",
+  plan_limit: "plan limit",
+};
+
 /** How the last use of a person's token went (NIC-1231), in words for the page. */
 export function lastUseLabel(
-  lastUse: { outcome: string; fellBackTo?: string | undefined } | undefined,
+  lastUse:
+    { outcome: string; fellBackTo?: string | undefined; reason?: string | undefined } | undefined,
 ): string {
   if (lastUse === undefined) return "—";
   const fell = lastUse.fellBackTo === undefined ? "" : `, fell back to ${lastUse.fellBackTo}`;
@@ -174,7 +243,7 @@ export function lastUseLabel(
     case "refused":
       return `Refused${fell}`;
     case "limit":
-      return `Hit a plan limit${fell}`;
+      return `Hit a ${LIMIT_NAMES[lastUse.reason ?? ""] ?? "limit"}${fell}`;
     case "fell-back":
       return `Fell back${fell === "" ? "" : ` to ${lastUse.fellBackTo}`}`;
     default:

@@ -190,7 +190,7 @@ A provider's secret is built into its own task definition. That can't work per p
 
 ### Under docker compose
 
-Supported, through a subdirectory of the secrets directory of its own, `secrets/person/`, which the dashboard (NIC-1231) shares for its token form without mounting the App key or the providers' credentials. The runner reads it from `LGTMOOSE_PERSON_SECRETS_DIR` (by default `<secrets dir>/person`; `compose.yaml` sets it). The token is the file `lgtmoose__person__<user id>`, with the person's login beside it in `lgtmoose__person__<user id>.login`.
+Supported, through a subdirectory of the secrets directory of its own, `secrets/person/`. Only the runner mounts it: the dashboard (NIC-1231) never does, so under compose its token form isn't offered and people use the CLI below. The runner reads it from `LGTMOOSE_PERSON_SECRETS_DIR` (by default `<secrets dir>/person`; `compose.yaml` sets it). The token is the file `lgtmoose__person__<user id>`, with the person's login beside it in `lgtmoose__person__<user id>.login`.
 
 - `pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person` writes them (mode 0600) after the same GitHub check, creating `secrets/person/` (mode 0700) if it's missing.
 - The runner runs as uid 10001, so it must own the directory and both files. Run as root, the command `chown`s them to 10001 itself. Run as anyone else, it prints the `sudo chown 10001 …` to run, and says reviews don't use the token until you have.
@@ -277,4 +277,4 @@ Running `auth` again for a provider whose secret was removed in the last 7 days 
 - **Value:** the `sk-ant-oat…` token from `claude setup-token`, trimmed. It's checked before it's stored, and again before the broker hands it to a review.
 - **Tags** (keys in `PERSON_CREDENTIAL_TAGS`): `app` = `lgtmoose`, `lgtmoose:kind` = `person-credential`, `lgtmoose:person` = the user ID, `lgtmoose:login` = their login when it was stored, `lgtmoose:harness` = `claude-code`, `lgtmoose:auth` = `oauth-token`. When it was stored is the current version's creation date.
 - **Who reads it:** the credential broker alone. No task definition, task role or execution role can.
-- `@lgtmoose/person-credentials` stores, removes and describes one (never returning the value), for Secrets Manager and for the compose secrets directory. The CLI and the dashboard's token form (NIC-1231) use it.
+- `@lgtmoose/person-credentials` stores, removes and describes one (never returning the value), for Secrets Manager and for the compose secrets directory. The CLI uses it, and so does the dashboard's token form on AWS (NIC-1231).

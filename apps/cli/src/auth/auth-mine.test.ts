@@ -1,4 +1,11 @@
-import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  COMPOSE_RUNNER_UID,
+  secretsDirPersonStore,
+  type PersonCredentialStore,
+} from "@lgtmoose/person-credentials";
 import { describe, expect, it, vi } from "vitest";
 import { runAuth, type AuthDeps } from "./auth.js";
 import { IdentityError, verifyGitHubIdentity } from "./identity.js";
@@ -17,6 +24,8 @@ function harness(
     member?: boolean;
     /** What a compose secrets directory store says the runner can't read yet. */
     runnerCannotRead?: string[];
+    /** A real store to use instead of the recording one. */
+    store?: PersonCredentialStore;
   } = {},
 ) {
   const stored: { userId: number; login: string; token: string }[] = [];
@@ -71,7 +80,7 @@ function harness(
     readKeyFile: async () => "",
     personCredentials: (target) => {
       where.push(target);
-      return store;
+      return options.store ?? store;
     },
     whoAmI: async (allowedOrgs) => {
       const identity = options.identity ?? { id: 583231, login: "dev" };
@@ -129,6 +138,25 @@ describe("auth claude --mine", () => {
     expect(h.where).toEqual([{ secretsDir: "deploy/compose/secrets/person" }]);
     expect(result.stdout).toContain("personalCredentials.claude is off");
     expect(h.run).not.toHaveBeenCalled();
+  });
+
+  it("stores an Enterprise Managed User's token, whose login has an underscore", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "lgtmoose-mine-"));
+    try {
+      const store = secretsDirPersonStore(dir, { uid: COMPOSE_RUNNER_UID });
+      const h = harness({ identity: { id: 77, login: "jdoe_acme" }, store });
+      const result = await h.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
+      expect(result.exitCode).toBe(0);
+      expect((await store.describe(77))?.login).toBe("jdoe_acme");
+      // A login that isn't one is refused with a message, not a bare error.
+      const bad = harness({ identity: { id: 78, login: "not.a.login" }, store });
+      const refused = await bad.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr).toContain("login LGTMoose can't store a token under");
+      expect(refused.stderr).not.toContain(TOKEN);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("prints the chown the runner needs, and doesn't claim reviews use the token until then", async () => {

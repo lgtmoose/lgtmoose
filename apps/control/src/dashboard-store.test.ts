@@ -155,6 +155,39 @@ describe("drizzleDashboardStore", () => {
     expect(await store.session("live", now)).toBeUndefined();
   });
 
+  it("keeps the person's numeric user ID, and none for a session without one (NIC-1231)", async () => {
+    const now = new Date("2026-11-15T10:00:00Z");
+    const later = new Date(now.getTime() + 60_000);
+    // Larger than an int4: stored as bigint, read back as a number.
+    const big = 2 ** 40 + 7;
+    await store.createSession("with-id", {
+      login: "carol",
+      userId: big,
+      orgs: ["acme"],
+      repos: [],
+      writeRepos: [],
+      ownerOrgs: [],
+      expiresAt: later,
+    });
+    await store.createSession("without-id", {
+      login: "dave",
+      orgs: ["acme"],
+      repos: [],
+      writeRepos: [],
+      ownerOrgs: [],
+      expiresAt: later,
+    });
+    const withId = await store.session("with-id", now);
+    expect(withId?.userId).toBe(big);
+    expect(typeof withId?.userId).toBe("number");
+    const withoutId = await store.session("without-id", now);
+    expect(withoutId).toBeDefined();
+    expect(withoutId?.userId).toBeUndefined();
+    expect(withoutId).not.toHaveProperty("userId");
+    await store.deleteSession("with-id");
+    await store.deleteSession("without-id");
+  });
+
   it("summarises only the repositories it's given, case-insensitively", async () => {
     const summaries = await store.repoSummaries(["acme/api"]);
     expect(summaries).toEqual([

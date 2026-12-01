@@ -19,9 +19,9 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe("the compose secrets directory with a person subdirectory (NIC-1231)", () => {
-  it("reads people's tokens from the subdirectory the dashboard writes, everything else from the root", async () => {
-    // What the dashboard's token form writes, in the directory it shares.
+describe("the compose secrets directory with a person subdirectory (NIC-1230)", () => {
+  it("reads people's tokens from the subdirectory `auth claude --mine --secrets-dir` writes, everything else from the root", async () => {
+    // What `lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person` writes.
     await secretsDirPersonStore(join(root, "person")).store(42, "octocat", TOKEN);
     const secrets = fileCredentialSecrets(root, { personDir: join(root, "person") });
     expect(await secrets.read(SECRET_NAMES.person(42))).toBe(TOKEN);

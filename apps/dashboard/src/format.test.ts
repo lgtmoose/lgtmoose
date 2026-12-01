@@ -19,7 +19,9 @@ import {
   expiryLabel,
   findingsQuery,
   lastUseLabel,
+  tokenFormState,
   tokenRefusal,
+  tokenSubmission,
   learningRefusal,
   money,
   percent,
@@ -205,9 +207,14 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(lastUseLabel({ outcome: "refused", fellBackTo: "bedrock" })).toBe(
       "Refused, fell back to bedrock",
     );
-    expect(lastUseLabel({ outcome: "limit", fellBackTo: "bedrock" })).toBe(
+    expect(lastUseLabel({ outcome: "limit", fellBackTo: "bedrock", reason: "plan_limit" })).toBe(
       "Hit a plan limit, fell back to bedrock",
     );
+    // A rate limit isn't a plan limit.
+    expect(lastUseLabel({ outcome: "limit", fellBackTo: "bedrock", reason: "rate_limit" })).toBe(
+      "Hit a rate limit, fell back to bedrock",
+    );
+    expect(lastUseLabel({ outcome: "limit" })).toBe("Hit a limit");
     expect(lastUseLabel({ outcome: "fell-back", fellBackTo: "bedrock" })).toBe(
       "Fell back to bedrock",
     );
@@ -217,6 +224,43 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(expiryLabel(undefined, undefined)).toBe("—");
     expect(expiryLabel("2027-01-01T00:00:00Z", "soon")).toContain("expires soon");
     expect(expiryLabel("2027-01-01T00:00:00Z", "expired")).toMatch(/^Expired /);
+  });
+
+  it("offers Replace and Remove when your token couldn't be checked, not 'none stored'", () => {
+    const form = { manage: "dashboard", canChange: true };
+    expect(tokenFormState(form, { token: "unknown" })).toEqual({
+      mode: "form",
+      status: "Couldn't check your token just now. You can still replace or remove it.",
+      save: "Store or replace token",
+      offerRemove: true,
+    });
+    expect(tokenFormState(form, { token: "none" })).toMatchObject({
+      save: "Store token",
+      offerRemove: false,
+    });
+    expect(
+      tokenFormState(form, { token: "stored", storedAt: "2026-11-01T00:00:00Z" }),
+    ).toMatchObject({ save: "Replace token", offerRemove: true });
+  });
+
+  it("points to the CLI under docker compose, and asks an old session to sign in again", () => {
+    expect(tokenFormState({ manage: "cli", canChange: false }, { token: "unavailable" })).toEqual({
+      mode: "cli",
+    });
+    expect(tokenFormState({ manage: "dashboard", canChange: false }, undefined)).toEqual({
+      mode: "sign-in-again",
+    });
+  });
+
+  it("keeps the pasted token until the warning is confirmed, and sends it only then", () => {
+    expect(tokenSubmission("sk-ant-oat01-x", false)).toEqual({
+      send: false,
+      problem: "Confirm that you've read the warning first.",
+    });
+    expect(tokenSubmission("sk-ant-oat01-x", true)).toEqual({
+      send: true,
+      token: "sk-ant-oat01-x",
+    });
   });
 
   it("explains the token form's refusals without repeating what was sent", () => {

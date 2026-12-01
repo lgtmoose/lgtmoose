@@ -90,9 +90,14 @@ A pull request's reviews can run on its author's own Claude token instead of the
 | Last use       | How that run went, by its worst batch: through, or refused, or hit a plan or rate limit and fell back to the next provider in the chain                                                                                                                                                       |
 | Cooling down   | Until when the person's token sits out after a limit or a refusal. It doesn't affect anyone else. Shown only on the person's own row, since it can come from a review in any org                                                                                                              |
 
-**Your token:** below the table, **Your Claude token** adds, replaces or removes your own token. Run `claude setup-token`, paste the token it prints (it starts with `sk-ant-oat`), read the warning about your plan's terms, the same one `lgtmoose auth claude --mine` shows, and confirm it. The token is stored under your numeric GitHub user ID, as `lgtmoose/person/<id>`, exactly as `lgtmoose auth claude --mine` stores it. **Remove token** deletes it: on AWS it can be recovered for 7 days (storing a token again restores the secret); under docker compose it's deleted at once.
+**Your token:** below the table, **Your Claude token** adds, replaces or removes your own token. Run `claude setup-token`, paste the token it prints (it starts with `sk-ant-oat`), read the warning about your plan's terms, the same one `lgtmoose auth claude --mine` shows, and confirm it. The token is stored under your numeric GitHub user ID, as `lgtmoose/person/<id>`, exactly as `lgtmoose auth claude --mine` stores it. **Remove token** deletes it; it can be recovered for 7 days (storing a token again restores the secret).
 
 You can only change your own token. The API takes your user ID from your session, which GitHub gave at sign-in, never from the request, and has no way to name anyone else. A session from before the dashboard kept user IDs can't change a token: sign out and in again.
+
+**Under docker compose** the dashboard never mounts people's tokens (`secrets/person/`), since a file it could write is one it could read, and it faces the internet. So there:
+
+- **Stored** and **Expires** say "Not available here", and **Reviews run on** too, for anyone but a bot. **Last used**, **Last use** and **Cooling down** come from the database, as on AWS.
+- There's no token form. **Your Claude token** shows the commands to run on the host instead: `pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person` to store yours, and `pnpm lgtmoose auth remove --mine --secrets-dir deploy/compose/secrets/person` to remove it. The token endpoints answer 409 with the same advice.
 
 ## How sign-in works
 
@@ -112,7 +117,7 @@ You can only change your own token. The API takes your user ID from your session
 - CloudFront sends these headers on every response: a Content-Security-Policy that allows scripts, styles and connections only from the dashboard itself and no framing, HSTS for two years, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 - The API is throttled to 10 requests a second (bursts of 20).
 
-Under docker compose, one Node server sends the same headers and does the same checks, with the same rate limit per client address. It holds a database login of its own, which can read reviews and change only its sessions, learnings' status and the answers to findings, and reads the feedback report through a view of that one artifact. It has the OAuth client and its signing key, in a secrets directory of its own, and `secrets/person/`, where it writes people's own Claude tokens for the runner to read (NIC-1231): no other secret, no Docker socket and no App private key. Unlike on AWS, it could read a token back from that directory, though the code never does. See [The dashboard](compose.md#the-dashboard).
+Under docker compose, one Node server sends the same headers and does the same checks, with the same rate limit per client address. It holds a database login of its own, which can read reviews and change only its sessions, learnings' status and the answers to findings, and reads the feedback report through a view of that one artifact. It has the OAuth client and its signing key, in a secrets directory of its own, and no other secret, no Docker socket and no App private key. It never mounts `secrets/person/`, where people's own Claude tokens are: so under compose the Contributors page shows token status as not available, has no token form, and people store and remove theirs with `lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person` on the host. See [The dashboard](compose.md#the-dashboard).
 
 See [Security](security.md) and the threat model in `SECURITY.md`.
 

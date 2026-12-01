@@ -16,7 +16,7 @@ import {
   SECRET_NAMES,
   assertGitHubUserId,
 } from "@lgtmoose/config";
-import { normalizePersonToken } from "./token.js";
+import { PersonTokenError, normalizePersonToken } from "./token.js";
 
 /**
  * One person's own Claude token (NIC-1230), stored as `lgtmoose/person/<github user id>`. Whoever
@@ -74,10 +74,20 @@ export function personCredentialTags(
   ];
 }
 
-const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+/**
+ * A GitHub login: letters, digits and hyphens, not starting with a hyphen, up to 39 characters.
+ * Enterprise Managed Users' logins add an underscore and the enterprise's short code
+ * (`jdoe_acme`), so `_` is allowed too.
+ */
+const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 
+/** The login, or a `PersonTokenError` saying why it can't be stored with a token. */
 function checkLogin(login: string): string {
-  if (!LOGIN.test(login)) throw new Error("Not a GitHub login.");
+  if (!LOGIN.test(login)) {
+    throw new PersonTokenError(
+      "GitHub gave a login LGTMoose can't store a token under: it expects letters, digits, hyphens and underscores, up to 39 characters.",
+    );
+  }
   return login;
 }
 
