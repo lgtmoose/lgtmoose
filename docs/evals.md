@@ -43,6 +43,18 @@ pnpm --filter @lgtmoose/evals run eval --out /tmp/evals
 
 The run writes `report.md` and `report.json`, and exits 1 when recall is more than 5 points below `baseline.json`.
 
+### A spot check
+
+Run the evals when a change touches what the model sees or how it runs: prompts and rule packs (`packages/roles`), harnesses, the pipeline, learning, the recheck or the evals. A full run reviews every fixture and scenario, so for most changes run only the fixtures it's about, with `--only` (repeatable) and without the scenarios:
+
+```bash
+pnpm --filter @lgtmoose/evals run eval --no-learning --no-recheck --only clean-test-non-null --only test-assertion-never-runs --out /tmp/evals
+```
+
+A run with `--only` isn't compared with the baseline: read its report. Run the whole set now and then, such as before a release, and after a change that's meant to move the numbers.
+
+A `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` uses your Claude plan instead of API billing, within the plan's usage limits and terms.
+
 `--repeat <n>` runs each fixture n times. Recall stays the first run, so the baseline compares one run. A later run that fails is reported, each failure on its own line, and is not a miss. The report adds how often each expected finding was hit, and its cost and time are the sum of the runs.
 
 After a change that's meant to move the numbers, run it with `--update-baseline` and commit `baseline.json`. The committed baseline starts at 0, because no real run has been measured yet, so the gate passes until the first one is.
@@ -170,4 +182,4 @@ A scenario's JSON holds `description`, `expect`, `base`, `raised` and `later` (f
 
 ## CI
 
-In CI, `.github/workflows/evals.yml` runs this on PRs that touch prompts, rule packs, harnesses, the pipeline, the learnings package, outcome learning, the recheck or the evals. It needs an `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` repository secret, and skips without one. The learning-speed and recheck scenarios also run without a model, in the normal test job, on every PR.
+The evals never run on their own in CI, because every run pays for model calls. `.github/workflows/evals.yml` runs them only when someone starts it from the Actions tab (Evals > Run workflow), on the branch to test, with the `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` repository secret; it skips without one. Its `only` input runs just the fixtures and scenarios named, `learning` and `recheck` turn those scenarios off, and `pr` posts the report on that PR. The learning-speed and recheck scenarios also run without a model, in the normal test job, on every PR.
