@@ -146,7 +146,15 @@ describe("credential broker", () => {
 
   it("reaches only leases and batch objects, and never a credential's value", () => {
     const granted = stack.statements(stack.broker()!.fn);
-    const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
+    const all = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
+    // Listing the bucket, unconditioned, so a missing output or lease is NoSuchKey (NIC-1230): a
+    // GetObject carries no s3:prefix, so a prefix condition would never apply to it.
+    const lists = all.filter((s) => actions([s]).includes("s3:ListBucket"));
+    expect(lists).toHaveLength(1);
+    expect(actions(lists)).toEqual(["s3:ListBucket"]);
+    expect((lists[0] as { Condition?: unknown }).Condition).toBeUndefined();
+    expect(JSON.stringify(lists[0]?.Resource)).not.toContain("/*");
+    const s3 = all.filter((s) => !lists.includes(s));
     expect(s3.length).toBeGreaterThan(0);
     for (const statement of s3) {
       for (const resource of [statement.Resource].flat()) {

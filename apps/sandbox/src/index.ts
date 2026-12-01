@@ -12,9 +12,11 @@ import {
   CursorHarness,
   type Harness,
 } from "@lgtmoose/harness";
+import { KMSClient } from "@aws-sdk/client-kms";
 import { runSandboxBatch } from "./batch.js";
+import { keyHandoffOpener, kmsHandoffOpener } from "./handoff.js";
 import { dropSymlinks } from "./checkout.js";
-import { credentialEnv, harnessEnv } from "./credential.js";
+import { credentialEnv, harnessEnv, personalHarnessEnv } from "./credential.js";
 import { readSandboxEnv } from "./env.js";
 import { localBatchFetch } from "./local-io.js";
 
@@ -65,19 +67,22 @@ async function main(): Promise<void> {
   if ("missing" in env) {
     throw new Error(`Missing environment variables: ${env.missing.join(", ")}`);
   }
-  // A PR author's own token (NIC-1230) comes through the batch's sealed handoff, opened with
-  // this key; it's never in the task's environment. The key leaves the environment at once.
+  // A PR author's own token (NIC-1230) comes through the batch's sealed handoff; it's never in
+  // the task's environment. On AWS the task role decrypts it with KMS. Under docker compose the
+  // runner gives the container an AES key, which leaves the environment at once.
   const handoffKey = process.env.LGTMOOSE_HANDOFF_KEY?.trim();
   delete process.env.LGTMOOSE_HANDOFF_KEY;
   const personal = env.credentialSource === "handoff";
+  // The agent-sdk harness refuses OAuth tokens: a person's token runs on claude-code only.
+  if (personal && (env.harness !== "claude-code" || env.auth !== "oauth-token")) {
+    throw new Error("A person's token runs on the claude-code harness with oauth-token only.");
+  }
+  let handoff: ReturnType<typeof keyHandoffOpener> | undefined;
   if (personal) {
-    if (handoffKey === undefined || handoffKey === "") {
-      throw new Error("This task runs a person's token, but LGTMOOSE_HANDOFF_KEY isn't set.");
-    }
-    // The agent-sdk harness refuses OAuth tokens: a person's token runs on claude-code only.
-    if (env.harness !== "claude-code" || env.auth !== "oauth-token") {
-      throw new Error("A person's token runs on the claude-code harness with oauth-token only.");
-    }
+    handoff =
+      handoffKey === undefined || handoffKey === ""
+        ? kmsHandoffOpener(new KMSClient({}))
+        : keyHandoffOpener(handoffKey);
   }
   const providerVars = personal
     ? undefined
@@ -94,12 +99,11 @@ async function main(): Promise<void> {
         pipeline(Readable.fromWeb(body as WebReadableStream<Uint8Array>), createWriteStream(path)),
       extract,
       dropSymlinks,
-      ...(personal && handoffKey !== undefined ? { handoffKey } : {}),
+      ...(handoff === undefined ? {} : { handoff }),
       harness: (transcripts, onAuthRefreshed, handedOver): Harness => {
-        // Only the CLI's own environment ever holds the person's token.
-        const harnessVars =
-          providerVars ??
-          harnessEnv(process.env, credentialEnv("claude-code", "oauth-token", handedOver));
+        // Only the CLI's own environment ever holds the person's token, and it gets no AWS
+        // credentials: the task role may decrypt handoffs.
+        const harnessVars = providerVars ?? personalHarnessEnv(process.env, handedOver);
         const options = { transcripts, env: harnessVars, tmpRoot: TMP };
         if (env.harness === "codex") return new CodexHarness({ ...options, onAuthRefreshed });
         if (env.harness === "cursor-agent") return new CursorHarness(options);

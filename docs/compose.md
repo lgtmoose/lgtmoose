@@ -56,7 +56,7 @@ its App ID, private key and webhook secret), and a credential for each provider.
    | `lgtmoose__provider__<id>`           | Each provider's credential, as `lgtmoose auth` would store it (see [credentials](credentials.md))                                                         |
    | `lgtmoose__tickets__linear`          | The Linear API key, if `tickets.provider` is `linear`                                                                                                     |
    | `lgtmoose__embeddings__openai`       | The OpenAI key, if `learnings.embeddings.provider` is `openai`                                                                                            |
-   | `person/lgtmoose__person__<user id>` | A PR author's own Claude token, with `personalCredentials.claude`, in the `person/` subdirectory (see [credentials](credentials.md#under-docker-compose)) |
+   | `person/lgtmoose__person__<user id>` | A PR author's own Claude token, in the `person/` subdirectory, with `personalCredentials.claude` (see [credentials](credentials.md#under-docker-compose)) |
 
    ```bash
    chmod 700 secrets
@@ -68,7 +68,10 @@ its App ID, private key and webhook secret), and a credential for each provider.
 
    The runner's user (uid 10001) must be able to read them, and write them for a ChatGPT
    sign-in, whose refreshed `auth.json` is stored back. Either `chown 10001` the directory and
-   files, or run the runner as your own user.
+   files, or run the runner as your own user. The same goes for `secrets/person/`:
+   `lgtmoose auth claude --mine --secrets-dir` creates it and `chown`s what it writes when run
+   as root, and otherwise prints the `chown 10001` to run (see
+   [credentials](credentials.md#under-docker-compose)).
 
 3. Set `LGTMOOSE_EGRESS_HOSTS` to what your config needs, and `DOCKER_GID` to the socket's group:
 
@@ -140,9 +143,11 @@ its API, on one origin, with the same sign-in, sessions and checks as on AWS. It
    `lgtmoose__dashboard-signing-key`. Delete that file to sign everyone out at the next start.
 
    For the [Contributors page and token form](dashboard.md#contributors-and-your-own-claude-token)
-   (NIC-1231), make `secrets/person/` too, the same way (`chmod 700`, `chown 10001`). The
-   dashboard writes people's own Claude tokens there and the runner reads them; it's the only
-   other part of `secrets/` the dashboard sees. Without it, storing a token fails and says so.
+   (NIC-1231), the dashboard also mounts `secrets/person/`, the only other part of `secrets/` it
+   sees: it writes people's own Claude tokens there and the runner reads them. Make it the same
+   way (`chmod 700`, `chown 10001`). The dashboard runs as uid 10001 too, so what it writes the
+   runner can read; if the directory is owned by someone else, storing a token fails, or the
+   form says the token is stored but the runner can't read it until you `chown 10001` it.
 
    ```bash
    mkdir -p secrets/person

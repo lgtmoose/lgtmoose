@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import {
   FEEDBACK_REPORT_KEY,
   SECRET_NAMES,
@@ -29,7 +30,7 @@ import { controlDepsFor } from "../aws.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleConversationStore, githubConversation } from "../conversation-aws.js";
 import { conversationBatch } from "../conversation-lambda.js";
-import { checkCredentials } from "../credentials.js";
+import { checkCredentials, sealWithFreshKey } from "../credentials.js";
 import { reportModel, reportProblem } from "../credentials-aws.js";
 import { healthCheck } from "../model-health.js";
 import { drizzleChecksWaits, drizzleDispatchStore } from "../dispatch-aws.js";
@@ -173,10 +174,10 @@ async function main(): Promise<void> {
   // Sandboxes runners that have stopped left behind; never a live runner's.
   await removeStrandedSandboxes(docker, owner, await runners.live(staleMs));
 
-  // People's own tokens (NIC-1230) in a subdirectory the dashboard shares for its token form
-  // (NIC-1231), when set; otherwise in the secrets directory itself.
-  const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || undefined;
-  const secrets = fileCredentialSecrets(secretsDir, personDir === undefined ? {} : { personDir });
+  // People's own tokens (NIC-1230) in a subdirectory of their own, which the dashboard shares for
+  // its token form (NIC-1231): `<secrets dir>/person` unless set.
+  const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
+  const secrets = fileCredentialSecrets(secretsDir, { personDir });
   const personal = personalClaude(config);
   const runBatch = dockerBatchRunner({
     docker,
@@ -198,7 +199,7 @@ async function main(): Promise<void> {
           personal: {
             model: personalModelFor(personal, "standard"),
             fastModel: personalModelFor(personal, "fast"),
-            leaseWaitMs: 20 * 60_000,
+            leaseWaitMs: 5 * 60_000,
           },
         }),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -211,6 +212,8 @@ async function main(): Promise<void> {
               limit: personal.limit,
               problem: (userId: number, reason: string) =>
                 log("personal credential problem", { audit: true, userId, reason }),
+              // No KMS here: a fresh AES key per lease, which the runner gives the container.
+              seal: sealWithFreshKey,
             },
           }),
       store,

@@ -16,7 +16,7 @@ import type { ReviewThread, ReviewThreadReader } from "./threads.js";
 import type { Permission } from "./thread-policy.js";
 import type { ReplyStore } from "./replies.js";
 import type { BootstrapDeps } from "./bootstrap.js";
-import type { SpendStore } from "./spend.js";
+import type { BatchUsage, SpendStore } from "./spend.js";
 
 /** A run's decision as it's stored on the run (NIC-1145). */
 export interface RunDecisionRecord {
@@ -375,11 +375,17 @@ export interface RunStore {
   /**
    * Records which credential each attempt at the run's batches used, in `provider_usage`
    * (NIC-1230): a PR author's own token by `person_id`, a provider by id, and why a batch fell
-   * back. A retried post replaces what it recorded before. Left out (tests), nothing is recorded.
+   * back. The batch's `usage`, from its output, goes on the attempt that produced it. A retried
+   * post replaces what it recorded before. Left out (tests), nothing is recorded.
    */
   recordBatchCredentials?(
     runId: string,
-    batches: readonly { index: number; role: string; attempts: readonly BatchAttempt[] }[],
+    batches: readonly {
+      index: number;
+      role: string;
+      attempts: readonly BatchAttempt[];
+      usage?: BatchUsage | undefined;
+    }[],
   ): Promise<void>;
   /**
    * PR authors' own tokens sitting out after a limit or refusal (NIC-1230), in

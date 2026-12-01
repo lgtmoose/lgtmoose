@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { attemptOutcome, readAttempts, runKeys, type BatchAttempt } from "./workflow.js";
+import {
+  MAX_ATTEMPT_POSITION,
+  attemptOutcome,
+  paidByPerson,
+  parseAttempt,
+  readAttempts,
+  recordAttempt,
+  runKeys,
+  type BatchAttempt,
+} from "./workflow.js";
 
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 const AT = "2026-12-01T10:00:00.000Z";
@@ -11,6 +20,84 @@ const output = (error?: string) =>
     ...(error === undefined ? { findings: [] } : { error }),
     transcriptKeys: [],
   });
+
+describe("recordAttempt (NIC-1230)", () => {
+  it("writes the broker's and the outcome check's attempts the same way, and reads them back", async () => {
+    const records = new Map<string, string>();
+    const put = async (key: string, body: string) => void records.set(key, body);
+    const now = new Date(AT);
+    const log = () => undefined;
+    await recordAttempt(
+      put,
+      RUN,
+      3,
+      {
+        position: 0,
+        credential: { kind: "person", userId: 42 },
+        outcome: "fell_back",
+        reason: "plan_limit",
+      },
+      now,
+      log,
+    );
+    await recordAttempt(
+      put,
+      RUN,
+      3,
+      {
+        position: MAX_ATTEMPT_POSITION,
+        credential: { kind: "provider", providerId: "bedrock" },
+        outcome: "reviewed",
+        reason: "reviewed",
+      },
+      now,
+      log,
+    );
+    expect(parseAttempt(records.get(runKeys(RUN).batchAttempt(3, 0)))).toEqual({
+      position: 0,
+      credential: { kind: "person", userId: 42 },
+      outcome: "fell_back",
+      reason: "plan_limit",
+      at: AT,
+    });
+    expect(records.has(runKeys(RUN).batchAttempt(3, MAX_ATTEMPT_POSITION))).toBe(true);
+  });
+
+  it("logs, never throws, a record it can't write or that's out of range", async () => {
+    const logs: Record<string, unknown>[] = [];
+    const log = (_event: string, fields: Record<string, unknown>) => void logs.push(fields);
+    const attempt = {
+      position: 1,
+      credential: { kind: "provider" as const, providerId: "claude" },
+      outcome: "fell_back" as const,
+      reason: "rate_limit",
+    };
+    await expect(
+      recordAttempt(
+        async () => {
+          throw Object.assign(new Error("denied"), { name: "AccessDenied" });
+        },
+        RUN,
+        3,
+        attempt,
+        new Date(AT),
+        log,
+      ),
+    ).resolves.toBeUndefined();
+    expect(logs.at(-1)).toMatchObject({ providerId: "claude", error: "AccessDenied" });
+    const written: string[] = [];
+    await recordAttempt(
+      async (key) => void written.push(key),
+      RUN,
+      3,
+      { ...attempt, position: MAX_ATTEMPT_POSITION + 1 },
+      new Date(AT),
+      log,
+    );
+    expect(written).toEqual([]);
+    expect(logs).toHaveLength(2);
+  });
+});
 
 describe("batch attempts (NIC-1230)", () => {
   it("reads a plan limit, a rate limit and an auth refusal as falling back", () => {
@@ -75,6 +162,29 @@ describe("batch attempts (NIC-1230)", () => {
     // Unreadable records are skipped, not trusted.
     records.set(runKeys(RUN).batchAttempt(3, 1), "{ not json");
     expect(await readAttempts(get, RUN, 3)).toEqual([]);
+  });
+
+  it("says a batch was paid by its author's plan when it ended on their token, reviewed or failed", () => {
+    const person = (outcome: BatchAttempt["outcome"]): BatchAttempt => ({
+      position: 0,
+      credential: { kind: "person", userId: 42 },
+      outcome,
+      reason: outcome,
+      at: AT,
+    });
+    const provider: BatchAttempt = {
+      position: 1,
+      credential: { kind: "provider", providerId: "bedrock" },
+      outcome: "reviewed",
+      reason: "reviewed",
+      at: AT,
+    };
+    expect(paidByPerson([person("reviewed")])).toBe(true);
+    // A timeout on the author's token, with nothing after, was still their plan's run.
+    expect(paidByPerson([person("failed")])).toBe(true);
+    expect(paidByPerson([person("fell_back"), provider])).toBe(false);
+    expect(paidByPerson([provider])).toBe(false);
+    expect(paidByPerson([])).toBe(false);
   });
 
   it("keeps records under the batch, by position", () => {

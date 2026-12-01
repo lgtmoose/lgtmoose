@@ -6,6 +6,7 @@
  * broker does, to hand it to a review.
  */
 export {
+  COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
   personCredentialTags,
   personSecretFile,
@@ -14,8 +15,9 @@ export {
   type PersonCredentialInfo,
   type PersonCredentialStore,
   type PersonSecretsSender,
+  type SecretsDirOptions,
   type RemoveOutcome,
   type StoreOutcome,
 } from "./store.js";
 export { PersonTokenError, checkPersonToken, normalizePersonToken } from "./token.js";
-export { PLAN_CREDENTIAL_HEADER, claudeOauthTermsAdvice, personalTokenWarning } from "./terms.js";
+export { personalTokenAdvice, personalTokenWarning } from "./terms.js";

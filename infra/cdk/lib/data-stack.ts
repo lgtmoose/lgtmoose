@@ -43,7 +43,7 @@ import {
 } from "@lgtmoose/config";
 import { lgtmooseFunction } from "./lambda.js";
 import { POSTGRES_PORT, type Profile } from "./network-stack.js";
-import { HANDOFF_PREFIX } from "./review-workflow.js";
+import { HANDOFF_PREFIX } from "@lgtmoose/pipeline";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 export const MIGRATIONS_DIR = join(REPO_ROOT, "packages/db/migrations");

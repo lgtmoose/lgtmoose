@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { KMSClient } from "@aws-sdk/client-kms";
 import { S3Client } from "@aws-sdk/client-s3";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
@@ -17,6 +18,8 @@ import {
 import {
   credentialsFromEnv,
   executionRunning,
+  handoffKmsKeyFromEnv,
+  kmsSeal,
   logLine,
   personalLimitFromEnv,
   reportPersonProblem,
@@ -28,6 +31,7 @@ import { s3ArtifactStore } from "./s3-store.js";
 const s3 = new S3Client({});
 const secrets = new SecretsManagerClient({});
 const sfn = new SFNClient({});
+const kms = new KMSClient({});
 
 function deps(): BrokerDeps {
   const bucket = process.env.ARTIFACT_BUCKET;
@@ -50,15 +54,22 @@ function deps(): BrokerDeps {
     problem: reportProblem,
     ...(personalLimit === undefined
       ? {}
-      : { personal: { limit: personalLimit, problem: reportPersonProblem } }),
+      : {
+          personal: {
+            limit: personalLimit,
+            problem: reportPersonProblem,
+            // KMS, so nothing that opens the handoff travels with the task (NIC-1230).
+            seal: kmsSeal(kms, handoffKmsKeyFromEnv(process.env)),
+          },
+        }),
   };
 }
 
 /**
  * The credential broker Lambda, called by the review state machine around each sandbox task:
  * `acquire` before it (a lease, or `Lgtmoose.CredentialBusy` to wait), `release` after it,
- * whether it worked or not. For a PR author's own token (NIC-1230): `acquire-person` (a lease and
- * the handoff's key, or `none`), `release-person` (whether to fall back to the provider chain)
+ * whether it worked or not. For a PR author's own token (NIC-1230): `acquire-person` (a lease,
+ * its token sealed with KMS into the batch's handoff, or `none`), `release-person` (whether to fall back to the provider chain)
  * and `skip-person` (no slot came free). See credentials.ts.
  */
 export async function handler(
@@ -77,17 +88,12 @@ export async function handler(
       await skipPerson(broker, parsed);
       return { released: true };
     case "release-person": {
-      // A failed attempt left nothing to judge. Otherwise a missing output reads as S3's
-      // AccessDenied here (no s3:ListBucket): no output, which falls back.
-      let output: string | undefined;
-      if (parsed.failed !== true) {
-        try {
-          output = (await broker.store.getTagged(runKeys(parsed.runId).batchOutput(parsed.index)))
-            ?.text;
-        } catch (error) {
-          if (!(error instanceof Error && error.name === "AccessDenied")) throw error;
-        }
-      }
+      // A failed attempt left nothing to judge. A missing output is NoSuchKey (the broker may
+      // list the bucket), and reads as no output, which falls back; any other error is real.
+      const output =
+        parsed.failed === true
+          ? undefined
+          : (await broker.store.getTagged(runKeys(parsed.runId).batchOutput(parsed.index)))?.text;
       return releasePersonLease(broker, parsed, output);
     }
     case "release": {

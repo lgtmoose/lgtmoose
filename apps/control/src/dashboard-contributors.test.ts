@@ -78,6 +78,7 @@ function fakeCredentials(): PersonCredentialStore & {
   tokens: Map<number, { login: string; token: string; storedAt: Date }>;
   calls: string[];
   fail: Error | undefined;
+  cannotRead: boolean;
 } {
   const tokens = new Map<number, { login: string; token: string; storedAt: Date }>();
   tokens.set(BOB, {
@@ -90,12 +91,15 @@ function fakeCredentials(): PersonCredentialStore & {
     tokens,
     calls,
     fail: undefined as Error | undefined,
+    cannotRead: false,
     async store(userId: number, login: string, token: string) {
       calls.push(`store:${userId}:${login}`);
       if (self.fail !== undefined) throw self.fail;
       const outcome = tokens.has(userId) ? ("updated" as const) : ("created" as const);
       tokens.set(userId, { login, token, storedAt: NOW });
-      return { outcome };
+      return self.cannotRead
+        ? { outcome, runnerCannotRead: ["/run/lgtmoose/person-secrets/lgtmoose__person__202"] }
+        : { outcome };
     },
     async remove(userId: number) {
       calls.push(`remove:${userId}`);
@@ -378,6 +382,20 @@ describe("the token form (NIC-1231)", () => {
     expect(response.body).not.toContain(TOKEN);
     expect(JSON.stringify(logs)).not.toContain(TOKEN);
     expect(JSON.stringify(logs)).not.toContain("could not store");
+  });
+
+  it("says when compose stored the token where the runner can't read it yet", async () => {
+    const { deps, credentials, logs } = setup();
+    credentials.cannotRead = true;
+    const response = await send(deps, "member", { token: TOKEN, confirm: true });
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).toMatchObject({ stored: true, runnerCannotRead: true });
+    // The paths go to the operator's log, not the browser.
+    expect(response.body).not.toContain("/run/lgtmoose");
+    expect(logs.map((entry) => entry.message)).toContain(
+      "dashboard claude token stored, but the runner can't read it",
+    );
+    expect(JSON.stringify(logs)).not.toContain(TOKEN);
   });
 
   it("removes the person's own token", async () => {

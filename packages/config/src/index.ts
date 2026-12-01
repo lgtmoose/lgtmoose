@@ -15,6 +15,18 @@ export {
 } from "./budgets.js";
 export { ConfigError, type ConfigIssue } from "./errors.js";
 export {
+  COOLDOWN_REASONS,
+  DEFAULT_COOLDOWN_MS,
+  isCooldownReason,
+  type CooldownReason,
+} from "./cooldowns.js";
+export {
+  ORG_SCOPES,
+  forbiddenMembership,
+  hasOrgScope,
+  membershipRefusal,
+} from "./github-scopes.js";
+export {
   DEFAULT_TIER_MODELS,
   HARNESS_AUTH,
   MAX_CREDENTIAL_CONCURRENCY,
@@ -67,6 +79,7 @@ export {
   vertexHost,
 } from "./models.js";
 export { jsonSchemas, serializeSchema } from "./json-schema.js";
+export { PLAN_CREDENTIAL_HEADER, claudeOauthTermsAdvice } from "./vendor-terms.js";
 export {
   BedrockNotFound,
   CLI_COMMAND,
@@ -93,6 +106,7 @@ export {
 } from "./model-checks.js";
 export {
   PERSON_CREDENTIAL_KIND,
+  PERSON_COOLDOWN_PREFIX,
   PERSON_CREDENTIAL_TAGS,
   PERSON_SECRET_PREFIX,
   assertGitHubUserId,

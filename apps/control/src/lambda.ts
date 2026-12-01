@@ -132,11 +132,9 @@ export async function handler(
             const reply = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
             return await reply.Body?.transformToString("utf8");
           } catch (error) {
-            // The presigner role may read every run object but can't list the bucket, so S3
-            // answers a missing one (an attempt that wrote no output) with AccessDenied.
-            if (isMissing(error) || (error instanceof Error && error.name === "AccessDenied")) {
-              return undefined;
-            }
+            // The presigner role may list the bucket, so a missing one (an attempt that wrote
+            // no output) is NoSuchKey. AccessDenied is a real error.
+            if (isMissing(error)) return undefined;
             throw error;
           }
         },

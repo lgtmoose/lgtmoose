@@ -230,6 +230,35 @@ describe("acquireLease", () => {
     ]);
     expect(store.objects.has(leaseKey("codex", 0))).toBe(false);
   });
+
+  it("records the stored version on the slot it ends up with, when the first one is lost after the refresh", async () => {
+    const { deps, store, state, running } = setup({ limit: 2 });
+    // Both slots are held by a stopped execution's batches; batch 0 left a refreshed auth.json.
+    await acquire(deps, OTHER_RUN, 0, OTHER_EXEC);
+    await acquire(deps, OTHER_RUN, 1, OTHER_EXEC);
+    store.put(runKeys(OTHER_RUN).batchCredential(0), authJson("acct-1", "r2"));
+    running.delete(OTHER_EXEC);
+    // Slot 0 is taken over and the refresh stored (v2), but rewriting slot 0 with v2 then fails:
+    // someone else changed it meanwhile. Slot 1 is taken over instead.
+    const replace = store.replaceText.bind(store);
+    let onSlot0 = 0;
+    store.replaceText = async (key, body, etag) => {
+      if (key === leaseKey("codex", 0) && ++onSlot0 === 2) return undefined;
+      return replace(key, body, etag);
+    };
+    const lease = await acquire(deps);
+    expect(lease.slot).toBe(1);
+    expect(state.version).toBe("v2");
+    // Slot 1's lease records v2, the version its task starts with, not v1.
+    expect(JSON.parse(store.objects.get(leaseKey("codex", 1))!.text).versionId).toBe("v2");
+    // So that task's own refresh is stored at release, not refused as stale.
+    store.put(runKeys(RUN).batchCredential(0), authJson("acct-1", "r3"));
+    await release(deps, lease);
+    expect(state.writes.map((w) => w.value)).toEqual([
+      authJson("acct-1", "r2"),
+      authJson("acct-1", "r3"),
+    ]);
+  });
 });
 
 describe("releaseLease", () => {

@@ -415,8 +415,19 @@ export async function changeOwnToken(
   const check = checkPersonToken(token);
   if (check !== true) return json(400, { error: "not-a-claude-token", reason: check });
   let outcome;
+  let runnerCannotRead = false;
   try {
-    ({ outcome } = await contributors.credentials.store(userId, session.login, token));
+    const stored = await contributors.credentials.store(userId, session.login, token);
+    outcome = stored.outcome;
+    // Compose only: the files are written, but the runner (uid 10001) can't read them until the
+    // operator `chown`s them, so reviews don't use the token yet. The paths stay in the log.
+    runnerCannotRead = (stored.runnerCannotRead?.length ?? 0) > 0;
+    if (runnerCannotRead) {
+      deps.log("dashboard claude token stored, but the runner can't read it", {
+        userId,
+        paths: stored.runnerCannotRead,
+      });
+    }
   } catch (error) {
     if (error instanceof PersonTokenError) {
       return json(400, { error: "not-a-claude-token", reason: error.message });
@@ -433,6 +444,7 @@ export async function changeOwnToken(
   return json(200, {
     stored: true,
     outcome,
+    ...(runnerCannotRead ? { runnerCannotRead: true } : {}),
     ...(described?.storedAt === undefined ? {} : { storedAt: described.storedAt.toISOString() }),
   });
 }

@@ -600,6 +600,12 @@ describe("review state machine", () => {
     const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
     expect(s3.length).toBeGreaterThan(0);
     for (const statement of s3) {
+      if (actions([statement]).includes("s3:ListBucket")) {
+        // Listing the bucket, unconditioned (NIC-1230): a missing output is NoSuchKey.
+        expect(actions([statement])).toEqual(["s3:ListBucket"]);
+        expect(statement.Condition).toBeUndefined();
+        continue;
+      }
       for (const resource of [statement.Resource].flat()) {
         expect(JSON.stringify(resource)).toContain("/runs/*");
       }
@@ -862,6 +868,7 @@ describe("reconciler", () => {
     }
     const reads = s3.filter((s) => !writes.includes(s));
     expect(reads.length).toBeGreaterThan(0);
+    const seenObjects: string[] = [];
     for (const statement of reads) {
       const granted = actions([statement]);
       expect(
@@ -879,10 +886,14 @@ describe("reconciler", () => {
         (part) => part.startsWith("/") && part.length > 1,
       );
       for (const object of objects) {
-        expect(["/runs/*/batches/*/output.json", `/${BOOTSTRAP_REQUEST_PREFIX}*`]).toContain(
-          object,
-        );
+        expect([
+          "/runs/*/batches/*/output.json",
+          // Attempt records: batches a PR author's plan paid for aren't charged (NIC-1230).
+          "/runs/*/batches/*/attempts/*",
+          `/${BOOTSTRAP_REQUEST_PREFIX}*`,
+        ]).toContain(object);
       }
+      if (granted.includes("s3:GetObject*")) seenObjects.push(...objects);
       if (granted.includes("s3:DeleteObject")) {
         expect(objects).toEqual([`/${BOOTSTRAP_REQUEST_PREFIX}*`]);
       }
@@ -891,6 +902,10 @@ describe("reconciler", () => {
         expect(JSON.stringify(statement.Condition)).toContain(BOOTSTRAP_REQUEST_PREFIX);
       }
     }
+    // It reads batch outputs and attempt records, to settle stale runs (NIC-1079, NIC-1230).
+    expect(seenObjects).toEqual(
+      expect.arrayContaining(["/runs/*/batches/*/output.json", "/runs/*/batches/*/attempts/*"]),
+    );
   });
 
   it("writes the feedback report to the artifact bucket, with the config's settings", () => {

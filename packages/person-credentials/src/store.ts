@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chown, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CreateSecretCommand,
@@ -25,8 +25,17 @@ import { normalizePersonToken } from "./token.js";
  * here ever returns or logs the value.
  */
 export interface PersonCredentialStore {
-  /** Stores the token (trimmed and checked) as the person's, replacing any earlier one. */
-  store(userId: number, login: string, token: string): Promise<{ outcome: StoreOutcome }>;
+  /**
+   * Stores the token (trimmed and checked) as the person's, replacing any earlier one. In a
+   * compose secrets directory, `runnerCannotRead` lists the paths the runner (uid
+   * `COMPOSE_RUNNER_UID`) can't read yet, when they couldn't be given to it: until they are
+   * `chown`ed, reviews don't use the token.
+   */
+  store(
+    userId: number,
+    login: string,
+    token: string,
+  ): Promise<{ outcome: StoreOutcome; runnerCannotRead?: readonly string[] }>;
   /** Removes it: on AWS, scheduled for deletion and recoverable for `PERSON_RECOVERY_DAYS`. */
   remove(userId: number): Promise<RemoveOutcome>;
   /** Whether one is stored, when, and under which login. Never the value. */
@@ -105,7 +114,60 @@ export interface PersonSecretsSender {
 }
 
 /** People's tokens in AWS Secrets Manager. */
-export function secretsManagerPersonStore(client: PersonSecretsSender): PersonCredentialStore {
+/** Waits before each DescribeSecret that checks whether a failed update landed. */
+const LANDED_CHECK_WAITS_MS = [0, 300, 1000];
+
+/**
+ * After an UpdateSecret failed: did its version become current anyway? A timeout or a dropped
+ * connection can fail a call AWS still applied, and DescribeSecret can lag, so it asks a few
+ * times. True once it shows as current; undefined otherwise, since not seeing it doesn't prove it
+ * isn't coming. As `versionLanded` in the CLI's provider store.
+ */
+async function versionLanded(
+  client: PersonSecretsSender,
+  name: string,
+  versionId: string,
+  sleep: (ms: number) => Promise<void>,
+): Promise<true | undefined> {
+  for (const [attempt, wait] of LANDED_CHECK_WAITS_MS.entries()) {
+    if (attempt > 0) await sleep(wait);
+    try {
+      const { VersionIdsToStages } = await client.send(
+        new DescribeSecretCommand({ SecretId: name }),
+      );
+      if (VersionIdsToStages?.[versionId]?.includes("AWSCURRENT")) return true;
+    } catch {
+      // No answer this time; ask again.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The restore worked but the new token didn't land, so the OLD token is live again: schedule the
+ * deletion again, with the same window, and say so. As `undoRestore` in the CLI's provider store.
+ */
+async function undoRestore(client: PersonSecretsSender, name: string, cause: unknown) {
+  try {
+    await client.send(
+      new DeleteSecretCommand({ SecretId: name, RecoveryWindowInDays: PERSON_RECOVERY_DAYS }),
+    );
+  } catch (deleteError) {
+    throw new Error(
+      `Restored ${name} but couldn't store the new token, and scheduling its deletion again ` +
+        `failed too (${errorName(deleteError) ?? "error"}). It holds the OLD token: remove it ` +
+        "with lgtmoose auth remove --mine.",
+      { cause },
+    );
+  }
+}
+
+export function secretsManagerPersonStore(
+  client: PersonSecretsSender,
+  options: { sleep?: (ms: number) => Promise<void> } = {},
+): PersonCredentialStore {
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   return {
     async store(userId, login, token) {
       const name = SECRET_NAMES.person(userId);
@@ -131,14 +193,26 @@ export function secretsManagerPersonStore(client: PersonSecretsSender): PersonCr
         outcome = scheduled ? "restored" : "updated";
       }
       if (outcome === "restored") await client.send(new RestoreSecretCommand({ SecretId: name }));
-      await client.send(
-        new UpdateSecretCommand({
-          SecretId: name,
-          SecretString: value,
-          Description: description,
-          ClientRequestToken: randomUUID(),
-        }),
-      );
+      // Our own version id, so a failed call can be checked for whether it landed anyway.
+      const versionId = randomUUID();
+      try {
+        await client.send(
+          new UpdateSecretCommand({
+            SecretId: name,
+            SecretString: value,
+            Description: description,
+            ClientRequestToken: versionId,
+          }),
+        );
+      } catch (error) {
+        // It may have landed anyway (a timeout, a dropped connection): then all is well.
+        if ((await versionLanded(client, name, versionId, sleep)) !== true) {
+          // A restored secret holds the OLD token, which may be why it was removed: unless the
+          // new one surely landed, it's scheduled for deletion again, never left live.
+          if (outcome === "restored") await undoRestore(client, name, error);
+          throw error;
+        }
+      }
       // The login may have changed since it was first stored.
       await client.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
       return { outcome };
@@ -199,23 +273,74 @@ async function replaceFile(file: string, body: string): Promise<void> {
   await rename(temporary, file);
 }
 
+/** The uid the compose runner and dashboard run as (`apps/control/Dockerfile`). */
+export const COMPOSE_RUNNER_UID = 10001;
+
+/** Who's writing, and how a file is given to the runner; the defaults are this process's. */
+export interface SecretsDirOptions {
+  /** This process's uid; undefined where the OS has none (Windows). */
+  uid?: number | undefined;
+  chown?: (path: string, uid: number, gid: number) => Promise<void>;
+}
+
+/**
+ * Makes `paths` readable by the runner: as root, `chown`s them to it. Otherwise returns those it
+ * can't read (a directory it can't enter, a file it can't read), to `chown` by hand.
+ */
+async function giveToRunner(
+  paths: readonly { path: string; dir: boolean }[],
+  options: SecretsDirOptions,
+): Promise<string[]> {
+  const uid = "uid" in options ? options.uid : process.getuid?.();
+  if (uid === undefined || uid === COMPOSE_RUNNER_UID) return [];
+  if (uid === 0) {
+    const give = options.chown ?? chown;
+    for (const { path } of paths) await give(path, COMPOSE_RUNNER_UID, COMPOSE_RUNNER_UID);
+    return [];
+  }
+  const blocked: string[] = [];
+  for (const { path, dir } of paths) {
+    const info = await stat(path);
+    const others = dir ? 0o001 : 0o004;
+    if (info.uid !== COMPOSE_RUNNER_UID && (info.mode & others) === 0) blocked.push(path);
+  }
+  return blocked;
+}
+
 /**
  * People's tokens in the docker compose secrets directory, which only the runner mounts. A write
- * replaces the file atomically (write, then rename), with mode 0600. A removal deletes the file
- * at once: there is no recovery window here.
+ * creates the directory (mode 0700) if it's missing and replaces the file atomically (write, then
+ * rename), with mode 0600, then gives it to the runner's uid (`giveToRunner`). A removal deletes
+ * the file at once: there is no recovery window here.
  */
-export function secretsDirPersonStore(dir: string): PersonCredentialStore {
+export function secretsDirPersonStore(
+  dir: string,
+  options: SecretsDirOptions = {},
+): PersonCredentialStore {
   return {
     async store(userId, login, token) {
       const file = personSecretFile(dir, userId);
       const value = normalizePersonToken(token);
+      const name = checkLogin(login);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
       const existed = await stat(file).then(
         () => true,
         () => false,
       );
       await replaceFile(file, value);
-      await replaceFile(`${file}.login`, checkLogin(login));
-      return { outcome: existed ? "updated" : "created" };
+      await replaceFile(`${file}.login`, name);
+      const blocked = await giveToRunner(
+        [
+          { path: dir, dir: true },
+          { path: file, dir: false },
+          { path: `${file}.login`, dir: false },
+        ],
+        options,
+      );
+      return {
+        outcome: existed ? "updated" : "created",
+        ...(blocked.length === 0 ? {} : { runnerCannotRead: blocked }),
+      };
     },
     async remove(userId) {
       const file = personSecretFile(dir, userId);

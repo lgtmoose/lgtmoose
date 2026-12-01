@@ -74,7 +74,7 @@ beforeAll(async () => {
   await db.insert(providerUsage).values([
     {
       runId: bobRun,
-      providerId: "claude-code",
+      providerId: "person",
       role: "reviewer",
       personId: 202,
       createdAt: at(10),
@@ -82,7 +82,7 @@ beforeAll(async () => {
     },
     {
       runId: bobRun,
-      providerId: "claude-code",
+      providerId: "person",
       role: "reviewer",
       personId: 202,
       limitHit: true,

@@ -16,6 +16,7 @@ import {
   type ContainerDefinition,
 } from "aws-cdk-lib/aws-ecs";
 import { Effect, PolicyStatement } from "aws-cdk-lib/aws-iam";
+import { Key } from "aws-cdk-lib/aws-kms";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
@@ -39,12 +40,13 @@ import {
   STACK_OUTPUTS,
   type DeployConfig,
 } from "@lgtmoose/config";
+import { HANDOFF_PREFIX } from "@lgtmoose/pipeline";
 import { lgtmooseFunction } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
 import { bedrockStatements, modelCheckStatements } from "./bedrock.js";
 import {
   BATCH_TIMEOUT,
-  HANDOFF_PREFIX,
+  handoffContextCondition,
   RUN_PREFIX,
   ReviewWorkflow,
   type ReviewProvider,
@@ -396,7 +398,17 @@ export class WorkflowStack extends Stack {
     // only the CLI's environment ever holds it. Its role, like every sandbox's, reads no secret.
     let personalSandbox:
       { taskDefinition: FargateTaskDefinition; container: ContainerDefinition } | undefined;
+    let handoffKey: Key | undefined;
     if (personal !== undefined) {
+      // The key handoffs are sealed with: the broker may only encrypt with it, and this task's
+      // role may only decrypt, both only under the handoff context `{ run, batch, person }`.
+      // Nothing that opens a handoff travels in the state machine or the task's overrides.
+      handoffKey = new Key(this, "PersonalHandoffKey", {
+        description: "Seals PR authors' own Claude tokens for the one sandbox task that runs each.",
+        enableKeyRotation: true,
+        removalPolicy: RemovalPolicy.DESTROY,
+        pendingWindow: Duration.days(7),
+      });
       const definition = this.taskDefinition("PersonalSandbox", {
         cpu: 2048,
         memoryLimitMiB: 4096,
@@ -412,12 +424,21 @@ export class WorkflowStack extends Stack {
           LGTMOOSE_AUTH: "oauth-token",
           LGTMOOSE_CREDENTIAL_SOURCE: "handoff",
           HTTPS_PROXY: props.proxyUrl,
-          NO_PROXY: noProxy(this.region),
+          // KMS through its VPC endpoint, to open the handoff.
+          NO_PROXY: `${noProxy(this.region)},kms.${this.region}.amazonaws.com`,
           AWS_REGION: this.region,
           LGTMOOSE_MODEL: personalModelFor(personal, "standard"),
           LGTMOOSE_FAST_MODEL: personalModelFor(personal, "fast"),
         },
       });
+      definition.taskRole.addToPrincipalPolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["kms:Decrypt"],
+          resources: [handoffKey.keyArn],
+          conditions: handoffContextCondition(),
+        }),
+      );
       personalSandbox = { taskDefinition: definition, container };
     }
     this.personalSandboxTaskDefinition = personalSandbox?.taskDefinition;
@@ -463,9 +484,9 @@ export class WorkflowStack extends Stack {
       maxConcurrency: props.maxConcurrency,
       batchStaggerSeconds: props.batchStaggerSeconds,
       auditRetention: lean ? RetentionDays.THREE_MONTHS : RetentionDays.ONE_YEAR,
-      ...(personal === undefined || personalSandbox === undefined
+      ...(personal === undefined || personalSandbox === undefined || handoffKey === undefined
         ? {}
-        : { personal: { sandbox: personalSandbox, limit: personal.limit } }),
+        : { personal: { sandbox: personalSandbox, limit: personal.limit, handoffKey } }),
     });
 
     const health = this.credentialHealth(props, retention);
@@ -732,8 +753,10 @@ export class WorkflowStack extends Stack {
     }
     this.reviewWorkflow.stateMachine.grantStartExecution(fn);
     // Batch outputs only, read-only: their reported usage settles runs post never reached
-    // (NIC-1079). Not inputs, checkouts or transcripts.
+    // (NIC-1079). Not inputs, checkouts or transcripts. And each batch's attempt records, so a
+    // batch a PR author's own plan paid for isn't charged to the deployment (NIC-1230).
     props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/output.json`);
+    props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/attempts/*`);
     new Schedule(this, "ReconcileSchedule", {
       description: "Runs the reconciler.",
       schedule: ScheduleExpression.rate(Duration.minutes(props.reconcileIntervalMinutes)),

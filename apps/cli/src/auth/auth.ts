@@ -1,11 +1,13 @@
 import { parseArgs } from "node:util";
 import {
+  PLAN_CREDENTIAL_HEADER,
   PROVIDER_ID_PATTERN,
   SECRET_NAMES,
   BEDROCK_MODEL_ID,
   MODEL_ALIAS_FAMILIES,
   MODEL_MODIFIER,
   TIERS,
+  claudeOauthTermsAdvice,
   isPlanCredential,
   modelFor,
   providerNeedsSecret,
@@ -16,10 +18,9 @@ import {
   type Tier,
 } from "@lgtmoose/config";
 import {
+  COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
-  PLAN_CREDENTIAL_HEADER,
   checkPersonToken,
-  claudeOauthTermsAdvice,
   personalTokenWarning,
   type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
@@ -69,7 +70,7 @@ export interface AuthDeps {
    */
   personCredentials?: (where: { region: string } | { secretsDir: string }) => PersonCredentialStore;
   /** Who the person is, from their own GitHub token (`verifyGitHubIdentity`). */
-  whoAmI?: (allowedOrgs: readonly string[]) => Promise<GitHubIdentity>;
+  whoAmI?: (allowedOrgs: readonly string[] | undefined) => Promise<GitHubIdentity>;
 }
 
 export interface CommandResult {
@@ -159,7 +160,8 @@ Options:
   --access-token            codex: paste a Codex access token instead of signing in
   --accept-vendor-terms     Don't ask before storing a subscription plan credential
   --mine                    claude, remove: your own token, not a provider's
-  --secrets-dir <dir>       With --mine: the docker compose secrets directory, not AWS
+  --secrets-dir <dir>       With --mine: docker compose's people's secrets directory
+                            (deploy/compose/secrets/person), not AWS
   -y, --yes                 remove: don't ask for confirmation
   -h, --help
 `;
@@ -506,11 +508,18 @@ function personStore(config: DeployConfig, flags: Flags, deps: AuthDeps) {
   );
 }
 
-/** Who's asking, from their own GitHub token: the only ID `--mine` ever uses. */
-async function whoAmI(config: DeployConfig, deps: AuthDeps): Promise<GitHubIdentity> {
+/**
+ * Who's asking, from their own GitHub token: the only ID `--mine` ever uses. With
+ * `allowedOrgs`, they must be a member of one of them (to store); without, GitHub only says who
+ * they are (to remove their own, even after leaving the org).
+ */
+async function whoAmI(
+  allowedOrgs: readonly string[] | undefined,
+  deps: AuthDeps,
+): Promise<GitHubIdentity> {
   if (deps.whoAmI === undefined) throw new Error("No way to ask GitHub who you are.");
   try {
-    return await deps.whoAmI(config.allowedOrgs);
+    return await deps.whoAmI(allowedOrgs);
   } catch (error) {
     if (error instanceof IdentityError) throw new AuthError(`${error.message} Nothing changed.`);
     throw error;
@@ -524,7 +533,7 @@ async function whoAmI(config: DeployConfig, deps: AuthDeps): Promise<GitHubIdent
  */
 async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
   const config = await loadConfig(deps);
-  const me = await whoAmI(config, deps);
+  const me = await whoAmI(config.allowedOrgs, deps);
   deps.out(`GitHub says you're ${me.login} (user ID ${me.id}).\n`);
   deps.out(personalTokenWarning(CLI));
   if (flags.acceptVendorTerms) {
@@ -541,7 +550,11 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
     message: "Paste the Claude Code OAuth token:",
     validate: checkPersonToken,
   });
-  const { outcome } = await personStore(config, flags, deps).store(me.id, me.login, token);
+  const { outcome, runnerCannotRead } = await personStore(config, flags, deps).store(
+    me.id,
+    me.login,
+    token,
+  );
   const verb = { created: "Stored", updated: "Replaced", restored: "Restored and replaced" }[
     outcome
   ];
@@ -549,16 +562,33 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
     flags.secretsDir === undefined
       ? `${SECRET_NAMES.person(me.id)} (${config.region})`
       : `the secrets directory as ${SECRET_NAMES.person(me.id).replaceAll("/", "__")}`;
+  const remove = `Remove it with ${CLI} auth remove --mine.\n`;
+  if (runnerCannotRead !== undefined && runnerCannotRead.length > 0) {
+    // Compose: written as this user, mode 0600, so the runner (uid 10001) can't read it yet.
+    return (
+      `${verb} your Claude token in ${where}, but the runner (uid ${COMPOSE_RUNNER_UID}) can't read it yet, ` +
+      `so reviews don't use it. Give it to the runner:\n` +
+      `  sudo chown ${COMPOSE_RUNNER_UID} ${runnerCannotRead.map(shellQuote).join(" ")}\n${remove}`
+    );
+  }
   const off = config.personalCredentials.claude
     ? "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them to the configured providers.\n"
     : "personalCredentials.claude is off in lgtmoose.config.ts, so nothing uses it until it's turned on and deployed.\n";
-  return `${verb} your Claude token in ${where}.\n${off}Remove it with ${CLI} auth remove --mine.\n`;
+  return `${verb} your Claude token in ${where}.\n${off}${remove}`;
 }
 
-/** `auth remove --mine` (NIC-1230): removes the caller's own token, and only theirs. */
+/** A path as one shell word: as is when it's plain, else single-quoted. */
+function shellQuote(path: string): string {
+  return /^[A-Za-z0-9_./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * `auth remove --mine` (NIC-1230): removes the caller's own token, and only theirs. It needs
+ * only who they are, not a membership: someone who left the org can still take theirs back.
+ */
 async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
   const config = await loadConfig(deps);
-  const me = await whoAmI(config, deps);
+  const me = await whoAmI(undefined, deps);
   const name = SECRET_NAMES.person(me.id);
   if (!flags.yes) {
     const go = await deps.prompter.confirm({

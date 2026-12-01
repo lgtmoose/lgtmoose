@@ -6,6 +6,8 @@ import {
   type SecretsManagerClient,
 } from "@aws-sdk/client-secrets-manager";
 import { DescribeExecutionCommand, type SFNClient } from "@aws-sdk/client-sfn";
+import { EncryptCommand } from "@aws-sdk/client-kms";
+import { handoffContext, kmsHandoffBody } from "@lgtmoose/pipeline";
 import {
   brokerCredentialsSchema,
   type BrokerCredential,
@@ -139,6 +141,45 @@ export function reportPersonProblem(userId: number, reason: string): void {
     [PERSON_CREDENTIAL_PROBLEM_METRIC]: 1,
     reason,
   });
+}
+
+/** The part of KMSClient the broker uses, so tests can fake `send`. */
+export interface KmsEncrypter {
+  send(command: EncryptCommand): Promise<{ CiphertextBlob?: Uint8Array | undefined }>;
+}
+
+/**
+ * Seals a person's token with KMS for one batch's handoff (NIC-1230): `Encrypt` under the
+ * handoff key, with the encryption context `{ run, batch, person }`. Only the personal sandbox
+ * task role may decrypt with that key, and only with those context keys; nothing that could open
+ * it travels with the task.
+ */
+export function kmsSeal(
+  client: KmsEncrypter,
+  keyId: string,
+): (
+  token: string,
+  batch: { runId: string; index: number; userId: number },
+) => Promise<{ body: string }> {
+  return async (token, batch) => {
+    const context = handoffContext(batch.runId, batch.index, batch.userId);
+    const reply = await client.send(
+      new EncryptCommand({
+        KeyId: keyId,
+        Plaintext: Buffer.from(token, "utf8"),
+        EncryptionContext: { ...context },
+      }),
+    );
+    if (reply.CiphertextBlob === undefined) throw new Error("KMS returned no ciphertext.");
+    return { body: kmsHandoffBody(reply.CiphertextBlob, context) };
+  };
+}
+
+/** The KMS key people's tokens are sealed with, from `LGTMOOSE_HANDOFF_KMS_KEY`. */
+export function handoffKmsKeyFromEnv(env: Readonly<Record<string, string | undefined>>): string {
+  const key = env.LGTMOOSE_HANDOFF_KMS_KEY?.trim();
+  if (key === undefined || key === "") throw new Error("LGTMOOSE_HANDOFF_KMS_KEY is not set.");
+  return key;
 }
 
 /**

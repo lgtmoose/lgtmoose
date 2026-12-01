@@ -1,3 +1,4 @@
+import { forbiddenMembership, membershipRefusal } from "@lgtmoose/config";
 import { z } from "zod";
 
 /**
@@ -178,15 +179,6 @@ export class DashboardGitHubError extends Error {
   }
 }
 
-/** The classic token scopes that let GitHub show org memberships (`user` includes them). */
-const ORG_SCOPES = ["read:org", "write:org", "admin:org", "user"];
-
-/** Whether `X-OAuth-Scopes` (a classic or OAuth token's) has an org scope. */
-function hasOrgScope(scopes: string): boolean {
-  const granted = new Set(scopes.split(",").map((scope) => scope.trim()));
-  return ORG_SCOPES.some((scope) => granted.has(scope));
-}
-
 const messageReply = z.object({ message: z.string() });
 /** A pull request's base, and its repository's default branch (NIC-1203). */
 const pullBaseReply = z.object({
@@ -320,10 +312,11 @@ export function githubDashboard(
         if (
           error instanceof DashboardGitHubError &&
           error.status === 403 &&
-          !error.sso &&
-          !error.rateLimited &&
-          error.oauthScopes !== null &&
-          !hasOrgScope(error.oauthScopes)
+          forbiddenMembership({
+            sso: error.sso,
+            rateLimited: error.rateLimited,
+            scopes: error.oauthScopes,
+          }) === "unreadable"
         ) {
           return "unreadable";
         }
@@ -331,9 +324,7 @@ export function githubDashboard(
       }
       if (response.status === 404) {
         // Not a member, or a classic token GitHub won't show it to: its scopes say which.
-        const scopes = response.headers.get("x-oauth-scopes");
-        if (scopes === null) return "none";
-        return hasOrgScope(scopes) ? "none" : "unreadable";
+        return membershipRefusal(response.headers.get("x-oauth-scopes"));
       }
       const reply = membershipReply.safeParse(await response.json());
       return reply.success && reply.data.state === "active" ? "member" : "none";

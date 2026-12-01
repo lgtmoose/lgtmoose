@@ -1,14 +1,19 @@
 import { Template } from "aws-cdk-lib/assertions";
-import { parseDeployConfig, type DeployConfigInput } from "@lgtmoose/config";
+import { PERSON_SECRET_PREFIX, parseDeployConfig, type DeployConfigInput } from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
-import { HANDOFF_PREFIX, PERSON_SECRET_PREFIX } from "./review-workflow.js";
+import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX } from "@lgtmoose/pipeline";
 import { appWithoutBundling } from "./test-utils.js";
 
 /** PR authors' own Claude tokens in the CDK app (NIC-1230). */
 
 type Resources = Record<string, { Type: string; Properties: Record<string, unknown> }>;
-type Statement = { Effect: string; Action: string | string[]; Resource: unknown };
+type Statement = {
+  Effect: string;
+  Action: string | string[];
+  Resource: unknown;
+  Condition?: Record<string, Record<string, unknown>>;
+};
 interface State {
   Type: string;
   Next?: string;
@@ -117,7 +122,7 @@ describe("personal Claude tokens on", () => {
     }
   });
 
-  it("starts the person's sandbox with only the batch's URLs and the handoff key in its overrides", () => {
+  it("starts the person's sandbox with only the batch's URLs in its overrides, and no key anywhere in the state", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     const branch = items["Attempt-Person"]?.Branches?.[0]?.States ?? {};
     const review = branch["Review-Person"];
@@ -127,16 +132,19 @@ describe("personal Claude tokens on", () => {
           { ContainerOverrides: { Environment: { Name: string }[] }[] } | undefined
       )?.ContainerOverrides ?? [];
     expect(overrides).toHaveLength(1);
-    expect(overrides.flatMap((o) => o.Environment.map((e) => e.Name)).sort()).toEqual([
+    expect(overrides.flatMap((o) => o.Environment.map((e) => e.Name))).toEqual([
       "LGTMOOSE_BATCH_URLS",
-      "LGTMOOSE_HANDOFF_KEY",
     ]);
-    expect(JSON.stringify(review)).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
+    // Nothing in the state machine names a key that opens a handoff, or the token.
+    const machine = JSON.stringify(s.States);
+    expect(machine).not.toContain("HANDOFF_KEY");
+    expect(machine).not.toContain("handoffKey");
+    expect(machine).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
     // The presign step asks for the handoff's URLs; the lease and release name the person.
     expect(branch["Presign-Person"]?.Parameters).toMatchObject({ handoff: true });
     expect(branch["Lease-Person"]?.Parameters).toMatchObject({
       action: "acquire-person",
-      "userId.$": "$.person.userId",
+      "userId.$": "$.item.person.userId",
     });
     expect(branch["Release-Person"]?.Parameters).toMatchObject({
       action: "release-person",
@@ -147,15 +155,24 @@ describe("personal Claude tokens on", () => {
 
   it("tries the author's token first, and falls back to the provider chain", () => {
     const { States } = s;
-    expect(States.Batches?.ItemSelector).toMatchObject({ "person.$": "$.prepared.person" });
-    // A run that names nobody (a bot, a fork, no ID) gets {} and goes straight to the chain.
-    expect(States["Superseded?"]?.Default).toBe("PersonNamed?");
-    expect(States.NoPerson?.Next).toBe("Batches");
+    // Each batch as prepare listed it: one without `person` (a bot, a fork, someone else's
+    // explain) goes straight to the chain.
+    expect(States.Batches?.ItemSelector).toMatchObject({ "item.$": "$$.Map.Item.Value" });
+    expect(States["Superseded?"]?.Default).toBe("Batches");
     const items = States.Batches?.ItemProcessor?.States ?? {};
     expect(items["Personal?"]).toMatchObject({
-      Choices: [{ Variable: "$.person.userId", IsPresent: true, Next: "Attempt-Person" }],
+      Choices: [{ Variable: "$.item.person.userId", IsPresent: true, Next: "Attempt-Person" }],
       Default: "Attempt",
     });
+    // A busy token is waited for 5 minutes: every 30 s, 10 times, with no jitter or backoff to
+    // shorten or stretch it (as under docker compose).
+    const lease = items["Attempt-Person"]?.Branches?.[0]?.States["Lease-Person"];
+    const busy = lease?.Retry?.find((r) => r.ErrorEquals.includes("Lgtmoose.CredentialBusy")) as
+      Record<string, unknown> | undefined;
+    expect(busy).toMatchObject({ MaxAttempts: 10, IntervalSeconds: 30, BackoffRate: 1 });
+    expect(busy?.JitterStrategy ?? "NONE").toBe("NONE");
+    expect(busy).not.toHaveProperty("MaxDelaySeconds");
+    expect(Number(busy?.IntervalSeconds) * Number(busy?.MaxAttempts)).toBe(300);
     // A limit, a refusal or no usable output: the provider chain (Bedrock here).
     expect(items["Attempt-Person"]?.Next).toBe("FallBack-Person?");
     expect(items["FallBack-Person?"]).toMatchObject({
@@ -171,6 +188,28 @@ describe("personal Claude tokens on", () => {
       [["States.ALL"], "Attempt"],
     ]);
     expect(items["Busy-Person"]?.Next).toBe("Attempt");
+  });
+
+  it("grants and expires exactly the prefixes the broker writes, as @lgtmoose/pipeline names them", () => {
+    const granted = (prefix: string) =>
+      Object.entries(s.resources)
+        .filter(([, r]) => r.Type === "AWS::IAM::Role")
+        .filter(([id]) =>
+          s
+            .roleStatements(id)
+            .some((st) => st.Effect === "Allow" && JSON.stringify(st.Resource).includes(prefix)),
+        )
+        .map(([id]) => id.replace(/[0-9A-F]{8}$/, ""));
+    expect(granted(`${PERSON_LEASE_PREFIX}*`)).toEqual([expect.stringContaining("BrokerFunction")]);
+    const data = Template.fromStack(s.stacks.data).toJSON().Resources as Resources;
+    const rules = Object.values(data)
+      .filter((r) => r.Type === "AWS::S3::Bucket")
+      .flatMap(
+        (r) =>
+          (r.Properties.LifecycleConfiguration as { Rules?: { Prefix?: string }[] } | undefined)
+            ?.Rules ?? [],
+      );
+    expect(rules.map((rule) => rule.Prefix)).toContain(HANDOFF_PREFIX);
   });
 
   it("lets the presigner sign only a GET and a DELETE for handoffs, and denies them to the control task", () => {
@@ -203,7 +242,7 @@ describe("personal Claude tokens on", () => {
     ).toBe(true);
   });
 
-  it("names eligible authors in the control task, gives the broker one slot per person, and reaches Claude's API", () => {
+  it("names eligible authors in the control task, gives the broker two slots per person, and reaches Claude's API", () => {
     expect(JSON.stringify(s.resources)).toContain("LGTMOOSE_PERSONAL_CLAUDE");
     const broker = Object.values(s.resources).find(
       (r) =>
@@ -213,10 +252,66 @@ describe("personal Claude tokens on", () => {
     const env = broker?.Properties.Environment as
       { Variables: Record<string, unknown> } | undefined;
     expect(env?.Variables).toMatchObject({
-      LGTMOOSE_PERSONAL_LIMIT: "1",
+      LGTMOOSE_PERSONAL_LIMIT: "2",
       LGTMOOSE_CREDENTIALS: "{}",
     });
+    expect(env?.Variables).toHaveProperty("LGTMOOSE_HANDOFF_KMS_KEY");
     expect(JSON.stringify(Template.fromStack(s.proxy).toJSON())).toContain("api.anthropic.com");
+  });
+
+  it("seals handoffs with a KMS key only the personal sandbox role may decrypt, under the handoff context", () => {
+    s.template.resourceCountIs("AWS::KMS::Key", 1);
+    s.template.hasResourceProperties("AWS::KMS::Key", { EnableKeyRotation: true });
+    const kmsGrants = Object.entries(s.resources)
+      .filter(([, r]) => r.Type === "AWS::IAM::Role")
+      .flatMap(([id]) =>
+        s
+          .roleStatements(id)
+          .filter((st) => st.Effect === "Allow" && actions([st]).some((a) => a.startsWith("kms:")))
+          .map((st) => ({ id, actions: actions([st]), condition: st.Condition })),
+      );
+    const decrypters = kmsGrants.filter((g) =>
+      g.actions.some((a) => a === "kms:Decrypt" || a === "kms:*"),
+    );
+    // Exactly one role may decrypt: the personal sandbox's task role. Not the control task,
+    // the state machine, the presigner, the broker, or any other sandbox.
+    expect(decrypters.map((g) => g.id)).toHaveLength(1);
+    expect(decrypters[0]?.id).toMatch(/^PersonalSandboxTaskTaskRole/);
+    const encrypters = kmsGrants.filter((g) => g.actions.includes("kms:Encrypt"));
+    expect(encrypters.map((g) => g.id)).toHaveLength(1);
+    expect(encrypters[0]?.id).toMatch(/BrokerFunction/);
+    // Both only with exactly the handoff context's keys, each present.
+    for (const grant of [...decrypters, ...encrypters]) {
+      expect(grant.condition).toEqual({
+        "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": ["run", "batch", "person"] },
+        Null: {
+          "kms:EncryptionContext:run": "false",
+          "kms:EncryptionContext:batch": "false",
+          "kms:EncryptionContext:person": "false",
+        },
+      });
+    }
+    // The sandbox reaches KMS through its VPC endpoint.
+    expect(JSON.stringify(Template.fromStack(s.stacks.network).toJSON())).toContain(".kms");
+  });
+
+  it("lets the roles that read batch outputs and leases list the bucket, unconditioned, so a missing one is NoSuchKey", () => {
+    const listers = Object.entries(s.resources)
+      .filter(([, r]) => r.Type === "AWS::IAM::Role")
+      .flatMap(([id]) =>
+        s
+          .roleStatements(id)
+          .filter((st) => actions([st]).includes("s3:ListBucket"))
+          .map((st) => ({ id, condition: st.Condition })),
+      )
+      .filter((g) => /PresignerRole|BrokerFunction/.test(g.id));
+    expect(listers.map((g) => g.id.replace(/[0-9A-F]{8}$/, "")).sort()).toEqual([
+      expect.stringMatching(/BrokerFunction/),
+      expect.stringMatching(/PresignerRole/),
+    ]);
+    // A GetObject request carries no s3:prefix: a prefix condition would never apply to it, and
+    // S3 would answer a missing object with AccessDenied.
+    for (const lister of listers) expect(lister.condition).toBeUndefined();
   });
 });
 
@@ -228,7 +323,35 @@ describe("personal Claude tokens off (the default)", () => {
     expect(text).not.toContain("LGTMOOSE_PERSONAL");
     expect(text).not.toContain(PERSON_SECRET_PREFIX);
     expect(text).not.toContain("Attempt-Person");
-    expect(s.States.Batches?.ItemSelector).not.toHaveProperty("person.$");
+    expect(s.States.Batches?.ItemSelector).not.toHaveProperty("item.$");
+    s.template.resourceCountIs("AWS::KMS::Key", 0);
     expect(JSON.stringify(Template.fromStack(s.proxy).toJSON())).not.toContain("api.anthropic.com");
+    expect(JSON.stringify(Template.fromStack(s.stacks.network).toJSON())).not.toContain(".kms");
+  });
+
+  it("still records each attempt, and a record that can't be written never fails the batch", () => {
+    const s = synth();
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    // The only provider is also the last: its outcome is recorded, then the batch is done.
+    expect(items.Attempt?.Next).toBe("CheckOutcome");
+    expect(items.CheckOutcome?.Parameters).toMatchObject({
+      action: "outcome",
+      providerId: "bedrock",
+      position: 1,
+      last: true,
+    });
+    expect(items.CheckOutcome?.Next).toBe("BatchDone");
+    expect(items.CheckOutcome?.Catch?.[0]).toMatchObject({
+      ErrorEquals: ["States.ALL"],
+      Next: "OutcomeUnknown",
+    });
+    expect(items.OutcomeUnknown?.Type).toBe("Succeed");
+    // An attempt that failed outright is recorded, and the record's own failure is caught.
+    expect(items.Attempt?.Catch?.[0]?.Next).toBe("RecordFailed");
+    expect(items.RecordFailed?.Catch?.[0]).toMatchObject({
+      ErrorEquals: ["States.ALL"],
+      Next: "BatchFailed",
+    });
+    expect(items.RecordFailed?.Next).toBe("BatchFailed");
   });
 });

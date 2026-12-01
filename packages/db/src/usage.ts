@@ -1,3 +1,4 @@
+import { isCooldownReason } from "@lgtmoose/config";
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { providerCooldowns, providerUsage } from "./schema.js";
@@ -28,7 +29,6 @@ export interface ProviderUsageAttempt {
 
 export type ProviderUsageRow = typeof providerUsage.$inferInsert;
 
-const LIMIT_OUTCOMES: ReadonlySet<string> = new Set(["rate_limit", "plan_limit", "auth"]);
 /** Longest error text kept in `details`: enough to see the reason, never a whole transcript. */
 const ERROR_LIMIT = 500;
 
@@ -53,7 +53,7 @@ export function providerUsageRows(
       inputTokens: usage?.inputTokens ?? null,
       outputTokens: usage?.outputTokens ?? null,
       costUsd: usage?.costUsd === undefined ? null : usage.costUsd.toFixed(4),
-      limitHit: LIMIT_OUTCOMES.has(attempt.outcome),
+      limitHit: isCooldownReason(attempt.outcome),
       fellBackTo: movedOn && next !== undefined ? next.providerId : null,
       details: {
         outcome: attempt.outcome,
@@ -95,17 +95,34 @@ export interface BatchCredentialAttempt {
   at: string;
 }
 
-/** What `provider_id` says for an attempt on a PR author's own token: the harness that ran it. */
-export const PERSON_USAGE_PROVIDER = "claude-code";
+/**
+ * What `provider_id` says for an attempt on a PR author's own token, beside its `person_id`. The
+ * dashboard's provider lists leave out every row with a `person_id`, so this never merges with a
+ * provider's usage, whatever the providers are called.
+ */
+export const PERSON_USAGE_PROVIDER = "person";
 
 /** `details.source` on the rows the review workflow's post step writes. */
 export const WORKFLOW_USAGE_SOURCE = "workflow";
 
+/** What a batch's output reported (`usage` in its `output.json`), and its cost at its tier. */
+export interface BatchOutputUsage {
+  inputTokens?: number | undefined;
+  outputTokens?: number | undefined;
+  cacheReadTokens?: number | undefined;
+  cacheWriteTokens?: number | undefined;
+  costUsd?: number | undefined;
+}
+
 /**
  * The `provider_usage` rows for a run's batch attempts (NIC-1230): one per attempt, in order. A
- * person's token has `person_id` set and `provider_id` naming the harness; a provider's has its
- * id. An attempt that moved on records the next one as `fell_back_to`, a limit or refusal as
+ * person's token has `person_id` set and `provider_id` `person`; a provider's has its id and no
+ * `person_id`. An attempt that moved on records the next one as `fell_back_to`, a limit or refusal as
  * `limit_hit`, and for a person's token the reason as `details.personFallback`.
+ *
+ * The batch's usage, from its output, goes on the attempt that produced that output (the one
+ * `reviewed`): only that attempt has tokens and cost. Attempts that fell back or failed carry
+ * none, so a batch that fell back is counted, and costed, once.
  */
 export function batchUsageRows(
   runId: string,
@@ -113,6 +130,7 @@ export function batchUsageRows(
     index: number;
     role: string;
     attempts: readonly BatchCredentialAttempt[];
+    usage?: BatchOutputUsage | undefined;
   }[],
 ): ProviderUsageRow[] {
   const nameOf = (attempt: BatchCredentialAttempt) =>
@@ -121,12 +139,16 @@ export function batchUsageRows(
     batch.attempts.map((attempt, i) => {
       const next = batch.attempts[i + 1];
       const person = attempt.credential.kind === "person" ? attempt.credential : undefined;
-      const limit = LIMIT_OUTCOMES.has(attempt.reason) && attempt.outcome !== "reviewed";
+      const limit = isCooldownReason(attempt.reason) && attempt.outcome !== "reviewed";
+      const usage = attempt.outcome === "reviewed" ? batch.usage : undefined;
       return {
         runId,
         providerId: nameOf(attempt),
         role: batch.role,
         personId: person?.userId ?? null,
+        inputTokens: usage?.inputTokens ?? null,
+        outputTokens: usage?.outputTokens ?? null,
+        costUsd: usage?.costUsd === undefined ? null : usage.costUsd.toFixed(4),
         limitHit: limit,
         fellBackTo: attempt.outcome === "fell_back" && next !== undefined ? nameOf(next) : null,
         details: {
@@ -136,6 +158,12 @@ export function batchUsageRows(
           outcome: attempt.outcome,
           reason: attempt.reason.slice(0, ERROR_LIMIT),
           at: attempt.at,
+          ...(usage?.cacheReadTokens === undefined
+            ? {}
+            : { cacheReadTokens: usage.cacheReadTokens }),
+          ...(usage?.cacheWriteTokens === undefined
+            ? {}
+            : { cacheWriteTokens: usage.cacheWriteTokens }),
           ...(person?.versionId === undefined ? {} : { secretVersionId: person.versionId }),
           ...(person !== undefined && limit && attempt.outcome === "fell_back"
             ? { personFallback: attempt.reason }

@@ -1160,6 +1160,10 @@ interface Contributors {
   rows: ContributorRow[];
 }
 
+/** What the form says when the token is stored but the compose runner can't read it yet. */
+const RUNNER_CANNOT_READ =
+  "Your token is stored, but LGTMoose's runner can't read it yet, so your reviews still run on the shared provider. Ask whoever runs this deployment to run chown 10001 on secrets/person/ and its files.";
+
 function runsOnLabel(row: ContributorRow): string {
   if (row.bot) return "Shared provider (bot)";
   if (row.token === "unknown") return "Shared provider (no user ID recorded yet)";
@@ -1238,7 +1242,14 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
     for (const control of controls) control.disabled = true;
     try {
       const { status: code, body } = await post(path, payload);
-      if (code === 200) return render();
+      if (code === 200) {
+        await render();
+        // Under docker compose: stored, but the runner can't read the file until it's chowned.
+        if (body.runnerCannotRead === true) {
+          main().prepend(el("p", { role: "alert", class: "warning" }, RUNNER_CANNOT_READ));
+        }
+        return undefined;
+      }
       // The API's reason for a refused token never quotes it (NIC-1230's checkPersonToken).
       const reason = typeof body.reason === "string" ? body.reason : undefined;
       replace(

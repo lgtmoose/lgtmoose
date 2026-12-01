@@ -221,9 +221,10 @@ export const batchUrlsSchema = z
     credential: httpsUrl.optional(),
     /**
      * For a PR author's own token (NIC-1230): a GET and a DELETE for the batch's encrypted,
-     * one-time credential handoff. The sandbox reads it, deletes it at once, and decrypts it
-     * with the key in its RunTask overrides (`LGTMOOSE_HANDOFF_KEY`); neither half alone holds
-     * the token.
+     * one-time credential handoff. The sandbox reads it, deletes it at once, and decrypts it with
+     * KMS using its own task role, the only role allowed to, under the batch's encryption
+     * context. Nothing in the task's overrides opens it. (Under docker compose, the runner gives
+     * the container an AES key instead.)
      */
     handoff: z.object({ get: httpsUrl, delete: httpsUrl }).strict().optional(),
   })
@@ -285,6 +286,37 @@ export function parseAttempt(text: string | undefined): BatchAttempt | undefined
 }
 
 /**
+ * Records one attempt at a batch (`runKeys().batchAttempt`), written whole with no read first (a
+ * missing object is unreadable without ListBucket). A retry of the same position replaces it.
+ * The credential broker records the author's token's attempts, the outcome check the providers'.
+ * A failure is logged, never thrown: the record is for the dashboard and spend, and the batch
+ * goes on either way.
+ */
+export async function recordAttempt(
+  putText: (key: string, body: string) => Promise<void>,
+  runId: string,
+  index: number,
+  attempt: Omit<BatchAttempt, "at">,
+  now: Date,
+  log: (event: string, fields: Record<string, unknown>) => void,
+): Promise<void> {
+  try {
+    const record = batchAttemptSchema.parse({ ...attempt, at: now.toISOString() });
+    await putText(runKeys(runId).batchAttempt(index, attempt.position), JSON.stringify(record));
+  } catch (error) {
+    log("batch attempt not recorded", {
+      runId,
+      index,
+      position: attempt.position,
+      ...(attempt.credential.kind === "provider"
+        ? { providerId: attempt.credential.providerId }
+        : {}),
+      error: error instanceof Error ? error.name : "error",
+    });
+  }
+}
+
+/**
  * A batch's recorded attempts, in order: the author's token (position 0) if it was tried, then
  * the providers from 1 until one is missing or the batch stopped there. A retried attempt left
  * one record per position, its last.
@@ -320,6 +352,17 @@ export function attemptOutcome(
   const { fallback, reason } = wantsFallback(outputText);
   if (fallback) return { fallback: hasNext, outcome: hasNext ? "fell_back" : "failed", reason };
   return { fallback: false, outcome: reason === "reviewed" ? "reviewed" : "failed", reason };
+}
+
+/**
+ * Whether a batch's model run was paid for by its PR author's own plan (NIC-1230): its last
+ * recorded attempt ran on their token and didn't move on, whether it reviewed or failed there
+ * (a timeout, say). Such a batch stays out of the deployment's spend. One that fell back was
+ * paid for by the provider that took it.
+ */
+export function paidByPerson(attempts: readonly BatchAttempt[]): boolean {
+  const last = attempts.at(-1);
+  return last !== undefined && last.credential.kind === "person" && last.outcome !== "fell_back";
 }
 
 const usageSchema = z

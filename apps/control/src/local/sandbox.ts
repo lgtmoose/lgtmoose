@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   attemptOutcome,
   handoffKey as handoffKeyOf,
+  recordAttempt,
   runKeys,
   type BatchAttempt,
 } from "@lgtmoose/pipeline";
@@ -9,7 +10,6 @@ import {
   acquireLease,
   acquirePersonLease,
   CredentialBusyError,
-  recordAttempt,
   releaseLease,
   releasePersonLease,
   skipPerson,
@@ -310,7 +310,7 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
     attempt: Omit<BatchAttempt, "at">,
   ): Promise<void> =>
     recordAttempt(
-      { putText: (key, body) => deps.store.putText(key, body) },
+      (key, body) => deps.store.putText(key, body),
       batch.runId,
       batch.index,
       attempt,
@@ -450,6 +450,8 @@ async function personAttempt(
   let output: string | undefined;
   let failed = false;
   try {
+    if (lease.handoffKey === undefined)
+      throw new Error("The runner seals with a key: none came back.");
     output = await runContainer(deps, personSandbox(personal), batch, lease.handoffKey);
   } catch (error) {
     failed = true;

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
   checkPersonToken,
   normalizePersonToken,
@@ -55,7 +56,13 @@ describe("checking a person's token", () => {
     expect(warning).toContain("subscription plan");
     expect(warning).toContain("consumer terms");
     expect(warning).toContain("pull requests you open");
+    expect(warning).toContain("your own Claude plan");
     expect(warning).toContain("docs/providers.md");
+    // How to take it back, and nothing about a provider's config, which isn't theirs to change.
+    expect(warning).toContain("lgtmoose auth remove --mine");
+    expect(warning).not.toContain("lgtmoose.config.ts");
+    expect(warning).not.toContain("auth api-key");
+    expect(warning).not.toContain("lgtmoose deploy");
   });
 });
 
@@ -99,6 +106,61 @@ describe("secretsManagerPersonStore", () => {
       outcome: "restored",
     });
     expect(removed.sent.map((s) => s.command)).toContain("RestoreSecretCommand");
+  });
+
+  it("never leaves an old, restored token live when the new one doesn't land", async () => {
+    // The update is refused outright after the restore.
+    const refused = sender({
+      CreateSecretCommand: named("InvalidRequestException", "It's scheduled for deletion."),
+      UpdateSecretCommand: named("ValidationException"),
+    });
+    const noSleep = { sleep: async () => undefined };
+    await expect(
+      secretsManagerPersonStore(refused.client, noSleep).store(42, "dev", TOKEN),
+    ).rejects.toThrow();
+    expect(refused.sent.map((s) => s.command)).toEqual([
+      "CreateSecretCommand",
+      "RestoreSecretCommand",
+      "UpdateSecretCommand",
+      "DescribeSecretCommand",
+      "DescribeSecretCommand",
+      "DescribeSecretCommand",
+      "DeleteSecretCommand",
+    ]);
+    expect(refused.sent.at(-1)?.input).toEqual({
+      SecretId: "lgtmoose/person/42",
+      RecoveryWindowInDays: PERSON_RECOVERY_DAYS,
+    });
+    // A failure that landed anyway leaves the new token, restored.
+    let token = "";
+    const landed: PersonSecretsSender = {
+      async send(command) {
+        const name = command.constructor.name;
+        if (name === "CreateSecretCommand") {
+          throw named("InvalidRequestException", "marked for deletion");
+        }
+        if (name === "UpdateSecretCommand") {
+          token = String((command.input as { ClientRequestToken?: string }).ClientRequestToken);
+          throw named("TimeoutError");
+        }
+        if (name === "DescribeSecretCommand")
+          return { VersionIdsToStages: { [token]: ["AWSCURRENT"] } };
+        if (name === "DeleteSecretCommand") throw new Error("must not delete");
+        return {};
+      },
+    };
+    await expect(
+      secretsManagerPersonStore(landed, noSleep).store(42, "dev", TOKEN),
+    ).resolves.toEqual({ outcome: "restored" });
+    // An existing secret (not restored) is never deleted for a failed update.
+    const existing = sender({
+      CreateSecretCommand: named("ResourceExistsException"),
+      UpdateSecretCommand: named("ValidationException"),
+    });
+    await expect(
+      secretsManagerPersonStore(existing.client, noSleep).store(42, "dev", TOKEN),
+    ).rejects.toThrow();
+    expect(existing.sent.map((s) => s.command)).not.toContain("DeleteSecretCommand");
   });
 
   it("refuses a bad token, user ID or login before calling AWS", async () => {
@@ -169,7 +231,7 @@ describe("secretsDirPersonStore", () => {
   });
 
   it("keeps the token in lgtmoose__person__<id>, private, and describes it without reading it out", async () => {
-    const store = secretsDirPersonStore(dir);
+    const store = secretsDirPersonStore(dir, { uid: COMPOSE_RUNNER_UID });
     expect(await store.store(42, "dev", `${TOKEN}\n`)).toEqual({ outcome: "created" });
     const file = personSecretFile(dir, 42);
     expect(file).toBe(join(dir, "lgtmoose__person__42"));
@@ -183,5 +245,45 @@ describe("secretsDirPersonStore", () => {
     expect(await store.remove(42)).toEqual({ status: "removed" });
     expect(await store.remove(42)).toEqual({ status: "missing" });
     expect(await store.describe(42)).toBeUndefined();
+  });
+
+  it("creates a missing person directory, private, instead of failing", async () => {
+    const personDir = join(dir, "person");
+    const store = secretsDirPersonStore(personDir, { uid: COMPOSE_RUNNER_UID });
+    expect(await store.store(42, "dev", TOKEN)).toEqual({ outcome: "created" });
+    expect((await stat(personDir)).mode & 0o777).toBe(0o700);
+    expect(await readFile(personSecretFile(personDir, 42), "utf8")).toBe(TOKEN);
+  });
+
+  it("gives the files to the runner's uid when run as root", async () => {
+    const given: [string, number, number][] = [];
+    const store = secretsDirPersonStore(dir, {
+      uid: 0,
+      chown: async (path, uid, gid) => {
+        given.push([path, uid, gid]);
+      },
+    });
+    expect(await store.store(42, "dev", TOKEN)).toEqual({ outcome: "created" });
+    const file = personSecretFile(dir, 42);
+    expect(given).toEqual([
+      [dir, COMPOSE_RUNNER_UID, COMPOSE_RUNNER_UID],
+      [file, COMPOSE_RUNNER_UID, COMPOSE_RUNNER_UID],
+      [`${file}.login`, COMPOSE_RUNNER_UID, COMPOSE_RUNNER_UID],
+    ]);
+  });
+
+  it("says which paths the runner can't read when run as anyone else", async () => {
+    const store = secretsDirPersonStore(dir, {
+      uid: 1000,
+      chown: async () => {
+        throw new Error("only root can chown");
+      },
+    });
+    const file = personSecretFile(dir, 42);
+    // Written 0600 (and the directory 0700) by someone other than uid 10001.
+    expect(await store.store(42, "dev", TOKEN)).toEqual({
+      outcome: "created",
+      runnerCannotRead: [dir, file, `${file}.login`],
+    });
   });
 });

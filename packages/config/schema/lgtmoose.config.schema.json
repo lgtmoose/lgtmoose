@@ -629,7 +629,7 @@
     "personalCredentials": {
       "default": {
         "claude": false,
-        "concurrency": 1
+        "concurrency": 2
       },
       "description": "Personal credentials: review each PR on its author's own stored Claude token. Off by default; see docs/credentials.md.",
       "type": "object",
@@ -640,8 +640,8 @@
           "type": "boolean"
         },
         "concurrency": {
-          "default": 1,
-          "description": "Sandbox tasks one person's token may run at once, across reviews. Batches past it wait a while, then use the provider chain.",
+          "default": 2,
+          "description": "Sandbox tasks one person's token may run at once, across reviews. The default, 2, matches other plan credentials. Batches past it wait 5 minutes for a slot, then use the provider chain.",
           "type": "integer",
           "minimum": 1,
           "maximum": 4

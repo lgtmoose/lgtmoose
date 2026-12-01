@@ -5,7 +5,6 @@ import {
   batchOutputSchema,
   batchRunId,
   batchUrlsSchema,
-  openHandoff,
   runBatch,
   runBootstrap,
   runExplain,
@@ -35,16 +34,16 @@ export interface SandboxDeps {
   harness(
     transcripts: TranscriptStore,
     onAuthRefreshed: (credential: string) => Promise<void>,
-    /** The PR author's own token, from the batch's handoff (`handoffKey`). */
+    /** The PR author's own token, from the batch's handoff (`handoff`). */
     handedOver?: string,
   ): Harness;
   /**
-   * The key to this task's credential handoff (`LGTMOOSE_HANDOFF_KEY`), for a task that runs a
-   * PR author's own token (NIC-1230). With it, the batch must have a handoff: the sandbox reads
-   * it, deletes it at once and opens it with this key. Without it, a batch with a handoff is
-   * refused.
+   * How this task opens its credential handoff, for a task that runs a PR author's own token
+   * (NIC-1230): KMS `Decrypt` with the task role on AWS, or the AES key the runner gave it under
+   * docker compose. With it, the batch must have a handoff: the sandbox reads it, deletes it at
+   * once and opens it. Without it, a batch with a handoff is refused.
    */
-  handoffKey?: string;
+  handoff?: { open(sealed: string, batch: { runId: string; index: number }): Promise<string> };
   /** A writable directory for the checkout. */
   workDir: string;
   /**
@@ -97,17 +96,17 @@ async function put(deps: SandboxDeps, url: string, body: string): Promise<void> 
 
 /**
  * Takes this task's credential handoff (NIC-1230): reads the sealed object, deletes it at once so
- * nobody else can read it after, and opens it with the task's key. A handoff that's already gone
+ * nobody else can read it after, and opens it (`deps.handoff`). A handoff that's already gone
  * (someone else read it first, or it expired) fails the task: its lease is given back, and the
- * batch is tried again or goes to the provider chain. Never logs the object, the key or the
- * token. Undefined for a task without a key, whose batch must have no handoff.
+ * batch is tried again or goes to the provider chain. Never logs the object or the token.
+ * Undefined for a task that doesn't run a person's token, whose batch must have no handoff.
  */
 async function takeHandoff(
   deps: SandboxDeps,
   urls: BatchUrls,
   input: { runId: string; index: number },
 ): Promise<string | undefined> {
-  if (deps.handoffKey === undefined) {
+  if (deps.handoff === undefined) {
     if (urls.handoff !== undefined) {
       throw new Error("This task doesn't run a person's token, but its batch has a handoff.");
     }
@@ -119,7 +118,8 @@ async function takeHandoff(
   const response = await deps.fetch(urls.handoff.get);
   if (!response.ok) {
     throw new Error(
-      response.status === 404
+      // A presigned GET of a missing object is a 403 when the signer can't list the bucket.
+      response.status === 404 || response.status === 403
         ? "The credential handoff is gone: it was already taken, or it expired."
         : `GET the credential handoff failed with HTTP ${response.status}.`,
     );
@@ -130,7 +130,7 @@ async function takeHandoff(
     // The broker deletes it when the lease is given back; say so, and go on.
     deps.log("the credential handoff couldn't be deleted yet", { status: deleted.status });
   }
-  const token = openHandoff(sealed, deps.handoffKey, input);
+  const token = await deps.handoff.open(sealed, { runId: input.runId, index: input.index });
   deps.log("took the credential handoff");
   return token;
 }
