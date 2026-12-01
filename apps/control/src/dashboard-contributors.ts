@@ -38,6 +38,11 @@ export const CONTRIBUTORS_LIMIT = 500;
 /** Token descriptions read at once: each is a Secrets Manager call on AWS. */
 const DESCRIBE_CONCURRENCY = 8;
 const DAY_MS = 24 * 3600 * 1000;
+/**
+ * `details.reason` of a batch the broker moved to the provider chain because the token's slots
+ * stayed busy (`skipPerson`, NIC-1230): the token was never sent, so it isn't a use.
+ */
+const PERSON_NOT_USED_REASON = "busy";
 
 /** A person who opened a pull request LGTMoose reviewed. */
 export interface Contributor {
@@ -180,9 +185,13 @@ export function drizzleContributorStore(db: Db): ContributorStore {
     async personUse(userIds, now, repos) {
       const use = new Map<number, PersonUse>();
       if (userIds.length === 0 || repos?.length === 0) return use;
+      // Attempts that used the token: not a batch the broker skipped because the token's slots
+      // stayed busy (`skipPerson`, reason `busy`), which never sent it. A run whose attempts on
+      // it were all busy isn't a use.
       const people = and(
         isNotNull(providerUsage.personId),
         inArray(providerUsage.personId, [...userIds]),
+        sql`coalesce(${providerUsage.details} ->> 'reason', '') <> ${PERSON_NOT_USED_REASON}`,
       );
       const scope =
         repos === undefined

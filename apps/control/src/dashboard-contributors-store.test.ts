@@ -110,6 +110,35 @@ beforeAll(async () => {
     { runId: bobRun, providerId: "bedrock", role: "reviewer", createdAt: runAt },
   ]);
   await db.insert(providerUsage).values([reviewed(erinRun, 505, at(1), 0)]);
+  // Batches the broker skipped because the token's slots stayed busy (`skipPerson`): recorded
+  // as falling back, but the token was never sent.
+  const busy = (runId: string, personId: number, createdAt: Date, batchIndex: number) => ({
+    runId,
+    providerId: "person",
+    role: "reviewer",
+    personId,
+    fellBackTo: "bedrock",
+    createdAt,
+    details: { outcome: "fell_back", batchIndex, reason: "busy" },
+  });
+  // Frank: an older run that used his token, then a newer one where every batch was busy.
+  const [frankOld] = await pull("busy/app", "frank", 606, [{ status: "succeeded", at: at(20) }]);
+  const [frankNew] = await pull("busy/app", "frank", 606, [{ status: "succeeded", at: at(2) }]);
+  // Gina: one run, one batch busy and one that used her token.
+  const [ginaRun] = await pull("busy/app", "gina", 707, [{ status: "succeeded", at: at(3) }]);
+  // Hal: only ever busy.
+  const [halRun] = await pull("busy/app", "hal", 808, [{ status: "succeeded", at: at(3) }]);
+  if (!frankOld || !frankNew || !ginaRun || !halRun) throw new Error("no run");
+  await db
+    .insert(providerUsage)
+    .values([
+      reviewed(frankOld, 606, at(19), 0),
+      busy(frankNew, 606, at(1), 0),
+      busy(frankNew, 606, at(1), 1),
+      busy(ginaRun, 707, at(2), 0),
+      reviewed(ginaRun, 707, at(2), 1),
+      busy(halRun, 808, at(2), 0),
+    ]);
   await db.insert(providerCooldowns).values([
     { providerId: "person:202", until: new Date(NOW.getTime() + 3600_000), reason: "plan_limit" },
     // Over already.
@@ -173,6 +202,22 @@ describe("the contributor store (NIC-1231)", () => {
       coolingDownReason: undefined,
     });
     expect((await store.personUse([202], NOW, [])).size).toBe(0);
+  });
+});
+
+describe("busy batches (NIC-1231)", () => {
+  it("never counts a batch whose token stayed busy as a use", async () => {
+    const use = await store.personUse([606, 707, 808], NOW);
+    // Frank's newest run was all busy: his last use is the older run, which went through.
+    expect(use.get(606)).toMatchObject({
+      lastUsedAt: at(19),
+      limitHit: false,
+      fellBackTo: undefined,
+    });
+    // Gina's run used her token for one batch: that's its outcome, not the busy one's fallback.
+    expect(use.get(707)).toMatchObject({ lastUsedAt: at(2), fellBackTo: undefined });
+    // Hal's token was never sent.
+    expect(use.has(808)).toBe(false);
   });
 });
 
