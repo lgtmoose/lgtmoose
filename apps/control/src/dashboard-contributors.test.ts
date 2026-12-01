@@ -1,11 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { memoryLearningStore } from "@lgtmoose/learnings";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import {
   lastUseOutcome,
+  REQUEST_BUDGET_MS,
+  REQUEST_MARGIN_MS,
   redactToken,
   tokenExpiry,
   type Contributor,
@@ -462,6 +464,8 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(body.rows).toHaveLength(1);
     expect(body.rows[0]).toMatchObject({ login: "bob", you: true, token: "stored", runsOn: "own" });
     expect(body.canChange).toBe(true);
+    // The recovery window, for the Remove confirmation.
+    expect(body.recoveryDays).toBe(7);
   });
 
   it("says it couldn't check, not 'shared', when the store doesn't answer", async () => {
@@ -693,6 +697,73 @@ describe("the token form (NIC-1231)", () => {
       reason: expect.stringContaining("login LGTMoose can't store a token under"),
     });
     expect(odd.body).not.toContain(TOKEN);
+  });
+});
+
+describe("a slow store (NIC-1231)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("answers inside the Lambda's timeout, leaving out when it was stored if time is short", async () => {
+    const credentials = fakeCredentials();
+    // The store takes 15 s (a restore, then retries); the lookup after it never answers.
+    const slow: PersonCredentialStore = {
+      ...credentials,
+      async store(userId, login, token) {
+        await new Promise((resolve) => setTimeout(resolve, 15_000));
+        return credentials.store(userId, login, token);
+      },
+      describe: () => new Promise(() => undefined),
+    };
+    const { deps } = setup({ credentials: slow });
+    const started = Date.now();
+    let answeredAt = 0;
+    const response = handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/claude-token", {
+        body: JSON.stringify({ token: TOKEN, confirm: true }),
+      }),
+    ).then((reply) => {
+      answeredAt = Date.now();
+      return reply;
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const reply = await response;
+    expect(reply.status).toBe(200);
+    // Stored; when isn't known yet, and the page's re-render shows it.
+    expect(JSON.parse(reply.body)).toEqual({ stored: true, outcome: "updated" });
+    // Inside the request's budget, before the Lambda's 20 s.
+    expect(answeredAt - started).toBeLessThanOrEqual(REQUEST_BUDGET_MS - REQUEST_MARGIN_MS);
+  });
+
+  it("skips the lookup altogether when almost no time is left", async () => {
+    const credentials = fakeCredentials();
+    let looked = 0;
+    const slow: PersonCredentialStore = {
+      ...credentials,
+      async store(userId, login, token) {
+        await new Promise((resolve) => setTimeout(resolve, REQUEST_BUDGET_MS - REQUEST_MARGIN_MS));
+        return credentials.store(userId, login, token);
+      },
+      async describe(userId) {
+        looked += 1;
+        return credentials.describe(userId);
+      },
+    };
+    const { deps } = setup({ credentials: slow });
+    const response = handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/claude-token", {
+        body: JSON.stringify({ token: TOKEN, confirm: true }),
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await response).status).toBe(200);
+    expect(looked).toBe(0);
   });
 });
 

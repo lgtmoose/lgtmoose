@@ -20,6 +20,8 @@ import {
   lastUseLabel,
   NOT_HERE,
   runsOnLabel,
+  removeConfirmText,
+  tokenChangeMessage,
   tokenFormState,
   tokenInputAttributes,
   tokenRefusal,
@@ -1169,6 +1171,8 @@ interface Contributors {
   warning?: string;
   lifetimeDays: number;
   warningDays: number;
+  /** How long a removed token can be recovered (AWS). */
+  recoveryDays?: number;
   rows: ContributorRow[];
 }
 
@@ -1254,11 +1258,20 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
     ),
   );
   const controls = [input, confirm, save, remove];
-  const send = async (path: string, payload: Record<string, unknown>): Promise<void> => {
+  const send = async (
+    action: "store" | "remove",
+    path: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> => {
     for (const control of controls) control.disabled = true;
     try {
       const { status: code, body } = await post(path, payload);
-      if (code === 200) return render();
+      if (code === 200) {
+        await render();
+        // What the API said it did: when it was stored, or until when it can be recovered.
+        main().prepend(el("p", { role: "status" }, tokenChangeMessage(action, body)));
+        return undefined;
+      }
       // The API's reason for a refused token never quotes it (NIC-1230's checkPersonToken).
       const reason = typeof body.reason === "string" ? body.reason : undefined;
       replace(
@@ -1283,16 +1296,11 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
     }
     // Sent: out of the page at once, whatever the API says.
     input.value = "";
-    void send("/api/me/claude-token", { token: submission.token, confirm: true });
+    void send("store", "/api/me/claude-token", { token: submission.token, confirm: true });
   });
   remove.addEventListener("click", () => {
-    if (
-      !window.confirm(
-        "Remove your Claude token? It can be recovered for 7 days by storing one again.",
-      )
-    )
-      return;
-    void send("/api/me/claude-token/remove", {});
+    if (!window.confirm(removeConfirmText(data.recoveryDays))) return;
+    void send("remove", "/api/me/claude-token/remove", {});
   });
   section.append(form, status);
   return section;

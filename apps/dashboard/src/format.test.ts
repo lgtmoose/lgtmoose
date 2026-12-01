@@ -21,6 +21,8 @@ import {
   lastUseLabel,
   NOT_HERE,
   runsOnLabel,
+  removeConfirmText,
+  tokenChangeMessage,
   tokenFormState,
   tokenInputAttributes,
   tokenRefusal,
@@ -288,6 +290,41 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(
       tokenFormState(form, { token: "stored", storedAt: "2026-11-01T00:00:00Z" }),
     ).toMatchObject({ save: "Replace token", offerRemove: true });
+  });
+
+  it("says a token is stored, without placeholder dashes, when its date isn't known", () => {
+    const form = { manage: "dashboard", canChange: true };
+    expect(tokenFormState(form, { token: "stored" })).toMatchObject({
+      status: "A token is stored.",
+      offerRemove: true,
+    });
+  });
+
+  it("says what a store or remove did, from the API's reply", () => {
+    expect(tokenChangeMessage("store", { stored: true, storedAt: "2026-12-01T10:00:00Z" })).toMatch(
+      /^Your token is stored \(.+\)\.$/,
+    );
+    expect(tokenChangeMessage("store", { stored: true })).toBe("Your token is stored.");
+    expect(
+      tokenChangeMessage("remove", {
+        status: "removed",
+        recoverableDays: 7,
+        recoverableUntil: "2026-12-08T10:00:00Z",
+      }),
+    ).toMatch(/^Your token is removed\. Recoverable until .+ by storing one again\.$/);
+    expect(tokenChangeMessage("remove", { status: "missing" })).toBe("You had no token stored.");
+  });
+
+  it("confirms a removal with the deployment's recovery window, not a fixed one", async () => {
+    expect(removeConfirmText(14)).toBe(
+      "Remove your Claude token? It can be recovered for 14 days by storing one again.",
+    );
+    expect(removeConfirmText(undefined)).toBe("Remove your Claude token?");
+    const dir = fileURLToPath(new URL(".", import.meta.url));
+    const app = await readFile(join(dir, "app.ts"), "utf8");
+    expect(app).toContain("removeConfirmText(data.recoveryDays)");
+    expect(app).toContain("tokenChangeMessage(action, body)");
+    expect(app).not.toMatch(/recovered for 7 days/);
   });
 
   it("points to the CLI under docker compose, and asks an old session to sign in again", () => {

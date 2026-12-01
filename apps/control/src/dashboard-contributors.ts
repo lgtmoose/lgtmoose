@@ -5,6 +5,7 @@ import {
   PersonTokenError,
   checkPersonToken,
   personalTokenWarning,
+  type PersonCredentialInfo,
   type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
 import { and, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
@@ -287,6 +288,17 @@ export interface ContributorsDeps {
 
 /** How long one Contributors page may spend describing tokens: well inside the Lambda's 20 s. */
 export const DESCRIBE_BUDGET_MS = 8000;
+/**
+ * How long one request may take, all told: the dashboard Lambda's 20 s (`dashboard-stack.ts`),
+ * less what it spends before and after the handler.
+ */
+export const REQUEST_BUDGET_MS = 18_000;
+/** Left unused at the end of a request, so it answers before the Lambda's timeout. */
+export const REQUEST_MARGIN_MS = 1000;
+/** The most the describe after a store may take: it only adds when the token was stored. */
+export const AFTER_STORE_DESCRIBE_MS = 2000;
+/** Less time than this left after a store: the describe is skipped. */
+export const MIN_AFTER_STORE_DESCRIBE_MS = 250;
 
 interface Deps {
   contributors?: ContributorsDeps;
@@ -374,6 +386,8 @@ export async function listContributors(
     ownerOrgs: session.ownerOrgs,
     lifetimeDays: TOKEN_LIFETIME_DAYS,
     warningDays: TOKEN_WARNING_DAYS,
+    // How long a removed token can be restored (AWS), for the page's Remove confirmation.
+    recoveryDays: PERSON_RECOVERY_DAYS,
   };
   if (contributors === undefined) {
     return json(200, { ...base, available: false, enabled: false, canChange: false, rows: [] });
@@ -564,6 +578,8 @@ export async function changeOwnToken(
   action: "store" | "remove",
   body: string | undefined,
 ): Promise<DashboardResponse> {
+  // When this request began: everything it does must end inside the Lambda's timeout.
+  const started = Date.now();
   const contributors = deps.contributors;
   if (contributors === undefined) return json(404, { error: "not found" });
   // Docker compose: the dashboard can't reach tokens at all; the CLI on the host does it.
@@ -634,13 +650,22 @@ export async function changeOwnToken(
     return json(502, { error: "store-failed" });
   }
   deps.log("dashboard claude token stored", { login: session.login, userId, outcome });
-  // When it was stored, through the same permits as the page; left out if it isn't quick.
-  const deadline = Date.now() + DESCRIBE_BUDGET_MS;
-  const answer = await untilDeadline(
-    describerFor(credentials).describe(userId, deadline),
-    deadline,
-  ).catch(() => undefined);
-  const described = answer === LATE ? undefined : answer;
+  // When it was stored, through the same permits as the page, but only in the time this request
+  // has left: a slow store may have used most of it. Too little left: skipped, and the page's
+  // re-render shows it.
+  const describeMs = Math.min(
+    AFTER_STORE_DESCRIBE_MS,
+    started + REQUEST_BUDGET_MS - REQUEST_MARGIN_MS - Date.now(),
+  );
+  let described: PersonCredentialInfo | undefined;
+  if (describeMs >= MIN_AFTER_STORE_DESCRIBE_MS) {
+    const deadline = Date.now() + describeMs;
+    const answer = await untilDeadline(
+      describerFor(credentials).describe(userId, deadline),
+      deadline,
+    ).catch(() => undefined);
+    described = answer === LATE ? undefined : answer;
+  }
   return json(200, {
     stored: true,
     outcome,

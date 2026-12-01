@@ -83,12 +83,21 @@ const oauthSchema = z.object({ clientId: z.string().min(1), clientSecret: z.stri
  * within 4 s.
  */
 export const PERSON_SECRETS_CALL_MS = 2000;
+/**
+ * One attempt's limits, so a stalled first attempt leaves time for the one retry
+ * (`maxAttempts: 2`) inside `PERSON_SECRETS_CALL_MS`, backoff included.
+ */
+export const PERSON_SECRETS_ATTEMPT_MS = 550;
+export const PERSON_SECRETS_CONNECT_MS = 250;
 
 /** A Secrets Manager client for people's tokens: short timeouts, one retry. */
 export function personSecretsClient(): SecretsManagerClient {
   return new SecretsManagerClient({
     maxAttempts: 2,
-    requestHandler: { connectionTimeout: 1000, requestTimeout: PERSON_SECRETS_CALL_MS },
+    requestHandler: {
+      connectionTimeout: PERSON_SECRETS_CONNECT_MS,
+      requestTimeout: PERSON_SECRETS_ATTEMPT_MS,
+    },
   });
 }
 

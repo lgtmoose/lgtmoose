@@ -171,28 +171,39 @@ export function tokenDescriber(
         return "info" in meanwhile ? meanwhile.info : meanwhile;
       }
       const started = generation(userId);
-      const call = bounded(store.describe(userId), callTimeoutMs, timer)
-        // Only the fields the page reads: never anything else a store might return.
-        .then((described) =>
-          described === undefined
-            ? undefined
-            : { storedAt: described.storedAt, login: described.login },
-        )
-        .finally(() => {
-          // The permit comes back when the call settles, never sooner.
-          gate.release();
-          if (running.get(userId)?.call === call) running.delete(userId);
-        });
-      call.then(
-        (info) => {
+      // All in one continuation, in this order: keep the answer, stop sharing the call, and only
+      // then give the permit back. A lookup for the same person that was waiting for a permit
+      // then finds the answer kept, rather than slipping in between and making a second call.
+      const finish = () => {
+        if (running.get(userId)?.call === call) running.delete(userId);
+        // The permit comes back when the call settles, never sooner.
+        gate.release();
+      };
+      const call: Promise<PersonCredentialInfo | undefined> = bounded(
+        store.describe(userId),
+        callTimeoutMs,
+        timer,
+      ).then(
+        (described) => {
+          // Only the fields the page reads: never anything else a store might return.
+          const info =
+            described === undefined
+              ? undefined
+              : { storedAt: described.storedAt, login: described.login };
           // Not kept if the token was stored or removed while it ran, nor if it says the opposite
           // of a change just made.
           if (generation(userId) === started && keepable(userId, info)) {
             kept.set(userId, { at: now(), info });
           }
+          finish();
+          return info;
         },
-        () => undefined,
+        (error: unknown) => {
+          finish();
+          throw error;
+        },
       );
+      call.catch(() => undefined);
       running.set(userId, { generation: started, call });
       return call;
     },

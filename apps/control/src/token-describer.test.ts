@@ -115,6 +115,23 @@ describe("token lookups under load", () => {
     }
   });
 
+  it("makes one call for a person however many lookups for them queue for a permit", async () => {
+    const { store, starts } = slowStore(100);
+    // One permit: the second and third lookups queue behind the first.
+    const describer = tokenDescriber(store, { permits: 1 });
+    const deadline = Date.now() + 10_000;
+    const answers = Promise.all([
+      describer.describe(1, deadline),
+      describer.describe(1, deadline),
+      describer.describe(1, deadline),
+    ]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await answers).toEqual(
+      Array.from({ length: 3 }, () => ({ storedAt: STORED, login: "user1" })),
+    );
+    expect(starts).toHaveLength(1);
+  });
+
   it("frees the permit of a describe that never answers, after its bound", async () => {
     const starts: number[] = [];
     const store: PersonCredentialStore = {

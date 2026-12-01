@@ -191,7 +191,11 @@ export function tokenFormState(
     case "stored":
       return {
         mode: "form",
-        status: `Stored ${when(own.storedAt)}. Expires: ${expiryLabel(own.expiresAt, own.expiry)}.`,
+        // Without the version's date (Secrets Manager didn't give one), no placeholder dashes.
+        status:
+          own.storedAt === undefined
+            ? "A token is stored."
+            : `Stored ${when(own.storedAt)}. Expires: ${expiryLabel(own.expiresAt, own.expiry)}.`,
         save: "Replace token",
         offerRemove: true,
       };
@@ -210,6 +214,34 @@ export function tokenFormState(
         offerRemove: true,
       };
   }
+}
+
+/**
+ * What the page says once the API took a store or remove, from what it answered: when the token
+ * was stored, or until when a removed one can be recovered.
+ */
+export function tokenChangeMessage(
+  action: "store" | "remove",
+  reply: Record<string, unknown>,
+): string {
+  if (action === "store") {
+    return typeof reply.storedAt === "string"
+      ? `Your token is stored (${when(reply.storedAt)}).`
+      : "Your token is stored.";
+  }
+  if (reply.status === "missing" || reply.status === "already-removed") {
+    return "You had no token stored.";
+  }
+  return typeof reply.recoverableUntil === "string"
+    ? `Your token is removed. Recoverable until ${when(reply.recoverableUntil)} by storing one again.`
+    : "Your token is removed.";
+}
+
+/** The Remove button's confirmation, with the deployment's recovery window. */
+export function removeConfirmText(recoveryDays: number | undefined): string {
+  return recoveryDays === undefined
+    ? "Remove your Claude token?"
+    : `Remove your Claude token? It can be recovered for ${recoveryDays} days by storing one again.`;
 }
 
 /**
