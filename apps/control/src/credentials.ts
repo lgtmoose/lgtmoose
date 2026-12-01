@@ -1,4 +1,14 @@
-import { assertRunId, runKeys } from "@lgtmoose/pipeline";
+import { SECRET_NAMES, isClaudeOauthToken } from "@lgtmoose/config";
+import {
+  assertRunId,
+  attemptOutcome,
+  batchAttemptSchema,
+  handoffKey,
+  newHandoffKey,
+  runKeys,
+  sealHandoff,
+  type BatchAttempt,
+} from "@lgtmoose/pipeline";
 import { z } from "zod";
 import type { ArtifactStore } from "./ports.js";
 
@@ -24,6 +34,17 @@ import type { ArtifactStore } from "./ports.js";
 
 /** The lease objects' prefix in the artifact bucket. */
 export const LEASE_PREFIX = "credentials/leases/";
+
+/**
+ * Writes and deletes that never read first (NIC-1230), for objects that may not exist: on S3 a
+ * role without `s3:ListBucket` is refused a read of a missing object, and the broker has none.
+ * Needed for PR authors' own tokens only.
+ */
+export interface BlindWrites {
+  putText(key: string, body: string): Promise<void>;
+  /** Deletes the object; one that isn't there is fine. */
+  delete(key: string): Promise<void>;
+}
 
 /** One provider's credential, as the broker Lambdas are configured with it. */
 export interface BrokerCredential {
@@ -65,7 +86,8 @@ export interface CredentialSecrets {
 }
 
 export interface BrokerDeps {
-  store: Pick<ArtifactStore, "createText" | "replaceText" | "getTagged" | "deleteIfMatch">;
+  store: Pick<ArtifactStore, "createText" | "replaceText" | "getTagged" | "deleteIfMatch"> &
+    Partial<BlindWrites>;
   secrets: CredentialSecrets;
   /** Whether a Step Functions execution is still running (a lease's holder). */
   executionRunning(executionArn: string): Promise<boolean>;
@@ -81,6 +103,15 @@ export interface BrokerDeps {
   audit(event: string, fields: Record<string, unknown>): void;
   /** `CredentialProblem` for a provider: 1 with a reason, or 0 when it's fine. */
   problem(providerId: string, value: 0 | 1, reason?: string): void;
+  /**
+   * PR authors' own Claude tokens (NIC-1230), when `personalCredentials.claude` is on: how many
+   * tasks one person's token may run at once, and how a problem with one person's token is
+   * flagged (per person: never a provider's `CredentialProblem` or its alarm).
+   */
+  personal?: {
+    limit: number;
+    problem(userId: number, reason: string): void;
+  };
 }
 
 /** No slot is free: the state machine waits and asks again. Its name is the error it matches. */
@@ -145,12 +176,46 @@ export const releaseEventSchema = batchRefSchema
     lease: z.object({ slot: z.number().int().min(0), holder: z.string().min(16) }).strict(),
   })
   .strict();
+/** A PR author's own token (NIC-1230): the batch, and whose token, by GitHub user ID. */
+const personRefSchema = z
+  .object({
+    userId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    runId: batchRefSchema.shape.runId,
+    index: z.number().int().min(0),
+  })
+  .strict();
+
+export const acquirePersonEventSchema = personRefSchema
+  .extend({ action: z.literal("acquire-person"), executionArn: z.string().min(1) })
+  .strict();
+export const releasePersonEventSchema = personRefSchema
+  .extend({
+    action: z.literal("release-person"),
+    lease: releaseEventSchema.shape.lease,
+    /** The attempt failed after taking its lease (no output to judge): it's retried, or falls back. */
+    failed: z.boolean().optional(),
+  })
+  .strict();
+export const skipPersonEventSchema = personRefSchema
+  .extend({
+    action: z.literal("skip-person"),
+    /** Why the person's token wasn't used after all: every slot stayed busy. */
+    reason: z.enum(["busy"]),
+  })
+  .strict();
+
 export const brokerEventSchema = z.discriminatedUnion("action", [
   acquireEventSchema,
   releaseEventSchema,
+  acquirePersonEventSchema,
+  releasePersonEventSchema,
+  skipPersonEventSchema,
 ]);
 export type AcquireEvent = z.infer<typeof acquireEventSchema>;
 export type ReleaseEvent = z.infer<typeof releaseEventSchema>;
+export type AcquirePersonEvent = z.infer<typeof acquirePersonEventSchema>;
+export type ReleasePersonEvent = z.infer<typeof releasePersonEventSchema>;
+export type SkipPersonEvent = z.infer<typeof skipPersonEventSchema>;
 
 export function leaseKey(providerId: string, slot: number): string {
   return `${LEASE_PREFIX}${providerId}/${slot}.json`;
@@ -462,4 +527,294 @@ export async function checkCredentials(
     results[providerId] = reason;
   }
   return results;
+}
+
+// --- PR authors' own Claude tokens (NIC-1230) -------------------------------------------------
+
+/**
+ * Where a person's leases live: apart from the providers' (`LEASE_PREFIX`), so no provider id can
+ * name one.
+ */
+export const PERSON_LEASE_PREFIX = "credentials/person-leases/";
+
+export function personLeaseKey(userId: number, slot: number): string {
+  return `${PERSON_LEASE_PREFIX}${userId}/${slot}.json`;
+}
+
+/** What the person's acquire step returns: a lease and the handoff's key, or why there's none. */
+export type PersonLeaseResult =
+  | (HeldLease & {
+      /**
+       * The key that opens this lease's handoff, for the sandbox task's overrides. Not the
+       * token: the sealed token is in the artifact bucket (`handoffKey`), for the task to fetch.
+       */
+      handoffKey: string;
+    })
+  /** No usable token: the batch goes to the provider chain at once, as for a PR without one. */
+  | { none: string };
+
+function personalOf(deps: BrokerDeps): NonNullable<BrokerDeps["personal"]> {
+  if (deps.personal === undefined) throw new Error("Personal credentials aren't on.");
+  return deps.personal;
+}
+
+function blindOf(deps: BrokerDeps): BlindWrites {
+  const { putText, delete: remove } = deps.store;
+  if (putText === undefined || remove === undefined) {
+    throw new Error("The broker's store can't write a person's handoff.");
+  }
+  return { putText, delete: remove };
+}
+
+/**
+ * Records one attempt at a batch (`runKeys().batchAttempt`), written whole with no read first.
+ * A retry of the same position replaces it. A failure is logged, never thrown.
+ */
+export async function recordAttempt(
+  store: Pick<BlindWrites, "putText">,
+  runId: string,
+  index: number,
+  attempt: Omit<BatchAttempt, "at">,
+  now: Date,
+  log: (event: string, fields: Record<string, unknown>) => void,
+): Promise<void> {
+  try {
+    const record = batchAttemptSchema.parse({ ...attempt, at: now.toISOString() });
+    await store.putText(
+      runKeys(runId).batchAttempt(index, attempt.position),
+      JSON.stringify(record),
+    );
+  } catch (error) {
+    log("batch attempt not recorded", {
+      runId,
+      index,
+      position: attempt.position,
+      error: error instanceof Error ? error.name : "error",
+    });
+  }
+}
+
+/**
+ * Takes one of a PR author's token slots for a batch, and hands their token to that batch's task
+ * alone. The person's secret (`lgtmoose/person/<user id>`) is described first: when there's none,
+ * or it's being deleted, the batch uses the provider chain (`{ none }`), as for a PR without a
+ * token. A slot is taken as for a provider (`acquireLease`); taking over a stale lease deletes its
+ * holder's handoff. Then the token is read, sealed with a fresh key (`sealHandoff`) and written to
+ * the batch's handoff object; the key is returned for the task's overrides. All slots busy:
+ * `CredentialBusyError`. The token is never returned, logged or put in the state machine.
+ */
+export async function acquirePersonLease(
+  deps: BrokerDeps,
+  event: AcquirePersonEvent,
+): Promise<PersonLeaseResult> {
+  const { userId, runId, index, executionArn } = acquirePersonEventSchema.parse(event);
+  const personal = personalOf(deps);
+  const blind = blindOf(deps);
+  const secretId = SECRET_NAMES.person(userId);
+  const fields = { credential: "person", userId, runId, index };
+  let state: Awaited<ReturnType<CredentialSecrets["describe"]>>;
+  try {
+    state = await deps.secrets.describe(secretId);
+  } catch (error) {
+    const reason = `its secret couldn't be described (${error instanceof Error ? error.name : "error"})`;
+    deps.audit("personal credential not used", { ...fields, reason });
+    return { none: reason };
+  }
+  if (!state.exists || state.currentVersion === undefined) {
+    deps.audit("personal credential not used", { ...fields, reason: "none stored" });
+    return { none: "none stored" };
+  }
+  if (state.deleting) {
+    deps.audit("personal credential not used", { ...fields, reason: "being deleted" });
+    return { none: "being deleted" };
+  }
+  if (
+    state.currentSince !== undefined &&
+    deps.now() - state.currentSince.getTime() >= OAUTH_TOKEN_WARN_AFTER_MS
+  ) {
+    // Still used: it may have days left. Flagged for this person only.
+    personal.problem(userId, "their Claude token was stored nearly a year ago and expires soon");
+  }
+
+  const now = deps.now();
+  const lease: Lease = {
+    holder: deps.newToken(),
+    runId,
+    index,
+    executionArn,
+    versionId: state.currentVersion,
+    takenAt: now,
+    expiresAt: now + deps.leaseTtlMs,
+  };
+  const body = JSON.stringify(lease);
+  const limit = personal.limit;
+  const first = Math.floor(deps.random() * limit) % limit;
+  const slots = Array.from({ length: limit }, (_, i) => (first + i) % limit);
+  let slot: number | undefined;
+  let etag: string | undefined;
+  let previous: Lease | undefined;
+  for (const candidate of slots) {
+    etag = await deps.store.createText(personLeaseKey(userId, candidate), body);
+    if (etag !== undefined) {
+      slot = candidate;
+      break;
+    }
+  }
+  if (slot === undefined) {
+    for (const candidate of slots) {
+      const key = personLeaseKey(userId, candidate);
+      const current = await deps.store.getTagged(key);
+      if (current === undefined) {
+        etag = await deps.store.createText(key, body);
+        if (etag !== undefined) {
+          slot = candidate;
+          break;
+        }
+        continue;
+      }
+      const held = parseLease(current.text);
+      const done =
+        held === undefined ||
+        held.expiresAt <= deps.now() ||
+        (held.runId === runId && held.index === index) ||
+        !(await deps.executionRunning(held.executionArn));
+      if (!done) continue;
+      etag = await deps.store.replaceText(key, body, current.etag);
+      if (etag === undefined) continue;
+      slot = candidate;
+      previous = held;
+      break;
+    }
+  }
+  if (slot === undefined || etag === undefined) {
+    throw new CredentialBusyError(`person ${userId}`, limit);
+  }
+  // A stale holder's handoff goes with its lease (if its task never read it). Its own batch's is
+  // replaced just below.
+  if (previous !== undefined && !(previous.runId === runId && previous.index === index)) {
+    await blind.delete(handoffKey(previous.runId, previous.index));
+    deps.audit("credential handoff deleted: its lease expired or was taken over", {
+      credential: "person",
+      userId,
+      runId: previous.runId,
+      index: previous.index,
+    });
+  }
+
+  let token: string;
+  try {
+    token = (await deps.secrets.read(secretId)).trim();
+  } catch (error) {
+    await deps.store.deleteIfMatch(personLeaseKey(userId, slot), etag);
+    const reason = `its secret couldn't be read (${error instanceof Error ? error.name : "error"})`;
+    deps.audit("personal credential not used", { ...fields, reason });
+    return { none: reason };
+  }
+  if (!isClaudeOauthToken(token)) {
+    await deps.store.deleteIfMatch(personLeaseKey(userId, slot), etag);
+    personal.problem(userId, "their stored value isn't a Claude token from claude setup-token");
+    deps.audit("personal credential not used", { ...fields, reason: "not a Claude token" });
+    return { none: "not a Claude token" };
+  }
+  const key = newHandoffKey();
+  await blind.putText(handoffKey(runId, index), sealHandoff(token, key, { runId, index }));
+  deps.audit(
+    previous === undefined
+      ? "personal credential lease taken"
+      : "personal credential lease taken over",
+    {
+      ...fields,
+      slot,
+      versionId: lease.versionId,
+      executionArn,
+      ...(previous === undefined
+        ? {}
+        : { previousRunId: previous.runId, previousIndex: previous.index }),
+    },
+  );
+  return { slot, holder: lease.holder, handoffKey: key };
+}
+
+/**
+ * Gives a person's slot back after its batch's task, whatever the task did. The handoff object
+ * is deleted if the task left it (it deletes it as soon as it reads it). The batch's output says
+ * whether to go on to the provider chain (`attemptOutcome`): a plan limit, a rate limit or an
+ * auth refusal does, as does no usable output. A refusal for auth is flagged for this person
+ * only. The attempt is recorded as the batch's position 0, by the person's user ID.
+ */
+export async function releasePersonLease(
+  deps: BrokerDeps,
+  event: ReleasePersonEvent,
+  output: string | undefined,
+): Promise<{ fallback: boolean; reason: string }> {
+  const { userId, runId, index, lease, failed } = releasePersonEventSchema.parse(event);
+  const personal = personalOf(deps);
+  const key = personLeaseKey(userId, lease.slot);
+  const current = await deps.store.getTagged(key);
+  const held = current === undefined ? undefined : parseLease(current.text);
+  const ours =
+    held !== undefined &&
+    held.holder === lease.holder &&
+    held.runId === runId &&
+    held.index === index;
+  const blind = blindOf(deps);
+  // Gone already when the task read it; deleted here whatever happened.
+  await blind.delete(handoffKey(runId, index));
+  const versionId = ours ? held.versionId : undefined;
+  const result =
+    failed === true
+      ? { fallback: true, outcome: "fell_back" as const, reason: "attempt failed" }
+      : attemptOutcome(output, true);
+  if (failed !== true && authFailed(output)) {
+    personal.problem(userId, "a review run on their token was refused for auth");
+  }
+  await recordAttempt(
+    blind,
+    runId,
+    index,
+    {
+      position: 0,
+      credential: { kind: "person", userId, ...(versionId === undefined ? {} : { versionId }) },
+      outcome: result.outcome,
+      reason: result.reason,
+    },
+    new Date(deps.now()),
+    (event, fields) => deps.audit(event, fields),
+  );
+  if (ours && current !== undefined) await deps.store.deleteIfMatch(key, current.etag);
+  deps.audit("personal credential lease given back", {
+    credential: "person",
+    userId,
+    runId,
+    index,
+    slot: lease.slot,
+    held: ours,
+    ...(versionId === undefined ? {} : { versionId }),
+    outcome: result.outcome,
+    reason: result.reason,
+  });
+  return { fallback: result.fallback, reason: result.reason };
+}
+
+/**
+ * A batch that never got a slot on its author's token (every one stayed busy): recorded as
+ * falling back, so the run's record says why the provider chain reviewed it.
+ */
+export async function skipPerson(deps: BrokerDeps, event: SkipPersonEvent): Promise<void> {
+  const { userId, runId, index, reason } = skipPersonEventSchema.parse(event);
+  await recordAttempt(
+    blindOf(deps),
+    runId,
+    index,
+    { position: 0, credential: { kind: "person", userId }, outcome: "fell_back", reason },
+    new Date(deps.now()),
+    (event, fields) => deps.audit(event, fields),
+  );
+  deps.audit("personal credential not used", {
+    credential: "person",
+    userId,
+    runId,
+    index,
+    reason,
+  });
 }

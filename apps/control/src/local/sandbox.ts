@@ -1,9 +1,18 @@
 import { randomBytes } from "node:crypto";
-import { runKeys, wantsFallback } from "@lgtmoose/pipeline";
+import {
+  attemptOutcome,
+  handoffKey as handoffKeyOf,
+  runKeys,
+  type BatchAttempt,
+} from "@lgtmoose/pipeline";
 import {
   acquireLease,
+  acquirePersonLease,
   CredentialBusyError,
+  recordAttempt,
   releaseLease,
+  releasePersonLease,
+  skipPerson,
   type BrokerDeps,
   type CredentialSecrets,
   type HeldLease,
@@ -101,6 +110,12 @@ export interface DockerBatchDeps {
   cpus: number;
   /** How long a batch waits for a credential slot before it gives up on that provider. */
   leaseWaitMs: number;
+  /**
+   * PR authors' own Claude tokens (NIC-1230), from the secrets directory
+   * (`lgtmoose__person__<id>`): the models they run, and how long a batch waits for a slot on one
+   * before it uses the providers. The broker's `personal` holds the slots per person.
+   */
+  personal?: { model: string; fastModel: string; leaseWaitMs: number };
   sleep(ms: number): Promise<void>;
   log(message: string, fields?: Record<string, unknown>): void;
 }
@@ -131,21 +146,44 @@ async function holdLease(
   }
 }
 
-/** Runs one attempt's container and copies back what it wrote. Returns the batch output. */
+/** The sandbox that runs a PR author's own token: claude-code, its token from the handoff. */
+function personSandbox(personal: NonNullable<DockerBatchDeps["personal"]>): SandboxProvider {
+  return {
+    id: "person",
+    harness: "claude-code",
+    auth: "oauth-token",
+    model: personal.model,
+    fastModel: personal.fastModel,
+  };
+}
+
+/**
+ * Runs one attempt's container and copies back what it wrote. Returns the batch output. With
+ * `handoffKey`, the container runs a PR author's own token (NIC-1230): the sealed handoff the
+ * broker wrote is copied in with the batch's other objects, and the key goes in its environment.
+ * The token itself is never in the container's environment, so `docker inspect` doesn't show it.
+ */
 async function runContainer(
   deps: DockerBatchDeps,
   provider: SandboxProvider,
   batch: { runId: string; index: number },
+  handoffKey?: string,
 ): Promise<string | undefined> {
   const keys = runKeys(batch.runId);
   const refresh = provider.auth === "chatgpt-login" && provider.credential !== undefined;
+  const personal = handoffKey !== undefined;
   // The URL set, as on AWS, with local URLs: each names one object of this batch only.
   const presigned = await presignBatch(
     {
       presign: async (_method, key) => `${LOCAL_BATCH_ORIGIN}/${localName(key)}`,
       putText: (key, body) => deps.store.putText(key, body),
     },
-    { runId: batch.runId, index: batch.index, ...(refresh ? { credentialRefresh: true } : {}) },
+    {
+      runId: batch.runId,
+      index: batch.index,
+      ...(refresh ? { credentialRefresh: true } : {}),
+      ...(personal ? { handoff: true } : {}),
+    },
     0,
   );
   const urlsKey = keys.batchUrls(batch.index);
@@ -153,7 +191,12 @@ async function runContainer(
     transcripts?: Record<string, string>;
   };
   const inbound: [string, Buffer][] = [];
-  for (const key of [urlsKey, keys.batchInput(batch.index), keys.checkout]) {
+  for (const key of [
+    urlsKey,
+    keys.batchInput(batch.index),
+    keys.checkout,
+    ...(personal ? [handoffKeyOf(batch.runId, batch.index)] : []),
+  ]) {
     const object = await deps.store.getObject(key);
     if (object === undefined) throw new Error(`The batch's ${key} isn't in the artifact store.`);
     inbound.push([key, object.body]);
@@ -165,7 +208,7 @@ async function runContainer(
   ]);
 
   const credential =
-    provider.credential === undefined
+    provider.credential === undefined || personal
       ? undefined
       : await deps.secrets.read(provider.credential.secretId);
   const id = await deps.docker.createSandbox({
@@ -197,6 +240,9 @@ async function runContainer(
       HTTPS_PROXY: deps.proxyUrl,
       HOME: "/tmp",
       ...(credential === undefined ? {} : { LGTMOOSE_PROVIDER_CREDENTIAL: credential }),
+      ...(handoffKey === undefined
+        ? {}
+        : { LGTMOOSE_CREDENTIAL_SOURCE: "handoff", LGTMOOSE_HANDOFF_KEY: handoffKey }),
     },
   });
   try {
@@ -259,16 +305,52 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
       ),
     ),
   };
+  const record = (
+    batch: { runId: string; index: number },
+    attempt: Omit<BatchAttempt, "at">,
+  ): Promise<void> =>
+    recordAttempt(
+      { putText: (key, body) => deps.store.putText(key, body) },
+      batch.runId,
+      batch.index,
+      attempt,
+      new Date(),
+      (event, fields) => deps.log(event, fields),
+    );
   return async (batch) => {
+    // A PR author's own token first (NIC-1230), when the run names them and it's on.
+    if (
+      batch.person !== undefined &&
+      deps.personal !== undefined &&
+      broker.personal !== undefined
+    ) {
+      const done = await personAttempt(deps, broker, deps.personal, {
+        ...batch,
+        person: batch.person,
+      });
+      if (done !== "fall back") return;
+    }
     for (const [position, provider] of deps.providers.entries()) {
       const last = position === deps.providers.length - 1;
       const fields = { runId: batch.runId, index: batch.index, providerId: provider.id };
+      const recordProvider = (outcome: BatchAttempt["outcome"], reason: string) =>
+        record(batch, {
+          position: position + 1,
+          credential: { kind: "provider", providerId: provider.id },
+          outcome,
+          reason,
+        });
       let lease: HeldLease | undefined;
       if (provider.credential !== undefined) {
-        const held = await holdLease(deps, broker, provider, batch);
+        const held = await holdLease(deps, broker, provider, {
+          runId: batch.runId,
+          index: batch.index,
+          executionArn: batch.executionArn,
+        });
         if (held === "stopped") return;
         if (held === "busy") {
           deps.log("no credential slot came free; trying the next provider", fields);
+          await recordProvider(last ? "failed" : "fell_back", "busy");
           if (last) throw new Error(`No credential slot for ${provider.id}.`);
           continue;
         }
@@ -305,15 +387,91 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
           ...fields,
           error: failed instanceof Error ? failed.message : "unknown error",
         });
+        await recordProvider(last ? "failed" : "fell_back", "attempt failed");
         if (last) throw failed;
         continue;
       }
-      const { fallback, reason } = wantsFallback(output);
+      const { fallback, outcome, reason } = attemptOutcome(output, !last);
       deps.log(fallback ? "batch falls back to the next provider" : "batch done on this provider", {
         ...fields,
         reason,
       });
-      if (!fallback || last) return;
+      await recordProvider(outcome, reason);
+      if (!fallback) return;
     }
   };
+}
+
+/** How long the compose runner waits between asks for a slot on a person's token. */
+const PERSON_LEASE_POLL_MS = 20_000;
+
+/**
+ * One batch on its PR author's own token (NIC-1230), as the state machine's personal attempt on
+ * AWS: the broker takes a lease and seals the token into the batch's handoff (or says there's
+ * none), the container reads and deletes it, and release says whether to fall back. A slot that
+ * stays busy past `leaseWaitMs` is recorded and the providers take over. A container that fails
+ * falls back too (its lease is given back first).
+ */
+async function personAttempt(
+  deps: DockerBatchDeps,
+  broker: BrokerDeps,
+  personal: NonNullable<DockerBatchDeps["personal"]>,
+  batch: { runId: string; index: number; executionArn: string; person: { userId: number } },
+): Promise<"done" | "fall back"> {
+  const ref = { userId: batch.person.userId, runId: batch.runId, index: batch.index };
+  const started = Date.now();
+  let lease: Awaited<ReturnType<typeof acquirePersonLease>> | undefined;
+  for (;;) {
+    try {
+      lease = await acquirePersonLease(broker, {
+        action: "acquire-person",
+        ...ref,
+        executionArn: batch.executionArn,
+      });
+      break;
+    } catch (error) {
+      if (!(error instanceof CredentialBusyError)) {
+        deps.log("personal token not used", {
+          ...ref,
+          error: error instanceof Error ? error.message : "unknown error",
+        });
+        return "fall back";
+      }
+    }
+    if (!(await broker.executionRunning(batch.executionArn))) return "done";
+    if (Date.now() - started >= personal.leaseWaitMs) {
+      await skipPerson(broker, { action: "skip-person", ...ref, reason: "busy" });
+      return "fall back";
+    }
+    await deps.sleep(PERSON_LEASE_POLL_MS);
+  }
+  if ("none" in lease) return "fall back";
+  const held = { slot: lease.slot, holder: lease.holder };
+  let output: string | undefined;
+  let failed = false;
+  try {
+    output = await runContainer(deps, personSandbox(personal), batch, lease.handoffKey);
+  } catch (error) {
+    failed = true;
+    deps.log("sandbox attempt failed", {
+      ...ref,
+      credential: "person",
+      error: error instanceof Error ? error.message : "unknown error",
+    });
+  }
+  try {
+    const { fallback } = await releasePersonLease(
+      broker,
+      { action: "release-person", ...ref, lease: held, ...(failed ? { failed: true } : {}) },
+      output,
+    );
+    return fallback ? "fall back" : "done";
+  } catch (error) {
+    deps.log("personal credential lease not given back", {
+      ...ref,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    // Unknown: the providers review it rather than leave the batch without one.
+    return "fall back";
+  }
 }

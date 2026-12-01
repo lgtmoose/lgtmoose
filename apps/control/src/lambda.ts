@@ -1,4 +1,9 @@
-import { PutObjectCommand, GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  PutObjectCommand,
+  GetObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import {
@@ -109,6 +114,16 @@ export async function handler(
   const session = wholeSeconds("LGTMOOSE_PRESIGNER_SESSION_SECONDS");
   const credentials = await presignerCredentials(roleArn, session, ttl);
   const client = new S3Client({ credentials });
+  const putText = async (key: string, body: string) => {
+    await client.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        Body: body,
+        ContentType: "application/json",
+      }),
+    );
+  };
   if ("action" in event) {
     return checkOutcome(
       {
@@ -117,10 +132,16 @@ export async function handler(
             const reply = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
             return await reply.Body?.transformToString("utf8");
           } catch (error) {
-            if (isMissing(error)) return undefined;
+            // The presigner role may read every run object but can't list the bucket, so S3
+            // answers a missing one (an attempt that wrote no output) with AccessDenied.
+            if (isMissing(error) || (error instanceof Error && error.name === "AccessDenied")) {
+              return undefined;
+            }
             throw error;
           }
         },
+        // The attempt's record (NIC-1230), under runs/ like everything it writes.
+        putText,
         log: (message, fields) => {
           process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
         },
@@ -130,24 +151,17 @@ export async function handler(
   }
   return presignBatch(
     {
-      presign: (method, key, expiresIn) =>
-        getSignedUrl(
-          client,
-          method === "GET"
-            ? new GetObjectCommand({ Bucket: bucket, Key: key })
-            : new PutObjectCommand({ Bucket: bucket, Key: key }),
-          { expiresIn },
-        ),
-      putText: async (key, body) => {
-        await client.send(
-          new PutObjectCommand({
-            Bucket: bucket,
-            Key: key,
-            Body: body,
-            ContentType: "application/json",
-          }),
-        );
+      presign: (method, key, expiresIn) => {
+        const input = { Bucket: bucket, Key: key };
+        const command = {
+          GET: () => new GetObjectCommand(input),
+          PUT: () => new PutObjectCommand(input),
+          // A PR author's sealed token, which its task deletes once read (NIC-1230).
+          DELETE: () => new DeleteObjectCommand(input),
+        }[method]();
+        return getSignedUrl(client, command, { expiresIn });
       },
+      putText,
     },
     event,
     ttl,

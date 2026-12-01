@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { PROVIDER_SECRET_PREFIX, SECRET_NAMES, providerNeedsSecret } from "./secrets.js";
+import {
+  PERSON_CREDENTIAL_TAGS,
+  PERSON_SECRET_PREFIX,
+  PROVIDER_SECRET_PREFIX,
+  SECRET_NAMES,
+  isClaudeOauthToken,
+  personCooldownKey,
+  providerNeedsSecret,
+} from "./secrets.js";
 
 describe("secrets", () => {
   it("names provider secrets by provider id", () => {
@@ -15,5 +23,31 @@ describe("secrets", () => {
     expect(providerNeedsSecret({ auth: "bedrock" })).toBe(false);
     expect(providerNeedsSecret({ auth: "oauth-token" })).toBe(true);
     expect(providerNeedsSecret({ auth: "api-key" })).toBe(true);
+  });
+
+  it("keys a person's own token by numeric GitHub user ID, never anything else (NIC-1230)", () => {
+    expect(SECRET_NAMES.person(583231)).toBe("lgtmoose/person/583231");
+    expect(SECRET_NAMES.person(583231).startsWith(PERSON_SECRET_PREFIX)).toBe(true);
+    // Apart from every provider's, whatever a provider is called.
+    expect(PERSON_SECRET_PREFIX.startsWith(PROVIDER_SECRET_PREFIX)).toBe(false);
+    for (const bad of [0, -1, 1.5, Number.NaN, 2 ** 60]) {
+      expect(() => SECRET_NAMES.person(bad)).toThrow();
+    }
+    expect(personCooldownKey(7)).toBe("person:7");
+    expect(Object.values(PERSON_CREDENTIAL_TAGS)).toEqual([
+      "app",
+      "lgtmoose:kind",
+      "lgtmoose:person",
+      "lgtmoose:login",
+      "lgtmoose:harness",
+      "lgtmoose:auth",
+    ]);
+  });
+
+  it("knows a Claude setup-token token from anything else", () => {
+    expect(isClaudeOauthToken(" sk-ant-oat01-abcdefghijklmnop ")).toBe(true);
+    for (const bad of ["sk-ant-api03-abcdefghijklmnop", "sk-ant-oat01-abc def ghi jkl", "", "x"]) {
+      expect(isClaudeOauthToken(bad)).toBe(false);
+    }
   });
 });

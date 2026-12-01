@@ -210,6 +210,13 @@ describe("DataStack", () => {
         LifecycleConfiguration: {
           Rules: [
             Match.objectLike({ ExpirationInDays: ARTIFACT_RETENTION_DAYS, Status: "Enabled" }),
+            // PR authors' sealed tokens (NIC-1230) that nobody deleted go after a day.
+            Match.objectLike({
+              Id: "CredentialHandoffs",
+              Prefix: "credentials/handoffs/",
+              ExpirationInDays: 1,
+              Status: "Enabled",
+            }),
           ],
         },
       }),

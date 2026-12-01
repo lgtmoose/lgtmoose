@@ -5,15 +5,21 @@ import { SFNClient } from "@aws-sdk/client-sfn";
 import { runKeys } from "@lgtmoose/pipeline";
 import {
   acquireLease,
+  acquirePersonLease,
   brokerEventSchema,
   releaseLease,
+  releasePersonLease,
+  skipPerson,
   type BrokerDeps,
   type HeldLease,
+  type PersonLeaseResult,
 } from "./credentials.js";
 import {
   credentialsFromEnv,
   executionRunning,
   logLine,
+  personalLimitFromEnv,
+  reportPersonProblem,
   reportProblem,
   secretsManagerCredentials,
 } from "./credentials-aws.js";
@@ -30,6 +36,7 @@ function deps(): BrokerDeps {
   if (!Number.isSafeInteger(ttl) || ttl <= 0) {
     throw new Error("LGTMOOSE_LEASE_TTL_SECONDS must be a whole number of seconds.");
   }
+  const personalLimit = personalLimitFromEnv(process.env);
   return {
     store: s3ArtifactStore(s3, bucket),
     secrets: secretsManagerCredentials(secrets),
@@ -41,19 +48,52 @@ function deps(): BrokerDeps {
     random: Math.random,
     audit: (event, fields) => logLine(event, { audit: true, ...fields }),
     problem: reportProblem,
+    ...(personalLimit === undefined
+      ? {}
+      : { personal: { limit: personalLimit, problem: reportPersonProblem } }),
   };
 }
 
 /**
  * The credential broker Lambda, called by the review state machine around each sandbox task:
  * `acquire` before it (a lease, or `Lgtmoose.CredentialBusy` to wait), `release` after it,
- * whether it worked or not. See credentials.ts.
+ * whether it worked or not. For a PR author's own token (NIC-1230): `acquire-person` (a lease and
+ * the handoff's key, or `none`), `release-person` (whether to fall back to the provider chain)
+ * and `skip-person` (no slot came free). See credentials.ts.
  */
-export async function handler(event: unknown): Promise<HeldLease | { released: true }> {
+export async function handler(
+  event: unknown,
+): Promise<
+  HeldLease | PersonLeaseResult | { released: true } | { fallback: boolean; reason: string }
+> {
   const parsed = brokerEventSchema.parse(event);
   const broker = deps();
-  if (parsed.action === "acquire") return acquireLease(broker, parsed);
-  const output = await broker.store.getTagged(runKeys(parsed.runId).batchOutput(parsed.index));
-  await releaseLease(broker, parsed, output?.text);
-  return { released: true };
+  switch (parsed.action) {
+    case "acquire":
+      return acquireLease(broker, parsed);
+    case "acquire-person":
+      return acquirePersonLease(broker, parsed);
+    case "skip-person":
+      await skipPerson(broker, parsed);
+      return { released: true };
+    case "release-person": {
+      // A failed attempt left nothing to judge. Otherwise a missing output reads as S3's
+      // AccessDenied here (no s3:ListBucket): no output, which falls back.
+      let output: string | undefined;
+      if (parsed.failed !== true) {
+        try {
+          output = (await broker.store.getTagged(runKeys(parsed.runId).batchOutput(parsed.index)))
+            ?.text;
+        } catch (error) {
+          if (!(error instanceof Error && error.name === "AccessDenied")) throw error;
+        }
+      }
+      return releasePersonLease(broker, parsed, output);
+    }
+    case "release": {
+      const output = await broker.store.getTagged(runKeys(parsed.runId).batchOutput(parsed.index));
+      await releaseLease(broker, parsed, output?.text);
+      return { released: true };
+    }
+  }
 }

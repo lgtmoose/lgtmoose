@@ -43,6 +43,7 @@ import {
 } from "@lgtmoose/config";
 import { lgtmooseFunction } from "./lambda.js";
 import { POSTGRES_PORT, type Profile } from "./network-stack.js";
+import { HANDOFF_PREFIX } from "./review-workflow.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 export const MIGRATIONS_DIR = join(REPO_ROOT, "packages/db/migrations");
@@ -203,6 +204,9 @@ export class DataStack extends Stack {
           expiration: Duration.days(ARTIFACT_RETENTION_DAYS),
           abortIncompleteMultipartUploadAfter: Duration.days(1),
         },
+        // A PR author's sealed token (NIC-1230) is deleted when its task reads it and when its
+        // lease ends; this is the backstop for one nobody deleted (S3's shortest expiry).
+        { id: "CredentialHandoffs", prefix: HANDOFF_PREFIX, expiration: Duration.days(1) },
       ],
       removalPolicy: purge ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN,
       // CloudFormation can't delete a bucket with objects in it.

@@ -29,6 +29,12 @@ export interface SandboxEnv {
   thinkingTokens?: number;
   /** `LGTMOOSE_FAST_THINKING_TOKENS`: the fast tier's thinking cap. Undefined when unset. */
   fastThinkingTokens?: number;
+  /**
+   * `LGTMOOSE_CREDENTIAL_SOURCE`: `handoff` on the task definition for PR authors' own tokens
+   * (NIC-1230), whose credential comes from the batch's sealed handoff, never the environment.
+   * Undefined: the provider's credential, from `LGTMOOSE_PROVIDER_CREDENTIAL`.
+   */
+  credentialSource?: "handoff";
 }
 
 /** `LGTMOOSE_MODEL`'s value for the harness's default model. */
@@ -41,7 +47,10 @@ const VARIABLES = {
   auth: "LGTMOOSE_AUTH",
   batchUrls: "LGTMOOSE_BATCH_URLS",
 } as const satisfies Record<
-  Exclude<keyof SandboxEnv, "model" | "fastModel" | "thinkingTokens" | "fastThinkingTokens">,
+  Exclude<
+    keyof SandboxEnv,
+    "model" | "fastModel" | "thinkingTokens" | "fastThinkingTokens" | "credentialSource"
+  >,
   string
 >;
 
@@ -74,5 +83,8 @@ export function readSandboxEnv(
       : { fastModel: fastModel === DEFAULT_MODEL ? "" : fastModel }),
     ...(thinkingTokens === undefined ? {} : { thinkingTokens }),
     ...(fastThinkingTokens === undefined ? {} : { fastThinkingTokens }),
+    ...(env.LGTMOOSE_CREDENTIAL_SOURCE?.trim() === "handoff"
+      ? { credentialSource: "handoff" as const }
+      : {}),
   };
 }

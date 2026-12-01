@@ -57,6 +57,12 @@ export {
   FALLBACK_ERROR_KINDS,
   TRANSCRIPT_ATTEMPTS,
   assertRunId,
+  MAX_ATTEMPT_POSITION,
+  attemptOutcome,
+  batchAttemptSchema,
+  parseAttempt,
+  readAttempts,
+  type BatchAttempt,
   batchInputSchema,
   batchOutputSchema,
   batchRunId,
@@ -69,6 +75,7 @@ export {
   type BatchOutput,
   type BatchUrls,
 } from "./workflow.js";
+export { HANDOFF_PREFIX, handoffKey, newHandoffKey, openHandoff, sealHandoff } from "./handoff.js";
 export { FileTranscriptStore } from "./transcripts.js";
 export {
   INJECTION_CATEGORY,

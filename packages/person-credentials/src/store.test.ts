@@ -1,0 +1,187 @@
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  PERSON_RECOVERY_DAYS,
+  checkPersonToken,
+  normalizePersonToken,
+  personSecretFile,
+  personalTokenWarning,
+  secretsDirPersonStore,
+  secretsManagerPersonStore,
+  type PersonSecretsSender,
+} from "./index.js";
+
+const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
+
+function named(name: string, message = name): Error {
+  return Object.assign(new Error(message), { name });
+}
+
+/** A fake Secrets Manager that records each command's name and input. */
+function sender(answers: Record<string, unknown> = {}) {
+  const sent: { command: string; input: Record<string, unknown> }[] = [];
+  const client: PersonSecretsSender = {
+    async send(command) {
+      const name = command.constructor.name;
+      sent.push({ command: name, input: command.input as unknown as Record<string, unknown> });
+      const answer = answers[name];
+      if (answer instanceof Error) throw answer;
+      return (answer ?? {}) as never;
+    },
+  };
+  return { client, sent };
+}
+
+describe("checking a person's token", () => {
+  it("takes only a Claude setup-token token, trimmed, and never quotes what it refuses", () => {
+    expect(normalizePersonToken(`  ${TOKEN}\n`)).toBe(TOKEN);
+    for (const bad of [
+      "",
+      "sk-ant-api03-SECRET-KEY-abcdef",
+      "sk-ant-oat01-a b c d e f",
+      "hunter2",
+    ]) {
+      const check = checkPersonToken(bad);
+      expect(check).not.toBe(true);
+      if (bad !== "") expect(String(check)).not.toContain(bad);
+      expect(() => normalizePersonToken(bad)).toThrow();
+    }
+  });
+
+  it("warns with the vendor terms and says it's for the person's own pull requests", () => {
+    const warning = personalTokenWarning("lgtmoose");
+    expect(warning).toContain("subscription plan");
+    expect(warning).toContain("consumer terms");
+    expect(warning).toContain("pull requests you open");
+    expect(warning).toContain("docs/providers.md");
+  });
+});
+
+describe("secretsManagerPersonStore", () => {
+  it("creates lgtmoose/person/<id>, tagged with who and what, and never anyone else's", async () => {
+    const { client, sent } = sender();
+    expect(await secretsManagerPersonStore(client).store(42, "dev", `${TOKEN}\n`)).toEqual({
+      outcome: "created",
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.command).toBe("CreateSecretCommand");
+    expect(sent[0]?.input).toMatchObject({
+      Name: "lgtmoose/person/42",
+      SecretString: TOKEN,
+      Tags: [
+        { Key: "app", Value: "lgtmoose" },
+        { Key: "lgtmoose:kind", Value: "person-credential" },
+        { Key: "lgtmoose:person", Value: "42" },
+        { Key: "lgtmoose:login", Value: "dev" },
+        { Key: "lgtmoose:harness", Value: "claude-code" },
+        { Key: "lgtmoose:auth", Value: "oauth-token" },
+      ],
+    });
+    expect(String(sent[0]?.input.Description)).not.toContain(TOKEN);
+  });
+
+  it("replaces an existing token, retags it, and restores one scheduled for deletion first", async () => {
+    const existing = sender({ CreateSecretCommand: named("ResourceExistsException") });
+    expect(await secretsManagerPersonStore(existing.client).store(42, "renamed", TOKEN)).toEqual({
+      outcome: "updated",
+    });
+    expect(existing.sent.map((s) => s.command)).toEqual([
+      "CreateSecretCommand",
+      "UpdateSecretCommand",
+      "TagResourceCommand",
+    ]);
+    const removed = sender({
+      CreateSecretCommand: named("InvalidRequestException", "It's scheduled for deletion."),
+    });
+    expect(await secretsManagerPersonStore(removed.client).store(42, "dev", TOKEN)).toEqual({
+      outcome: "restored",
+    });
+    expect(removed.sent.map((s) => s.command)).toContain("RestoreSecretCommand");
+  });
+
+  it("refuses a bad token, user ID or login before calling AWS", async () => {
+    const { client, sent } = sender();
+    const store = secretsManagerPersonStore(client);
+    await expect(store.store(42, "dev", "sk-ant-api03-nope-nope-nope")).rejects.toThrow();
+    await expect(store.store(0, "dev", TOKEN)).rejects.toThrow();
+    await expect(store.store(42, "../dev", TOKEN)).rejects.toThrow();
+    expect(sent).toEqual([]);
+  });
+
+  it("removes with a recovery window, and tells missing and already removed apart", async () => {
+    const date = new Date("2026-12-08T00:00:00Z");
+    const removing = sender({ DeleteSecretCommand: { DeletionDate: date } });
+    expect(await secretsManagerPersonStore(removing.client).remove(42)).toEqual({
+      status: "removed",
+      deletionDate: date,
+    });
+    expect(removing.sent[0]?.input).toEqual({
+      SecretId: "lgtmoose/person/42",
+      RecoveryWindowInDays: PERSON_RECOVERY_DAYS,
+    });
+    const missing = sender({ DeleteSecretCommand: named("ResourceNotFoundException") });
+    expect(await secretsManagerPersonStore(missing.client).remove(42)).toEqual({
+      status: "missing",
+    });
+    const again = sender({
+      DeleteSecretCommand: named("InvalidRequestException", "marked for deletion"),
+    });
+    expect(await secretsManagerPersonStore(again.client).remove(42)).toEqual({
+      status: "already-removed",
+    });
+  });
+
+  it("describes when and under which login a token was stored, never its value", async () => {
+    const created = new Date("2026-11-01T00:00:00Z");
+    const { client, sent } = sender({
+      DescribeSecretCommand: {
+        VersionIdsToStages: { v2: ["AWSCURRENT"], v1: ["AWSPREVIOUS"] },
+        Tags: [{ Key: "lgtmoose:login", Value: "dev" }],
+      },
+      ListSecretVersionIdsCommand: {
+        Versions: [
+          { VersionId: "v1", CreatedDate: new Date(0) },
+          { VersionId: "v2", CreatedDate: created },
+        ],
+      },
+    });
+    expect(await secretsManagerPersonStore(client).describe(42)).toEqual({
+      storedAt: created,
+      login: "dev",
+    });
+    expect(sent.map((s) => s.command)).not.toContain("GetSecretValueCommand");
+    const none = sender({ DescribeSecretCommand: named("ResourceNotFoundException") });
+    expect(await secretsManagerPersonStore(none.client).describe(42)).toBeUndefined();
+    const deleting = sender({ DescribeSecretCommand: { DeletedDate: new Date() } });
+    expect(await secretsManagerPersonStore(deleting.client).describe(42)).toBeUndefined();
+  });
+});
+
+describe("secretsDirPersonStore", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "lgtmoose-person-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("keeps the token in lgtmoose__person__<id>, private, and describes it without reading it out", async () => {
+    const store = secretsDirPersonStore(dir);
+    expect(await store.store(42, "dev", `${TOKEN}\n`)).toEqual({ outcome: "created" });
+    const file = personSecretFile(dir, 42);
+    expect(file).toBe(join(dir, "lgtmoose__person__42"));
+    expect(await readFile(file, "utf8")).toBe(TOKEN);
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(await store.store(42, "dev2", TOKEN)).toEqual({ outcome: "updated" });
+    const info = await store.describe(42);
+    expect(info?.login).toBe("dev2");
+    expect(JSON.stringify(info)).not.toContain(TOKEN);
+    expect(await store.describe(43)).toBeUndefined();
+    expect(await store.remove(42)).toEqual({ status: "removed" });
+    expect(await store.remove(42)).toEqual({ status: "missing" });
+    expect(await store.describe(42)).toBeUndefined();
+  });
+});
