@@ -38,6 +38,11 @@ import {
   type DashboardResponse,
 } from "./dashboard-http.js";
 import { decisionReply, type DashboardSession, type DashboardStore } from "./dashboard-store.js";
+import {
+  changeOwnToken,
+  listContributors,
+  type ContributorsDeps,
+} from "./dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
 
@@ -90,6 +95,11 @@ export interface DashboardDeps {
     /** Merged PRs a request reads unless it says otherwise. */
     maxPrs: number;
   };
+  /**
+   * The Contributors page and people's own Claude tokens (NIC-1231). Left out, the page lists no
+   * one and the token form isn't offered.
+   */
+  contributors?: ContributorsDeps;
   now(): Date;
   log(message: string, fields?: Record<string, unknown>): void;
 }
@@ -225,7 +235,8 @@ async function callback(
     });
     if (exchanged === undefined) return signedOut("expired", clear);
     const { token } = exchanged;
-    const user = await deps.github.login(token);
+    // The numeric ID too (NIC-1231): the person's own Claude token is stored under it.
+    const { login: user, id: userId } = await deps.github.identity(token);
     const orgs: string[] = [];
     const ownerOrgs: string[] = [];
     for (const org of deps.allowedOrgs) {
@@ -247,6 +258,7 @@ async function callback(
     const session = randomToken();
     await deps.store.createSession(sha256Hex(session), {
       login: user,
+      userId,
       orgs,
       repos,
       writeRepos,
@@ -620,6 +632,14 @@ export async function handleDashboardRequest(
       return listBootstraps(deps, session);
     case "POST /api/bootstraps":
       return requestBootstrap(deps, session, request.query);
+    case "GET /api/contributors":
+      return listContributors(deps, session);
+    // The person's own Claude token (NIC-1231): stored under the session's user ID, never one
+    // the request names. A POST from the dashboard's own origin, checked above.
+    case "POST /api/me/claude-token":
+      return changeOwnToken(deps, session, "store", request.body);
+    case "POST /api/me/claude-token/remove":
+      return changeOwnToken(deps, session, "remove", request.body);
     case "GET /api/me":
       return json(200, {
         login: session.login,

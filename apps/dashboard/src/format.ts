@@ -10,6 +10,8 @@ export type Route =
   | { page: "usage" }
   | { page: "acceptance" }
   | { page: "bootstrap" }
+  /** Who opened reviewed PRs, and their own Claude tokens (NIC-1231). */
+  | { page: "contributors" }
   | { page: "signed-out"; error: string | undefined };
 
 export type LearningStatus = "pending" | "active" | "retired";
@@ -56,6 +58,8 @@ export function parseRoute(hash: string): Route {
       return { page: "acceptance" };
     case "/bootstrap":
       return { page: "bootstrap" };
+    case "/contributors":
+      return { page: "contributors" };
     case "/signed-out":
       return { page: "signed-out", error: params.get("error") ?? undefined };
     default:
@@ -66,7 +70,12 @@ export function parseRoute(hash: string): Route {
 export function routeHash(route: Route): string {
   if (route.page === "repos") return "#/";
   if (route.page === "signed-out") return "#/signed-out";
-  if (route.page === "usage" || route.page === "acceptance" || route.page === "bootstrap") {
+  if (
+    route.page === "usage" ||
+    route.page === "acceptance" ||
+    route.page === "bootstrap" ||
+    route.page === "contributors"
+  ) {
     return `#/${route.page}`;
   }
   if (route.page === "learnings") {
@@ -135,6 +144,51 @@ export function answerRefusal(status: number, error: string | undefined): string
     default:
       return `The dashboard API answered ${status}${said}.`;
   }
+}
+
+/** Why the API refused to store or remove your Claude token, in words for the page (NIC-1231). */
+export function tokenRefusal(status: number, error: string | undefined): string {
+  switch (error) {
+    case "confirm-terms":
+      return "Confirm that you've read the warning first.";
+    case "not-a-claude-token":
+      return "That isn't a Claude token. Run claude setup-token and paste the token it prints (it starts with sk-ant-oat).";
+    case "sign-in-again":
+      return "Sign out and in again first: this session doesn't know your GitHub user ID.";
+    case "store-failed":
+      return "The token couldn't be saved or removed just now. Try again in a moment.";
+    default:
+      return `The dashboard API answered ${status}.`;
+  }
+}
+
+/** How the last use of a person's token went (NIC-1231), in words for the page. */
+export function lastUseLabel(
+  lastUse: { outcome: string; fellBackTo?: string | undefined } | undefined,
+): string {
+  if (lastUse === undefined) return "—";
+  const fell = lastUse.fellBackTo === undefined ? "" : `, fell back to ${lastUse.fellBackTo}`;
+  switch (lastUse.outcome) {
+    case "ok":
+      return "OK";
+    case "refused":
+      return `Refused${fell}`;
+    case "limit":
+      return `Hit a plan limit${fell}`;
+    case "fell-back":
+      return `Fell back${fell === "" ? "" : ` to ${lastUse.fellBackTo}`}`;
+    default:
+      return lastUse.outcome;
+  }
+}
+
+/** When a token expires, and a warning once it's within a month or so of it (NIC-1231). */
+export function expiryLabel(expiresAt: string | undefined, expiry: string | undefined): string {
+  if (expiresAt === undefined) return "—";
+  const date = when(expiresAt);
+  if (expiry === "expired") return `Expired ${date}: store a new one`;
+  if (expiry === "soon") return `${date}: expires soon, store a new one`;
+  return date;
 }
 
 /** What the sign-in page says for the API's error codes; unknown codes get a generic line. */

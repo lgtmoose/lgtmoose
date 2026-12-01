@@ -16,7 +16,10 @@ import {
   count,
   declineReasonProblem,
   duration,
+  expiryLabel,
   findingsQuery,
+  lastUseLabel,
+  tokenRefusal,
   learningRefusal,
   money,
   percent,
@@ -187,6 +190,40 @@ describe("labels", () => {
     expect(pullRequestUrl("acme/api", 3)).toBe("https://github.com/acme/api/pull/3");
     expect(pullRequestUrl('acme/api"><x', 3)).toBeUndefined();
     expect(pullRequestUrl("acme/api", -1)).toBeUndefined();
+  });
+});
+
+describe("the Contributors page (NIC-1231)", () => {
+  it("has its own route", () => {
+    expect(parseRoute("#/contributors")).toEqual({ page: "contributors" });
+    expect(routeHash({ page: "contributors" })).toBe("#/contributors");
+  });
+
+  it("says how a token's last use went", () => {
+    expect(lastUseLabel(undefined)).toBe("—");
+    expect(lastUseLabel({ outcome: "ok" })).toBe("OK");
+    expect(lastUseLabel({ outcome: "refused", fellBackTo: "bedrock" })).toBe(
+      "Refused, fell back to bedrock",
+    );
+    expect(lastUseLabel({ outcome: "limit", fellBackTo: "bedrock" })).toBe(
+      "Hit a plan limit, fell back to bedrock",
+    );
+    expect(lastUseLabel({ outcome: "fell-back", fellBackTo: "bedrock" })).toBe(
+      "Fell back to bedrock",
+    );
+  });
+
+  it("flags a token that expires soon or has expired", () => {
+    expect(expiryLabel(undefined, undefined)).toBe("—");
+    expect(expiryLabel("2027-01-01T00:00:00Z", "soon")).toContain("expires soon");
+    expect(expiryLabel("2027-01-01T00:00:00Z", "expired")).toMatch(/^Expired /);
+  });
+
+  it("explains the token form's refusals without repeating what was sent", () => {
+    expect(tokenRefusal(400, "confirm-terms")).toContain("Confirm");
+    expect(tokenRefusal(400, "not-a-claude-token")).toContain("sk-ant-oat");
+    expect(tokenRefusal(409, "sign-in-again")).toContain("Sign out and in again");
+    expect(tokenRefusal(500, undefined)).toBe("The dashboard API answered 500.");
   });
 });
 

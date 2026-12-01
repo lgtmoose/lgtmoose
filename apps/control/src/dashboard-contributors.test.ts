@@ -1,0 +1,441 @@
+import { memoryLearningStore } from "@lgtmoose/learnings";
+import { describe, expect, it } from "vitest";
+import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
+import {
+  lastUseOutcome,
+  redactToken,
+  tokenExpiry,
+  type Contributor,
+  type ContributorStore,
+  type PersonUse,
+} from "./dashboard-contributors.js";
+import type { DashboardGitHub } from "./dashboard-github.js";
+import { SESSION_COOKIE, sha256Hex, type DashboardRequest } from "./dashboard-http.js";
+import type { DashboardSession, DashboardStore } from "./dashboard-store.js";
+import type { PersonCredentialStore } from "./person-credentials-stub.js";
+
+const ORIGIN = "https://d123.cloudfront.net";
+const NOW = new Date("2026-12-01T10:00:00Z");
+const DAY = 24 * 3600 * 1000;
+const TOKEN = `sk-ant-oat01-${"A".repeat(90)}_x-y`;
+
+const ALICE = 101;
+const BOB = 202;
+const CAROL = 303;
+
+/** Who opened a reviewed PR where: acme's repositories and other's. */
+const PEOPLE: Record<string, Contributor[]> = {
+  "acme/api": [
+    { userId: BOB, login: "bob", lastReviewedAt: new Date(NOW.getTime() - DAY) },
+    { userId: ALICE, login: "alice", lastReviewedAt: new Date(NOW.getTime() - 2 * DAY) },
+    { userId: undefined, login: "old-timer", lastReviewedAt: new Date(NOW.getTime() - 90 * DAY) },
+    {
+      userId: 999,
+      login: "dependabot[bot]",
+      lastReviewedAt: new Date(NOW.getTime() - 3 * DAY),
+    },
+  ],
+  "other/app": [{ userId: CAROL, login: "carol", lastReviewedAt: NOW }],
+};
+
+function fakeContributors(): ContributorStore & { asked: string[][] } {
+  const asked: string[][] = [];
+  return {
+    asked,
+    async contributors(repos, limit) {
+      asked.push([...repos]);
+      return repos.flatMap((repo) => PEOPLE[repo] ?? []).slice(0, limit);
+    },
+    async personUse(userIds) {
+      const use = new Map<number, PersonUse>();
+      if (userIds.includes(BOB)) {
+        use.set(BOB, {
+          lastUsedAt: new Date(NOW.getTime() - 3600_000),
+          limitHit: true,
+          fellBackTo: "bedrock",
+          reason: "plan_limit",
+          coolingDownUntil: new Date(NOW.getTime() + 3600_000),
+          coolingDownReason: "plan_limit",
+        });
+      }
+      if (userIds.includes(ALICE)) {
+        use.set(ALICE, {
+          lastUsedAt: new Date(NOW.getTime() - 7200_000),
+          limitHit: false,
+          fellBackTo: undefined,
+          reason: undefined,
+          coolingDownUntil: undefined,
+          coolingDownReason: undefined,
+        });
+      }
+      return use;
+    },
+  };
+}
+
+/** A person credential store in memory, recording every call; it can be told to fail. */
+function fakeCredentials(): PersonCredentialStore & {
+  tokens: Map<number, { login: string; token: string; storedAt: Date }>;
+  calls: string[];
+  fail: Error | undefined;
+} {
+  const tokens = new Map<number, { login: string; token: string; storedAt: Date }>();
+  tokens.set(BOB, { login: "bob", token: "bob-token", storedAt: new Date(NOW.getTime() - 340 * DAY) });
+  const calls: string[] = [];
+  const self = {
+    tokens,
+    calls,
+    fail: undefined as Error | undefined,
+    async store(userId: number, login: string, token: string) {
+      calls.push(`store:${userId}:${login}`);
+      if (self.fail !== undefined) throw self.fail;
+      tokens.set(userId, { login, token, storedAt: NOW });
+    },
+    async remove(userId: number) {
+      calls.push(`remove:${userId}`);
+      if (self.fail !== undefined) throw self.fail;
+      tokens.delete(userId);
+    },
+    async describe(userId: number) {
+      calls.push(`describe:${userId}`);
+      const entry = tokens.get(userId);
+      return entry === undefined ? undefined : { storedAt: entry.storedAt, login: entry.login };
+    },
+  };
+  return self;
+}
+
+const SESSIONS: Record<string, DashboardSession> = {
+  owner: {
+    login: "alice",
+    userId: ALICE,
+    orgs: ["acme", "other"],
+    repos: ["acme/api", "other/app"],
+    writeRepos: [],
+    ownerOrgs: ["acme"],
+    expiresAt: new Date(NOW.getTime() + 3600_000),
+  },
+  member: {
+    login: "bob",
+    userId: BOB,
+    orgs: ["acme"],
+    repos: ["acme/api"],
+    writeRepos: ["acme/api"],
+    ownerOrgs: [],
+    expiresAt: new Date(NOW.getTime() + 3600_000),
+  },
+  // From before user IDs were kept.
+  legacy: {
+    login: "dave",
+    orgs: ["acme"],
+    repos: ["acme/api"],
+    writeRepos: [],
+    ownerOrgs: [],
+    expiresAt: new Date(NOW.getTime() + 3600_000),
+  },
+};
+
+function setup(options: { enabled?: boolean; contributors?: false } = {}) {
+  const sessions = new Map(
+    Object.entries(SESSIONS).map(([token, session]) => [sha256Hex(token), session]),
+  );
+  const store = {
+    async session(hash: string) {
+      return sessions.get(hash);
+    },
+  } as unknown as DashboardStore;
+  const contributors = fakeContributors();
+  const credentials = fakeCredentials();
+  const logs: { message: string; fields: Record<string, unknown> | undefined }[] = [];
+  const deps: DashboardDeps = {
+    store,
+    learnings: memoryLearningStore(),
+    feedbackReport: async () => undefined,
+    github: {} as DashboardGitHub,
+    oauthClient: async () => undefined,
+    signingKey: async () => Buffer.from("k".repeat(64)),
+    origin: async () => ORIGIN,
+    allowedOrgs: ["acme", "other"],
+    ...(options.contributors === false
+      ? {}
+      : {
+          contributors: {
+            store: contributors,
+            credentials,
+            enabled: options.enabled ?? true,
+          },
+        }),
+    now: () => NOW,
+    log: (message, fields) => logs.push({ message, fields }),
+  };
+  return { deps, contributors, credentials, logs };
+}
+
+function request(
+  who: keyof typeof SESSIONS,
+  method: string,
+  path: string,
+  options: Partial<DashboardRequest> = {},
+): DashboardRequest {
+  return {
+    method,
+    path,
+    query: {},
+    headers: method === "GET" ? {} : { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+    cookies: { [SESSION_COOKIE]: who },
+    ...options,
+  };
+}
+
+type Row = Record<string, unknown> & { login: string };
+
+async function rows(deps: DashboardDeps, who: keyof typeof SESSIONS) {
+  const response = await handleDashboardRequest(deps, request(who, "GET", "/api/contributors"));
+  expect(response.status).toBe(200);
+  return JSON.parse(response.body) as Record<string, unknown> & { rows: Row[] };
+}
+
+describe("the Contributors page (NIC-1231)", () => {
+  it("shows an org owner every contributor in that org's repositories, and themselves first", async () => {
+    const { deps, contributors } = setup();
+    const body = await rows(deps, "owner");
+    expect(body.scope).toBe("owner");
+    // Only acme's repositories: alice can see other/app but doesn't own other.
+    expect(contributors.asked).toEqual([["acme/api"]]);
+    expect(body.rows.map((row) => row.login)).toEqual([
+      "alice",
+      "bob",
+      "old-timer",
+      "dependabot[bot]",
+    ]);
+    expect(body.rows[0]).toMatchObject({ you: true, userId: ALICE, token: "none", runsOn: "shared" });
+  });
+
+  it("says whose credential each runs on, when it was stored and expires, and its last use", async () => {
+    const { deps } = setup();
+    const bob = (await rows(deps, "owner")).rows.find((row) => row.login === "bob");
+    const storedAt = new Date(NOW.getTime() - 340 * DAY);
+    expect(bob).toEqual({
+      login: "bob",
+      userId: BOB,
+      you: false,
+      bot: false,
+      lastReviewedAt: new Date(NOW.getTime() - DAY).toISOString(),
+      token: "stored",
+      runsOn: "own",
+      storedAt: storedAt.toISOString(),
+      expiresAt: new Date(storedAt.getTime() + 365 * DAY).toISOString(),
+      // Stored 340 days ago: past the 330-day warning.
+      expiry: "soon",
+      lastUsedAt: new Date(NOW.getTime() - 3600_000).toISOString(),
+      lastUse: { outcome: "limit", fellBackTo: "bedrock", reason: "plan_limit" },
+      coolingDownUntil: new Date(NOW.getTime() + 3600_000).toISOString(),
+      coolingDownReason: "plan_limit",
+    });
+  });
+
+  it("marks a person without a recorded user ID unknown, and a bot as on the shared provider", async () => {
+    const { deps, credentials } = setup();
+    const list = (await rows(deps, "owner")).rows;
+    expect(list.find((row) => row.login === "old-timer")).toMatchObject({
+      token: "unknown",
+      runsOn: "shared",
+    });
+    expect(list.find((row) => row.login === "dependabot[bot]")).toMatchObject({
+      bot: true,
+      token: "none",
+      runsOn: "shared",
+    });
+    // Neither is asked about: no ID, or a bot, which never has a token.
+    expect(credentials.calls).not.toContain("describe:999");
+  });
+
+  it("shows a member only their own row", async () => {
+    const { deps, contributors } = setup();
+    const body = await rows(deps, "member");
+    expect(body.scope).toBe("self");
+    expect(contributors.asked).toEqual([]);
+    expect(body.rows).toHaveLength(1);
+    expect(body.rows[0]).toMatchObject({ login: "bob", you: true, token: "stored", runsOn: "own" });
+    expect(body.canChange).toBe(true);
+  });
+
+  it("says a stored token isn't used while the deployment has personal credentials off", async () => {
+    const { deps } = setup({ enabled: false });
+    const body = await rows(deps, "member");
+    expect(body.enabled).toBe(false);
+    expect(body.rows[0]).toMatchObject({ token: "stored", runsOn: "shared" });
+  });
+
+  it("never puts a token's value in the page's data", async () => {
+    const { deps, credentials } = setup();
+    credentials.tokens.set(ALICE, { login: "alice", token: TOKEN, storedAt: NOW });
+    const response = await handleDashboardRequest(
+      deps,
+      request("owner", "GET", "/api/contributors"),
+    );
+    expect(response.body).not.toContain(TOKEN);
+    expect(response.body).not.toContain("bob-token");
+    expect(response.body).toContain("Warning:");
+  });
+
+  it("lists no one, and offers no form, when the deployment has no person credential store", async () => {
+    const { deps } = setup({ contributors: false });
+    const body = await rows(deps, "owner");
+    expect(body).toMatchObject({ available: false, canChange: false, rows: [] });
+  });
+});
+
+describe("the token form (NIC-1231)", () => {
+  const send = (deps: DashboardDeps, who: keyof typeof SESSIONS, body: unknown, path = "") =>
+    handleDashboardRequest(
+      deps,
+      request(who, "POST", `/api/me/claude-token${path}`, {
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      }),
+    );
+
+  it("stores the person's own token under their session's user ID, and never echoes it", async () => {
+    const { deps, credentials, logs } = setup();
+    const response = await send(deps, "member", { token: `  ${TOKEN}\n`, confirm: true });
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).toEqual({ stored: true, storedAt: NOW.toISOString() });
+    // Trimmed, under bob's ID from the session.
+    expect(credentials.tokens.get(BOB)?.token).toBe(TOKEN);
+    expect(credentials.calls).toContain(`store:${BOB}:bob`);
+    expect(response.body).not.toContain(TOKEN);
+    expect(JSON.stringify(logs)).not.toContain(TOKEN);
+    expect(logs.at(-1)).toEqual({
+      message: "dashboard claude token stored",
+      fields: { login: "bob", userId: BOB },
+    });
+  });
+
+  it("ignores any user ID or login the request names: there is no way to name another person", async () => {
+    const { deps, credentials } = setup();
+    const response = await send(deps, "member", {
+      token: TOKEN,
+      confirm: true,
+      userId: ALICE,
+    });
+    expect(response.status).toBe(400);
+    expect(credentials.calls.filter((call) => call.startsWith("store"))).toEqual([]);
+    const path = await handleDashboardRequest(
+      deps,
+      request("member", "POST", `/api/me/claude-token/${ALICE}`, {
+        body: JSON.stringify({ token: TOKEN, confirm: true }),
+      }),
+    );
+    expect(path.status).toBe(404);
+    expect(credentials.tokens.get(ALICE)).toBeUndefined();
+  });
+
+  it("needs the vendor-terms confirmation", async () => {
+    const { deps, credentials } = setup();
+    for (const body of [{ token: TOKEN }, { token: TOKEN, confirm: false }]) {
+      const response = await send(deps, "member", body);
+      expect(response.status).toBe(400);
+      expect(JSON.parse(response.body)).toEqual({ error: "confirm-terms" });
+    }
+    expect(credentials.calls).toEqual([]);
+  });
+
+  it("refuses what isn't a Claude token, without quoting it", async () => {
+    const { deps, credentials } = setup();
+    for (const token of ["sk-ant-api03-notanoauthtoken", "ghp_abcdefghijklmnop", ""]) {
+      const response = await send(deps, "member", { token, confirm: true });
+      expect(response.status).toBe(400);
+      expect(response.body).not.toContain(token === "" ? "\u0000" : token);
+    }
+    // Not JSON: a parse error would quote the body; the reply doesn't.
+    const broken = await send(deps, "member", `{"token": "${TOKEN}", confirm`);
+    expect(broken.status).toBe(400);
+    expect(broken.body).not.toContain(TOKEN);
+    expect(credentials.calls).toEqual([]);
+  });
+
+  it("keeps a failing store's message, and the token, out of the reply and the log", async () => {
+    const { deps, credentials, logs } = setup();
+    credentials.fail = new Error(`could not store ${TOKEN}`);
+    const response = await send(deps, "member", { token: TOKEN, confirm: true });
+    expect(response.status).toBe(502);
+    expect(response.body).not.toContain(TOKEN);
+    expect(JSON.stringify(logs)).not.toContain(TOKEN);
+    expect(JSON.stringify(logs)).not.toContain("could not store");
+  });
+
+  it("removes the person's own token", async () => {
+    const { deps, credentials } = setup();
+    const response = await send(deps, "member", {}, "/remove");
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).toEqual({ removed: true, recoverableDays: 7 });
+    expect(credentials.calls).toEqual([`remove:${BOB}`]);
+    expect(credentials.tokens.has(BOB)).toBe(false);
+  });
+
+  it("asks a session from before user IDs were kept to sign in again", async () => {
+    const { deps, credentials } = setup();
+    expect((await rows(deps, "legacy")).canChange).toBe(false);
+    const response = await send(deps, "legacy", { token: TOKEN, confirm: true });
+    expect(response.status).toBe(409);
+    expect(JSON.parse(response.body)).toEqual({ error: "sign-in-again" });
+    expect((await send(deps, "legacy", {}, "/remove")).status).toBe(409);
+    expect(credentials.calls.filter((call) => !call.startsWith("describe"))).toEqual([]);
+  });
+
+  it("follows the dashboard's write rules: its own origin, and a session", async () => {
+    const { deps, credentials } = setup();
+    const body = JSON.stringify({ token: TOKEN, confirm: true });
+    const crossSite = await handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/claude-token", {
+        body,
+        headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+      }),
+    );
+    expect(crossSite.status).toBe(403);
+    const signedOut = await handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/claude-token", { body, cookies: {} }),
+    );
+    expect(signedOut.status).toBe(401);
+    // Only a POST changes it.
+    const get = await handleDashboardRequest(deps, request("member", "GET", "/api/me/claude-token"));
+    expect(get.status).toBe(404);
+    expect(credentials.calls).toEqual([]);
+  });
+});
+
+describe("token expiry and last use", () => {
+  it("warns from day 330 and expires at a year", () => {
+    const at = (days: number) => tokenExpiry(new Date(NOW.getTime() - days * DAY), NOW).expiry;
+    expect([at(0), at(329), at(330), at(364), at(365)]).toEqual([
+      "ok",
+      "ok",
+      "soon",
+      "soon",
+      "expired",
+    ]);
+  });
+
+  it("tells a refusal from a limit and a plain fallback", () => {
+    const use = (overrides: Partial<PersonUse>): PersonUse => ({
+      lastUsedAt: NOW,
+      limitHit: false,
+      fellBackTo: undefined,
+      reason: undefined,
+      coolingDownUntil: undefined,
+      coolingDownReason: undefined,
+      ...overrides,
+    });
+    expect(lastUseOutcome(use({}))).toBe("ok");
+    expect(lastUseOutcome(use({ reason: "auth", fellBackTo: "bedrock" }))).toBe("refused");
+    expect(lastUseOutcome(use({ limitHit: true, fellBackTo: "bedrock" }))).toBe("limit");
+    expect(lastUseOutcome(use({ fellBackTo: "bedrock" }))).toBe("fell-back");
+  });
+
+  it("redacts anything shaped like a Claude token", () => {
+    expect(redactToken(`bad ${TOKEN} here`)).toBe("bad [redacted] here");
+    expect(redactToken("plain", "secret")).toBe("plain");
+  });
+});

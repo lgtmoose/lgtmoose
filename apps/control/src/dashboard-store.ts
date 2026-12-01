@@ -30,6 +30,11 @@ import { unpostedShadow } from "./shadow-findings.js";
 
 export interface DashboardSession {
   login: string;
+  /**
+   * The person's numeric GitHub user ID, from sign-in (NIC-1231). Undefined for a session from
+   * before it was kept: such a session can't change a Claude token until its person signs in again.
+   */
+  userId?: number | undefined;
   orgs: string[];
   repos: string[];
   /** Of `repos`, those GitHub said at sign-in the person can write to. */
@@ -336,7 +341,9 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
     inArray(sql`lower(${pullRequests.repo})`, [...repos]);
   return {
     async createSession(tokenHash, session) {
-      await db.insert(dashboardSessions).values({ tokenHash, ...session });
+      await db
+        .insert(dashboardSessions)
+        .values({ tokenHash, ...session, userId: session.userId ?? null });
     },
     async session(tokenHash, now) {
       const [row] = await db
@@ -350,6 +357,7 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         ? undefined
         : {
             login: row.login,
+            ...(row.userId === null ? {} : { userId: row.userId }),
             orgs: row.orgs,
             repos: row.repos,
             writeRepos: row.writeRepos,

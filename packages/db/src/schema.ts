@@ -784,6 +784,12 @@ export const dashboardSessions = pgTable(
     /** Hex SHA-256 of the cookie's token. */
     tokenHash: text("token_hash").primaryKey(),
     login: text("login").notNull(),
+    /**
+     * The person's numeric GitHub user ID, read at sign-in (NIC-1231): their own Claude token is
+     * stored under it, and only under it. Null for a session from before it was kept, which
+     * can't change a token until its person signs in again.
+     */
+    userId: bigint("user_id", { mode: "number" }),
     /** The allowed orgs (or user accounts) the person belongs to, lowercased. */
     orgs: jsonb("orgs").$type<string[]>().notNull(),
     /** Lowercased owner/name of every repository the person can see through the App. */

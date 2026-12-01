@@ -19,6 +19,11 @@ export interface DashboardGitHub {
   /** The token's own login. */
   login(token: string): Promise<string>;
   /**
+   * The token's own login and numeric user ID (NIC-1231), for sign-in: a person's own Claude
+   * token is stored under the ID, which a rename doesn't change.
+   */
+  identity(token: string): Promise<{ login: string; id: number }>;
+  /**
    * The token's person's role in `org`, from their active membership: `admin` is an owner;
    * `none` when they aren't an active member.
    */
@@ -106,6 +111,10 @@ const tokenReply = z.union([
 ]);
 
 const userReply = z.object({ login: z.string().min(1) });
+const identityReply = z.object({
+  login: z.string().min(1),
+  id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
 const membershipReply = z.object({ state: z.string(), role: z.string().optional() });
 const installationsReply = z.object({
   installations: z.array(
@@ -278,6 +287,13 @@ export function githubDashboard(
       if (!response.ok)
         throw new DashboardGitHubError("reading the signed-in user", response.status);
       return userReply.parse(await response.json()).login;
+    },
+    async identity(token) {
+      const response = await get(token, "/user", "reading the signed-in user");
+      if (!response.ok)
+        throw new DashboardGitHubError("reading the signed-in user", response.status);
+      const { login, id } = identityReply.parse(await response.json());
+      return { login, id };
     },
     async orgRole(token, org) {
       const response = await get(

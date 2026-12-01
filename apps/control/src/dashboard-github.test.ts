@@ -118,6 +118,15 @@ describe("githubDashboard", () => {
     await expect(github.login("gho_secret")).rejects.toThrow(
       /^GitHub refused reading the signed-in user \(HTTP 500\)\.$/,
     );
+    await expect(github.identity("gho_secret")).rejects.toThrow(
+      /^GitHub refused reading the signed-in user \(HTTP 500\)\.$/,
+    );
+  });
+
+  it("reads the person's numeric user ID with their login (NIC-1231)", async () => {
+    const { fetch } = fakeFetch({ "/user": { body: { login: "Alice", id: 4242, name: "A" } } });
+    const github = githubDashboard({ fetch });
+    expect(await github.identity("gho_user")).toEqual({ login: "Alice", id: 4242 });
   });
 });
 

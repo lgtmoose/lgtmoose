@@ -1,0 +1,413 @@
+import { providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { z } from "zod";
+import type { Db } from "./database.js";
+import { json, type DashboardResponse } from "./dashboard-http.js";
+import type { DashboardSession } from "./dashboard-store.js";
+import {
+  PERSON_CLAUDE_TOKEN_WARNING,
+  type PersonCredentialStore,
+} from "./person-credentials-stub.js";
+
+/**
+ * The Contributors page and the token form (NIC-1231), on top of NIC-1230's per-person Claude
+ * tokens.
+ *
+ * - **Who's listed:** everyone who opened a pull request a review run of LGTMoose's reviewed
+ *   (`succeeded`), in the repositories the viewer could see at sign-in. An owner of an allowed
+ *   org sees every such person in that org's repositories; anyone else sees only their own row.
+ * - **What a row says:** whether that person's reviews run on their own token or the shared
+ *   provider, when the token was stored and when it expires, when it was last used and whether
+ *   that use was refused or hit a limit and fell back. Never the token: the store only
+ *   describes it (`PersonCredentialStore.describe`), and the dashboard can't read a value.
+ * - **The token form:** a person adds, replaces or removes their own token, stored under the
+ *   numeric user ID GitHub gave at sign-in, never one from the request. The token is never
+ *   logged, echoed or put in an error.
+ */
+
+/** How long a `claude setup-token` token lasts. */
+export const TOKEN_LIFETIME_DAYS = 365;
+/** From this many days after it was stored, a token is flagged as expiring soon. */
+export const TOKEN_WARNING_DAYS = 330;
+/** The most contributors one page lists, most recently reviewed first. */
+export const CONTRIBUTORS_LIMIT = 500;
+/** Token descriptions read at once: each is a Secrets Manager call on AWS. */
+const DESCRIBE_CONCURRENCY = 8;
+const DAY_MS = 24 * 3600 * 1000;
+
+/** The cooldown key NIC-1230 writes in `provider_cooldowns` for a person's token. */
+export const personCooldownKey = (userId: number): string => `person:${userId}`;
+
+/** A person who opened a pull request LGTMoose reviewed. */
+export interface Contributor {
+  /** Their numeric GitHub user ID; undefined when only PRs from before it was recorded exist. */
+  userId: number | undefined;
+  /** Their login on the newest such pull request. */
+  login: string;
+  /** When a run last reviewed one of their pull requests. */
+  lastReviewedAt: Date;
+}
+
+/** The newest batch that ran on a person's own token, and their cooldown. */
+export interface PersonUse {
+  lastUsedAt: Date | undefined;
+  limitHit: boolean;
+  fellBackTo: string | undefined;
+  /** NIC-1230's `details.personFallback` reason, when it's a short code. */
+  reason: string | undefined;
+  coolingDownUntil: Date | undefined;
+  coolingDownReason: string | undefined;
+}
+
+export interface ContributorStore {
+  /**
+   * People who opened a pull request in `repos` (lowercased owner/name) that a run reviewed,
+   * most recently reviewed first, at most `limit`. PRs of one user ID are one person, whatever
+   * their login was.
+   */
+  contributors(repos: readonly string[], limit: number): Promise<Contributor[]>;
+  /** For each user ID, its newest batch on the person's own token, and its cooldown at `now`. */
+  personUse(userIds: readonly number[], now: Date): Promise<Map<number, PersonUse>>;
+}
+
+/** Postgres's `bigint`, as `pg` returns it (text), to a number. */
+function toId(value: unknown): number | undefined {
+  if (value === null || value === undefined) return undefined;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+/** A fallback reason short and plain enough to show: a code, never an error message. */
+function reasonCode(value: unknown): string | undefined {
+  let raw: unknown = value;
+  if (typeof value === "object" && value !== null && "reason" in value) {
+    raw = (value as { reason: unknown }).reason;
+  }
+  return typeof raw === "string" && /^[a-z][a-z_-]{0,39}$/.test(raw) ? raw : undefined;
+}
+
+const AUTHOR_ID = sql<string | null>`${pullRequests}.author_id`;
+const PERSON_ID = sql<string | null>`${providerUsage}.person_id`;
+
+export function drizzleContributorStore(db: Db): ContributorStore {
+  return {
+    async contributors(repos, limit) {
+      if (repos.length === 0) return [];
+      const rows = await db
+        .select({
+          userId: AUTHOR_ID,
+          login: pullRequests.author,
+          lastReviewedAt: sql<Date | string>`max(${reviewRuns.createdAt})`,
+        })
+        .from(pullRequests)
+        .innerJoin(
+          reviewRuns,
+          and(eq(reviewRuns.pullRequestId, pullRequests.id), eq(reviewRuns.status, "succeeded")),
+        )
+        .where(inArray(sql`lower(${pullRequests.repo})`, [...repos]))
+        .groupBy(AUTHOR_ID, pullRequests.author)
+        .orderBy(desc(sql`max(${reviewRuns.createdAt})`));
+      // One person per user ID, under their newest login; a login with no ID recorded yet joins
+      // the person who has that login now, or stands alone.
+      const byId = new Map<number, Contributor>();
+      const loginsOnly = new Map<string, Contributor>();
+      for (const row of rows) {
+        const lastReviewedAt = new Date(row.lastReviewedAt);
+        const userId = toId(row.userId);
+        if (userId === undefined) {
+          const key = row.login.toLowerCase();
+          if (!loginsOnly.has(key)) {
+            loginsOnly.set(key, { userId: undefined, login: row.login, lastReviewedAt });
+          }
+          continue;
+        }
+        if (!byId.has(userId)) byId.set(userId, { userId, login: row.login, lastReviewedAt });
+      }
+      const known = new Set([...byId.values()].map((person) => person.login.toLowerCase()));
+      return [
+        ...byId.values(),
+        ...[...loginsOnly.values()].filter((person) => !known.has(person.login.toLowerCase())),
+      ]
+        .sort((a, b) => b.lastReviewedAt.getTime() - a.lastReviewedAt.getTime())
+        .slice(0, limit);
+    },
+    async personUse(userIds, now) {
+      const use = new Map<number, PersonUse>();
+      if (userIds.length === 0) return use;
+      const ids = userIds.map(String);
+      const latest = await db
+        .selectDistinctOn([PERSON_ID], {
+          userId: PERSON_ID,
+          createdAt: providerUsage.createdAt,
+          limitHit: providerUsage.limitHit,
+          fellBackTo: providerUsage.fellBackTo,
+          fallback: sql<unknown>`${providerUsage.details} -> 'personFallback'`,
+        })
+        .from(providerUsage)
+        .where(inArray(PERSON_ID, ids))
+        .orderBy(PERSON_ID, desc(providerUsage.createdAt));
+      const keys = userIds.map(personCooldownKey);
+      const cooldowns = await db
+        .select()
+        .from(providerCooldowns)
+        .where(and(inArray(providerCooldowns.providerId, keys), gt(providerCooldowns.until, now)));
+      for (const userId of userIds) {
+        const row = latest.find((entry) => toId(entry.userId) === userId);
+        const cooldown = cooldowns.find((entry) => entry.providerId === personCooldownKey(userId));
+        if (row === undefined && cooldown === undefined) continue;
+        use.set(userId, {
+          lastUsedAt: row?.createdAt,
+          limitHit: row?.limitHit ?? false,
+          fellBackTo: row?.fellBackTo ?? undefined,
+          reason: reasonCode(row?.fallback),
+          coolingDownUntil: cooldown?.until,
+          coolingDownReason: cooldown?.reason,
+        });
+      }
+      return use;
+    },
+  };
+}
+
+/** What the Contributors page needs; left out of `DashboardDeps`, the page lists no one. */
+export interface ContributorsDeps {
+  store: ContributorStore;
+  /**
+   * Where people's own Claude tokens are (NIC-1230): Secrets Manager on AWS, the secrets
+   * directory under compose. It describes and writes; it never reads a value.
+   */
+  credentials: PersonCredentialStore;
+  /** Whether the deployment uses people's own tokens (`personalCredentials`). */
+  enabled: boolean;
+}
+
+interface Deps {
+  contributors?: ContributorsDeps;
+  now(): Date;
+  log(message: string, fields?: Record<string, unknown>): void;
+}
+
+/** How a token's age stands: `soon` from `TOKEN_WARNING_DAYS`, `expired` from a year. */
+export function tokenExpiry(storedAt: Date, now: Date): {
+  expiresAt: Date;
+  expiry: "ok" | "soon" | "expired";
+} {
+  const age = now.getTime() - storedAt.getTime();
+  const expiresAt = new Date(storedAt.getTime() + TOKEN_LIFETIME_DAYS * DAY_MS);
+  if (age >= TOKEN_LIFETIME_DAYS * DAY_MS) return { expiresAt, expiry: "expired" };
+  if (age >= TOKEN_WARNING_DAYS * DAY_MS) return { expiresAt, expiry: "soon" };
+  return { expiresAt, expiry: "ok" };
+}
+
+/** How the last use of a person's token went. */
+export function lastUseOutcome(use: PersonUse): "ok" | "refused" | "limit" | "fell-back" {
+  if (use.reason === "auth" || use.reason === "refused") return "refused";
+  if (use.limitHit) return "limit";
+  if (use.fellBackTo !== undefined) return "fell-back";
+  return "ok";
+}
+
+/** The repositories whose contributors the viewer may see: those of the orgs they own. */
+export function ownedRepos(session: DashboardSession): string[] {
+  return session.repos.filter((repo) => session.ownerOrgs.includes(repo.split("/")[0] ?? ""));
+}
+
+/** Reads `items` through `read`, at most `DESCRIBE_CONCURRENCY` at a time. */
+async function mapLimited<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = Array.from({ length: items.length });
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await read(items[index] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(DESCRIBE_CONCURRENCY, items.length) }, worker));
+  return results;
+}
+
+const isBot = (login: string) => login.toLowerCase().endsWith("[bot]");
+
+/** `unknown`: no user ID recorded for them yet, or the store couldn't say. */
+function tokenState(
+  userId: number | undefined,
+  described: unknown,
+  token: unknown,
+): "unknown" | "stored" | "none" {
+  if (userId === undefined || described === "unknown") return "unknown";
+  return token === undefined ? "none" : "stored";
+}
+
+/** `GET /api/contributors`. */
+export async function listContributors(
+  deps: Deps,
+  session: DashboardSession,
+): Promise<DashboardResponse> {
+  const contributors = deps.contributors;
+  const now = deps.now();
+  const owner = session.ownerOrgs.length > 0;
+  const base = {
+    scope: owner ? "owner" : "self",
+    ownerOrgs: session.ownerOrgs,
+    lifetimeDays: TOKEN_LIFETIME_DAYS,
+    warningDays: TOKEN_WARNING_DAYS,
+  };
+  if (contributors === undefined) {
+    return json(200, { ...base, available: false, enabled: false, canChange: false, rows: [] });
+  }
+  // An owner's view: every contributor in their orgs' repositories. Anyone else's: themselves.
+  const listed = owner
+    ? await contributors.store.contributors(ownedRepos(session), CONTRIBUTORS_LIMIT)
+    : [];
+  const self = listed.find((person) =>
+    session.userId === undefined
+      ? person.userId === undefined && person.login.toLowerCase() === session.login.toLowerCase()
+      : person.userId === session.userId,
+  );
+  // The viewer first, whether or not a pull request of theirs was reviewed yet.
+  const people: (Omit<Contributor, "lastReviewedAt"> & { lastReviewedAt?: Date })[] = [
+    self ?? { userId: session.userId, login: session.login },
+    ...listed.filter((person) => person !== self),
+  ];
+  const ids = people.flatMap((person) => (person.userId === undefined ? [] : [person.userId]));
+  const use = await contributors.store.personUse(ids, now);
+  const described = await mapLimited(people, async (person) => {
+    if (person.userId === undefined || isBot(person.login)) return "none" as const;
+    try {
+      return (await contributors.credentials.describe(person.userId)) ?? ("none" as const);
+    } catch (error) {
+      deps.log("dashboard person credential undescribed", {
+        userId: person.userId,
+        error: error instanceof Error ? error.name : "error",
+      });
+      return "unknown" as const;
+    }
+  });
+  const rows = people.map((person, index) => {
+    const stored = described[index];
+    const personUse = person.userId === undefined ? undefined : use.get(person.userId);
+    const token =
+      stored === undefined || typeof stored === "string"
+        ? undefined
+        : { storedAt: stored.storedAt, ...tokenExpiry(stored.storedAt, now) };
+    return {
+      login: person.login,
+      ...(person.userId === undefined ? {} : { userId: person.userId }),
+      you: index === 0,
+      bot: isBot(person.login),
+      ...(person.lastReviewedAt === undefined
+        ? {}
+        : { lastReviewedAt: person.lastReviewedAt.toISOString() }),
+      token: tokenState(person.userId, stored, token),
+      // Whose credential their reviews run on now.
+      runsOn: token !== undefined && contributors.enabled && !isBot(person.login) ? "own" : "shared",
+      ...(token === undefined
+        ? {}
+        : {
+            storedAt: token.storedAt.toISOString(),
+            expiresAt: token.expiresAt.toISOString(),
+            expiry: token.expiry,
+          }),
+      ...(personUse?.lastUsedAt === undefined
+        ? {}
+        : {
+            lastUsedAt: personUse.lastUsedAt.toISOString(),
+            lastUse: {
+              outcome: lastUseOutcome(personUse),
+              ...(personUse.fellBackTo === undefined ? {} : { fellBackTo: personUse.fellBackTo }),
+              ...(personUse.reason === undefined ? {} : { reason: personUse.reason }),
+            },
+          }),
+      ...(personUse?.coolingDownUntil === undefined
+        ? {}
+        : {
+            coolingDownUntil: personUse.coolingDownUntil.toISOString(),
+            coolingDownReason: personUse.coolingDownReason,
+          }),
+    };
+  });
+  return json(200, {
+    ...base,
+    available: true,
+    enabled: contributors.enabled,
+    // The form needs the user ID GitHub gave at sign-in: an older session signs in again first.
+    canChange: session.userId !== undefined,
+    warning: PERSON_CLAUDE_TOKEN_WARNING,
+    rows,
+  });
+}
+
+/** The longest body the token form sends, in characters: a token is about 110. */
+const MAX_TOKEN_BODY = 4096;
+/** A `claude setup-token` token, once trimmed. The store checks it again. */
+const CLAUDE_TOKEN = /^sk-ant-oat[A-Za-z0-9_-]{10,1000}$/;
+
+const storeBody = z.object({ token: z.string(), confirm: z.literal(true) }).strict();
+
+/** Anything that looks like a Claude token in `text`, replaced: for messages that might carry one. */
+export function redactToken(text: string, token?: string): string {
+  const named = token === undefined || token === "" ? text : text.replaceAll(token, "[redacted]");
+  return named.replace(/sk-ant-[A-Za-z0-9_-]+/g, "[redacted]");
+}
+
+/**
+ * `POST /api/me/claude-token` (store or replace) and `POST /api/me/claude-token/remove`: the
+ * signed-in person's own token, under the user ID from their session. The caller has checked the
+ * request came from the dashboard's own origin. Nothing in a reply, a log line or an error holds
+ * the token.
+ */
+export async function changeOwnToken(
+  deps: Deps,
+  session: DashboardSession,
+  action: "store" | "remove",
+  body: string | undefined,
+): Promise<DashboardResponse> {
+  const contributors = deps.contributors;
+  if (contributors === undefined) return json(404, { error: "not found" });
+  const userId = session.userId;
+  if (userId === undefined) return json(409, { error: "sign-in-again" });
+  if (action === "remove") {
+    try {
+      await contributors.credentials.remove(userId);
+    } catch (error) {
+      deps.log("dashboard claude token not removed", {
+        userId,
+        error: error instanceof Error ? redactToken(error.name) : "error",
+      });
+      return json(502, { error: "store-failed" });
+    }
+    deps.log("dashboard claude token removed", { login: session.login, userId });
+    return json(200, { removed: true, recoverableDays: 7 });
+  }
+  let token: string;
+  try {
+    if (body === undefined || body.length > MAX_TOKEN_BODY) return json(400, { error: "bad-body" });
+    // A parse error's message can quote the body: never passed on.
+    const parsed = storeBody.safeParse(JSON.parse(body));
+    if (!parsed.success) {
+      const confirmMissing = parsed.error.issues.some((issue) => issue.path[0] === "confirm");
+      return json(400, { error: confirmMissing ? "confirm-terms" : "bad-body" });
+    }
+    token = parsed.data.token.trim();
+  } catch {
+    return json(400, { error: "bad-body" });
+  }
+  if (!CLAUDE_TOKEN.test(token)) return json(400, { error: "not-a-claude-token" });
+  try {
+    await contributors.credentials.store(userId, session.login, token);
+  } catch (error) {
+    // Only the error's name, redacted, in case a store ever quotes what it was given.
+    deps.log("dashboard claude token not stored", {
+      userId,
+      error: error instanceof Error ? redactToken(error.name, token) : "error",
+    });
+    return json(502, { error: "store-failed" });
+  }
+  deps.log("dashboard claude token stored", { login: session.login, userId });
+  const described = await contributors.credentials.describe(userId).catch(() => undefined);
+  return json(200, {
+    stored: true,
+    ...(described === undefined ? {} : { storedAt: described.storedAt.toISOString() }),
+  });
+}

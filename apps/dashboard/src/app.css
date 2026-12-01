@@ -130,3 +130,26 @@ select {
 .filters {
   margin-bottom: 12px;
 }
+
+/* Your own Claude token (NIC-1231). */
+.token-form {
+  margin-top: 24px;
+  max-width: 48rem;
+}
+
+.token-form input[type="password"] {
+  font: inherit;
+  width: 100%;
+  margin: 8px 0;
+}
+
+.token-form label {
+  display: block;
+  margin-bottom: 8px;
+}
+
+.warning {
+  border-left: 3px solid var(--should-fix);
+  padding-left: 12px;
+  white-space: pre-wrap;
+}

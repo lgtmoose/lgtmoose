@@ -16,6 +16,9 @@ import {
   answerState,
   count,
   DECLINE_REASON_LIMIT,
+  expiryLabel,
+  lastUseLabel,
+  tokenRefusal,
   declineReasonProblem,
   findingsQuery,
   duration,
@@ -231,6 +234,7 @@ function renderNav(me: Me | undefined): void {
     link({ page: "bootstrap" }, "Learn from history"),
     link({ page: "usage" }, "Usage"),
     link({ page: "acceptance" }, "Acceptance"),
+    link({ page: "contributors" }, "Contributors"),
   );
   const signOut = el("button", { type: "button" }, "Sign out");
   signOut.addEventListener("click", () => {
@@ -1124,6 +1128,196 @@ async function renderAcceptance(): Promise<void> {
   );
 }
 
+/** One person on the Contributors page (NIC-1231). Never a token's value: the API has none. */
+interface ContributorRow {
+  login: string;
+  userId?: number;
+  you: boolean;
+  bot: boolean;
+  lastReviewedAt?: string;
+  /** Whether they've stored a token; `unknown` when no user ID is recorded for them yet. */
+  token: "stored" | "none" | "unknown";
+  /** Whose credential their reviews run on now. */
+  runsOn: "own" | "shared";
+  storedAt?: string;
+  expiresAt?: string;
+  expiry?: "ok" | "soon" | "expired";
+  lastUsedAt?: string;
+  lastUse?: { outcome: string; fellBackTo?: string; reason?: string };
+  coolingDownUntil?: string;
+  coolingDownReason?: string;
+}
+
+interface Contributors {
+  scope: "owner" | "self";
+  ownerOrgs: string[];
+  available: boolean;
+  enabled: boolean;
+  canChange: boolean;
+  warning?: string;
+  lifetimeDays: number;
+  warningDays: number;
+  rows: ContributorRow[];
+}
+
+function runsOnLabel(row: ContributorRow): string {
+  if (row.bot) return "Shared provider (bot)";
+  if (row.token === "unknown") return "Shared provider (no user ID recorded yet)";
+  return row.runsOn === "own" ? "Own Claude token" : "Shared provider";
+}
+
+/**
+ * The form for your own Claude token (NIC-1231): add or replace it, after confirming the
+ * vendor-terms warning, or remove it. The token is only ever in the password field, which is
+ * cleared as soon as it's sent; the API never sends it back.
+ */
+function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLElement {
+  const status = el("p", { role: "status", class: "muted" });
+  const section = el("section", { class: "token-form" }, el("h2", {}, "Your Claude token"));
+  if (!data.canChange) {
+    section.append(
+      el(
+        "p",
+        { class: "muted" },
+        "Sign out and in again to add or change your token: this session doesn't know your GitHub user ID.",
+      ),
+    );
+    return section;
+  }
+  const stored = own?.token === "stored";
+  section.append(
+    el(
+      "div",
+      {},
+      el(
+        "p",
+        {},
+        stored
+          ? `Stored ${when(own?.storedAt)}. Expires: ${expiryLabel(own?.expiresAt, own?.expiry)}.`
+          : "You haven't stored one. Reviews of your pull requests run on the shared provider.",
+      ),
+      data.enabled
+        ? undefined
+        : el(
+            "p",
+            { class: "muted" },
+            "This deployment doesn't use people's own tokens yet (personalCredentials is off), so a stored token isn't used.",
+          ),
+      el("p", { class: "warning" }, data.warning ?? ""),
+    ),
+  );
+  const input = el("input", {
+    type: "password",
+    autocomplete: "off",
+    spellcheck: "false",
+    "aria-label": "Claude token from claude setup-token",
+    placeholder: "sk-ant-oat…",
+  });
+  const confirm = el("input", { type: "checkbox", id: "confirm-terms" });
+  const save = el("button", { type: "submit" }, stored ? "Replace token" : "Store token");
+  const remove = el("button", { type: "button" }, "Remove token");
+  const form = el(
+    "form",
+    {},
+    el(
+      "p",
+      { class: "muted" },
+      "Run claude setup-token and paste the token it prints. It's stored under your GitHub user ID and used only for your own pull requests.",
+    ),
+    input,
+    el(
+      "label",
+      { for: "confirm-terms" },
+      confirm,
+      " I've read the warning, and my plan's terms allow this use.",
+    ),
+    el("div", {}, save, stored ? " " : undefined, stored ? remove : undefined),
+  );
+  const controls = [input, confirm, save, remove];
+  const send = async (path: string, payload: Record<string, unknown>): Promise<void> => {
+    for (const control of controls) control.disabled = true;
+    try {
+      const { status: code, body } = await post(path, payload);
+      if (code === 200) return render();
+      replace(status, tokenRefusal(code, typeof body.error === "string" ? body.error : undefined));
+    } catch (error) {
+      if (error instanceof SignedOut) return render();
+      replace(status, error instanceof Error ? error.message : "Something went wrong.");
+    } finally {
+      for (const control of controls) control.disabled = false;
+    }
+    return undefined;
+  };
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const token = input.value;
+    // Out of the page at once, whatever the API says.
+    input.value = "";
+    if (!confirm.checked) {
+      replace(status, tokenRefusal(400, "confirm-terms"));
+      return;
+    }
+    void send("/api/me/claude-token", { token, confirm: true });
+  });
+  remove.addEventListener("click", () => {
+    if (!window.confirm("Remove your Claude token? It can be recovered for 7 days.")) return;
+    void send("/api/me/claude-token/remove", {});
+  });
+  section.append(form, status);
+  return section;
+}
+
+async function renderContributors(): Promise<void> {
+  const data = await api<Contributors>("/api/contributors");
+  if (!data.available) {
+    replace(
+      main(),
+      el("h1", {}, "Contributors"),
+      el("p", { class: "muted" }, "People's own Claude tokens aren't set up in this deployment."),
+    );
+    return;
+  }
+  const own = data.rows.find((row) => row.you);
+  replace(
+    main(),
+    el("h1", {}, "Contributors"),
+    el(
+      "p",
+      { class: "muted" },
+      data.scope === "owner"
+        ? `Everyone who opened a pull request LGTMoose reviewed in ${data.ownerOrgs.join(", ")}'s repositories, and you. As an owner you see each person's status, never a token.`
+        : "Your own status. Owners of your organization see everyone's.",
+      ` A token from claude setup-token lasts ${data.lifetimeDays} days; it's flagged from day ${data.warningDays}.`,
+    ),
+    table(
+      ["Person", "Reviews run on", "Stored", "Expires", "Last used", "Last use", "Cooling down"],
+      data.rows.map((row) => [
+        row.you ? `${row.login} (you)` : row.login,
+        runsOnLabel(row),
+        when(row.storedAt),
+        el(
+          "span",
+          { class: row.expiry === "ok" || row.expiry === undefined ? "" : "sev-should_fix" },
+          expiryLabel(row.expiresAt, row.expiry),
+        ),
+        when(row.lastUsedAt),
+        el(
+          "span",
+          {
+            class:
+              row.lastUse === undefined || row.lastUse.outcome === "ok" ? "" : "sev-should_fix",
+          },
+          lastUseLabel(row.lastUse),
+        ),
+        row.coolingDownUntil === undefined
+          ? "—"
+          : `Until ${when(row.coolingDownUntil)} (${row.coolingDownReason ?? "limit"})`,
+      ]),
+    ),
+    tokenForm(data, own),
+  );
+}
+
 async function render(): Promise<void> {
   const route = parseRoute(window.location.hash);
   if (route.page === "signed-out") {
@@ -1140,6 +1334,7 @@ async function render(): Promise<void> {
     else if (route.page === "usage") await renderUsage();
     else if (route.page === "acceptance") await renderAcceptance();
     else if (route.page === "bootstrap") await renderBootstrap();
+    else if (route.page === "contributors") await renderContributors();
     else await renderRepos();
   } catch (error) {
     if (error instanceof SignedOut) {

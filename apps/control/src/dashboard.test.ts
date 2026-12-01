@@ -160,6 +160,9 @@ function fakeGitHub(overrides: Partial<DashboardGitHub> = {}): DashboardGitHub &
     async login() {
       return "Alice";
     },
+    async identity() {
+      return { login: "Alice", id: 4242 };
+    },
     async orgRole(_token, org) {
       return org === "acme" ? "member" : "none";
     },
@@ -266,6 +269,8 @@ describe("dashboard sign-in", () => {
     const stored = store.sessions.get(sha256Hex(session ?? ""));
     expect(stored).toMatchObject({
       login: "Alice",
+      // The numeric ID (NIC-1231), which the person's own Claude token is stored under.
+      userId: 4242,
       orgs: ["acme"],
       repos: ["acme/api", "acme/web"],
     });
@@ -353,7 +358,7 @@ describe("dashboard sign-in", () => {
   it("logs and reports a GitHub failure without its details", async () => {
     const { deps, logs } = setup({
       github: fakeGitHub({
-        login: async () => {
+        identity: async () => {
           throw new Error("boom");
         },
       }),
