@@ -483,6 +483,9 @@ describe("drizzleDashboardStore", () => {
         },
       ]);
       expect(use[1]?.costUsd).toBeGreaterThan(0);
+      // The run lists the provider that ran the batch, not the one it fell back from.
+      const [listed] = await store.recentRuns(["acme/fallback"], 10);
+      expect(listed?.providers).toEqual(["bedrock"]);
     });
   });
 

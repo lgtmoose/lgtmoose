@@ -2,7 +2,7 @@ import { Template } from "aws-cdk-lib/assertions";
 import { PERSON_SECRET_PREFIX, parseDeployConfig, type DeployConfigInput } from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
-import { HANDOFF_PREFIX } from "./review-workflow.js";
+import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX } from "@lgtmoose/pipeline";
 import { appWithoutBundling } from "./test-utils.js";
 
 /** PR authors' own Claude tokens in the CDK app (NIC-1230). */
@@ -188,6 +188,28 @@ describe("personal Claude tokens on", () => {
       [["States.ALL"], "Attempt"],
     ]);
     expect(items["Busy-Person"]?.Next).toBe("Attempt");
+  });
+
+  it("grants and expires exactly the prefixes the broker writes, as @lgtmoose/pipeline names them", () => {
+    const granted = (prefix: string) =>
+      Object.entries(s.resources)
+        .filter(([, r]) => r.Type === "AWS::IAM::Role")
+        .filter(([id]) =>
+          s
+            .roleStatements(id)
+            .some((st) => st.Effect === "Allow" && JSON.stringify(st.Resource).includes(prefix)),
+        )
+        .map(([id]) => id.replace(/[0-9A-F]{8}$/, ""));
+    expect(granted(`${PERSON_LEASE_PREFIX}*`)).toEqual([expect.stringContaining("BrokerFunction")]);
+    const data = Template.fromStack(s.stacks.data).toJSON().Resources as Resources;
+    const rules = Object.values(data)
+      .filter((r) => r.Type === "AWS::S3::Bucket")
+      .flatMap(
+        (r) =>
+          (r.Properties.LifecycleConfiguration as { Rules?: { Prefix?: string }[] } | undefined)
+            ?.Rules ?? [],
+      );
+    expect(rules.map((rule) => rule.Prefix)).toContain(HANDOFF_PREFIX);
   });
 
   it("lets the presigner sign only a GET and a DELETE for handoffs, and denies them to the control task", () => {

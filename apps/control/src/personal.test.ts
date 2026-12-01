@@ -8,7 +8,7 @@ import { personForBatch, personalCredentialFor } from "./prepare.js";
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 
 /** A run whose batch 0 fell back from the author's token to Bedrock, and batch 3 ran on it. */
-function run(options: { recordFails?: boolean } = {}) {
+function run(options: { recordFails?: boolean; cooldownFails?: boolean } = {}) {
   const at = new Date().toISOString();
   const objects = new Map<string, string>();
   const put = (index: number, attempt: BatchAttempt) =>
@@ -61,6 +61,7 @@ function run(options: { recordFails?: boolean } = {}) {
       personCooldowns: {
         cooledUntil: async () => new Map(),
         coolDown: async (key: string, until: Date, reason: string) => {
+          if (options.cooldownFails === true) throw new Error("database is down");
           cooled.push({ key, until, reason });
         },
       },
@@ -141,6 +142,19 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     );
     expect(r.logs.some(([message]) => message === "batch credentials not recorded")).toBe(true);
     expect(r.settled).toHaveLength(1);
+  });
+
+  it("stores a person's cooldown when the usage record fails, and records usage when the cooldown fails", async () => {
+    const r = run({ recordFails: true });
+    await settleSpend(r.deps, RUN, r.manifest as never, "acme/shop");
+    expect(r.cooled).toEqual([{ key: "person:42", until: expect.any(Date), reason: "plan_limit" }]);
+    // The other way round: the cooldown store is down, and the usage is recorded all the same.
+    const down = run({ cooldownFails: true });
+    await settleSpend(down.deps, RUN, down.manifest as never, "acme/shop");
+    expect(down.recorded).toHaveLength(1);
+    expect(down.logs.map(([message]) => message)).toEqual(
+      expect.arrayContaining(["personal token cooldown not stored", "batch credentials recorded"]),
+    );
   });
 });
 

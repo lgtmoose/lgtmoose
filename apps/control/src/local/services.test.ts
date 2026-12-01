@@ -1,9 +1,14 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { egressAllowlist, parseDeployConfig } from "@lgtmoose/config";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fileCredentialSecrets, readSecretFile, secretFile } from "./secrets.js";
+import {
+  SecretUnreadableError,
+  fileCredentialSecrets,
+  readSecretFile,
+  secretFile,
+} from "./secrets.js";
 import { consumeConversations, queueSender, sweep } from "./services.js";
 import { checkEgressHosts, localSettings } from "./settings.js";
 
@@ -158,4 +163,22 @@ describe("secret files", () => {
     expect(await readFile(secretFile(dir, "lgtmoose/providers/x"), "utf8")).toBe("token-2");
     expect((await stat(secretFile(dir, "lgtmoose/providers/x"))).mode & 0o777).toBe(0o600);
   });
+
+  // Root reads any file, so this needs an ordinary user (as in CI).
+  it.skipIf(process.getuid?.() === 0)(
+    "says a person's token is there but unreadable, naming the file and never the value",
+    async () => {
+      const personDir = join(dir, "person");
+      await mkdir(personDir);
+      const file = secretFile(personDir, "lgtmoose/person/42");
+      await writeFile(file, "sk-ant-oat01-SECRET-VALUE", { mode: 0o000 });
+      const secrets = fileCredentialSecrets(dir, { personDir });
+      const error = await secrets.describe("lgtmoose/person/42").catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(SecretUnreadableError);
+      expect((error as Error).name).toBe("SecretUnreadable");
+      expect((error as Error).message).toContain(file);
+      expect((error as Error).message).toContain("chown 10001");
+      expect((error as Error).message).not.toContain("SECRET-VALUE");
+    },
+  );
 });

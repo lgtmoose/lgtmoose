@@ -23,6 +23,13 @@ import { assertRunId } from "./workflow.js";
 /** Where handoffs live: outside `runs/`, so only the broker and the presigned URLs reach them. */
 export const HANDOFF_PREFIX = "credentials/handoffs/";
 
+/**
+ * Where the credential broker keeps a person's leases and cooldown: apart from the providers'
+ * (`LEASE_PREFIX` in @lgtmoose/control), so no provider id can name one. Here, beside the
+ * handoffs, so the infrastructure grants and expires exactly what the broker writes.
+ */
+export const PERSON_LEASE_PREFIX = "credentials/person-leases/";
+
 /** The S3 key of one batch's handoff. */
 export function handoffKey(runId: string, index: number): string {
   if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);

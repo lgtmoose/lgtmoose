@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
   checkPersonToken,
   normalizePersonToken,
@@ -230,7 +231,7 @@ describe("secretsDirPersonStore", () => {
   });
 
   it("keeps the token in lgtmoose__person__<id>, private, and describes it without reading it out", async () => {
-    const store = secretsDirPersonStore(dir);
+    const store = secretsDirPersonStore(dir, { uid: COMPOSE_RUNNER_UID });
     expect(await store.store(42, "dev", `${TOKEN}\n`)).toEqual({ outcome: "created" });
     const file = personSecretFile(dir, 42);
     expect(file).toBe(join(dir, "lgtmoose__person__42"));
@@ -244,5 +245,45 @@ describe("secretsDirPersonStore", () => {
     expect(await store.remove(42)).toEqual({ status: "removed" });
     expect(await store.remove(42)).toEqual({ status: "missing" });
     expect(await store.describe(42)).toBeUndefined();
+  });
+
+  it("creates a missing person directory, private, instead of failing", async () => {
+    const personDir = join(dir, "person");
+    const store = secretsDirPersonStore(personDir, { uid: COMPOSE_RUNNER_UID });
+    expect(await store.store(42, "dev", TOKEN)).toEqual({ outcome: "created" });
+    expect((await stat(personDir)).mode & 0o777).toBe(0o700);
+    expect(await readFile(personSecretFile(personDir, 42), "utf8")).toBe(TOKEN);
+  });
+
+  it("gives the files to the runner's uid when run as root", async () => {
+    const given: [string, number, number][] = [];
+    const store = secretsDirPersonStore(dir, {
+      uid: 0,
+      chown: async (path, uid, gid) => {
+        given.push([path, uid, gid]);
+      },
+    });
+    expect(await store.store(42, "dev", TOKEN)).toEqual({ outcome: "created" });
+    const file = personSecretFile(dir, 42);
+    expect(given).toEqual([
+      [dir, COMPOSE_RUNNER_UID, COMPOSE_RUNNER_UID],
+      [file, COMPOSE_RUNNER_UID, COMPOSE_RUNNER_UID],
+      [`${file}.login`, COMPOSE_RUNNER_UID, COMPOSE_RUNNER_UID],
+    ]);
+  });
+
+  it("says which paths the runner can't read when run as anyone else", async () => {
+    const store = secretsDirPersonStore(dir, {
+      uid: 1000,
+      chown: async () => {
+        throw new Error("only root can chown");
+      },
+    });
+    const file = personSecretFile(dir, 42);
+    // Written 0600 (and the directory 0700) by someone other than uid 10001.
+    expect(await store.store(42, "dev", TOKEN)).toEqual({
+      outcome: "created",
+      runnerCannotRead: [dir, file, `${file}.login`],
+    });
   });
 });

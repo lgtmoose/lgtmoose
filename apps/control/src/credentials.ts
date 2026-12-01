@@ -7,12 +7,12 @@ import {
 import {
   assertRunId,
   attemptOutcome,
-  batchAttemptSchema,
+  recordAttempt,
   handoffKey,
   newHandoffKey,
+  PERSON_LEASE_PREFIX,
   runKeys,
   sealHandoff,
-  type BatchAttempt,
 } from "@lgtmoose/pipeline";
 import { z } from "zod";
 import type { ArtifactStore } from "./ports.js";
@@ -575,11 +575,8 @@ export async function checkCredentials(
 
 // --- PR authors' own Claude tokens (NIC-1230) -------------------------------------------------
 
-/**
- * Where a person's leases live: apart from the providers' (`LEASE_PREFIX`), so no provider id can
- * name one.
- */
-export const PERSON_LEASE_PREFIX = "credentials/person-leases/";
+/** Where a person's leases live (`PERSON_LEASE_PREFIX` in @lgtmoose/pipeline). */
+export { PERSON_LEASE_PREFIX };
 
 export function personLeaseKey(userId: number, slot: number): string {
   return `${PERSON_LEASE_PREFIX}${userId}/${slot}.json`;
@@ -619,34 +616,6 @@ function blindOf(deps: BrokerDeps): BlindWrites {
     throw new Error("The broker's store can't write a person's handoff.");
   }
   return { putText, delete: remove };
-}
-
-/**
- * Records one attempt at a batch (`runKeys().batchAttempt`), written whole with no read first.
- * A retry of the same position replaces it. A failure is logged, never thrown.
- */
-export async function recordAttempt(
-  store: Pick<BlindWrites, "putText">,
-  runId: string,
-  index: number,
-  attempt: Omit<BatchAttempt, "at">,
-  now: Date,
-  log: (event: string, fields: Record<string, unknown>) => void,
-): Promise<void> {
-  try {
-    const record = batchAttemptSchema.parse({ ...attempt, at: now.toISOString() });
-    await store.putText(
-      runKeys(runId).batchAttempt(index, attempt.position),
-      JSON.stringify(record),
-    );
-  } catch (error) {
-    log("batch attempt not recorded", {
-      runId,
-      index,
-      position: attempt.position,
-      error: error instanceof Error ? error.name : "error",
-    });
-  }
 }
 
 /** A cooldown object's contents; undefined when it's unreadable. */
@@ -729,6 +698,12 @@ export async function acquirePersonLease(
   try {
     state = await deps.secrets.describe(secretId);
   } catch (error) {
+    if (error instanceof Error && error.name === "SecretUnreadable") {
+      // Stored, but this process can't read it (compose: a file not yet `chown 10001`). Said
+      // for this person, so a review falling back to the chain isn't silent. Never the value.
+      personal.problem(userId, error.message);
+      return notUsed("its secret is stored but can't be read");
+    }
     return notUsed(
       `its secret couldn't be described (${error instanceof Error ? error.name : "error"})`,
     );
@@ -903,7 +878,7 @@ export async function releasePersonLease(
   // Recorded last: a release that fails before this records nothing, so a batch the chain then
   // reviews isn't read as one the author's plan paid for (`paidByPerson`).
   await recordAttempt(
-    blind,
+    (key, body) => blind.putText(key, body),
     runId,
     index,
     {
@@ -925,7 +900,7 @@ export async function releasePersonLease(
 export async function skipPerson(deps: BrokerDeps, event: SkipPersonEvent): Promise<void> {
   const { userId, runId, index, reason } = skipPersonEventSchema.parse(event);
   await recordAttempt(
-    blindOf(deps),
+    (key, body) => blindOf(deps).putText(key, body),
     runId,
     index,
     { position: 0, credential: { kind: "person", userId }, outcome: "fell_back", reason },

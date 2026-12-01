@@ -1117,15 +1117,18 @@ export async function recordCredentialUse(
   runId: string,
   batches: readonly AttemptedBatch[],
 ): Promise<void> {
+  if (batches.length === 0) return;
+  // Each step logs its own failure: a usage record that can't be written mustn't keep a person
+  // whose token hit a limit out of their cooldown, nor the other way round.
+  await coolDownPeople(
+    deps,
+    runId,
+    batches.flatMap((batch) => batch.attempts),
+  );
   const runs = deps.runs;
-  if (runs.recordBatchCredentials === undefined || batches.length === 0) return;
+  if (runs.recordBatchCredentials === undefined) return;
   try {
     await runs.recordBatchCredentials(runId, batches);
-    await coolDownPeople(
-      deps,
-      runId,
-      batches.flatMap((batch) => batch.attempts),
-    );
     const people = new Set(
       batches.flatMap((batch) =>
         batch.attempts.flatMap((attempt) =>

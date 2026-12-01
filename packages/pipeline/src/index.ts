@@ -63,6 +63,7 @@ export {
   paidByPerson,
   parseAttempt,
   readAttempts,
+  recordAttempt,
   type BatchAttempt,
   batchInputSchema,
   batchOutputSchema,
@@ -78,6 +79,7 @@ export {
 } from "./workflow.js";
 export {
   HANDOFF_PREFIX,
+  PERSON_LEASE_PREFIX,
   handoffContext,
   handoffKey,
   kmsHandoffBody,

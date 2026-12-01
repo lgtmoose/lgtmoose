@@ -30,6 +30,22 @@ export async function readSecretFile(dir: string, name: string): Promise<string 
   }
 }
 
+/**
+ * A secret's file is there but the runner can't read it: most often one written on the host
+ * (`lgtmoose auth claude --mine --secrets-dir`) and not yet `chown 10001`. The message names the
+ * file, never its value.
+ */
+export class SecretUnreadableError extends Error {
+  override readonly name = "SecretUnreadable";
+  constructor(file: string, code: string) {
+    super(
+      `${file} is there but this process (uid ${process.getuid?.() ?? "?"}) can't read it (${code}): chown 10001 it and its directory.`,
+    );
+  }
+}
+
+const UNREADABLE = new Set(["EACCES", "EPERM"]);
+
 function version(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 32);
 }
@@ -67,7 +83,9 @@ export function fileCredentialSecrets(
           currentSince: info.mtime,
         };
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== undefined && UNREADABLE.has(code)) throw new SecretUnreadableError(file, code);
+        if (code !== "ENOENT") throw error;
         return {
           exists: false,
           deleting: false,

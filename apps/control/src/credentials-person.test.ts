@@ -285,6 +285,29 @@ describe("a PR author's own token (NIC-1230)", () => {
     }
   });
 
+  it("flags a token that's stored but can't be read, rather than falling back silently", async () => {
+    const { deps, reads, audit, personProblems, providerProblems } = setup();
+    const message =
+      "/secrets/person/lgtmoose__person__583231 is there but this process (uid 10001) can't read it (EACCES): chown 10001 it and its directory.";
+    deps.secrets.describe = async () => {
+      throw Object.assign(new Error(message), { name: "SecretUnreadable" });
+    };
+    expect(await acquire(deps)).toEqual({ none: "its secret is stored but can't be read" });
+    expect(reads).toEqual([]);
+    expect(personProblems).toEqual([{ userId: USER, reason: message }]);
+    expect(providerProblems).toEqual([]);
+    expect(audit.at(-1)?.fields).toMatchObject({
+      reason: "its secret is stored but can't be read",
+    });
+    // Any other failure is still the generic reason, and flags nobody.
+    const other = setup();
+    other.deps.secrets.describe = async () => {
+      throw Object.assign(new Error("boom"), { name: "EIO" });
+    };
+    expect(await acquire(other.deps)).toEqual({ none: "its secret couldn't be described (EIO)" });
+    expect(other.personProblems).toEqual([]);
+  });
+
   it("refuses a stored value that isn't a Claude token, and flags it for that person only", async () => {
     const { deps, store, personProblems, providerProblems } = setup({
       value: "sk-ant-api03-not-a-plan-token",

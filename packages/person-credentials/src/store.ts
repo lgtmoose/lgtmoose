@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chown, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CreateSecretCommand,
@@ -25,8 +25,17 @@ import { normalizePersonToken } from "./token.js";
  * here ever returns or logs the value.
  */
 export interface PersonCredentialStore {
-  /** Stores the token (trimmed and checked) as the person's, replacing any earlier one. */
-  store(userId: number, login: string, token: string): Promise<{ outcome: StoreOutcome }>;
+  /**
+   * Stores the token (trimmed and checked) as the person's, replacing any earlier one. In a
+   * compose secrets directory, `runnerCannotRead` lists the paths the runner (uid
+   * `COMPOSE_RUNNER_UID`) can't read yet, when they couldn't be given to it: until they are
+   * `chown`ed, reviews don't use the token.
+   */
+  store(
+    userId: number,
+    login: string,
+    token: string,
+  ): Promise<{ outcome: StoreOutcome; runnerCannotRead?: readonly string[] }>;
   /** Removes it: on AWS, scheduled for deletion and recoverable for `PERSON_RECOVERY_DAYS`. */
   remove(userId: number): Promise<RemoveOutcome>;
   /** Whether one is stored, when, and under which login. Never the value. */
@@ -264,23 +273,74 @@ async function replaceFile(file: string, body: string): Promise<void> {
   await rename(temporary, file);
 }
 
+/** The uid the compose runner and dashboard run as (`apps/control/Dockerfile`). */
+export const COMPOSE_RUNNER_UID = 10001;
+
+/** Who's writing, and how a file is given to the runner; the defaults are this process's. */
+export interface SecretsDirOptions {
+  /** This process's uid; undefined where the OS has none (Windows). */
+  uid?: number | undefined;
+  chown?: (path: string, uid: number, gid: number) => Promise<void>;
+}
+
+/**
+ * Makes `paths` readable by the runner: as root, `chown`s them to it. Otherwise returns those it
+ * can't read (a directory it can't enter, a file it can't read), to `chown` by hand.
+ */
+async function giveToRunner(
+  paths: readonly { path: string; dir: boolean }[],
+  options: SecretsDirOptions,
+): Promise<string[]> {
+  const uid = "uid" in options ? options.uid : process.getuid?.();
+  if (uid === undefined || uid === COMPOSE_RUNNER_UID) return [];
+  if (uid === 0) {
+    const give = options.chown ?? chown;
+    for (const { path } of paths) await give(path, COMPOSE_RUNNER_UID, COMPOSE_RUNNER_UID);
+    return [];
+  }
+  const blocked: string[] = [];
+  for (const { path, dir } of paths) {
+    const info = await stat(path);
+    const others = dir ? 0o001 : 0o004;
+    if (info.uid !== COMPOSE_RUNNER_UID && (info.mode & others) === 0) blocked.push(path);
+  }
+  return blocked;
+}
+
 /**
  * People's tokens in the docker compose secrets directory, which only the runner mounts. A write
- * replaces the file atomically (write, then rename), with mode 0600. A removal deletes the file
- * at once: there is no recovery window here.
+ * creates the directory (mode 0700) if it's missing and replaces the file atomically (write, then
+ * rename), with mode 0600, then gives it to the runner's uid (`giveToRunner`). A removal deletes
+ * the file at once: there is no recovery window here.
  */
-export function secretsDirPersonStore(dir: string): PersonCredentialStore {
+export function secretsDirPersonStore(
+  dir: string,
+  options: SecretsDirOptions = {},
+): PersonCredentialStore {
   return {
     async store(userId, login, token) {
       const file = personSecretFile(dir, userId);
       const value = normalizePersonToken(token);
+      const name = checkLogin(login);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
       const existed = await stat(file).then(
         () => true,
         () => false,
       );
       await replaceFile(file, value);
-      await replaceFile(`${file}.login`, checkLogin(login));
-      return { outcome: existed ? "updated" : "created" };
+      await replaceFile(`${file}.login`, name);
+      const blocked = await giveToRunner(
+        [
+          { path: dir, dir: true },
+          { path: file, dir: false },
+          { path: `${file}.login`, dir: false },
+        ],
+        options,
+      );
+      return {
+        outcome: existed ? "updated" : "created",
+        ...(blocked.length === 0 ? {} : { runnerCannotRead: blocked }),
+      };
     },
     async remove(userId) {
       const file = personSecretFile(dir, userId);

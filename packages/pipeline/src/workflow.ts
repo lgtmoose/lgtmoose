@@ -286,6 +286,37 @@ export function parseAttempt(text: string | undefined): BatchAttempt | undefined
 }
 
 /**
+ * Records one attempt at a batch (`runKeys().batchAttempt`), written whole with no read first (a
+ * missing object is unreadable without ListBucket). A retry of the same position replaces it.
+ * The credential broker records the author's token's attempts, the outcome check the providers'.
+ * A failure is logged, never thrown: the record is for the dashboard and spend, and the batch
+ * goes on either way.
+ */
+export async function recordAttempt(
+  putText: (key: string, body: string) => Promise<void>,
+  runId: string,
+  index: number,
+  attempt: Omit<BatchAttempt, "at">,
+  now: Date,
+  log: (event: string, fields: Record<string, unknown>) => void,
+): Promise<void> {
+  try {
+    const record = batchAttemptSchema.parse({ ...attempt, at: now.toISOString() });
+    await putText(runKeys(runId).batchAttempt(index, attempt.position), JSON.stringify(record));
+  } catch (error) {
+    log("batch attempt not recorded", {
+      runId,
+      index,
+      position: attempt.position,
+      ...(attempt.credential.kind === "provider"
+        ? { providerId: attempt.credential.providerId }
+        : {}),
+      error: error instanceof Error ? error.name : "error",
+    });
+  }
+}
+
+/**
  * A batch's recorded attempts, in order: the author's token (position 0) if it was tried, then
  * the providers from 1 until one is missing or the batch stopped there. A retried attempt left
  * one record per position, its last.

@@ -192,7 +192,9 @@ A provider's secret is built into its own task definition. That can't work per p
 
 Supported, through a subdirectory of the secrets directory of its own, `secrets/person/`, which the dashboard (NIC-1231) shares for its token form without mounting the App key or the providers' credentials. The runner reads it from `LGTMOOSE_PERSON_SECRETS_DIR` (by default `<secrets dir>/person`; `compose.yaml` sets it). The token is the file `lgtmoose__person__<user id>`, with the person's login beside it in `lgtmoose__person__<user id>.login`.
 
-- `pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person` writes them (mode 0600) after the same GitHub check.
+- `pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person` writes them (mode 0600) after the same GitHub check, creating `secrets/person/` (mode 0700) if it's missing.
+- The runner runs as uid 10001, so it must own the directory and both files. Run as root, the command `chown`s them to 10001 itself. Run as anyone else, it prints the `sudo chown 10001 …` to run, and says reviews don't use the token until you have.
+- A token that's stored but the runner can't read isn't skipped silently: the runner logs `personal credential problem` for that person, naming the file (never its value) and the `chown` it needs, and the PR's batches use the provider chain meanwhile.
 - `auth remove --mine --secrets-dir deploy/compose/secrets/person` deletes them at once (there's no recovery window).
 - There's no KMS here: the runner seals each handoff with a fresh AES-256-GCM key, copies it into the sandbox's own volume and gives the container the key, never the token. `docker inspect` shows the key, and the handoff is gone once the sandbox has read it.
 

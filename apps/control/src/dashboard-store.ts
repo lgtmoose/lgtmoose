@@ -337,6 +337,13 @@ const SEVERITY_ORDER = sql`case ${findings.severity} when 'blocking' then 0 when
 const iso = (value: Date | null): string | undefined => value?.toISOString();
 
 /**
+ * A `provider_usage` row for the attempt that produced its batch's output: `reviewed` for the
+ * workflow's rows (NIC-1230), `ok` (or no outcome) for a fallback chain's (`providerUsageRows`).
+ * An attempt that fell back or failed ran nothing of its own.
+ */
+const PRODUCED_OUTPUT = sql`coalesce(${providerUsage.details}->>'outcome', 'ok') in ('reviewed', 'ok')`;
+
+/**
  * `live`: the deployment is out of shadow mode. Then findings raised in shadow mode that were never
  * posted and nobody answered (`unpostedShadow`) don't count as open: nobody can see them, and a
  * PR that never gets a live run (merged during the shadow period, say) never retires them. They
@@ -556,6 +563,8 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
               ),
               // Providers only: a person's own token isn't one (NIC-1230).
               isNull(providerUsage.personId),
+              // Those that ran the batch, not ones it fell back from or failed on.
+              PRODUCED_OUTPUT,
             ),
           );
         for (const row of usage) {
@@ -655,10 +664,8 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
       const rows = await db
         .select({
           providerId: providerUsage.providerId,
-          // A batch counts once, under the attempt that produced its output: `reviewed` for the
-          // workflow's rows (NIC-1230), `ok` for a fallback chain's (`providerUsageRows`). An
-          // attempt that fell back or failed isn't a batch of its own.
-          batches: sql<number>`count(*) filter (where coalesce(${providerUsage.details}->>'outcome', 'ok') in ('reviewed', 'ok'))`,
+          // A batch counts once, under the attempt that produced its output.
+          batches: sql<number>`count(*) filter (where ${PRODUCED_OUTPUT})`,
           inputTokens: sql<number>`coalesce(sum(${providerUsage.inputTokens}), 0)`,
           outputTokens: sql<number>`coalesce(sum(${providerUsage.outputTokens}), 0)`,
           costUsd: sql<string>`coalesce(sum(${providerUsage.costUsd}), 0)`,

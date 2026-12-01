@@ -1,6 +1,17 @@
-import { batchTranscriptKeys, batchUrlsSchema, handoffKey, runKeys } from "@lgtmoose/pipeline";
+import {
+  MAX_ATTEMPT_POSITION,
+  batchTranscriptKeys,
+  batchUrlsSchema,
+  handoffKey,
+  runKeys,
+} from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
-import { HANDOFF_URL_TTL_SECONDS, checkOutcome, presignBatch } from "./presign.js";
+import {
+  HANDOFF_URL_TTL_SECONDS,
+  checkOutcome,
+  outcomeEventSchema,
+  presignBatch,
+} from "./presign.js";
 
 const RUN_ID = "0b6f6d8e-3c1a-4c3e-9a51-6f1f0e0c2a11";
 
@@ -174,6 +185,13 @@ describe("checkOutcome", () => {
     written.clear();
     await record(output({ findings: [] }), {});
     expect(written.size).toBe(0);
+  });
+
+  it("takes positions up to MAX_ATTEMPT_POSITION, as the attempt records do", () => {
+    const at = (position: number) => outcomeEventSchema.safeParse({ ...event, position }).success;
+    expect(at(MAX_ATTEMPT_POSITION)).toBe(true);
+    expect(at(MAX_ATTEMPT_POSITION + 1)).toBe(false);
+    expect(at(0)).toBe(false);
   });
 });
 

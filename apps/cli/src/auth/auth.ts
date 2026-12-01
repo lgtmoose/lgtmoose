@@ -18,6 +18,7 @@ import {
   type Tier,
 } from "@lgtmoose/config";
 import {
+  COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
   checkPersonToken,
   personalTokenWarning,
@@ -549,7 +550,11 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
     message: "Paste the Claude Code OAuth token:",
     validate: checkPersonToken,
   });
-  const { outcome } = await personStore(config, flags, deps).store(me.id, me.login, token);
+  const { outcome, runnerCannotRead } = await personStore(config, flags, deps).store(
+    me.id,
+    me.login,
+    token,
+  );
   const verb = { created: "Stored", updated: "Replaced", restored: "Restored and replaced" }[
     outcome
   ];
@@ -557,10 +562,24 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
     flags.secretsDir === undefined
       ? `${SECRET_NAMES.person(me.id)} (${config.region})`
       : `the secrets directory as ${SECRET_NAMES.person(me.id).replaceAll("/", "__")}`;
+  const remove = `Remove it with ${CLI} auth remove --mine.\n`;
+  if (runnerCannotRead !== undefined && runnerCannotRead.length > 0) {
+    // Compose: written as this user, mode 0600, so the runner (uid 10001) can't read it yet.
+    return (
+      `${verb} your Claude token in ${where}, but the runner (uid ${COMPOSE_RUNNER_UID}) can't read it yet, ` +
+      `so reviews don't use it. Give it to the runner:\n` +
+      `  sudo chown ${COMPOSE_RUNNER_UID} ${runnerCannotRead.map(shellQuote).join(" ")}\n${remove}`
+    );
+  }
   const off = config.personalCredentials.claude
     ? "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them to the configured providers.\n"
     : "personalCredentials.claude is off in lgtmoose.config.ts, so nothing uses it until it's turned on and deployed.\n";
-  return `${verb} your Claude token in ${where}.\n${off}Remove it with ${CLI} auth remove --mine.\n`;
+  return `${verb} your Claude token in ${where}.\n${off}${remove}`;
+}
+
+/** A path as one shell word: as is when it's plain, else single-quoted. */
+function shellQuote(path: string): string {
+  return /^[A-Za-z0-9_./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
 }
 
 /**

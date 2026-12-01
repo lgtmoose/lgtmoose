@@ -1,10 +1,11 @@
 import {
+  MAX_ATTEMPT_POSITION,
   assertRunId,
   attemptOutcome,
-  batchAttemptSchema,
   batchTranscriptKeys,
   batchUrlsSchema,
   handoffKey,
+  recordAttempt,
   runKeys,
   type BatchUrls,
 } from "@lgtmoose/pipeline";
@@ -114,7 +115,7 @@ export const outcomeEventSchema = z
      * recorded in the batch's `attempts/<position>.json` (NIC-1230). The first provider is 1; 0 is the PR
      * author's own token.
      */
-    position: z.number().int().min(1).max(64).optional(),
+    position: z.number().int().min(1).max(MAX_ATTEMPT_POSITION).optional(),
     /** The last provider in the chain: nothing comes after, so a failure there is final. */
     last: z.boolean().optional(),
     /** The attempt failed outright (its retries spent): no output to judge. */
@@ -157,25 +158,15 @@ export async function checkOutcome(
     reason,
   });
   if (position !== undefined && deps.putText !== undefined) {
-    try {
-      // Written whole, with no read first: a missing object is unreadable without ListBucket.
-      const record = batchAttemptSchema.parse({
-        position,
-        credential: { kind: "provider", providerId },
-        outcome,
-        reason,
-        at: (deps.now?.() ?? new Date()).toISOString(),
-      });
-      await deps.putText(runKeys(runId).batchAttempt(index, position), JSON.stringify(record));
-    } catch (error) {
-      // The record is for the dashboard; the batch goes on either way.
-      deps.log("batch attempt not recorded", {
-        runId,
-        index,
-        providerId,
-        error: error instanceof Error ? error.name : "error",
-      });
-    }
+    const putText = deps.putText.bind(deps);
+    await recordAttempt(
+      putText,
+      runId,
+      index,
+      { position, credential: { kind: "provider", providerId }, outcome, reason },
+      deps.now?.() ?? new Date(),
+      (message, fields) => deps.log(message, fields),
+    );
   }
   return { fallback };
 }

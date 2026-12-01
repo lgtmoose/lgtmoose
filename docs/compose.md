@@ -68,7 +68,10 @@ its App ID, private key and webhook secret), and a credential for each provider.
 
    The runner's user (uid 10001) must be able to read them, and write them for a ChatGPT
    sign-in, whose refreshed `auth.json` is stored back. Either `chown 10001` the directory and
-   files, or run the runner as your own user.
+   files, or run the runner as your own user. The same goes for `secrets/person/`:
+   `lgtmoose auth claude --mine --secrets-dir` creates it and `chown`s what it writes when run
+   as root, and otherwise prints the `chown 10001` to run (see
+   [credentials](credentials.md#under-docker-compose)).
 
 3. Set `LGTMOOSE_EGRESS_HOSTS` to what your config needs, and `DOCKER_GID` to the socket's group:
 

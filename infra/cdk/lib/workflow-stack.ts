@@ -40,12 +40,12 @@ import {
   STACK_OUTPUTS,
   type DeployConfig,
 } from "@lgtmoose/config";
+import { HANDOFF_PREFIX } from "@lgtmoose/pipeline";
 import { lgtmooseFunction } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
 import { bedrockStatements, modelCheckStatements } from "./bedrock.js";
 import {
   BATCH_TIMEOUT,
-  HANDOFF_PREFIX,
   handoffContextCondition,
   RUN_PREFIX,
   ReviewWorkflow,

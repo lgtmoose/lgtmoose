@@ -15,6 +15,8 @@ function harness(
     personal?: boolean;
     /** False: GitHub says who they are, but they're no longer a member of an allowed org. */
     member?: boolean;
+    /** What a compose secrets directory store says the runner can't read yet. */
+    runnerCannotRead?: string[];
   } = {},
 ) {
   const stored: { userId: number; login: string; token: string }[] = [];
@@ -26,7 +28,9 @@ function harness(
   const store: PersonCredentialStore = {
     store: async (userId, login, token) => {
       stored.push({ userId, login, token });
-      return { outcome: "created" };
+      return options.runnerCannotRead === undefined
+        ? { outcome: "created" }
+        : { outcome: "created", runnerCannotRead: options.runnerCannotRead };
     },
     remove: async (userId) => {
       removed.push(userId);
@@ -125,6 +129,21 @@ describe("auth claude --mine", () => {
     expect(h.where).toEqual([{ secretsDir: "deploy/compose/secrets/person" }]);
     expect(result.stdout).toContain("personalCredentials.claude is off");
     expect(h.run).not.toHaveBeenCalled();
+  });
+
+  it("prints the chown the runner needs, and doesn't claim reviews use the token until then", async () => {
+    const dir = "deploy/compose/secrets/person";
+    const h = harness({
+      runnerCannotRead: [dir, `${dir}/lgtmoose__person__583231`, `${dir}/my token.login`],
+    });
+    const result = await h.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("can't read it yet");
+    expect(result.stdout).toContain(
+      `sudo chown 10001 ${dir} ${dir}/lgtmoose__person__583231 '${dir}/my token.login'`,
+    );
+    expect(result.stdout).not.toContain("use it from now on");
+    expect(result.stdout).not.toContain(TOKEN);
   });
 });
 

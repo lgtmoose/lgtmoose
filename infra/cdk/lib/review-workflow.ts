@@ -39,6 +39,7 @@ import {
 import { Construct } from "constructs";
 import type { IKey } from "aws-cdk-lib/aws-kms";
 import { PERSON_SECRET_PREFIX } from "@lgtmoose/config";
+import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX } from "@lgtmoose/pipeline";
 import { lgtmooseFunction } from "./lambda.js";
 import { secretArnPattern, secretId } from "./secret-ref.js";
 
@@ -48,13 +49,9 @@ const BROKER_HANDLER = join(REPO_ROOT, "apps/control/src/credentials-lambda.ts")
 
 /** Where the broker keeps credential leases (`LEASE_PREFIX` in @lgtmoose/control). */
 const LEASE_PREFIX = "credentials/leases/";
-/** A person's own token's leases (`PERSON_LEASE_PREFIX` in @lgtmoose/control, NIC-1230). */
-export const PERSON_LEASE_PREFIX = "credentials/person-leases/";
-/**
- * Sealed one-time handoffs of PR authors' own tokens (`HANDOFF_PREFIX` in @lgtmoose/pipeline,
- * NIC-1230). Only the broker writes them; only a task's presigned GET and DELETE reach one.
- */
-export const HANDOFF_PREFIX = "credentials/handoffs/";
+// A person's own token's leases (`PERSON_LEASE_PREFIX`), and the sealed one-time handoffs of
+// those tokens (`HANDOFF_PREFIX`), as @lgtmoose/pipeline names them (NIC-1230). Only the broker
+// writes either; only a task's presigned GET and DELETE reach a handoff.
 
 /**
  * The encryption context every handoff is sealed under (`handoffContext` in @lgtmoose/pipeline):
