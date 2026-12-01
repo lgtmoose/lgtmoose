@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import {
+  cachedDescriptions,
   lastUseOutcome,
   redactToken,
   tokenExpiry,
@@ -237,6 +238,7 @@ function setup(
     /** Docker compose: no credential store, so the token is managed with the CLI. */
     compose?: boolean;
     credentials?: PersonCredentialStore;
+    describeBudgetMs?: number;
   } = {},
 ) {
   const sessions = new Map(
@@ -267,6 +269,9 @@ function setup(
             credentials:
               options.compose === true ? undefined : (options.credentials ?? credentials),
             enabled: options.enabled ?? true,
+            ...(options.describeBudgetMs === undefined
+              ? {}
+              : { describeBudgetMs: options.describeBudgetMs }),
           },
         }),
     now: () => NOW,
@@ -751,6 +756,79 @@ describe("the compose file (NIC-1231)", () => {
     expect(compose.services.runner?.environment?.LGTMOOSE_PERSON_SECRETS_DIR).toBe(
       "/run/lgtmoose/secrets/person",
     );
+  });
+});
+
+describe("describing many tokens (NIC-1231)", () => {
+  it("shows rows it couldn't describe in time as 'Couldn't check', and the page still loads", async () => {
+    const credentials = fakeCredentials();
+    // Bob's describe hangs (a throttled Secrets Manager); the others answer at once.
+    const slow: PersonCredentialStore = {
+      ...credentials,
+      describe: (userId) =>
+        userId === BOB ? new Promise(() => undefined) : credentials.describe(userId),
+    };
+    const { deps, logs } = setup({ credentials: slow, describeBudgetMs: 50 });
+    const started = Date.now();
+    const list = (await rows(deps, "owner")).rows;
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(list.find((row) => row.login === "bob")).toMatchObject({
+      token: "unknown",
+      runsOn: "unknown",
+    });
+    expect(list.find((row) => row.login === "alice")).toMatchObject({ token: "none" });
+    expect(logs.map((entry) => entry.message)).toContain(
+      "dashboard person credentials not described in time",
+    );
+  });
+
+  it("keeps descriptions a while per user ID, never anything but what the page reads", async () => {
+    let clock = 0;
+    let calls = 0;
+    let failNext = false;
+    const inner: PersonCredentialStore = {
+      store: async () => ({ outcome: "updated" as const }),
+      remove: async () => ({ status: "removed" as const }),
+      async describe(userId) {
+        calls += 1;
+        if (failNext) {
+          failNext = false;
+          throw new Error("ThrottlingException");
+        }
+        // With a value too, as a careless store might: the cache mustn't keep it.
+        return { storedAt: NOW, login: `user${userId}`, value: TOKEN } as {
+          storedAt: Date;
+          login: string;
+        };
+      },
+    };
+    const cached = cachedDescriptions(inner, { ttlMs: 1000, now: () => clock });
+    const first = await cached.describe(1);
+    expect(first).toEqual({ storedAt: NOW, login: "user1" });
+    expect(JSON.stringify(first)).not.toContain(TOKEN);
+    clock = 999;
+    await cached.describe(1);
+    expect(calls).toBe(1);
+    // Another person is their own entry.
+    await cached.describe(2);
+    expect(calls).toBe(2);
+    // Past the time it's kept: asked again.
+    clock = 1000;
+    await cached.describe(1);
+    expect(calls).toBe(3);
+    // Storing or removing forgets that person, so the change shows at once.
+    await cached.store(1, "user1", TOKEN);
+    await cached.describe(1);
+    expect(calls).toBe(4);
+    await cached.remove(1);
+    await cached.describe(1);
+    expect(calls).toBe(5);
+    // A failure isn't kept.
+    clock = 5000;
+    failNext = true;
+    await expect(cached.describe(3)).rejects.toThrow("ThrottlingException");
+    await cached.describe(3);
+    expect(calls).toBe(7);
   });
 });
 

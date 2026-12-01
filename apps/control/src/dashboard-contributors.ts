@@ -5,6 +5,7 @@ import {
   PersonTokenError,
   checkPersonToken,
   personalTokenWarning,
+  type PersonCredentialInfo,
   type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
 import { and, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
@@ -279,6 +280,82 @@ export interface ContributorsDeps {
   credentials: PersonCredentialStore | undefined;
   /** Whether the deployment uses people's own tokens (`personalCredentials`). */
   enabled: boolean;
+  /**
+   * How long one page may spend describing tokens, in all (`DESCRIBE_BUDGET_MS` by default).
+   * Rows not described in time say "Couldn't check" rather than failing the page.
+   */
+  describeBudgetMs?: number;
+}
+
+/** How long one Contributors page may spend describing tokens: well inside the Lambda's 20 s. */
+export const DESCRIBE_BUDGET_MS = 8000;
+/** How long a token's description is reused (`cachedDescriptions`). */
+export const DESCRIBE_CACHE_MS = 90_000;
+
+/**
+ * A person credential store whose `describe` answers are kept for `ttlMs` per user ID, so an
+ * owner's page doesn't describe every contributor's token on every load. Only what `describe`
+ * returns is kept (when it was stored, and the login), never a token: the store has none to give.
+ * Storing or removing a token forgets that person's entry, so the change shows at once. A failed
+ * describe isn't kept.
+ */
+export function cachedDescriptions(
+  store: PersonCredentialStore,
+  options: { ttlMs?: number; now?: () => number } = {},
+): PersonCredentialStore {
+  const ttlMs = options.ttlMs ?? DESCRIBE_CACHE_MS;
+  const now = options.now ?? Date.now;
+  const kept = new Map<
+    number,
+    { at: number; info: Awaited<ReturnType<PersonCredentialStore["describe"]>> }
+  >();
+  return {
+    async store(userId, login, token) {
+      kept.delete(userId);
+      try {
+        return await store.store(userId, login, token);
+      } finally {
+        kept.delete(userId);
+      }
+    },
+    async remove(userId) {
+      kept.delete(userId);
+      try {
+        return await store.remove(userId);
+      } finally {
+        kept.delete(userId);
+      }
+    },
+    async describe(userId) {
+      const entry = kept.get(userId);
+      if (entry !== undefined && now() - entry.at < ttlMs) return entry.info;
+      const described = await store.describe(userId);
+      // Only the fields the page reads: never anything else a store might return.
+      const info =
+        described === undefined
+          ? undefined
+          : { storedAt: described.storedAt, login: described.login };
+      kept.set(userId, { at: now(), info });
+      return info;
+    },
+  };
+}
+
+/** `read(item)`, or `timedOut` if it doesn't answer by `deadline` (ms since the epoch). */
+async function byDeadline<R>(read: Promise<R>, deadline: number, timedOut: R): Promise<R> {
+  const left = deadline - Date.now();
+  if (left <= 0) return timedOut;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read,
+      new Promise<R>((resolve) => {
+        timer = setTimeout(() => resolve(timedOut), left);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 interface Deps {
@@ -439,12 +516,24 @@ export async function listContributors(
     })
     .sort((a, b) => (b.lastUsedAt?.getTime() ?? 0) - (a.lastUsedAt?.getTime() ?? 0))[0];
   const credentials = contributors.credentials;
+  // One time budget for all of them: a slow or throttled store makes rows "Couldn't check", never
+  // the whole page fail or outlast the Lambda.
+  const deadline = Date.now() + (contributors.describeBudgetMs ?? DESCRIBE_BUDGET_MS);
+  let late = 0;
   const described = await mapLimited(people, async (person) => {
     if (isBot(person.login)) return "none" as const;
     if (credentials === undefined) return "unavailable" as const;
     if (person.userId === undefined) return "none" as const;
+    const userId = person.userId;
     try {
-      return (await credentials.describe(person.userId)) ?? ("none" as const);
+      const answer = await byDeadline<PersonCredentialInfo | "none" | "late">(
+        credentials.describe(userId).then((info) => info ?? "none"),
+        deadline,
+        "late",
+      );
+      if (answer !== "late") return answer;
+      late += 1;
+      return "unknown" as const;
     } catch (error) {
       deps.log("dashboard person credential undescribed", {
         userId: person.userId,
@@ -453,6 +542,9 @@ export async function listContributors(
       return "unknown" as const;
     }
   });
+  if (late > 0) {
+    deps.log("dashboard person credentials not described in time", { late, of: people.length });
+  }
   const rows = people.map((person, index) => {
     const stored = described[index];
     // The viewer's own row without an ID: only what its login matched, scoped.

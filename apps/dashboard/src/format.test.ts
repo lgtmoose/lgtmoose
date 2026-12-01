@@ -237,6 +237,8 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(runsOnLabel({ ...row, token: "unknown", runsOn: "unknown" })).toBe("Couldn't check");
     expect(runsOnLabel({ ...row, bot: true, runsOn: "shared" })).toBe("Shared provider (bot)");
     expect(runsOnLabel({ ...row, token: "unavailable", runsOn: "unknown" })).toBe(NOT_HERE);
+    // Docker compose with personal tokens off: everyone's on the shared provider, said so.
+    expect(runsOnLabel({ ...row, token: "unavailable", runsOn: "shared" })).toBe("Shared provider");
   });
 
   it("tells your own row without a user ID to sign in again, and others' that none is recorded", () => {

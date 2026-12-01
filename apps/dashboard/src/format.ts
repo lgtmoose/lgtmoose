@@ -265,9 +265,9 @@ export function runsOnLabel(row: {
   runsOn: string;
 }): string {
   if (row.bot) return "Shared provider (bot)";
-  if (row.token === "unavailable") return NOT_HERE;
-  // Personal tokens off: everyone's reviews run on the shared provider, ID or not.
+  // Personal tokens off (or none stored): the shared provider, whether or not tokens can be seen.
   if (row.runsOn === "shared") return "Shared provider";
+  if (row.token === "unavailable") return NOT_HERE;
   if (row.userId === undefined) {
     return row.you ? "Unknown: sign in again" : "Unknown (no user ID recorded yet)";
   }

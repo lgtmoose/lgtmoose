@@ -96,7 +96,7 @@ You can only change your own token. The API takes your user ID from your session
 
 **Under docker compose** the dashboard never mounts people's tokens (`secrets/person/`), since a file it could write is one it could read, and it faces the internet. So there:
 
-- **Stored** and **Expires** say "Not available here", and **Reviews run on** too, for anyone but a bot. **Last used**, **Last use** and **Cooling down** come from the database, as on AWS.
+- **Stored** and **Expires** say "Not available here", and so does **Reviews run on** while personal tokens are on (with them off, it says **Shared provider**, as everywhere; bots always do). **Last used**, **Last use** and **Cooling down** come from the database, as on AWS.
 - There's no token form. **Your Claude token** shows the commands to run on the host instead: `pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person` to store yours, and `pnpm lgtmoose auth remove --mine --secrets-dir deploy/compose/secrets/person` to remove it. The token endpoints answer 409 with the same advice.
 
 ## How sign-in works
@@ -132,5 +132,6 @@ See [Security](security.md) and the threat model in `SECURITY.md`.
 - Acceptance by category is deployment-wide, not per repository (see above). Its per-category numbers say nothing about any one repository's findings.
 - The learnings page shows the newest 200 learnings of a status, without paging.
 - The Contributors page lists at most 500 people, most recently reviewed first. An owner's view is fixed at sign-in like everything else: someone who stops owning the org still sees everyone's status until their session ends. It shows status only, never a token.
+- On AWS each Lambda instance keeps a token's description (when it was stored, never the token) for 90 seconds, so a new, replaced or removed token can take that long to show (the instance that made the change shows it at once). One page spends at most 8 seconds describing tokens: rows it didn't get to say **Couldn't check**, and a reload fills them in from that cache.
 - People whose pull requests were all reviewed before NIC-1230 recorded authors' user IDs are listed by login, with no token status, until their next reviewed pull request.
 - `lgtmoose destroy` leaves `lgtmoose/github-app-oauth` in Secrets Manager, like the App's other secrets.
