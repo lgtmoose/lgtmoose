@@ -153,6 +153,9 @@ importers:
       '@lgtmoose/learnings':
         specifier: workspace:*
         version: link:../../packages/learnings
+      '@lgtmoose/person-credentials':
+        specifier: workspace:*
+        version: link:../../packages/person-credentials
       '@lgtmoose/pipeline':
         specifier: workspace:*
         version: link:../../packages/pipeline

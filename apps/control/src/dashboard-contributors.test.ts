@@ -12,7 +12,7 @@ import {
 import type { DashboardGitHub } from "./dashboard-github.js";
 import { SESSION_COOKIE, sha256Hex, type DashboardRequest } from "./dashboard-http.js";
 import type { DashboardSession, DashboardStore } from "./dashboard-store.js";
-import type { PersonCredentialStore } from "./person-credentials-stub.js";
+import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
 
 const ORIGIN = "https://d123.cloudfront.net";
 const NOW = new Date("2026-12-01T10:00:00Z");
@@ -93,12 +93,15 @@ function fakeCredentials(): PersonCredentialStore & {
     async store(userId: number, login: string, token: string) {
       calls.push(`store:${userId}:${login}`);
       if (self.fail !== undefined) throw self.fail;
+      const outcome = tokens.has(userId) ? ("updated" as const) : ("created" as const);
       tokens.set(userId, { login, token, storedAt: NOW });
+      return { outcome };
     },
     async remove(userId: number) {
       calls.push(`remove:${userId}`);
       if (self.fail !== undefined) throw self.fail;
-      tokens.delete(userId);
+      if (!tokens.delete(userId)) return { status: "missing" as const };
+      return { status: "removed" as const, deletionDate: new Date(NOW.getTime() + 7 * DAY) };
     },
     async describe(userId: number) {
       calls.push(`describe:${userId}`);
@@ -304,11 +307,15 @@ describe("the token form (NIC-1231)", () => {
       }),
     );
 
-  it("stores the person's own token under their session's user ID, and never echoes it", async () => {
+  it("replaces the person's own token under their session's user ID, and never echoes it", async () => {
     const { deps, credentials, logs } = setup();
     const response = await send(deps, "member", { token: `  ${TOKEN}\n`, confirm: true });
     expect(response.status).toBe(200);
-    expect(JSON.parse(response.body)).toEqual({ stored: true, storedAt: NOW.toISOString() });
+    expect(JSON.parse(response.body)).toEqual({
+      stored: true,
+      outcome: "updated",
+      storedAt: NOW.toISOString(),
+    });
     // Trimmed, under bob's ID from the session.
     expect(credentials.tokens.get(BOB)?.token).toBe(TOKEN);
     expect(credentials.calls).toContain(`store:${BOB}:bob`);
@@ -316,7 +323,7 @@ describe("the token form (NIC-1231)", () => {
     expect(JSON.stringify(logs)).not.toContain(TOKEN);
     expect(logs.at(-1)).toEqual({
       message: "dashboard claude token stored",
-      fields: { login: "bob", userId: BOB },
+      fields: { login: "bob", userId: BOB, outcome: "updated" },
     });
   });
 
@@ -377,7 +384,11 @@ describe("the token form (NIC-1231)", () => {
     const { deps, credentials } = setup();
     const response = await send(deps, "member", {}, "/remove");
     expect(response.status).toBe(200);
-    expect(JSON.parse(response.body)).toEqual({ removed: true, recoverableDays: 7 });
+    expect(JSON.parse(response.body)).toEqual({
+      status: "removed",
+      recoverableDays: 7,
+      recoverableUntil: new Date(NOW.getTime() + 7 * DAY).toISOString(),
+    });
     expect(credentials.calls).toEqual([`remove:${BOB}`]);
     expect(credentials.tokens.has(BOB)).toBe(false);
   });

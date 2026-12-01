@@ -186,7 +186,7 @@ A provider's secret is built into its own task definition. That can't work per p
 
 ### Under docker compose
 
-Supported, through the secrets directory: the token is the file `lgtmoose__person__<user id>`, with the person's login beside it in `lgtmoose__person__<user id>.login`. `pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets` writes them (mode 0600) after the same GitHub check; `auth remove --mine --secrets-dir …` deletes them at once (there's no recovery window). The runner leases and seals the token as on AWS, copies the sealed handoff into the sandbox's own volume, and gives the container the key, never the token: `docker inspect` shows the key, and the handoff is gone once the sandbox has read it.
+Supported, through the secrets directory's `person/` subdirectory, which the runner reads (`LGTMOOSE_PERSON_SECRETS_DIR`) and the [dashboard's token form](dashboard.md#contributors-and-your-own-claude-token) writes (NIC-1231), so the dashboard never mounts the rest of `secrets/`: the token is the file `secrets/person/lgtmoose__person__<user id>`, with the person's login beside it in `lgtmoose__person__<user id>.login`. `pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person` writes them (mode 0600) after the same GitHub check; `auth remove --mine --secrets-dir …` deletes them at once (there's no recovery window). The runner leases and seals the token as on AWS, copies the sealed handoff into the sandbox's own volume, and gives the container the key, never the token: `docker inspect` shows the key, and the handoff is gone once the sandbox has read it.
 
 ## Model checks
 

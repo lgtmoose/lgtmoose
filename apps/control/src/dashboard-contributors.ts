@@ -1,13 +1,17 @@
+import { CLI_COMMAND, personCooldownKey } from "@lgtmoose/config";
 import { providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import {
+  PERSON_RECOVERY_DAYS,
+  PersonTokenError,
+  checkPersonToken,
+  personalTokenWarning,
+  type PersonCredentialStore,
+} from "@lgtmoose/person-credentials";
+import { and, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./database.js";
 import { json, type DashboardResponse } from "./dashboard-http.js";
 import type { DashboardSession } from "./dashboard-store.js";
-import {
-  PERSON_CLAUDE_TOKEN_WARNING,
-  type PersonCredentialStore,
-} from "./person-credentials-stub.js";
 
 /**
  * The Contributors page and the token form (NIC-1231), on top of NIC-1230's per-person Claude
@@ -34,9 +38,6 @@ export const CONTRIBUTORS_LIMIT = 500;
 /** Token descriptions read at once: each is a Secrets Manager call on AWS. */
 const DESCRIBE_CONCURRENCY = 8;
 const DAY_MS = 24 * 3600 * 1000;
-
-/** The cooldown key NIC-1230 writes in `provider_cooldowns` for a person's token. */
-export const personCooldownKey = (userId: number): string => `person:${userId}`;
 
 /** A person who opened a pull request LGTMoose reviewed. */
 export interface Contributor {
@@ -70,24 +71,20 @@ export interface ContributorStore {
   personUse(userIds: readonly number[], now: Date): Promise<Map<number, PersonUse>>;
 }
 
-/** Postgres's `bigint`, as `pg` returns it (text), to a number. */
+/** A GitHub user ID as stored, to a number; undefined for none or anything odd. */
 function toId(value: unknown): number | undefined {
   if (value === null || value === undefined) return undefined;
   const id = Number(value);
   return Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
-/** A fallback reason short and plain enough to show: a code, never an error message. */
+/**
+ * NIC-1230's `details.personFallback`: `rate_limit`, `plan_limit` or `auth`. Only a short code is
+ * passed on, never anything that could be an error message.
+ */
 function reasonCode(value: unknown): string | undefined {
-  let raw: unknown = value;
-  if (typeof value === "object" && value !== null && "reason" in value) {
-    raw = (value as { reason: unknown }).reason;
-  }
-  return typeof raw === "string" && /^[a-z][a-z_-]{0,39}$/.test(raw) ? raw : undefined;
+  return typeof value === "string" && /^[a-z][a-z_-]{0,39}$/.test(value) ? value : undefined;
 }
-
-const AUTHOR_ID = sql<string | null>`${pullRequests}.author_id`;
-const PERSON_ID = sql<string | null>`${providerUsage}.person_id`;
 
 export function drizzleContributorStore(db: Db): ContributorStore {
   return {
@@ -95,7 +92,7 @@ export function drizzleContributorStore(db: Db): ContributorStore {
       if (repos.length === 0) return [];
       const rows = await db
         .select({
-          userId: AUTHOR_ID,
+          userId: pullRequests.authorId,
           login: pullRequests.author,
           lastReviewedAt: sql<Date | string>`max(${reviewRuns.createdAt})`,
         })
@@ -105,7 +102,7 @@ export function drizzleContributorStore(db: Db): ContributorStore {
           and(eq(reviewRuns.pullRequestId, pullRequests.id), eq(reviewRuns.status, "succeeded")),
         )
         .where(inArray(sql`lower(${pullRequests.repo})`, [...repos]))
-        .groupBy(AUTHOR_ID, pullRequests.author)
+        .groupBy(pullRequests.authorId, pullRequests.author)
         .orderBy(desc(sql`max(${reviewRuns.createdAt})`));
       // One person per user ID, under their newest login; a login with no ID recorded yet joins
       // the person who has that login now, or stands alone.
@@ -134,18 +131,19 @@ export function drizzleContributorStore(db: Db): ContributorStore {
     async personUse(userIds, now) {
       const use = new Map<number, PersonUse>();
       if (userIds.length === 0) return use;
-      const ids = userIds.map(String);
       const latest = await db
-        .selectDistinctOn([PERSON_ID], {
-          userId: PERSON_ID,
+        .selectDistinctOn([providerUsage.personId], {
+          userId: providerUsage.personId,
           createdAt: providerUsage.createdAt,
           limitHit: providerUsage.limitHit,
           fellBackTo: providerUsage.fellBackTo,
           fallback: sql<unknown>`${providerUsage.details} -> 'personFallback'`,
         })
         .from(providerUsage)
-        .where(inArray(PERSON_ID, ids))
-        .orderBy(PERSON_ID, desc(providerUsage.createdAt));
+        .where(
+          and(isNotNull(providerUsage.personId), inArray(providerUsage.personId, [...userIds])),
+        )
+        .orderBy(providerUsage.personId, desc(providerUsage.createdAt));
       const keys = userIds.map(personCooldownKey);
       const cooldowns = await db
         .select()
@@ -290,10 +288,12 @@ export async function listContributors(
   const rows = people.map((person, index) => {
     const stored = described[index];
     const personUse = person.userId === undefined ? undefined : use.get(person.userId);
-    const token =
-      stored === undefined || typeof stored === "string"
+    const token = typeof stored === "string" ? undefined : stored;
+    // A stored token whose version date the store couldn't give has no expiry to show.
+    const age =
+      token?.storedAt === undefined
         ? undefined
-        : { storedAt: stored.storedAt, ...tokenExpiry(stored.storedAt, now) };
+        : { storedAt: token.storedAt, ...tokenExpiry(token.storedAt, now) };
     return {
       login: person.login,
       ...(person.userId === undefined ? {} : { userId: person.userId }),
@@ -306,12 +306,12 @@ export async function listContributors(
       // Whose credential their reviews run on now.
       runsOn:
         token !== undefined && contributors.enabled && !isBot(person.login) ? "own" : "shared",
-      ...(token === undefined
+      ...(age === undefined
         ? {}
         : {
-            storedAt: token.storedAt.toISOString(),
-            expiresAt: token.expiresAt.toISOString(),
-            expiry: token.expiry,
+            storedAt: age.storedAt.toISOString(),
+            expiresAt: age.expiresAt.toISOString(),
+            expiry: age.expiry,
           }),
       ...(personUse?.lastUsedAt === undefined
         ? {}
@@ -337,15 +337,14 @@ export async function listContributors(
     enabled: contributors.enabled,
     // The form needs the user ID GitHub gave at sign-in: an older session signs in again first.
     canChange: session.userId !== undefined,
-    warning: PERSON_CLAUDE_TOKEN_WARNING,
+    // The same words `lgtmoose auth claude --mine` shows (NIC-1230's `personalTokenWarning`).
+    warning: personalTokenWarning(CLI_COMMAND).trim(),
     rows,
   });
 }
 
 /** The longest body the token form sends, in characters: a token is about 110. */
 const MAX_TOKEN_BODY = 4096;
-/** A `claude setup-token` token, once trimmed. The store checks it again. */
-const CLAUDE_TOKEN = /^sk-ant-oat[A-Za-z0-9_-]{10,1000}$/;
 
 const storeBody = z.object({ token: z.string(), confirm: z.literal(true) }).strict();
 
@@ -372,8 +371,9 @@ export async function changeOwnToken(
   const userId = session.userId;
   if (userId === undefined) return json(409, { error: "sign-in-again" });
   if (action === "remove") {
+    let removed;
     try {
-      await contributors.credentials.remove(userId);
+      removed = await contributors.credentials.remove(userId);
     } catch (error) {
       deps.log("dashboard claude token not removed", {
         userId,
@@ -381,8 +381,22 @@ export async function changeOwnToken(
       });
       return json(502, { error: "store-failed" });
     }
-    deps.log("dashboard claude token removed", { login: session.login, userId });
-    return json(200, { removed: true, recoverableDays: 7 });
+    deps.log("dashboard claude token removed", {
+      login: session.login,
+      userId,
+      status: removed.status,
+    });
+    // On AWS it can be restored for `PERSON_RECOVERY_DAYS` (storing it again restores it); the
+    // compose secrets directory deletes it at once.
+    return json(200, {
+      status: removed.status,
+      ...(removed.status === "removed" && removed.deletionDate !== undefined
+        ? {
+            recoverableDays: PERSON_RECOVERY_DAYS,
+            recoverableUntil: removed.deletionDate.toISOString(),
+          }
+        : {}),
+    });
   }
   let token: string;
   try {
@@ -397,10 +411,16 @@ export async function changeOwnToken(
   } catch {
     return json(400, { error: "bad-body" });
   }
-  if (!CLAUDE_TOKEN.test(token)) return json(400, { error: "not-a-claude-token" });
+  // NIC-1230's check, as the CLI's: its message never quotes the value. The store checks again.
+  const check = checkPersonToken(token);
+  if (check !== true) return json(400, { error: "not-a-claude-token", reason: check });
+  let outcome;
   try {
-    await contributors.credentials.store(userId, session.login, token);
+    ({ outcome } = await contributors.credentials.store(userId, session.login, token));
   } catch (error) {
+    if (error instanceof PersonTokenError) {
+      return json(400, { error: "not-a-claude-token", reason: error.message });
+    }
     // Only the error's name, redacted, in case a store ever quotes what it was given.
     deps.log("dashboard claude token not stored", {
       userId,
@@ -408,10 +428,11 @@ export async function changeOwnToken(
     });
     return json(502, { error: "store-failed" });
   }
-  deps.log("dashboard claude token stored", { login: session.login, userId });
+  deps.log("dashboard claude token stored", { login: session.login, userId, outcome });
   const described = await contributors.credentials.describe(userId).catch(() => undefined);
   return json(200, {
     stored: true,
-    ...(described === undefined ? {} : { storedAt: described.storedAt.toISOString() }),
+    outcome,
+    ...(described?.storedAt === undefined ? {} : { storedAt: described.storedAt.toISOString() }),
   });
 }

@@ -7,7 +7,7 @@ import { AssetHashType } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import {
   FEEDBACK_REPORT_KEY,
-  PERSON_SECRET_PREFIX_STUB,
+  PERSON_SECRET_PREFIX,
   SECRET_NAMES,
   STACK_OUTPUTS,
   parseDeployConfig,
@@ -161,7 +161,7 @@ describe("DashboardStack", () => {
       VpcConfig: Match.anyValue(),
     });
     // The person-secret pattern (NIC-1231) is the one wildcard, and it isn't in the bucket.
-    const policies = apiRolePolicies().replaceAll(`${PERSON_SECRET_PREFIX_STUB}*`, "");
+    const policies = apiRolePolicies().replaceAll(`${PERSON_SECRET_PREFIX}*`, "");
     expect(policies).toContain(`/${FEEDBACK_REPORT_KEY}`);
     expect(policies).toContain("s3:GetObject");
     // No wildcard over the bucket's objects, and no writes.
@@ -185,7 +185,7 @@ describe("DashboardStack", () => {
           }[],
       );
     const person = statements.filter((statement) =>
-      JSON.stringify(statement.Resource).includes(`${PERSON_SECRET_PREFIX_STUB}*`),
+      JSON.stringify(statement.Resource).includes(`${PERSON_SECRET_PREFIX}*`),
     );
     const actions = (effect: string) =>
       person
@@ -196,22 +196,31 @@ describe("DashboardStack", () => {
       "secretsmanager:CreateSecret",
       "secretsmanager:DeleteSecret",
       "secretsmanager:DescribeSecret",
-      "secretsmanager:PutSecretValue",
+      "secretsmanager:ListSecretVersionIds",
       "secretsmanager:RestoreSecret",
       "secretsmanager:TagResource",
+      "secretsmanager:UpdateSecret",
     ]);
     expect(actions("Deny")).toEqual(["secretsmanager:GetSecretValue"]);
-    // A secret it creates must say it's a person credential.
+    // A secret it creates, and any tags it writes, must say it's a person credential.
+    const tagged = person.find((statement) =>
+      [statement.Action].flat().includes("secretsmanager:CreateSecret"),
+    );
     expect(
-      person.find((statement) => [statement.Action].flat().includes("secretsmanager:CreateSecret"))
-        ?.Condition,
-    ).toEqual({ StringEquals: { "aws:RequestTag/lgtmoose:kind": "person-credential" } });
+      [tagged?.Action]
+        .flat()
+        .map(String)
+        .sort((a, b) => a.localeCompare(b)),
+    ).toEqual(["secretsmanager:CreateSecret", "secretsmanager:TagResource"]);
+    expect(tagged?.Condition).toEqual({
+      StringEquals: { "aws:RequestTag/lgtmoose:kind": "person-credential" },
+    });
     // Only that prefix: no other secret is written, and nothing at all is listed.
     for (const statement of statements) {
       const write = [statement.Action]
         .flat()
-        .some((action) => /secretsmanager:(Create|Put|Delete|Tag|Restore)/.test(action));
-      if (write) expect(JSON.stringify(statement.Resource)).toContain(PERSON_SECRET_PREFIX_STUB);
+        .some((action) => /secretsmanager:(Create|Put|Update|Delete|Tag|Restore)/.test(action));
+      if (write) expect(JSON.stringify(statement.Resource)).toContain(PERSON_SECRET_PREFIX);
     }
     expect(apiRolePolicies()).not.toContain("secretsmanager:ListSecrets");
     template.hasResourceProperties("AWS::Lambda::Function", {

@@ -40,9 +40,9 @@ import type { Construct } from "constructs";
 import {
   DASHBOARD_CSP,
   FEEDBACK_REPORT_KEY,
-  PERSON_CREDENTIAL_KIND_STUB,
-  PERSON_CREDENTIAL_TAGS_STUB,
-  PERSON_SECRET_PREFIX_STUB,
+  PERSON_CREDENTIAL_KIND,
+  PERSON_CREDENTIAL_TAGS,
+  PERSON_SECRET_PREFIX,
   SECRET_NAMES,
   STACK_OUTPUTS,
   type DeployConfig,
@@ -180,30 +180,33 @@ export class DashboardStack extends Stack {
       service: "secretsmanager",
       resource: "secret",
       arnFormat: ArnFormat.COLON_RESOURCE_NAME,
-      resourceName: `${PERSON_SECRET_PREFIX_STUB}*`,
+      resourceName: `${PERSON_SECRET_PREFIX}*`,
     });
     this.apiFunction.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,
+        // What `secretsManagerPersonStore` (@lgtmoose/person-credentials) calls: replace a value
+        // (UpdateSecret), restore one stored again within its recovery window, remove one, and
+        // describe one (its current version's creation date: ListSecretVersionIds, no values).
         actions: [
           "secretsmanager:DescribeSecret",
-          "secretsmanager:PutSecretValue",
+          "secretsmanager:ListSecretVersionIds",
+          "secretsmanager:UpdateSecret",
           "secretsmanager:DeleteSecret",
           "secretsmanager:RestoreSecret",
-          "secretsmanager:TagResource",
         ],
         resources: [personSecrets],
       }),
     );
-    // Only as a person credential: a new secret must carry the kind tag.
+    // Only as a person credential: a new secret, and any tags written, must carry the kind tag.
     this.apiFunction.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,
-        actions: ["secretsmanager:CreateSecret"],
+        actions: ["secretsmanager:CreateSecret", "secretsmanager:TagResource"],
         resources: [personSecrets],
         conditions: {
           StringEquals: {
-            [`aws:RequestTag/${PERSON_CREDENTIAL_TAGS_STUB.kind}`]: PERSON_CREDENTIAL_KIND_STUB,
+            [`aws:RequestTag/${PERSON_CREDENTIAL_TAGS.kind}`]: PERSON_CREDENTIAL_KIND,
           },
         },
       }),

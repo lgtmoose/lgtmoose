@@ -173,7 +173,10 @@ async function main(): Promise<void> {
   // Sandboxes runners that have stopped left behind; never a live runner's.
   await removeStrandedSandboxes(docker, owner, await runners.live(staleMs));
 
-  const secrets = fileCredentialSecrets(secretsDir);
+  // People's own tokens (NIC-1230) in a subdirectory the dashboard shares for its token form
+  // (NIC-1231), when set; otherwise in the secrets directory itself.
+  const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || undefined;
+  const secrets = fileCredentialSecrets(secretsDir, personDir === undefined ? {} : { personDir });
   const personal = personalClaude(config);
   const runBatch = dockerBatchRunner({
     docker,

@@ -104,12 +104,6 @@ export {
   SECRET_NAMES,
   providerNeedsSecret,
 } from "./secrets.js";
-// TEMPORARY (NIC-1231): replaced by NIC-1230's exports from secrets.js once it lands.
-export {
-  PERSON_CREDENTIAL_KIND_STUB,
-  PERSON_CREDENTIAL_TAGS_STUB,
-  PERSON_SECRET_PREFIX_STUB,
-} from "./person-credentials-stub.js";
 export {
   BOOTSTRAP_REQUEST_PREFIX,
   CDK_CONTEXT,

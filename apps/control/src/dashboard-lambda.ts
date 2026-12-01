@@ -3,12 +3,14 @@ import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-sec
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { FEEDBACK_REPORT_KEY } from "@lgtmoose/config";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
+import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import { githubDashboard } from "./dashboard-github.js";
 import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./dashboard-http.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
+import { drizzleContributorStore } from "./dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { readBudgets } from "./spend.js";
@@ -42,6 +44,8 @@ export interface DashboardEnv {
   artifactBucket: string;
   /** `LGTMOOSE_SHADOW`: reviews are in shadow mode. Anything but "false" is on (NIC-1141). */
   shadow: boolean;
+  /** `LGTMOOSE_PERSONAL_CREDENTIALS`: reviews use people's own tokens. Only "true" is on. */
+  personalCredentials: boolean;
 }
 
 export function readDashboardEnv(
@@ -65,6 +69,7 @@ export function readDashboardEnv(
     allowedOrgs,
     artifactBucket: value("ARTIFACT_BUCKET"),
     shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
+    personalCredentials: env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true",
   };
 }
 
@@ -101,6 +106,13 @@ function dashboardDeps(): Promise<DashboardDeps> {
       store: drizzleDashboardStore(db, { live: !env.shadow }),
       learnings: drizzleLearningStore(db),
       bootstraps: { store: drizzleBootstrapStore(db), maxPrs: BOOTSTRAP_DEFAULTS.maxPrs },
+      // People's own Claude tokens (NIC-1231): this role may write and describe
+      // `lgtmoose/person/*`, never read one; whose is decided from the session.
+      contributors: {
+        store: drizzleContributorStore(db),
+        credentials: secretsManagerPersonStore(secrets),
+        enabled: env.personalCredentials,
+      },
       async feedbackReport() {
         try {
           const object = await s3.send(

@@ -1239,7 +1239,12 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
     try {
       const { status: code, body } = await post(path, payload);
       if (code === 200) return render();
-      replace(status, tokenRefusal(code, typeof body.error === "string" ? body.error : undefined));
+      // The API's reason for a refused token never quotes it (NIC-1230's checkPersonToken).
+      const reason = typeof body.reason === "string" ? body.reason : undefined;
+      replace(
+        status,
+        reason ?? tokenRefusal(code, typeof body.error === "string" ? body.error : undefined),
+      );
     } catch (error) {
       if (error instanceof SignedOut) return render();
       replace(status, error instanceof Error ? error.message : "Something went wrong.");
@@ -1260,7 +1265,12 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
     void send("/api/me/claude-token", { token, confirm: true });
   });
   remove.addEventListener("click", () => {
-    if (!window.confirm("Remove your Claude token? It can be recovered for 7 days.")) return;
+    if (
+      !window.confirm(
+        "Remove your Claude token? On AWS it can be recovered for 7 days by storing one again; under docker compose it's deleted at once.",
+      )
+    )
+      return;
     void send("/api/me/claude-token/remove", {});
   });
   section.append(form, status);

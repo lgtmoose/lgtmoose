@@ -11,8 +11,9 @@
 #                 can only add jobs. No Docker socket, no App key.
 # - dashboard:    the internet (people sign in on DASHBOARD_PORT, and it asks GitHub who they
 #                 are), Postgres as a login that reads reviews and changes only sessions and
-#                 learnings' status, and secrets/dashboard/ only: the OAuth client and its own
-#                 signing key. No Docker socket, no App key. Optional: the `dashboard` profile.
+#                 learnings' status, secrets/dashboard/ (the OAuth client and its own signing
+#                 key) and secrets/person/ (people's own Claude tokens, for its token form)
+#                 only. No Docker socket, no App key. Optional: the `dashboard` profile.
 # - runner:       Postgres, GitHub (through the egress network), the secrets directory, and the
 #                 Docker socket, to start sandboxes. The only service with the socket. Several
 #                 may run (`--scale runner=N`): each fails only stopped runners' reviews.
@@ -73,6 +74,8 @@ services:
       LGTMOOSE_RUNNER_STALE_SECONDS: ${LGTMOOSE_RUNNER_STALE_SECONDS:-120}
       LGTMOOSE_CONFIG: /config/lgtmoose.config.json
       LGTMOOSE_SECRETS_DIR: /run/lgtmoose/secrets
+      # PR authors' own Claude tokens (NIC-1230), in secrets/person/, which the dashboard shares.
+      LGTMOOSE_PERSON_SECRETS_DIR: /run/lgtmoose/secrets/person
       LGTMOOSE_SANDBOX_IMAGE: lgtmoose-sandbox:local
       LGTMOOSE_SANDBOX_NETWORK: lgtmoose-sandbox
       LGTMOOSE_PROXY_URL: http://egress-proxy:3128
@@ -131,6 +134,7 @@ services:
       ALLOWED_ORGS: ${ALLOWED_ORGS:?set ALLOWED_ORGS in .env}
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
       LGTMOOSE_SECRETS_DIR: /run/lgtmoose/secrets
+      LGTMOOSE_PERSON_SECRETS_DIR: /run/lgtmoose/person-secrets
       LGTMOOSE_SITE_DIR: /app/site
       # The deploy config, read-only, for the spend caps on the Usage page. It holds no secrets.
       LGTMOOSE_CONFIG: /config/lgtmoose.config.json
@@ -138,6 +142,9 @@ services:
     volumes:
       # Its own secrets only: the OAuth client, and the signing key it generates on first start.
       - ./secrets/dashboard:/run/lgtmoose/secrets
+      # People's own Claude tokens only (NIC-1231), for the token form: shared with the runner,
+      # which sees it as /run/lgtmoose/secrets/person.
+      - ./secrets/person:/run/lgtmoose/person-secrets
       - ./lgtmoose.config.json:/config/lgtmoose.config.json:ro
     ports:
       - ${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-3001}:3001
