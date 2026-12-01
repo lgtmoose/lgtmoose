@@ -57,7 +57,7 @@ A `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` uses your Claude plan inst
 
 `--repeat <n>` runs each fixture n times. Recall stays the first run, so the baseline compares one run. A later run that fails is reported, each failure on its own line, and is not a miss. The report adds how often each expected finding was hit, and its cost and time are the sum of the runs.
 
-After a change that's meant to move the numbers, run it with `--update-baseline` and commit `baseline.json`. The committed baseline starts at 0, because no real run has been measured yet, so the gate passes until the first one is.
+After a change that's meant to move the numbers, run it with `--update-baseline` and commit `baseline.json`. The committed baseline is the first full run with a model, on 1 December 2026: recall 100% (19 of 19), no false positives, with sonnet on 29 fixtures. At 19 seeded bugs, one miss is about 5.3 points, more than the gate's 5, so a single miss fails a full run: rerun it, or use `--repeat`, before treating one as a real drop.
 
 ## Provider matrix
 
