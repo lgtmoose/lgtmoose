@@ -21,6 +21,7 @@ import {
   NOT_HERE,
   runsOnLabel,
   tokenFormState,
+  tokenInputAttributes,
   tokenRefusal,
   tokenSubmission,
   declineReasonProblem,
@@ -1173,7 +1174,7 @@ interface Contributors {
 
 /**
  * The form for your own Claude token (NIC-1231): add or replace it, after confirming the
- * vendor-terms warning, or remove it. The token is only ever in the password field, which is
+ * vendor-terms warning, or remove it. The token is only ever in the masked token field, which is
  * cleared as soon as it's sent; the API never sends it back.
  */
 function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLElement {
@@ -1224,14 +1225,8 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
       el("p", { class: "warning" }, data.warning ?? ""),
     ),
   );
-  const input = el("input", {
-    type: "password",
-    required: "",
-    autocomplete: "off",
-    spellcheck: "false",
-    "aria-label": "Claude token from claude setup-token",
-    placeholder: "sk-ant-oat…",
-  });
+  // A masked text field, not a password one, so browsers don't offer to save the token.
+  const input = el("input", tokenInputAttributes());
   const confirm = el("input", { type: "checkbox", id: "confirm-terms" });
   const save = el("button", { type: "submit" }, state.save);
   const remove = el("button", { type: "button" }, "Remove token");

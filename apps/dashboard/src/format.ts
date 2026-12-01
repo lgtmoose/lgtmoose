@@ -224,6 +224,30 @@ export function tokenSubmission(
   return { send: true, token: value };
 }
 
+/**
+ * The token field's attributes (NIC-1231). Not `type="password"`: browsers ignore
+ * `autocomplete="off"` on one, and a form with one that goes away on submit looks like a
+ * sign-in, so they offer to save the token in a password manager, which syncs it. A text field,
+ * masked with CSS (`.masked` in app.css), with nothing that names it a password, isn't offered.
+ */
+export function tokenInputAttributes(): Record<string, string> {
+  return {
+    type: "text",
+    class: "masked",
+    required: "",
+    autocomplete: "off",
+    autocapitalize: "off",
+    autocorrect: "off",
+    spellcheck: "false",
+    // Password-manager extensions that read these leave the field alone too.
+    "data-1p-ignore": "true",
+    "data-lpignore": "true",
+    "data-form-type": "other",
+    "aria-label": "Claude token from claude setup-token",
+    placeholder: "sk-ant-oat…",
+  };
+}
+
 /** Where the dashboard can't see tokens (docker compose). */
 export const NOT_HERE = "Not available here";
 

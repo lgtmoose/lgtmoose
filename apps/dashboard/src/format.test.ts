@@ -22,6 +22,7 @@ import {
   NOT_HERE,
   runsOnLabel,
   tokenFormState,
+  tokenInputAttributes,
   tokenRefusal,
   tokenSubmission,
   learningRefusal,
@@ -242,6 +243,29 @@ describe("the Contributors page (NIC-1231)", () => {
     const noId = { bot: false, userId: undefined, token: "unknown", runsOn: "shared" };
     expect(runsOnLabel({ ...noId, you: true })).toBe("Unknown: sign in again");
     expect(runsOnLabel({ ...noId, you: false })).toBe("Shared provider (no user ID recorded yet)");
+  });
+
+  it("builds a token field no browser offers to save as a password", async () => {
+    const attributes = tokenInputAttributes();
+    expect(attributes).toMatchObject({
+      type: "text",
+      class: "masked",
+      autocomplete: "off",
+      autocapitalize: "off",
+      spellcheck: "false",
+      required: "",
+    });
+    // Nothing that names it a password: no password type, and no name or id at all.
+    expect(JSON.stringify(attributes).toLowerCase()).not.toContain("password");
+    expect(attributes).not.toHaveProperty("name");
+    expect(attributes).not.toHaveProperty("id");
+    // The page uses it, has no password field, and masks the field with CSS.
+    const dir = fileURLToPath(new URL(".", import.meta.url));
+    const app = await readFile(join(dir, "app.ts"), "utf8");
+    expect(app).toContain('el("input", tokenInputAttributes())');
+    expect(app).not.toMatch(/type: "password"/);
+    const css = await readFile(join(dir, "app.css"), "utf8");
+    expect(css).toMatch(/\.masked \{\s*-webkit-text-security: disc;/);
   });
 
   it("offers Replace and Remove when your token couldn't be checked, not 'none stored'", () => {

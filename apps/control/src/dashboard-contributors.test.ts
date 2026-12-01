@@ -391,9 +391,33 @@ describe("the Contributors page (NIC-1231)", () => {
     const body = await rows(deps, "ownerLegacy");
     const alices = body.rows.filter((row) => row.login.toLowerCase() === "alice");
     expect(alices).toHaveLength(1);
-    expect(alices[0]).toMatchObject({ you: true, userId: ALICE });
+    // One row, but the session never adopts an ID from a login match: sign in again.
+    expect(alices[0]).toMatchObject({ you: true, token: "unknown", runsOn: "unknown" });
+    expect(alices[0]).not.toHaveProperty("userId");
+    expect(alices[0]).not.toHaveProperty("storedAt");
     // Still no form until they sign in again.
     expect(body.canChange).toBe(false);
+  });
+
+  it("shows an old session nothing of whoever took its login since, beyond the owner's repositories", async () => {
+    // Alice renamed herself; someone else (Erin's ID) took "alice" and stored a token, used it
+    // last in another org, and is cooling down. Alice signed in before IDs were kept.
+    const { deps, credentials, contributors } = setup({
+      people: { "acme/api": [{ userId: ERIN, login: "alice", lastReviewedAt: NOW }] },
+    });
+    credentials.tokens.set(ERIN, { login: "alice", token: TOKEN, storedAt: NOW });
+    const body = await rows(deps, "ownerLegacy");
+    expect(body.rows).toHaveLength(1);
+    const own = body.rows[0];
+    expect(own).toMatchObject({ you: true, token: "unknown", runsOn: "unknown" });
+    expect(own).not.toHaveProperty("userId");
+    expect(own).not.toHaveProperty("storedAt");
+    // Erin's last use was in other/app: not in acme's repositories, so none of it shows.
+    expect(own).not.toHaveProperty("lastUsedAt");
+    expect(own).not.toHaveProperty("coolingDownUntil");
+    // Her token was never looked up, and her use only within acme's repositories.
+    expect(credentials.calls).not.toContain(`describe:${ERIN}`);
+    expect(contributors.usage).toEqual([{ userIds: [ERIN], repos: ["acme/api"] }]);
   });
 
   it("keeps someone else who once had the viewer's login apart", async () => {

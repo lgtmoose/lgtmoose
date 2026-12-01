@@ -295,7 +295,7 @@ export function tokenExpiry(
 
 /** How the last use of a person's token went. */
 export function lastUseOutcome(use: PersonUse): "ok" | "refused" | "limit" | "fell-back" {
-  if (use.reason === "auth" || use.reason === "refused") return "refused";
+  if (use.reason === "auth") return "refused";
   if (use.limitHit) return "limit";
   if (use.fellBackTo !== undefined) return "fell-back";
   return "ok";
@@ -385,7 +385,14 @@ export async function listContributors(
         (person.userId === undefined || session.userId === undefined)),
   );
   const reviewed = mine.map((person) => person.lastReviewedAt.getTime());
-  const selfId = session.userId ?? mine.find((person) => person.userId !== undefined)?.userId;
+  // Only the session's own ID is the viewer's. A session from before IDs were kept never adopts
+  // one from a login match: a login can be renamed and taken by someone else. Its row says
+  // "sign in again", and the matched rows' use is shown as anyone else's would be.
+  const selfId = session.userId;
+  const matchedIds =
+    selfId !== undefined
+      ? []
+      : mine.flatMap((person) => (person.userId === undefined ? [] : [person.userId]));
   // The viewer first, as one row, whether or not a pull request of theirs was reviewed yet.
   const people: (Omit<Contributor, "lastReviewedAt"> & { lastReviewedAt?: Date })[] = [
     {
@@ -397,15 +404,24 @@ export async function listContributors(
   ];
   // The viewer's own row shows all their use. Others' rows, on an owner's view, only use in the
   // owner's repositories: not their reviews in another org, nor a cooldown that may come from one.
-  const othersIds = people
-    .slice(1)
-    .flatMap((person) => (person.userId === undefined ? [] : [person.userId]));
+  // So do rows matched only by login.
+  const othersIds = [
+    ...people.slice(1).flatMap((person) => (person.userId === undefined ? [] : [person.userId])),
+    ...matchedIds,
+  ];
   const use = new Map([
     ...(othersIds.length === 0
       ? []
       : await contributors.store.personUse(othersIds, now, ownedRepos(session))),
     ...(selfId === undefined ? [] : await contributors.store.personUse([selfId], now)),
   ]);
+  // A login-matched row's use, scoped as above, on the viewer's own row: the newest of them.
+  const matchedUse = matchedIds
+    .flatMap((id) => {
+      const entry = use.get(id);
+      return entry?.lastUsedAt === undefined ? [] : [entry];
+    })
+    .sort((a, b) => (b.lastUsedAt?.getTime() ?? 0) - (a.lastUsedAt?.getTime() ?? 0))[0];
   const credentials = contributors.credentials;
   const described = await mapLimited(people, async (person) => {
     if (isBot(person.login)) return "none" as const;
@@ -423,7 +439,9 @@ export async function listContributors(
   });
   const rows = people.map((person, index) => {
     const stored = described[index];
-    const personUse = person.userId === undefined ? undefined : use.get(person.userId);
+    // The viewer's own row without an ID: only what its login matched, scoped.
+    let personUse = index === 0 ? matchedUse : undefined;
+    if (person.userId !== undefined) personUse = use.get(person.userId);
     const token = typeof stored === "string" ? undefined : stored;
     // A stored token whose version date the store couldn't give has no expiry to show.
     const age =
@@ -440,7 +458,11 @@ export async function listContributors(
         : { lastReviewedAt: person.lastReviewedAt.toISOString() }),
       token: tokenState(person.userId, stored, token),
       // Whose credential their reviews run on now: `unknown` where tokens can't be seen.
-      runsOn: runsOn(person.login, stored, contributors.enabled),
+      // The viewer's own row without an ID can't be looked up: they sign in again.
+      runsOn:
+        index === 0 && person.userId === undefined
+          ? "unknown"
+          : runsOn(person.login, stored, contributors.enabled),
       ...(age === undefined
         ? {}
         : {

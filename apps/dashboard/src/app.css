@@ -137,10 +137,27 @@ select {
   max-width: 48rem;
 }
 
-.token-form input[type="password"] {
+.token-form input.masked {
   font: inherit;
   width: 100%;
   margin: 8px 0;
+}
+
+/*
+ * The token field is a text field, so no browser offers to save it as a password; this hides
+ * what's typed or pasted in it instead. Where `-webkit-text-security` isn't supported, the text
+ * is blurred and unselectable rather than shown.
+ */
+.masked {
+  -webkit-text-security: disc;
+}
+
+@supports not (-webkit-text-security: disc) {
+  .masked {
+    color: transparent;
+    text-shadow: 0 0 8px var(--fg);
+    user-select: none;
+  }
 }
 
 .token-form label {
