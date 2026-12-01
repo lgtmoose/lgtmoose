@@ -56,6 +56,12 @@ export const PERSON_SECRET_PREFIX = "lgtmoose/person/";
 export const PERSON_CREDENTIAL_KIND = "person-credential";
 
 /**
+ * How long a removed person token can be restored on AWS: its deletion's recovery window
+ * (storing a token again restores it). The dashboard's role may not delete one with less.
+ */
+export const PERSON_RECOVERY_DAYS = 7;
+
+/**
  * Tag keys on a person's token. They describe the secret without its value: `app` is
  * `lgtmoose`, `kind` is `PERSON_CREDENTIAL_KIND`, `person` the numeric GitHub user ID, `login`
  * their login when they stored it (logins can be renamed: the ID is what counts), `harness`

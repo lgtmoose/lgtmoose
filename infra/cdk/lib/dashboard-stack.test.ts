@@ -257,6 +257,70 @@ describe("DashboardStack", () => {
     });
   });
 
+  it("says what the role may do with people's tokens, every action of it, in every place (NIC-1231)", async () => {
+    const granted = new Set(
+      Object.values(template.findResources("AWS::IAM::Policy"))
+        .filter((policy) =>
+          JSON.stringify(policy.Properties?.Roles ?? []).includes("DashboardApiFunction"),
+        )
+        .flatMap(
+          (policy) =>
+            (policy.Properties?.PolicyDocument?.Statement ?? []) as {
+              Effect: string;
+              Action: string | string[];
+              Resource: unknown;
+            }[],
+        )
+        .filter(
+          (statement) =>
+            statement.Effect === "Allow" &&
+            JSON.stringify(statement.Resource).includes(`${PERSON_SECRET_PREFIX}*`),
+        )
+        .flatMap((statement) => [statement.Action].flat()),
+    );
+    // How each granted action is put in words.
+    const words: Record<string, RegExp> = {
+      "secretsmanager:CreateSecret": /\bcreate\b/,
+      "secretsmanager:UpdateSecret": /\bupdate\b/,
+      "secretsmanager:TagResource": /\btag\b/,
+      "secretsmanager:DescribeSecret": /\bdescribe\b/,
+      "secretsmanager:ListSecretVersionIds": /ListSecretVersionIds|version dates/,
+      "secretsmanager:DeleteSecret": /\bdelete\b/,
+      "secretsmanager:RestoreSecret": /\brestore\b/,
+    };
+    expect([...granted].sort()).toEqual(Object.keys(words).sort());
+    const root = fileURLToPath(new URL("../../../", import.meta.url));
+    const security = await readFile(join(root, "SECURITY.md"), "utf8");
+    const row = (n: number) =>
+      security.split("\n").find((line) => line.startsWith(`| ${n} `)) ?? "";
+    const places = {
+      "SECURITY.md row 17": row(17),
+      "SECURITY.md row 21": row(21),
+      "docs/dashboard.md": await readFile(join(root, "docs/dashboard.md"), "utf8"),
+      "docs/security.md": await readFile(join(root, "docs/security.md"), "utf8"),
+    };
+    for (const [place, text] of Object.entries(places)) {
+      // The sentence that says what the dashboard may do with the person secrets.
+      const about = text
+        .split(/(?<=\.)\s+/)
+        .filter((sentence) => sentence.includes("lgtmoose/person/*") && / may /.test(sentence))
+        .join(" ");
+      expect(about, `${place} doesn't say what the role may do`).not.toBe("");
+      for (const [action, word] of Object.entries(words)) {
+        expect(word.test(about), `${place} doesn't say ${action}`).toBe(true);
+      }
+    }
+  });
+
+  it("needs only @lgtmoose/config for the person constants, not the credential runtime", async () => {
+    const pkg = JSON.parse(
+      await readFile(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"),
+    ) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+    expect(Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })).not.toContain(
+      "@lgtmoose/person-credentials",
+    );
+  });
+
   it("publishes the dashboard's origin for its API, and the URLs operators need", () => {
     template.hasResourceProperties("AWS::SSM::Parameter", { Name: ORIGIN_PARAMETER_NAME });
     template.hasOutput(STACK_OUTPUTS.dashboard.dashboardUrl, Match.anyValue());

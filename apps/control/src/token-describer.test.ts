@@ -115,6 +115,32 @@ describe("token lookups under load", () => {
     }
   });
 
+  it("frees the permit of a describe that never answers, after its bound", async () => {
+    const starts: number[] = [];
+    const store: PersonCredentialStore = {
+      store: async () => ({ outcome: "created" as const }),
+      remove: async () => ({ status: "removed" as const }),
+      describe(userId) {
+        starts.push(userId);
+        // Person 1's lookup never answers; anyone else's does at once.
+        return userId === 1
+          ? new Promise(() => undefined)
+          : Promise.resolve({ storedAt: STORED, login: `user${userId}` });
+      },
+    };
+    // One permit, so person 2 waits for person 1's.
+    const describer = tokenDescriber(store, { permits: 1, callTimeoutMs: 5000 });
+    const deadline = Date.now() + 60_000;
+    const first = describer.describe(1, deadline).catch((error: unknown) => error);
+    const second = describer.describe(2, deadline);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(starts).toEqual([1]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await first).toBeInstanceOf(Error);
+    expect(await second).toEqual({ storedAt: STORED, login: "user2" });
+    expect(starts).toEqual([1, 2]);
+  });
+
   it("hands permits over in order, and gives one back only when asked", async () => {
     const gate = permits(2);
     const deadline = Date.now() + 1000;
@@ -232,6 +258,45 @@ describe("token lookups across a store or remove", () => {
       expect(s.calls()).toBe(3);
     });
   }
+
+  it("doesn't keep a stale 'none' just after a store, nor a stale token just after a remove", async () => {
+    let lagging = 0;
+    let hasToken = false;
+    let calls = 0;
+    const store: PersonCredentialStore = {
+      async store() {
+        hasToken = true;
+        // Secrets Manager hasn't caught up: the next lookup still says there's none.
+        lagging = 1;
+        return { outcome: "created" as const };
+      },
+      async remove() {
+        hasToken = false;
+        lagging = 1;
+        return { status: "removed" as const };
+      },
+      async describe(userId) {
+        calls += 1;
+        const seen = lagging > 0 ? !hasToken : hasToken;
+        lagging = Math.max(0, lagging - 1);
+        return seen ? { storedAt: STORED, login: `user${userId}` } : undefined;
+      },
+    };
+    const describer = tokenDescriber(store);
+    await describer.store(1, "user1", TOKEN);
+    // The answer right after the store lags, and isn't kept...
+    expect(await describer.describe(1, later)).toBeUndefined();
+    // ...so the next page load asks again, and shows the token.
+    expect(await describer.describe(1, later)).toEqual({ storedAt: STORED, login: "user1" });
+    expect(calls).toBe(2);
+    // An answer that agrees is kept as usual.
+    await describer.describe(1, later);
+    expect(calls).toBe(2);
+    await describer.remove(1);
+    expect(await describer.describe(1, later)).toEqual({ storedAt: STORED, login: "user1" });
+    expect(await describer.describe(1, later)).toBeUndefined();
+    expect(calls).toBe(4);
+  });
 
   it("keeps an answer a while per person, only what the page reads, and never a failure", async () => {
     let calls = 0;

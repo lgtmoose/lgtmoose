@@ -306,9 +306,6 @@ importers:
       '@lgtmoose/harness':
         specifier: workspace:*
         version: link:../../packages/harness
-      '@lgtmoose/person-credentials':
-        specifier: workspace:*
-        version: link:../../packages/person-credentials
       '@lgtmoose/pipeline':
         specifier: workspace:*
         version: link:../../packages/pipeline

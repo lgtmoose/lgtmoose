@@ -41,13 +41,14 @@ import {
   DASHBOARD_CSP,
   FEEDBACK_REPORT_KEY,
   PERSON_CREDENTIAL_KIND,
+  PERSON_RECOVERY_DAYS,
   PERSON_CREDENTIAL_TAGS,
   PERSON_SECRET_PREFIX,
   SECRET_NAMES,
   STACK_OUTPUTS,
   type DeployConfig,
 } from "@lgtmoose/config";
-import { PERSON_RECOVERY_DAYS } from "@lgtmoose/person-credentials";
+
 import { lgtmooseFunction } from "./lambda.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));

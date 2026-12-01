@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
@@ -236,6 +236,79 @@ describe("secretsManagerPersonStore", () => {
     expect(await secretsManagerPersonStore(none.client).describe(42)).toBeUndefined();
     const deleting = sender({ DescribeSecretCommand: { DeletedDate: new Date() } });
     expect(await secretsManagerPersonStore(deleting.client).describe(42)).toBeUndefined();
+  });
+});
+
+describe("a store bounded in time (the dashboard's)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Restoring works; `stall` never answers (and ignores the abort); the rest answer at once. */
+  function stalling(stall: string) {
+    const sent: { command: string; at: number; aborted?: boolean }[] = [];
+    const client: PersonSecretsSender = {
+      send(command, options) {
+        const name = command.constructor.name;
+        const entry: { command: string; at: number; aborted?: boolean } = {
+          command: name,
+          at: Date.now(),
+        };
+        sent.push(entry);
+        options?.abortSignal?.addEventListener("abort", () => {
+          entry.aborted = true;
+        });
+        if (name === stall) return new Promise(() => undefined);
+        if (name === "CreateSecretCommand") {
+          return Promise.reject(named("InvalidRequestException", "marked for deletion"));
+        }
+        // The update never shows as current.
+        if (name === "DescribeSecretCommand") return Promise.resolve({ VersionIdsToStages: {} });
+        return Promise.resolve({});
+      },
+    };
+    return { client, sent };
+  }
+
+  it("puts a restored secret back up for deletion when the update never answers, within the bound", async () => {
+    const { client, sent } = stalling("UpdateSecretCommand");
+    const store = secretsManagerPersonStore(client, { callTimeoutMs: 2000 });
+    const started = Date.now();
+    const result = store.store(42, "dev", TOKEN).then(
+      () => "stored",
+      (error: unknown) => (error instanceof Error ? error.name : "error"),
+    );
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await result).toBe("PersonSecretsTimeoutError");
+    const names = sent.map((entry) => entry.command);
+    // Restored, then the update timed out (and was aborted), so: deleted again, last.
+    expect(names.slice(0, 3)).toEqual([
+      "CreateSecretCommand",
+      "RestoreSecretCommand",
+      "UpdateSecretCommand",
+    ]);
+    expect(sent.find((entry) => entry.command === "UpdateSecretCommand")?.aborted).toBe(true);
+    expect(names.at(-1)).toBe("DeleteSecretCommand");
+    expect(names).not.toContain("TagResourceCommand");
+    // Well inside the dashboard Lambda's 20 seconds.
+    const deleted = sent.at(-1)?.at ?? Infinity;
+    expect(deleted - started).toBeLessThan(15_000);
+  });
+
+  it("puts it back up for deletion when the restore itself never answers", async () => {
+    const { client, sent } = stalling("RestoreSecretCommand");
+    const store = secretsManagerPersonStore(client, { callTimeoutMs: 2000 });
+    const result = store.store(42, "dev", TOKEN).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await result).toBeInstanceOf(Error);
+    expect(sent.map((entry) => entry.command)).toEqual([
+      "CreateSecretCommand",
+      "RestoreSecretCommand",
+      "DeleteSecretCommand",
+    ]);
   });
 });
 

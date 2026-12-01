@@ -75,6 +75,23 @@ export function readDashboardEnv(
 
 const oauthSchema = z.object({ clientId: z.string().min(1), clientSecret: z.string().min(1) });
 
+/**
+ * The longest one Secrets Manager call for a person's token may take. A store makes at most 7
+ * calls in a row (create, restore, update, three checks whether a failed update landed with up
+ * to 1.3 s between them, and putting a restored secret back up for deletion): about 15 s at most,
+ * inside the Lambda's 20 s (`dashboard-stack.ts`). Each describe makes two, freeing its permit
+ * within 4 s.
+ */
+export const PERSON_SECRETS_CALL_MS = 2000;
+
+/** A Secrets Manager client for people's tokens: short timeouts, one retry. */
+export function personSecretsClient(): SecretsManagerClient {
+  return new SecretsManagerClient({
+    maxAttempts: 2,
+    requestHandler: { connectionTimeout: 1000, requestTimeout: PERSON_SECRETS_CALL_MS },
+  });
+}
+
 /** Read once per container, and again after a failure (the secret may be stored later). */
 function cached<T>(read: () => Promise<T>): () => Promise<T> {
   let value: Promise<T> | undefined;
@@ -112,7 +129,12 @@ function dashboardDeps(): Promise<DashboardDeps> {
         store: drizzleContributorStore(db),
         // Created once per instance, so its describer (`describerFor`: 8 calls at once, shared
         // calls, a 90 s cache) is shared by every page this instance serves.
-        credentials: secretsManagerPersonStore(secrets),
+        // Its own client, bounded so a whole store (restore, update, checking whether a failed
+        // update landed, and putting a restored secret back up for deletion) ends well inside
+        // this Lambda's 20 s (`personSecretsClient`).
+        credentials: secretsManagerPersonStore(personSecretsClient(), {
+          callTimeoutMs: PERSON_SECRETS_CALL_MS,
+        }),
         enabled: env.personalCredentials,
       },
       async feedbackReport() {

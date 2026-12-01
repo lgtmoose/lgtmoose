@@ -13,6 +13,7 @@ import {
 import {
   PERSON_CREDENTIAL_KIND,
   PERSON_CREDENTIAL_TAGS,
+  PERSON_RECOVERY_DAYS,
   SECRET_NAMES,
   assertGitHubUserId,
 } from "@lgtmoose/config";
@@ -55,9 +56,6 @@ export interface PersonCredentialInfo {
   /** The login when it was stored, as tagged. */
   login: string | undefined;
 }
-
-/** How long a removed token can be restored on AWS (storing it again restores it). */
-export const PERSON_RECOVERY_DAYS = 7;
 
 /** The tags on a person's token's secret (`PERSON_CREDENTIAL_TAGS`). */
 export function personCredentialTags(
@@ -114,7 +112,10 @@ type Command =
 
 /** The part of SecretsManagerClient this uses, so tests can fake `send`. */
 export interface PersonSecretsSender {
-  send(command: Command): Promise<{
+  send(
+    command: Command,
+    options?: { abortSignal?: AbortSignal },
+  ): Promise<{
     DeletionDate?: Date | undefined;
     DeletedDate?: Date | undefined;
     VersionIdsToStages?: Record<string, string[]> | undefined;
@@ -172,12 +173,61 @@ async function undoRestore(client: PersonSecretsSender, name: string, cause: unk
   }
 }
 
+/** A call to Secrets Manager that took longer than its bound (`callTimeoutMs`). */
+export class PersonSecretsTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`Secrets Manager didn't answer within ${ms} ms.`);
+    this.name = "PersonSecretsTimeoutError";
+  }
+}
+
+/**
+ * `client` with each call bounded to `ms`: aborted (the SDK's `abortSignal`) and rejected at
+ * `ms`, whether or not the client gives up, so no call can outlast its caller's own deadline.
+ */
+export function boundedSender(
+  client: PersonSecretsSender,
+  ms: number | undefined,
+): PersonSecretsSender {
+  if (ms === undefined) return client;
+  return {
+    send(command) {
+      const controller = new AbortController();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          controller.abort();
+          reject(new PersonSecretsTimeoutError(ms));
+        }, ms);
+        client.send(command, { abortSignal: controller.signal }).then(
+          (value) => {
+            clearTimeout(timer);
+            resolve(value);
+          },
+          (error: unknown) => {
+            clearTimeout(timer);
+            reject(error);
+          },
+        );
+      });
+    },
+  };
+}
+
 export function secretsManagerPersonStore(
   client: PersonSecretsSender,
-  options: { sleep?: (ms: number) => Promise<void> } = {},
+  options: {
+    sleep?: (ms: number) => Promise<void>;
+    /**
+     * The longest one Secrets Manager call may take (`boundedSender`). The dashboard sets it so
+     * a whole store, including putting a restored secret back up for deletion, ends well inside
+     * its Lambda's timeout (`DASHBOARD_STORE_BOUND_MS`). Unset: no bound, as for the CLI.
+     */
+    callTimeoutMs?: number;
+  } = {},
 ): PersonCredentialStore {
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sender = boundedSender(client, options.callTimeoutMs);
   return {
     async store(userId, login, token) {
       const name = SECRET_NAMES.person(userId);
@@ -188,7 +238,7 @@ export function secretsManagerPersonStore(
         "requests. Written by lgtmoose auth claude --mine; read by the credential broker only.";
       let outcome: StoreOutcome;
       try {
-        await client.send(
+        await sender.send(
           new CreateSecretCommand({
             Name: name,
             SecretString: value,
@@ -202,11 +252,34 @@ export function secretsManagerPersonStore(
         if (errorName(error) !== "ResourceExistsException" && !scheduled) throw error;
         outcome = scheduled ? "restored" : "updated";
       }
-      if (outcome === "restored") await client.send(new RestoreSecretCommand({ SecretId: name }));
+      // A secret scheduled for deletion can't take a new value (Secrets Manager refuses any change
+      // to it but a restore), so it has to be restored first, holding the OLD token, and only then
+      // updated. That window is kept short and bounded: every call is bounded (`callTimeoutMs`),
+      // and a failed or timed-out update that didn't surely land schedules the deletion again
+      // (`undoRestore`), all well inside the dashboard Lambda's timeout.
+      if (outcome === "restored") {
+        try {
+          await sender.send(new RestoreSecretCommand({ SecretId: name }));
+        } catch (error) {
+          // It may have restored anyway (a timeout): put it back up for deletion. If it's still
+          // scheduled, Secrets Manager says so, and nothing was restored.
+          try {
+            await sender.send(
+              new DeleteSecretCommand({
+                SecretId: name,
+                RecoveryWindowInDays: PERSON_RECOVERY_DAYS,
+              }),
+            );
+          } catch (deleteError) {
+            if (!scheduledForDeletion(deleteError)) await undoRestore(sender, name, error);
+          }
+          throw error;
+        }
+      }
       // Our own version id, so a failed call can be checked for whether it landed anyway.
       const versionId = randomUUID();
       try {
-        await client.send(
+        await sender.send(
           new UpdateSecretCommand({
             SecretId: name,
             SecretString: value,
@@ -216,21 +289,21 @@ export function secretsManagerPersonStore(
         );
       } catch (error) {
         // It may have landed anyway (a timeout, a dropped connection): then all is well.
-        if ((await versionLanded(client, name, versionId, sleep)) !== true) {
+        if ((await versionLanded(sender, name, versionId, sleep)) !== true) {
           // A restored secret holds the OLD token, which may be why it was removed: unless the
           // new one surely landed, it's scheduled for deletion again, never left live.
-          if (outcome === "restored") await undoRestore(client, name, error);
+          if (outcome === "restored") await undoRestore(sender, name, error);
           throw error;
         }
       }
       // The login may have changed since it was first stored.
-      await client.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
+      await sender.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
       return { outcome };
     },
     async remove(userId) {
       const name = SECRET_NAMES.person(userId);
       try {
-        const { DeletionDate } = await client.send(
+        const { DeletionDate } = await sender.send(
           new DeleteSecretCommand({ SecretId: name, RecoveryWindowInDays: PERSON_RECOVERY_DAYS }),
         );
         return {
@@ -247,7 +320,7 @@ export function secretsManagerPersonStore(
       const name = SECRET_NAMES.person(userId);
       let secret;
       try {
-        secret = await client.send(new DescribeSecretCommand({ SecretId: name }));
+        secret = await sender.send(new DescribeSecretCommand({ SecretId: name }));
       } catch (error) {
         if (errorName(error) === "ResourceNotFoundException") return undefined;
         throw error;
@@ -257,7 +330,7 @@ export function secretsManagerPersonStore(
         stages.includes("AWSCURRENT"),
       )?.[0];
       if (current === undefined) return undefined;
-      const versions = await client.send(
+      const versions = await sender.send(
         new ListSecretVersionIdsCommand({ SecretId: name, IncludeDeprecated: false }),
       );
       return {

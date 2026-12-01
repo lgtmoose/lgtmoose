@@ -27,6 +27,17 @@ import type {
 export const DESCRIBE_PERMITS = 8;
 /** How long a token's description is reused. */
 export const DESCRIBE_CACHE_MS = 90_000;
+/**
+ * The longest one describe may take, and hold its permit: the dashboard's client gives up on a
+ * call after 2 s, and a describe is two calls. Past it the call counts as failed, whatever the
+ * store does, so a permit always comes back.
+ */
+export const DESCRIBE_CALL_MS = 5000;
+/**
+ * Right after a store, Secrets Manager can still say there's no token for a moment (and after a
+ * remove, that there is one). For this long after either, such an answer isn't kept.
+ */
+export const DESCRIBE_SETTLE_MS = 60_000;
 
 /** A lookup that didn't start, or didn't answer, by its page's deadline. */
 export const LATE: unique symbol = Symbol("late");
@@ -99,14 +110,32 @@ export interface TokenDescriber {
 
 export function tokenDescriber(
   store: PersonCredentialStore,
-  options: { permits?: number; ttlMs?: number; now?: () => number; timer?: Timer } = {},
+  options: {
+    permits?: number;
+    ttlMs?: number;
+    now?: () => number;
+    timer?: Timer;
+    /** The longest one describe may hold its permit (`DESCRIBE_CALL_MS`). */
+    callTimeoutMs?: number;
+    /** How long after a store or remove an answer that disagrees with it isn't kept. */
+    settleMs?: number;
+  } = {},
 ): TokenDescriber {
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? DESCRIBE_CACHE_MS;
-  const gate = permits(options.permits ?? DESCRIBE_PERMITS, {
-    now,
-    ...(options.timer === undefined ? {} : { timer: options.timer }),
-  });
+  const timer = options.timer ?? realTimer;
+  const callTimeoutMs = options.callTimeoutMs ?? DESCRIBE_CALL_MS;
+  const settleMs = options.settleMs ?? DESCRIBE_SETTLE_MS;
+  const gate = permits(options.permits ?? DESCRIBE_PERMITS, { now, timer });
+  // When each person's token was last stored, or removed: what the next answers should agree with.
+  const lastChange = new Map<number, { at: number; stored: boolean }>();
+  // Whether to keep `info` for this person: not an answer that contradicts a change just made,
+  // which may only be Secrets Manager not having caught up yet.
+  const keepable = (userId: number, info: PersonCredentialInfo | undefined) => {
+    const change = lastChange.get(userId);
+    if (change === undefined || now() - change.at >= settleMs) return true;
+    return change.stored === (info !== undefined);
+  };
   const kept = new Map<number, { at: number; info: PersonCredentialInfo | undefined }>();
   const running = new Map<
     number,
@@ -142,8 +171,7 @@ export function tokenDescriber(
         return "info" in meanwhile ? meanwhile.info : meanwhile;
       }
       const started = generation(userId);
-      const call = store
-        .describe(userId)
+      const call = bounded(store.describe(userId), callTimeoutMs, timer)
         // Only the fields the page reads: never anything else a store might return.
         .then((described) =>
           described === undefined
@@ -157,8 +185,11 @@ export function tokenDescriber(
         });
       call.then(
         (info) => {
-          // Not kept if the token was stored or removed while it ran.
-          if (generation(userId) === started) kept.set(userId, { at: now(), info });
+          // Not kept if the token was stored or removed while it ran, nor if it says the opposite
+          // of a change just made.
+          if (generation(userId) === started && keepable(userId, info)) {
+            kept.set(userId, { at: now(), info });
+          }
         },
         () => undefined,
       );
@@ -168,7 +199,9 @@ export function tokenDescriber(
     async store(userId, login, token) {
       changed(userId);
       try {
-        return await store.store(userId, login, token);
+        const result = await store.store(userId, login, token);
+        lastChange.set(userId, { at: now(), stored: true });
+        return result;
       } finally {
         changed(userId);
       }
@@ -176,12 +209,32 @@ export function tokenDescriber(
     async remove(userId) {
       changed(userId);
       try {
-        return await store.remove(userId);
+        const result = await store.remove(userId);
+        lastChange.set(userId, { at: now(), stored: false });
+        return result;
       } finally {
         changed(userId);
       }
     },
   };
+}
+
+/** `answer`, or a rejection at `ms` if it hasn't settled: a permit never waits longer. */
+function bounded<T>(answer: Promise<T>, ms: number, timer: Timer): Promise<T> {
+  answer.catch(() => undefined);
+  return new Promise<T>((resolve, reject) => {
+    const cancel = timer(() => reject(new Error(`describe took over ${ms} ms`)), ms);
+    answer.then(
+      (value) => {
+        cancel();
+        resolve(value);
+      },
+      (error: unknown) => {
+        cancel();
+        reject(error);
+      },
+    );
+  });
 }
 
 /** Waits for `answer` until `deadline`; `LATE` after it. Its failure is never left unhandled. */
