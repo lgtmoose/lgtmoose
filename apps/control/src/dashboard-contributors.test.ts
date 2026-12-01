@@ -782,6 +782,84 @@ describe("describing many tokens (NIC-1231)", () => {
     );
   });
 
+  it("starts no lookups after the deadline, never more than 8 at once, and drops late failures", async () => {
+    // 30 contributors whose lookups each take 30 ms and then fail; the budget is 50 ms.
+    const many: Contributor[] = Array.from({ length: 30 }, (_, i) => ({
+      userId: 1000 + i,
+      login: `dev${i}`,
+      lastReviewedAt: NOW,
+    }));
+    let started = 0;
+    const starts: number[] = [];
+    let inFlight = 0;
+    let most = 0;
+    const credentials = fakeCredentials();
+    const slow: PersonCredentialStore = {
+      ...credentials,
+      async describe() {
+        started += 1;
+        starts.push(Date.now());
+        inFlight += 1;
+        most = Math.max(most, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        inFlight -= 1;
+        throw new Error("ThrottlingException");
+      },
+    };
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const { deps } = setup({
+        credentials: slow,
+        describeBudgetMs: 50,
+        people: { "acme/api": many },
+      });
+      const list = (await rows(deps, "owner")).rows;
+      expect(list).toHaveLength(31);
+      const startedByThen = started;
+      // Let every lookup still running finish, and fail.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      // None started after the deadline, which is set before the first one starts: so all within
+      // the 50 ms budget of the first. And not all of them: the rest were never looked up.
+      expect(Math.max(...starts) - Math.min(...starts)).toBeLessThan(50);
+      expect(startedByThen).toBeLessThan(many.length);
+      expect(started).toBe(startedByThen);
+      expect(most).toBeLessThanOrEqual(8);
+      expect(unhandled).toEqual([]);
+      expect(list.filter((row) => row.runsOn === "unknown").length).toBeGreaterThanOrEqual(15);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("doesn't keep a description that was read across a store", async () => {
+    let calls = 0;
+    let release: (value: undefined) => void = () => undefined;
+    let stored = false;
+    const inner: PersonCredentialStore = {
+      async store() {
+        stored = true;
+        return { outcome: "created" as const };
+      },
+      remove: async () => ({ status: "removed" as const }),
+      describe(userId) {
+        calls += 1;
+        // The first lookup is slow, and reads the state before the store: no token.
+        if (calls === 1) return new Promise((resolve) => (release = resolve));
+        return Promise.resolve(stored ? { storedAt: NOW, login: `user${userId}` } : undefined);
+      },
+    };
+    const cached = cachedDescriptions(inner, { ttlMs: 90_000, now: () => 0 });
+    const old = cached.describe(1);
+    await cached.store(1, "user1", TOKEN);
+    release(undefined);
+    expect(await old).toBeUndefined();
+    // The old answer wasn't kept: the next lookup asks again, and sees the token.
+    expect(await cached.describe(1)).toEqual({ storedAt: NOW, login: "user1" });
+    expect(calls).toBe(2);
+  });
+
   it("keeps descriptions a while per user ID, never anything but what the page reads", async () => {
     let clock = 0;
     let calls = 0;

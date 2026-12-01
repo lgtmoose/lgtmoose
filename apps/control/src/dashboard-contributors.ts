@@ -309,33 +309,42 @@ export function cachedDescriptions(
     number,
     { at: number; info: Awaited<ReturnType<PersonCredentialStore["describe"]>> }
   >();
+  // Bumped by each store and remove of a person's token: a describe that was running across one
+  // may have read the old state, so its answer isn't kept.
+  const generations = new Map<number, number>();
+  const generation = (userId: number) => generations.get(userId) ?? 0;
+  const changed = (userId: number) => {
+    generations.set(userId, generation(userId) + 1);
+    kept.delete(userId);
+  };
   return {
     async store(userId, login, token) {
-      kept.delete(userId);
+      changed(userId);
       try {
         return await store.store(userId, login, token);
       } finally {
-        kept.delete(userId);
+        changed(userId);
       }
     },
     async remove(userId) {
-      kept.delete(userId);
+      changed(userId);
       try {
         return await store.remove(userId);
       } finally {
-        kept.delete(userId);
+        changed(userId);
       }
     },
     async describe(userId) {
       const entry = kept.get(userId);
       if (entry !== undefined && now() - entry.at < ttlMs) return entry.info;
+      const started = generation(userId);
       const described = await store.describe(userId);
       // Only the fields the page reads: never anything else a store might return.
       const info =
         described === undefined
           ? undefined
           : { storedAt: described.storedAt, login: described.login };
-      kept.set(userId, { at: now(), info });
+      if (generation(userId) === started) kept.set(userId, { at: now(), info });
       return info;
     },
   };
@@ -343,6 +352,8 @@ export function cachedDescriptions(
 
 /** `read(item)`, or `timedOut` if it doesn't answer by `deadline` (ms since the epoch). */
 async function byDeadline<R>(read: Promise<R>, deadline: number, timedOut: R): Promise<R> {
+  // An answer that comes after the deadline is dropped, never left to reject unhandled.
+  read.catch(() => undefined);
   const left = deadline - Date.now();
   if (left <= 0) return timedOut;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -525,7 +536,15 @@ export async function listContributors(
     if (credentials === undefined) return "unavailable" as const;
     if (person.userId === undefined) return "none" as const;
     const userId = person.userId;
+    // Past the deadline, no more calls start: the rest are "Couldn't check". So no more than
+    // `DESCRIBE_CONCURRENCY` are ever in flight, counting those abandoned at the deadline.
+    if (Date.now() >= deadline) {
+      late += 1;
+      return "unknown" as const;
+    }
     try {
+      // One that answers after the deadline still fills the cache (`cachedDescriptions`); its
+      // answer, or its failure, is otherwise dropped (`byDeadline` handles it).
       const answer = await byDeadline<PersonCredentialInfo | "none" | "late">(
         credentials.describe(userId).then((info) => info ?? "none"),
         deadline,
