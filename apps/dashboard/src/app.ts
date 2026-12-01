@@ -1212,6 +1212,7 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
   );
   const input = el("input", {
     type: "password",
+    required: "",
     autocomplete: "off",
     spellcheck: "false",
     "aria-label": "Claude token from claude setup-token",

@@ -5,7 +5,7 @@ import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { drizzleContributorStore } from "./dashboard-contributors.js";
+import { drizzleContributorStore, worstUse } from "./dashboard-contributors.js";
 
 /**
  * The Contributors page's reads (NIC-1231) against the real schema, with NIC-1230's columns:
@@ -61,25 +61,36 @@ async function pull(
 beforeAll(async () => {
   await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
   // Bob renamed himself: one person by ID, under his newest login.
-  const [bobRun] = await pull("Acme/API", "bob-old", 202, [{ status: "succeeded", at: at(50) }]);
-  await pull("acme/api", "bob", 202, [{ status: "succeeded", at: at(5) }]);
+  const [bobOldRun] = await pull("Acme/API", "bob-old", 202, [{ status: "succeeded", at: at(50) }]);
+  const [bobRun] = await pull("acme/api", "bob", 202, [{ status: "succeeded", at: at(5) }]);
+  // Erin's PR is in acme, but her token was last used on a PR of hers in another org.
+  await pull("acme/api", "erin", 505, [{ status: "succeeded", at: at(30) }]);
+  const [erinRun] = await pull("other/app", "erin", 505, [{ status: "succeeded", at: at(1) }]);
   // Alice in another org's repository, and one never reviewed (only a failed run).
   await pull("other/app", "alice", 101, [{ status: "succeeded", at: at(1) }]);
   await pull("acme/web", "carol", 303, [{ status: "failed", at: at(2) }]);
   // Before user IDs were recorded: one login alone, one that's someone with an ID now.
   await pull("acme/api", "old-timer", null, [{ status: "succeeded", at: at(900) }]);
   await pull("acme/api", "Bob", null, [{ status: "succeeded", at: at(800) }]);
-  if (bobRun === undefined) throw new Error("no run");
-  // Bob's token hit a plan limit and fell back, after an earlier batch that went through.
+  if (bobRun === undefined || bobOldRun === undefined || erinRun === undefined) {
+    throw new Error("no run");
+  }
+  const reviewed = (runId: string, personId: number, createdAt: Date, batchIndex: number) => ({
+    runId,
+    providerId: "person",
+    role: "reviewer",
+    personId,
+    createdAt,
+    details: { outcome: "reviewed", batchIndex },
+  });
+  // An older run of Bob's that went through, later than nothing that matters.
+  await db.insert(providerUsage).values([reviewed(bobOldRun, 202, at(40), 0)]);
+  // Bob's newest run: its batches are written in one insert, so they share `created_at`, as the
+  // post step's are. Batch 1 hit a plan limit and fell back; batches 2 and 3 reviewed.
+  const runAt = at(4);
   await db.insert(providerUsage).values([
-    {
-      runId: bobRun,
-      providerId: "person",
-      role: "reviewer",
-      personId: 202,
-      createdAt: at(10),
-      details: { outcome: "reviewed" },
-    },
+    reviewed(bobRun, 202, runAt, 2),
+    reviewed(bobRun, 202, runAt, 3),
     {
       runId: bobRun,
       providerId: "person",
@@ -87,17 +98,18 @@ beforeAll(async () => {
       personId: 202,
       limitHit: true,
       fellBackTo: "bedrock",
-      createdAt: at(3),
-      details: { outcome: "fell_back", personFallback: "plan_limit", reason: "plan_limit" },
+      createdAt: runAt,
+      details: {
+        outcome: "fell_back",
+        batchIndex: 1,
+        personFallback: "plan_limit",
+        reason: "plan_limit",
+      },
     },
     // The fallback's own row: the provider's, no person.
-    {
-      runId: bobRun,
-      providerId: "bedrock",
-      role: "reviewer",
-      createdAt: at(2),
-    },
+    { runId: bobRun, providerId: "bedrock", role: "reviewer", createdAt: runAt },
   ]);
+  await db.insert(providerUsage).values([reviewed(erinRun, 505, at(1), 0)]);
   await db.insert(providerCooldowns).values([
     { providerId: "person:202", until: new Date(NOW.getTime() + 3600_000), reason: "plan_limit" },
     // Over already.
@@ -114,6 +126,8 @@ describe("the contributor store (NIC-1231)", () => {
     const people = await store.contributors(["acme/api", "acme/web"], 10);
     expect(people).toEqual([
       { userId: 202, login: "bob", lastReviewedAt: at(5) },
+      // Her acme PR's run only: the other org's isn't in these repositories.
+      { userId: 505, login: "erin", lastReviewedAt: at(30) },
       { userId: undefined, login: "old-timer", lastReviewedAt: at(900) },
     ]);
   });
@@ -121,23 +135,69 @@ describe("the contributor store (NIC-1231)", () => {
   it("leaves out repositories it isn't given, and caps the list", async () => {
     expect((await store.contributors(["other/app"], 10)).map((person) => person.login)).toEqual([
       "alice",
+      "erin",
     ]);
     expect(await store.contributors(["acme/api"], 1)).toHaveLength(1);
     expect(await store.contributors([], 10)).toEqual([]);
   });
 
-  it("reads a person's newest batch on their own token, and their cooldown", async () => {
-    const use = await store.personUse([202, 101, 999], NOW);
-    expect(use.get(202)).toEqual({
-      lastUsedAt: at(3),
+  it("reads a person's newest run on their own token by its worst batch, and their cooldown", async () => {
+    // Asked again and again: rows that tie on `created_at` never make the answer vary.
+    for (let i = 0; i < 5; i += 1) {
+      const use = await store.personUse([202, 101, 999], NOW);
+      expect(use.get(202)).toEqual({
+        lastUsedAt: at(4),
+        limitHit: true,
+        fellBackTo: "bedrock",
+        reason: "plan_limit",
+        coolingDownUntil: new Date(NOW.getTime() + 3600_000),
+        coolingDownReason: "plan_limit",
+      });
+      // Alice's cooldown is over and she has no batches; nobody has 999.
+      expect(use.has(101)).toBe(false);
+      expect(use.has(999)).toBe(false);
+    }
+  });
+
+  it("counts only runs in the given repositories, without a cooldown, when asked to", async () => {
+    // Erin's only use is in other/app: an acme owner sees none of it.
+    expect((await store.personUse([505], NOW, ["acme/api"])).has(505)).toBe(false);
+    expect((await store.personUse([505], NOW)).get(505)?.lastUsedAt).toEqual(at(1));
+    // Bob's newest run is in acme/api: the same answer, but no cooldown, which isn't per repo.
+    expect((await store.personUse([202], NOW, ["acme/api"])).get(202)).toEqual({
+      lastUsedAt: at(4),
       limitHit: true,
       fellBackTo: "bedrock",
       reason: "plan_limit",
-      coolingDownUntil: new Date(NOW.getTime() + 3600_000),
-      coolingDownReason: "plan_limit",
+      coolingDownUntil: undefined,
+      coolingDownReason: undefined,
     });
-    // Alice's cooldown is over and she has no batches; nobody has 999.
-    expect(use.has(101)).toBe(false);
-    expect(use.has(999)).toBe(false);
+    expect((await store.personUse([202], NOW, [])).size).toBe(0);
+  });
+});
+
+describe("worstUse", () => {
+  const row = (overrides: Partial<Parameters<typeof worstUse>[0][number]>) => ({
+    createdAt: at(1),
+    limitHit: false,
+    fellBackTo: null,
+    fallback: null,
+    ...overrides,
+  });
+
+  it("takes a refusal over a limit, a limit over a fallback, and a fallback over none", () => {
+    const refused = row({ limitHit: true, fellBackTo: "bedrock", fallback: "auth" });
+    const limit = row({ limitHit: true, fellBackTo: "bedrock", fallback: "plan_limit" });
+    const fellBack = row({ fellBackTo: "bedrock" });
+    const ok = row({});
+    expect(worstUse([ok, fellBack, limit, refused]).reason).toBe("auth");
+    expect(worstUse([ok, limit, fellBack]).reason).toBe("plan_limit");
+    expect(worstUse([ok, fellBack]).fellBackTo).toBe("bedrock");
+    expect(worstUse([ok, ok])).toEqual({
+      lastUsedAt: at(1),
+      limitHit: false,
+      fellBackTo: undefined,
+      reason: undefined,
+    });
   });
 });

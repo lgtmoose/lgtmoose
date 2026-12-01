@@ -201,7 +201,34 @@ describe("DashboardStack", () => {
       "secretsmanager:TagResource",
       "secretsmanager:UpdateSecret",
     ]);
-    expect(actions("Deny")).toEqual(["secretsmanager:GetSecretValue"]);
+    expect(actions("Deny")).toEqual([
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:GetSecretValue",
+    ]);
+    // Never reading one, whatever else grants it.
+    expect(
+      person.find(
+        (statement) =>
+          statement.Effect === "Deny" &&
+          [statement.Action].flat().includes("secretsmanager:GetSecretValue"),
+      )?.Condition,
+    ).toBeUndefined();
+    // A removal stays recoverable for at least the store's 7 days: never forced, never shorter.
+    const deleteDenials = person
+      .filter(
+        (statement) =>
+          statement.Effect === "Deny" &&
+          [statement.Action].flat().includes("secretsmanager:DeleteSecret"),
+      )
+      .map((statement) => statement.Condition);
+    expect(deleteDenials).toEqual(
+      expect.arrayContaining([
+        { Bool: { "secretsmanager:ForceDeleteWithoutRecovery": "true" } },
+        { NumericLessThan: { "secretsmanager:RecoveryWindowInDays": "7" } },
+      ]),
+    );
+    expect(deleteDenials).toHaveLength(2);
     // A secret it creates, and any tags it writes, must say it's a person credential.
     const tagged = person.find((statement) =>
       [statement.Action].flat().includes("secretsmanager:CreateSecret"),

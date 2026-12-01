@@ -47,6 +47,7 @@ import {
   STACK_OUTPUTS,
   type DeployConfig,
 } from "@lgtmoose/config";
+import { PERSON_RECOVERY_DAYS } from "@lgtmoose/person-credentials";
 import { lgtmooseFunction } from "./lambda.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -208,6 +209,25 @@ export class DashboardStack extends Stack {
           StringEquals: {
             [`aws:RequestTag/${PERSON_CREDENTIAL_TAGS.kind}`]: PERSON_CREDENTIAL_KIND,
           },
+        },
+      }),
+    );
+    // A removal is always recoverable: never forced, and never with less than the store's 7 days.
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["secretsmanager:DeleteSecret"],
+        resources: [personSecrets],
+        conditions: { Bool: { "secretsmanager:ForceDeleteWithoutRecovery": "true" } },
+      }),
+    );
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["secretsmanager:DeleteSecret"],
+        resources: [personSecrets],
+        conditions: {
+          NumericLessThan: { "secretsmanager:RecoveryWindowInDays": String(PERSON_RECOVERY_DAYS) },
         },
       }),
     );

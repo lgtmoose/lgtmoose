@@ -67,8 +67,57 @@ export interface ContributorStore {
    * their login was.
    */
   contributors(repos: readonly string[], limit: number): Promise<Contributor[]>;
-  /** For each user ID, its newest batch on the person's own token, and its cooldown at `now`. */
-  personUse(userIds: readonly number[], now: Date): Promise<Map<number, PersonUse>>;
+  /**
+   * For each user ID, how the newest run on the person's own token went, and their cooldown at
+   * `now`. A run's batches are written together, with one `created_at`, so the newest run counts
+   * as a whole, by its worst outcome (`worstUse`). With `repos` (lowercased owner/name), only runs
+   * in those repositories count, and the cooldown, which can come from anywhere, is left out.
+   */
+  personUse(
+    userIds: readonly number[],
+    now: Date,
+    repos?: readonly string[],
+  ): Promise<Map<number, PersonUse>>;
+}
+
+/** One batch attempt on a person's own token, as `personUse` reads it. */
+interface PersonUseRow {
+  createdAt: Date;
+  limitHit: boolean;
+  fellBackTo: string | null;
+  fallback: unknown;
+}
+
+/** How bad an attempt went: a refusal, then a limit, then another fallback, then none. */
+function severityOf(row: PersonUseRow): number {
+  const reason = reasonCode(row.fallback);
+  if (reason === "auth") return 3;
+  if (row.limitHit) return 2;
+  if (row.fellBackTo !== null) return 1;
+  return 0;
+}
+
+/**
+ * A run's batches on a person's token, summed up: when it ran (the newest row), and its worst
+ * attempt, so one batch that hit a plan limit shows even if the others reviewed.
+ */
+export function worstUse(
+  rows: readonly PersonUseRow[],
+): Omit<PersonUse, "coolingDownUntil" | "coolingDownReason"> & { lastUsedAt: Date } {
+  const [first, ...rest] = rows;
+  if (first === undefined) throw new Error("worstUse needs a row");
+  let worst = first;
+  let lastUsedAt = first.createdAt;
+  for (const row of rest) {
+    if (severityOf(row) > severityOf(worst)) worst = row;
+    if (row.createdAt > lastUsedAt) lastUsedAt = row.createdAt;
+  }
+  return {
+    lastUsedAt,
+    limitHit: worst.limitHit,
+    fellBackTo: worst.fellBackTo ?? undefined,
+    reason: reasonCode(worst.fallback),
+  };
 }
 
 /** A GitHub user ID as stored, to a number; undefined for none or anything odd. */
@@ -128,36 +177,78 @@ export function drizzleContributorStore(db: Db): ContributorStore {
         .sort((a, b) => b.lastReviewedAt.getTime() - a.lastReviewedAt.getTime())
         .slice(0, limit);
     },
-    async personUse(userIds, now) {
+    async personUse(userIds, now, repos) {
       const use = new Map<number, PersonUse>();
-      if (userIds.length === 0) return use;
-      const latest = await db
+      if (userIds.length === 0 || repos?.length === 0) return use;
+      const people = and(
+        isNotNull(providerUsage.personId),
+        inArray(providerUsage.personId, [...userIds]),
+      );
+      const scope =
+        repos === undefined
+          ? people
+          : and(people, inArray(sql`lower(${pullRequests.repo})`, [...repos]));
+      // Each person's newest run on their token: by the run's start, then the rows' time, then
+      // the run's ID, so a tie never picks one at random.
+      const newest = await db
         .selectDistinctOn([providerUsage.personId], {
           userId: providerUsage.personId,
-          createdAt: providerUsage.createdAt,
-          limitHit: providerUsage.limitHit,
-          fellBackTo: providerUsage.fellBackTo,
-          fallback: sql<unknown>`${providerUsage.details} -> 'personFallback'`,
+          runId: providerUsage.runId,
         })
         .from(providerUsage)
-        .where(
-          and(isNotNull(providerUsage.personId), inArray(providerUsage.personId, [...userIds])),
-        )
-        .orderBy(providerUsage.personId, desc(providerUsage.createdAt));
+        .innerJoin(reviewRuns, eq(providerUsage.runId, reviewRuns.id))
+        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+        .where(scope)
+        .orderBy(
+          providerUsage.personId,
+          desc(reviewRuns.createdAt),
+          desc(providerUsage.createdAt),
+          desc(providerUsage.runId),
+        );
+      // All of that run's rows on the person's token: its batches share one `created_at`.
+      const rows =
+        newest.length === 0
+          ? []
+          : await db
+              .select({
+                userId: providerUsage.personId,
+                runId: providerUsage.runId,
+                createdAt: providerUsage.createdAt,
+                limitHit: providerUsage.limitHit,
+                fellBackTo: providerUsage.fellBackTo,
+                fallback: sql<unknown>`${providerUsage.details} -> 'personFallback'`,
+              })
+              .from(providerUsage)
+              .where(
+                and(
+                  people,
+                  inArray(
+                    providerUsage.runId,
+                    newest.map((entry) => entry.runId),
+                  ),
+                ),
+              );
       const keys = userIds.map(personCooldownKey);
-      const cooldowns = await db
-        .select()
-        .from(providerCooldowns)
-        .where(and(inArray(providerCooldowns.providerId, keys), gt(providerCooldowns.until, now)));
+      const cooldowns =
+        repos !== undefined
+          ? []
+          : await db
+              .select()
+              .from(providerCooldowns)
+              .where(
+                and(inArray(providerCooldowns.providerId, keys), gt(providerCooldowns.until, now)),
+              );
       for (const userId of userIds) {
-        const row = latest.find((entry) => toId(entry.userId) === userId);
+        const run = newest.find((entry) => toId(entry.userId) === userId);
+        const runRows = rows.filter(
+          (row) => toId(row.userId) === userId && row.runId === run?.runId,
+        );
         const cooldown = cooldowns.find((entry) => entry.providerId === personCooldownKey(userId));
-        if (row === undefined && cooldown === undefined) continue;
+        if (runRows.length === 0 && cooldown === undefined) continue;
         use.set(userId, {
-          lastUsedAt: row?.createdAt,
-          limitHit: row?.limitHit ?? false,
-          fellBackTo: row?.fellBackTo ?? undefined,
-          reason: reasonCode(row?.fallback),
+          ...(runRows.length === 0
+            ? { lastUsedAt: undefined, limitHit: false, fellBackTo: undefined, reason: undefined }
+            : worstUse(runRows)),
           coolingDownUntil: cooldown?.until,
           coolingDownReason: cooldown?.reason,
         });
@@ -261,18 +352,38 @@ export async function listContributors(
   const listed = owner
     ? await contributors.store.contributors(ownedRepos(session), CONTRIBUTORS_LIMIT)
     : [];
-  const self = listed.find((person) =>
-    session.userId === undefined
-      ? person.userId === undefined && person.login.toLowerCase() === session.login.toLowerCase()
-      : person.userId === session.userId,
+  // The viewer's own entries in the list: by user ID, and by login for one without an ID on
+  // either side (PRs from before IDs were recorded, or a session from before they were kept).
+  // A login match with a different ID is someone else who had that login.
+  const login = session.login.toLowerCase();
+  const mine = listed.filter(
+    (person) =>
+      (session.userId !== undefined && person.userId === session.userId) ||
+      (person.login.toLowerCase() === login &&
+        (person.userId === undefined || session.userId === undefined)),
   );
-  // The viewer first, whether or not a pull request of theirs was reviewed yet.
+  const reviewed = mine.map((person) => person.lastReviewedAt.getTime());
+  const selfId = session.userId ?? mine.find((person) => person.userId !== undefined)?.userId;
+  // The viewer first, as one row, whether or not a pull request of theirs was reviewed yet.
   const people: (Omit<Contributor, "lastReviewedAt"> & { lastReviewedAt?: Date })[] = [
-    self ?? { userId: session.userId, login: session.login },
-    ...listed.filter((person) => person !== self),
+    {
+      userId: selfId,
+      login: session.login,
+      ...(reviewed.length === 0 ? {} : { lastReviewedAt: new Date(Math.max(...reviewed)) }),
+    },
+    ...listed.filter((person) => !mine.includes(person)),
   ];
-  const ids = people.flatMap((person) => (person.userId === undefined ? [] : [person.userId]));
-  const use = await contributors.store.personUse(ids, now);
+  // The viewer's own row shows all their use. Others' rows, on an owner's view, only use in the
+  // owner's repositories: not their reviews in another org, nor a cooldown that may come from one.
+  const othersIds = people
+    .slice(1)
+    .flatMap((person) => (person.userId === undefined ? [] : [person.userId]));
+  const use = new Map([
+    ...(othersIds.length === 0
+      ? []
+      : await contributors.store.personUse(othersIds, now, ownedRepos(session))),
+    ...(selfId === undefined ? [] : await contributors.store.personUse([selfId], now)),
+  ]);
   const described = await mapLimited(people, async (person) => {
     if (person.userId === undefined || isBot(person.login)) return "none" as const;
     try {
@@ -348,6 +459,17 @@ const MAX_TOKEN_BODY = 4096;
 
 const storeBody = z.object({ token: z.string(), confirm: z.literal(true) }).strict();
 
+/** Why a pasted value isn't a token the form takes, in the page's words. Never quotes it. */
+export function tokenProblem(token: string): string {
+  const value = token.trim();
+  if (value === "") return "Paste the token that claude setup-token printed.";
+  if (/\s/.test(value)) return "Paste just the token, on one line, with no spaces.";
+  if (value.startsWith("sk-ant-api")) {
+    return "That's an Anthropic API key. Paste the token from claude setup-token instead: it starts with sk-ant-oat.";
+  }
+  return "That isn't a token from claude setup-token: it starts with sk-ant-oat.";
+}
+
 /** Anything that looks like a Claude token in `text`, replaced: for messages that might carry one. */
 export function redactToken(text: string, token?: string): string {
   const named = token === undefined || token === "" ? text : text.replaceAll(token, "[redacted]");
@@ -411,9 +533,11 @@ export async function changeOwnToken(
   } catch {
     return json(400, { error: "bad-body" });
   }
-  // NIC-1230's check, as the CLI's: its message never quotes the value. The store checks again.
-  const check = checkPersonToken(token);
-  if (check !== true) return json(400, { error: "not-a-claude-token", reason: check });
+  // NIC-1230's check, as the CLI's; the store checks again. Its words are the terminal's, so the
+  // page gets its own (`tokenProblem`), which never quote the value either.
+  if (checkPersonToken(token) !== true) {
+    return json(400, { error: "not-a-claude-token", reason: tokenProblem(token) });
+  }
   let outcome;
   let runnerCannotRead = false;
   try {
@@ -430,7 +554,7 @@ export async function changeOwnToken(
     }
   } catch (error) {
     if (error instanceof PersonTokenError) {
-      return json(400, { error: "not-a-claude-token", reason: error.message });
+      return json(400, { error: "not-a-claude-token", reason: tokenProblem(token) });
     }
     // Only the error's name, redacted, in case a store ever quotes what it was given.
     deps.log("dashboard claude token not stored", {

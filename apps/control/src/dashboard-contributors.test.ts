@@ -22,6 +22,7 @@ const TOKEN = `sk-ant-oat01-${"A".repeat(90)}_x-y`;
 const ALICE = 101;
 const BOB = 202;
 const CAROL = 303;
+const ERIN = 505;
 
 /** Who opened a reviewed PR where: acme's repositories and other's. */
 const PEOPLE: Record<string, Contributor[]> = {
@@ -34,44 +35,89 @@ const PEOPLE: Record<string, Contributor[]> = {
       login: "dependabot[bot]",
       lastReviewedAt: new Date(NOW.getTime() - 3 * DAY),
     },
+    { userId: ERIN, login: "erin", lastReviewedAt: new Date(NOW.getTime() - 4 * DAY) },
   ],
   "other/app": [{ userId: CAROL, login: "carol", lastReviewedAt: NOW }],
 };
 
-function fakeContributors(): ContributorStore & { asked: string[][] } {
+function fakeContributors(people: Record<string, Contributor[]> = PEOPLE): ContributorStore & {
+  asked: string[][];
+  usage: { userIds: number[]; repos: string[] | undefined }[];
+} {
   const asked: string[][] = [];
+  const usage: { userIds: number[]; repos: string[] | undefined }[] = [];
   return {
     asked,
+    usage,
     async contributors(repos, limit) {
       asked.push([...repos]);
-      return repos.flatMap((repo) => PEOPLE[repo] ?? []).slice(0, limit);
+      return repos.flatMap((repo) => people[repo] ?? []).slice(0, limit);
     },
-    async personUse(userIds) {
+    // As the store does: with `repos`, only use in those repositories, and no cooldown.
+    async personUse(userIds, _now, repos) {
+      usage.push({ userIds: [...userIds], repos: repos === undefined ? undefined : [...repos] });
       const use = new Map<number, PersonUse>();
-      if (userIds.includes(BOB)) {
-        use.set(BOB, {
-          lastUsedAt: new Date(NOW.getTime() - 3600_000),
-          limitHit: true,
-          fellBackTo: "bedrock",
-          reason: "plan_limit",
-          coolingDownUntil: new Date(NOW.getTime() + 3600_000),
-          coolingDownReason: "plan_limit",
-        });
-      }
-      if (userIds.includes(ALICE)) {
-        use.set(ALICE, {
-          lastUsedAt: new Date(NOW.getTime() - 7200_000),
-          limitHit: false,
-          fellBackTo: undefined,
-          reason: undefined,
-          coolingDownUntil: undefined,
-          coolingDownReason: undefined,
-        });
+      for (const [userId, { repo, use: entry }] of USE) {
+        if (!userIds.includes(userId)) continue;
+        if (repos !== undefined && !repos.includes(repo)) continue;
+        use.set(
+          userId,
+          repos === undefined
+            ? entry
+            : { ...entry, coolingDownUntil: undefined, coolingDownReason: undefined },
+        );
       }
       return use;
     },
   };
 }
+
+/** Each person's newest use of their own token, and the repository it was in. */
+const USE = new Map<number, { repo: string; use: PersonUse }>([
+  [
+    BOB,
+    {
+      repo: "acme/api",
+      use: {
+        lastUsedAt: new Date(NOW.getTime() - 3600_000),
+        limitHit: true,
+        fellBackTo: "bedrock",
+        reason: "plan_limit",
+        coolingDownUntil: new Date(NOW.getTime() + 3600_000),
+        coolingDownReason: "plan_limit",
+      },
+    },
+  ],
+  [
+    ALICE,
+    {
+      repo: "acme/api",
+      use: {
+        lastUsedAt: new Date(NOW.getTime() - 7200_000),
+        limitHit: false,
+        fellBackTo: undefined,
+        reason: undefined,
+        coolingDownUntil: undefined,
+        coolingDownReason: undefined,
+      },
+    },
+  ],
+  // Erin opened a PR in acme, but her token was last used in another org's repository.
+  [
+    ERIN,
+    {
+      repo: "other/app",
+      use: {
+        lastUsedAt: new Date(NOW.getTime() - 600_000),
+        limitHit: false,
+        fellBackTo: "bedrock",
+        reason: "auth",
+        coolingDownUntil: new Date(NOW.getTime() + 600_000),
+        coolingDownReason: "auth",
+      },
+    },
+  ],
+]);
 
 /** A person credential store in memory, recording every call; it can be told to fail. */
 function fakeCredentials(): PersonCredentialStore & {
@@ -110,7 +156,10 @@ function fakeCredentials(): PersonCredentialStore & {
     async describe(userId: number) {
       calls.push(`describe:${userId}`);
       const entry = tokens.get(userId);
-      return entry === undefined ? undefined : { storedAt: entry.storedAt, login: entry.login };
+      // With the value too, as a careless store might: the page must never pass it on.
+      return entry === undefined
+        ? undefined
+        : { storedAt: entry.storedAt, login: entry.login, value: entry.token };
     },
   };
   return self;
@@ -144,9 +193,20 @@ const SESSIONS: Record<string, DashboardSession> = {
     ownerOrgs: [],
     expiresAt: new Date(NOW.getTime() + 3600_000),
   },
+  // The owner, signed in before user IDs were kept.
+  ownerLegacy: {
+    login: "Alice",
+    orgs: ["acme"],
+    repos: ["acme/api"],
+    writeRepos: [],
+    ownerOrgs: ["acme"],
+    expiresAt: new Date(NOW.getTime() + 3600_000),
+  },
 };
 
-function setup(options: { enabled?: boolean; contributors?: false } = {}) {
+function setup(
+  options: { enabled?: boolean; contributors?: false; people?: Record<string, Contributor[]> } = {},
+) {
   const sessions = new Map(
     Object.entries(SESSIONS).map(([token, session]) => [sha256Hex(token), session]),
   );
@@ -155,7 +215,7 @@ function setup(options: { enabled?: boolean; contributors?: false } = {}) {
       return sessions.get(hash);
     },
   } as unknown as DashboardStore;
-  const contributors = fakeContributors();
+  const contributors = fakeContributors(options.people);
   const credentials = fakeCredentials();
   const logs: { message: string; fields: Record<string, unknown> | undefined }[] = [];
   const deps: DashboardDeps = {
@@ -218,6 +278,7 @@ describe("the Contributors page (NIC-1231)", () => {
       "bob",
       "old-timer",
       "dependabot[bot]",
+      "erin",
     ]);
     expect(body.rows[0]).toMatchObject({
       you: true,
@@ -245,9 +306,74 @@ describe("the Contributors page (NIC-1231)", () => {
       expiry: "soon",
       lastUsedAt: new Date(NOW.getTime() - 3600_000).toISOString(),
       lastUse: { outcome: "limit", fellBackTo: "bedrock", reason: "plan_limit" },
+      // No cooldown on an owner's view of someone else: it may come from another org's review.
+    });
+    // Bob's own view has his cooldown.
+    const own = (await rows(deps, "member")).rows[0];
+    expect(own).toMatchObject({
       coolingDownUntil: new Date(NOW.getTime() + 3600_000).toISOString(),
       coolingDownReason: "plan_limit",
     });
+  });
+
+  it("shows an owner others' use only in the owner's repositories, and the viewer all of theirs", async () => {
+    const { deps, contributors } = setup();
+    const list = (await rows(deps, "owner")).rows;
+    // Erin's token was last used in other/app, which alice doesn't own: none of it shows.
+    const erin = list.find((row) => row.login === "erin");
+    expect(erin).toBeDefined();
+    expect(erin).not.toHaveProperty("lastUsedAt");
+    expect(erin).not.toHaveProperty("lastUse");
+    expect(erin).not.toHaveProperty("coolingDownUntil");
+    // Others are asked about in acme's repositories; alice herself everywhere.
+    expect(contributors.usage).toEqual(
+      expect.arrayContaining([
+        { userIds: [BOB, 999, ERIN], repos: ["acme/api"] },
+        { userIds: [ALICE], repos: undefined },
+      ]),
+    );
+  });
+
+  it("lists the viewer once when their session has a user ID but their PRs predate them", async () => {
+    // Alice's only reviewed PRs were recorded before author IDs were kept.
+    const { deps } = setup({
+      people: {
+        "acme/api": [
+          { userId: BOB, login: "bob", lastReviewedAt: new Date(NOW.getTime() - DAY) },
+          { userId: undefined, login: "Alice", lastReviewedAt: new Date(NOW.getTime() - 5 * DAY) },
+        ],
+      },
+    });
+    const list = (await rows(deps, "owner")).rows;
+    expect(list.map((row) => row.login)).toEqual(["alice", "bob"]);
+    expect(list[0]).toMatchObject({
+      you: true,
+      userId: ALICE,
+      lastReviewedAt: new Date(NOW.getTime() - 5 * DAY).toISOString(),
+    });
+  });
+
+  it("lists the viewer once when their session predates user IDs but their PRs have one", async () => {
+    const { deps } = setup();
+    const body = await rows(deps, "ownerLegacy");
+    const alices = body.rows.filter((row) => row.login.toLowerCase() === "alice");
+    expect(alices).toHaveLength(1);
+    expect(alices[0]).toMatchObject({ you: true, userId: ALICE });
+    // Still no form until they sign in again.
+    expect(body.canChange).toBe(false);
+  });
+
+  it("keeps someone else who once had the viewer's login apart", async () => {
+    const { deps } = setup({
+      people: {
+        "acme/api": [{ userId: 777, login: "alice", lastReviewedAt: NOW }],
+      },
+    });
+    const list = (await rows(deps, "owner")).rows;
+    expect(list.map((row) => [row.login, row.userId])).toEqual([
+      ["alice", ALICE],
+      ["alice", 777],
+    ]);
   });
 
   it("marks a person without a recorded user ID unknown, and a bot as on the shared provider", async () => {
@@ -290,6 +416,8 @@ describe("the Contributors page (NIC-1231)", () => {
       deps,
       request("owner", "GET", "/api/contributors"),
     );
+    // The fake's `describe` returns the value too; only what the page needs is passed on.
+    expect((await credentials.describe(ALICE)) as unknown).toHaveProperty("value", TOKEN);
     expect(response.body).not.toContain(TOKEN);
     expect(response.body).not.toContain("bob-token");
     expect(response.body).toContain("Warning:");
@@ -362,15 +490,37 @@ describe("the token form (NIC-1231)", () => {
 
   it("refuses what isn't a Claude token, without quoting it", async () => {
     const { deps, credentials } = setup();
-    for (const token of ["sk-ant-api03-notanoauthtoken", "ghp_abcdefghijklmnop", ""]) {
+    for (const token of ["sk-ant-api03-notanoauthtoken", "ghp_abcdefghijklmnop"]) {
       const response = await send(deps, "member", { token, confirm: true });
       expect(response.status).toBe(400);
-      expect(response.body).not.toContain(token === "" ? "\u0000" : token);
+      expect(response.body).not.toContain(token);
     }
     // Not JSON: a parse error would quote the body; the reply doesn't.
     const broken = await send(deps, "member", `{"token": "${TOKEN}", confirm`);
     expect(broken.status).toBe(400);
     expect(broken.body).not.toContain(TOKEN);
+    expect(credentials.calls).toEqual([]);
+  });
+
+  it("explains a refused token in the page's words, not the terminal's", async () => {
+    const { deps, credentials } = setup();
+    const reasons: Record<string, string> = {
+      "": "Paste the token that claude setup-token printed.",
+      "   ": "Paste the token that claude setup-token printed.",
+      "sk-ant-oat01-abc def": "Paste just the token, on one line, with no spaces.",
+      "sk-ant-api03-notanoauthtoken":
+        "That's an Anthropic API key. Paste the token from claude setup-token instead: it starts with sk-ant-oat.",
+      ghp_abcdefghijklmnop:
+        "That isn't a token from claude setup-token: it starts with sk-ant-oat.",
+    };
+    for (const [token, reason] of Object.entries(reasons)) {
+      const response = await send(deps, "member", { token, confirm: true });
+      expect(response.status).toBe(400);
+      const body = JSON.parse(response.body) as { error: string; reason: string };
+      expect(body).toEqual({ error: "not-a-claude-token", reason });
+      // Never the CLI's prompt words.
+      expect(body.reason).not.toContain("Ctrl+C");
+    }
     expect(credentials.calls).toEqual([]);
   });
 
