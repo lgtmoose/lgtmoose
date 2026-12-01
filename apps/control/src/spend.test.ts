@@ -360,6 +360,110 @@ describe("settleStaleSpend", () => {
     expect(settle).toHaveBeenCalledWith(RUN, 4);
   });
 
+  it("leaves out a superseded run's batches its PR author's own plan paid for (NIC-1230)", async () => {
+    const settle = vi.fn(async () => undefined);
+    const keys = runKeys(RUN);
+    const at = "2026-12-01T10:00:00.000Z";
+    const output = (index: number) =>
+      JSON.stringify({
+        version: 1,
+        index,
+        findings: [],
+        transcriptKeys: [],
+        usage: { costUsd: 1 },
+      });
+    const objects = new Map<string, string>([
+      // Batch 0: reviewed on the author's token. Batch 1: failed there (a timeout), nothing after.
+      // Batch 2: fell back from it to Bedrock, which reviewed it. Batch 3: no attempts recorded.
+      [
+        keys.batchAttempt(0, 0),
+        JSON.stringify({
+          position: 0,
+          credential: { kind: "person", userId: 42 },
+          outcome: "reviewed",
+          reason: "reviewed",
+          at,
+        }),
+      ],
+      [
+        keys.batchAttempt(1, 0),
+        JSON.stringify({
+          position: 0,
+          credential: { kind: "person", userId: 42 },
+          outcome: "failed",
+          reason: "failed (no fallback for this failure)",
+          at,
+        }),
+      ],
+      [
+        keys.batchAttempt(2, 0),
+        JSON.stringify({
+          position: 0,
+          credential: { kind: "person", userId: 42 },
+          outcome: "fell_back",
+          reason: "plan_limit",
+          at,
+        }),
+      ],
+      [
+        keys.batchAttempt(2, 1),
+        JSON.stringify({
+          position: 1,
+          credential: { kind: "provider", providerId: "bedrock" },
+          outcome: "reviewed",
+          reason: "reviewed",
+          at,
+        }),
+      ],
+      ...[0, 1, 2, 3].map((index) => [keys.batchOutput(index), output(index)] as [string, string]),
+    ]);
+    const log = vi.fn();
+    await settleStaleSpend(
+      {
+        store: {
+          unsettled: async () => [
+            {
+              runId: RUN,
+              costUsd: 4,
+              batches: 4,
+              dispatched: [0, 1, 2, 3].map((index) => ({ index, tier: "standard" as const })),
+            },
+          ],
+          settle,
+        },
+        budgets: budgetsSchema.parse({}),
+      },
+      { getText: async (key) => objects.get(key) },
+      NOW,
+      log,
+      6 * 3600 * 1000,
+    );
+    // Only batches 2 and 3, at $1 each.
+    expect(settle).toHaveBeenCalledWith(RUN, 2);
+    expect(log).toHaveBeenCalledWith(
+      "spend settled without a post",
+      expect.objectContaining({ paidByAuthor: 2 }),
+    );
+    // A run whose every batch ran on the author's plan settles at nothing.
+    settle.mockClear();
+    await settleStaleSpend(
+      {
+        store: {
+          unsettled: async () => [
+            { runId: RUN, costUsd: 2, batches: 2, dispatched: [{ index: 0, tier: "standard" }] },
+          ],
+          settle,
+        },
+        budgets: budgetsSchema.parse({}),
+      },
+      { getText: async (key) => objects.get(key) },
+      NOW,
+      () => undefined,
+      6 * 3600 * 1000,
+    );
+    expect(settle).toHaveBeenCalledWith(RUN, 0);
+  });
+
   it("asks only for reservations older than the cut-off, and logs a failure", async () => {
     const unsettled = vi.fn(async () => [
       { runId: RUN, costUsd: 1, batches: 1, dispatched: [{ index: 0, tier: "fast" }] },

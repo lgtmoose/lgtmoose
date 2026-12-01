@@ -73,16 +73,18 @@ export function handoffContextCondition(): Record<string, Record<string, unknown
 }
 
 /**
- * Listing the artifact bucket under `runs/` only: with it, S3 answers a read of a missing run
- * object (a batch that wrote no output) with NoSuchKey, which reads as "no output", instead of
- * AccessDenied, which is a real error.
+ * Listing the artifact bucket, with no condition: with it, S3 answers a read of a missing object
+ * (a batch that wrote no output, a lease already given back) with NoSuchKey, which reads as
+ * missing, instead of AccessDenied, which is a real error. It has to be unconditioned: a GetObject
+ * request carries no `s3:prefix`, so a prefix-conditioned grant never applies to it. As
+ * `grantRead` gives the control task and the reconciler. Listing shows keys (run IDs, batch
+ * numbers), never an object's contents.
  */
-export function listRuns(bucket: IBucket): PolicyStatement {
+export function listBucket(bucket: IBucket): PolicyStatement {
   return new PolicyStatement({
     effect: Effect.ALLOW,
     actions: ["s3:ListBucket"],
     resources: [bucket.bucketArn],
-    conditions: { StringLike: { "s3:prefix": [`${RUN_PREFIX}*`] } },
   });
 }
 
@@ -327,8 +329,8 @@ export class ReviewWorkflow extends Construct {
     // URLs are signed with this role's credentials, assumed for a fixed hour on each
     // invocation: a URL signed with temporary credentials stops working when they expire, and
     // the function's own may be close to expiring. Only run objects, so this is all a URL can
-    // ever reach. It may list run objects only, so that a batch output that isn't there reads as
-    // missing (NoSuchKey), not as access denied, for the outcome step.
+    // ever reach (a URL is one request on one object). It may list the bucket, so that a batch
+    // output that isn't there reads as missing (NoSuchKey), not as access denied.
     const presigner = new Role(this, "PresignerRole", {
       assumedBy: presignFunction.role!,
       maxSessionDuration: PRESIGNER_SESSION,
@@ -341,7 +343,7 @@ export class ReviewWorkflow extends Construct {
         resources: [props.artifactBucket.arnForObjects(`${RUN_PREFIX}*`)],
       }),
     );
-    presigner.addToPolicy(listRuns(props.artifactBucket));
+    presigner.addToPolicy(listBucket(props.artifactBucket));
     if (props.personal !== undefined) {
       // A PR author's sealed token (NIC-1230): a GET and a DELETE for its task, nothing more. The
       // presigner can't write one; only the broker does.
@@ -982,8 +984,8 @@ export class ReviewWorkflow extends Construct {
         }),
       );
     }
-    // Run objects that may be missing (a batch's output) read as NoSuchKey, not AccessDenied.
-    fn.addToRolePolicy(listRuns(bucket));
+    // Objects that may be missing (a batch's output, a lease given back) read as NoSuchKey.
+    fn.addToRolePolicy(listBucket(bucket));
     // ...except for a ChatGPT sign-in, whose refreshed auth.json it stores after checking it's
     // for the same account.
     const signIns = stored.filter((credential) => credential.auth === "chatgpt-login");

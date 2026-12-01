@@ -89,7 +89,7 @@ export async function handler(
       return { released: true };
     case "release-person": {
       // A failed attempt left nothing to judge. A missing output is NoSuchKey (the broker may
-      // list runs/), and reads as no output, which falls back; any other error is real.
+      // list the bucket), and reads as no output, which falls back; any other error is real.
       const output =
         parsed.failed === true
           ? undefined

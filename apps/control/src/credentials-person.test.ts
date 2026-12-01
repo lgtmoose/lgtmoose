@@ -390,6 +390,33 @@ describe("a PR author's own token (NIC-1230)", () => {
     });
   });
 
+  it("still cleans up and records when its lease is already gone and the batch left no output", async () => {
+    const { deps, store } = setup();
+    const lease = held(await acquire(deps));
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      runId: RUN,
+      index: 0,
+      lease: slotOf(lease),
+    };
+    // The first release gave the lease back, then the Lambda was retried; the task wrote nothing.
+    await releasePersonLease(deps, event, output("plan_limit: usage limit reached"));
+    store.objects.set(handoffKey(RUN, 0), { text: "left over", etag: '"x"' });
+    store.objects.delete(personCooldownObject(USER));
+    expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
+    expect(await releasePersonLease(deps, event, undefined)).toEqual({
+      fallback: true,
+      reason: "no output",
+    });
+    // The handoff still goes, and the attempt is still recorded.
+    expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
+    expect(parseAttempt(store.objects.get(runKeys(RUN).batchAttempt(0, 0))?.text)).toMatchObject({
+      outcome: "fell_back",
+      reason: "no output",
+    });
+  });
+
   it("doesn't let a lease that was taken over give back the new holder's", async () => {
     const { deps, store, running } = setup();
     const stale = held(await acquire(deps, OTHER_RUN, 1, OTHER_EXEC));

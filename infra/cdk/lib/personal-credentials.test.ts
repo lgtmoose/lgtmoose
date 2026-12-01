@@ -269,7 +269,7 @@ describe("personal Claude tokens on", () => {
     expect(JSON.stringify(Template.fromStack(s.stacks.network).toJSON())).toContain(".kms");
   });
 
-  it("lets the roles that read batch outputs list run objects only, so a missing one is NoSuchKey", () => {
+  it("lets the roles that read batch outputs and leases list the bucket, unconditioned, so a missing one is NoSuchKey", () => {
     const listers = Object.entries(s.resources)
       .filter(([, r]) => r.Type === "AWS::IAM::Role")
       .flatMap(([id]) =>
@@ -283,9 +283,9 @@ describe("personal Claude tokens on", () => {
       expect.stringMatching(/BrokerFunction/),
       expect.stringMatching(/PresignerRole/),
     ]);
-    for (const lister of listers) {
-      expect(lister.condition).toEqual({ StringLike: { "s3:prefix": ["runs/*"] } });
-    }
+    // A GetObject request carries no s3:prefix: a prefix condition would never apply to it, and
+    // S3 would answer a missing object with AccessDenied.
+    for (const lister of listers) expect(lister.condition).toBeUndefined();
   });
 });
 

@@ -60,6 +60,7 @@ export {
   MAX_ATTEMPT_POSITION,
   attemptOutcome,
   batchAttemptSchema,
+  paidByPerson,
   parseAttempt,
   readAttempts,
   type BatchAttempt,

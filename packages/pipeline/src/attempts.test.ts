@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { attemptOutcome, readAttempts, runKeys, type BatchAttempt } from "./workflow.js";
+import {
+  attemptOutcome,
+  paidByPerson,
+  readAttempts,
+  runKeys,
+  type BatchAttempt,
+} from "./workflow.js";
 
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 const AT = "2026-12-01T10:00:00.000Z";
@@ -75,6 +81,29 @@ describe("batch attempts (NIC-1230)", () => {
     // Unreadable records are skipped, not trusted.
     records.set(runKeys(RUN).batchAttempt(3, 1), "{ not json");
     expect(await readAttempts(get, RUN, 3)).toEqual([]);
+  });
+
+  it("says a batch was paid by its author's plan when it ended on their token, reviewed or failed", () => {
+    const person = (outcome: BatchAttempt["outcome"]): BatchAttempt => ({
+      position: 0,
+      credential: { kind: "person", userId: 42 },
+      outcome,
+      reason: outcome,
+      at: AT,
+    });
+    const provider: BatchAttempt = {
+      position: 1,
+      credential: { kind: "provider", providerId: "bedrock" },
+      outcome: "reviewed",
+      reason: "reviewed",
+      at: AT,
+    };
+    expect(paidByPerson([person("reviewed")])).toBe(true);
+    // A timeout on the author's token, with nothing after, was still their plan's run.
+    expect(paidByPerson([person("failed")])).toBe(true);
+    expect(paidByPerson([person("fell_back"), provider])).toBe(false);
+    expect(paidByPerson([provider])).toBe(false);
+    expect(paidByPerson([])).toBe(false);
   });
 
   it("keeps records under the batch, by position", () => {

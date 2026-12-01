@@ -37,9 +37,8 @@ import type { ArtifactStore } from "./ports.js";
 export const LEASE_PREFIX = "credentials/leases/";
 
 /**
- * Writes and deletes that never read first (NIC-1230), for objects that may not exist: on S3 a
- * role without `s3:ListBucket` is refused a read of a missing object, and the broker has none.
- * Needed for PR authors' own tokens only.
+ * Writes and deletes that never read first (NIC-1230): a handoff, an attempt record or a
+ * cooldown is written or removed whole, whatever is there. Needed for PR authors' own tokens only.
  */
 export interface BlindWrites {
   putText(key: string, body: string): Promise<void>;
@@ -336,12 +335,14 @@ async function takeSlot(
     etag: string,
   ) => Promise<string | undefined>,
 ): Promise<{ slot: number; etag: string; previous?: Lease } | undefined> {
-  const body = JSON.stringify(lease);
+  // Serialised at each write: `afterTakeOver` may change the lease (a stored refresh's version),
+  // and a slot taken after that must record the change.
+  const body = () => JSON.stringify(lease);
   const first = Math.floor(deps.random() * limit) % limit;
   const slots = Array.from({ length: limit }, (_, i) => (first + i) % limit);
   const busy: number[] = [];
   for (const slot of slots) {
-    const etag = await deps.store.createText(keyOf(slot), body);
+    const etag = await deps.store.createText(keyOf(slot), body());
     if (etag !== undefined) return { slot, etag };
     busy.push(slot);
   }
@@ -349,7 +350,7 @@ async function takeSlot(
     const key = keyOf(slot);
     const current = await deps.store.getTagged(key);
     if (current === undefined) {
-      const etag = await deps.store.createText(key, body);
+      const etag = await deps.store.createText(key, body());
       if (etag !== undefined) return { slot, etag };
       continue;
     }
@@ -360,7 +361,7 @@ async function takeSlot(
       (held.runId === lease.runId && held.index === lease.index) ||
       !(await deps.executionRunning(held.executionArn));
     if (!done) continue;
-    let etag = await deps.store.replaceText(key, body, current.etag);
+    let etag = await deps.store.replaceText(key, body(), current.etag);
     if (etag === undefined) continue;
     if (afterTakeOver !== undefined) etag = await afterTakeOver(key, held, etag);
     if (etag === undefined) continue;
@@ -649,8 +650,7 @@ export async function recordAttempt(
 
 /**
  * Whether the person's token is cooling down now, and why. The cooldown object is created empty
- * the first time (a conditional write), so it's only ever read when it exists: the broker can't
- * list the bucket, and S3 refuses a read of a missing object to a role that can't.
+ * the first time (a conditional write) and read after; one that's missing reads as no cooldown.
  */
 async function coolingDown(deps: BrokerDeps, userId: number): Promise<string | undefined> {
   const key = personCooldownObject(userId);

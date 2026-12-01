@@ -221,9 +221,10 @@ export const batchUrlsSchema = z
     credential: httpsUrl.optional(),
     /**
      * For a PR author's own token (NIC-1230): a GET and a DELETE for the batch's encrypted,
-     * one-time credential handoff. The sandbox reads it, deletes it at once, and decrypts it
-     * with the key in its RunTask overrides (`LGTMOOSE_HANDOFF_KEY`); neither half alone holds
-     * the token.
+     * one-time credential handoff. The sandbox reads it, deletes it at once, and decrypts it with
+     * KMS using its own task role, the only role allowed to, under the batch's encryption
+     * context. Nothing in the task's overrides opens it. (Under docker compose, the runner gives
+     * the container an AES key instead.)
      */
     handoff: z.object({ get: httpsUrl, delete: httpsUrl }).strict().optional(),
   })
@@ -320,6 +321,17 @@ export function attemptOutcome(
   const { fallback, reason } = wantsFallback(outputText);
   if (fallback) return { fallback: hasNext, outcome: hasNext ? "fell_back" : "failed", reason };
   return { fallback: false, outcome: reason === "reviewed" ? "reviewed" : "failed", reason };
+}
+
+/**
+ * Whether a batch's model run was paid for by its PR author's own plan (NIC-1230): its last
+ * recorded attempt ran on their token and didn't move on, whether it reviewed or failed there
+ * (a timeout, say). Such a batch stays out of the deployment's spend. One that fell back was
+ * paid for by the provider that took it.
+ */
+export function paidByPerson(attempts: readonly BatchAttempt[]): boolean {
+  const last = attempts.at(-1);
+  return last !== undefined && last.credential.kind === "person" && last.outcome !== "fell_back";
 }
 
 const usageSchema = z

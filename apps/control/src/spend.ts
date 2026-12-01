@@ -7,7 +7,7 @@ import {
   type Tier,
   type TierPrice,
 } from "@lgtmoose/config";
-import { batchOutputSchema, runKeys } from "@lgtmoose/pipeline";
+import { batchOutputSchema, paidByPerson, readAttempts, runKeys } from "@lgtmoose/pipeline";
 import type { ArtifactStore } from "./ports.js";
 
 /**
@@ -450,16 +450,28 @@ export async function settleStaleSpend(
     for (const run of stale) {
       try {
         const perBatch = run.batches > 0 ? run.costUsd / run.batches : 0;
-        const costUsd =
-          run.dispatched.length === 0
-            ? run.costUsd
-            : await runCost(artifacts, run.runId, run.dispatched, spend.budgets, perBatch);
+        // Batches a PR author's own plan paid for (NIC-1230) aren't the deployment's spend.
+        const ours: DispatchedBatch[] = [];
+        for (const batch of run.dispatched) {
+          const attempts = await readAttempts(
+            (key) => artifacts.getText(key),
+            run.runId,
+            batch.index,
+          );
+          if (!paidByPerson(attempts)) ours.push(batch);
+        }
+        const personal = run.dispatched.length - ours.length;
+        let costUsd: number;
+        if (run.dispatched.length === 0) costUsd = run.costUsd;
+        else if (ours.length === 0) costUsd = 0;
+        else costUsd = await runCost(artifacts, run.runId, ours, spend.budgets, perBatch);
         await spend.store.settle(run.runId, costUsd);
         settled += 1;
         log("spend settled without a post", {
           runId: run.runId,
           costUsd: Number(costUsd.toFixed(4)),
           estimateUsd: Number(run.costUsd.toFixed(4)),
+          ...(personal === 0 ? {} : { paidByAuthor: personal }),
         });
       } catch (error) {
         log("stale spend not settled", {

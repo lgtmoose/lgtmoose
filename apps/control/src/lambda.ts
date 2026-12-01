@@ -132,7 +132,7 @@ export async function handler(
             const reply = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
             return await reply.Body?.transformToString("utf8");
           } catch (error) {
-            // The presigner role may list run objects, so a missing one (an attempt that wrote
+            // The presigner role may list the bucket, so a missing one (an attempt that wrote
             // no output) is NoSuchKey. AccessDenied is a real error.
             if (isMissing(error)) return undefined;
             throw error;

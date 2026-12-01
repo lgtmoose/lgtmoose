@@ -17,6 +17,7 @@ import {
   finishReview,
   headKeys,
   otherReviewerFindings,
+  paidByPerson,
   readAttempts,
   runKeys,
   type BatchAttempt,
@@ -1073,17 +1074,12 @@ async function attemptedBatches(
   }
 }
 
-/** The batches that were reviewed on a PR author's own token: their plan paid, not ours. */
-export function reviewedOnPersonalToken(batches: readonly AttemptedBatch[]): Set<number> {
-  return new Set(
-    batches.flatMap((batch) =>
-      batch.attempts.some(
-        (attempt) => attempt.credential.kind === "person" && attempt.outcome === "reviewed",
-      )
-        ? [batch.index]
-        : [],
-    ),
-  );
+/**
+ * The batches a PR author's own plan paid for (`paidByPerson`): reviewed on their token, or
+ * failed there with nothing after. Not the deployment's spend.
+ */
+export function paidByPeople(batches: readonly AttemptedBatch[]): Set<number> {
+  return new Set(batches.flatMap((batch) => (paidByPerson(batch.attempts) ? [batch.index] : [])));
 }
 
 /**
@@ -1145,7 +1141,7 @@ export async function settleSpend(
   const { spend } = deps;
   if (spend === undefined) return;
   try {
-    const personal = reviewedOnPersonalToken(attempted);
+    const personal = paidByPeople(attempted);
     const dispatched = dispatchedBatches(manifest).filter((batch) => !personal.has(batch.index));
     if (personal.size > 0) {
       deps.log("spend leaves out batches on a PR author's own token", {

@@ -753,8 +753,10 @@ export class WorkflowStack extends Stack {
     }
     this.reviewWorkflow.stateMachine.grantStartExecution(fn);
     // Batch outputs only, read-only: their reported usage settles runs post never reached
-    // (NIC-1079). Not inputs, checkouts or transcripts.
+    // (NIC-1079). Not inputs, checkouts or transcripts. And each batch's attempt records, so a
+    // batch a PR author's own plan paid for isn't charged to the deployment (NIC-1230).
     props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/output.json`);
+    props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/attempts/*`);
     new Schedule(this, "ReconcileSchedule", {
       description: "Runs the reconciler.",
       schedule: ScheduleExpression.rate(Duration.minutes(props.reconcileIntervalMinutes)),
