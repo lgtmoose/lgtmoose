@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { DEFAULT_COOLDOWN_MS, type CooldownReason } from "@lgtmoose/config";
 import {
   HarnessError,
   type Harness,
@@ -27,7 +28,7 @@ export interface CooldownStore {
   coolDown(providerId: string, until: Date, reason: CooldownReason): Promise<void>;
 }
 
-export type CooldownReason = "rate_limit" | "plan_limit" | "auth";
+export type { CooldownReason };
 
 /** A cooldown store in memory, for one process. */
 export class MemoryCooldownStore implements CooldownStore {
@@ -94,15 +95,10 @@ export interface FallbackResult<T> extends HarnessResult<T> {
 }
 
 /**
- * Defaults when the CLI gives no reset time: a minute for a rate limit, an hour for a used-up
- * plan (they reset on the plan's own schedule, often hours away), ten minutes for a rejected
- * credential (it won't fix itself, but the broker may replace it).
+ * Defaults when the CLI gives no reset time (`DEFAULT_COOLDOWN_MS` in @lgtmoose/config, which the
+ * credential broker uses for people's own tokens too).
  */
-export const DEFAULT_COOLDOWN_MS: Readonly<Record<CooldownReason, number>> = {
-  rate_limit: 60_000,
-  plan_limit: 60 * 60_000,
-  auth: 10 * 60_000,
-};
+export { DEFAULT_COOLDOWN_MS };
 
 /** Failures the chain moves on from. Anything else is about the batch, not the provider. */
 const FALLBACK_KINDS: ReadonlySet<string> = new Set(["rate_limit", "plan_limit", "auth"]);

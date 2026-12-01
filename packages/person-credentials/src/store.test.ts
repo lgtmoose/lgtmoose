@@ -55,7 +55,13 @@ describe("checking a person's token", () => {
     expect(warning).toContain("subscription plan");
     expect(warning).toContain("consumer terms");
     expect(warning).toContain("pull requests you open");
+    expect(warning).toContain("your own Claude plan");
     expect(warning).toContain("docs/providers.md");
+    // How to take it back, and nothing about a provider's config, which isn't theirs to change.
+    expect(warning).toContain("lgtmoose auth remove --mine");
+    expect(warning).not.toContain("lgtmoose.config.ts");
+    expect(warning).not.toContain("auth api-key");
+    expect(warning).not.toContain("lgtmoose deploy");
   });
 });
 

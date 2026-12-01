@@ -220,7 +220,7 @@ describe("personal Claude tokens on", () => {
     ).toBe(true);
   });
 
-  it("names eligible authors in the control task, gives the broker one slot per person, and reaches Claude's API", () => {
+  it("names eligible authors in the control task, gives the broker two slots per person, and reaches Claude's API", () => {
     expect(JSON.stringify(s.resources)).toContain("LGTMOOSE_PERSONAL_CLAUDE");
     const broker = Object.values(s.resources).find(
       (r) =>

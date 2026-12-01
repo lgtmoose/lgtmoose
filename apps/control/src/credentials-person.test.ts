@@ -316,6 +316,39 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(store.objects.has(handoffKey(RUN, 0))).toBe(true);
   });
 
+  it("still takes over, and can give back, a stale slot whose old handoff can't be deleted", async () => {
+    const { deps, store, running, audit } = setup();
+    held(await acquire(deps, OTHER_RUN, 1, OTHER_EXEC));
+    running.delete(OTHER_EXEC);
+    const staleKey = handoffKey(OTHER_RUN, 1);
+    const remove = store.delete.bind(store);
+    store.delete = async (key: string) => {
+      if (key === staleKey) throw Object.assign(new Error("denied"), { name: "AccessDenied" });
+      return remove(key);
+    };
+    const lease = held(await acquire(deps));
+    expect(store.objects.has(handoffKey(RUN, 0))).toBe(true);
+    expect(audit).toContainEqual({
+      event: "stale credential handoff not deleted",
+      fields: {
+        credential: "person",
+        userId: USER,
+        runId: OTHER_RUN,
+        index: 1,
+        error: "AccessDenied",
+      },
+    });
+    expect(JSON.stringify(audit)).not.toContain(TOKEN);
+    // The new lease isn't stuck: it gives back as usual, and the slot is free for the next run.
+    await releasePersonLease(
+      deps,
+      { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(lease) },
+      output(),
+    );
+    expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
+    held(await acquire(deps, OTHER_RUN, 2, OTHER_EXEC));
+  });
+
   it("gives the lease back, deletes any handoff left and records the batch as reviewed", async () => {
     const { deps, store, audit } = setup();
     const lease = held(await acquire(deps));

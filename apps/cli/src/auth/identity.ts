@@ -1,3 +1,4 @@
+import { membershipRefusal } from "@lgtmoose/config";
 import { z } from "zod";
 
 /**
@@ -29,7 +30,7 @@ async function get(
   fetchFn: typeof fetch,
   token: string,
   path: string,
-): Promise<{ status: number; body: unknown }> {
+): Promise<{ status: number; body: unknown; scopes: string | null }> {
   let response: Response;
   try {
     response = await fetchFn(`${GITHUB_API}${path}`, {
@@ -47,7 +48,11 @@ async function get(
       `GitHub couldn't be reached (${error instanceof Error ? error.name : "error"}). Try again.`,
     );
   }
-  return { status: response.status, body: await response.json().catch(() => undefined) };
+  return {
+    status: response.status,
+    body: await response.json().catch(() => undefined),
+    scopes: response.headers.get("x-oauth-scopes"),
+  };
 }
 
 export async function verifyGitHubIdentity(
@@ -83,13 +88,17 @@ export async function verifyGitHubIdentity(
     if (membership.status === 200) {
       const state = membershipReply.safeParse(membership.body);
       if (state.success && state.data.state === "active") return { id, login };
-    } else if (membership.status === 403) {
-      unreadable = true;
+    } else if (membership.status === 403 || membership.status === 404) {
+      // A 404 is "not a member", or a classic token GitHub won't show memberships to: its
+      // scopes say which, as at the dashboard's sign-in (`membershipRefusal`).
+      if (membership.status === 403 || membershipRefusal(membership.scopes) === "unreadable") {
+        unreadable = true;
+      }
     }
   }
   throw new IdentityError(
     unreadable
-      ? `GitHub didn't show your token your org memberships. Use \`gh auth token\`, or a classic token with read:org.`
+      ? `Your GitHub token can't show your org memberships: it needs the read:org scope. Use \`gh auth token\`, or a classic token with read:org.`
       : `${login} isn't an active member of ${allowedOrgs.join(", ")} (allowedOrgs in lgtmoose.config.ts).`,
   );
 }

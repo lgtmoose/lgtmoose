@@ -1,5 +1,10 @@
-import { SECRET_NAMES, isClaudeOauthToken } from "@lgtmoose/config";
-import { DEFAULT_COOLDOWN_MS } from "@lgtmoose/harness";
+import {
+  DEFAULT_COOLDOWN_MS,
+  SECRET_NAMES,
+  isClaudeOauthToken,
+  isCooldownReason,
+  type CooldownReason,
+} from "@lgtmoose/config";
 import {
   assertRunId,
   attemptOutcome,
@@ -593,7 +598,7 @@ export function personCooldownObject(userId: number): string {
 const cooldownSchema = z.object({ until: z.number(), reason: z.string().max(40) }).strict();
 
 /** How long a person's token sits out after each kind of failure: the harness's own defaults. */
-export const PERSON_COOLDOWN_MS: Readonly<Record<string, number>> = DEFAULT_COOLDOWN_MS;
+export const PERSON_COOLDOWN_MS: Readonly<Record<CooldownReason, number>> = DEFAULT_COOLDOWN_MS;
 
 /** What the person's acquire step returns: a lease, or why the token isn't used. */
 export type PersonLeaseResult =
@@ -760,15 +765,19 @@ export async function acquirePersonLease(
     return notUsed(reason);
   };
   // A stale holder's handoff goes with its lease (if its task never read it). Its own batch's is
-  // replaced just below.
+  // replaced just below. A failed delete doesn't stop this lease: the old handoff is sealed to
+  // its own batch, its URLs expire within 15 minutes and the bucket drops it within a day.
   if (previous !== undefined && !(previous.runId === runId && previous.index === index)) {
-    await blind.delete(handoffKey(previous.runId, previous.index));
-    deps.audit("credential handoff deleted: its lease expired or was taken over", {
-      credential: "person",
-      userId,
-      runId: previous.runId,
-      index: previous.index,
-    });
+    const stale = { credential: "person", userId, runId: previous.runId, index: previous.index };
+    try {
+      await blind.delete(handoffKey(previous.runId, previous.index));
+      deps.audit("credential handoff deleted: its lease expired or was taken over", stale);
+    } catch (error) {
+      deps.audit("stale credential handoff not deleted", {
+        ...stale,
+        error: error instanceof Error ? error.name : "error",
+      });
+    }
   }
 
   let token: string;
@@ -862,7 +871,10 @@ export async function releasePersonLease(
     personal.problem(userId, "a review run on their token was refused for auth");
   }
   // A limit or a refusal: the token sits out now, so the run's later batches skip it at once.
-  const coolMs = result.fallback ? PERSON_COOLDOWN_MS[result.reason] : undefined;
+  const coolMs =
+    result.fallback && isCooldownReason(result.reason)
+      ? PERSON_COOLDOWN_MS[result.reason]
+      : undefined;
   if (coolMs !== undefined) {
     try {
       const until = await extendCooldown(deps, userId, deps.now() + coolMs, result.reason);

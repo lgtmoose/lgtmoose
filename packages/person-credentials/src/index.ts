@@ -18,4 +18,9 @@ export {
   type StoreOutcome,
 } from "./store.js";
 export { PersonTokenError, checkPersonToken, normalizePersonToken } from "./token.js";
-export { PLAN_CREDENTIAL_HEADER, claudeOauthTermsAdvice, personalTokenWarning } from "./terms.js";
+export {
+  PLAN_CREDENTIAL_HEADER,
+  claudeOauthTermsAdvice,
+  personalTokenAdvice,
+  personalTokenWarning,
+} from "./terms.js";

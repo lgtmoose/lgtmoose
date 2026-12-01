@@ -141,13 +141,16 @@ describe("auth remove --mine", () => {
 
 describe("verifyGitHubIdentity", () => {
   const GH_TOKEN = "gho_SECRETGITHUBTOKEN";
-  const github = (routes: Record<string, [number, unknown]>) => {
+  const github = (routes: Record<string, [number, unknown]>, scopes?: string) => {
     const seen: { url: string; auth: string | null }[] = [];
     const fetchFn = (async (url: string, init?: RequestInit) => {
       const path = new URL(url).pathname;
       seen.push({ url: path, auth: new Headers(init?.headers).get("authorization") });
       const [status, body] = routes[path] ?? [404, { message: "Not Found" }];
-      return Response.json(body, { status });
+      return Response.json(body, {
+        status,
+        ...(scopes === undefined ? {} : { headers: { "x-oauth-scopes": scopes } }),
+      });
     }) as typeof fetch;
     return { fetchFn, seen };
   };
@@ -201,5 +204,24 @@ describe("verifyGitHubIdentity", () => {
       "/user/memberships/orgs/acme": [403, { message: "Resource not accessible" }],
     });
     await expect(verifyGitHubIdentity(fetchFn, GH_TOKEN, ["acme"])).rejects.toThrow("read:org");
+  });
+
+  it("tells a classic token without read:org, which GitHub answers with a 404, that it needs the scope", async () => {
+    const routes: Record<string, [number, unknown]> = {
+      "/user": [200, { id: 9, login: "dev", type: "User" }],
+      "/user/memberships/orgs/acme": [404, { message: "Not Found" }],
+    };
+    // A classic token with only `repo`: GitHub won't show it memberships, and says 404.
+    await expect(
+      verifyGitHubIdentity(github(routes, "repo").fetchFn, GH_TOKEN, ["acme"]),
+    ).rejects.toThrow("needs the read:org scope");
+    // With read:org, a 404 really is "not a member".
+    await expect(
+      verifyGitHubIdentity(github(routes, "repo, read:org").fetchFn, GH_TOKEN, ["acme"]),
+    ).rejects.toThrow("isn't an active member");
+    // A fine-grained token has no scopes header: taken at its word.
+    await expect(verifyGitHubIdentity(github(routes).fetchFn, GH_TOKEN, ["acme"])).rejects.toThrow(
+      "isn't an active member",
+    );
   });
 });

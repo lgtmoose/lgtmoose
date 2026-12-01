@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { effectiveCaps, personCooldownKey, statusLabels } from "@lgtmoose/config";
+import { effectiveCaps, isCooldownReason, personCooldownKey, statusLabels } from "@lgtmoose/config";
 import type { Finding, FindingBlocker, FindingPlace, ReviewEvent, Verdict } from "@lgtmoose/core";
 import {
   changedPaths,
@@ -1017,14 +1017,14 @@ export async function coolDownPeople(
   if (cooldowns === undefined) return;
   const now = Date.now();
   for (const attempt of attempts) {
-    const ms = PERSON_COOLDOWN_MS[attempt.reason];
     if (
       attempt.credential.kind !== "person" ||
       attempt.outcome !== "fell_back" ||
-      ms === undefined
+      !isCooldownReason(attempt.reason)
     ) {
       continue;
     }
+    const ms = PERSON_COOLDOWN_MS[attempt.reason];
     try {
       const at = Date.parse(attempt.at);
       await cooldowns.coolDown(

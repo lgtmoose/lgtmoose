@@ -15,6 +15,13 @@ export {
 } from "./budgets.js";
 export { ConfigError, type ConfigIssue } from "./errors.js";
 export {
+  COOLDOWN_REASONS,
+  DEFAULT_COOLDOWN_MS,
+  isCooldownReason,
+  type CooldownReason,
+} from "./cooldowns.js";
+export { ORG_SCOPES, hasOrgScope, membershipRefusal } from "./github-scopes.js";
+export {
   DEFAULT_TIER_MODELS,
   HARNESS_AUTH,
   MAX_CREDENTIAL_CONCURRENCY,

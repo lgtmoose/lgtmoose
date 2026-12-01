@@ -46,7 +46,6 @@
     "@lgtmoose/core": "workspace:*",
     "@lgtmoose/db": "workspace:*",
     "@lgtmoose/git": "workspace:*",
-    "@lgtmoose/harness": "workspace:*",
     "@lgtmoose/learnings": "workspace:*",
     "@lgtmoose/pipeline": "workspace:*",
     "@lgtmoose/poster": "workspace:*",
