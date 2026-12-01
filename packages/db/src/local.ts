@@ -221,6 +221,10 @@ export function postgresArtifactStore(db: Database) {
     async deleteIfMatch(key: string, etag: string): Promise<void> {
       await db.delete(artifacts).where(and(eq(artifacts.key, key), eq(artifacts.etag, etag)));
     },
+    /** Deletes the object, whatever its version; one that isn't there is fine. */
+    async delete(key: string): Promise<void> {
+      await db.delete(artifacts).where(eq(artifacts.key, key));
+    },
     async getText(key: string): Promise<string | undefined> {
       const row = await current(key);
       return row === undefined ? undefined : Buffer.from(row.body).toString("utf8");

@@ -24,8 +24,13 @@ import { z } from "zod";
  * - `runs/<id>/batches/<n>/output.json`: a `BatchOutput`, written by the sandbox
  * - `runs/<id>/batches/<n>/transcripts/...`: the batch's run transcripts
  * - `runs/<id>/batches/<n>/credential.json`: a ChatGPT sign-in's refreshed `auth.json`, briefly
+ * - `runs/<id>/batches/<n>/attempts/<position>.json`: which credential an attempt used
+ *   (`BatchAttempt`)
  */
 export const RUN_PREFIX = "runs/";
+
+/** The most attempts one batch can record: the author's token, then up to 64 providers. */
+export const MAX_ATTEMPT_POSITION = 64;
 
 /** A run ID is the review run's UUID; nothing else may be used in a key. */
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -79,6 +84,18 @@ export function runKeys(runId: string) {
      * tokens. The credential broker stores it in the provider's secret and deletes this object.
      */
     batchCredential: (index: number) => `${batch(index)}credential.json`,
+    /**
+     * Which credential one attempt at the batch used, and how it ended (`BatchAttempt`,
+     * NIC-1230), by its place in the batch's chain: written whole by the credential broker or the
+     * outcome check (trusted code, never the sandbox), with no read first, and read by the post
+     * step into `batch_credentials`.
+     */
+    batchAttempt: (index: number, position: number) => {
+      if (!Number.isSafeInteger(position) || position < 0 || position > MAX_ATTEMPT_POSITION) {
+        throw new Error(`Not an attempt position: ${position}`);
+      }
+      return `${batch(index)}attempts/${position}.json`;
+    },
     /** Where a transcript key from the harness is stored for this batch. */
     batchTranscript: (index: number, key: string) => `${batch(index)}${key}`,
   };
@@ -202,10 +219,108 @@ export const batchUrlsSchema = z
      * credential broker stores once the task is done.
      */
     credential: httpsUrl.optional(),
+    /**
+     * For a PR author's own token (NIC-1230): a GET and a DELETE for the batch's encrypted,
+     * one-time credential handoff. The sandbox reads it, deletes it at once, and decrypts it
+     * with the key in its RunTask overrides (`LGTMOOSE_HANDOFF_KEY`); neither half alone holds
+     * the token.
+     */
+    handoff: z.object({ get: httpsUrl, delete: httpsUrl }).strict().optional(),
   })
   .strict();
 
 export type BatchUrls = z.infer<typeof batchUrlsSchema>;
+
+/** A GitHub user ID, as personal credentials are keyed. */
+const githubUserId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+
+/**
+ * One attempt at a batch, as recorded in `batchAttempt(index, position)` (NIC-1230): which
+ * credential it ran on (a person's own token, by GitHub user ID, or a provider's) and how it
+ * ended. `position` is the attempt's place in the batch's chain: 0 for the PR author's token,
+ * then 1, 2… for the providers in fallback order. Written only by trusted code (the broker, the
+ * outcome check, the docker compose runner); the post step records it in `batch_credentials`.
+ */
+export const batchAttemptSchema = z
+  .object({
+    position: z.number().int().min(0).max(MAX_ATTEMPT_POSITION),
+    credential: z.discriminatedUnion("kind", [
+      z
+        .object({
+          kind: z.literal("person"),
+          userId: githubUserId,
+          /** The secret version the lease handed over. */
+          versionId: z.string().max(100).optional(),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal("provider"),
+          providerId: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+        })
+        .strict(),
+    ]),
+    /**
+     * `reviewed`: the batch's output stands. `fell_back`: the next credential in the chain was
+     * tried (`reason` says why). `failed`: the batch failed here and nothing came after.
+     */
+    outcome: z.enum(["reviewed", "fell_back", "failed"]),
+    /** Why: `wantsFallback`'s reason, or `busy`, `attempt failed`… Never a credential. */
+    reason: z.string().max(200),
+    at: z.iso.datetime(),
+  })
+  .strict();
+
+export type BatchAttempt = z.infer<typeof batchAttemptSchema>;
+
+/** One attempt's record text, or undefined when it's missing or unreadable. */
+export function parseAttempt(text: string | undefined): BatchAttempt | undefined {
+  if (text === undefined) return undefined;
+  try {
+    const parsed = batchAttemptSchema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A batch's recorded attempts, in order: the author's token (position 0) if it was tried, then
+ * the providers from 1 until one is missing or the batch stopped there. A retried attempt left
+ * one record per position, its last.
+ */
+export async function readAttempts(
+  getText: (key: string) => Promise<string | undefined>,
+  runId: string,
+  index: number,
+): Promise<BatchAttempt[]> {
+  const keys = runKeys(runId);
+  const attempts: BatchAttempt[] = [];
+  for (let position = 0; position <= MAX_ATTEMPT_POSITION; position += 1) {
+    const attempt = parseAttempt(await getText(keys.batchAttempt(index, position)));
+    // Position 0 is there only when the batch tried its author's token.
+    if (attempt === undefined || attempt.position !== position) {
+      if (position === 0) continue;
+      break;
+    }
+    attempts.push(attempt);
+    if (attempt.outcome !== "fell_back") break;
+  }
+  return attempts;
+}
+
+/**
+ * How an attempt ended, from its batch output and whether a later credential follows:
+ * `wantsFallback`'s answer, read as an outcome.
+ */
+export function attemptOutcome(
+  outputText: string | undefined,
+  hasNext: boolean,
+): { fallback: boolean; outcome: BatchAttempt["outcome"]; reason: string } {
+  const { fallback, reason } = wantsFallback(outputText);
+  if (fallback) return { fallback: hasNext, outcome: hasNext ? "fell_back" : "failed", reason };
+  return { fallback: false, outcome: reason === "reviewed" ? "reviewed" : "failed", reason };
+}
 
 const usageSchema = z
   .object({

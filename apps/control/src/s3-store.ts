@@ -53,8 +53,15 @@ async function getTagged(
  * The artifact bucket over S3. In a module of its own so the credential broker's Lambda can use
  * it without bundling the control task's database and GitHub code.
  */
-export function s3ArtifactStore(client: S3Client, bucket: string): ArtifactStore {
+export function s3ArtifactStore(
+  client: S3Client,
+  bucket: string,
+): ArtifactStore & { delete(key: string): Promise<void> } {
   return {
+    /** Deletes the object with no condition; S3 answers the same whether it was there or not. */
+    async delete(key) {
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+    },
     async putText(key, body) {
       await client.send(
         new PutObjectCommand({

@@ -213,6 +213,11 @@ export interface ReviewSettings {
    * Left out (tests), none are answered by a model.
    */
   maxExplanations?: number;
+  /**
+   * `LGTMOOSE_PERSONAL_CLAUDE` (`personalCredentials.claude`, NIC-1230): a PR by a person, from
+   * the base repository, names its author for the batches to try their own Claude token first.
+   */
+  personalClaude?: boolean;
 }
 
 export const DEFAULT_BATCH_TIMEOUT_MS = 20 * 60_000;
@@ -282,6 +287,8 @@ export function readReviewSettings(env: Env): ReviewSettings {
     maxExplanations: readMaxExplanations(env),
     // Shadow mode is the safe side: only an explicit "false" posts to GitHub.
     shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
+    // Off unless the stack turned it on: only an explicit "true".
+    personalClaude: env.LGTMOOSE_PERSONAL_CLAUDE?.trim() === "true",
   };
 }
 

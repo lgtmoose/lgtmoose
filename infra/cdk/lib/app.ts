@@ -130,6 +130,7 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
       process.env[ALLOW_UNVERIFIED_CURSOR_ENV] === "1" ||
       isTrue(app.node.tryGetContext(CDK_CONTEXT.allowUnverifiedCursor)),
     images: config.images,
+    personalCredentials: config.personalCredentials,
   });
   workflow.addDependency(data);
   // Sandbox tasks can only reach model APIs once the proxy runs.

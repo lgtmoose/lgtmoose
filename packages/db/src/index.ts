@@ -15,7 +15,12 @@ export { DASHBOARD_REPORT_VIEW, DASHBOARD_ROLE, ensureDashboardRole } from "./da
 export { postgresRunners, runExclusive, type LockClient, type PostgresRunners } from "./runners.js";
 export {
   DbCooldownStore,
+  PERSON_USAGE_PROVIDER,
+  WORKFLOW_USAGE_SOURCE,
+  batchUsageRows,
+  replaceBatchUsage,
   insertProviderUsage,
+  type BatchCredentialAttempt,
   providerUsageRows,
   type Database,
   type ProviderUsageAttempt,

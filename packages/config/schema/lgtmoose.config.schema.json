@@ -626,6 +626,45 @@
       ],
       "additionalProperties": false
     },
+    "personalCredentials": {
+      "default": {
+        "claude": false,
+        "concurrency": 1
+      },
+      "description": "Personal credentials: review each PR on its author's own stored Claude token. Off by default; see docs/credentials.md.",
+      "type": "object",
+      "properties": {
+        "claude": {
+          "default": false,
+          "description": "Review a PR on its author's own Claude token (lgtmoose auth claude --mine), when they stored one. The provider chain stays the fallback.",
+          "type": "boolean"
+        },
+        "concurrency": {
+          "default": 1,
+          "description": "Sandbox tasks one person's token may run at once, across reviews. Batches past it wait a while, then use the provider chain.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "models": {
+          "description": "Model per tier (fast, standard, deep) on a person's token. Tiers left out use Claude Code's aliases: haiku, sonnet and opus.",
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "enum": [
+              "fast",
+              "standard",
+              "deep"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[\\w.:@/[\\]-]{1,128}$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "dashboard": {
       "default": true,
       "description": "Deploy the dashboard (Lgtmoose-Dashboard): a CloudFront site where members of allowedOrgs sign in with GitHub and see open findings and review runs for the repositories they can see. false: no dashboard stack.",

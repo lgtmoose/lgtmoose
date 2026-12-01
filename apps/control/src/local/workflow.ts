@@ -54,6 +54,8 @@ export type BatchRunner = (batch: {
   runId: string;
   index: number;
   executionArn: string;
+  /** The PR author whose own Claude token the batch tries first (`PrepareOutput.person`). */
+  person?: { userId: number };
 }) => Promise<void>;
 
 export interface LocalWorkflowDeps {
@@ -209,7 +211,12 @@ export async function runExecution(
     // A stopped execution starts no more batches: its run is superseded.
     if (!(await running())) return;
     try {
-      await deps.runBatch({ runId: prepared.runId, index: batch.index, executionArn: arn });
+      await deps.runBatch({
+        runId: prepared.runId,
+        index: batch.index,
+        executionArn: arn,
+        ...(prepared.person === undefined ? {} : { person: prepared.person }),
+      });
     } catch (error) {
       control.log("batch failed", {
         executionArn: arn,

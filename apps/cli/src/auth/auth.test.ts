@@ -204,7 +204,20 @@ describe("auth", () => {
     const extra = await runAuth(["list", "more"], getDeps);
     expect(extra.stderr).toContain('Unexpected argument "more"');
     expect((await runAuth(["remove"], getDeps)).stderr).toContain(
-      "needs the provider id: pnpm lgtmoose auth remove <id>.",
+      "needs the provider id: pnpm lgtmoose auth remove <id>, or --mine",
+    );
+    // --mine never names anyone: no id, no provider.
+    expect((await runAuth(["remove", "--mine", "123"], getDeps)).stderr).toContain(
+      "--mine takes no id",
+    );
+    expect((await runAuth(["claude", "--mine", "--id", "claude"], getDeps)).stderr).toContain(
+      "leave out --id",
+    );
+    expect((await runAuth(["codex", "--mine"], getDeps)).stderr).toContain(
+      "auth codex doesn't take --mine",
+    );
+    expect((await runAuth(["claude", "--secrets-dir", "s"], getDeps)).stderr).toContain(
+      "--secrets-dir goes with --mine",
     );
     expect((await runAuth(["remove", "../x"], getDeps)).stderr).toContain("isn't a provider id");
     expect((await runAuth(["cursor", "--id", "A"], getDeps)).stderr).toContain(

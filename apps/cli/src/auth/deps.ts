@@ -1,5 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { secretsDirPersonStore, secretsManagerPersonStore } from "@lgtmoose/person-credentials";
+import { resolveGitHubToken } from "../review/token.js";
+import { verifyGitHubIdentity } from "./identity.js";
 import { configPath, nodeFiles } from "../paths.js";
 import type { AuthDeps, AuthPrompter } from "./auth.js";
 import { createBedrockAccess } from "./bedrock.js";
@@ -28,5 +32,11 @@ export async function defaultAuthDeps(): Promise<AuthDeps> {
     out: (text) => process.stdout.write(text),
     // pnpm runs the CLI from the repo root; INIT_CWD is where the person typed the command.
     readKeyFile: (path) => readFile(resolve(process.env.INIT_CWD ?? process.cwd(), path), "utf8"),
+    personCredentials: (where) =>
+      "region" in where
+        ? secretsManagerPersonStore(new SecretsManagerClient({ region: where.region }))
+        : secretsDirPersonStore(resolve(process.env.INIT_CWD ?? process.cwd(), where.secretsDir)),
+    whoAmI: async (allowedOrgs) =>
+      verifyGitHubIdentity(fetch, await resolveGitHubToken(process.env), allowedOrgs),
   };
 }

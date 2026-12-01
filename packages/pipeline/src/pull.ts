@@ -56,6 +56,18 @@ export interface PullRequest {
   title: string;
   body: string;
   author: string;
+  /**
+   * The author's numeric GitHub user ID (`user.id`), when GitHub gave it: unlike the login, it
+   * never changes. Personal credentials are keyed by it (NIC-1230).
+   */
+  authorId?: number;
+  /** Whether the author is a bot (an App's account or a `[bot]` login) or a person. */
+  authorType?: "bot" | "human";
+  /**
+   * Whether the PR's head is in another repository than its base (a fork; a deleted head
+   * repository counts), when GitHub named the base repository.
+   */
+  fromFork?: boolean;
   /** The author's relationship to the repository (`author_association`), when GitHub gave it. */
   association?: string;
   /**

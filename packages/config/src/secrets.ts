@@ -40,7 +40,56 @@ export const SECRET_NAMES = {
    * by `lgtmoose auth linear`. Read by the control task only; sandbox tasks never see it.
    */
   linearTickets: "lgtmoose/tickets/linear",
+  /**
+   * One person's own Claude token (NIC-1230), from `lgtmoose auth claude --mine`, keyed by their
+   * numeric GitHub user ID (a login can be renamed). The value is the `sk-ant-oat…` token as
+   * plain text. Tagged like a provider credential, with `PERSON_CREDENTIAL_KIND`. Only the
+   * credential broker reads it; no task definition or task role can.
+   */
+  person: (githubUserId: number) => `${PERSON_SECRET_PREFIX}${assertGitHubUserId(githubUserId)}`,
 } as const;
+
+/** Every person's token's name starts with this; the broker may read only these. */
+export const PERSON_SECRET_PREFIX = "lgtmoose/person/";
+
+/** The kind tag's value on a person's token (`PERSON_CREDENTIAL_TAGS.kind`). */
+export const PERSON_CREDENTIAL_KIND = "person-credential";
+
+/**
+ * Tag keys on a person's token. They describe the secret without its value: `app` is
+ * `lgtmoose`, `kind` is `PERSON_CREDENTIAL_KIND`, `person` the numeric GitHub user ID, `login`
+ * their login when they stored it (logins can be renamed: the ID is what counts), `harness`
+ * `claude-code` and `auth` `oauth-token`. When it was stored is the secret's current version's
+ * creation date.
+ */
+export const PERSON_CREDENTIAL_TAGS = {
+  app: "app",
+  kind: "lgtmoose:kind",
+  person: "lgtmoose:person",
+  login: "lgtmoose:login",
+  harness: "lgtmoose:harness",
+  auth: "lgtmoose:auth",
+} as const;
+
+/** The cooldown key of a person's token in `provider_cooldowns` (NIC-1230). */
+export function personCooldownKey(githubUserId: number): string {
+  return `person:${assertGitHubUserId(githubUserId)}`;
+}
+
+/** A GitHub user ID: a positive whole number. Anything else never names a secret. */
+export function assertGitHubUserId(id: number): number {
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`Not a GitHub user ID: ${id}`);
+  return id;
+}
+
+/**
+ * Whether a value looks like a Claude Code OAuth token from `claude setup-token` (`sk-ant-oat…`):
+ * one run of token characters. A person's token is checked with this before it's stored, and
+ * again before the broker hands it to a review.
+ */
+export function isClaudeOauthToken(value: string): boolean {
+  return /^sk-ant-oat[A-Za-z0-9_-]{10,500}$/.test(value.trim());
+}
 
 /** Every provider credential's name starts with this, so they can be listed together. */
 export const PROVIDER_SECRET_PREFIX = "lgtmoose/provider/";

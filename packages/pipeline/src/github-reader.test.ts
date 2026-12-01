@@ -32,12 +32,61 @@ describe("githubPullReader", () => {
       title: "Fix",
       body: "",
       author: "dev",
+      authorType: "human",
       headSha: SHA_A,
       headRef: "feature",
       baseSha: SHA_B,
       baseRef: "main",
       state: "open",
     });
+  });
+
+  it("reads the author's user ID, whether they're a bot, and whether the PR is from a fork (NIC-1230)", async () => {
+    const pull = (user: object, head: object, baseRepo: object) =>
+      githubPullReader(
+        fakeGet({
+          "/repos/acme/shop/pulls/7": {
+            title: "Fix",
+            body: "",
+            state: "open",
+            user,
+            head: { sha: SHA_A, ref: "feature", ...head },
+            base: { sha: SHA_B, ref: "main", repo: baseRepo },
+          },
+        }).get,
+      ).pull(target);
+    const base = { private: true, full_name: "acme/shop" };
+    expect(
+      await pull(
+        { login: "dev", id: 42, type: "User" },
+        { repo: { full_name: "Acme/Shop" } },
+        base,
+      ),
+    ).toMatchObject({ authorId: 42, authorType: "human", fromFork: false });
+    expect(
+      await pull({ login: "dev", id: 42 }, { repo: { full_name: "dev/shop" } }, base),
+    ).toMatchObject({ fromFork: true });
+    // A deleted fork counts as a fork.
+    expect(await pull({ login: "dev", id: 42 }, { repo: null }, base)).toMatchObject({
+      fromFork: true,
+    });
+    expect(
+      await pull(
+        { login: "renovate[bot]", id: 9, type: "Bot" },
+        { repo: { full_name: "acme/shop" } },
+        base,
+      ),
+    ).toMatchObject({ authorType: "bot" });
+    // Without the base repository's name, whether it's a fork is unknown.
+    expect(
+      (
+        await pull(
+          { login: "dev", id: 42 },
+          { repo: { full_name: "acme/shop" } },
+          { private: true },
+        )
+      ).fromFork,
+    ).toBeUndefined();
   });
 
   it("reads the PR's labels as GitHub has them now", async () => {

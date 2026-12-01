@@ -116,6 +116,11 @@ export const pullRequests = pgTable(
     repo: text("repo").notNull(),
     number: integer("number").notNull(),
     author: text("author").notNull(),
+    /**
+     * The author's numeric GitHub user ID (`pull_request.user.id`, NIC-1230), which a rename
+     * doesn't change: personal tokens are keyed by it. Null for PRs recorded before it was kept.
+     */
+    authorId: bigint("author_id", { mode: "number" }),
     headSha: text("head_sha").notNull(),
     baseSha: text("base_sha").notNull(),
     lastReviewedSha: text("last_reviewed_sha"),
@@ -524,15 +529,26 @@ export const providerUsage = pgTable(
     limitHit: boolean("limit_hit").notNull().default(false),
     fellBackTo: text("fell_back_to"),
     details: jsonb("details"),
+    /**
+     * The PR author whose own Claude token the attempt ran on, by GitHub user ID (NIC-1230).
+     * Null when a provider's credential was used. `provider_id` still names what ran it: the
+     * provider, or the `claude-code` harness for a person's token. A person's token that fell
+     * back has `limit_hit` and `fell_back_to` set, with the reason in `details.personFallback`.
+     */
+    personId: bigint("person_id", { mode: "number" }),
     createdAt: createdAt(),
   },
-  (t) => [index("provider_usage_provider_idx").on(t.providerId, t.createdAt)],
+  (t) => [
+    index("provider_usage_provider_idx").on(t.providerId, t.createdAt),
+    index("provider_usage_person_idx").on(t.personId, t.createdAt),
+  ],
 );
 
 /**
  * Providers sitting out after a rate limit, a used-up plan or a rejected credential, until
  * `until`. One row per provider, shared by every run, so a limit one batch hits is skipped by
- * the next batch and the next run without another call.
+ * the next batch and the next run without another call. A PR author's own token sits out under
+ * `person:<github user id>` (`personCooldownKey`, NIC-1230).
  */
 export const providerCooldowns = pgTable("provider_cooldowns", {
   providerId: text("provider_id").primaryKey(),

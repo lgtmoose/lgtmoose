@@ -85,6 +85,10 @@ One per install, in your checkout. `lgtmoose setup` writes it; `lgtmoose deploy`
 | `tickets.maxPerPullRequest` | integer, 1 to 10 | `3` | The most tickets checked per pull request, in the order they're named. Each costs one fast-tier model run per commit reviewed. |
 | `tickets.teamKeys` | list of string matching `^[A-Za-z][A-Za-z0-9]{0,9}$` | `[]` | Only these teams' ticket keys count, such as ENG for ENG-123. Empty: any key the provider knows. |
 | `tickets.detailsOnPublicRepos` | boolean | `false` | Show tickets' titles, links and requirements in the summary on public repositories too. Off: a public repository's summary shows only each key, its coverage level and how many core requirements look missing. |
+| `personalCredentials` | object | `{"claude":false,"concurrency":1}` | Personal credentials: review each PR on its author's own stored Claude token. Off by default; see docs/credentials.md. |
+| `personalCredentials.claude` | boolean | `false` | Review a PR on its author's own Claude token (lgtmoose auth claude --mine), when they stored one. The provider chain stays the fallback. |
+| `personalCredentials.concurrency` | integer, 1 to 4 | `1` | Sandbox tasks one person's token may run at once, across reviews. Batches past it wait a while, then use the provider chain. |
+| `personalCredentials.models` | map of `"fast"` or `"standard"` or `"deep"` to string matching `^[\w.:@/[\]-]{1,128}$` |  | Model per tier (fast, standard, deep) on a person's token. Tiers left out use Claude Code's aliases: haiku, sonnet and opus. |
 | `dashboard` | boolean | `true` | Deploy the dashboard (Lgtmoose-Dashboard): a CloudFront site where members of allowedOrgs sign in with GitHub and see open findings and review runs for the repositories they can see. false: no dashboard stack. |
 
 Each harness accepts only some `auth` methods: `claude-code` takes `oauth-token`, `api-key`, `bedrock` and `vertex`; `codex` takes `chatgpt-login`, `access-token` and `api-key`; `cursor-agent` takes `api-key` and `service-account`; `agent-sdk` takes `api-key`, `bedrock` and `vertex`. See [Providers and auth](credentials.md).

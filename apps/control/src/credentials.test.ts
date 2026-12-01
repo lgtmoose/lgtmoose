@@ -61,6 +61,15 @@ function memoryStore() {
     async deleteIfMatch(key: string, etag: string) {
       if (objects.get(key)?.etag === etag) objects.delete(key);
     },
+    async putText(key: string, body: string) {
+      objects.set(key, { text: body, etag: tag() });
+    },
+    async getText(key: string) {
+      return objects.get(key)?.text;
+    },
+    async delete(key: string) {
+      objects.delete(key);
+    },
   };
 }
 

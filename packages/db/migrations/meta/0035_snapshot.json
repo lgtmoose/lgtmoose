@@ -1,5 +1,5 @@
 {
-  "id": "b8206254-60f2-4a27-9f85-d9f8f26149be",
+  "id": "4203bbf4-1d03-4e05-b2c6-f357e949225a",
   "prevId": "78024273-08e6-41c9-bc33-b1fdfb1dd3d0",
   "version": "7",
   "dialect": "postgresql",
@@ -64,12 +64,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
         },
         "orgs": {
           "name": "orgs",
@@ -1918,6 +1912,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "person_id": {
+          "name": "person_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -1932,6 +1932,27 @@
           "columns": [
             {
               "expression": "provider_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "provider_usage_person_idx": {
+          "name": "provider_usage_person_idx",
+          "columns": [
+            {
+              "expression": "person_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -2134,6 +2155,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "author_id": {
+          "name": "author_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
         },
         "head_sha": {
           "name": "head_sha",

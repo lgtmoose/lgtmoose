@@ -1,0 +1,246 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  CreateSecretCommand,
+  DeleteSecretCommand,
+  DescribeSecretCommand,
+  ListSecretVersionIdsCommand,
+  RestoreSecretCommand,
+  TagResourceCommand,
+  UpdateSecretCommand,
+} from "@aws-sdk/client-secrets-manager";
+import {
+  PERSON_CREDENTIAL_KIND,
+  PERSON_CREDENTIAL_TAGS,
+  SECRET_NAMES,
+  assertGitHubUserId,
+} from "@lgtmoose/config";
+import { normalizePersonToken } from "./token.js";
+
+/**
+ * One person's own Claude token (NIC-1230), stored as `lgtmoose/person/<github user id>`. Whoever
+ * calls this has already checked, with the person's own GitHub token, that `userId` is theirs:
+ * the CLI (`lgtmoose auth claude --mine`) and the dashboard's form (NIC-1231) both do. Nothing
+ * here ever returns or logs the value.
+ */
+export interface PersonCredentialStore {
+  /** Stores the token (trimmed and checked) as the person's, replacing any earlier one. */
+  store(userId: number, login: string, token: string): Promise<{ outcome: StoreOutcome }>;
+  /** Removes it: on AWS, scheduled for deletion and recoverable for `PERSON_RECOVERY_DAYS`. */
+  remove(userId: number): Promise<RemoveOutcome>;
+  /** Whether one is stored, when, and under which login. Never the value. */
+  describe(userId: number): Promise<PersonCredentialInfo | undefined>;
+}
+
+export type StoreOutcome = "created" | "updated" | "restored";
+
+export type RemoveOutcome =
+  | { status: "removed"; deletionDate?: Date }
+  | { status: "already-removed" }
+  | { status: "missing" };
+
+export interface PersonCredentialInfo {
+  /** When the current value was stored (the current version's creation date). */
+  storedAt: Date | undefined;
+  /** The login when it was stored, as tagged. */
+  login: string | undefined;
+}
+
+/** How long a removed token can be restored on AWS (storing it again restores it). */
+export const PERSON_RECOVERY_DAYS = 7;
+
+/** The tags on a person's token's secret (`PERSON_CREDENTIAL_TAGS`). */
+export function personCredentialTags(
+  userId: number,
+  login: string,
+): { Key: string; Value: string }[] {
+  return [
+    { Key: PERSON_CREDENTIAL_TAGS.app, Value: "lgtmoose" },
+    { Key: PERSON_CREDENTIAL_TAGS.kind, Value: PERSON_CREDENTIAL_KIND },
+    { Key: PERSON_CREDENTIAL_TAGS.person, Value: String(assertGitHubUserId(userId)) },
+    { Key: PERSON_CREDENTIAL_TAGS.login, Value: login },
+    { Key: PERSON_CREDENTIAL_TAGS.harness, Value: "claude-code" },
+    { Key: PERSON_CREDENTIAL_TAGS.auth, Value: "oauth-token" },
+  ];
+}
+
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
+function checkLogin(login: string): string {
+  if (!LOGIN.test(login)) throw new Error("Not a GitHub login.");
+  return login;
+}
+
+function errorName(error: unknown): string | undefined {
+  return error instanceof Error ? error.name : undefined;
+}
+
+function scheduledForDeletion(error: unknown): boolean {
+  return (
+    errorName(error) === "InvalidRequestException" &&
+    error instanceof Error &&
+    /(scheduled|marked) for deletion/i.test(error.message)
+  );
+}
+
+type Command =
+  | CreateSecretCommand
+  | DeleteSecretCommand
+  | DescribeSecretCommand
+  | ListSecretVersionIdsCommand
+  | RestoreSecretCommand
+  | TagResourceCommand
+  | UpdateSecretCommand;
+
+/** The part of SecretsManagerClient this uses, so tests can fake `send`. */
+export interface PersonSecretsSender {
+  send(command: Command): Promise<{
+    DeletionDate?: Date | undefined;
+    DeletedDate?: Date | undefined;
+    VersionIdsToStages?: Record<string, string[]> | undefined;
+    Tags?: { Key?: string | undefined; Value?: string | undefined }[] | undefined;
+    Versions?: { VersionId?: string | undefined; CreatedDate?: Date | undefined }[] | undefined;
+  }>;
+}
+
+/** People's tokens in AWS Secrets Manager. */
+export function secretsManagerPersonStore(client: PersonSecretsSender): PersonCredentialStore {
+  return {
+    async store(userId, login, token) {
+      const name = SECRET_NAMES.person(userId);
+      const value = normalizePersonToken(token);
+      const tags = personCredentialTags(userId, checkLogin(login));
+      const description =
+        `Claude token of GitHub user ${userId} (${login}), for reviews of their own pull ` +
+        "requests. Written by lgtmoose auth claude --mine; read by the credential broker only.";
+      let outcome: StoreOutcome;
+      try {
+        await client.send(
+          new CreateSecretCommand({
+            Name: name,
+            SecretString: value,
+            Description: description,
+            Tags: tags,
+          }),
+        );
+        return { outcome: "created" };
+      } catch (error) {
+        const scheduled = scheduledForDeletion(error);
+        if (errorName(error) !== "ResourceExistsException" && !scheduled) throw error;
+        outcome = scheduled ? "restored" : "updated";
+      }
+      if (outcome === "restored") await client.send(new RestoreSecretCommand({ SecretId: name }));
+      await client.send(
+        new UpdateSecretCommand({
+          SecretId: name,
+          SecretString: value,
+          Description: description,
+          ClientRequestToken: randomUUID(),
+        }),
+      );
+      // The login may have changed since it was first stored.
+      await client.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
+      return { outcome };
+    },
+    async remove(userId) {
+      const name = SECRET_NAMES.person(userId);
+      try {
+        const { DeletionDate } = await client.send(
+          new DeleteSecretCommand({ SecretId: name, RecoveryWindowInDays: PERSON_RECOVERY_DAYS }),
+        );
+        return {
+          status: "removed",
+          ...(DeletionDate === undefined ? {} : { deletionDate: DeletionDate }),
+        };
+      } catch (error) {
+        if (errorName(error) === "ResourceNotFoundException") return { status: "missing" };
+        if (scheduledForDeletion(error)) return { status: "already-removed" };
+        throw error;
+      }
+    },
+    async describe(userId) {
+      const name = SECRET_NAMES.person(userId);
+      let secret;
+      try {
+        secret = await client.send(new DescribeSecretCommand({ SecretId: name }));
+      } catch (error) {
+        if (errorName(error) === "ResourceNotFoundException") return undefined;
+        throw error;
+      }
+      if (secret.DeletedDate !== undefined) return undefined;
+      const current = Object.entries(secret.VersionIdsToStages ?? {}).find(([, stages]) =>
+        stages.includes("AWSCURRENT"),
+      )?.[0];
+      if (current === undefined) return undefined;
+      const versions = await client.send(
+        new ListSecretVersionIdsCommand({ SecretId: name, IncludeDeprecated: false }),
+      );
+      return {
+        storedAt: versions.Versions?.find((version) => version.VersionId === current)?.CreatedDate,
+        login: secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.login)?.Value,
+      };
+    },
+  };
+}
+
+/**
+ * The file a person's token is kept in under docker compose: its secret name with `/` written
+ * as `__` (`lgtmoose__person__<id>`), as for every secret there. The login goes beside it, in
+ * `<file>.login`, since a file has no tags.
+ */
+export function personSecretFile(dir: string, userId: number): string {
+  return join(dir, SECRET_NAMES.person(userId).replaceAll("/", "__"));
+}
+
+async function replaceFile(file: string, body: string): Promise<void> {
+  const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+  await writeFile(temporary, body, { mode: 0o600 });
+  await rename(temporary, file);
+}
+
+/**
+ * People's tokens in the docker compose secrets directory, which only the runner mounts. A write
+ * replaces the file atomically (write, then rename), with mode 0600. A removal deletes the file
+ * at once: there is no recovery window here.
+ */
+export function secretsDirPersonStore(dir: string): PersonCredentialStore {
+  return {
+    async store(userId, login, token) {
+      const file = personSecretFile(dir, userId);
+      const value = normalizePersonToken(token);
+      const existed = await stat(file).then(
+        () => true,
+        () => false,
+      );
+      await replaceFile(file, value);
+      await replaceFile(`${file}.login`, checkLogin(login));
+      return { outcome: existed ? "updated" : "created" };
+    },
+    async remove(userId) {
+      const file = personSecretFile(dir, userId);
+      const existed = await stat(file).then(
+        () => true,
+        () => false,
+      );
+      await rm(file, { force: true });
+      await rm(`${file}.login`, { force: true });
+      return existed ? { status: "removed" } : { status: "missing" };
+    },
+    async describe(userId) {
+      const file = personSecretFile(dir, userId);
+      let storedAt: Date;
+      try {
+        storedAt = (await stat(file)).mtime;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+      }
+      const login = await readFile(`${file}.login`, "utf8").then(
+        (text) => text.trim() || undefined,
+        () => undefined,
+      );
+      return { storedAt, login };
+    },
+  };
+}

@@ -113,6 +113,51 @@ export function reportProblem(providerId: string, value: 0 | 1, reason?: string)
   });
 }
 
+/**
+ * 1 when one person's own Claude token (NIC-1230) has a problem: refused for auth, not a Claude
+ * token, or stored long enough ago to expire soon. Per person (`Person`, their GitHub user ID),
+ * and never a provider's `CredentialProblem`, so it doesn't fire a provider's alarm.
+ */
+export const PERSON_CREDENTIAL_PROBLEM_METRIC = "PersonalCredentialProblem";
+
+/** Reports a problem with one person's token, as an embedded metric and an audit line. */
+export function reportPersonProblem(userId: number, reason: string): void {
+  logLine("personal credential problem", {
+    audit: true,
+    _aws: {
+      Timestamp: Date.now(),
+      CloudWatchMetrics: [
+        {
+          Namespace: METRIC_NAMESPACE,
+          Dimensions: [["Person"]],
+          Metrics: [{ Name: PERSON_CREDENTIAL_PROBLEM_METRIC, Unit: "Count" }],
+        },
+      ],
+    },
+    Person: String(userId),
+    userId,
+    [PERSON_CREDENTIAL_PROBLEM_METRIC]: 1,
+    reason,
+  });
+}
+
+/**
+ * The broker's personal-token settings, from `LGTMOOSE_PERSONAL_LIMIT` (set by the stack when
+ * `personalCredentials.claude` is on): how many tasks one person's token may run at once.
+ * Undefined when it isn't set: personal tokens are off.
+ */
+export function personalLimitFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): number | undefined {
+  const raw = env.LGTMOOSE_PERSONAL_LIMIT?.trim();
+  if (raw === undefined || raw === "") return undefined;
+  const limit = Number(raw);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 4) {
+    throw new Error("LGTMOOSE_PERSONAL_LIMIT must be a whole number from 1 to 4.");
+  }
+  return limit;
+}
+
 /** 1 while one of a provider's pinned models can't be called, 0 when a check finds all can. */
 export const MODEL_UNAVAILABLE_METRIC = "ModelUnavailable";
 

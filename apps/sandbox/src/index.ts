@@ -65,10 +65,26 @@ async function main(): Promise<void> {
   if ("missing" in env) {
     throw new Error(`Missing environment variables: ${env.missing.join(", ")}`);
   }
-  const harnessVars = harnessEnv(
-    process.env,
-    credentialEnv(env.harness, env.auth, process.env.LGTMOOSE_PROVIDER_CREDENTIAL),
-  );
+  // A PR author's own token (NIC-1230) comes through the batch's sealed handoff, opened with
+  // this key; it's never in the task's environment. The key leaves the environment at once.
+  const handoffKey = process.env.LGTMOOSE_HANDOFF_KEY?.trim();
+  delete process.env.LGTMOOSE_HANDOFF_KEY;
+  const personal = env.credentialSource === "handoff";
+  if (personal) {
+    if (handoffKey === undefined || handoffKey === "") {
+      throw new Error("This task runs a person's token, but LGTMOOSE_HANDOFF_KEY isn't set.");
+    }
+    // The agent-sdk harness refuses OAuth tokens: a person's token runs on claude-code only.
+    if (env.harness !== "claude-code" || env.auth !== "oauth-token") {
+      throw new Error("A person's token runs on the claude-code harness with oauth-token only.");
+    }
+  }
+  const providerVars = personal
+    ? undefined
+    : harnessEnv(
+        process.env,
+        credentialEnv(env.harness, env.auth, process.env.LGTMOOSE_PROVIDER_CREDENTIAL),
+      );
   // docker compose: the batch's objects are files in the container, not presigned URLs.
   const localDir = process.env.LGTMOOSE_BATCH_DIR?.trim();
   await runSandboxBatch(
@@ -78,7 +94,12 @@ async function main(): Promise<void> {
         pipeline(Readable.fromWeb(body as WebReadableStream<Uint8Array>), createWriteStream(path)),
       extract,
       dropSymlinks,
-      harness: (transcripts, onAuthRefreshed): Harness => {
+      ...(personal && handoffKey !== undefined ? { handoffKey } : {}),
+      harness: (transcripts, onAuthRefreshed, handedOver): Harness => {
+        // Only the CLI's own environment ever holds the person's token.
+        const harnessVars =
+          providerVars ??
+          harnessEnv(process.env, credentialEnv("claude-code", "oauth-token", handedOver));
         const options = { transcripts, env: harnessVars, tmpRoot: TMP };
         if (env.harness === "codex") return new CodexHarness({ ...options, onAuthRefreshed });
         if (env.harness === "cursor-agent") return new CursorHarness(options);

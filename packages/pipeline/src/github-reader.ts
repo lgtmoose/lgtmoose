@@ -13,13 +13,30 @@ const pullSchema = z.object({
   title: z.string(),
   body: z.string().nullable(),
   state: z.string(),
-  user: z.object({ login: z.string() }).nullable(),
+  user: z
+    .object({
+      login: z.string(),
+      id: z.number().int().positive().optional(),
+      type: z.string().optional(),
+    })
+    .nullable(),
   author_association: z.string().optional(),
-  head: z.object({ sha: SHA, ref: z.string() }),
+  head: z.object({
+    sha: SHA,
+    ref: z.string(),
+    // Null when the head repository (a fork) was deleted.
+    repo: z.object({ full_name: z.string() }).nullish(),
+  }),
   base: z.object({
     sha: SHA,
     ref: z.string(),
-    repo: z.object({ private: z.boolean(), default_branch: z.string().optional() }).nullish(),
+    repo: z
+      .object({
+        private: z.boolean(),
+        default_branch: z.string().optional(),
+        full_name: z.string().optional(),
+      })
+      .nullish(),
   }),
   labels: z.array(z.object({ name: z.string() })).optional(),
   draft: z.boolean().optional(),
@@ -111,6 +128,17 @@ function authorTypeOf(user: { login: string; type?: string | undefined } | null)
   return user.type === "Bot" || user.login.endsWith("[bot]") ? "bot" : "human";
 }
 
+/**
+ * Whether the PR comes from another repository than its base (a fork). A deleted head repository
+ * counts as a fork. Undefined when GitHub didn't name the base repository.
+ */
+function fromForkOf(pr: z.infer<typeof pullSchema>): boolean | undefined {
+  const base = pr.base.repo?.full_name;
+  if (base === undefined) return undefined;
+  const head = pr.head.repo?.full_name;
+  return head === undefined || head.toLowerCase() !== base.toLowerCase();
+}
+
 const PAGE_SIZE = 100;
 
 /** Reads PRs and their comments with the REST API, through `get`. */
@@ -137,10 +165,14 @@ export function githubPullReader(get: GitHubGet): PullReader {
   return {
     async pull(target) {
       const pr = pullSchema.parse(await get(`${base(target)}/pulls/${target.number}`));
+      const fromFork = fromForkOf(pr);
       return {
         title: pr.title,
         body: pr.body ?? "",
         author: pr.user?.login ?? "ghost",
+        ...(pr.user?.id === undefined ? {} : { authorId: pr.user.id }),
+        ...(pr.user === null ? {} : { authorType: authorTypeOf(pr.user) }),
+        ...(fromFork === undefined ? {} : { fromFork }),
         ...(pr.author_association === undefined ? {} : { association: pr.author_association }),
         ...(pr.base.repo === null || pr.base.repo === undefined
           ? {}

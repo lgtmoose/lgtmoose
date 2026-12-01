@@ -32,6 +32,8 @@ export {
   deployConfigSchema,
   modelFor,
   parseDeployConfig,
+  personalClaude,
+  personalModelFor,
   providerChain,
   resolveRoles,
   type AuthMethod,
@@ -90,6 +92,12 @@ export {
   type StatusGet,
 } from "./model-checks.js";
 export {
+  PERSON_CREDENTIAL_KIND,
+  PERSON_CREDENTIAL_TAGS,
+  PERSON_SECRET_PREFIX,
+  assertGitHubUserId,
+  personCooldownKey,
+  isClaudeOauthToken,
   PROVIDER_CREDENTIAL_KIND,
   PROVIDER_CREDENTIAL_TAGS,
   PROVIDER_SECRET_PREFIX,
