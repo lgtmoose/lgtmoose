@@ -5,12 +5,12 @@ import {
   PersonTokenError,
   checkPersonToken,
   personalTokenWarning,
-  type PersonCredentialInfo,
   type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
 import { and, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./database.js";
+import { describerFor, LATE, untilDeadline } from "./token-describer.js";
 import { json, type DashboardResponse } from "./dashboard-http.js";
 import type { DashboardSession } from "./dashboard-store.js";
 
@@ -36,8 +36,6 @@ export const TOKEN_LIFETIME_DAYS = 365;
 export const TOKEN_WARNING_DAYS = 330;
 /** The most contributors one page lists, most recently reviewed first. */
 export const CONTRIBUTORS_LIMIT = 500;
-/** Token descriptions read at once: each is a Secrets Manager call on AWS. */
-const DESCRIBE_CONCURRENCY = 8;
 const DAY_MS = 24 * 3600 * 1000;
 /**
  * `details.reason` of a batch the broker moved to the provider chain because the token's slots
@@ -289,85 +287,6 @@ export interface ContributorsDeps {
 
 /** How long one Contributors page may spend describing tokens: well inside the Lambda's 20 s. */
 export const DESCRIBE_BUDGET_MS = 8000;
-/** How long a token's description is reused (`cachedDescriptions`). */
-export const DESCRIBE_CACHE_MS = 90_000;
-
-/**
- * A person credential store whose `describe` answers are kept for `ttlMs` per user ID, so an
- * owner's page doesn't describe every contributor's token on every load. Only what `describe`
- * returns is kept (when it was stored, and the login), never a token: the store has none to give.
- * Storing or removing a token forgets that person's entry, so the change shows at once. A failed
- * describe isn't kept.
- */
-export function cachedDescriptions(
-  store: PersonCredentialStore,
-  options: { ttlMs?: number; now?: () => number } = {},
-): PersonCredentialStore {
-  const ttlMs = options.ttlMs ?? DESCRIBE_CACHE_MS;
-  const now = options.now ?? Date.now;
-  const kept = new Map<
-    number,
-    { at: number; info: Awaited<ReturnType<PersonCredentialStore["describe"]>> }
-  >();
-  // Bumped by each store and remove of a person's token: a describe that was running across one
-  // may have read the old state, so its answer isn't kept.
-  const generations = new Map<number, number>();
-  const generation = (userId: number) => generations.get(userId) ?? 0;
-  const changed = (userId: number) => {
-    generations.set(userId, generation(userId) + 1);
-    kept.delete(userId);
-  };
-  return {
-    async store(userId, login, token) {
-      changed(userId);
-      try {
-        return await store.store(userId, login, token);
-      } finally {
-        changed(userId);
-      }
-    },
-    async remove(userId) {
-      changed(userId);
-      try {
-        return await store.remove(userId);
-      } finally {
-        changed(userId);
-      }
-    },
-    async describe(userId) {
-      const entry = kept.get(userId);
-      if (entry !== undefined && now() - entry.at < ttlMs) return entry.info;
-      const started = generation(userId);
-      const described = await store.describe(userId);
-      // Only the fields the page reads: never anything else a store might return.
-      const info =
-        described === undefined
-          ? undefined
-          : { storedAt: described.storedAt, login: described.login };
-      if (generation(userId) === started) kept.set(userId, { at: now(), info });
-      return info;
-    },
-  };
-}
-
-/** `read(item)`, or `timedOut` if it doesn't answer by `deadline` (ms since the epoch). */
-async function byDeadline<R>(read: Promise<R>, deadline: number, timedOut: R): Promise<R> {
-  // An answer that comes after the deadline is dropped, never left to reject unhandled.
-  read.catch(() => undefined);
-  const left = deadline - Date.now();
-  if (left <= 0) return timedOut;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      read,
-      new Promise<R>((resolve) => {
-        timer = setTimeout(() => resolve(timedOut), left);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 interface Deps {
   contributors?: ContributorsDeps;
@@ -401,21 +320,6 @@ export function lastUseOutcome(use: PersonUse): "ok" | "refused" | "limit" | "fe
 /** The repositories whose contributors the viewer may see: those of the orgs they own. */
 export function ownedRepos(session: DashboardSession): string[] {
   return session.repos.filter((repo) => session.ownerOrgs.includes(repo.split("/")[0] ?? ""));
-}
-
-/** Reads `items` through `read`, at most `DESCRIBE_CONCURRENCY` at a time. */
-async function mapLimited<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = Array.from({ length: items.length });
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next;
-      next += 1;
-      results[index] = await read(items[index] as T);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(DESCRIBE_CONCURRENCY, items.length) }, worker));
-  return results;
 }
 
 const isBot = (login: string) => login.toLowerCase().endsWith("[bot]");
@@ -527,40 +431,32 @@ export async function listContributors(
     })
     .sort((a, b) => (b.lastUsedAt?.getTime() ?? 0) - (a.lastUsedAt?.getTime() ?? 0))[0];
   const credentials = contributors.credentials;
-  // One time budget for all of them: a slow or throttled store makes rows "Couldn't check", never
-  // the whole page fail or outlast the Lambda.
+  // One deadline for the page: lookups go through this instance's describer (at most 8 calls at
+  // once, shared calls, a short cache; `token-describer.ts`). Rows not answered by the deadline
+  // say "Couldn't check", and ones still queued for a call by then never start.
   const deadline = Date.now() + (contributors.describeBudgetMs ?? DESCRIBE_BUDGET_MS);
+  const describer = credentials === undefined ? undefined : describerFor(credentials);
   let late = 0;
-  const described = await mapLimited(people, async (person) => {
-    if (isBot(person.login)) return "none" as const;
-    if (credentials === undefined) return "unavailable" as const;
-    if (person.userId === undefined) return "none" as const;
-    const userId = person.userId;
-    // Past the deadline, no more calls start: the rest are "Couldn't check". So no more than
-    // `DESCRIBE_CONCURRENCY` are ever in flight, counting those abandoned at the deadline.
-    if (Date.now() >= deadline) {
-      late += 1;
-      return "unknown" as const;
-    }
-    try {
-      // One that answers after the deadline still fills the cache (`cachedDescriptions`); its
-      // answer, or its failure, is otherwise dropped (`byDeadline` handles it).
-      const answer = await byDeadline<PersonCredentialInfo | "none" | "late">(
-        credentials.describe(userId).then((info) => info ?? "none"),
-        deadline,
-        "late",
-      );
-      if (answer !== "late") return answer;
-      late += 1;
-      return "unknown" as const;
-    } catch (error) {
-      deps.log("dashboard person credential undescribed", {
-        userId: person.userId,
-        error: error instanceof Error ? error.name : "error",
-      });
-      return "unknown" as const;
-    }
-  });
+  const described = await Promise.all(
+    people.map(async (person) => {
+      if (isBot(person.login)) return "none" as const;
+      if (describer === undefined) return "unavailable" as const;
+      if (person.userId === undefined) return "none" as const;
+      const userId = person.userId;
+      try {
+        const answer = await untilDeadline(describer.describe(userId, deadline), deadline);
+        if (answer !== LATE) return answer ?? ("none" as const);
+        late += 1;
+        return "unknown" as const;
+      } catch (error) {
+        deps.log("dashboard person credential undescribed", {
+          userId: person.userId,
+          error: error instanceof Error ? error.name : "error",
+        });
+        return "unknown" as const;
+      }
+    }),
+  );
   if (late > 0) {
     deps.log("dashboard person credentials not described in time", { late, of: people.length });
   }
@@ -678,7 +574,7 @@ export async function changeOwnToken(
   if (action === "remove") {
     let removed;
     try {
-      removed = await credentials.remove(userId);
+      removed = await describerFor(credentials).remove(userId);
     } catch (error) {
       deps.log("dashboard claude token not removed", {
         userId,
@@ -723,7 +619,7 @@ export async function changeOwnToken(
   }
   let outcome;
   try {
-    ({ outcome } = await credentials.store(userId, session.login, token));
+    ({ outcome } = await describerFor(credentials).store(userId, session.login, token));
   } catch (error) {
     // The token passed the same check above, so the store refused something else, such as the
     // login: its message says what, and never quotes the token (redacted all the same).
@@ -738,7 +634,13 @@ export async function changeOwnToken(
     return json(502, { error: "store-failed" });
   }
   deps.log("dashboard claude token stored", { login: session.login, userId, outcome });
-  const described = await credentials.describe(userId).catch(() => undefined);
+  // When it was stored, through the same permits as the page; left out if it isn't quick.
+  const deadline = Date.now() + DESCRIBE_BUDGET_MS;
+  const answer = await untilDeadline(
+    describerFor(credentials).describe(userId, deadline),
+    deadline,
+  ).catch(() => undefined);
+  const described = answer === LATE ? undefined : answer;
   return json(200, {
     stored: true,
     outcome,

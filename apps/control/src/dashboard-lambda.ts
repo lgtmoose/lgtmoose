@@ -10,7 +10,7 @@ import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import { githubDashboard } from "./dashboard-github.js";
 import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./dashboard-http.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
-import { cachedDescriptions, drizzleContributorStore } from "./dashboard-contributors.js";
+import { drizzleContributorStore } from "./dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { readBudgets } from "./spend.js";
@@ -110,9 +110,9 @@ function dashboardDeps(): Promise<DashboardDeps> {
       // `lgtmoose/person/*`, never read one; whose is decided from the session.
       contributors: {
         store: drizzleContributorStore(db),
-        // Descriptions kept a minute and a half per Lambda instance (never a value: describe has
-        // none), so an owner's page doesn't call Secrets Manager for every contributor each time.
-        credentials: cachedDescriptions(secretsManagerPersonStore(secrets)),
+        // Created once per instance, so its describer (`describerFor`: 8 calls at once, shared
+        // calls, a 90 s cache) is shared by every page this instance serves.
+        credentials: secretsManagerPersonStore(secrets),
         enabled: env.personalCredentials,
       },
       async feedbackReport() {

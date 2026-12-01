@@ -1,0 +1,220 @@
+import type {
+  PersonCredentialInfo,
+  PersonCredentialStore,
+  RemoveOutcome,
+  StoreOutcome,
+} from "@lgtmoose/person-credentials";
+
+/**
+ * Describing people's Claude tokens for the Contributors page (NIC-1231), bounded per process
+ * (one per Lambda instance):
+ *
+ * - **At most `permits` calls at once** (`DESCRIBE_PERMITS`), whatever the pages do. A permit is
+ *   taken before `describe` is called and given back only when that call settles: a page that
+ *   stops waiting never frees one early.
+ * - **One call per person at a time.** A page that asks while a call for that person is running
+ *   shares it, unless the token was stored or removed since that call started.
+ * - **Answers kept for `ttlMs`** (`DESCRIBE_CACHE_MS`), per user ID: only when it was stored and
+ *   the login, never a token, which `describe` doesn't have.
+ * - **A deadline per page.** A lookup still waiting for a permit at its page's deadline never
+ *   starts: `acquire` checks the time itself when it would hand one over, so a late timer can't
+ *   let one start. The page gets `LATE` for it.
+ * - **Stores and removes** go through here, and bump that person's generation before and after:
+ *   an answer read across one is neither kept nor shared with anyone who asked after it began.
+ */
+
+/** At most this many `describe` calls run at once, per process. */
+export const DESCRIBE_PERMITS = 8;
+/** How long a token's description is reused. */
+export const DESCRIBE_CACHE_MS = 90_000;
+
+/** A lookup that didn't start, or didn't answer, by its page's deadline. */
+export const LATE: unique symbol = Symbol("late");
+export type Late = typeof LATE;
+
+type Timer = (run: () => void, ms: number) => () => void;
+
+const realTimer: Timer = (run, ms) => {
+  const timer = setTimeout(run, ms);
+  return () => clearTimeout(timer);
+};
+
+/** Permits handed over in order, each to a waiter whose deadline hasn't passed. */
+export function permits(count: number, options: { now?: () => number; timer?: Timer } = {}) {
+  const now = options.now ?? Date.now;
+  const timer = options.timer ?? realTimer;
+  let free = count;
+  const queue: { deadline: number; grant: (ok: boolean) => void; cancel: () => void }[] = [];
+  const drain = () => {
+    while (free > 0 && queue.length > 0) {
+      const waiter = queue.shift();
+      if (waiter === undefined) break;
+      waiter.cancel();
+      // Decided here, by the clock, not by whether its timer has fired yet.
+      if (now() >= waiter.deadline) {
+        waiter.grant(false);
+        continue;
+      }
+      free -= 1;
+      waiter.grant(true);
+    }
+  };
+  return {
+    /** True with a permit taken, or false when `deadline` passed before one was free. */
+    acquire(deadline: number): Promise<boolean> {
+      if (now() >= deadline) return Promise.resolve(false);
+      if (free > 0 && queue.length === 0) {
+        free -= 1;
+        return Promise.resolve(true);
+      }
+      return new Promise<boolean>((grant) => {
+        const waiter: (typeof queue)[number] = { deadline, grant, cancel: () => undefined };
+        // At the deadline it leaves the queue: it never starts for this page.
+        waiter.cancel = timer(
+          () => {
+            const at = queue.indexOf(waiter);
+            if (at >= 0) queue.splice(at, 1);
+            grant(false);
+          },
+          Math.max(0, deadline - now()),
+        );
+        queue.push(waiter);
+      });
+    },
+    release(): void {
+      free += 1;
+      drain();
+    },
+    /** For tests: permits free now, and waiters queued. */
+    state: () => ({ free, waiting: queue.length }),
+  };
+}
+
+export interface TokenDescriber {
+  /** The person's token's description, `undefined` without one, or `LATE` past `deadline`. */
+  describe(userId: number, deadline: number): Promise<PersonCredentialInfo | undefined | Late>;
+  store(userId: number, login: string, token: string): Promise<{ outcome: StoreOutcome }>;
+  remove(userId: number): Promise<RemoveOutcome>;
+}
+
+export function tokenDescriber(
+  store: PersonCredentialStore,
+  options: { permits?: number; ttlMs?: number; now?: () => number; timer?: Timer } = {},
+): TokenDescriber {
+  const now = options.now ?? Date.now;
+  const ttlMs = options.ttlMs ?? DESCRIBE_CACHE_MS;
+  const gate = permits(options.permits ?? DESCRIBE_PERMITS, {
+    now,
+    ...(options.timer === undefined ? {} : { timer: options.timer }),
+  });
+  const kept = new Map<number, { at: number; info: PersonCredentialInfo | undefined }>();
+  const running = new Map<
+    number,
+    { generation: number; call: Promise<PersonCredentialInfo | undefined> }
+  >();
+  const generations = new Map<number, number>();
+  const generation = (userId: number) => generations.get(userId) ?? 0;
+  const changed = (userId: number) => {
+    generations.set(userId, generation(userId) + 1);
+    kept.delete(userId);
+  };
+  // A call already running for this person, read since their token last changed.
+  const current = (userId: number) => {
+    const entry = running.get(userId);
+    return entry !== undefined && entry.generation === generation(userId) ? entry.call : undefined;
+  };
+  const fresh = (userId: number) => {
+    const entry = kept.get(userId);
+    return entry !== undefined && now() - entry.at < ttlMs ? entry : undefined;
+  };
+
+  return {
+    async describe(userId, deadline) {
+      const cached = fresh(userId);
+      if (cached !== undefined) return cached.info;
+      const shared = current(userId);
+      if (shared !== undefined) return shared;
+      if (!(await gate.acquire(deadline))) return LATE;
+      // Someone may have started or finished one while this waited for its permit.
+      const meanwhile = fresh(userId) ?? current(userId);
+      if (meanwhile !== undefined) {
+        gate.release();
+        return "info" in meanwhile ? meanwhile.info : meanwhile;
+      }
+      const started = generation(userId);
+      const call = store
+        .describe(userId)
+        // Only the fields the page reads: never anything else a store might return.
+        .then((described) =>
+          described === undefined
+            ? undefined
+            : { storedAt: described.storedAt, login: described.login },
+        )
+        .finally(() => {
+          // The permit comes back when the call settles, never sooner.
+          gate.release();
+          if (running.get(userId)?.call === call) running.delete(userId);
+        });
+      call.then(
+        (info) => {
+          // Not kept if the token was stored or removed while it ran.
+          if (generation(userId) === started) kept.set(userId, { at: now(), info });
+        },
+        () => undefined,
+      );
+      running.set(userId, { generation: started, call });
+      return call;
+    },
+    async store(userId, login, token) {
+      changed(userId);
+      try {
+        return await store.store(userId, login, token);
+      } finally {
+        changed(userId);
+      }
+    },
+    async remove(userId) {
+      changed(userId);
+      try {
+        return await store.remove(userId);
+      } finally {
+        changed(userId);
+      }
+    },
+  };
+}
+
+/** Waits for `answer` until `deadline`; `LATE` after it. Its failure is never left unhandled. */
+export function untilDeadline<T>(
+  answer: Promise<T>,
+  deadline: number,
+  timer: Timer = realTimer,
+  now: () => number = Date.now,
+): Promise<T | Late> {
+  answer.catch(() => undefined);
+  return new Promise<T | Late>((resolve, reject) => {
+    const cancel = timer(() => resolve(LATE), Math.max(0, deadline - now()));
+    answer.then(
+      (value) => {
+        cancel();
+        resolve(value);
+      },
+      (error: unknown) => {
+        cancel();
+        reject(error);
+      },
+    );
+  });
+}
+
+/** One describer per credential store object: per Lambda instance, shared by its page loads. */
+const describers = new WeakMap<PersonCredentialStore, TokenDescriber>();
+
+export function describerFor(store: PersonCredentialStore): TokenDescriber {
+  let describer = describers.get(store);
+  if (describer === undefined) {
+    describer = tokenDescriber(store);
+    describers.set(store, describer);
+  }
+  return describer;
+}
