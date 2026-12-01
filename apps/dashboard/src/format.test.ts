@@ -240,9 +240,12 @@ describe("the Contributors page (NIC-1231)", () => {
   });
 
   it("tells your own row without a user ID to sign in again, and others' that none is recorded", () => {
-    const noId = { bot: false, userId: undefined, token: "unknown", runsOn: "shared" };
+    const noId = { bot: false, userId: undefined, token: "unknown", runsOn: "unknown" };
     expect(runsOnLabel({ ...noId, you: true })).toBe("Unknown: sign in again");
-    expect(runsOnLabel({ ...noId, you: false })).toBe("Shared provider (no user ID recorded yet)");
+    expect(runsOnLabel({ ...noId, you: false })).toBe("Unknown (no user ID recorded yet)");
+    // With personal tokens off, everyone runs on the shared provider, ID or not.
+    expect(runsOnLabel({ ...noId, you: false, runsOn: "shared" })).toBe("Shared provider");
+    expect(runsOnLabel({ ...noId, you: true, runsOn: "shared" })).toBe("Shared provider");
   });
 
   it("builds a token field no browser offers to save as a password", async () => {

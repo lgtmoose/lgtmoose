@@ -438,7 +438,8 @@ describe("the Contributors page (NIC-1231)", () => {
     const list = (await rows(deps, "owner")).rows;
     expect(list.find((row) => row.login === "old-timer")).toMatchObject({
       token: "unknown",
-      runsOn: "shared",
+      // Their next PR may run on their own token: unknown, not shared.
+      runsOn: "unknown",
     });
     expect(list.find((row) => row.login === "dependabot[bot]")).toMatchObject({
       bot: true,
@@ -479,6 +480,9 @@ describe("the Contributors page (NIC-1231)", () => {
     const body = await rows(deps, "member");
     expect(body.enabled).toBe(false);
     expect(body.rows[0]).toMatchObject({ token: "stored", runsOn: "shared" });
+    // With the feature off, someone without a recorded ID runs on the shared provider too.
+    const list = (await rows(deps, "owner")).rows;
+    expect(list.find((row) => row.login === "old-timer")).toMatchObject({ runsOn: "shared" });
   });
 
   it("never puts a token's value in the page's data", async () => {

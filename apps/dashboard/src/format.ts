@@ -266,8 +266,10 @@ export function runsOnLabel(row: {
 }): string {
   if (row.bot) return "Shared provider (bot)";
   if (row.token === "unavailable") return NOT_HERE;
+  // Personal tokens off: everyone's reviews run on the shared provider, ID or not.
+  if (row.runsOn === "shared") return "Shared provider";
   if (row.userId === undefined) {
-    return row.you ? "Unknown: sign in again" : "Shared provider (no user ID recorded yet)";
+    return row.you ? "Unknown: sign in again" : "Unknown (no user ID recorded yet)";
   }
   if (row.runsOn === "unknown") return "Couldn't check";
   return row.runsOn === "own" ? "Own Claude token" : "Shared provider";

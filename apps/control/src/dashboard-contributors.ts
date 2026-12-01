@@ -347,8 +347,15 @@ function tokenState(
 }
 
 /** Whose credential a person's reviews run on, as far as the dashboard can tell. */
-function runsOn(login: string, described: unknown, enabled: boolean): "own" | "shared" | "unknown" {
+function runsOn(
+  login: string,
+  userId: number | undefined,
+  described: unknown,
+  enabled: boolean,
+): "own" | "shared" | "unknown" {
   if (isBot(login) || !enabled) return "shared";
+  // No user ID recorded for them yet: their next PR may well run on their own token.
+  if (userId === undefined) return "unknown";
   // Where tokens can't be seen (compose), or the store couldn't say just now: not "shared".
   if (described === "unavailable" || described === "unknown") return "unknown";
   return typeof described === "object" && described !== null ? "own" : "shared";
@@ -467,11 +474,9 @@ export async function listContributors(
         : { lastReviewedAt: person.lastReviewedAt.toISOString() }),
       token: tokenState(person.userId, stored, token),
       // Whose credential their reviews run on now: `unknown` where tokens can't be seen.
-      // The viewer's own row without an ID can't be looked up: they sign in again.
-      runsOn:
-        index === 0 && person.userId === undefined
-          ? "unknown"
-          : runsOn(person.login, stored, contributors.enabled),
+      // Without a user ID (an old session's own row, or PRs from before IDs were recorded) it's
+      // unknown, unless the deployment doesn't use people's tokens at all.
+      runsOn: runsOn(person.login, person.userId, stored, contributors.enabled),
       ...(age === undefined
         ? {}
         : {
