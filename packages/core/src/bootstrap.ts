@@ -5,8 +5,9 @@ import { z } from "zod";
  * code review comments. It's model output on untrusted text (the comments), so it can only
  * propose: a kind, a short text, a category, an optional path glob and the comments it rests on.
  * No field says who wrote it, applies it or approves it. Plain code checks every candidate (at
- * least two distinct cited comments that exist in the batch, the learnings write policy, the
- * prompt-injection detector) and stores what's left as pending, for a person to approve.
+ * least two distinct cited maintainers' comments that exist in the batch, or a maintainer's reply
+ * and the comment it answers; the learnings write policy; the prompt-injection detector) and
+ * stores what's left as pending, for a person to approve.
  *
  * Field names are snake_case like the finding's, and each has a description the model sees.
  */
@@ -40,7 +41,7 @@ export const bootstrapCandidateSchema = z
       .min(1)
       .max(BOOTSTRAP_LIMITS.text)
       .describe(
-        "The rule, in one or two plain sentences a reviewer can follow. No names, @-mentions, links or quotes of the comments.",
+        "The rule, in one or two plain sentences a reviewer can follow, in the maintainers' own wording and with their reasons. No names, @-mentions or links.",
       ),
     category: z
       .string()
@@ -58,7 +59,7 @@ export const bootstrapCandidateSchema = z
       .min(2)
       .max(BOOTSTRAP_LIMITS.sources)
       .describe(
-        "The IDs of the comments the rule rests on, such as c3 and c17. At least two different comments: one remark is never a rule.",
+        "The IDs of the comments the rule rests on, such as c3 and c17: at least two different maintainers' comments, or a maintainer's reply and the comment it answers (its reply_to). One remark is never a rule.",
       ),
   })
   .strict();

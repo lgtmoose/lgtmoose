@@ -66,6 +66,7 @@ export {
 } from "./recheck.js";
 export {
   BOOTSTRAPPER_TIER,
+  bootstrapPromptTexts,
   buildBootstrapPrompt,
   type BootstrapComment,
   type BootstrapPromptInput,
