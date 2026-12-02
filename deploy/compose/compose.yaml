@@ -73,7 +73,8 @@ services:
       LGTMOOSE_RUNNER_STALE_SECONDS: ${LGTMOOSE_RUNNER_STALE_SECONDS:-120}
       LGTMOOSE_CONFIG: /config/lgtmoose.config.json
       LGTMOOSE_SECRETS_DIR: /run/lgtmoose/secrets
-      # PR authors' own Claude tokens (NIC-1230), in secrets/person/, which the dashboard shares.
+      # PR authors' own Claude tokens (NIC-1230), in secrets/person/. Only the runner mounts them:
+      # the dashboard never does (NIC-1231), so people store theirs with the CLI here.
       LGTMOOSE_PERSON_SECRETS_DIR: /run/lgtmoose/secrets/person
       LGTMOOSE_SANDBOX_IMAGE: lgtmoose-sandbox:local
       LGTMOOSE_SANDBOX_NETWORK: lgtmoose-sandbox

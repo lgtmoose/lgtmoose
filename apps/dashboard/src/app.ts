@@ -16,6 +16,18 @@ import {
   answerState,
   count,
   DECLINE_REASON_LIMIT,
+  expiryLabel,
+  lastUseLabel,
+  NOT_HERE,
+  runsOnLabel,
+  refillAfter,
+  removeConfirmText,
+  sameView,
+  tokenChangeMessage,
+  tokenFormState,
+  tokenInputAttributes,
+  tokenRefusal,
+  tokenSubmission,
   declineReasonProblem,
   findingsQuery,
   duration,
@@ -231,6 +243,7 @@ function renderNav(me: Me | undefined): void {
     link({ page: "bootstrap" }, "Learn from history"),
     link({ page: "usage" }, "Usage"),
     link({ page: "acceptance" }, "Acceptance"),
+    link({ page: "contributors" }, "Contributors"),
   );
   const signOut = el("button", { type: "button" }, "Sign out");
   signOut.addEventListener("click", () => {
@@ -1124,7 +1137,245 @@ async function renderAcceptance(): Promise<void> {
   );
 }
 
+/** One person on the Contributors page (NIC-1231). Never a token's value: the API has none. */
+interface ContributorRow {
+  login: string;
+  userId?: number;
+  you: boolean;
+  bot: boolean;
+  lastReviewedAt?: string;
+  /**
+   * Whether they've stored a token: `unknown` when no user ID is recorded for them yet or it
+   * couldn't be checked, `unavailable` under docker compose, where the dashboard can't see tokens.
+   */
+  token: "stored" | "none" | "unknown" | "unavailable";
+  /** Whose credential their reviews run on now; `unknown` where tokens can't be seen. */
+  runsOn: "own" | "shared" | "unknown" | "expired";
+  storedAt?: string;
+  expiresAt?: string;
+  expiry?: "ok" | "soon" | "expired";
+  lastUsedAt?: string;
+  lastUse?: { outcome: string; fellBackTo?: string; reason?: string };
+  coolingDownUntil?: string;
+  coolingDownReason?: string;
+}
+
+interface Contributors {
+  scope: "owner" | "self";
+  ownerOrgs: string[];
+  available: boolean;
+  enabled: boolean;
+  canChange: boolean;
+  /** `cli` under docker compose: people manage their token with the CLI on the host. */
+  manage?: "dashboard" | "cli";
+  cliCommand?: string;
+  cliRemoveCommand?: string;
+  warning?: string;
+  lifetimeDays: number;
+  warningDays: number;
+  /** How long a removed token can be recovered (AWS). */
+  recoveryDays?: number;
+  rows: ContributorRow[];
+}
+
+/**
+ * The form for your own Claude token (NIC-1231): add or replace it, after confirming the
+ * vendor-terms warning, or remove it. The token is only ever in the masked token field, which is
+ * cleared as soon as it's sent; the API never sends it back.
+ */
+function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLElement {
+  const status = el("p", { role: "status", class: "muted" });
+  const section = el("section", { class: "token-form" }, el("h2", {}, "Your Claude token"));
+  const state = tokenFormState(data, own);
+  if (state.mode === "cli") {
+    // Docker compose: the dashboard never mounts people's tokens, so the CLI on the host does it.
+    section.append(
+      el(
+        "p",
+        {},
+        "Under docker compose, store your token with the CLI, on the host LGTMoose runs on, from its repository:",
+      ),
+      el("pre", { class: "body" }, data.cliCommand ?? ""),
+      el("p", {}, "To remove it:"),
+      el("pre", { class: "body" }, data.cliRemoveCommand ?? ""),
+      el(
+        "p",
+        { class: "muted" },
+        "The dashboard can't see stored tokens here, so it doesn't show when yours was stored or expires.",
+      ),
+    );
+    return section;
+  }
+  if (state.mode === "sign-in-again") {
+    section.append(
+      el(
+        "p",
+        { class: "muted" },
+        "Sign out and in again to add or change your token: this session doesn't know your GitHub user ID.",
+      ),
+    );
+    return section;
+  }
+  section.append(
+    el(
+      "div",
+      {},
+      el("p", {}, state.status),
+      data.enabled
+        ? undefined
+        : el(
+            "p",
+            { class: "muted" },
+            "This deployment doesn't use people's own tokens yet (personalCredentials is off), so a stored token isn't used.",
+          ),
+      el("p", { class: "warning" }, data.warning ?? ""),
+    ),
+  );
+  // A masked text field, not a password one, so browsers don't offer to save the token.
+  const input = el("input", tokenInputAttributes());
+  const confirm = el("input", { type: "checkbox", id: "confirm-terms" });
+  const save = el("button", { type: "submit" }, state.save);
+  const remove = el("button", { type: "button" }, "Remove token");
+  const form = el(
+    "form",
+    {},
+    el(
+      "p",
+      { class: "muted" },
+      "Run claude setup-token and paste the token it prints. It's stored under your GitHub user ID and used only for your own pull requests.",
+    ),
+    input,
+    el(
+      "label",
+      { for: "confirm-terms" },
+      confirm,
+      " I've read the warning, and my plan's terms allow this use.",
+    ),
+    el(
+      "div",
+      {},
+      save,
+      state.offerRemove ? " " : undefined,
+      state.offerRemove ? remove : undefined,
+    ),
+  );
+  const controls = [input, confirm, save, remove];
+  const send = async (
+    action: "store" | "remove",
+    path: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> => {
+    for (const control of controls) control.disabled = true;
+    try {
+      // Where the person is as the change goes out: a navigation while it's pending renders
+      // another page, and the message isn't shown there.
+      const sent = { renders, hash: window.location.hash };
+      const { status: code, body } = await post(path, payload);
+      if (code === 200) {
+        await render();
+        // What the API said it did, only if the person is still where they sent it from: no other
+        // render ran meanwhile (a navigation away and back), and the page is the same.
+        if (sameView(sent, { renders, hash: window.location.hash })) {
+          main().prepend(el("p", { role: "status" }, tokenChangeMessage(action, body)));
+        }
+        return undefined;
+      }
+      // A refused paste goes back in the field, to fix rather than paste again.
+      if (action === "store" && refillAfter(code) && typeof payload.token === "string") {
+        input.value = payload.token;
+      }
+      // The API's reason for a refused token never quotes it (NIC-1230's checkPersonToken).
+      const reason = typeof body.reason === "string" ? body.reason : undefined;
+      replace(
+        status,
+        reason ?? tokenRefusal(code, typeof body.error === "string" ? body.error : undefined),
+      );
+    } catch (error) {
+      if (error instanceof SignedOut) return render();
+      replace(status, error instanceof Error ? error.message : "Something went wrong.");
+    } finally {
+      for (const control of controls) control.disabled = false;
+    }
+    return undefined;
+  };
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const submission = tokenSubmission(input.value, confirm.checked);
+    if (!submission.send) {
+      // The paste stays in the field: ticking the box shouldn't mean pasting it again.
+      replace(status, submission.problem);
+      return;
+    }
+    // Sent: out of the page at once, whatever the API says.
+    input.value = "";
+    void send("store", "/api/me/claude-token", { token: submission.token, confirm: true });
+  });
+  remove.addEventListener("click", () => {
+    if (!window.confirm(removeConfirmText(data.recoveryDays))) return;
+    void send("remove", "/api/me/claude-token/remove", {});
+  });
+  section.append(form, status);
+  return section;
+}
+
+async function renderContributors(): Promise<void> {
+  const data = await api<Contributors>("/api/contributors");
+  if (!data.available) {
+    replace(
+      main(),
+      el("h1", {}, "Contributors"),
+      el("p", { class: "muted" }, "People's own Claude tokens aren't set up in this deployment."),
+    );
+    return;
+  }
+  const own = data.rows.find((row) => row.you);
+  replace(
+    main(),
+    el("h1", {}, "Contributors"),
+    el(
+      "p",
+      { class: "muted" },
+      data.scope === "owner"
+        ? `Everyone who opened a pull request LGTMoose reviewed in ${data.ownerOrgs.join(", ")}'s repositories, and you. As an owner you see each person's status, never a token.`
+        : "Your own status. Owners of your organization see everyone's.",
+      ` A token from claude setup-token lasts ${data.lifetimeDays} days; it's flagged from day ${data.warningDays}.`,
+    ),
+    table(
+      ["Person", "Reviews run on", "Stored", "Expires", "Last used", "Last use", "Cooling down"],
+      data.rows.map((row) => [
+        row.you ? `${row.login} (you)` : row.login,
+        runsOnLabel(row),
+        row.token === "unavailable" ? NOT_HERE : when(row.storedAt),
+        row.token === "unavailable"
+          ? NOT_HERE
+          : el(
+              "span",
+              { class: row.expiry === "ok" || row.expiry === undefined ? "" : "sev-should_fix" },
+              expiryLabel(row.expiresAt, row.expiry),
+            ),
+        when(row.lastUsedAt),
+        el(
+          "span",
+          {
+            class:
+              row.lastUse === undefined || row.lastUse.outcome === "ok" ? "" : "sev-should_fix",
+          },
+          lastUseLabel(row.lastUse),
+        ),
+        row.coolingDownUntil === undefined
+          ? "—"
+          : `Until ${when(row.coolingDownUntil)} (${row.coolingDownReason ?? "limit"})`,
+      ]),
+    ),
+    tokenForm(data, own),
+  );
+}
+
+/** How many renders have started: a page's own render tells whether another ran meanwhile. */
+let renders = 0;
+
 async function render(): Promise<void> {
+  renders += 1;
   const route = parseRoute(window.location.hash);
   if (route.page === "signed-out") {
     renderNav(undefined);
@@ -1140,6 +1391,7 @@ async function render(): Promise<void> {
     else if (route.page === "usage") await renderUsage();
     else if (route.page === "acceptance") await renderAcceptance();
     else if (route.page === "bootstrap") await renderBootstrap();
+    else if (route.page === "contributors") await renderContributors();
     else await renderRepos();
   } catch (error) {
     if (error instanceof SignedOut) {

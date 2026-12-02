@@ -10,6 +10,8 @@ export type Route =
   | { page: "usage" }
   | { page: "acceptance" }
   | { page: "bootstrap" }
+  /** Who opened reviewed PRs, and their own Claude tokens (NIC-1231). */
+  | { page: "contributors" }
   | { page: "signed-out"; error: string | undefined };
 
 export type LearningStatus = "pending" | "active" | "retired";
@@ -56,6 +58,8 @@ export function parseRoute(hash: string): Route {
       return { page: "acceptance" };
     case "/bootstrap":
       return { page: "bootstrap" };
+    case "/contributors":
+      return { page: "contributors" };
     case "/signed-out":
       return { page: "signed-out", error: params.get("error") ?? undefined };
     default:
@@ -66,7 +70,12 @@ export function parseRoute(hash: string): Route {
 export function routeHash(route: Route): string {
   if (route.page === "repos") return "#/";
   if (route.page === "signed-out") return "#/signed-out";
-  if (route.page === "usage" || route.page === "acceptance" || route.page === "bootstrap") {
+  if (
+    route.page === "usage" ||
+    route.page === "acceptance" ||
+    route.page === "bootstrap" ||
+    route.page === "contributors"
+  ) {
     return `#/${route.page}`;
   }
   if (route.page === "learnings") {
@@ -135,6 +144,260 @@ export function answerRefusal(status: number, error: string | undefined): string
     default:
       return `The dashboard API answered ${status}${said}.`;
   }
+}
+
+/** Why the API refused to store or remove your Claude token, in words for the page (NIC-1231). */
+export function tokenRefusal(status: number, error: string | undefined): string {
+  switch (error) {
+    case "confirm-terms":
+      return "Confirm that you've read the warning first.";
+    case "not-a-claude-token":
+      return "That isn't a Claude token. Run claude setup-token and paste the token it prints (it starts with sk-ant-oat).";
+    case "sign-in-again":
+      return "Sign out and in again first: this session doesn't know your GitHub user ID.";
+    case "store-failed":
+      return "The token couldn't be saved or removed just now. Try again in a moment.";
+    case "bad-body":
+      // Too long (the API takes 4 KiB at most), or not something the form sent.
+      return "That doesn't look like a token. Paste only the token line from claude setup-token: it starts with sk-ant-oat.";
+    default:
+      return `The dashboard API answered ${status}.`;
+  }
+}
+
+/**
+ * What the "Your Claude token" section offers (NIC-1231):
+ *
+ * - `cli`: docker compose, where the dashboard can't reach tokens: the CLI on the host does it.
+ * - `sign-in-again`: the session doesn't know the person's GitHub user ID.
+ * - `form`: the form, with what it says about the stored token. When the dashboard couldn't
+ *   check (`unknown`), it says so and still offers Replace and Remove, rather than claiming
+ *   there's none.
+ */
+export function tokenFormState(
+  data: { manage?: string | undefined; canChange: boolean },
+  own:
+    | {
+        token: string;
+        storedAt?: string | undefined;
+        expiresAt?: string | undefined;
+        expiry?: string | undefined;
+      }
+    | undefined,
+):
+  | { mode: "cli" }
+  | { mode: "sign-in-again" }
+  | { mode: "form"; status: string; save: string; offerRemove: boolean } {
+  if (data.manage === "cli") return { mode: "cli" };
+  if (!data.canChange) return { mode: "sign-in-again" };
+  switch (own?.token) {
+    case "stored":
+      return {
+        mode: "form",
+        // Without the version's date (Secrets Manager didn't give one), no placeholder dashes.
+        status:
+          own.storedAt === undefined
+            ? "A token is stored."
+            : `Stored ${when(own.storedAt)}. Expires: ${expiryLabel(own.expiresAt, own.expiry)}.`,
+        save: "Replace token",
+        offerRemove: true,
+      };
+    case "none":
+      return {
+        mode: "form",
+        status: "You haven't stored one. Reviews of your pull requests run on the shared provider.",
+        save: "Store token",
+        offerRemove: false,
+      };
+    default:
+      return {
+        mode: "form",
+        status: "Couldn't check your token just now. You can still replace or remove it.",
+        save: "Store or replace token",
+        offerRemove: true,
+      };
+  }
+}
+
+/**
+ * What the page says once the API took a store or remove, from what it answered: when the token
+ * was stored, or until when a removed one can be recovered.
+ */
+export function tokenChangeMessage(
+  action: "store" | "remove",
+  reply: Record<string, unknown>,
+): string {
+  if (action === "store") {
+    // The same token stored again keeps when it was first stored: said as that.
+    const first = reply.firstStoredKept === true ? "first stored " : "";
+    const stored =
+      typeof reply.storedAt === "string"
+        ? `Your token is stored (${first}${when(reply.storedAt)}).`
+        : "Your token is stored.";
+    // Its tags weren't updated, or only its first-stored date: the same warnings as the CLI's.
+    if (reply.tagged === false) {
+      return `${stored} Its tags couldn't be updated, so its expiry counts from now, not from when this token was first stored. Storing the same token again retries, and keeps the date it was first stored.`;
+    }
+    if (reply.dateTagged === false) {
+      return `${stored} When it was first stored couldn't be read, so its expiry counts from now. Storing the same token again retries, and keeps the date it was first stored.`;
+    }
+    return stored;
+  }
+  if (reply.status === "already-removed") return "Your token was already removed.";
+  if (reply.status === "missing") return "You had no token stored.";
+  // The token was overwritten, so LGTMoose no longer uses it. Its secret, earlier versions and
+  // all, is only deleted after the recovery window, or not yet scheduled for deletion at all.
+  if (reply.scheduled === false) {
+    return `LGTMoose no longer uses your token, but its secret couldn't be scheduled for deletion. Remove it again with ${CLI_REMOVE} to schedule it. ${REVOKE_ADVICE}`;
+  }
+  return typeof reply.recoverableUntil === "string"
+    ? `LGTMoose no longer uses your token. Its secret, with every version, is deleted on ${when(reply.recoverableUntil)}. ${keptAfterRestore("before then")} ${REVOKE_ADVICE}`
+    : `LGTMoose no longer uses your token. ${REVOKE_ADVICE}`;
+}
+
+/**
+ * What storing a new token within the recovery window does to the removed one: the secret is
+ * restored and kept, so the removed token's version stays in it (readable by version ID).
+ */
+function keptAfterRestore(within: string): string {
+  return `If you store a new token ${within}, the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it.`;
+}
+
+/** Removing a token from LGTMoose doesn't revoke it: only Anthropic can. */
+export const REVOKE_ADVICE =
+  "If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.";
+/** How to remove one from the command line (also schedules a secret a removal left). */
+const CLI_REMOVE = "pnpm lgtmoose auth remove --mine";
+
+/**
+ * Whether the page is still the one a change was sent from, after its own re-render: exactly one
+ * render since (that one), and the same location. Otherwise the person moved on, and a message
+ * about the change would land on another page.
+ */
+export function sameView(
+  sent: { renders: number; hash: string },
+  now: { renders: number; hash: string },
+): boolean {
+  return now.renders === sent.renders + 1 && now.hash === sent.hash;
+}
+
+/**
+ * Whether the form puts a refused paste back in its field: when the API said what was wrong with
+ * it (400), so the person can fix it rather than paste again. Never after it was taken.
+ */
+export function refillAfter(status: number): boolean {
+  return status === 400;
+}
+
+/** The Remove button's confirmation, with the deployment's recovery window. */
+export function removeConfirmText(recoveryDays: number | undefined): string {
+  return recoveryDays === undefined
+    ? `Remove your Claude token? LGTMoose stops using it at once. ${REVOKE_ADVICE}`
+    : `Remove your Claude token? LGTMoose stops using it at once. Its secret, with every version, is deleted after ${recoveryDays} days. ${keptAfterRestore(`within those ${recoveryDays} days`)} ${REVOKE_ADVICE}`;
+}
+
+/**
+ * Whether the token form sends what's in its field: only once the warning is confirmed. Until
+ * then the field keeps what was pasted, so ticking the box doesn't mean pasting it again.
+ */
+export function tokenSubmission(
+  value: string,
+  confirmed: boolean,
+): { send: true; token: string } | { send: false; problem: string } {
+  if (!confirmed) return { send: false, problem: tokenRefusal(400, "confirm-terms") };
+  return { send: true, token: value };
+}
+
+/**
+ * The token field's attributes (NIC-1231). Not `type="password"`: browsers ignore
+ * `autocomplete="off"` on one, and a form with one that goes away on submit looks like a
+ * sign-in, so they offer to save the token in a password manager, which syncs it. A text field,
+ * masked with CSS (`.masked` in app.css), with nothing that names it a password, isn't offered.
+ */
+export function tokenInputAttributes(): Record<string, string> {
+  return {
+    type: "text",
+    class: "masked",
+    required: "",
+    autocomplete: "off",
+    autocapitalize: "off",
+    autocorrect: "off",
+    spellcheck: "false",
+    // Password-manager extensions that read these leave the field alone too.
+    "data-1p-ignore": "true",
+    "data-lpignore": "true",
+    "data-form-type": "other",
+    "aria-label": "Claude token from claude setup-token",
+    placeholder: "sk-ant-oat…",
+  };
+}
+
+/** Where the dashboard can't see tokens (docker compose). */
+export const NOT_HERE = "Not available here";
+
+/**
+ * Whose credential a person's reviews run on, in words for the Contributors page (NIC-1231).
+ * "Couldn't check" when the store didn't answer just now: never "Shared provider" by default.
+ * The viewer's own row without a user ID (a session from before they were kept) says to sign in
+ * again; other people's say no ID is recorded for them yet.
+ */
+export function runsOnLabel(row: {
+  bot: boolean;
+  you: boolean;
+  userId?: number | undefined;
+  token: string;
+  runsOn: string;
+}): string {
+  // A bot's always on the shared provider, whatever its token state: under docker compose too.
+  if (row.bot) return "Shared provider (bot)";
+  // Personal tokens off (or none stored): the shared provider, whether or not tokens can be seen.
+  if (row.runsOn === "shared") return "Shared provider";
+  if (row.token === "unavailable") return NOT_HERE;
+  if (row.userId === undefined) {
+    return row.you ? "Unknown: sign in again" : "Unknown (no user ID recorded yet)";
+  }
+  if (row.runsOn === "unknown") return "Couldn't check";
+  // Stored a year ago: refused, so reviews fall back to the shared provider.
+  if (row.runsOn === "expired") return "Expired token: shared provider";
+  return row.runsOn === "own" ? "Own Claude token" : "Shared provider";
+}
+
+/** The limits NIC-1230 records as a person's fallback reason, in words. */
+const LIMIT_NAMES: Record<string, string> = {
+  rate_limit: "rate limit",
+  plan_limit: "plan limit",
+};
+
+/** How the last use of a person's token went (NIC-1231), in words for the page. */
+export function lastUseLabel(
+  lastUse:
+    { outcome: string; fellBackTo?: string | undefined; reason?: string | undefined } | undefined,
+): string {
+  if (lastUse === undefined) return "—";
+  const fell = lastUse.fellBackTo === undefined ? "" : `, fell back to ${lastUse.fellBackTo}`;
+  switch (lastUse.outcome) {
+    case "ok":
+      return "OK";
+    case "refused":
+      return `Refused${fell}`;
+    case "failed":
+      return `Failed${fell}`;
+    case "limit":
+      return `Hit a ${LIMIT_NAMES[lastUse.reason ?? ""] ?? "limit"}${fell}`;
+    case "fell-back":
+      return `Fell back${fell === "" ? "" : ` to ${lastUse.fellBackTo}`}`;
+    default:
+      return lastUse.outcome;
+  }
+}
+
+/** When a token expires, and a warning once it's within a month or so of it (NIC-1231). */
+export function expiryLabel(expiresAt: string | undefined, expiry: string | undefined): string {
+  if (expiresAt === undefined) return "—";
+  const date = when(expiresAt);
+  if (expiry === "expired") return `Expired ${date}: store a new one`;
+  if (expiry === "soon") return `${date}: expires soon, store a new one`;
+  return date;
 }
 
 /** What the sign-in page says for the API's error codes; unknown codes get a generic line. */

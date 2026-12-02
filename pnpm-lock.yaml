@@ -159,6 +159,9 @@ importers:
       '@lgtmoose/learnings':
         specifier: workspace:*
         version: link:../../packages/learnings
+      '@lgtmoose/person-credentials':
+        specifier: workspace:*
+        version: link:../../packages/person-credentials
       '@lgtmoose/pipeline':
         specifier: workspace:*
         version: link:../../packages/pipeline
@@ -196,6 +199,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
 
   apps/dashboard:
     devDependencies:

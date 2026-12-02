@@ -16,7 +16,19 @@ import {
   count,
   declineReasonProblem,
   duration,
+  expiryLabel,
   findingsQuery,
+  lastUseLabel,
+  NOT_HERE,
+  runsOnLabel,
+  refillAfter,
+  removeConfirmText,
+  sameView,
+  tokenChangeMessage,
+  tokenFormState,
+  tokenInputAttributes,
+  tokenRefusal,
+  tokenSubmission,
   learningRefusal,
   money,
   percent,
@@ -187,6 +199,251 @@ describe("labels", () => {
     expect(pullRequestUrl("acme/api", 3)).toBe("https://github.com/acme/api/pull/3");
     expect(pullRequestUrl('acme/api"><x', 3)).toBeUndefined();
     expect(pullRequestUrl("acme/api", -1)).toBeUndefined();
+  });
+});
+
+describe("the Contributors page (NIC-1231)", () => {
+  it("has its own route", () => {
+    expect(parseRoute("#/contributors")).toEqual({ page: "contributors" });
+    expect(routeHash({ page: "contributors" })).toBe("#/contributors");
+  });
+
+  it("says how a token's last use went", () => {
+    expect(lastUseLabel(undefined)).toBe("—");
+    expect(lastUseLabel({ outcome: "ok" })).toBe("OK");
+    expect(lastUseLabel({ outcome: "refused", fellBackTo: "bedrock" })).toBe(
+      "Refused, fell back to bedrock",
+    );
+    expect(lastUseLabel({ outcome: "limit", fellBackTo: "bedrock", reason: "plan_limit" })).toBe(
+      "Hit a plan limit, fell back to bedrock",
+    );
+    // A rate limit isn't a plan limit.
+    expect(lastUseLabel({ outcome: "limit", fellBackTo: "bedrock", reason: "rate_limit" })).toBe(
+      "Hit a rate limit, fell back to bedrock",
+    );
+    expect(lastUseLabel({ outcome: "limit" })).toBe("Hit a limit");
+    expect(lastUseLabel({ outcome: "fell-back", fellBackTo: "bedrock" })).toBe(
+      "Fell back to bedrock",
+    );
+  });
+
+  it("flags a token that expires soon or has expired", () => {
+    expect(expiryLabel(undefined, undefined)).toBe("—");
+    expect(expiryLabel("2027-01-01T00:00:00Z", "soon")).toContain("expires soon");
+    expect(expiryLabel("2027-01-01T00:00:00Z", "expired")).toMatch(/^Expired /);
+  });
+
+  it("says whose credential reviews run on, and 'Couldn't check' rather than guessing", () => {
+    const row = { bot: false, you: false, userId: 7, token: "stored", runsOn: "own" };
+    expect(runsOnLabel(row)).toBe("Own Claude token");
+    expect(runsOnLabel({ ...row, token: "none", runsOn: "shared" })).toBe("Shared provider");
+    // The store didn't answer: not "Shared provider", which could be wrong.
+    expect(runsOnLabel({ ...row, token: "unknown", runsOn: "unknown" })).toBe("Couldn't check");
+    expect(runsOnLabel({ ...row, bot: true, runsOn: "shared" })).toBe("Shared provider (bot)");
+    // A bot never uses a token of its own, so it's the shared provider whatever its token
+    // state, under docker compose too.
+    for (const token of ["unavailable", "unknown", "none", "stored"]) {
+      for (const runsOn of ["shared", "unknown", "own"]) {
+        expect(runsOnLabel({ ...row, bot: true, token, runsOn })).toBe("Shared provider (bot)");
+      }
+    }
+    // A year old: refused, so not "Own Claude token".
+    expect(runsOnLabel({ ...row, runsOn: "expired" })).toBe("Expired token: shared provider");
+    expect(runsOnLabel({ ...row, token: "unavailable", runsOn: "unknown" })).toBe(NOT_HERE);
+    // Docker compose with personal tokens off: everyone's on the shared provider, said so.
+    expect(runsOnLabel({ ...row, token: "unavailable", runsOn: "shared" })).toBe("Shared provider");
+  });
+
+  it("tells your own row without a user ID to sign in again, and others' that none is recorded", () => {
+    const noId = { bot: false, userId: undefined, token: "unknown", runsOn: "unknown" };
+    expect(runsOnLabel({ ...noId, you: true })).toBe("Unknown: sign in again");
+    expect(runsOnLabel({ ...noId, you: false })).toBe("Unknown (no user ID recorded yet)");
+    // With personal tokens off, everyone runs on the shared provider, ID or not.
+    expect(runsOnLabel({ ...noId, you: false, runsOn: "shared" })).toBe("Shared provider");
+    expect(runsOnLabel({ ...noId, you: true, runsOn: "shared" })).toBe("Shared provider");
+  });
+
+  it("builds a token field no browser offers to save as a password", async () => {
+    const attributes = tokenInputAttributes();
+    expect(attributes).toMatchObject({
+      type: "text",
+      class: "masked",
+      autocomplete: "off",
+      autocapitalize: "off",
+      spellcheck: "false",
+      required: "",
+    });
+    // Nothing that names it a password: no password type, and no name or id at all.
+    expect(JSON.stringify(attributes).toLowerCase()).not.toContain("password");
+    expect(attributes).not.toHaveProperty("name");
+    expect(attributes).not.toHaveProperty("id");
+    // The page uses it, has no password field, and masks the field with CSS.
+    const dir = fileURLToPath(new URL(".", import.meta.url));
+    const app = await readFile(join(dir, "app.ts"), "utf8");
+    expect(app).toContain('el("input", tokenInputAttributes())');
+    expect(app).not.toMatch(/type: "password"/);
+    const css = await readFile(join(dir, "app.css"), "utf8");
+    expect(css).toMatch(/\.masked \{\s*-webkit-text-security: disc;/);
+  });
+
+  it("offers Replace and Remove when your token couldn't be checked, not 'none stored'", () => {
+    const form = { manage: "dashboard", canChange: true };
+    expect(tokenFormState(form, { token: "unknown" })).toEqual({
+      mode: "form",
+      status: "Couldn't check your token just now. You can still replace or remove it.",
+      save: "Store or replace token",
+      offerRemove: true,
+    });
+    expect(tokenFormState(form, { token: "none" })).toMatchObject({
+      save: "Store token",
+      offerRemove: false,
+    });
+    expect(
+      tokenFormState(form, { token: "stored", storedAt: "2026-11-01T00:00:00Z" }),
+    ).toMatchObject({ save: "Replace token", offerRemove: true });
+  });
+
+  it("says a token is stored, without placeholder dashes, when its date isn't known", () => {
+    const form = { manage: "dashboard", canChange: true };
+    expect(tokenFormState(form, { token: "stored" })).toMatchObject({
+      status: "A token is stored.",
+      offerRemove: true,
+    });
+  });
+
+  it("says a failed last use failed", () => {
+    expect(lastUseLabel({ outcome: "failed" })).toBe("Failed");
+    expect(lastUseLabel({ outcome: "refused" })).toBe("Refused");
+  });
+
+  it("says what a store or remove did, from the API's reply", () => {
+    expect(tokenChangeMessage("store", { stored: true, storedAt: "2026-12-01T10:00:00Z" })).toMatch(
+      /^Your token is stored \(.+\)\.$/,
+    );
+    expect(tokenChangeMessage("store", { stored: true })).toBe("Your token is stored.");
+    // The same token stored again: when it was first stored, said as that.
+    expect(
+      tokenChangeMessage("store", {
+        stored: true,
+        storedAt: "2026-03-01T10:00:00Z",
+        firstStoredKept: true,
+      }),
+    ).toMatch(/^Your token is stored \(first stored .+\)\.$/);
+    expect(
+      tokenChangeMessage("store", { stored: true, storedAt: "2026-03-01T10:00:00Z" }),
+    ).not.toContain("first stored");
+    // Only its first-stored date couldn't be read: nothing about the login.
+    expect(tokenChangeMessage("store", { stored: true, dateTagged: false })).toBe(
+      "Your token is stored. When it was first stored couldn't be read, so its expiry counts from now. Storing the same token again retries, and keeps the date it was first stored.",
+    );
+    // Stored, but its tags weren't updated: the CLI's warning.
+    expect(tokenChangeMessage("store", { stored: true, tagged: false })).toBe(
+      "Your token is stored. Its tags couldn't be updated, so its expiry counts from now, not from when this token was first stored. Storing the same token again retries, and keeps the date it was first stored.",
+    );
+    expect(
+      tokenChangeMessage("remove", {
+        status: "removed",
+        recoverableDays: 7,
+        recoverableUntil: "2026-12-08T10:00:00Z",
+      }),
+    ).toMatch(
+      /^LGTMoose no longer uses your token\. Its secret, with every version, is deleted on .+\. If you store a new token before then, the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it\. If the token may have leaked, revoke it with Anthropic too, in your claude\.ai settings\.$/,
+    );
+    // Never that the old token comes back, nor that it's erased: its versions stay until the
+    // secret is deleted.
+    const removed = tokenChangeMessage("remove", {
+      status: "removed",
+      recoverableUntil: "2026-12-08T10:00:00Z",
+    });
+    expect(removed).not.toMatch(/recover|erase/i);
+    // Storing again within the window keeps the secret, and the removed token's version in it.
+    expect(removed).toContain("the removed token's version stays in it");
+    expect(removeConfirmText(7)).toContain("the removed token's version stays in it");
+    // The tombstone landed, but the delete didn't: no longer used, and how to schedule it.
+    expect(tokenChangeMessage("remove", { status: "removed", scheduled: false })).toBe(
+      "LGTMoose no longer uses your token, but its secret couldn't be scheduled for deletion. Remove it again with pnpm lgtmoose auth remove --mine to schedule it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.",
+    );
+    expect(tokenChangeMessage("remove", { status: "missing" })).toBe("You had no token stored.");
+    expect(tokenChangeMessage("remove", { status: "already-removed" })).toBe(
+      "Your token was already removed.",
+    );
+  });
+
+  it("shows a change's message only on the page it was sent from", async () => {
+    const sent = { renders: 4, hash: "#/contributors" };
+    // Only its own re-render ran since, on the same page: shown.
+    expect(sameView(sent, { renders: 5, hash: "#/contributors" })).toBe(true);
+    // The person went elsewhere meanwhile (another render), or is on another page: not shown.
+    expect(sameView(sent, { renders: 6, hash: "#/contributors" })).toBe(false);
+    expect(sameView(sent, { renders: 5, hash: "#/usage" })).toBe(false);
+    const dir = fileURLToPath(new URL(".", import.meta.url));
+    const app = await readFile(join(dir, "app.ts"), "utf8");
+    expect(app).toMatch(/if \(sameView\(sent, \{ renders, hash: window\.location\.hash \}\)\) \{/);
+    // Captured before the POST goes out: navigating while it's pending runs another render, so
+    // `sameView` says no when the answer comes.
+    const sentAt = app.indexOf("const sent = { renders, hash: window.location.hash };");
+    const postAt = app.indexOf("await post(path, payload)");
+    expect(sentAt).toBeGreaterThan(0);
+    expect(sentAt).toBeLessThan(postAt);
+    const navigatedDuringPost = { renders: 4 + 1, hash: "#/usage" };
+    expect(
+      sameView({ renders: 4, hash: "#/contributors" }, { ...navigatedDuringPost, renders: 7 }),
+    ).toBe(false);
+  });
+
+  it("confirms a removal with the deployment's recovery window, not a fixed one", async () => {
+    expect(removeConfirmText(14)).toBe(
+      "Remove your Claude token? LGTMoose stops using it at once. Its secret, with every version, is deleted after 14 days. If you store a new token within those 14 days, the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.",
+    );
+    expect(removeConfirmText(undefined)).toBe(
+      "Remove your Claude token? LGTMoose stops using it at once. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.",
+    );
+    // Never that it's erased: its earlier versions stay until the secret is deleted.
+    expect(removeConfirmText(14)).not.toMatch(/erase/i);
+    const dir = fileURLToPath(new URL(".", import.meta.url));
+    const app = await readFile(join(dir, "app.ts"), "utf8");
+    expect(app).toContain("removeConfirmText(data.recoveryDays)");
+    expect(app).toContain("tokenChangeMessage(action, body)");
+    expect(app).not.toMatch(/recovered for 7 days/);
+  });
+
+  it("points to the CLI under docker compose, and asks an old session to sign in again", () => {
+    expect(tokenFormState({ manage: "cli", canChange: false }, { token: "unavailable" })).toEqual({
+      mode: "cli",
+    });
+    expect(tokenFormState({ manage: "dashboard", canChange: false }, undefined)).toEqual({
+      mode: "sign-in-again",
+    });
+  });
+
+  it("keeps the pasted token until the warning is confirmed, and sends it only then", () => {
+    expect(tokenSubmission("sk-ant-oat01-x", false)).toEqual({
+      send: false,
+      problem: "Confirm that you've read the warning first.",
+    });
+    expect(tokenSubmission("sk-ant-oat01-x", true)).toEqual({
+      send: true,
+      token: "sk-ant-oat01-x",
+    });
+  });
+
+  it("explains the token form's refusals without repeating what was sent", () => {
+    expect(tokenRefusal(400, "confirm-terms")).toContain("Confirm");
+    expect(tokenRefusal(400, "not-a-claude-token")).toContain("sk-ant-oat");
+    expect(tokenRefusal(409, "sign-in-again")).toContain("Sign out and in again");
+    expect(tokenRefusal(500, undefined)).toBe("The dashboard API answered 500.");
+    // A body the API couldn't take (too long, say) gets words of its own.
+    expect(tokenRefusal(400, "bad-body")).toBe(
+      "That doesn't look like a token. Paste only the token line from claude setup-token: it starts with sk-ant-oat.",
+    );
+  });
+
+  it("puts a refused paste back to fix, and nothing back once taken or failed", async () => {
+    expect(refillAfter(400)).toBe(true);
+    for (const status of [200, 409, 500, 502, 503]) expect(refillAfter(status)).toBe(false);
+    const dir = fileURLToPath(new URL(".", import.meta.url));
+    const app = await readFile(join(dir, "app.ts"), "utf8");
+    expect(app).toContain('if (action === "store" && refillAfter(code)');
   });
 });
 

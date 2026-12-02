@@ -5,7 +5,10 @@ import {
   PROVIDER_SECRET_PREFIX,
   SECRET_NAMES,
   isClaudeOauthToken,
+  parsePersonFirstStored,
   personCooldownKey,
+  personFirstStoredTag,
+  personTokenFirstStored,
   providerNeedsSecret,
 } from "./secrets.js";
 
@@ -41,7 +44,27 @@ describe("secrets", () => {
       "lgtmoose:login",
       "lgtmoose:harness",
       "lgtmoose:auth",
+      "lgtmoose:first-stored",
     ]);
+  });
+
+  it("reads a first-stored tag only in its own shape, and only for the version it names (NIC-1231)", () => {
+    const at = new Date("2026-01-01T00:00:00.000Z");
+    const value = personFirstStoredTag("0123456789ab", at, "v-1");
+    expect(value).toBe("0123456789ab/2026-01-01T00:00:00.000Z/v-1");
+    expect(parsePersonFirstStored(value)).toEqual({
+      fingerprint: "0123456789ab",
+      at,
+      versionId: "v-1",
+    });
+    for (const bad of [undefined, "", "0123456789ab/2026-01-01T00:00:00.000Z", "xyz/2026/v"]) {
+      expect(parsePersonFirstStored(bad)).toBeUndefined();
+    }
+    const since = new Date("2026-06-01T00:00:00Z");
+    const tags = [{ Key: PERSON_CREDENTIAL_TAGS.firstStored, Value: value }];
+    expect(personTokenFirstStored(tags, "v-1", since)).toEqual(at);
+    expect(personTokenFirstStored(tags, "v-2", since)).toEqual(since);
+    expect(personTokenFirstStored(undefined, "v-1", since)).toEqual(since);
   });
 
   it("knows a Claude setup-token token from anything else", () => {

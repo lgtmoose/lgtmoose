@@ -142,6 +142,18 @@ its API, on one origin, with the same sign-in, sessions and checks as on AWS. It
    generates its session signing key and stores it there, as
    `lgtmoose__dashboard-signing-key`. Delete that file to sign everyone out at the next start.
 
+   The dashboard never mounts `secrets/person/`, where people's own Claude tokens are
+   (NIC-1230): it faces the internet, and a file it could write is one it could read. So under
+   docker compose its [Contributors page](dashboard.md#contributors-and-your-own-claude-token)
+   (NIC-1231) shows each person's last use and fallbacks from the database, but not whether or
+   when they stored a token, and it has no token form. People store and remove their own token
+   with the CLI on this host, from the repository:
+
+   ```bash
+   pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person
+   pnpm lgtmoose auth remove --mine --secrets-dir deploy/compose/secrets/person
+   ```
+
 3. In `.env`, set `DASHBOARD_DB_PASSWORD` (16+ characters) and `DASHBOARD_ORIGIN`, the https
    address people open it at, without a path: `https://lgtmoose.example.com`. Sign-in redirects
    there, and changes are accepted only from it.

@@ -106,11 +106,18 @@ export {
 } from "./model-checks.js";
 export {
   PERSON_CREDENTIAL_KIND,
+  PERSON_RECOVERY_DAYS,
+  PERSON_REMOVED_DESCRIPTION,
+  PERSON_TOKEN_TOMBSTONE,
+  isPersonTokenTombstone,
   PERSON_COOLDOWN_PREFIX,
   PERSON_CREDENTIAL_TAGS,
   PERSON_SECRET_PREFIX,
   assertGitHubUserId,
   personCooldownKey,
+  personFirstStoredTag,
+  parsePersonFirstStored,
+  personTokenFirstStored,
   isClaudeOauthToken,
   PROVIDER_CREDENTIAL_KIND,
   PROVIDER_CREDENTIAL_TAGS,

@@ -1,5 +1,5 @@
 import type { EncryptCommand } from "@aws-sdk/client-kms";
-import { DEFAULT_COOLDOWN_MS } from "@lgtmoose/config";
+import { DEFAULT_COOLDOWN_MS, PERSON_TOKEN_TOMBSTONE } from "@lgtmoose/config";
 import {
   HANDOFF_PREFIX,
   handoffKey,
@@ -70,6 +70,8 @@ function setup(
     exists?: boolean;
     deleting?: boolean;
     since?: Date;
+    /** When this same token was first stored (its `firstStored` tag). */
+    firstStoredAt?: Date;
     limit?: number;
     sealFails?: boolean;
   } = {},
@@ -87,6 +89,7 @@ function setup(
         deleting: options.deleting ?? false,
         currentVersion: exists ? "pv1" : undefined,
         currentSince: options.since ?? new Date(1_000_000),
+        ...(options.firstStoredAt === undefined ? {} : { firstStoredAt: options.firstStoredAt }),
       };
     },
     async read(secretId) {
@@ -319,12 +322,49 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(providerProblems).toEqual([]);
   });
 
+  it("takes a removal's tombstone as no token, flagging nothing (NIC-1231)", async () => {
+    const { deps, store, personProblems, providerProblems } = setup({
+      value: PERSON_TOKEN_TOMBSTONE,
+    });
+    expect(await acquire(deps)).toEqual({ none: "none stored (removed)" });
+    expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
+    expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
+    expect(personProblems).toEqual([]);
+    expect(providerProblems).toEqual([]);
+  });
+
+  it("never warns that a tombstone expires soon, however old the secret", async () => {
+    // Removed, restored by a store that then failed: tombstoned and unscheduled, 340 days old.
+    const { deps, clock, personProblems } = setup({
+      value: PERSON_TOKEN_TOMBSTONE,
+      since: new Date(0),
+    });
+    clock.now = 340 * 24 * 3600 * 1000;
+    expect(await acquire(deps)).toEqual({ none: "none stored (removed)" });
+    expect(personProblems).toEqual([]);
+  });
+
   it("flags a token stored 330 days ago or more for that person, and still uses it", async () => {
     const { deps, clock, personProblems, providerProblems } = setup({ since: new Date(0) });
     clock.now = OAUTH_TOKEN_WARN_AFTER_MS;
     held(await acquire(deps));
     expect(personProblems).toEqual([{ userId: USER, reason: expect.stringContaining("year") }]);
     expect(providerProblems).toEqual([]);
+  });
+
+  it("counts a token's age from when it was first stored, not from storing it again", async () => {
+    // Stored again just now, but first stored 330 days ago: flagged.
+    const again = setup({ since: new Date(OAUTH_TOKEN_WARN_AFTER_MS), firstStoredAt: new Date(0) });
+    again.clock.now = OAUTH_TOKEN_WARN_AFTER_MS;
+    held(await acquire(again.deps));
+    expect(again.personProblems).toEqual([
+      { userId: USER, reason: expect.stringContaining("year") },
+    ]);
+    // A new token, stored just now: not flagged, whatever the version's date.
+    const fresh = setup({ since: new Date(0), firstStoredAt: new Date(OAUTH_TOKEN_WARN_AFTER_MS) });
+    fresh.clock.now = OAUTH_TOKEN_WARN_AFTER_MS;
+    held(await acquire(fresh.deps));
+    expect(fresh.personProblems).toEqual([]);
   });
 
   it("is busy while the person's slot is held, and takes over a stale one, deleting its handoff", async () => {

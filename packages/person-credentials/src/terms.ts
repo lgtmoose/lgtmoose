@@ -20,7 +20,10 @@ commercial terms. Claude Code documents setup-token for running Claude yourself 
 CI. Your token reviews only the pull requests you open, and their runs draw on your plan's
 usage limits. Whether your plan allows this automated use is for you to check: if it doesn't,
 or you'd rather not, don't store it, and your pull requests stay on the shared providers.
-You can remove it at any time (recoverable for 7 days):
+Removing it stops LGTMoose using it at once; its secret is deleted 7 days later, unless you
+store a new token first (under docker compose, its file is deleted at once). Removing doesn't
+revoke it with Anthropic: do that too (claude.ai settings) if it may have leaked.
+To remove it at any time:
   ${cli} auth remove --mine`;
 }
 

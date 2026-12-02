@@ -102,6 +102,11 @@ const github: DashboardGitHub = {
     if (person === undefined) throw new DashboardGitHubError("reading the signed-in user", 401);
     return person.login;
   },
+  async identity(token) {
+    const person = people[token];
+    if (person === undefined) throw new DashboardGitHubError("reading the signed-in user", 401);
+    return { login: person.login, id: 7 };
+  },
   orgRole: async (_token, org) => (org === "acme" ? "member" : "none"),
   async membership(token, org) {
     lookups.push(`member:${token}:${org}`);

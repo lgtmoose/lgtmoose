@@ -7,17 +7,25 @@
  */
 export {
   COMPOSE_RUNNER_UID,
-  PERSON_RECOVERY_DAYS,
   personCredentialTags,
   personSecretFile,
   secretsDirPersonStore,
+  boundedSender,
+  OldTokenMayBeLiveError,
+  PersonSecretsTimeoutError,
+  PersonStoreNoTimeError,
+  PersonTokenStateUnknownError,
   secretsManagerPersonStore,
   type PersonCredentialInfo,
   type PersonCredentialStore,
+  type ChangeOptions,
   type PersonSecretsSender,
+  type PersonStoreWarn,
   type SecretsDirOptions,
   type RemoveOutcome,
   type StoreOutcome,
 } from "./store.js";
 export { PersonTokenError, checkPersonToken, normalizePersonToken } from "./token.js";
+// Kept in @lgtmoose/config, beside the other person constants, so the CDK needs only that.
+export { PERSON_RECOVERY_DAYS } from "@lgtmoose/config";
 export { personalTokenAdvice, personalTokenWarning } from "./terms.js";

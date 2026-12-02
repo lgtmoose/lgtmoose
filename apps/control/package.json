@@ -47,6 +47,7 @@
     "@lgtmoose/db": "workspace:*",
     "@lgtmoose/git": "workspace:*",
     "@lgtmoose/learnings": "workspace:*",
+    "@lgtmoose/person-credentials": "workspace:*",
     "@lgtmoose/pipeline": "workspace:*",
     "@lgtmoose/poster": "workspace:*",
     "@lgtmoose/roles": "workspace:*",
@@ -60,6 +61,7 @@
     "@electric-sql/pglite": "^0.5.16",
     "@electric-sql/pglite-pgvector": "^0.0.17",
     "@types/pg": "^8.23.1",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "yaml": "^2.9.1"
   }
 }

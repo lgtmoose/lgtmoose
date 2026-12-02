@@ -2,6 +2,7 @@ import {
   DEFAULT_COOLDOWN_MS,
   SECRET_NAMES,
   isClaudeOauthToken,
+  isPersonTokenTombstone,
   isCooldownReason,
 } from "@lgtmoose/config";
 import {
@@ -82,6 +83,11 @@ export interface CredentialSecrets {
     deleting: boolean;
     currentVersion: string | undefined;
     currentSince: Date | undefined;
+    /**
+     * A person's token only: when this same token was first stored (its `firstStored` tag),
+     * which its expiry counts from. Storing it again writes a new version, but keeps this.
+     */
+    firstStoredAt?: Date | undefined;
   }>;
   /** The current value. Only read to check a refresh is for the same account. */
   read(secretId: string): Promise<string>;
@@ -710,13 +716,6 @@ export async function acquirePersonLease(
   }
   if (!state.exists || state.currentVersion === undefined) return notUsed("none stored");
   if (state.deleting) return notUsed("being deleted");
-  if (
-    state.currentSince !== undefined &&
-    deps.now() - state.currentSince.getTime() >= OAUTH_TOKEN_WARN_AFTER_MS
-  ) {
-    // Still used: it may have days left. Flagged for this person only.
-    personal.problem(userId, "their Claude token was stored nearly a year ago and expires soon");
-  }
 
   const now = deps.now();
   const lease: Lease = {
@@ -759,9 +758,21 @@ export async function acquirePersonLease(
       `its secret couldn't be read (${error instanceof Error ? error.name : "error"})`,
     );
   }
+  // A removal's tombstone (restored by a store that then failed): no token, and nothing wrong.
+  if (isPersonTokenTombstone(token)) return giveBack("none stored (removed)");
   if (!isClaudeOauthToken(token)) {
     personal.problem(userId, "their stored value isn't a Claude token from claude setup-token");
     return giveBack("not a Claude token");
+  }
+  // Only for a token it will use: never a tombstone's age. It counts from when this token was
+  // first stored, not from storing it again.
+  const storedSince = state.firstStoredAt ?? state.currentSince;
+  if (
+    storedSince !== undefined &&
+    deps.now() - storedSince.getTime() >= OAUTH_TOKEN_WARN_AFTER_MS
+  ) {
+    // Still used: it may have days left. Flagged for this person only.
+    personal.problem(userId, "their Claude token was stored nearly a year ago and expires soon");
   }
   let sealed: { body: string; key?: string };
   try {

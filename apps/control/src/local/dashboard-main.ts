@@ -7,6 +7,7 @@ import { handleDashboardRequest, type DashboardDeps } from "../dashboard.js";
 import { githubDashboard } from "../dashboard-github.js";
 import { json } from "../dashboard-http.js";
 import { drizzleDashboardStore } from "../dashboard-store.js";
+import { drizzleContributorStore } from "../dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "../bootstrap.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { log } from "../log.js";
@@ -72,6 +73,10 @@ async function main(): Promise<void> {
     settings === undefined
       ? process.env.LGTMOOSE_SHADOW?.trim() !== "false"
       : settings.config.shadow;
+  const personalCredentials =
+    settings === undefined
+      ? process.env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true"
+      : settings.config.personalCredentials.claude;
   const key = await signingKey(secretsDir);
 
   const databaseUrl = required("DATABASE_URL");
@@ -86,6 +91,14 @@ async function main(): Promise<void> {
     store: drizzleDashboardStore(db, { live: !shadow }),
     learnings: drizzleLearningStore(db),
     bootstraps: { store: drizzleBootstrapStore(db), maxPrs: BOOTSTRAP_DEFAULTS.maxPrs },
+    // The Contributors page (NIC-1231), from the database only. The dashboard never mounts
+    // people's tokens under compose: a file it could write is one it could read, which the
+    // internet-facing service mustn't. People store theirs with the CLI on the host instead.
+    contributors: {
+      store: drizzleContributorStore(db),
+      credentials: undefined,
+      enabled: personalCredentials,
+    },
     feedbackReport: viewFeedbackReport(pool),
     github: githubDashboard({ timeoutMs: 8000 }),
     // Read on each sign-in until it's there, so storing it later needs no restart.

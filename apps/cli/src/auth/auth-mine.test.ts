@@ -1,4 +1,12 @@
-import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  COMPOSE_RUNNER_UID,
+  secretsDirPersonStore,
+  type PersonCredentialStore,
+  type RemoveOutcome,
+} from "@lgtmoose/person-credentials";
 import { describe, expect, it, vi } from "vitest";
 import { runAuth, type AuthDeps } from "./auth.js";
 import { IdentityError, verifyGitHubIdentity } from "./identity.js";
@@ -17,6 +25,16 @@ function harness(
     member?: boolean;
     /** What a compose secrets directory store says the runner can't read yet. */
     runnerCannotRead?: string[];
+    /** The store says it couldn't update the tags. */
+    untagged?: boolean;
+    /** The store says only the first-stored date couldn't be read. */
+    dateUntagged?: boolean;
+    /** The store says the same token was stored again, keeping this first date. */
+    firstStoredAt?: Date;
+    /** A real store to use instead of the recording one. */
+    store?: PersonCredentialStore;
+    /** What the recording store's remove says. */
+    removeOutcome?: RemoveOutcome;
   } = {},
 ) {
   const stored: { userId: number; login: string; token: string }[] = [];
@@ -28,13 +46,24 @@ function harness(
   const store: PersonCredentialStore = {
     store: async (userId, login, token) => {
       stored.push({ userId, login, token });
-      return options.runnerCannotRead === undefined
-        ? { outcome: "created" }
-        : { outcome: "created", runnerCannotRead: options.runnerCannotRead };
+      return {
+        outcome: "created" as const,
+        ...(options.runnerCannotRead === undefined
+          ? {}
+          : { runnerCannotRead: options.runnerCannotRead }),
+        ...(options.untagged === true ? { tagged: false as const } : {}),
+        ...(options.dateUntagged === true ? { dateTagged: false as const } : {}),
+        ...(options.firstStoredAt === undefined ? {} : { firstStoredAt: options.firstStoredAt }),
+      };
     },
     remove: async (userId) => {
       removed.push(userId);
-      return { status: "removed", deletionDate: new Date("2026-12-08T10:00:00Z") };
+      return (
+        options.removeOutcome ?? {
+          status: "removed",
+          deletionDate: new Date("2026-12-08T10:00:00Z"),
+        }
+      );
     },
     describe: async () => undefined,
   };
@@ -71,7 +100,7 @@ function harness(
     readKeyFile: async () => "",
     personCredentials: (target) => {
       where.push(target);
-      return store;
+      return options.store ?? store;
     },
     whoAmI: async (allowedOrgs) => {
       const identity = options.identity ?? { id: 583231, login: "dev" };
@@ -131,6 +160,59 @@ describe("auth claude --mine", () => {
     expect(h.run).not.toHaveBeenCalled();
   });
 
+  it("warns when the token is stored but its tags couldn't be updated", async () => {
+    const h = harness({ untagged: true });
+    const result = await h.go(["claude", "--mine", "--paste"]);
+    expect(result.exitCode).toBe(0);
+    // Storing the same token again retries without restarting its expiry.
+    expect(result.all).toContain(
+      "Warning: your token is stored, but its tags couldn't be updated (the login, dev, and when this token was first stored, so its expiry counts from now). Storing the same token again retries, and keeps the date it was first stored.",
+    );
+    expect(result.all).toContain("Stored your Claude token");
+  });
+
+  it("says when the same token, stored again, was first stored", async () => {
+    const again = await harness({ firstStoredAt: new Date("2026-03-01T09:30:00Z") }).go([
+      "claude",
+      "--mine",
+      "--paste",
+    ]);
+    expect(again.all).toContain(
+      "Stored your Claude token in lgtmoose/person/583231 (eu-west-2) (first stored 2026-03-01 09:30 UTC).",
+    );
+    // A new token: no first date to mention.
+    const fresh = await harness().go(["claude", "--mine", "--paste"]);
+    expect(fresh.all).not.toContain("first stored");
+  });
+
+  it("warns only about the date when only the first-stored date couldn't be read", async () => {
+    const result = await harness({ dateUntagged: true }).go(["claude", "--mine", "--paste"]);
+    expect(result.exitCode).toBe(0);
+    expect(result.all).toContain(
+      "Warning: your token is stored, but when it was first stored couldn't be read, so its expiry counts from now. Storing the same token again retries, and keeps the date it was first stored.",
+    );
+    expect(result.all).not.toContain("login");
+  });
+
+  it("stores an Enterprise Managed User's token, whose login has an underscore", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "lgtmoose-mine-"));
+    try {
+      const store = secretsDirPersonStore(dir, { uid: COMPOSE_RUNNER_UID });
+      const h = harness({ identity: { id: 77, login: "jdoe_acme" }, store });
+      const result = await h.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
+      expect(result.exitCode).toBe(0);
+      expect((await store.describe(77))?.login).toBe("jdoe_acme");
+      // A login that isn't one is refused with a message, not a bare error.
+      const bad = harness({ identity: { id: 78, login: "not.a.login" }, store });
+      const refused = await bad.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr).toContain("login LGTMoose can't store a token under");
+      expect(refused.stderr).not.toContain(TOKEN);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("prints the chown the runner needs, and doesn't claim reviews use the token until then", async () => {
     const dir = "deploy/compose/secrets/person";
     const h = harness({
@@ -154,6 +236,32 @@ describe("auth remove --mine", () => {
     expect(result.exitCode).toBe(0);
     expect(h.removed).toEqual([583231]);
     expect(result.stdout).toContain("lgtmoose/person/583231");
+  });
+
+  it("says honestly what a remove did: no longer used, deleted later, and revoke it if leaked", async () => {
+    const result = await harness().go(["remove", "--mine", "--yes"]);
+    expect(result.stdout).toBe(
+      "LGTMoose no longer uses your Claude token: reviews of your pull requests use the configured providers from now on. lgtmoose/person/583231, with every version, is deleted on 2026-12-08 10:00 UTC. If you store a new token before then (pnpm lgtmoose auth claude --mine), the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.\n",
+    );
+    expect(result.stdout).not.toMatch(/erase|restores/i);
+    // The tombstone landed, but the delete didn't: removed, and how to schedule it.
+    const unscheduled = await harness({
+      removeOutcome: { status: "removed", scheduled: false },
+    }).go(["remove", "--mine", "--yes"]);
+    expect(unscheduled.exitCode).toBe(0);
+    // Already scheduled: no claim that storing again brings the token back.
+    const again = await harness({ removeOutcome: { status: "already-removed" } }).go([
+      "remove",
+      "--mine",
+      "--yes",
+    ]);
+    expect(again.stdout).toBe(
+      "lgtmoose/person/583231 was already scheduled for deletion, so LGTMoose doesn't use it. If you store a new token before it's deleted, the secret is kept for it, and the removed token's version stays in it, though LGTMoose never uses it.\n",
+    );
+    expect(again.stdout).not.toMatch(/restores/);
+    expect(unscheduled.stdout).toBe(
+      "LGTMoose no longer uses your Claude token: reviews of your pull requests use the configured providers from now on. lgtmoose/person/583231 couldn't be scheduled for deletion: run pnpm lgtmoose auth remove --mine again to schedule it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.\n",
+    );
   });
 
   it("lets someone who left the org remove their own token, but not store one or remove anyone else's", async () => {

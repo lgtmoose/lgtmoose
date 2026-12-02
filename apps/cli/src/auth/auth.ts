@@ -150,7 +150,8 @@ Methods:
                             open (personalCredentials in lgtmoose.config.ts). GitHub says who
                             you are, from your GitHub token; it's stored under your numeric
                             GitHub user ID as lgtmoose/person/<id>, never anyone else's
-  remove --mine             Delete your own Claude token (recoverable for 7 days on AWS)
+  remove --mine             Stop LGTMoose using your own Claude token (on AWS its secret is
+                            deleted after 7 days)
 
 Options:
   --id <id>                 The provider in lgtmoose.config.ts to store it for. Needed only
@@ -550,11 +551,27 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
     message: "Paste the Claude Code OAuth token:",
     validate: checkPersonToken,
   });
-  const { outcome, runnerCannotRead } = await personStore(config, flags, deps).store(
-    me.id,
-    me.login,
-    token,
-  );
+  const { outcome, runnerCannotRead, tagged, dateTagged, firstStoredAt } = await personStore(
+    config,
+    flags,
+    deps,
+  ).store(me.id, me.login, token);
+  if (tagged === false) {
+    // Stored all the same: only its tags may be out of date (the login, and when this token was
+    // first stored, which then counts from now).
+    deps.out(
+      `Warning: your token is stored, but its tags couldn't be updated (the login, ${me.login}, ` +
+        "and when this token was first stored, so its expiry counts from now). Storing the same " +
+        "token again retries, and keeps the date it was first stored.\n",
+    );
+  } else if (dateTagged === false) {
+    // The login was tagged; only when it was first stored couldn't be read.
+    deps.out(
+      "Warning: your token is stored, but when it was first stored couldn't be read, so its " +
+        "expiry counts from now. Storing the same token again retries, and keeps the date it " +
+        "was first stored.\n",
+    );
+  }
   const verb = { created: "Stored", updated: "Replaced", restored: "Restored and replaced" }[
     outcome
   ];
@@ -574,13 +591,22 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
   const off = config.personalCredentials.claude
     ? "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them to the configured providers.\n"
     : "personalCredentials.claude is off in lgtmoose.config.ts, so nothing uses it until it's turned on and deployed.\n";
-  return `${verb} your Claude token in ${where}.\n${off}${remove}`;
+  // The same token stored again keeps when it was first stored, which its expiry counts from.
+  const first =
+    firstStoredAt === undefined
+      ? ""
+      : ` (first stored ${firstStoredAt.toISOString().slice(0, 16).replace("T", " ")} UTC)`;
+  return `${verb} your Claude token in ${where}${first}.\n${off}${remove}`;
 }
 
 /** A path as one shell word: as is when it's plain, else single-quoted. */
 function shellQuote(path: string): string {
   return /^[A-Za-z0-9_./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
 }
+
+/** Removing a token from LGTMoose doesn't revoke it: only Anthropic can. */
+const REVOKE_ADVICE =
+  "If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.";
 
 /**
  * `auth remove --mine` (NIC-1230): removes the caller's own token, and only theirs. It needs
@@ -602,19 +628,30 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
     case "missing":
       throw new AuthError(`You have no Claude token stored (${name}).`);
     case "already-removed":
-      return `${name} was already scheduled for deletion. Storing a token again restores it.\n`;
+      return (
+        `${name} was already scheduled for deletion, so LGTMoose doesn't use it. If you store a ` +
+        "new token before it's deleted, the secret is kept for it, and the removed token's " +
+        "version stays in it, though LGTMoose never uses it.\n"
+      );
     default: {
-      if (flags.secretsDir !== undefined)
-        return `Deleted your Claude token from the secrets directory.\n`;
+      if (flags.secretsDir !== undefined) {
+        return `Deleted your Claude token from the secrets directory. ${REVOKE_ADVICE}\n`;
+      }
+      const stopped =
+        "LGTMoose no longer uses your Claude token: reviews of your pull requests use the " +
+        "configured providers from now on.";
+      // The tombstone landed, but the delete didn't.
+      if (result.scheduled === false) {
+        return (
+          `${stopped} ${name} couldn't be scheduled for deletion: run ${CLI} auth remove ` +
+          `--mine again to schedule it. ${REVOKE_ADVICE}\n`
+        );
+      }
       const when =
         result.deletionDate === undefined
-          ? `in ${PERSON_RECOVERY_DAYS} days`
+          ? `after ${PERSON_RECOVERY_DAYS} days`
           : `on ${result.deletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-      return (
-        `Scheduled ${name} for deletion ${when}; reviews of your pull requests use the ` +
-        `configured providers from now on. ${CLI} auth claude --mine before then restores it ` +
-        "with the new token.\n"
-      );
+      return `${stopped} ${name}, with every version, is deleted ${when}. If you store a new token before then (${CLI} auth claude --mine), the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it. ${REVOKE_ADVICE}\n`;
     }
   }
 }

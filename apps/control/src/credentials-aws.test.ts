@@ -42,6 +42,30 @@ describe("secretsManagerCredentials", () => {
     });
   });
 
+  it("reads a person's token's first-stored date, only while its tag names the current version", async () => {
+    const since = new Date("2026-11-01T00:00:00Z");
+    const first = new Date("2026-01-01T00:00:00Z");
+    const describe = (version: string) =>
+      secretsManagerCredentials(
+        client<SecretsManagerClient>((command) =>
+          command.constructor.name === "DescribeSecretCommand"
+            ? {
+                VersionIdsToStages: { cur: ["AWSCURRENT"] },
+                Tags: [
+                  {
+                    Key: "lgtmoose:first-stored",
+                    Value: `0123456789ab/${first.toISOString()}/${version}`,
+                  },
+                ],
+              }
+            : { Versions: [{ VersionId: "cur", CreatedDate: since }] },
+        ),
+      ).describe("lgtmoose/person/42");
+    expect(await describe("cur")).toMatchObject({ currentSince: since, firstStoredAt: first });
+    // Left from an earlier token: not this version's.
+    expect(await describe("old")).not.toHaveProperty("firstStoredAt");
+  });
+
   it("tells a missing secret and one scheduled for deletion", async () => {
     const missing = client<SecretsManagerClient>(() => {
       throw named("ResourceNotFoundException");
@@ -59,6 +83,16 @@ describe("secretsManagerCredentials", () => {
       exists: true,
       deleting: true,
     });
+  });
+
+  it("reads only the current version (AWSCURRENT), never an earlier one by stage or ID", async () => {
+    // A removed person's token: the tombstone is current; the token's version is still there.
+    const c = client<SecretsManagerClient>(() => ({ SecretString: '{"removed":true}' }));
+    expect(await secretsManagerCredentials(c).read("lgtmoose/person/42")).toBe('{"removed":true}');
+    expect(c.send.mock.calls).toHaveLength(1);
+    expect(c.send.mock.calls[0]?.[0].constructor.name).toBe("GetSecretValueCommand");
+    // No VersionId and no VersionStage: Secrets Manager answers with AWSCURRENT.
+    expect(c.send.mock.calls[0]?.[0].input).toEqual({ SecretId: "lgtmoose/person/42" });
   });
 
   it("writes with the request token, so a retried write is the same version", async () => {

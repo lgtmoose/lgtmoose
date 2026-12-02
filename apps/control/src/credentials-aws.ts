@@ -7,6 +7,7 @@ import {
 } from "@aws-sdk/client-secrets-manager";
 import { DescribeExecutionCommand, type SFNClient } from "@aws-sdk/client-sfn";
 import { EncryptCommand } from "@aws-sdk/client-kms";
+import { personTokenFirstStored } from "@lgtmoose/config";
 import { handoffContext, kmsHandoffBody } from "@lgtmoose/pipeline";
 import {
   brokerCredentialsSchema,
@@ -48,11 +49,14 @@ export function secretsManagerCredentials(client: SecretsManagerClient): Credent
         );
         currentSince = versions.Versions?.find((v) => v.VersionId === currentVersion)?.CreatedDate;
       }
+      // A person's token's `firstStored` tag, when it names the current version (NIC-1231).
+      const firstStoredAt = personTokenFirstStored(secret.Tags, currentVersion, undefined);
       return {
         exists: true,
         deleting: secret.DeletedDate !== undefined,
         currentVersion,
         currentSince,
+        ...(firstStoredAt === undefined ? {} : { firstStoredAt }),
       };
     },
     async read(secretId) {
