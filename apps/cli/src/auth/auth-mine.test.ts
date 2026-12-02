@@ -24,6 +24,8 @@ function harness(
     member?: boolean;
     /** What a compose secrets directory store says the runner can't read yet. */
     runnerCannotRead?: string[];
+    /** The store says it couldn't update the login tag. */
+    untagged?: boolean;
     /** A real store to use instead of the recording one. */
     store?: PersonCredentialStore;
   } = {},
@@ -37,9 +39,13 @@ function harness(
   const store: PersonCredentialStore = {
     store: async (userId, login, token) => {
       stored.push({ userId, login, token });
-      return options.runnerCannotRead === undefined
-        ? { outcome: "created" }
-        : { outcome: "created", runnerCannotRead: options.runnerCannotRead };
+      return {
+        outcome: "created" as const,
+        ...(options.runnerCannotRead === undefined
+          ? {}
+          : { runnerCannotRead: options.runnerCannotRead }),
+        ...(options.untagged === true ? { tagged: false as const } : {}),
+      };
     },
     remove: async (userId) => {
       removed.push(userId);
@@ -138,6 +144,14 @@ describe("auth claude --mine", () => {
     expect(h.where).toEqual([{ secretsDir: "deploy/compose/secrets/person" }]);
     expect(result.stdout).toContain("personalCredentials.claude is off");
     expect(h.run).not.toHaveBeenCalled();
+  });
+
+  it("warns when the token is stored but its login tag couldn't be updated", async () => {
+    const h = harness({ untagged: true });
+    const result = await h.go(["claude", "--mine", "--paste"]);
+    expect(result.exitCode).toBe(0);
+    expect(result.all).toContain("Warning: your token is stored, but its login tag couldn't");
+    expect(result.all).toContain("Stored your Claude token");
   });
 
   it("stores an Enterprise Managed User's token, whose login has an underscore", async () => {

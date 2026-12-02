@@ -160,8 +160,8 @@ async function versionLanded(
   callMs = 0,
 ): Promise<true | undefined> {
   for (const [attempt, wait] of LANDED_CHECK_WAITS_MS.entries()) {
-    // Never into the time a delete may still need (`undoRestore`), before the deadline.
-    if (deadline !== undefined && deadline - Date.now() < wait + 2 * callMs) break;
+    // This check, and what `undoRestore` may still need after it, must fit before the deadline.
+    if (deadline !== undefined && deadline - Date.now() < wait + (1 + UNDO_CALLS) * callMs) break;
     if (attempt > 0) await sleep(wait);
     try {
       const { VersionIdsToStages } = await client.send(
@@ -200,20 +200,58 @@ export class PersonStoreNoTimeError extends Error {
   }
 }
 
-/** Whether the secret holds the tombstone a removal leaves, by its description (never its value). */
-async function tombstoned(client: PersonSecretsSender, name: string): Promise<boolean> {
-  try {
-    const { Description } = await client.send(new DescribeSecretCommand({ SecretId: name }));
-    return Description === PERSON_REMOVED_DESCRIPTION;
-  } catch {
-    return false;
+/**
+ * A store restored a removed secret and couldn't put the new token in or schedule the deletion
+ * again, and Secrets Manager didn't say what the secret now holds. It may be the tombstone (no
+ * token) or, for a secret removed before tombstones, the old token: the person should check.
+ */
+export class PersonTokenStateUnknownError extends Error {
+  constructor(name: string, cause: unknown) {
+    super(
+      `Restored ${name} but couldn't store the new token or schedule its deletion again, and ` +
+        "couldn't tell what it holds now. Check your token's state, and remove it if in doubt " +
+        "(lgtmoose auth remove --mine, or the dashboard).",
+      { cause },
+    );
+    this.name = "PersonTokenStateUnknownError";
   }
 }
 
 /**
+ * What the secret holds, by its description (never its value): the tombstone a removal leaves,
+ * something else, or `unknown` when Secrets Manager didn't answer.
+ */
+async function tombstoned(
+  client: PersonSecretsSender,
+  name: string,
+): Promise<"tombstone" | "other" | "unknown"> {
+  try {
+    const { Description } = await client.send(new DescribeSecretCommand({ SecretId: name }));
+    return Description === PERSON_REMOVED_DESCRIPTION ? "tombstone" : "other";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * Calls `undoRestore` may make: DeleteSecret, then, if that fails, a DescribeSecret.
+ */
+const UNDO_CALLS = 2;
+/**
+ * The most calls a store makes from restoring on: restore, update, at least one check whether a
+ * failed update landed, and `undoRestore`'s. A store doesn't restore without time for them all.
+ */
+const RESTORE_PATH_CALLS = 1 + 1 + 1 + UNDO_CALLS;
+/** Before anything: create, then at least the restore and update. */
+const STORE_FIRST_CALLS = 3;
+/** The tombstone, then the delete. */
+const REMOVE_CALLS = 2;
+
+/**
  * The restore may have worked, but the new token didn't land: schedule the deletion again. With
- * tombstones that's tidiness: the restored secret holds no token. If it fails and the secret
- * isn't a tombstone (removed before them), the OLD token may be live: `OldTokenMayBeLiveError`.
+ * tombstones that's tidiness: the restored secret holds no token. If that fails, it depends on
+ * what the secret holds: the tombstone (fine), anything else (removed before tombstones: the OLD
+ * token may be live, `OldTokenMayBeLiveError`), or no answer (`PersonTokenStateUnknownError`).
  */
 async function undoRestore(client: PersonSecretsSender, name: string, cause: unknown) {
   try {
@@ -221,8 +259,11 @@ async function undoRestore(client: PersonSecretsSender, name: string, cause: unk
       new DeleteSecretCommand({ SecretId: name, RecoveryWindowInDays: PERSON_RECOVERY_DAYS }),
     );
   } catch (deleteError) {
-    // Still scheduled (nothing was restored), or a tombstone: no token is live.
-    if (scheduledForDeletion(deleteError) || (await tombstoned(client, name))) return;
+    // Still scheduled: nothing was restored.
+    if (scheduledForDeletion(deleteError)) return;
+    const holds = await tombstoned(client, name);
+    if (holds === "tombstone") return;
+    if (holds === "unknown") throw new PersonTokenStateUnknownError(name, cause);
     throw new OldTokenMayBeLiveError(name, cause);
   }
 }
@@ -296,7 +337,7 @@ export function secretsManagerPersonStore(
         `Claude token of GitHub user ${userId} (${login}), for reviews of their own pull ` +
         "requests. Written by lgtmoose auth claude --mine; read by the credential broker only.";
       // Create, restore and update, at least.
-      if (!timeFor(deadline, 3)) throw new PersonStoreNoTimeError();
+      if (!timeFor(deadline, STORE_FIRST_CALLS)) throw new PersonStoreNoTimeError();
       let outcome: StoreOutcome;
       try {
         await sender.send(
@@ -319,8 +360,8 @@ export function secretsManagerPersonStore(
       // failed after it leaves no token, never the old one. Only a secret removed before
       // tombstones (NIC-1231) brings an old token back, and `undoRestore` deals with that.
       if (outcome === "restored") {
-        // Restore, update, a check whether it landed, and a delete: or nothing is restored.
-        if (!timeFor(deadline, 4)) throw new PersonStoreNoTimeError();
+        // Every call the restore path may make (`RESTORE_PATH_CALLS`), or nothing is restored.
+        if (!timeFor(deadline, RESTORE_PATH_CALLS)) throw new PersonStoreNoTimeError();
         try {
           await sender.send(new RestoreSecretCommand({ SecretId: name }));
         } catch (error) {
@@ -361,7 +402,7 @@ export function secretsManagerPersonStore(
     async remove(userId, { deadline } = {}) {
       const name = SECRET_NAMES.person(userId);
       // The tombstone, then the delete.
-      if (!timeFor(deadline, 2)) throw new PersonStoreNoTimeError();
+      if (!timeFor(deadline, REMOVE_CALLS)) throw new PersonStoreNoTimeError();
       // First overwrite the token with the tombstone, so that restoring the secret (a store
       // within the recovery window) never brings the token back. If that fails, nothing is
       // deleted: the failure is reported, and the token stays as it was.

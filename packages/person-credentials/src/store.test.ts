@@ -382,7 +382,7 @@ describe("removing leaves a tombstone, so a restore never brings a token back", 
       CreateSecretCommand: named("InvalidRequestException", "marked for deletion"),
     });
     const store = secretsManagerPersonStore(client, { callTimeoutMs: 2000 });
-    // Time for three calls, not for the four a restore may need.
+    // Time for the first three calls, not for the five a restore may need.
     await expect(
       store.store(42, "dev", TOKEN, { deadline: Date.now() + 7000 }),
     ).rejects.toBeInstanceOf(PersonStoreNoTimeError);
@@ -403,6 +403,74 @@ describe("removing leaves a tombstone, so a restore never brings a token back", 
       outcome: "updated",
       tagged: false,
     });
+  });
+});
+
+describe("a restore that times out everywhere, against its deadline", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The secret is scheduled for deletion; restoring works; every other call never answers. */
+  function stalled() {
+    const sent: { command: string; at: number }[] = [];
+    const client: PersonSecretsSender = {
+      send(command) {
+        const name = command.constructor.name;
+        sent.push({ command: name, at: Date.now() });
+        if (name === "CreateSecretCommand") {
+          return Promise.reject(named("InvalidRequestException", "marked for deletion"));
+        }
+        if (name === "RestoreSecretCommand") return Promise.resolve({});
+        return new Promise(() => undefined);
+      },
+    };
+    return { client, sent };
+  }
+
+  async function settle(deadlineIn: number) {
+    const { client, sent } = stalled();
+    const store = secretsManagerPersonStore(client, { callTimeoutMs: 2000 });
+    const started = Date.now();
+    const deadline = started + deadlineIn;
+    let settledAt = Infinity;
+    const result = store.store(42, "dev", TOKEN, { deadline }).then(
+      () => "stored",
+      (error: unknown) => {
+        settledAt = Date.now();
+        return error instanceof Error ? error.name : "error";
+      },
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    return { error: await result, settledAt, deadline, sent };
+  }
+
+  it("ends, undo and all, before the deadline, and says the state is unknown", async () => {
+    // Just above the five calls the restore path may need.
+    const { error, settledAt, deadline, sent } = await settle(10_500);
+    expect(sent.map((s) => s.command)).toContain("RestoreSecretCommand");
+    expect(sent.map((s) => s.command)).toContain("DeleteSecretCommand");
+    expect(settledAt).toBeLessThanOrEqual(deadline);
+    // Nothing answered what the secret holds: not "the old token is live".
+    expect(error).toBe("PersonTokenStateUnknownError");
+  });
+
+  it("stops checking whether the update landed while there's still time to undo", async () => {
+    // Enough for a few landed checks, but only if each keeps back the undo's two calls too.
+    const { error, settledAt, deadline } = await settle(12_000);
+    expect(error).toBe("PersonTokenStateUnknownError");
+    expect(settledAt).toBeLessThanOrEqual(deadline);
+  });
+
+  it("doesn't restore at all with time for only four of those calls", async () => {
+    // Enough under the old count (4 calls), whose checks then ran past the deadline.
+    const { error, settledAt, deadline, sent } = await settle(8400);
+    expect(error).toBe("PersonStoreNoTimeError");
+    expect(sent.map((s) => s.command)).toEqual(["CreateSecretCommand"]);
+    expect(settledAt).toBeLessThanOrEqual(deadline);
   });
 });
 

@@ -550,11 +550,18 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
     message: "Paste the Claude Code OAuth token:",
     validate: checkPersonToken,
   });
-  const { outcome, runnerCannotRead } = await personStore(config, flags, deps).store(
+  const { outcome, runnerCannotRead, tagged } = await personStore(config, flags, deps).store(
     me.id,
     me.login,
     token,
   );
+  if (tagged === false) {
+    // Stored all the same: only the login on its tag may be out of date.
+    deps.out(
+      `Warning: your token is stored, but its login tag couldn't be updated to ${me.login}. ` +
+        "Nothing depends on it; storing the token again retries.\n",
+    );
+  }
   const verb = { created: "Stored", updated: "Replaced", restored: "Restored and replaced" }[
     outcome
   ];

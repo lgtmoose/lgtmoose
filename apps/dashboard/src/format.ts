@@ -157,6 +157,9 @@ export function tokenRefusal(status: number, error: string | undefined): string 
       return "Sign out and in again first: this session doesn't know your GitHub user ID.";
     case "store-failed":
       return "The token couldn't be saved or removed just now. Try again in a moment.";
+    case "bad-body":
+      // Too long (the API takes 4 KiB at most), or not something the form sent.
+      return "That doesn't look like a token. Paste only the token line from claude setup-token: it starts with sk-ant-oat.";
     default:
       return `The dashboard API answered ${status}.`;
   }
@@ -248,6 +251,14 @@ export function sameView(
   now: { renders: number; hash: string },
 ): boolean {
   return now.renders === sent.renders + 1 && now.hash === sent.hash;
+}
+
+/**
+ * Whether the form puts a refused paste back in its field: when the API said what was wrong with
+ * it (400), so the person can fix it rather than paste again. Never after it was taken.
+ */
+export function refillAfter(status: number): boolean {
+  return status === 400;
 }
 
 /** The Remove button's confirmation, with the deployment's recovery window. */

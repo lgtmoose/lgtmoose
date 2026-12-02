@@ -21,6 +21,7 @@ import type { DashboardSession, DashboardStore } from "./dashboard-store.js";
 import {
   OldTokenMayBeLiveError,
   PersonStoreNoTimeError,
+  PersonTokenStateUnknownError,
   secretsManagerPersonStore,
   type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
@@ -663,6 +664,25 @@ describe("the token form (NIC-1231)", () => {
       expect(reply.status).toBe(503);
       expect(JSON.parse(reply.body)).toMatchObject({ error: "try-again" });
     }
+  });
+
+  it("asks the person to check when what's stored can't be told, and logs it", async () => {
+    const credentials = fakeCredentials();
+    credentials.fail = new PersonTokenStateUnknownError("lgtmoose/person/202", new Error("boom"));
+    const { deps, logs } = setup({ credentials });
+    const reply = await handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/claude-token", {
+        body: JSON.stringify({ token: TOKEN, confirm: true }),
+      }),
+    );
+    expect(reply.status).toBe(503);
+    const body = JSON.parse(reply.body) as { error: string; reason: string };
+    expect(body.error).toBe("token-state-unknown");
+    expect(body.reason).toContain("remove it if in doubt");
+    expect(logs.map((entry) => entry.message)).toContain(
+      "dashboard claude token: state unknown after a failed store",
+    );
   });
 
   it("tells the person when their old token may be in use again, and logs it findably", async () => {

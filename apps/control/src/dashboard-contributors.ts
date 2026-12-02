@@ -4,6 +4,7 @@ import {
   PERSON_RECOVERY_DAYS,
   OldTokenMayBeLiveError,
   PersonStoreNoTimeError,
+  PersonTokenStateUnknownError,
   PersonTokenError,
   checkPersonToken,
   personalTokenWarning,
@@ -591,6 +592,19 @@ function changeFailed(
     return json(503, {
       error: "try-again",
       reason: "There wasn't time to change your token safely just now. Nothing changed: try again.",
+    });
+  }
+  if (error instanceof PersonTokenStateUnknownError) {
+    // Restored, then neither updated nor deleted again, and Secrets Manager didn't say what it
+    // holds now: no token, or an old one removed before tombstones.
+    deps.log("dashboard claude token: state unknown after a failed store", {
+      userId,
+      error: name,
+    });
+    return json(503, {
+      error: "token-state-unknown",
+      reason:
+        "Your new token wasn't stored, and we couldn't confirm what's stored for you now. Reload the page to check your token's state, and remove it if in doubt.",
     });
   }
   if (error instanceof OldTokenMayBeLiveError) {

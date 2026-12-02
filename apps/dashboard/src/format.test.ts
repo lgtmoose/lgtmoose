@@ -21,6 +21,7 @@ import {
   lastUseLabel,
   NOT_HERE,
   runsOnLabel,
+  refillAfter,
   removeConfirmText,
   sameView,
   tokenChangeMessage,
@@ -339,6 +340,16 @@ describe("the Contributors page (NIC-1231)", () => {
     const dir = fileURLToPath(new URL(".", import.meta.url));
     const app = await readFile(join(dir, "app.ts"), "utf8");
     expect(app).toMatch(/if \(sameView\(sent, \{ renders, hash: window\.location\.hash \}\)\) \{/);
+    // Captured before the POST goes out: navigating while it's pending runs another render, so
+    // `sameView` says no when the answer comes.
+    const sentAt = app.indexOf("const sent = { renders, hash: window.location.hash };");
+    const postAt = app.indexOf("await post(path, payload)");
+    expect(sentAt).toBeGreaterThan(0);
+    expect(sentAt).toBeLessThan(postAt);
+    const navigatedDuringPost = { renders: 4 + 1, hash: "#/usage" };
+    expect(
+      sameView({ renders: 4, hash: "#/contributors" }, { ...navigatedDuringPost, renders: 7 }),
+    ).toBe(false);
   });
 
   it("confirms a removal with the deployment's recovery window, not a fixed one", async () => {
@@ -378,6 +389,18 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(tokenRefusal(400, "not-a-claude-token")).toContain("sk-ant-oat");
     expect(tokenRefusal(409, "sign-in-again")).toContain("Sign out and in again");
     expect(tokenRefusal(500, undefined)).toBe("The dashboard API answered 500.");
+    // A body the API couldn't take (too long, say) gets words of its own.
+    expect(tokenRefusal(400, "bad-body")).toBe(
+      "That doesn't look like a token. Paste only the token line from claude setup-token: it starts with sk-ant-oat.",
+    );
+  });
+
+  it("puts a refused paste back to fix, and nothing back once taken or failed", async () => {
+    expect(refillAfter(400)).toBe(true);
+    for (const status of [200, 409, 500, 502, 503]) expect(refillAfter(status)).toBe(false);
+    const dir = fileURLToPath(new URL(".", import.meta.url));
+    const app = await readFile(join(dir, "app.ts"), "utf8");
+    expect(app).toContain('if (action === "store" && refillAfter(code)');
   });
 });
 

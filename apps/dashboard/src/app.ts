@@ -20,6 +20,7 @@ import {
   lastUseLabel,
   NOT_HERE,
   runsOnLabel,
+  refillAfter,
   removeConfirmText,
   sameView,
   tokenChangeMessage,
@@ -1266,9 +1267,11 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
   ): Promise<void> => {
     for (const control of controls) control.disabled = true;
     try {
+      // Where the person is as the change goes out: a navigation while it's pending renders
+      // another page, and the message isn't shown there.
+      const sent = { renders, hash: window.location.hash };
       const { status: code, body } = await post(path, payload);
       if (code === 200) {
-        const sent = { renders, hash: window.location.hash };
         await render();
         // What the API said it did, only if the person is still where they sent it from: no other
         // render ran meanwhile (a navigation away and back), and the page is the same.
@@ -1276,6 +1279,10 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
           main().prepend(el("p", { role: "status" }, tokenChangeMessage(action, body)));
         }
         return undefined;
+      }
+      // A refused paste goes back in the field, to fix rather than paste again.
+      if (action === "store" && refillAfter(code) && typeof payload.token === "string") {
+        input.value = payload.token;
       }
       // The API's reason for a refused token never quotes it (NIC-1230's checkPersonToken).
       const reason = typeof body.reason === "string" ? body.reason : undefined;
