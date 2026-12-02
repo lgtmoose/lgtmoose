@@ -1422,7 +1422,14 @@ export async function guidelineFiles(
       paths.push(clean);
       continue;
     }
-    if (listings >= MAX_GUIDELINE_LISTINGS) continue;
+    if (listings >= MAX_GUIDELINE_LISTINGS) {
+      log("bootstrap convention glob skipped", {
+        repo,
+        glob: clean.slice(0, 200),
+        reason: "listing-cap",
+      });
+      continue;
+    }
     listings += 1;
     try {
       const listed = await github.files(repo, directory);
@@ -1933,11 +1940,25 @@ export type Ungrounded = "too short" | "polarity" | "words";
 /**
  * A leading "No,", "No:", "No!", "No -" or a "No" on its own: the sentence rebuts the comment
  * it answers. "No component imports…" and "No need to…" use "no" as a word of the sentence, which
- * then negates it. An opener that turns down what it answers, whatever follows it, rebuts too:
- * "Disagree with…", "Declining:", "Wontfix", "Rejected", "I'd keep the loop…", "Keeping…".
+ * then negates it.
  */
 const REBUTTAL =
-  /^(?:(?:no|nope|nah|nay|intentional|by design|false positive|not a bug)(?:\s*[,.:;!]+|\s+[-–—]+|\s*\p{Extended_Pictographic}+|\s*$)|(?:intentional|intentionally|by design)(?=\s+(?:because|since|as)\b)|(?:(?:I|we)\s+)?(?:disagree[ds]?|declin(?:ed|ing)|wont-?fix|won't fix|will not fix|rejected|rejecting)\b|(?:I'd|I would|we'd|we would|we'll|we will|I'll|I will)\s+keep\b|keeping\b)[\s,.:;!–—-]*/iu;
+  /^(?:(?:no|nope|nah|nay|intentional|by design|false positive|not a bug)(?:\s*[,.:;!]+|\s+[-–—]+|\s*\p{Extended_Pictographic}+|\s*$)|(?:intentional|intentionally|by design)(?=\s+(?:because|since|as)\b))\s*/iu;
+
+/**
+ * An opener that turns down what the comment answers, read only in the comment's first sentence
+ * (`sentences`):
+ *
+ * - "Disagree", "I disagree", "Wontfix", "Won't fix", "Will not fix", "I'd keep", "We'll keep"
+ *   and the like, followed by anything: "Disagree with batching…", "I'd keep the loop…";
+ * - "Keeping", "Rejected", "Rejecting", "Declined" and "Declining" only before punctuation, alone
+ *   or with "it", "this", "that" or "as is" ("Declined,", "Rejected:", "Keeping it."), and
+ *   "Keeping" before what it keeps and a comma, colon or dash ("Keeping the loop:"). Before a
+ *   word they're a gerund or participle ("Keeping migrations idempotent…", "Rejected promises
+ *   reach…", "Declined charges are logged…"), which rebuts nothing.
+ */
+const FIRST_REBUTTAL =
+  /^(?:(?:(?:I|we)\s+)?(?:disagree[ds]?|wont-?fix|won't fix|will not fix)\b|(?:I'd|I would|we'd|we would|we'll|we will|I'll|I will)\s+keep\b|(?:keeping|rejected|rejecting|declined|declining)(?:\s+(?:it|this|that|as is))?(?:\s*[,.:;!]+|\s+[-–—]+|\s*$)|keeping\s+(?:the|this|that|our)\s+[^\s,.:;!]+(?:\s*[,:;!]+|\s+[-–—]+))[\s,.:;!–—-]*/iu;
 
 /** A token a contrast may reject: a word, or an operator such as `??`, `||`, `?.`, `!==`. */
 const CONTRAST_TOKEN = String.raw`(?:[^\s,.;:!?]+|[?!=&|<>.+*/%^~-]{1,3})`;
@@ -1985,13 +2006,16 @@ interface WriterSentence {
 function sentences(text: string): WriterSentence[] {
   const out: WriterSentence[] = [];
   let carried = false;
+  let first = true;
   for (const sentence of normalizeQuotes(text)
     .replace(ANY_MENTION, " ")
     .replace(/`[^`\n]*`/g, (span) => span.replace(/[.!?]/g, " "))
     .split(SENTENCE_END)
     .map((part) => part.trim())
     .filter((part) => part !== "")) {
-    const rest = sentence.replace(REBUTTAL, "");
+    const opened = first ? sentence.replace(FIRST_REBUTTAL, "") : sentence;
+    first = false;
+    const rest = opened.replace(REBUTTAL, "");
     if (rest.trim() === "") {
       carried = true;
       continue;
@@ -2018,17 +2042,29 @@ const DEFERRAL =
 
 /**
  * A deferral to a ticket: "tracked in", "tracking in", "opened", "filed" or "see ticket", then an
- * issue number (#123), any URL (a GitHub issue, Linear, Jira), or a ticket key such as ENG-512.
- * The key is matched in capitals only, so "filed sha-256 hashes" isn't one.
+ * issue number (#123), any URL (a GitHub issue, Linear, Jira), or a ticket key (`TICKET_KEY`).
  */
-const DEFERRAL_TICKET = /\b(?:tracked in|tracking in|opened|filed|see ticket)\s+(\S+)/gi;
-const TICKET = /^(?:#\d+|https?:\/\/\S+|[A-Z][A-Z0-9]+-\d+)\b/;
+const DEFERRAL_TICKET = /\b(?:tracked in|tracking in|opened|filed|see ticket)\s+(\S+(?:\s+\S+)?)/gi;
+const TICKET_REF = /^(?:#\d+|https?:\/\/\S+)/;
+
+/**
+ * A ticket key such as ENG-512, in capitals only ("filed sha-256 hashes" isn't one), standing
+ * alone: not joined to more of a word or another "-" (CVE-2024-1234), and not before a lowercase
+ * word other than a function word, since "SLO-99 dashboards" names a thing, not a ticket ("filed
+ * ABC-12 for this" is one). Not a standard's or an encoding's name (UTF-8, SHA-256, ISO-8601,
+ * RFC-9110, UTC-0) either.
+ */
+const TICKET_KEY =
+  /^(?!(?:UTF|UCS|SHA|MD|ISO|RFC|CVE|CWE|HTTP|TLS|SSL|UTC|GMT|IPV|X)-)[A-Z][A-Z0-9]+-\d+(?![\w-])(?=[^\s\w]*(?:$|\s+(?:$|[^a-z]|(?:for|to|in|on|at|and|or|so|since|because|as|which|that|with|until|when|by|but|if|now|later|instead|first|soon|today)\b)))/;
 
 /** Whether a writer's comment puts off what was asked (`DEFERRAL`, `DEFERRAL_TICKET`). */
 function defers(text: string): boolean {
   const normalized = normalizeQuotes(text);
   if (DEFERRAL.test(normalized)) return true;
-  return [...normalized.matchAll(DEFERRAL_TICKET)].some((match) => TICKET.test(match[1] ?? ""));
+  return [...normalized.matchAll(DEFERRAL_TICKET)].some((match) => {
+    const next = match[1] ?? "";
+    return TICKET_REF.test(next) || TICKET_KEY.test(next);
+  });
 }
 
 /** A cited writer comment's polarity, from its sentences: does any negate, rebut or contrast. */

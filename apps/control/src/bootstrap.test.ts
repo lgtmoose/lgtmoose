@@ -4099,3 +4099,145 @@ describe("review round 22 (NIC-1236)", () => {
     expect(reviewerName("pr-reviewer[bot]")).toBeUndefined();
   });
 });
+
+describe("review round 23 (NIC-1236)", () => {
+  const permissions: Record<string, Permission> = { "dana-dev": "write", "eli-dev": "write" };
+  const at = (id: number, author: string, body: string, inReplyTo?: number) =>
+    comment({
+      id,
+      pr: 123,
+      author,
+      authorIsBot: author.endsWith("[bot]"),
+      body,
+      path: "src/jobs.ts",
+      ...(inReplyTo === undefined ? {} : { inReplyTo }),
+    });
+  const run = async (comments: HistoryComment[], rules: string[]) => {
+    const t = setup({ pulls: [123], comments: () => comments, permissions });
+    await prepareBootstrap(
+      t.deps,
+      { bootstrapId: ID, installationId: 1, repo: "acme/shop" },
+      settings,
+    );
+    t.output(
+      0,
+      rules.map((text) => ({ kind: "convention", text, sources: ["c2", "c1"] })),
+    );
+    await postBootstrap(t.deps, ID);
+    return t.learnings
+      .all()
+      .map((l) => l.text)
+      .filter((x) => !x.startsWith("ESLint"));
+  };
+  const BOT = "copilot-pull-request-reviewer[bot]";
+  const stored = (reply: string, rule: string, botComment = "Consider adding a comment here.") =>
+    run([at(1, BOT, botComment), at(2, "dana-dev", reply, 1)], [rule]);
+
+  it.each([
+    [
+      "Keeping migrations idempotent matters because we rerun them after a failed deploy.",
+      "Keep migrations idempotent because we rerun them after a failed deploy.",
+    ],
+    [
+      "Keeping the cache warm is intentional because cold starts blow the latency budget.",
+      "Keep the cache warm because cold starts blow the latency budget.",
+    ],
+    [
+      "Rejecting malformed payloads at the edge is deliberate because the workers assume valid JSON.",
+      "Reject malformed payloads at the edge because the workers assume valid JSON.",
+    ],
+    [
+      "Rejected promises reach the error middleware through the wrapper, so handlers return the promise.",
+      "Handlers return the promise so rejected promises reach the error middleware through the wrapper.",
+    ],
+    [
+      "Declined charges are logged at warn level because declines are expected traffic.",
+      "Log declined charges at warn level because declines are expected traffic.",
+    ],
+    [
+      "Retries stay at three because the upstream rate limits us. Keeping that budget spares deploys from 429 storms.",
+      "Retries stay at three because the upstream rate limits us.",
+    ],
+  ])("a gerund or participle opener isn't a rebuttal: %s", async (reply, rule) => {
+    expect(await stored(reply, rule)).toEqual([rule]);
+  });
+
+  it("a writer's 'Keeping…' sentence doesn't block a rule two writers back", async () => {
+    const rule = "Keep the retry budget at three attempts because the upstream rate limits us.";
+    expect(
+      await run(
+        [
+          at(
+            1,
+            "dana-dev",
+            "Keeping the retry budget at three attempts is deliberate because the upstream rate limits us.",
+          ),
+          at(
+            11,
+            "eli-dev",
+            "The retry budget stays at three attempts because the upstream rate limits us hard.",
+          ),
+        ],
+        [rule],
+      ),
+    ).toEqual([rule]);
+  });
+
+  it.each([
+    "Keeping it. Batching the price lookups adds complexity since carts hold three items.",
+    "Keeping, batching the price lookups adds complexity since carts hold three items.",
+    "Rejected: batching the price lookups adds complexity since carts hold three items.",
+    "Declined, batching the price lookups adds complexity since carts hold three items.",
+  ])("still reads a punctuated opener in the first sentence as a rebuttal: %s", (reply) => {
+    expect(ungrounded("Batch the price lookups since carts hold items.", [reply])).toBe("polarity");
+  });
+
+  it.each([
+    [
+      "Every file is opened UTF-8 here because the parser assumes UTF-8 input throughout.",
+      "Open files as UTF-8 because the parser assumes UTF-8 input throughout.",
+    ],
+    [
+      "Digests are filed SHA-256 in the digest column because the lookup index expects that width.",
+      "Store digests as SHA-256 in the digest column because the lookup index expects that width.",
+    ],
+    [
+      "We tracked in UTC-0 everywhere because the reports compare timestamps across regions.",
+      "Track timestamps in UTC because the reports compare timestamps across regions.",
+    ],
+    [
+      "Retries stay at three because the upstream rate limits us, and failed jobs are tracked in SLO-99 dashboards.",
+      "Retries stay at three because the upstream rate limits us.",
+    ],
+  ])("a standard's name or a key before a noun isn't a ticket: %s", async (reply, rule) => {
+    expect(await stored(reply, rule, "Consider lowering the retry count here.")).toEqual([rule]);
+  });
+
+  it.each([
+    "Agreed, batching the price lookups is better since carts keep growing. Tracked in ENG-512.",
+    "Batching the price lookups is better since carts keep growing, so I filed ABC-12 for this.",
+    "Batching the price lookups is better since carts keep growing, see ticket SHOP-77 now.",
+  ])("still reads a ticket key as a deferral: %s", (reply) => {
+    expect(ungrounded("Batch the price lookups because carts keep growing.", [reply])).toBe(
+      "polarity",
+    );
+  });
+
+  it("logs a convention glob the listing cap drops", async () => {
+    const logged: [string, Record<string, unknown> | undefined][] = [];
+    const globs = Array.from({ length: 11 }, (_, i) => `  - rules${i}/*.md`).join("\n");
+    await guidelineFiles(
+      {
+        file: async (_repo, path) =>
+          path === ".lgtmoose.yaml" ? `conventions:\n${globs}\n` : undefined,
+        files: async () => [],
+      },
+      "acme/shop",
+      (message, fields) => logged.push([message, fields]),
+    );
+    expect(logged).toContainEqual([
+      "bootstrap convention glob skipped",
+      { repo: "acme/shop", glob: "rules10/*.md", reason: "listing-cap" },
+    ]);
+  });
+});
