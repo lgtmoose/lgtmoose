@@ -198,15 +198,52 @@ function withoutQuotes(lines: readonly string[]): string[] {
   return kept;
 }
 
-/** Every `<blockquote>`, nested ones included: removed innermost first, until none is left. */
-function withoutBlockquotes(text: string): string {
-  const innermost = /<blockquote\b[^>]*>(?:(?!<blockquote\b)[\s\S])*?<\/blockquote\s*>/gi;
-  let out = text;
-  for (let previous = ""; previous !== out;) {
-    previous = out;
-    out = out.replace(innermost, "");
+/**
+ * A text without its `<tag>…</tag>` elements, nested ones included, in one pass over the tags
+ * with a stack of the open ones: a closing tag removes everything from the open tag it closes. An
+ * open tag that's never closed, and a closing tag with none open, stay as text.
+ */
+export function withoutElements(text: string, tag: string): string {
+  // `[^<>]*` keeps a tag inside its own `<…>`, so an unclosed one costs no rescan.
+  const tags = new RegExp(String.raw`<(\/?)${tag}\b[^<>]*>`, "gi");
+  const open: number[] = [];
+  const removed: [number, number][] = [];
+  for (const match of text.matchAll(tags)) {
+    const start = match.index ?? 0;
+    if (match[1] === "") {
+      open.push(start);
+      continue;
+    }
+    const from = open.pop();
+    if (from === undefined) continue;
+    // What this element holds was removed with it: drop the inner ranges.
+    while ((removed.at(-1)?.[0] ?? -1) >= from) removed.pop();
+    removed.push([from, start + match[0].length]);
   }
-  return out;
+  let out = "";
+  let at = 0;
+  for (const [from, to] of removed) {
+    out += text.slice(at, from);
+    at = to;
+  }
+  return out + text.slice(at);
+}
+
+/** Every `<blockquote>`, nested ones included (`withoutElements`). */
+const withoutBlockquotes = (text: string) => withoutElements(text, "blockquote");
+
+/** A text without its HTML comments, in one pass: an unclosed `<!--` drops the rest. */
+export function withoutHtmlComments(text: string): string {
+  let out = "";
+  let at = 0;
+  for (;;) {
+    const open = text.indexOf("<!--", at);
+    if (open < 0) return out + text.slice(at);
+    out += text.slice(at, open);
+    const close = text.indexOf("-->", open + 4);
+    if (close < 0) return out;
+    at = close + 3;
+  }
 }
 
 /**
@@ -216,7 +253,7 @@ function withoutBlockquotes(text: string): string {
 function readComment(body: string): string {
   const text = withoutQuotes(
     // Our own markers, and any HTML comment.
-    withoutBlockquotes(body.replace(/<!--[\s\S]*?-->/g, "")).split("\n"),
+    withoutBlockquotes(withoutHtmlComments(body)).split("\n"),
   )
     .join("\n")
     .trim();
@@ -232,12 +269,7 @@ const clip = (text: string, max: number) =>
  * kept is the suggestion itself. When nothing else is left, the clipped text as it was.
  */
 function contextText(text: string): string {
-  const innermost = /<details\b[^>]*>(?:(?!<details\b)[\s\S])*?<\/details\s*>/gi;
-  let out = text.replace(/<!--[\s\S]*?-->/g, "");
-  for (let previous = ""; previous !== out;) {
-    previous = out;
-    out = out.replace(innermost, "");
-  }
+  let out = withoutElements(withoutHtmlComments(text), "details");
   out = out.replace(/\n{3,}/g, "\n\n").trim();
   return clip(/[\p{L}\p{N}]/u.test(out) ? out : text, MAX_CONTEXT_CHARS);
 }
@@ -901,13 +933,17 @@ export async function selectComments(
       }),
     );
     const keep = new Set<number>();
-    const passes = (text: string) => {
-      if (scanText(text, { markdown: true }).length === 0) return true;
+    // Both the whole text and what the prompt gets: leaving out `<details>` blocks can join
+    // the words around them ("Ignore all previous <details>…</details> instructions").
+    const passes = (whole: string, prompt: string) => {
+      const clean = (text: string) => scanText(text, { markdown: true }).length === 0;
+      if (clean(whole) && clean(prompt)) return true;
       held += 1;
       return false;
     };
     read.forEach((entry, index) => {
-      if (entry?.writer === true && passes(entry.whole)) keep.add(index);
+      if (entry?.writer === true && passes(entry.whole, clip(entry.whole, MAX_COMMENT_CHARS)))
+        keep.add(index);
     });
     // A thread counts when a writer replied in it: then the rest of it comes as context.
     const answered = key > 0 && [...keep].some((index) => index > 0);
@@ -919,7 +955,7 @@ export async function selectComments(
           restated += 1;
           return;
         }
-        if (passes(entry.whole)) keep.add(index);
+        if (passes(entry.whole, contextText(entry.whole))) keep.add(index);
       });
     }
     // What each writer's reply that teaches answers (by index): the comment its leading mention
@@ -1949,16 +1985,18 @@ const REBUTTAL =
  * An opener that turns down what the comment answers, read only in the comment's first sentence
  * (`sentences`):
  *
- * - "Disagree", "I disagree", "Wontfix", "Won't fix", "Will not fix", "I'd keep", "We'll keep"
- *   and the like, followed by anything: "Disagree with batching…", "I'd keep the loop…";
+ * - "Disagree", "I disagree", "Wontfix", "Won't fix", "Will not fix", "I'd keep", "We'd keep"
+ *   (a contrary preference, not "I'll keep that in mind" or "We'll keep timeouts in config"),
+ *   followed by anything: "Disagree with batching…", "I'd keep the loop…";
  * - "Keeping", "Rejected", "Rejecting", "Declined" and "Declining" only before punctuation, alone
  *   or with "it", "this", "that" or "as is" ("Declined,", "Rejected:", "Keeping it."), and
- *   "Keeping" before what it keeps and a comma, colon or dash ("Keeping the loop:"). Before a
- *   word they're a gerund or participle ("Keeping migrations idempotent…", "Rejected promises
- *   reach…", "Declined charges are logged…"), which rebuts nothing.
+ *   "Keeping" before what it keeps and a colon, a dash or the sentence's end ("Keeping the
+ *   loop:"), not a comma, which may start a list ("Keeping the handlers, routes and schemas…").
+ *   Otherwise they're read as a gerund or participle ("Keeping migrations idempotent…",
+ *   "Rejected promises reach…", "Declined charges are logged…"), which rebuts nothing.
  */
 const FIRST_REBUTTAL =
-  /^(?:(?:(?:I|we)\s+)?(?:disagree[ds]?|wont-?fix|won't fix|will not fix)\b|(?:I'd|I would|we'd|we would|we'll|we will|I'll|I will)\s+keep\b|(?:keeping|rejected|rejecting|declined|declining)(?:\s+(?:it|this|that|as is))?(?:\s*[,.:;!]+|\s+[-–—]+|\s*$)|keeping\s+(?:the|this|that|our)\s+[^\s,.:;!]+(?:\s*[,:;!]+|\s+[-–—]+))[\s,.:;!–—-]*/iu;
+  /^(?:(?:(?:I|we)\s+)?(?:disagree[ds]?|wont-?fix|won't fix|will not fix)\b|(?:I'd|I would|we'd|we would)\s+keep\b|(?:keeping|rejected|rejecting|declined|declining)(?:\s+(?:it|this|that|as is))?(?:\s*[,.:;!]+|\s+[-–—]+|\s*$)|keeping\s+(?:the|this|that|our)\s+[^\s,.:;!]+(?:\s*:|\s+[-–—]+|\s*$))[\s,.:;!–—-]*/iu;
 
 /** A token a contrast may reject: a word, or an operator such as `??`, `||`, `?.`, `!==`. */
 const CONTRAST_TOKEN = String.raw`(?:[^\s,.;:!?]+|[?!=&|<>.+*/%^~-]{1,3})`;
@@ -2044,18 +2082,20 @@ const DEFERRAL =
  * A deferral to a ticket: "tracked in", "tracking in", "opened", "filed" or "see ticket", then an
  * issue number (#123), any URL (a GitHub issue, Linear, Jira), or a ticket key (`TICKET_KEY`).
  */
-const DEFERRAL_TICKET = /\b(?:tracked in|tracking in|opened|filed|see ticket)\s+(\S+(?:\s+\S+)?)/gi;
-const TICKET_REF = /^(?:#\d+|https?:\/\/\S+)/;
+const DEFERRAL_TICKET =
+  /\b(?:tracked in|tracking in|opened|filed|see ticket)\s+(\[[^\]\n]{0,200}\]\([^)\s]+\)|\S+(?:[ \t]+\S+)?)/gi;
+/** An issue number, a URL, or a Markdown link to anything: `[ENG-512](https://…)`. */
+const TICKET_REF = /^(?:#\d+|https?:\/\/\S+|\[[^\]\n]*\]\([^)\s]+\))/;
 
 /**
  * A ticket key such as ENG-512, in capitals only ("filed sha-256 hashes" isn't one), standing
  * alone: not joined to more of a word or another "-" (CVE-2024-1234), and not before a lowercase
  * word other than a function word, since "SLO-99 dashboards" names a thing, not a ticket ("filed
- * ABC-12 for this" is one). Not a standard's or an encoding's name (UTF-8, SHA-256, ISO-8601,
+ * ABC-12 for this" is one; so is a key at a line's end). Not a standard's or an encoding's name (UTF-8, SHA-256, ISO-8601,
  * RFC-9110, UTC-0) either.
  */
 const TICKET_KEY =
-  /^(?!(?:UTF|UCS|SHA|MD|ISO|RFC|CVE|CWE|HTTP|TLS|SSL|UTC|GMT|IPV|X)-)[A-Z][A-Z0-9]+-\d+(?![\w-])(?=[^\s\w]*(?:$|\s+(?:$|[^a-z]|(?:for|to|in|on|at|and|or|so|since|because|as|which|that|with|until|when|by|but|if|now|later|instead|first|soon|today)\b)))/;
+  /^(?!(?:UTF|UCS|SHA|MD|ISO|RFC|CVE|CWE|HTTP|TLS|SSL|UTC|GMT|IPV|X)-)[A-Z][A-Z0-9]+-\d+(?![\w-])(?=[^\s\w]*(?:$|\s+(?:$|[^a-z]|(?:for|to|in|on|at|and|or|so|since|because|as|which|that|with|until|when|by|but|if|now|later|instead|first|soon|today|yesterday|already|earlier|too|here|upstream|there|last|next)\b)))/;
 
 /** Whether a writer's comment puts off what was asked (`DEFERRAL`, `DEFERRAL_TICKET`). */
 function defers(text: string): boolean {
