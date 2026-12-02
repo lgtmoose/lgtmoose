@@ -39,6 +39,11 @@ export const DESCRIBE_CALL_MS = 5000;
  * remove, that there is one). For this long after either, such an answer isn't kept.
  */
 export const DESCRIBE_SETTLE_MS = 60_000;
+/**
+ * How much earlier than the store began a stored date may be and still be the new token's: the
+ * clocks of this process and Secrets Manager can differ by this much.
+ */
+export const DESCRIBE_CLOCK_SKEW_MS = 5000;
 
 /** A lookup that didn't start, or didn't answer, by its page's deadline. */
 export const LATE: unique symbol = Symbol("late");
@@ -133,14 +138,32 @@ export function tokenDescriber(
   const callTimeoutMs = options.callTimeoutMs ?? DESCRIBE_CALL_MS;
   const settleMs = options.settleMs ?? DESCRIBE_SETTLE_MS;
   const gate = permits(options.permits ?? DESCRIBE_PERMITS, { now, timer });
-  // When each person's token was last stored, or removed: what the next answers should agree with.
-  const lastChange = new Map<number, { at: number; stored: boolean }>();
-  // Whether to keep `info` for this person: not an answer that contradicts a change just made,
-  // which may only be Secrets Manager not having caught up yet.
-  const keepable = (userId: number, info: PersonCredentialInfo | undefined) => {
+  // When each person's token was last stored, or removed (and when that began): what the next
+  // answers should agree with.
+  const lastChange = new Map<number, { at: number; began: number; stored: boolean }>();
+  // What to make of `info` for this person. An answer that contradicts a change just made may
+  // only be Secrets Manager not having caught up yet: it's neither kept nor shown, and the page
+  // gets what the change did instead. That includes, after a store, a date from before the store
+  // began: the replaced token's, which may say it expired.
+  const settled = (
+    userId: number,
+    info: PersonCredentialInfo | undefined,
+  ): { keep: boolean; answer: PersonCredentialInfo | undefined } => {
     const change = lastChange.get(userId);
-    if (change === undefined || now() - change.at >= settleMs) return true;
-    return change.stored === (info !== undefined);
+    if (change === undefined || now() - change.at >= settleMs) return { keep: true, answer: info };
+    if (!change.stored) {
+      return info === undefined ? { keep: true, answer: info } : { keep: false, answer: undefined };
+    }
+    if (info === undefined) {
+      return { keep: false, answer: { storedAt: undefined, login: undefined } };
+    }
+    if (
+      info.storedAt !== undefined &&
+      info.storedAt.getTime() < change.began - DESCRIBE_CLOCK_SKEW_MS
+    ) {
+      return { keep: false, answer: { storedAt: undefined, login: info.login } };
+    }
+    return { keep: true, answer: info };
   };
   const kept = new Map<number, { at: number; info: PersonCredentialInfo | undefined }>();
   const running = new Map<
@@ -199,16 +222,11 @@ export function tokenDescriber(
                 ? undefined
                 : { storedAt: described.storedAt, login: described.login };
             // Not kept if the token was stored or removed while it ran, nor if it says the
-            // opposite of a change just made.
-            if (!keepable(userId, info)) {
-              // Secrets Manager hasn't caught up with a change just made: say what that change
-              // did, not what it still shows. Stored, with no date known yet; or none.
-              return lastChange.get(userId)?.stored === true
-                ? { storedAt: undefined, login: undefined }
-                : undefined;
-            }
-            if (generation(userId) === started) kept.set(userId, { at: now(), info });
-            return info;
+            // opposite of a change just made: then the page gets what that change did, not
+            // what Secrets Manager still shows (stored, with no date known yet; or none).
+            const { keep, answer } = settled(userId, info);
+            if (keep && generation(userId) === started) kept.set(userId, { at: now(), info });
+            return answer;
           } finally {
             finish();
           }
@@ -223,20 +241,22 @@ export function tokenDescriber(
       return call;
     },
     async store(userId, login, token, options) {
+      const began = now();
       changed(userId);
       try {
         const result = await store.store(userId, login, token, options);
-        lastChange.set(userId, { at: now(), stored: true });
+        lastChange.set(userId, { at: now(), began, stored: true });
         return result;
       } finally {
         changed(userId);
       }
     },
     async remove(userId, options) {
+      const began = now();
       changed(userId);
       try {
         const result = await store.remove(userId, options);
-        lastChange.set(userId, { at: now(), stored: false });
+        lastChange.set(userId, { at: now(), began, stored: false });
         return result;
       } finally {
         changed(userId);

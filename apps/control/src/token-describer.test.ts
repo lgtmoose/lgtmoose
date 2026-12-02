@@ -222,10 +222,13 @@ function steppedStore() {
   const pending: Record<string, (() => void)[]> = { store: [], remove: [], describe: [] };
   const wait = (kind: string) => new Promise<void>((resolve) => pending[kind]?.push(resolve));
   let calls = 0;
+  // When the token was stored: by Secrets Manager's clock, at the store.
+  let storedAt = STORED;
   const store: PersonCredentialStore = {
     async store() {
       await wait("store");
       hasToken = true;
+      storedAt = new Date();
       return { outcome: "created" as const };
     },
     async remove() {
@@ -236,8 +239,9 @@ function steppedStore() {
     async describe(userId) {
       calls += 1;
       const read = hasToken;
+      const at = storedAt;
       await wait("describe");
-      return read ? { storedAt: STORED, login: `user${userId}` } : undefined;
+      return read ? { storedAt: at, login: `user${userId}` } : undefined;
     },
   };
   // Let every await that can run, run: before releasing (so what's waiting is queued), and after.
@@ -250,6 +254,7 @@ function steppedStore() {
     store,
     release,
     calls: () => calls,
+    storedAt: () => storedAt,
     setToken: (value: boolean) => {
       hasToken = value;
     },
@@ -280,7 +285,7 @@ describe("token lookups across a store or remove", () => {
       // Not kept: the next lookup asks again, and sees the new state.
       const next = describer.describe(1, later);
       await s.release("describe");
-      const after = change === "store" ? { storedAt: STORED, login: "user1" } : undefined;
+      const after = change === "store" ? { storedAt: s.storedAt(), login: "user1" } : undefined;
       expect(await next).toEqual(after);
       expect(s.calls()).toBe(2);
     });
@@ -316,9 +321,11 @@ describe("token lookups across a store or remove", () => {
     let lagging = 0;
     let hasToken = false;
     let calls = 0;
+    let storedAt = STORED;
     const store: PersonCredentialStore = {
       async store() {
         hasToken = true;
+        storedAt = new Date();
         // Secrets Manager hasn't caught up: the next lookup still says there's none.
         lagging = 1;
         return { outcome: "created" as const };
@@ -332,7 +339,7 @@ describe("token lookups across a store or remove", () => {
         calls += 1;
         const seen = lagging > 0 ? !hasToken : hasToken;
         lagging = Math.max(0, lagging - 1);
-        return seen ? { storedAt: STORED, login: `user${userId}` } : undefined;
+        return seen ? { storedAt, login: `user${userId}` } : undefined;
       },
     };
     const describer = tokenDescriber(store);
@@ -341,7 +348,7 @@ describe("token lookups across a store or remove", () => {
     // (It says what the store did, stored with no date yet, rather than the lagging "none".)
     expect(await describer.describe(1, later)).toEqual({ storedAt: undefined, login: undefined });
     // ...so the next page load asks again, and shows the token.
-    expect(await describer.describe(1, later)).toEqual({ storedAt: STORED, login: "user1" });
+    expect(await describer.describe(1, later)).toEqual({ storedAt, login: "user1" });
     expect(calls).toBe(2);
     // An answer that agrees is kept as usual.
     await describer.describe(1, later);
@@ -351,6 +358,36 @@ describe("token lookups across a store or remove", () => {
     expect(await describer.describe(1, later)).toBeUndefined();
     expect(await describer.describe(1, later)).toBeUndefined();
     expect(calls).toBe(4);
+  });
+
+  it("shows no date, and keeps nothing, while a replaced token's old date still shows", async () => {
+    // Replaced, but DescribeSecret still gives the old version's date for a while.
+    const old = new Date(Date.now() - 400 * 24 * 3600 * 1000);
+    let storedAt = old;
+    let lagging = false;
+    let calls = 0;
+    const store: PersonCredentialStore = {
+      async store() {
+        lagging = true;
+        return { outcome: "updated" as const };
+      },
+      remove: async () => ({ status: "removed" as const }),
+      async describe() {
+        calls += 1;
+        return { storedAt: lagging ? old : storedAt, login: "user1" };
+      },
+    };
+    const describer = tokenDescriber(store);
+    await describer.store(1, "user1", TOKEN);
+    expect(await describer.describe(1, later)).toEqual({ storedAt: undefined, login: "user1" });
+    expect(await describer.describe(1, later)).toEqual({ storedAt: undefined, login: "user1" });
+    expect(calls).toBe(2);
+    // Caught up: the new date (within the clock skew of the store's start), and kept.
+    lagging = false;
+    storedAt = new Date(Date.now() - 3000);
+    expect(await describer.describe(1, later)).toEqual({ storedAt, login: "user1" });
+    await describer.describe(1, later);
+    expect(calls).toBe(3);
   });
 
   it("keeps an answer a while per person, only what the page reads, and never a failure", async () => {

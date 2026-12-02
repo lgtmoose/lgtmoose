@@ -234,12 +234,21 @@ export function tokenChangeMessage(
   }
   if (reply.status === "already-removed") return "Your token was already removed.";
   if (reply.status === "missing") return "You had no token stored.";
-  // The token itself is gone (overwritten before the deletion was scheduled); only its secret
-  // waits out the recovery window, which a new token reuses.
+  // The token was overwritten, so LGTMoose no longer uses it. Its secret, earlier versions and
+  // all, is only deleted after the recovery window, or not yet scheduled for deletion at all.
+  if (reply.scheduled === false) {
+    return `LGTMoose no longer uses your token, but its secret couldn't be scheduled for deletion. Remove it again with ${CLI_REMOVE} to schedule it. ${REVOKE_ADVICE}`;
+  }
   return typeof reply.recoverableUntil === "string"
-    ? `Your token is removed. Until ${when(reply.recoverableUntil)}, storing a new token reuses the same secret.`
-    : "Your token is removed.";
+    ? `LGTMoose no longer uses your token. Its secret, including earlier versions, is deleted on ${when(reply.recoverableUntil)}; storing a new token before then reuses it. ${REVOKE_ADVICE}`
+    : `LGTMoose no longer uses your token. ${REVOKE_ADVICE}`;
 }
+
+/** Removing a token from LGTMoose doesn't revoke it: only Anthropic can. */
+export const REVOKE_ADVICE =
+  "If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.";
+/** How to remove one from the command line (also schedules a secret a removal left). */
+const CLI_REMOVE = "pnpm lgtmoose auth remove --mine";
 
 /**
  * Whether the page is still the one a change was sent from, after its own re-render: exactly one
@@ -264,8 +273,8 @@ export function refillAfter(status: number): boolean {
 /** The Remove button's confirmation, with the deployment's recovery window. */
 export function removeConfirmText(recoveryDays: number | undefined): string {
   return recoveryDays === undefined
-    ? "Remove your Claude token?"
-    : `Remove your Claude token? It's erased at once. For ${recoveryDays} days its secret is kept, and storing a new token reuses it.`;
+    ? `Remove your Claude token? LGTMoose stops using it at once. ${REVOKE_ADVICE}`
+    : `Remove your Claude token? LGTMoose stops using it at once. Its secret, including earlier versions, is deleted after ${recoveryDays} days; storing a new token before then reuses it. ${REVOKE_ADVICE}`;
 }
 
 /**

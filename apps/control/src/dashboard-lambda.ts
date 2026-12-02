@@ -138,6 +138,8 @@ function dashboardDeps(): Promise<DashboardDeps> {
         // this Lambda's 20 s (`personSecretsClient`).
         credentials: secretsManagerPersonStore(personSecretsClient(), {
           callTimeoutMs: PERSON_SECRETS_CALL_MS,
+          // A removal's best-effort steps: names and error names only, never a value.
+          warn: log,
         }),
         enabled: env.personalCredentials,
       },

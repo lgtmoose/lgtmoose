@@ -200,6 +200,7 @@ describe("DashboardStack", () => {
       "secretsmanager:RestoreSecret",
       "secretsmanager:TagResource",
       "secretsmanager:UpdateSecret",
+      "secretsmanager:UpdateSecretVersionStage",
     ]);
     expect(actions("Deny")).toEqual([
       "secretsmanager:DeleteSecret",
@@ -287,6 +288,7 @@ describe("DashboardStack", () => {
       "secretsmanager:ListSecretVersionIds": /ListSecretVersionIds|version dates/,
       "secretsmanager:DeleteSecret": /\bdelete\b/,
       "secretsmanager:RestoreSecret": /\brestore\b/,
+      "secretsmanager:UpdateSecretVersionStage": /UpdateSecretVersionStage/,
     };
     expect([...granted].sort()).toEqual(Object.keys(words).sort());
     const root = fileURLToPath(new URL("../../../", import.meta.url));

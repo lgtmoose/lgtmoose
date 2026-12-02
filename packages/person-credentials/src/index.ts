@@ -20,6 +20,7 @@ export {
   type PersonCredentialStore,
   type ChangeOptions,
   type PersonSecretsSender,
+  type PersonStoreWarn,
   type SecretsDirOptions,
   type RemoveOutcome,
   type StoreOutcome,

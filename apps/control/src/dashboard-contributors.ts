@@ -671,15 +671,19 @@ export async function changeOwnToken(
     } catch (error) {
       return changeFailed(deps, userId, "removed", error);
     }
+    // The tombstone landed but the delete didn't: no longer used, not yet scheduled.
+    const unscheduled = removed.status === "removed" && removed.scheduled === false;
     deps.log("dashboard claude token removed", {
       login: session.login,
       userId,
       status: removed.status,
+      ...(unscheduled ? { scheduled: false } : {}),
     });
-    // On AWS it can be restored for `PERSON_RECOVERY_DAYS` (storing it again restores it); the
-    // compose secrets directory deletes it at once.
+    // On AWS its secret is deleted after `PERSON_RECOVERY_DAYS` (storing a token before then
+    // reuses it); the compose secrets directory deletes it at once.
     return json(200, {
       status: removed.status,
+      ...(unscheduled ? { scheduled: false } : {}),
       ...(removed.status === "removed" && removed.deletionDate !== undefined
         ? {
             recoverableDays: PERSON_RECOVERY_DAYS,

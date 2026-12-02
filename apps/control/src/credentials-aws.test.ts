@@ -61,6 +61,16 @@ describe("secretsManagerCredentials", () => {
     });
   });
 
+  it("reads only the current version (AWSCURRENT), never an earlier one by stage or ID", async () => {
+    // A removed person's token: the tombstone is current; the token's version is still there.
+    const c = client<SecretsManagerClient>(() => ({ SecretString: '{"removed":true}' }));
+    expect(await secretsManagerCredentials(c).read("lgtmoose/person/42")).toBe('{"removed":true}');
+    expect(c.send.mock.calls).toHaveLength(1);
+    expect(c.send.mock.calls[0]?.[0].constructor.name).toBe("GetSecretValueCommand");
+    // No VersionId and no VersionStage: Secrets Manager answers with AWSCURRENT.
+    expect(c.send.mock.calls[0]?.[0].input).toEqual({ SecretId: "lgtmoose/person/42" });
+  });
+
   it("writes with the request token, so a retried write is the same version", async () => {
     const c = client<SecretsManagerClient>(() => ({ VersionId: "v2" }));
     expect(await secretsManagerCredentials(c).write("s", "value", "token-1")).toBe("v2");

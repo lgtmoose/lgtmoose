@@ -154,7 +154,8 @@ function fakeCredentials(): PersonCredentialStore & {
       calls.push(`store:${userId}:${login}`);
       if (self.fail !== undefined) throw self.fail;
       const outcome = tokens.has(userId) ? ("updated" as const) : ("created" as const);
-      tokens.set(userId, { login, token, storedAt: NOW });
+      // Secrets Manager dates the new version by the clock, not by the page's `now`.
+      tokens.set(userId, { login, token, storedAt: new Date() });
       return { outcome };
     },
     async remove(userId: number) {
@@ -534,7 +535,7 @@ describe("the token form (NIC-1231)", () => {
     expect(JSON.parse(response.body)).toEqual({
       stored: true,
       outcome: "updated",
-      storedAt: NOW.toISOString(),
+      storedAt: credentials.tokens.get(BOB)?.storedAt.toISOString(),
     });
     // Trimmed, under bob's ID from the session.
     expect(credentials.tokens.get(BOB)?.token).toBe(TOKEN);
@@ -752,6 +753,25 @@ describe("the token form (NIC-1231)", () => {
     expect(credentials.tokens.has(BOB)).toBe(false);
   });
 
+  it("says a remove whose tombstone landed removed the token, though its delete failed", async () => {
+    // The tombstone landed, the delete didn't; DescribeSecret still shows the token for a while.
+    const unscheduled: PersonCredentialStore = {
+      store: async () => ({ outcome: "updated" }),
+      remove: async () => ({ status: "removed", scheduled: false }),
+      describe: async () => ({ storedAt: new Date(), login: "bob" }),
+    };
+    const { deps, logs } = setup({ credentials: unscheduled });
+    const response = await send(deps, "member", {}, "/remove");
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).toEqual({ status: "removed", scheduled: false });
+    expect(logs.at(-1)).toMatchObject({
+      message: "dashboard claude token removed",
+      fields: { userId: BOB, status: "removed", scheduled: false },
+    });
+    // Counted as the remove it was: the page shows no token, not the lagging one.
+    expect((await rows(deps, "member")).rows[0]).toMatchObject({ token: "none" });
+  });
+
   it("asks a session from before user IDs were kept to sign in again", async () => {
     const { deps, credentials } = setup();
     expect((await rows(deps, "legacy")).canChange).toBe(false);
@@ -940,6 +960,29 @@ describe("an expired token (NIC-1231)", () => {
     });
     const own = (await rows(deps, "member")).rows[0];
     expect(own).toMatchObject({ token: "stored", expiry: "expired", runsOn: "expired" });
+  });
+
+  it("doesn't say a token just replaced has expired while its old date still shows", async () => {
+    // Secrets Manager hasn't caught up with the replace: it still dates the old version.
+    const old = new Date(NOW.getTime() - 400 * DAY);
+    const lagging: PersonCredentialStore = {
+      store: async () => ({ outcome: "updated" }),
+      remove: async () => ({ status: "removed" }),
+      describe: async () => ({ storedAt: old, login: "bob" }),
+    };
+    const { deps } = setup({ credentials: lagging });
+    const response = await handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/claude-token", {
+        body: JSON.stringify({ token: TOKEN, confirm: true }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).not.toHaveProperty("storedAt");
+    const own = (await rows(deps, "member")).rows[0];
+    expect(own).toMatchObject({ token: "stored", runsOn: "own" });
+    expect(own).not.toHaveProperty("storedAt");
+    expect(own?.expiry).not.toBe("expired");
   });
 });
 

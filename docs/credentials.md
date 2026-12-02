@@ -2,20 +2,20 @@
 
 `lgtmoose auth` stores each model provider's credential in AWS Secrets Manager, in the region from `lgtmoose.config.ts`. Values are read without echo, and are never printed, logged or saved to disk. The one exception is `auth codex`, which needs a temporary `CODEX_HOME` for `codex login`. That directory is private (mode 0700) and is deleted as soon as `codex login` finishes, before the upload, whether it worked, failed or was stopped with Ctrl+C.
 
-| Command                             | Harness / auth                                  | What it does                                                  |
-| ----------------------------------- | ----------------------------------------------- | ------------------------------------------------------------- |
-| `auth claude`                       | `claude-code` / `oauth-token`                   | Runs `claude setup-token`, then asks you to paste the token   |
-| `auth codex`                        | `codex` / `chatgpt-login`                       | Runs `codex login` and uploads its `auth.json`                |
-| `auth codex --access-token`         | `codex` / `access-token`                        | Asks for a Codex access token                                 |
-| `auth cursor`                       | `cursor-agent` / `api-key` or `service-account` | Asks for a Cursor API key                                     |
-| `auth api-key --provider anthropic` | `claude-code` or `agent-sdk` / `api-key`        | Asks for an Anthropic API key                                 |
-| `auth api-key --provider openai`    | `codex` / `api-key`                             | Asks for an OpenAI API key                                    |
-| `auth vertex <key-file>`            | `claude-code` or `agent-sdk` / `vertex`         | Uploads a Google Cloud service-account key (JSON)             |
-| `auth bedrock`                      | any / `bedrock`                                 | Checks Anthropic model access in the region. Stores nothing   |
-| `auth list`                         |                                                 | Shows which providers have a credential, and stray secrets    |
-| `auth remove <id>`                  |                                                 | Schedules the credential for deletion, recoverable for 7 days |
-| `auth claude --mine`                | `claude-code` / `oauth-token`, your own         | Stores your own Claude token, for the PRs you open (below)    |
-| `auth remove --mine`                |                                                 | Erases your own Claude token (a tombstone), then deletes it   |
+| Command                             | Harness / auth                                  | What it does                                                                                   |
+| ----------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `auth claude`                       | `claude-code` / `oauth-token`                   | Runs `claude setup-token`, then asks you to paste the token                                    |
+| `auth codex`                        | `codex` / `chatgpt-login`                       | Runs `codex login` and uploads its `auth.json`                                                 |
+| `auth codex --access-token`         | `codex` / `access-token`                        | Asks for a Codex access token                                                                  |
+| `auth cursor`                       | `cursor-agent` / `api-key` or `service-account` | Asks for a Cursor API key                                                                      |
+| `auth api-key --provider anthropic` | `claude-code` or `agent-sdk` / `api-key`        | Asks for an Anthropic API key                                                                  |
+| `auth api-key --provider openai`    | `codex` / `api-key`                             | Asks for an OpenAI API key                                                                     |
+| `auth vertex <key-file>`            | `claude-code` or `agent-sdk` / `vertex`         | Uploads a Google Cloud service-account key (JSON)                                              |
+| `auth bedrock`                      | any / `bedrock`                                 | Checks Anthropic model access in the region. Stores nothing                                    |
+| `auth list`                         |                                                 | Shows which providers have a credential, and stray secrets                                     |
+| `auth remove <id>`                  |                                                 | Schedules the credential for deletion, recoverable for 7 days                                  |
+| `auth claude --mine`                | `claude-code` / `oauth-token`, your own         | Stores your own Claude token, for the PRs you open (below)                                     |
+| `auth remove --mine`                |                                                 | Stops LGTMoose using your own Claude token (a tombstone), then deletes its secret after 7 days |
 
 `auth linear` stores a Linear API key for [ticket coverage](tickets.md), not a model credential. It goes in `lgtmoose/tickets/linear`, and only the control task can read it.
 
@@ -151,7 +151,7 @@ pnpm lgtmoose auth claude --mine
 - GitHub says who you are, from your GitHub token (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`), as for `lgtmoose findings`. You must be a person (not an App or a bot) and an active member of an org in `allowedOrgs`, or one of the user accounts listed there. The GitHub token is used for these calls and not kept.
 - It shows a warning of its own for a personal token: what it's used for (only reviews of the pull requests you open, on your plan), what Anthropic's terms say about your plan, and how to remove it. It then runs `claude setup-token` (or, with `--paste`, takes a token you have) and asks you to paste the token.
 - The token is stored as `lgtmoose/person/<your numeric GitHub user ID>`. The ID, not the login, since a login can be renamed. There is no option that names another person: the ID always comes from GitHub, for the token you ran it with. So nobody can store or remove someone else's token through LGTMoose. Whoever administers the AWS account (or the compose host) can still change any secret directly, as for every credential.
-- `pnpm lgtmoose auth remove --mine` first overwrites the token with a tombstone (`PERSON_TOKEN_TOMBSTONE`, which every reader takes as no token), then schedules the secret for deletion, kept for 7 days. Storing a token before then restores the secret, which holds only the tombstone, and writes the new value: the old token never comes back. If the tombstone can't be written, nothing is deleted, and the command says so. Removing needs only GitHub to say who you are, not an org membership, so you can remove yours after leaving the org.
+- `pnpm lgtmoose auth remove --mine` first overwrites the token with a tombstone (`PERSON_TOKEN_TOMBSTONE`, which every reader takes as no token), then schedules the secret for deletion, kept for 7 days. Storing a token before then restores the secret, which holds only the tombstone, and writes the new value: the old token never comes back. If the tombstone can't be written, nothing is deleted, and the command says so. Removing stops LGTMoose using the token at once, but doesn't erase it: the token's version loses `AWSPREVIOUS` (best-effort), and stays in the secret, readable by its version ID by whoever may read the secret, until the secret and all its versions are deleted after the 7 days. Nor does it revoke the token with Anthropic: if it may have leaked, revoke it there too (claude.ai settings). If the tombstone lands but the deletion can't be scheduled, the token is no longer used, and the command says to run it again to schedule the deletion. Removing needs only GitHub to say who you are, not an org membership, so you can remove yours after leaving the org.
 
 ### Which batches use it
 

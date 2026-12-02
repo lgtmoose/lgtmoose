@@ -1,3 +1,6 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DashboardDeps } from "./dashboard.js";
@@ -33,6 +36,35 @@ describe("the person-token client", () => {
     expect(config.requestTimeout).toBeUndefined();
     expect(PERSON_SECRETS_CONNECT_MS).toBeLessThan(PERSON_SECRETS_CALL_MS);
     client.destroy();
+  });
+});
+
+describe("the person-token store's comments", () => {
+  it("name only constants that exist, and the dashboard's call bound by its name", async () => {
+    const root = fileURLToPath(new URL("../../../", import.meta.url));
+    const store = await readFile(join(root, "packages/person-credentials/src/store.ts"), "utf8");
+    const configDir = join(root, "packages/config/src");
+    const sources = [
+      store,
+      await readFile(join(root, "apps/control/src/dashboard-lambda.ts"), "utf8"),
+      ...(await Promise.all(
+        (await readdir(configDir))
+          .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+          .map((file) => readFile(join(configDir, file), "utf8")),
+      )),
+    ].join("\n");
+    const named = [...store.matchAll(/`([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)`/g)].map((m) => m[1]);
+    expect(named.length).toBeGreaterThan(0);
+    for (const name of new Set(named)) {
+      expect(sources, `${name} is named in store.ts but defined nowhere`).toMatch(
+        new RegExp(`\\bconst ${name}\\b`),
+      );
+    }
+    // `callTimeoutMs` is the dashboard's PERSON_SECRETS_CALL_MS.
+    const option = store.slice(store.indexOf("The longest one Secrets Manager call may take"));
+    expect(option.slice(0, option.indexOf("callTimeoutMs?:"))).toContain(
+      "`PERSON_SECRETS_CALL_MS`",
+    );
   });
 });
 

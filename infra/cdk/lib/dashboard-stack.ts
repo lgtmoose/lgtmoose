@@ -188,12 +188,14 @@ export class DashboardStack extends Stack {
       new PolicyStatement({
         effect: Effect.ALLOW,
         // What `secretsManagerPersonStore` (@lgtmoose/person-credentials) calls: replace a value
-        // (UpdateSecret), restore one stored again within its recovery window, remove one, and
-        // describe one (its current version's creation date: ListSecretVersionIds, no values).
+        // (UpdateSecret), restore one stored again within its recovery window, remove one (taking
+        // AWSPREVIOUS off the removed token's version: UpdateSecretVersionStage), and describe
+        // one (its current version's creation date: ListSecretVersionIds, no values).
         actions: [
           "secretsmanager:DescribeSecret",
           "secretsmanager:ListSecretVersionIds",
           "secretsmanager:UpdateSecret",
+          "secretsmanager:UpdateSecretVersionStage",
           "secretsmanager:DeleteSecret",
           "secretsmanager:RestoreSecret",
         ],

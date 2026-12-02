@@ -34,7 +34,10 @@ export async function defaultAuthDeps(): Promise<AuthDeps> {
     readKeyFile: (path) => readFile(resolve(process.env.INIT_CWD ?? process.cwd(), path), "utf8"),
     personCredentials: (where) =>
       "region" in where
-        ? secretsManagerPersonStore(new SecretsManagerClient({ region: where.region }))
+        ? secretsManagerPersonStore(new SecretsManagerClient({ region: where.region }), {
+            warn: (message, fields) =>
+              process.stderr.write(`Warning: ${message} (${JSON.stringify(fields)}).\n`),
+          })
         : secretsDirPersonStore(resolve(process.env.INIT_CWD ?? process.cwd(), where.secretsDir)),
     whoAmI: async (allowedOrgs) =>
       verifyGitHubIdentity(fetch, await resolveGitHubToken(process.env), allowedOrgs),

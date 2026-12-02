@@ -5,6 +5,7 @@ import {
   COMPOSE_RUNNER_UID,
   secretsDirPersonStore,
   type PersonCredentialStore,
+  type RemoveOutcome,
 } from "@lgtmoose/person-credentials";
 import { describe, expect, it, vi } from "vitest";
 import { runAuth, type AuthDeps } from "./auth.js";
@@ -28,6 +29,8 @@ function harness(
     untagged?: boolean;
     /** A real store to use instead of the recording one. */
     store?: PersonCredentialStore;
+    /** What the recording store's remove says. */
+    removeOutcome?: RemoveOutcome;
   } = {},
 ) {
   const stored: { userId: number; login: string; token: string }[] = [];
@@ -49,7 +52,12 @@ function harness(
     },
     remove: async (userId) => {
       removed.push(userId);
-      return { status: "removed", deletionDate: new Date("2026-12-08T10:00:00Z") };
+      return (
+        options.removeOutcome ?? {
+          status: "removed",
+          deletionDate: new Date("2026-12-08T10:00:00Z"),
+        }
+      );
     },
     describe: async () => undefined,
   };
@@ -196,6 +204,22 @@ describe("auth remove --mine", () => {
     expect(result.exitCode).toBe(0);
     expect(h.removed).toEqual([583231]);
     expect(result.stdout).toContain("lgtmoose/person/583231");
+  });
+
+  it("says honestly what a remove did: no longer used, deleted later, and revoke it if leaked", async () => {
+    const result = await harness().go(["remove", "--mine", "--yes"]);
+    expect(result.stdout).toBe(
+      "LGTMoose no longer uses your Claude token: reviews of your pull requests use the configured providers from now on. lgtmoose/person/583231, including its earlier versions, is deleted on 2026-12-08 10:00 UTC; pnpm lgtmoose auth claude --mine before then reuses it for the new token. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.\n",
+    );
+    expect(result.stdout).not.toMatch(/erase|restores/i);
+    // The tombstone landed, but the delete didn't: removed, and how to schedule it.
+    const unscheduled = await harness({
+      removeOutcome: { status: "removed", scheduled: false },
+    }).go(["remove", "--mine", "--yes"]);
+    expect(unscheduled.exitCode).toBe(0);
+    expect(unscheduled.stdout).toBe(
+      "LGTMoose no longer uses your Claude token: reviews of your pull requests use the configured providers from now on. lgtmoose/person/583231 couldn't be scheduled for deletion: run pnpm lgtmoose auth remove --mine again to schedule it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.\n",
+    );
   });
 
   it("lets someone who left the org remove their own token, but not store one or remove anyone else's", async () => {

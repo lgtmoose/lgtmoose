@@ -150,7 +150,8 @@ Methods:
                             open (personalCredentials in lgtmoose.config.ts). GitHub says who
                             you are, from your GitHub token; it's stored under your numeric
                             GitHub user ID as lgtmoose/person/<id>, never anyone else's
-  remove --mine             Delete your own Claude token (recoverable for 7 days on AWS)
+  remove --mine             Stop LGTMoose using your own Claude token (on AWS its secret is
+                            deleted after 7 days)
 
 Options:
   --id <id>                 The provider in lgtmoose.config.ts to store it for. Needed only
@@ -589,6 +590,10 @@ function shellQuote(path: string): string {
   return /^[A-Za-z0-9_./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
 }
 
+/** Removing a token from LGTMoose doesn't revoke it: only Anthropic can. */
+const REVOKE_ADVICE =
+  "If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.";
+
 /**
  * `auth remove --mine` (NIC-1230): removes the caller's own token, and only theirs. It needs
  * only who they are, not a membership: someone who left the org can still take theirs back.
@@ -611,16 +616,26 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
     case "already-removed":
       return `${name} was already scheduled for deletion. Storing a token again restores it.\n`;
     default: {
-      if (flags.secretsDir !== undefined)
-        return `Deleted your Claude token from the secrets directory.\n`;
+      if (flags.secretsDir !== undefined) {
+        return `Deleted your Claude token from the secrets directory. ${REVOKE_ADVICE}\n`;
+      }
+      const stopped =
+        "LGTMoose no longer uses your Claude token: reviews of your pull requests use the " +
+        "configured providers from now on.";
+      // The tombstone landed, but the delete didn't.
+      if (result.scheduled === false) {
+        return (
+          `${stopped} ${name} couldn't be scheduled for deletion: run ${CLI} auth remove ` +
+          `--mine again to schedule it. ${REVOKE_ADVICE}\n`
+        );
+      }
       const when =
         result.deletionDate === undefined
-          ? `in ${PERSON_RECOVERY_DAYS} days`
+          ? `after ${PERSON_RECOVERY_DAYS} days`
           : `on ${result.deletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
       return (
-        `Scheduled ${name} for deletion ${when}; reviews of your pull requests use the ` +
-        `configured providers from now on. ${CLI} auth claude --mine before then restores it ` +
-        "with the new token.\n"
+        `${stopped} ${name}, including its earlier versions, is deleted ${when}; ` +
+        `${CLI} auth claude --mine before then reuses it for the new token. ${REVOKE_ADVICE}\n`
       );
     }
   }
