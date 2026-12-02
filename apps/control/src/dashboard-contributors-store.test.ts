@@ -74,6 +74,8 @@ beforeAll(async () => {
   await pull("acme/api", "Bob", null, [{ status: "succeeded", at: at(800) }]);
   // And one under the login Bob had before renaming himself, from before IDs were recorded.
   await pull("acme/api", "bob-old", null, [{ status: "succeeded", at: at(700) }]);
+  // And a newer one under Erin's current login, from before IDs were recorded.
+  await pull("acme/web", "Erin", null, [{ status: "succeeded", at: at(20) }]);
   if (bobRun === undefined || bobOldRun === undefined || erinRun === undefined) {
     throw new Error("no run");
   }
@@ -156,9 +158,13 @@ describe("the contributor store (NIC-1231)", () => {
   it("lists who opened a reviewed PR in the given repositories, one person per user ID", async () => {
     const people = await store.contributors(["acme/api", "acme/web"], 10);
     expect(people).toEqual([
+      // "Bob", with no ID, is bob's newest login: folded in, keeping the later review.
       { userId: 202, login: "bob", lastReviewedAt: at(5) },
-      // Her acme PR's run only: the other org's isn't in these repositories.
-      { userId: 505, login: "erin", lastReviewedAt: at(30) },
+      // "Erin", with no ID, is her newest login and was reviewed later than her acme/api PR:
+      // folded in, with that later review. Not her other org's PR, outside these repositories.
+      { userId: 505, login: "erin", lastReviewedAt: at(20) },
+      // Bob's login before he renamed himself: not his newest, so it stays its own row.
+      { userId: undefined, login: "bob-old", lastReviewedAt: at(700) },
       { userId: undefined, login: "old-timer", lastReviewedAt: at(900) },
     ]);
   });

@@ -200,9 +200,14 @@ export function tokenDescriber(
                 : { storedAt: described.storedAt, login: described.login };
             // Not kept if the token was stored or removed while it ran, nor if it says the
             // opposite of a change just made.
-            if (generation(userId) === started && keepable(userId, info)) {
-              kept.set(userId, { at: now(), info });
+            if (!keepable(userId, info)) {
+              // Secrets Manager hasn't caught up with a change just made: say what that change
+              // did, not what it still shows. Stored, with no date known yet; or none.
+              return lastChange.get(userId)?.stored === true
+                ? { storedAt: undefined, login: undefined }
+                : undefined;
             }
+            if (generation(userId) === started) kept.set(userId, { at: now(), info });
             return info;
           } finally {
             finish();

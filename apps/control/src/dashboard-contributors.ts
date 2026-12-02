@@ -161,12 +161,12 @@ export function drizzleContributorStore(db: Db): ContributorStore {
         .where(inArray(sql`lower(${pullRequests.repo})`, [...repos]))
         .groupBy(pullRequests.authorId, pullRequests.author)
         .orderBy(desc(sql`max(${reviewRuns.createdAt})`));
-      // One person per user ID, under their newest login. A login with no ID recorded yet joins
-      // the person who had that login on any PR with an ID, before or after a rename; otherwise
-      // it stands alone.
+      // One person per user ID, under their newest login. A login with no ID recorded yet is
+      // folded into the person whose newest login it is (a login names one account at a time),
+      // with the later of their last reviews; a login someone had before renaming stays its own
+      // row, since it may have been someone else's since.
       const byId = new Map<number, Contributor>();
       const loginsOnly = new Map<string, Contributor>();
-      const known = new Set<string>();
       for (const row of rows) {
         const lastReviewedAt = new Date(row.lastReviewedAt);
         const userId = toId(row.userId);
@@ -177,13 +177,21 @@ export function drizzleContributorStore(db: Db): ContributorStore {
           }
           continue;
         }
-        known.add(row.login.toLowerCase());
         if (!byId.has(userId)) byId.set(userId, { userId, login: row.login, lastReviewedAt });
       }
-      return [
-        ...byId.values(),
-        ...[...loginsOnly.values()].filter((person) => !known.has(person.login.toLowerCase())),
-      ]
+      const byNewestLogin = new Map(
+        [...byId.values()].map((person) => [person.login.toLowerCase(), person]),
+      );
+      const alone: Contributor[] = [];
+      for (const [key, row] of loginsOnly) {
+        const person = byNewestLogin.get(key);
+        if (person === undefined) {
+          alone.push(row);
+        } else if (row.lastReviewedAt > person.lastReviewedAt) {
+          person.lastReviewedAt = row.lastReviewedAt;
+        }
+      }
+      return [...byId.values(), ...alone]
         .sort((a, b) => b.lastReviewedAt.getTime() - a.lastReviewedAt.getTime())
         .slice(0, limit);
     },
@@ -385,6 +393,7 @@ const USE_THE_CLI = `Under docker compose the dashboard can't store or remove to
 export async function listContributors(
   deps: Deps,
   session: DashboardSession,
+  request: { deadline?: number | undefined } = {},
 ): Promise<DashboardResponse> {
   const contributors = deps.contributors;
   const now = deps.now();
@@ -456,7 +465,13 @@ export async function listContributors(
   // One deadline for the page: lookups go through this instance's describer (at most 8 calls at
   // once, shared calls, a short cache; `token-describer.ts`). Rows not answered by the deadline
   // say "Couldn't check", and ones still queued for a call by then never start.
-  const deadline = Date.now() + (contributors.describeBudgetMs ?? DESCRIBE_BUDGET_MS);
+  // Never past the request's own deadline (the Lambda's remaining time, less the margin): slow
+  // database reads before this leave the lookups less time, or none.
+  const deadline = Math.min(
+    Date.now() + (contributors.describeBudgetMs ?? DESCRIBE_BUDGET_MS),
+    (request.deadline ?? Infinity) - REQUEST_MARGIN_MS,
+  );
+  const tooLate = deadline <= Date.now();
   const describer = credentials === undefined ? undefined : describerFor(credentials);
   let late = 0;
   const described = await Promise.all(
@@ -466,6 +481,11 @@ export async function listContributors(
       if (isBot(person.login)) return "none" as const;
       if (person.userId === undefined) return "none" as const;
       const userId = person.userId;
+      // No time left for lookups: "Couldn't check", without a call.
+      if (tooLate) {
+        late += 1;
+        return "unknown" as const;
+      }
       try {
         const answer = await untilDeadline(describer.describe(userId, deadline), deadline);
         if (answer !== LATE) return answer ?? ("none" as const);

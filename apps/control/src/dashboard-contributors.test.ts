@@ -964,6 +964,40 @@ describe("the compose file (NIC-1231)", () => {
   });
 });
 
+describe("the listing against the request's deadline (NIC-1231)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("skips token lookups when slow database reads left too little time, and says so", async () => {
+    const { deps, contributors, credentials } = setup();
+    // The database takes 2 s; the request must answer within 2.5 s, less its 1 s margin.
+    const slowStore: ContributorStore = {
+      ...contributors,
+      async contributors(repos, limit) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        return contributors.contributors(repos, limit);
+      },
+    };
+    deps.contributors = { ...(deps.contributors as ContributorsDeps), store: slowStore };
+    const reply = handleDashboardRequest(
+      deps,
+      request("owner", "GET", "/api/contributors", { deadline: Date.now() + 2500 }),
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    const body = JSON.parse((await reply).body) as { rows: Row[] };
+    // No lookup was made: every person with an ID says "Couldn't check".
+    expect(credentials.calls.filter((call) => call.startsWith("describe"))).toEqual([]);
+    expect(body.rows.find((row) => row.login === "bob")).toMatchObject({
+      token: "unknown",
+      runsOn: "unknown",
+    });
+  });
+});
+
 describe("describing many tokens (NIC-1231)", () => {
   it("shows rows it couldn't describe in time as 'Couldn't check', and the page still loads", async () => {
     const credentials = fakeCredentials();

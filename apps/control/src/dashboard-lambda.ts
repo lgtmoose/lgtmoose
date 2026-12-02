@@ -199,24 +199,33 @@ function dashboardDeps(): Promise<DashboardDeps> {
   return deps;
 }
 
-export async function handler(
-  event: HttpApiEvent,
-  context?: { getRemainingTimeInMillis?: () => number },
-) {
-  // When this invocation is cut off: the token form ends what it does before then.
-  const remaining = context?.getRemainingTimeInMillis?.();
-  try {
-    const request = fromHttpApiEvent(event);
-    return toHttpApiResult(
-      await handleDashboardRequest(
-        await dashboardDeps(),
-        remaining === undefined ? request : { ...request, deadline: Date.now() + remaining },
-      ),
-    );
-  } catch (error) {
-    log("dashboard request failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return toHttpApiResult(json(500, { error: "internal" }));
-  }
+/**
+ * The Lambda handler over `getDeps`. When the invocation is cut off is read first, before any
+ * await: a cold start's setup (secrets, the database pool) comes out of the same time.
+ */
+export function lambdaHandler(getDeps: () => Promise<DashboardDeps>) {
+  return async (
+    event: HttpApiEvent,
+    context?: { getRemainingTimeInMillis?: () => number },
+  ): Promise<ReturnType<typeof toHttpApiResult>> => {
+    const remaining = context?.getRemainingTimeInMillis?.();
+    const deadline = remaining === undefined ? undefined : Date.now() + remaining;
+    try {
+      const request = fromHttpApiEvent(event);
+      const deps = await getDeps();
+      return toHttpApiResult(
+        await handleDashboardRequest(
+          deps,
+          deadline === undefined ? request : { ...request, deadline },
+        ),
+      );
+    } catch (error) {
+      log("dashboard request failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return toHttpApiResult(json(500, { error: "internal" }));
+    }
+  };
 }
+
+export const handler = lambdaHandler(dashboardDeps);

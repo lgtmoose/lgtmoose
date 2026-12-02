@@ -633,7 +633,7 @@ export async function handleDashboardRequest(
     case "POST /api/bootstraps":
       return requestBootstrap(deps, session, request.query);
     case "GET /api/contributors":
-      return listContributors(deps, session);
+      return listContributors(deps, session, request);
     // The person's own Claude token (NIC-1231): stored under the session's user ID, never one
     // the request names. A POST from the dashboard's own origin, checked above.
     case "POST /api/me/claude-token":

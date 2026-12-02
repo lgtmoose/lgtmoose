@@ -273,8 +273,10 @@ describe("token lookups across a store or remove", () => {
       await s.release(change);
       await changing;
       await s.release("describe");
-      const before = change === "remove" ? { storedAt: STORED, login: "user1" } : undefined;
-      expect(await old).toEqual(before);
+      // It read the old state, but answers after the change: so it says what the change did
+      // (stored, no date yet; or none), never the old state.
+      const said = change === "store" ? { storedAt: undefined, login: undefined } : undefined;
+      expect(await old).toEqual(said);
       // Not kept: the next lookup asks again, and sees the new state.
       const next = describer.describe(1, later);
       await s.release("describe");
@@ -336,7 +338,8 @@ describe("token lookups across a store or remove", () => {
     const describer = tokenDescriber(store);
     await describer.store(1, "user1", TOKEN);
     // The answer right after the store lags, and isn't kept...
-    expect(await describer.describe(1, later)).toBeUndefined();
+    // (It says what the store did, stored with no date yet, rather than the lagging "none".)
+    expect(await describer.describe(1, later)).toEqual({ storedAt: undefined, login: undefined });
     // ...so the next page load asks again, and shows the token.
     expect(await describer.describe(1, later)).toEqual({ storedAt: STORED, login: "user1" });
     expect(calls).toBe(2);
@@ -344,7 +347,8 @@ describe("token lookups across a store or remove", () => {
     await describer.describe(1, later);
     expect(calls).toBe(2);
     await describer.remove(1);
-    expect(await describer.describe(1, later)).toEqual({ storedAt: STORED, login: "user1" });
+    // Lagging after the remove: it still shows the token, but the answer is the remove's: none.
+    expect(await describer.describe(1, later)).toBeUndefined();
     expect(await describer.describe(1, later)).toBeUndefined();
     expect(calls).toBe(4);
   });
