@@ -2186,19 +2186,93 @@ function rejectedObjects(text: string): Set<string>[] {
     .filter((words) => words.size > 0);
 }
 
-/**
- * Whether an affirmative rule takes up what a writer's contrast rejected: "Store the raw token…"
- * from "We store the hash, not the raw token". What the rule itself sets aside ("instead of raw
- * SQL", "rather than X") doesn't count.
- */
-function adoptsRejected(rule: string, writer: string): boolean {
+/** A rule's words once it has set its own contrast and "instead of" / "rather than" aside. */
+function ruleWords(rule: string): Set<string> {
   const kept = contentWords(
     rule
       .replace(CONTRAST, " ")
       .replace(/\b(?:instead of|rather than)\s+(?:\S+\s+){0,3}\S+/gi, " ")
       .replace(/(\b(?:prefer|favou?r)\w*\b[^.]*?)\bover\s+(?:\S+\s+){0,3}\S+/gi, "$1"),
   );
+  kept.delete(NEGATED);
+  return kept;
+}
+
+/**
+ * Content words in order, as `contentWords` stems them. A contrast's preferred object is the
+ * last of these beside ", not", so the order matters and a `Set` won't do.
+ */
+function orderedContent(fragment: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const word of words(fragment)) {
+    if (NEGATIONS.has(word) || CJK.test(word)) continue;
+    if (Array.from(word).length < 3 || isStopword(word)) continue;
+    const stemmed = stem(word);
+    if (seen.has(stemmed)) continue;
+    seen.add(stemmed);
+    out.push(stemmed);
+  }
+  return out;
+}
+
+/** A trailing "in the database" / "for data access": the object sits before it. */
+const TRAILING_PREPOSITION = /\b(?:in|for|with|from|into|via)\b[\s\S]*$/i;
+
+/**
+ * The two sides of each contrast in `text`. The preferred side is the last two content words of
+ * the clause before ", not" (or the first two after "but"), once a trailing preposition phrase
+ * is left off ("store the hash in the database, not the raw token" keeps "store" and "hash").
+ * Words on both sides are dropped from the rejected side, so "store" isn't what ", not" rejects.
+ */
+function contrastSides(text: string): { preferred: Set<string>; rejected: Set<string> }[] {
+  const sides: { preferred: Set<string>; rejected: Set<string> }[] = [];
+  for (const match of text.matchAll(CONTRAST)) {
+    const raw = match[0];
+    const at = match.index ?? 0;
+    const but = !/^,\s*not\b/i.test(raw);
+    const preferredFragment = but
+      ? (text.slice(at + raw.length).split(/[.!?\n]/)[0] ?? "")
+      : (
+          text
+            .slice(0, at)
+            .split(/[.!?\n]/)
+            .at(-1) ?? ""
+        ).replace(TRAILING_PREPOSITION, "");
+    const ordered = orderedContent(preferredFragment);
+    const preferred = new Set(but ? ordered.slice(0, 2) : ordered.slice(-2));
+    const rejected = contentWords(raw.replace(/^,\s*not\s+|\bnot\s+|\s+but$/gi, ""));
+    rejected.delete(NEGATED);
+    for (const word of preferred) rejected.delete(word);
+    if (preferred.size > 0 && rejected.size > 0) sides.push({ preferred, rejected });
+  }
+  return sides;
+}
+
+/**
+ * Whether an affirmative rule takes up what a writer's contrast rejected: "Store the raw token…"
+ * from "We store the hash, not the raw token". What the rule itself sets aside ("instead of raw
+ * SQL", "rather than X") doesn't count.
+ */
+function adoptsRejected(rule: string, writer: string): boolean {
+  const kept = ruleWords(rule);
   return rejectedObjects(writer).some((words) => [...words].every((word) => kept.has(word)));
+}
+
+/**
+ * Whether a negated rule turns down what a writer's contrast kept: "Don't store the hash…" from
+ * "We store the hash, not the raw token". Negating the rejected side ("Never store the raw
+ * token…") names that side, so it isn't one; neither is a rule that names both sides. What the
+ * rule sets aside doesn't count, as in `adoptsRejected`.
+ */
+function rejectsPreferred(rule: string, writer: string): boolean {
+  if (!negates(rule)) return false;
+  const kept = ruleWords(rule);
+  return contrastSides(writer).some(
+    ({ preferred, rejected }) =>
+      [...preferred].every((word) => kept.has(word)) &&
+      [...rejected].every((word) => !kept.has(word)),
+  );
 }
 
 const UNGROUNDED_REASONS: Readonly<Record<Ungrounded, string>> = {
@@ -2296,7 +2370,13 @@ export function checkCandidate(
       };
     }
     const negated = negates(candidate.text);
-    if (!negated && writers.some((comment) => adoptsRejected(candidate.text, text(comment)))) {
+    if (
+      writers.some((comment) =>
+        negated
+          ? rejectsPreferred(candidate.text, text(comment))
+          : adoptsRejected(candidate.text, text(comment)),
+      )
+    ) {
       return { ok: false, reason: UNGROUNDED_REASONS.polarity };
     }
   }

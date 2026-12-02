@@ -3182,6 +3182,34 @@ describe("review round 15 (NIC-1236)", () => {
     );
   });
 
+  it("refuses a negated rule that turns down what a contrast kept, without a bot", () => {
+    const comments = [
+      { id: "c1", pr: 9, commentId: 91, url: "u1", role: "writer" as const },
+      { id: "c2", pr: 9, commentId: 92, url: "u2", role: "writer" as const },
+    ];
+    const texts = new Map([
+      [
+        "c1",
+        "We store the hash in the database, not the raw token, because of compliance requirements for secrets.",
+      ],
+      ["c2", "Tokens are hashed before the database stores them, for compliance requirements."],
+    ]);
+    const checked = (text: string) =>
+      checkCandidate({ kind: "convention", text, sources: ["c1", "c2"] }, comments, { texts });
+    // "in the database" is a preposition phrase, so the object stays "store the hash".
+    expect(
+      checked("Don't store the hash because of compliance requirements for secrets."),
+    ).toMatchObject({ ok: false, reason: "its text says the opposite of a maintainer's words" });
+    expect(
+      checked("Don't store sessions in the database because of compliance requirements."),
+    ).toMatchObject({ ok: true });
+    expect(
+      checked(
+        "Never store the raw token in the database because of compliance requirements for secrets.",
+      ),
+    ).toMatchObject({ ok: true });
+  });
+
   it("refuses an affirmative rule taking up a contrast's rejected object, without a bot", () => {
     const comments = [
       { id: "c1", pr: 9, commentId: 91, url: "u1", role: "writer" as const },
