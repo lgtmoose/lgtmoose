@@ -29,6 +29,8 @@ function harness(
     untagged?: boolean;
     /** The store says only the first-stored date couldn't be read. */
     dateUntagged?: boolean;
+    /** The store says the same token was stored again, keeping this first date. */
+    firstStoredAt?: Date;
     /** A real store to use instead of the recording one. */
     store?: PersonCredentialStore;
     /** What the recording store's remove says. */
@@ -51,6 +53,7 @@ function harness(
           : { runnerCannotRead: options.runnerCannotRead }),
         ...(options.untagged === true ? { tagged: false as const } : {}),
         ...(options.dateUntagged === true ? { dateTagged: false as const } : {}),
+        ...(options.firstStoredAt === undefined ? {} : { firstStoredAt: options.firstStoredAt }),
       };
     },
     remove: async (userId) => {
@@ -166,6 +169,20 @@ describe("auth claude --mine", () => {
       "Warning: your token is stored, but its tags couldn't be updated (the login, dev, and when this token was first stored, so its expiry counts from now). Storing the same token again retries, and keeps the date it was first stored.",
     );
     expect(result.all).toContain("Stored your Claude token");
+  });
+
+  it("says when the same token, stored again, was first stored", async () => {
+    const again = await harness({ firstStoredAt: new Date("2026-03-01T09:30:00Z") }).go([
+      "claude",
+      "--mine",
+      "--paste",
+    ]);
+    expect(again.all).toContain(
+      "Stored your Claude token in lgtmoose/person/583231 (eu-west-2) (first stored 2026-03-01 09:30 UTC).",
+    );
+    // A new token: no first date to mention.
+    const fresh = await harness().go(["claude", "--mine", "--paste"]);
+    expect(fresh.all).not.toContain("first stored");
   });
 
   it("warns only about the date when only the first-stored date couldn't be read", async () => {

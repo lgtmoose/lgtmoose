@@ -228,9 +228,11 @@ export function tokenChangeMessage(
   reply: Record<string, unknown>,
 ): string {
   if (action === "store") {
+    // The same token stored again keeps when it was first stored: said as that.
+    const first = reply.firstStoredKept === true ? "first stored " : "";
     const stored =
       typeof reply.storedAt === "string"
-        ? `Your token is stored (${when(reply.storedAt)}).`
+        ? `Your token is stored (${first}${when(reply.storedAt)}).`
         : "Your token is stored.";
     // Its tags weren't updated, or only its first-stored date: the same warnings as the CLI's.
     if (reply.tagged === false) {
@@ -346,8 +348,8 @@ export function runsOnLabel(row: {
   token: string;
   runsOn: string;
 }): string {
-  // A bot's always on the shared provider; under docker compose the page can't see anyone's.
-  if (row.bot) return row.token === "unavailable" ? NOT_HERE : "Shared provider (bot)";
+  // A bot's always on the shared provider, whatever its token state: under docker compose too.
+  if (row.bot) return "Shared provider (bot)";
   // Personal tokens off (or none stored): the shared provider, whether or not tokens can be seen.
   if (row.runsOn === "shared") return "Shared provider";
   if (row.token === "unavailable") return NOT_HERE;

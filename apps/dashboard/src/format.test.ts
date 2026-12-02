@@ -240,10 +240,13 @@ describe("the Contributors page (NIC-1231)", () => {
     // The store didn't answer: not "Shared provider", which could be wrong.
     expect(runsOnLabel({ ...row, token: "unknown", runsOn: "unknown" })).toBe("Couldn't check");
     expect(runsOnLabel({ ...row, bot: true, runsOn: "shared" })).toBe("Shared provider (bot)");
-    // Under docker compose, a bot's token status can't be seen either.
-    expect(runsOnLabel({ ...row, bot: true, token: "unavailable", runsOn: "shared" })).toBe(
-      NOT_HERE,
-    );
+    // A bot never uses a token of its own, so it's the shared provider whatever its token
+    // state, under docker compose too.
+    for (const token of ["unavailable", "unknown", "none", "stored"]) {
+      for (const runsOn of ["shared", "unknown", "own"]) {
+        expect(runsOnLabel({ ...row, bot: true, token, runsOn })).toBe("Shared provider (bot)");
+      }
+    }
     // A year old: refused, so not "Own Claude token".
     expect(runsOnLabel({ ...row, runsOn: "expired" })).toBe("Expired token: shared provider");
     expect(runsOnLabel({ ...row, token: "unavailable", runsOn: "unknown" })).toBe(NOT_HERE);
@@ -318,6 +321,17 @@ describe("the Contributors page (NIC-1231)", () => {
       /^Your token is stored \(.+\)\.$/,
     );
     expect(tokenChangeMessage("store", { stored: true })).toBe("Your token is stored.");
+    // The same token stored again: when it was first stored, said as that.
+    expect(
+      tokenChangeMessage("store", {
+        stored: true,
+        storedAt: "2026-03-01T10:00:00Z",
+        firstStoredKept: true,
+      }),
+    ).toMatch(/^Your token is stored \(first stored .+\)\.$/);
+    expect(
+      tokenChangeMessage("store", { stored: true, storedAt: "2026-03-01T10:00:00Z" }),
+    ).not.toContain("first stored");
     // Only its first-stored date couldn't be read: nothing about the login.
     expect(tokenChangeMessage("store", { stored: true, dateTagged: false })).toBe(
       "Your token is stored. When it was first stored couldn't be read, so its expiry counts from now. Storing the same token again retries, and keeps the date it was first stored.",

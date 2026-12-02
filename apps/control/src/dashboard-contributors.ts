@@ -737,6 +737,7 @@ export async function changeOwnToken(
   let outcome;
   let tagged = true;
   let dateTagged = true;
+  let keptFirst: Date | undefined;
   try {
     const stored = await describerFor(credentials).store(userId, session.login, token, {
       deadline,
@@ -754,6 +755,7 @@ export async function changeOwnToken(
         userId,
       });
     }
+    keptFirst = stored.firstStoredAt;
   } catch (error) {
     // The token passed the same check above, so the store refused something else, such as the
     // login: its message says what, and never quotes the token (redacted all the same).
@@ -781,6 +783,20 @@ export async function changeOwnToken(
     outcome,
     ...(tagged ? {} : { tagged: false }),
     ...(dateTagged ? {} : { dateTagged: false }),
-    ...(described?.storedAt === undefined ? {} : { storedAt: described.storedAt.toISOString() }),
+    ...storedAtReply(keptFirst, described),
   });
+}
+
+/**
+ * When the stored token was stored, for the reply: the same token stored again keeps when it was
+ * first stored (`firstStoredKept`); otherwise this store's date, when it was looked up.
+ */
+function storedAtReply(
+  keptFirst: Date | undefined,
+  described: PersonCredentialInfo | undefined,
+): { storedAt?: string; firstStoredKept?: true } {
+  if (keptFirst !== undefined) {
+    return { storedAt: keptFirst.toISOString(), firstStoredKept: true };
+  }
+  return described?.storedAt === undefined ? {} : { storedAt: described.storedAt.toISOString() };
 }

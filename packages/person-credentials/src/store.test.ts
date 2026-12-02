@@ -420,7 +420,11 @@ describe("when a token was first stored (NIC-1231)", () => {
     expect((await store.describe(42))?.storedAt).toEqual(first);
     // The same token, stored again 100 days later: a new version, the same first date.
     vi.setSystemTime(first.getTime() + 100 * DAY);
-    await store.store(42, "dev", `  ${TOKEN}\n`);
+    // Said in the result, for the confirmation.
+    expect(await store.store(42, "dev", `  ${TOKEN}\n`)).toEqual({
+      outcome: "updated",
+      firstStoredAt: first,
+    });
     expect(await store.describe(42)).toEqual({
       storedAt: first,
       versionStoredAt: new Date(first.getTime() + 100 * DAY),
@@ -428,7 +432,7 @@ describe("when a token was first stored (NIC-1231)", () => {
     });
     // A new token resets it.
     vi.setSystemTime(first.getTime() + 200 * DAY);
-    await store.store(42, "dev", `${TOKEN}-new`);
+    expect(await store.store(42, "dev", `${TOKEN}-new`)).toEqual({ outcome: "updated" });
     expect((await store.describe(42))?.storedAt).toEqual(new Date(first.getTime() + 200 * DAY));
     // The same token again, after removing it: still its first date.
     await store.remove(42);

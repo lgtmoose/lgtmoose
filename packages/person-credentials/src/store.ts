@@ -38,7 +38,8 @@ export interface PersonCredentialStore {
    * `COMPOSE_RUNNER_UID`) can't read yet, when they couldn't be given to it: until they are
    * `chown`ed, reviews don't use the token. `tagged: false`: its tags weren't updated (the
    * login, and when it was first stored). `dateTagged: false`: only that date wasn't (it
-   * couldn't be read first), so its expiry counts from now.
+   * couldn't be read first), so its expiry counts from now. `firstStoredAt`: the same token was
+   * stored again, and kept this earlier date as when it was first stored.
    */
   store(
     userId: number,
@@ -50,6 +51,7 @@ export interface PersonCredentialStore {
     runnerCannotRead?: readonly string[];
     tagged?: false;
     dateTagged?: false;
+    firstStoredAt?: Date;
   }>;
   /**
    * Removes it. On AWS the value is first overwritten with `PERSON_TOKEN_TOMBSTONE`, which every
@@ -530,6 +532,8 @@ export function secretsManagerPersonStore(
       // Undefined when the existing tag couldn't be read: then `firstStored` isn't written, since
       // a date written now could overwrite the same token's first one.
       let firstStoredAt: Date | undefined = new Date();
+      // The same token's earlier first date, when one was found and kept.
+      let kept: Date | undefined;
       try {
         const { Tags } = await sender.send(new DescribeSecretCommand({ SecretId: name }));
         // A tag with another fingerprint is another token's (or, written before fingerprints
@@ -537,7 +541,10 @@ export function secretsManagerPersonStore(
         const earlier = parsePersonFirstStored(
           Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
         );
-        if (earlier?.fingerprint === fingerprint) firstStoredAt = earlier.at;
+        if (earlier?.fingerprint === fingerprint) {
+          firstStoredAt = earlier.at;
+          kept = earlier.at;
+        }
       } catch {
         firstStoredAt = undefined;
       }
@@ -555,7 +562,9 @@ export function secretsManagerPersonStore(
         return { outcome, tagged: false };
       }
       // The login is tagged, but not the date: it falls back to this version's until a retry.
-      return firstStoredAt === undefined ? { outcome, dateTagged: false } : { outcome };
+      if (firstStoredAt === undefined) return { outcome, dateTagged: false };
+      // Only once the tag holding it was written.
+      return kept === undefined ? { outcome } : { outcome, firstStoredAt: kept };
     },
     async remove(userId, { deadline } = {}) {
       const name = SECRET_NAMES.person(userId);

@@ -551,7 +551,7 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
     message: "Paste the Claude Code OAuth token:",
     validate: checkPersonToken,
   });
-  const { outcome, runnerCannotRead, tagged, dateTagged } = await personStore(
+  const { outcome, runnerCannotRead, tagged, dateTagged, firstStoredAt } = await personStore(
     config,
     flags,
     deps,
@@ -591,7 +591,12 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
   const off = config.personalCredentials.claude
     ? "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them to the configured providers.\n"
     : "personalCredentials.claude is off in lgtmoose.config.ts, so nothing uses it until it's turned on and deployed.\n";
-  return `${verb} your Claude token in ${where}.\n${off}${remove}`;
+  // The same token stored again keeps when it was first stored, which its expiry counts from.
+  const first =
+    firstStoredAt === undefined
+      ? ""
+      : ` (first stored ${firstStoredAt.toISOString().slice(0, 16).replace("T", " ")} UTC)`;
+  return `${verb} your Claude token in ${where}${first}.\n${off}${remove}`;
 }
 
 /** A path as one shell word: as is when it's plain, else single-quoted. */

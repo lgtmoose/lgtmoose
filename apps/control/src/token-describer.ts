@@ -115,7 +115,12 @@ export interface TokenDescriber {
     login: string,
     token: string,
     options?: ChangeOptions,
-  ): Promise<{ outcome: StoreOutcome; tagged?: false; dateTagged?: false }>;
+  ): Promise<{
+    outcome: StoreOutcome;
+    tagged?: false;
+    dateTagged?: false;
+    firstStoredAt?: Date;
+  }>;
   remove(userId: number, options?: ChangeOptions): Promise<RemoveOutcome>;
 }
 

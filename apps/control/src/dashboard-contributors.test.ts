@@ -738,6 +738,24 @@ describe("the token form (NIC-1231)", () => {
     );
   });
 
+  it("says when the same token, stored again, was first stored", async () => {
+    const first = new Date("2026-03-01T10:00:00Z");
+    const again: PersonCredentialStore = {
+      store: async () => ({ outcome: "updated", firstStoredAt: first }),
+      remove: async () => ({ status: "removed" }),
+      describe: async () => ({ storedAt: first, login: "bob" }),
+    };
+    const { deps } = setup({ credentials: again });
+    const reply = JSON.parse((await send(deps, "member", { token: TOKEN, confirm: true })).body);
+    expect(reply).toMatchObject({ storedAt: first.toISOString(), firstStoredKept: true });
+    // A new token: its own date, nothing kept.
+    const { deps: fresh } = setup();
+    const freshReply = JSON.parse(
+      (await send(fresh, "member", { token: TOKEN, confirm: true })).body,
+    );
+    expect(freshReply).not.toHaveProperty("firstStoredKept");
+  });
+
   it("says when a token was stored but its tags weren't updated", async () => {
     const untagged: PersonCredentialStore = {
       store: async () => ({ outcome: "updated", tagged: false }),
