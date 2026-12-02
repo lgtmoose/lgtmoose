@@ -3270,6 +3270,44 @@ describe("review round 15 (NIC-1236)", () => {
     ).toBeUndefined();
   });
 
+  it("refuses the object a writer set aside with instead of or rather than, without a bot", () => {
+    const comments = [
+      { id: "c1", pr: 9, commentId: 91, url: "u1", role: "writer" as const },
+      { id: "c2", pr: 9, commentId: 92, url: "u2", role: "writer" as const },
+    ];
+    const checked = (aside: string, text: string) =>
+      checkCandidate({ kind: "convention", text, sources: ["c1", "c2"] }, comments, {
+        texts: new Map([
+          ["c1", aside],
+          ["c2", "Tokens are hashed before the database stores them, for compliance requirements."],
+        ]),
+      });
+    const instead =
+      "We store the hash instead of the raw token, because of compliance requirements for secrets.";
+    const rather =
+      "We store the hash rather than the raw token, because of compliance requirements for secrets.";
+    for (const aside of [instead, rather]) {
+      expect(
+        checked(aside, "Store the raw token in the database for compliance requirements."),
+      ).toMatchObject({ ok: false, reason: "its text says the opposite of a maintainer's words" });
+      expect(
+        checked(aside, "Don't store the hash because of compliance requirements for secrets."),
+      ).toMatchObject({ ok: false, reason: "its text says the opposite of a maintainer's words" });
+      expect(
+        checked(
+          aside,
+          "Never store the raw token in the database because of compliance requirements for secrets.",
+        ),
+      ).toMatchObject({ ok: true });
+      expect(
+        checked(
+          aside,
+          "Store the hash instead of the raw token because of compliance requirements for secrets.",
+        ),
+      ).toMatchObject({ ok: true });
+    }
+  });
+
   it("refuses an affirmative rule taking up a contrast's rejected object, without a bot", () => {
     const comments = [
       { id: "c1", pr: 9, commentId: 91, url: "u1", role: "writer" as const },

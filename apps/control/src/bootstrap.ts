@@ -2011,6 +2011,12 @@ const CONTRAST = new RegExp(
   "gi",
 );
 
+/**
+ * What a sentence sets aside, up to four tokens: "instead of the raw token", "rather than raw
+ * SQL". The same shape `ruleWords` removes from a rule before comparing it with a writer.
+ */
+const SET_ASIDE = /\b(?:instead of|rather than)\s+(?:\S+\s+){0,3}\S+/gi;
+
 /** Phrases that reject without a negating word: "bad idea", "-1", "hard no". */
 const REJECTING_PHRASES = /\bbad idea\b|(?:^|\s)-1\b|\bhard no\b/i;
 
@@ -2129,12 +2135,16 @@ function withoutDeferral(text: string): string {
 
 /**
  * Whether a writer states a negation a negated rule can rest on: a negating sentence, a rebuttal,
- * or a contrast, after deferral phrases are set aside. "We'll revisit pagination in a follow-up"
- * defers, and "We'll add retries, not in this PR" does too; neither says "don't".
+ * a contrast, or a set-aside ("instead of" / "rather than"), after deferral phrases are set aside.
+ * "We'll revisit pagination in a follow-up" defers, and "We'll add retries, not in this PR" does
+ * too; neither says "don't".
  */
 function licensesNegatedRule(text: string): boolean {
   const stated = withoutDeferral(text);
-  return sentences(stated).some((sentence) => sentence.negated || sentence.contrasts);
+  // "instead of" / "rather than" name a rejected object the way ", not" does, so "Never store
+  // the raw token" can rest on "We store the hash instead of the raw token".
+  const setsAside = new RegExp(SET_ASIDE.source, "i").test(stated);
+  return setsAside || sentences(stated).some((sentence) => sentence.negated || sentence.contrasts);
 }
 
 /**
@@ -2194,10 +2204,17 @@ function echoes(rule: string, context: string): boolean {
   return shared / words.length >= ECHO_SHARE;
 }
 
-/** What a contrast rejects: the words after ", not" ("the raw token" in "the hash, not the raw token"). */
+/** What a contrast or a set-aside rejects: the words after ", not" or "instead of" / "rather than". */
 function rejectedObjects(text: string): Set<string>[] {
-  return [...text.matchAll(CONTRAST)]
-    .map((match) => match[0].replace(/^,\s*not\s+|\bnot\s+|\s+but$/gi, ""))
+  const fragments = [
+    ...[...text.matchAll(CONTRAST)].map((match) =>
+      match[0].replace(/^,\s*not\s+|\bnot\s+|\s+but$/gi, ""),
+    ),
+    ...[...text.matchAll(SET_ASIDE)].map((match) =>
+      match[0].replace(/^\s*(?:instead of|rather than)\s+/i, ""),
+    ),
+  ];
+  return fragments
     .map((rejected) => {
       const words = contentWords(rejected);
       words.delete(NEGATED);
@@ -2211,7 +2228,7 @@ function ruleWords(rule: string): Set<string> {
   const kept = contentWords(
     rule
       .replace(CONTRAST, " ")
-      .replace(/\b(?:instead of|rather than)\s+(?:\S+\s+){0,3}\S+/gi, " ")
+      .replace(SET_ASIDE, " ")
       .replace(/(\b(?:prefer|favou?r)\w*\b[^.]*?)\bover\s+(?:\S+\s+){0,3}\S+/gi, "$1"),
   );
   kept.delete(NEGATED);
@@ -2266,13 +2283,29 @@ function contrastSides(text: string): { preferred: Set<string>; rejected: Set<st
     for (const word of preferred) rejected.delete(word);
     if (preferred.size > 0 && rejected.size > 0) sides.push({ preferred, rejected });
   }
+  // "store the hash instead of the raw token": same two sides as ", not", so a rule can't take
+  // the object that was set aside or turn down the one that was kept.
+  for (const match of text.matchAll(SET_ASIDE)) {
+    const at = match.index ?? 0;
+    const preferredFragment = (
+      text
+        .slice(0, at)
+        .split(/[.!?\n]/)
+        .at(-1) ?? ""
+    ).replace(TRAILING_PREPOSITION, "");
+    const preferred = new Set(orderedContent(preferredFragment).slice(-2));
+    const rejected = contentWords(match[0].replace(/^\s*(?:instead of|rather than)\s+/i, ""));
+    rejected.delete(NEGATED);
+    for (const word of preferred) rejected.delete(word);
+    if (preferred.size > 0 && rejected.size > 0) sides.push({ preferred, rejected });
+  }
   return sides;
 }
 
 /**
  * Whether an affirmative rule takes up what a writer's contrast rejected: "Store the raw token…"
- * from "We store the hash, not the raw token". What the rule itself sets aside ("instead of raw
- * SQL", "rather than X") doesn't count.
+ * from "We store the hash, not the raw token" or "We store the hash instead of the raw token".
+ * What the rule itself sets aside ("instead of raw SQL", "rather than X") doesn't count.
  */
 function adoptsRejected(rule: string, writer: string): boolean {
   const kept = ruleWords(rule);
@@ -2281,9 +2314,10 @@ function adoptsRejected(rule: string, writer: string): boolean {
 
 /**
  * Whether a negated rule turns down what a writer's contrast kept: "Don't store the hash…" from
- * "We store the hash, not the raw token". Negating the rejected side ("Never store the raw
- * token…") names that side, so it isn't one; neither is a rule that names both sides. What the
- * rule sets aside doesn't count, as in `adoptsRejected`.
+ * "We store the hash, not the raw token" (or "instead of" / "rather than" the raw token).
+ * Negating the rejected side ("Never store the raw token…") names that side, so it isn't one;
+ * neither is a rule that names both sides. What the rule sets aside doesn't count, as in
+ * `adoptsRejected`.
  */
 function rejectsPreferred(rule: string, writer: string): boolean {
   if (!negates(rule)) return false;
