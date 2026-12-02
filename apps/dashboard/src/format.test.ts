@@ -313,6 +313,10 @@ describe("the Contributors page (NIC-1231)", () => {
       /^Your token is stored \(.+\)\.$/,
     );
     expect(tokenChangeMessage("store", { stored: true })).toBe("Your token is stored.");
+    // Stored, but its tags weren't updated: the CLI's warning.
+    expect(tokenChangeMessage("store", { stored: true, tagged: false })).toBe(
+      "Your token is stored. Its tags couldn't be updated, so its expiry counts from now, not from when this token was first stored. Storing the same token again retries, and keeps the date it was first stored.",
+    );
     expect(
       tokenChangeMessage("remove", {
         status: "removed",

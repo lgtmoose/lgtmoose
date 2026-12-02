@@ -734,8 +734,32 @@ describe("the token form (NIC-1231)", () => {
     expect(reply.status).toBe(200);
     expect(JSON.parse(reply.body)).toMatchObject({ stored: true });
     expect(logs.map((entry) => entry.message)).toContain(
-      "dashboard claude token stored, but its login tag wasn't updated",
+      "dashboard claude token stored, but its tags weren't updated",
     );
+  });
+
+  it("says when a token was stored but its tags weren't updated", async () => {
+    const untagged: PersonCredentialStore = {
+      store: async () => ({ outcome: "updated", tagged: false }),
+      remove: async () => ({ status: "removed" }),
+      describe: async () => undefined,
+    };
+    const { deps, logs } = setup({ credentials: untagged });
+    const response = await send(deps, "member", { token: TOKEN, confirm: true });
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).toMatchObject({
+      stored: true,
+      outcome: "updated",
+      tagged: false,
+    });
+    expect(logs).toContainEqual({
+      message: "dashboard claude token stored, but its tags weren't updated",
+      fields: { userId: BOB },
+    });
+    // Tagged as usual: nothing said.
+    const { deps: usual } = setup();
+    const ok = await send(usual, "member", { token: TOKEN, confirm: true });
+    expect(JSON.parse(ok.body)).not.toHaveProperty("tagged");
   });
 
   it("keeps a failing store's message, and the token, out of the reply and the log", async () => {

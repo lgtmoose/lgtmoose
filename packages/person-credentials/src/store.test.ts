@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,7 @@ import {
   type PersonSecretsSender,
 } from "./index.js";
 
+import { versionLanded } from "./store.js";
 const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
 
 function named(name: string, message = name): Error {
@@ -435,6 +437,58 @@ describe("when a token was first stored (NIC-1231)", () => {
     expect((await store.describe(42))?.storedAt).toEqual(new Date(first.getTime() + 200 * DAY));
   });
 
+  it("leaves the first date alone when it can't read it before retagging", async () => {
+    const sm = modelSecretsManager();
+    const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
+    await store.store(42, "dev", TOKEN);
+    const before = sm.secret.tags.get("lgtmoose:first-stored");
+    // The same token again, 100 days on; the look at its tags times out.
+    vi.setSystemTime(Date.now() + 100 * DAY);
+    const blind = secretsManagerPersonStore(
+      {
+        send: (command) =>
+          command.constructor.name === "DescribeSecretCommand"
+            ? Promise.reject(named("TimeoutError"))
+            : sm.client.send(command),
+      },
+      { warn: () => undefined },
+    );
+    expect(await blind.store(42, "renamed", TOKEN)).toEqual({
+      outcome: "updated",
+      tagged: false,
+    });
+    // Untouched, though the login was retagged.
+    expect(sm.secret.tags.get("lgtmoose:first-stored")).toBe(before);
+    expect(sm.secret.tags.get("lgtmoose:login")).toBe("renamed");
+    // Storing it again, with its tags readable, keeps the first date.
+    await store.store(42, "renamed", TOKEN);
+    expect(sm.secret.tags.get("lgtmoose:first-stored")?.split("/")[1]).toBe(before?.split("/")[1]);
+  });
+
+  it("keys the fingerprint per secret, and takes an unkeyed one as another token's", async () => {
+    // The same token under two people's secrets: unrelated fingerprints.
+    const fingerprint = (userId: number) => {
+      const sm = modelSecretsManager();
+      return secretsManagerPersonStore(sm.client, { warn: () => undefined })
+        .store(userId, "dev", TOKEN)
+        .then(() => sm.secret.tags.get("lgtmoose:first-stored")?.split("/")[0]);
+    };
+    const [a, b] = await Promise.all([fingerprint(42), fingerprint(43)]);
+    expect(a).toMatch(/^[0-9a-f]{12}$/);
+    expect(a).not.toBe(b);
+    // A tag with a plain SHA-256 fingerprint (never written by a release, but read all the
+    // same): not this token's, so its date starts now.
+    const sm = modelSecretsManager();
+    const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
+    await store.store(42, "dev", TOKEN);
+    const version = [...sm.secret.versions.keys()][0] ?? "";
+    const plain = createHash("sha256").update(TOKEN).digest("hex").slice(0, 12);
+    sm.secret.tags.set("lgtmoose:first-stored", `${plain}/2025-01-01T00:00:00.000Z/${version}`);
+    vi.setSystemTime(Date.now() + DAY);
+    await store.store(42, "dev", TOKEN);
+    expect((await store.describe(42))?.storedAt).toEqual(new Date());
+  });
+
   it("falls back to the version's date when the tag doesn't name the current version", async () => {
     const sm = modelSecretsManager();
     const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
@@ -545,19 +599,28 @@ describe("removing leaves a tombstone, so a restore never brings a token back", 
 
   it("says removed but unscheduled, or that it can't tell, when a timed-out tombstone isn't confirmed", async () => {
     // The checks never see the tombstone's version as current.
-    const timedOut = (description: string) =>
+    const date = new Date("2026-12-09T00:00:00Z");
+    const timedOut = (description: string, deleted: unknown = { DeletionDate: date }) =>
       sender({
         UpdateSecretCommand: named("TimeoutError"),
         DescribeSecretCommand: { Description: description, VersionIdsToStages: {} },
+        DeleteSecretCommand: deleted,
       });
     const options = { sleep: async () => undefined, warn: () => undefined };
-    // Its description says the tombstone is there: the token is no longer used.
+    // Its description says the tombstone is there: the token is no longer used, and the
+    // deletion is scheduled too.
     const tombstoned = timedOut(PERSON_REMOVED_DESCRIPTION);
     expect(await secretsManagerPersonStore(tombstoned.client, options).remove(42)).toEqual({
       status: "removed",
+      deletionDate: date,
+    });
+    expect(tombstoned.sent.at(-1)?.command).toBe("DeleteSecretCommand");
+    // That delete failing: removed, not scheduled.
+    const undeleted = timedOut(PERSON_REMOVED_DESCRIPTION, named("ThrottlingException"));
+    expect(await secretsManagerPersonStore(undeleted.client, options).remove(42)).toEqual({
+      status: "removed",
       scheduled: false,
     });
-    expect(tombstoned.sent.map((s) => s.command)).not.toContain("DeleteSecretCommand");
     // Otherwise it may still be in use, and the person is told so.
     const other = timedOut("Claude token of GitHub user 42");
     await expect(
@@ -574,14 +637,25 @@ describe("removing leaves a tombstone, so a restore never brings a token back", 
   it("logs that it skipped taking the stage off when there was no time for it", async () => {
     const warnings: { message: string; fields: Record<string, unknown> }[] = [];
     const { client, sent } = sender({ DeleteSecretCommand: { DeletionDate: new Date() } });
-    const store = secretsManagerPersonStore(client, {
+    // The tombstone's write takes 1.5 s (on the test's clock).
+    let clock = Date.now();
+    const slow: PersonSecretsSender = {
+      async send(command) {
+        if (command.constructor.name === "UpdateSecretCommand") clock += 1500;
+        return client.send(command);
+      },
+    };
+    const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const store = secretsManagerPersonStore(slow, {
       callTimeoutMs: 2000,
       warn: (message, fields) => warnings.push({ message, fields }),
     });
-    // Time for the tombstone and the delete (4 s), not for the stage's two calls too (8 s).
-    expect(await store.remove(42, { deadline: Date.now() + 5000 })).toMatchObject({
+    // 6.5 s: time for a removal's three calls (6 s) at the start; after the tombstone, 5 s, not
+    // enough for the stage's two calls and the delete.
+    expect(await store.remove(42, { deadline: clock + 6500 })).toMatchObject({
       status: "removed",
     });
+    now.mockRestore();
     expect(sent.map((s) => s.command)).toEqual(["UpdateSecretCommand", "DeleteSecretCommand"]);
     expect(warnings).toEqual([
       {
@@ -883,29 +957,60 @@ describe("a store bounded in time (the dashboard's)", () => {
   });
 
   it("always makes the first check whether a timed-out write landed, when one call fits", async () => {
-    const sm = modelSecretsManager();
-    await secretsManagerPersonStore(sm.client, { warn: () => undefined }).store(42, "dev", TOKEN);
-    // The tombstone's write lands, but its answer never comes: cut off at the 2 s bound.
-    const slow: PersonSecretsSender = {
+    const { client, sent } = sender({
+      DescribeSecretCommand: { VersionIdsToStages: { v: ["AWSCURRENT"] } },
+    });
+    // 2.5 s left, 2 s a call, one call kept back: room for the first check alone.
+    const landed = versionLanded(
+      client,
+      "s",
+      "v",
+      async () => undefined,
+      Date.now() + 2500,
+      2000,
+      1,
+    );
+    expect(await landed).toBe(true);
+    expect(sent.map((s) => s.command)).toEqual(["DescribeSecretCommand"]);
+    // Less than one call: no check at all.
+    const none = sender();
+    expect(
+      await versionLanded(none.client, "s", "v", async () => undefined, Date.now() + 1500, 2000, 1),
+    ).toBeUndefined();
+    expect(none.sent).toEqual([]);
+  });
+
+  it("ends a removal whose every call times out by its deadline, or refuses it at the start", async () => {
+    // Every call but the tombstone's look at the secret hangs to the 2 s bound: the worst case.
+    const sent: { command: string; at: number }[] = [];
+    const client: PersonSecretsSender = {
       send(command) {
-        if (command.constructor.name === "UpdateSecretCommand") {
-          void sm.client.send(command);
-          return new Promise(() => undefined);
+        const name = command.constructor.name;
+        sent.push({ command: name, at: Date.now() });
+        if (name === "DescribeSecretCommand") {
+          // The landed checks never answer; what it holds (asked last) is the tombstone.
+          const checks = sent.filter((s) => s.command === "DescribeSecretCommand").length;
+          if (checks > 1) return Promise.resolve({ Description: PERSON_REMOVED_DESCRIPTION });
         }
-        return sm.client.send(command);
+        return new Promise(() => undefined);
       },
     };
-    const store = secretsManagerPersonStore(slow, {
-      callTimeoutMs: 2000,
-      warn: () => undefined,
+    const store = secretsManagerPersonStore(client, { callTimeoutMs: 2000, warn: () => undefined });
+    // Without time for the tombstone, a check and a look at the secret (6 s): nothing changes.
+    await expect(store.remove(42, { deadline: Date.now() + 5000 })).rejects.toBeInstanceOf(
+      PersonStoreNoTimeError,
+    );
+    expect(sent).toEqual([]);
+    // With it: an answer by the deadline.
+    const deadline = Date.now() + 6500;
+    let settledAt = Infinity;
+    const result = store.remove(42, { deadline }).then((outcome) => {
+      settledAt = Date.now();
+      return outcome;
     });
-    // 4.5 s: after the 2 s timeout, room for one check and the delete, not for a check that
-    // also keeps back the delete's call before it's made.
-    const result = store.remove(42, { deadline: Date.now() + 4500 });
-    await vi.advanceTimersByTimeAsync(10_000);
-    // Confirmed by the first check, so deleted: not "removed, not scheduled".
-    expect(await result).toEqual({ status: "removed", deletionDate: expect.any(Date) });
-    expect(sm.secret.scheduled).toBe(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await result).toEqual({ status: "removed", scheduled: false });
+    expect(settledAt).toBeLessThanOrEqual(deadline);
   });
 
   it("puts it back up for deletion when the restore itself never answers", async () => {

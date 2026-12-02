@@ -228,9 +228,14 @@ export function tokenChangeMessage(
   reply: Record<string, unknown>,
 ): string {
   if (action === "store") {
-    return typeof reply.storedAt === "string"
-      ? `Your token is stored (${when(reply.storedAt)}).`
-      : "Your token is stored.";
+    const stored =
+      typeof reply.storedAt === "string"
+        ? `Your token is stored (${when(reply.storedAt)}).`
+        : "Your token is stored.";
+    // Its tags weren't updated: the same warning as the CLI's.
+    return reply.tagged === false
+      ? `${stored} Its tags couldn't be updated, so its expiry counts from now, not from when this token was first stored. Storing the same token again retries, and keeps the date it was first stored.`
+      : stored;
   }
   if (reply.status === "already-removed") return "Your token was already removed.";
   if (reply.status === "missing") return "You had no token stored.";

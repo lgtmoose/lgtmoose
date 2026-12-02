@@ -705,14 +705,17 @@ export async function changeOwnToken(
     return json(400, { error: "not-a-claude-token", reason: tokenProblem(token) });
   }
   let outcome;
+  let tagged = true;
   try {
     const stored = await describerFor(credentials).store(userId, session.login, token, {
       deadline,
     });
     outcome = stored.outcome;
     if (stored.tagged === false) {
-      // Stored all the same: only its login tag may be out of date.
-      deps.log("dashboard claude token stored, but its login tag wasn't updated", { userId });
+      // Stored all the same, but its tags weren't updated: the login on them may be old, and
+      // its expiry counts from now, not from when this token was first stored.
+      tagged = false;
+      deps.log("dashboard claude token stored, but its tags weren't updated", { userId });
     }
   } catch (error) {
     // The token passed the same check above, so the store refused something else, such as the
@@ -739,6 +742,7 @@ export async function changeOwnToken(
   return json(200, {
     stored: true,
     outcome,
+    ...(tagged ? {} : { tagged: false }),
     ...(described?.storedAt === undefined ? {} : { storedAt: described.storedAt.toISOString() }),
   });
 }

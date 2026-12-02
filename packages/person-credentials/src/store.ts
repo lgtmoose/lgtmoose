@@ -174,7 +174,7 @@ const LANDED_CHECK_WAITS_MS = [0, 300, 1000];
  * times. True once it shows as current; undefined otherwise, since not seeing it doesn't prove it
  * isn't coming. As `versionLanded` in the CLI's provider store.
  */
-async function versionLanded(
+export async function versionLanded(
   client: PersonSecretsSender,
   name: string,
   versionId: string,
@@ -304,8 +304,12 @@ const UNDO_CALLS = 2;
 const RESTORE_PATH_CALLS = 1 + 1 + 1 + UNDO_CALLS;
 /** Before anything: create, then at least the restore and update. */
 const STORE_FIRST_CALLS = 3;
-/** The tombstone, then the delete. */
-const REMOVE_CALLS = 2;
+/**
+ * The most a removal needs before it can say where it stands: the tombstone, and then either
+ * the delete, or, when the tombstone's write timed out, a check whether it landed and a look at
+ * what the secret holds.
+ */
+const REMOVE_CALLS = 3;
 /** Taking `AWSPREVIOUS` off the token's version: a DescribeSecret, then the stage change. */
 const UNSTAGE_CALLS = 2;
 
@@ -442,7 +446,7 @@ export function secretsManagerPersonStore(
       const value = normalizePersonToken(token);
       const checkedLogin = checkLogin(login);
       // Never the token: 12 hex characters of its hash, to tell whether it's stored again.
-      const fingerprint = personTokenFingerprint(value);
+      const fingerprint = personTokenFingerprint(value, name);
       // Our own version id, so a failed call can be checked for whether it landed anyway, and
       // the `firstStored` tag can say which version it describes.
       const versionId = randomUUID();
@@ -516,24 +520,35 @@ export function secretsManagerPersonStore(
       // then), or starts it now for a new token. Either way a failed or skipped tag is said in
       // `tagged`: the login on it may be old, and the date falls back to this version's.
       if (!timeFor(deadline, 2)) return { outcome, tagged: false };
-      let firstStoredAt = new Date();
+      // Undefined when the existing tag couldn't be read: then `firstStored` isn't written, since
+      // a date written now could overwrite the same token's first one.
+      let firstStoredAt: Date | undefined = new Date();
       try {
         const { Tags } = await sender.send(new DescribeSecretCommand({ SecretId: name }));
+        // A tag with another fingerprint is another token's (or, written before fingerprints
+        // were keyed per secret, unreadable as this one's): this token starts its date now.
         const earlier = parsePersonFirstStored(
           Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
         );
         if (earlier?.fingerprint === fingerprint) firstStoredAt = earlier.at;
       } catch {
-        // Not known: counted from now.
+        firstStoredAt = undefined;
       }
       try {
         await sender.send(
-          new TagResourceCommand({ SecretId: name, Tags: tagsWith(firstStoredAt) }),
+          new TagResourceCommand({
+            SecretId: name,
+            Tags:
+              firstStoredAt === undefined
+                ? personCredentialTags(userId, checkedLogin)
+                : tagsWith(firstStoredAt),
+          }),
         );
       } catch {
         return { outcome, tagged: false };
       }
-      return { outcome };
+      // The login is tagged, but not the date: it falls back to this version's until a retry.
+      return firstStoredAt === undefined ? { outcome, tagged: false } : { outcome };
     },
     async remove(userId, { deadline } = {}) {
       const name = SECRET_NAMES.person(userId);
@@ -566,6 +581,23 @@ export function secretsManagerPersonStore(
           const holds = await tombstoned(sender, name);
           if (holds === "scheduled") return { status: "already-removed" };
           if (holds !== "tombstone") throw new PersonTokenStateUnknownError(name, error, "remove");
+          // It holds the tombstone: schedule the deletion too, with time for it.
+          if (timeFor(deadline, 1)) {
+            try {
+              const { DeletionDate } = await sender.send(
+                new DeleteSecretCommand({
+                  SecretId: name,
+                  RecoveryWindowInDays: PERSON_RECOVERY_DAYS,
+                }),
+              );
+              return {
+                status: "removed",
+                ...(DeletionDate === undefined ? {} : { deletionDate: DeletionDate }),
+              };
+            } catch {
+              // Not scheduled: said below.
+            }
+          }
           warn("person token tombstoned but not scheduled for deletion", {
             secret: name,
             error: errorName(error) ?? "error",
