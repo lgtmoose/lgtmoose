@@ -1396,6 +1396,19 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
       },
       learnings: learningStore,
       maxCostUsd: parts.bootstrapMaxCostUsd ?? BOOTSTRAP_DEFAULTS.maxCostUsd,
+      // A bootstrap leaves out commands to these; without the slug, the aliases still count.
+      handles: async () => [
+        ...(await slug().then(
+          (name) => [name],
+          (error: unknown) => {
+            log("bootstrap app slug unread, using the aliases", {
+              error: error instanceof Error ? error.name : "unknown",
+            });
+            return [];
+          },
+        )),
+        ...(parts.commandAliases ?? []),
+      ],
     },
     spend: {
       store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0]),
