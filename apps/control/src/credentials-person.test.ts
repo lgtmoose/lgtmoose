@@ -333,6 +333,17 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(providerProblems).toEqual([]);
   });
 
+  it("never warns that a tombstone expires soon, however old the secret", async () => {
+    // Removed, restored by a store that then failed: tombstoned and unscheduled, 340 days old.
+    const { deps, clock, personProblems } = setup({
+      value: PERSON_TOKEN_TOMBSTONE,
+      since: new Date(0),
+    });
+    clock.now = 340 * 24 * 3600 * 1000;
+    expect(await acquire(deps)).toEqual({ none: "none stored (removed)" });
+    expect(personProblems).toEqual([]);
+  });
+
   it("flags a token stored 330 days ago or more for that person, and still uses it", async () => {
     const { deps, clock, personProblems, providerProblems } = setup({ since: new Date(0) });
     clock.now = OAUTH_TOKEN_WARN_AFTER_MS;

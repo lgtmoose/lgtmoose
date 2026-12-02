@@ -25,8 +25,10 @@ function harness(
     member?: boolean;
     /** What a compose secrets directory store says the runner can't read yet. */
     runnerCannotRead?: string[];
-    /** The store says it couldn't update the login tag. */
+    /** The store says it couldn't update the tags. */
     untagged?: boolean;
+    /** The store says only the first-stored date couldn't be read. */
+    dateUntagged?: boolean;
     /** A real store to use instead of the recording one. */
     store?: PersonCredentialStore;
     /** What the recording store's remove says. */
@@ -48,6 +50,7 @@ function harness(
           ? {}
           : { runnerCannotRead: options.runnerCannotRead }),
         ...(options.untagged === true ? { tagged: false as const } : {}),
+        ...(options.dateUntagged === true ? { dateTagged: false as const } : {}),
       };
     },
     remove: async (userId) => {
@@ -163,6 +166,15 @@ describe("auth claude --mine", () => {
       "Warning: your token is stored, but its tags couldn't be updated (the login, dev, and when this token was first stored, so its expiry counts from now). Storing the same token again retries, and keeps the date it was first stored.",
     );
     expect(result.all).toContain("Stored your Claude token");
+  });
+
+  it("warns only about the date when only the first-stored date couldn't be read", async () => {
+    const result = await harness({ dateUntagged: true }).go(["claude", "--mine", "--paste"]);
+    expect(result.exitCode).toBe(0);
+    expect(result.all).toContain(
+      "Warning: your token is stored, but when it was first stored couldn't be read, so its expiry counts from now. Storing the same token again retries, and keeps the date it was first stored.",
+    );
+    expect(result.all).not.toContain("login");
   });
 
   it("stores an Enterprise Managed User's token, whose login has an underscore", async () => {

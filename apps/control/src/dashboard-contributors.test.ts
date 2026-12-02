@@ -756,6 +756,18 @@ describe("the token form (NIC-1231)", () => {
       message: "dashboard claude token stored, but its tags weren't updated",
       fields: { userId: BOB },
     });
+    // Only the first-stored date unread: said as that.
+    const dateOnly: PersonCredentialStore = {
+      ...untagged,
+      store: async () => ({ outcome: "updated", dateTagged: false }),
+    };
+    const { deps: dated, logs: datedLogs } = setup({ credentials: dateOnly });
+    const reply = JSON.parse((await send(dated, "member", { token: TOKEN, confirm: true })).body);
+    expect(reply).toMatchObject({ stored: true, dateTagged: false });
+    expect(reply).not.toHaveProperty("tagged");
+    expect(datedLogs.map((entry) => entry.message)).toContain(
+      "dashboard claude token stored, but its first-stored date wasn't read",
+    );
     // Tagged as usual: nothing said.
     const { deps: usual } = setup();
     const ok = await send(usual, "member", { token: TOKEN, confirm: true });

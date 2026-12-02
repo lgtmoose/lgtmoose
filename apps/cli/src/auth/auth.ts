@@ -551,11 +551,11 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
     message: "Paste the Claude Code OAuth token:",
     validate: checkPersonToken,
   });
-  const { outcome, runnerCannotRead, tagged } = await personStore(config, flags, deps).store(
-    me.id,
-    me.login,
-    token,
-  );
+  const { outcome, runnerCannotRead, tagged, dateTagged } = await personStore(
+    config,
+    flags,
+    deps,
+  ).store(me.id, me.login, token);
   if (tagged === false) {
     // Stored all the same: only its tags may be out of date (the login, and when this token was
     // first stored, which then counts from now).
@@ -563,6 +563,13 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
       `Warning: your token is stored, but its tags couldn't be updated (the login, ${me.login}, ` +
         "and when this token was first stored, so its expiry counts from now). Storing the same " +
         "token again retries, and keeps the date it was first stored.\n",
+    );
+  } else if (dateTagged === false) {
+    // The login was tagged; only when it was first stored couldn't be read.
+    deps.out(
+      "Warning: your token is stored, but when it was first stored couldn't be read, so its " +
+        "expiry counts from now. Storing the same token again retries, and keeps the date it " +
+        "was first stored.\n",
     );
   }
   const verb = { created: "Stored", updated: "Replaced", restored: "Restored and replaced" }[

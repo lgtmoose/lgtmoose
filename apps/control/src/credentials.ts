@@ -716,15 +716,6 @@ export async function acquirePersonLease(
   }
   if (!state.exists || state.currentVersion === undefined) return notUsed("none stored");
   if (state.deleting) return notUsed("being deleted");
-  // Its age counts from when this token was first stored, not from storing it again.
-  const storedSince = state.firstStoredAt ?? state.currentSince;
-  if (
-    storedSince !== undefined &&
-    deps.now() - storedSince.getTime() >= OAUTH_TOKEN_WARN_AFTER_MS
-  ) {
-    // Still used: it may have days left. Flagged for this person only.
-    personal.problem(userId, "their Claude token was stored nearly a year ago and expires soon");
-  }
 
   const now = deps.now();
   const lease: Lease = {
@@ -772,6 +763,16 @@ export async function acquirePersonLease(
   if (!isClaudeOauthToken(token)) {
     personal.problem(userId, "their stored value isn't a Claude token from claude setup-token");
     return giveBack("not a Claude token");
+  }
+  // Only for a token it will use: never a tombstone's age. It counts from when this token was
+  // first stored, not from storing it again.
+  const storedSince = state.firstStoredAt ?? state.currentSince;
+  if (
+    storedSince !== undefined &&
+    deps.now() - storedSince.getTime() >= OAUTH_TOKEN_WARN_AFTER_MS
+  ) {
+    // Still used: it may have days left. Flagged for this person only.
+    personal.problem(userId, "their Claude token was stored nearly a year ago and expires soon");
   }
   let sealed: { body: string; key?: string };
   try {

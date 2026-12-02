@@ -36,14 +36,21 @@ export interface PersonCredentialStore {
    * Stores the token (trimmed and checked) as the person's, replacing any earlier one. In a
    * compose secrets directory, `runnerCannotRead` lists the paths the runner (uid
    * `COMPOSE_RUNNER_UID`) can't read yet, when they couldn't be given to it: until they are
-   * `chown`ed, reviews don't use the token.
+   * `chown`ed, reviews don't use the token. `tagged: false`: its tags weren't updated (the
+   * login, and when it was first stored). `dateTagged: false`: only that date wasn't (it
+   * couldn't be read first), so its expiry counts from now.
    */
   store(
     userId: number,
     login: string,
     token: string,
     options?: ChangeOptions,
-  ): Promise<{ outcome: StoreOutcome; runnerCannotRead?: readonly string[]; tagged?: false }>;
+  ): Promise<{
+    outcome: StoreOutcome;
+    runnerCannotRead?: readonly string[];
+    tagged?: false;
+    dateTagged?: false;
+  }>;
   /**
    * Removes it. On AWS the value is first overwritten with `PERSON_TOKEN_TOMBSTONE`, which every
    * reader takes as no token, so LGTMoose stops using the token at once. The token's version then
@@ -548,7 +555,7 @@ export function secretsManagerPersonStore(
         return { outcome, tagged: false };
       }
       // The login is tagged, but not the date: it falls back to this version's until a retry.
-      return firstStoredAt === undefined ? { outcome, tagged: false } : { outcome };
+      return firstStoredAt === undefined ? { outcome, dateTagged: false } : { outcome };
     },
     async remove(userId, { deadline } = {}) {
       const name = SECRET_NAMES.person(userId);

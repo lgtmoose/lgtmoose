@@ -5,7 +5,12 @@ import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { drizzleContributorStore, worstUse } from "./dashboard-contributors.js";
+import {
+  drizzleContributorStore,
+  lastUseOutcome,
+  worstUse,
+  type PersonUse,
+} from "./dashboard-contributors.js";
 
 /**
  * The Contributors page's reads (NIC-1231) against the real schema, with NIC-1230's columns:
@@ -242,6 +247,35 @@ describe("busy batches (NIC-1231)", () => {
   });
 });
 
+describe("failed attempts (NIC-1231)", () => {
+  it("reads a failed attempt as a failure, and a refusal without a fallback as a refusal", async () => {
+    const [timedOut] = await pull("fail/app", "ivy", 909, [{ status: "succeeded", at: at(3) }]);
+    const [refused] = await pull("fail/app", "jo", 910, [{ status: "succeeded", at: at(3) }]);
+    if (timedOut === undefined || refused === undefined) throw new Error("no run");
+    const attempt = (runId: string, personId: number, details: Record<string, unknown>) => ({
+      runId,
+      providerId: "person",
+      role: "reviewer",
+      personId,
+      createdAt: at(2),
+      limitHit: details.reason === "auth",
+      details: { batchIndex: 0, ...details },
+    });
+    await db.insert(providerUsage).values([
+      // Ivy's batch timed out on her token: no review, no fallback, no limit.
+      attempt(timedOut, 909, { outcome: "failed", reason: "timeout" }),
+      { ...attempt(timedOut, 909, { outcome: "reviewed" }), createdAt: at(2) },
+      // Jo's token was refused for auth, and the attempt failed: no `personFallback`.
+      attempt(refused, 910, { outcome: "failed", reason: "auth" }),
+    ]);
+    const use = await store.personUse([909, 910], NOW);
+    expect(use.get(909)).toMatchObject({ failed: true, limitHit: false, reason: "timeout" });
+    expect(lastUseOutcome(use.get(909) as PersonUse)).toBe("failed");
+    expect(use.get(910)).toMatchObject({ reason: "auth" });
+    expect(lastUseOutcome(use.get(910) as PersonUse)).toBe("refused");
+  });
+});
+
 describe("worstUse", () => {
   const row = (overrides: Partial<Parameters<typeof worstUse>[0][number]>) => ({
     createdAt: at(1),
@@ -249,6 +283,17 @@ describe("worstUse", () => {
     fellBackTo: null,
     fallback: null,
     ...overrides,
+  });
+
+  it("takes a failure over a limit and over a batch that went through, and a refusal over both", () => {
+    const failed = row({ outcome: "failed", attemptReason: "timeout" });
+    const limit = row({ limitHit: true, fellBackTo: "bedrock", fallback: "plan_limit" });
+    const ok = row({ outcome: "reviewed" });
+    const refused = row({ outcome: "failed", limitHit: true, attemptReason: "auth" });
+    expect(worstUse([ok, failed])).toMatchObject({ failed: true, reason: "timeout" });
+    expect(worstUse([limit, failed, ok])).toMatchObject({ failed: true });
+    expect(worstUse([failed, refused])).toMatchObject({ reason: "auth" });
+    expect(worstUse([failed, refused])).not.toHaveProperty("failed");
   });
 
   it("takes a refusal over a limit, a limit over a fallback, and a fallback over none", () => {

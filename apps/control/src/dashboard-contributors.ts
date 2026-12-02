@@ -62,7 +62,12 @@ export interface PersonUse {
   lastUsedAt: Date | undefined;
   limitHit: boolean;
   fellBackTo: string | undefined;
-  /** NIC-1230's `details.personFallback` reason, when it's a short code. */
+  /** The attempt failed (`details.outcome` `failed`): it didn't review, nor move on. */
+  failed?: boolean;
+  /**
+   * NIC-1230's `details.personFallback` reason, or else the attempt's `details.reason`, when
+   * it's a short code.
+   */
   reason: string | undefined;
   coolingDownUntil: Date | undefined;
   coolingDownReason: string | undefined;
@@ -94,12 +99,31 @@ interface PersonUseRow {
   limitHit: boolean;
   fellBackTo: string | null;
   fallback: unknown;
+  /** `details.outcome`: `reviewed`, `fell_back` or `failed`. */
+  outcome?: unknown;
+  /** `details.reason`: why it fell back or failed. */
+  attemptReason?: unknown;
 }
 
-/** How bad an attempt went: a refusal, then a limit, then another fallback, then none. */
+/** The attempt's reason code: `personFallback`, or else its own reason, when a short code. */
+function rowReason(row: PersonUseRow): string | undefined {
+  const fallback = reasonCode(row.fallback);
+  if (fallback !== undefined || row.outcome === "reviewed") return fallback;
+  return reasonCode(row.attemptReason);
+}
+
+/** A failed attempt that wasn't a limit: it didn't review, and it isn't a plan's limit. */
+function rowFailed(row: PersonUseRow): boolean {
+  return row.outcome === "failed" && !row.limitHit;
+}
+
+/**
+ * How bad an attempt went: a refusal, then a failure, then a limit, then another fallback, then
+ * none.
+ */
 function severityOf(row: PersonUseRow): number {
-  const reason = reasonCode(row.fallback);
-  if (reason === "auth") return 3;
+  if (rowReason(row) === "auth") return 4;
+  if (rowFailed(row)) return 3;
   if (row.limitHit) return 2;
   if (row.fellBackTo !== null) return 1;
   return 0;
@@ -124,7 +148,8 @@ export function worstUse(
     lastUsedAt,
     limitHit: worst.limitHit,
     fellBackTo: worst.fellBackTo ?? undefined,
-    reason: reasonCode(worst.fallback),
+    ...(rowFailed(worst) ? { failed: true } : {}),
+    reason: rowReason(worst),
   };
 }
 
@@ -243,6 +268,8 @@ export function drizzleContributorStore(db: Db): ContributorStore {
                 limitHit: providerUsage.limitHit,
                 fellBackTo: providerUsage.fellBackTo,
                 fallback: sql<unknown>`${providerUsage.details} -> 'personFallback'`,
+                outcome: sql<unknown>`${providerUsage.details} ->> 'outcome'`,
+                attemptReason: sql<unknown>`${providerUsage.details} ->> 'reason'`,
               })
               .from(providerUsage)
               .where(
@@ -339,8 +366,11 @@ export function tokenExpiry(
 }
 
 /** How the last use of a person's token went. */
-export function lastUseOutcome(use: PersonUse): "ok" | "refused" | "limit" | "fell-back" {
+export function lastUseOutcome(
+  use: PersonUse,
+): "ok" | "refused" | "failed" | "limit" | "fell-back" {
   if (use.reason === "auth") return "refused";
+  if (use.failed === true) return "failed";
   if (use.limitHit) return "limit";
   if (use.fellBackTo !== undefined) return "fell-back";
   return "ok";
@@ -706,6 +736,7 @@ export async function changeOwnToken(
   }
   let outcome;
   let tagged = true;
+  let dateTagged = true;
   try {
     const stored = await describerFor(credentials).store(userId, session.login, token, {
       deadline,
@@ -716,6 +747,12 @@ export async function changeOwnToken(
       // its expiry counts from now, not from when this token was first stored.
       tagged = false;
       deps.log("dashboard claude token stored, but its tags weren't updated", { userId });
+    } else if (stored.dateTagged === false) {
+      // Only when it was first stored couldn't be read: its expiry counts from now.
+      dateTagged = false;
+      deps.log("dashboard claude token stored, but its first-stored date wasn't read", {
+        userId,
+      });
     }
   } catch (error) {
     // The token passed the same check above, so the store refused something else, such as the
@@ -743,6 +780,7 @@ export async function changeOwnToken(
     stored: true,
     outcome,
     ...(tagged ? {} : { tagged: false }),
+    ...(dateTagged ? {} : { dateTagged: false }),
     ...(described?.storedAt === undefined ? {} : { storedAt: described.storedAt.toISOString() }),
   });
 }

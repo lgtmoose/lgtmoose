@@ -455,7 +455,7 @@ describe("when a token was first stored (NIC-1231)", () => {
     );
     expect(await blind.store(42, "renamed", TOKEN)).toEqual({
       outcome: "updated",
-      tagged: false,
+      dateTagged: false,
     });
     // Untouched, though the login was retagged.
     expect(sm.secret.tags.get("lgtmoose:first-stored")).toBe(before);

@@ -308,11 +308,20 @@ describe("the Contributors page (NIC-1231)", () => {
     });
   });
 
+  it("says a failed last use failed", () => {
+    expect(lastUseLabel({ outcome: "failed" })).toBe("Failed");
+    expect(lastUseLabel({ outcome: "refused" })).toBe("Refused");
+  });
+
   it("says what a store or remove did, from the API's reply", () => {
     expect(tokenChangeMessage("store", { stored: true, storedAt: "2026-12-01T10:00:00Z" })).toMatch(
       /^Your token is stored \(.+\)\.$/,
     );
     expect(tokenChangeMessage("store", { stored: true })).toBe("Your token is stored.");
+    // Only its first-stored date couldn't be read: nothing about the login.
+    expect(tokenChangeMessage("store", { stored: true, dateTagged: false })).toBe(
+      "Your token is stored. When it was first stored couldn't be read, so its expiry counts from now. Storing the same token again retries, and keeps the date it was first stored.",
+    );
     // Stored, but its tags weren't updated: the CLI's warning.
     expect(tokenChangeMessage("store", { stored: true, tagged: false })).toBe(
       "Your token is stored. Its tags couldn't be updated, so its expiry counts from now, not from when this token was first stored. Storing the same token again retries, and keeps the date it was first stored.",

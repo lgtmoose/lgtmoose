@@ -232,10 +232,14 @@ export function tokenChangeMessage(
       typeof reply.storedAt === "string"
         ? `Your token is stored (${when(reply.storedAt)}).`
         : "Your token is stored.";
-    // Its tags weren't updated: the same warning as the CLI's.
-    return reply.tagged === false
-      ? `${stored} Its tags couldn't be updated, so its expiry counts from now, not from when this token was first stored. Storing the same token again retries, and keeps the date it was first stored.`
-      : stored;
+    // Its tags weren't updated, or only its first-stored date: the same warnings as the CLI's.
+    if (reply.tagged === false) {
+      return `${stored} Its tags couldn't be updated, so its expiry counts from now, not from when this token was first stored. Storing the same token again retries, and keeps the date it was first stored.`;
+    }
+    if (reply.dateTagged === false) {
+      return `${stored} When it was first stored couldn't be read, so its expiry counts from now. Storing the same token again retries, and keeps the date it was first stored.`;
+    }
+    return stored;
   }
   if (reply.status === "already-removed") return "Your token was already removed.";
   if (reply.status === "missing") return "You had no token stored.";
@@ -374,6 +378,8 @@ export function lastUseLabel(
       return "OK";
     case "refused":
       return `Refused${fell}`;
+    case "failed":
+      return `Failed${fell}`;
     case "limit":
       return `Hit a ${LIMIT_NAMES[lastUse.reason ?? ""] ?? "limit"}${fell}`;
     case "fell-back":
