@@ -2,6 +2,7 @@ import {
   DEFAULT_COOLDOWN_MS,
   SECRET_NAMES,
   isClaudeOauthToken,
+  isPersonTokenTombstone,
   isCooldownReason,
 } from "@lgtmoose/config";
 import {
@@ -759,6 +760,8 @@ export async function acquirePersonLease(
       `its secret couldn't be read (${error instanceof Error ? error.name : "error"})`,
     );
   }
+  // A removal's tombstone (restored by a store that then failed): no token, and nothing wrong.
+  if (isPersonTokenTombstone(token)) return giveBack("none stored (removed)");
   if (!isClaudeOauthToken(token)) {
     personal.problem(userId, "their stored value isn't a Claude token from claude setup-token");
     return giveBack("not a Claude token");

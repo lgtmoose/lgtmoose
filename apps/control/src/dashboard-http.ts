@@ -14,6 +14,11 @@ export interface DashboardRequest {
   cookies: Readonly<Record<string, string>>;
   /** The request's body as text, when it has one (NIC-1140: an answer to a finding). */
   body?: string;
+  /**
+   * When the answer must be sent by (ms since the epoch): on AWS, the Lambda's remaining time
+   * (`context.getRemainingTimeInMillis()`). Unset elsewhere.
+   */
+  deadline?: number;
 }
 
 export interface DashboardResponse {

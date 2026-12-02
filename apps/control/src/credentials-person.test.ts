@@ -1,5 +1,5 @@
 import type { EncryptCommand } from "@aws-sdk/client-kms";
-import { DEFAULT_COOLDOWN_MS } from "@lgtmoose/config";
+import { DEFAULT_COOLDOWN_MS, PERSON_TOKEN_TOMBSTONE } from "@lgtmoose/config";
 import {
   HANDOFF_PREFIX,
   handoffKey,
@@ -316,6 +316,17 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
     expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
     expect(personProblems).toEqual([{ userId: USER, reason: expect.stringContaining("isn't") }]);
+    expect(providerProblems).toEqual([]);
+  });
+
+  it("takes a removal's tombstone as no token, flagging nothing (NIC-1231)", async () => {
+    const { deps, store, personProblems, providerProblems } = setup({
+      value: PERSON_TOKEN_TOMBSTONE,
+    });
+    expect(await acquire(deps)).toEqual({ none: "none stored (removed)" });
+    expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
+    expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
+    expect(personProblems).toEqual([]);
     expect(providerProblems).toEqual([]);
   });
 

@@ -72,6 +72,8 @@ beforeAll(async () => {
   // Before user IDs were recorded: one login alone, one that's someone with an ID now.
   await pull("acme/api", "old-timer", null, [{ status: "succeeded", at: at(900) }]);
   await pull("acme/api", "Bob", null, [{ status: "succeeded", at: at(800) }]);
+  // And one under the login Bob had before renaming himself, from before IDs were recorded.
+  await pull("acme/api", "bob-old", null, [{ status: "succeeded", at: at(700) }]);
   if (bobRun === undefined || bobOldRun === undefined || erinRun === undefined) {
     throw new Error("no run");
   }

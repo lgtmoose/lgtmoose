@@ -2,6 +2,8 @@ import { CLI_COMMAND, isClaudeOauthToken, personCooldownKey } from "@lgtmoose/co
 import { providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
 import {
   PERSON_RECOVERY_DAYS,
+  OldTokenMayBeLiveError,
+  PersonStoreNoTimeError,
   PersonTokenError,
   checkPersonToken,
   personalTokenWarning,
@@ -158,10 +160,12 @@ export function drizzleContributorStore(db: Db): ContributorStore {
         .where(inArray(sql`lower(${pullRequests.repo})`, [...repos]))
         .groupBy(pullRequests.authorId, pullRequests.author)
         .orderBy(desc(sql`max(${reviewRuns.createdAt})`));
-      // One person per user ID, under their newest login; a login with no ID recorded yet joins
-      // the person who has that login now, or stands alone.
+      // One person per user ID, under their newest login. A login with no ID recorded yet joins
+      // the person who had that login on any PR with an ID, before or after a rename; otherwise
+      // it stands alone.
       const byId = new Map<number, Contributor>();
       const loginsOnly = new Map<string, Contributor>();
+      const known = new Set<string>();
       for (const row of rows) {
         const lastReviewedAt = new Date(row.lastReviewedAt);
         const userId = toId(row.userId);
@@ -172,9 +176,9 @@ export function drizzleContributorStore(db: Db): ContributorStore {
           }
           continue;
         }
+        known.add(row.login.toLowerCase());
         if (!byId.has(userId)) byId.set(userId, { userId, login: row.login, lastReviewedAt });
       }
-      const known = new Set([...byId.values()].map((person) => person.login.toLowerCase()));
       return [
         ...byId.values(),
         ...[...loginsOnly.values()].filter((person) => !known.has(person.login.toLowerCase())),
@@ -356,13 +360,16 @@ function runsOn(
   userId: number | undefined,
   described: unknown,
   enabled: boolean,
-): "own" | "shared" | "unknown" {
+  expiry?: "ok" | "soon" | "expired",
+): "own" | "shared" | "unknown" | "expired" {
   if (isBot(login) || !enabled) return "shared";
   // No user ID recorded for them yet: their next PR may well run on their own token.
   if (userId === undefined) return "unknown";
   // Where tokens can't be seen (compose), or the store couldn't say just now: not "shared".
   if (described === "unavailable" || described === "unknown") return "unknown";
-  return typeof described === "object" && described !== null ? "own" : "shared";
+  if (typeof described !== "object" || described === null) return "shared";
+  // A year old: Anthropic refuses it, so their reviews fall back to the shared provider.
+  return expiry === "expired" ? "expired" : "own";
 }
 
 /** How people manage their own token under docker compose: the CLI, on the host. */
@@ -453,8 +460,9 @@ export async function listContributors(
   let late = 0;
   const described = await Promise.all(
     people.map(async (person) => {
-      if (isBot(person.login)) return "none" as const;
+      // Under docker compose the dashboard can't see tokens, a bot's included.
       if (describer === undefined) return "unavailable" as const;
+      if (isBot(person.login)) return "none" as const;
       if (person.userId === undefined) return "none" as const;
       const userId = person.userId;
       try {
@@ -497,7 +505,7 @@ export async function listContributors(
       // Whose credential their reviews run on now: `unknown` where tokens can't be seen.
       // Without a user ID (an old session's own row, or PRs from before IDs were recorded) it's
       // unknown, unless the deployment doesn't use people's tokens at all.
-      runsOn: runsOn(person.login, person.userId, stored, contributors.enabled),
+      runsOn: runsOn(person.login, person.userId, stored, contributors.enabled, age?.expiry),
       ...(age === undefined
         ? {}
         : {
@@ -567,6 +575,39 @@ export function redactToken(text: string, token?: string): string {
 }
 
 /**
+ * The reply when a store or remove failed. Never the token: the log gets the error's name, and
+ * the reply a code and, where the person must act, a reason.
+ */
+function changeFailed(
+  deps: Deps,
+  userId: number,
+  verb: "stored" | "removed",
+  error: unknown,
+  token?: string,
+): DashboardResponse {
+  const name = error instanceof Error ? redactToken(error.name, token) : "error";
+  if (error instanceof PersonStoreNoTimeError) {
+    deps.log(`dashboard claude token not ${verb}: no time left`, { userId });
+    return json(503, {
+      error: "try-again",
+      reason: "There wasn't time to change your token safely just now. Nothing changed: try again.",
+    });
+  }
+  if (error instanceof OldTokenMayBeLiveError) {
+    // Its own line, to find: a store restored a secret removed before removals left a tombstone,
+    // couldn't put the new token in, and couldn't delete it again.
+    deps.log("dashboard claude token: OLD TOKEN MAY BE LIVE", { userId, error: name });
+    return json(500, {
+      error: "old-token-may-be-live",
+      reason:
+        "Your new token wasn't stored, and your old token may be in use again. Remove your token (Remove token below), then store the new one.",
+    });
+  }
+  deps.log(`dashboard claude token not ${verb}`, { userId, error: name });
+  return json(502, { error: "store-failed" });
+}
+
+/**
  * `POST /api/me/claude-token` (store or replace) and `POST /api/me/claude-token/remove`: the
  * signed-in person's own token, under the user ID from their session. The caller has checked the
  * request came from the dashboard's own origin. Nothing in a reply, a log line or an error holds
@@ -577,9 +618,11 @@ export async function changeOwnToken(
   session: DashboardSession,
   action: "store" | "remove",
   body: string | undefined,
+  request: { deadline?: number | undefined } = {},
 ): Promise<DashboardResponse> {
-  // When this request began: everything it does must end inside the Lambda's timeout.
-  const started = Date.now();
+  // When this request must have answered: the Lambda's remaining time, less a margin (set by the
+  // handler), or else our own budget from now.
+  const deadline = (request.deadline ?? Date.now() + REQUEST_BUDGET_MS) - REQUEST_MARGIN_MS;
   const contributors = deps.contributors;
   if (contributors === undefined) return json(404, { error: "not found" });
   // Docker compose: the dashboard can't reach tokens at all; the CLI on the host does it.
@@ -590,13 +633,9 @@ export async function changeOwnToken(
   if (action === "remove") {
     let removed;
     try {
-      removed = await describerFor(credentials).remove(userId);
+      removed = await describerFor(credentials).remove(userId, { deadline });
     } catch (error) {
-      deps.log("dashboard claude token not removed", {
-        userId,
-        error: error instanceof Error ? redactToken(error.name) : "error",
-      });
-      return json(502, { error: "store-failed" });
+      return changeFailed(deps, userId, "removed", error);
     }
     deps.log("dashboard claude token removed", {
       login: session.login,
@@ -635,28 +674,27 @@ export async function changeOwnToken(
   }
   let outcome;
   try {
-    ({ outcome } = await describerFor(credentials).store(userId, session.login, token));
+    const stored = await describerFor(credentials).store(userId, session.login, token, {
+      deadline,
+    });
+    outcome = stored.outcome;
+    if (stored.tagged === false) {
+      // Stored all the same: only its login tag may be out of date.
+      deps.log("dashboard claude token stored, but its login tag wasn't updated", { userId });
+    }
   } catch (error) {
     // The token passed the same check above, so the store refused something else, such as the
     // login: its message says what, and never quotes the token (redacted all the same).
     if (error instanceof PersonTokenError) {
       return json(400, { error: "refused", reason: redactToken(error.message, token) });
     }
-    // Only the error's name, redacted, in case a store ever quotes what it was given.
-    deps.log("dashboard claude token not stored", {
-      userId,
-      error: error instanceof Error ? redactToken(error.name, token) : "error",
-    });
-    return json(502, { error: "store-failed" });
+    return changeFailed(deps, userId, "stored", error, token);
   }
   deps.log("dashboard claude token stored", { login: session.login, userId, outcome });
   // When it was stored, through the same permits as the page, but only in the time this request
   // has left: a slow store may have used most of it. Too little left: skipped, and the page's
   // re-render shows it.
-  const describeMs = Math.min(
-    AFTER_STORE_DESCRIBE_MS,
-    started + REQUEST_BUDGET_MS - REQUEST_MARGIN_MS - Date.now(),
-  );
+  const describeMs = Math.min(AFTER_STORE_DESCRIBE_MS, deadline - Date.now());
   let described: PersonCredentialInfo | undefined;
   if (describeMs >= MIN_AFTER_STORE_DESCRIBE_MS) {
     const deadline = Date.now() + describeMs;

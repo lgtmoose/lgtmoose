@@ -637,9 +637,9 @@ export async function handleDashboardRequest(
     // The person's own Claude token (NIC-1231): stored under the session's user ID, never one
     // the request names. A POST from the dashboard's own origin, checked above.
     case "POST /api/me/claude-token":
-      return changeOwnToken(deps, session, "store", request.body);
+      return changeOwnToken(deps, session, "store", request.body, request);
     case "POST /api/me/claude-token/remove":
-      return changeOwnToken(deps, session, "remove", request.body);
+      return changeOwnToken(deps, session, "remove", request.body, request);
     case "GET /api/me":
       return json(200, {
         login: session.login,

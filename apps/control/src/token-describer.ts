@@ -3,6 +3,7 @@ import type {
   PersonCredentialStore,
   RemoveOutcome,
   StoreOutcome,
+  ChangeOptions,
 } from "@lgtmoose/person-credentials";
 
 /**
@@ -104,8 +105,13 @@ export function permits(count: number, options: { now?: () => number; timer?: Ti
 export interface TokenDescriber {
   /** The person's token's description, `undefined` without one, or `LATE` past `deadline`. */
   describe(userId: number, deadline: number): Promise<PersonCredentialInfo | undefined | Late>;
-  store(userId: number, login: string, token: string): Promise<{ outcome: StoreOutcome }>;
-  remove(userId: number): Promise<RemoveOutcome>;
+  store(
+    userId: number,
+    login: string,
+    token: string,
+    options?: ChangeOptions,
+  ): Promise<{ outcome: StoreOutcome; tagged?: false }>;
+  remove(userId: number, options?: ChangeOptions): Promise<RemoveOutcome>;
 }
 
 export function tokenDescriber(
@@ -185,18 +191,22 @@ export function tokenDescriber(
         timer,
       ).then(
         (described) => {
-          // Only the fields the page reads: never anything else a store might return.
-          const info =
-            described === undefined
-              ? undefined
-              : { storedAt: described.storedAt, login: described.login };
-          // Not kept if the token was stored or removed while it ran, nor if it says the opposite
-          // of a change just made.
-          if (generation(userId) === started && keepable(userId, info)) {
-            kept.set(userId, { at: now(), info });
+          // `finish` runs whatever happens here: a permit is never lost.
+          try {
+            // Only the fields the page reads: never anything else a store might return.
+            const info =
+              described === undefined
+                ? undefined
+                : { storedAt: described.storedAt, login: described.login };
+            // Not kept if the token was stored or removed while it ran, nor if it says the
+            // opposite of a change just made.
+            if (generation(userId) === started && keepable(userId, info)) {
+              kept.set(userId, { at: now(), info });
+            }
+            return info;
+          } finally {
+            finish();
           }
-          finish();
-          return info;
         },
         (error: unknown) => {
           finish();
@@ -207,20 +217,20 @@ export function tokenDescriber(
       running.set(userId, { generation: started, call });
       return call;
     },
-    async store(userId, login, token) {
+    async store(userId, login, token, options) {
       changed(userId);
       try {
-        const result = await store.store(userId, login, token);
+        const result = await store.store(userId, login, token, options);
         lastChange.set(userId, { at: now(), stored: true });
         return result;
       } finally {
         changed(userId);
       }
     },
-    async remove(userId) {
+    async remove(userId, options) {
       changed(userId);
       try {
-        const result = await store.remove(userId);
+        const result = await store.remove(userId, options);
         lastChange.set(userId, { at: now(), stored: false });
         return result;
       } finally {

@@ -21,6 +21,7 @@ import {
   NOT_HERE,
   runsOnLabel,
   removeConfirmText,
+  sameView,
   tokenChangeMessage,
   tokenFormState,
   tokenInputAttributes,
@@ -1148,7 +1149,7 @@ interface ContributorRow {
    */
   token: "stored" | "none" | "unknown" | "unavailable";
   /** Whose credential their reviews run on now; `unknown` where tokens can't be seen. */
-  runsOn: "own" | "shared" | "unknown";
+  runsOn: "own" | "shared" | "unknown" | "expired";
   storedAt?: string;
   expiresAt?: string;
   expiry?: "ok" | "soon" | "expired";
@@ -1267,9 +1268,13 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
     try {
       const { status: code, body } = await post(path, payload);
       if (code === 200) {
+        const sent = { renders, hash: window.location.hash };
         await render();
-        // What the API said it did: when it was stored, or until when it can be recovered.
-        main().prepend(el("p", { role: "status" }, tokenChangeMessage(action, body)));
+        // What the API said it did, only if the person is still where they sent it from: no other
+        // render ran meanwhile (a navigation away and back), and the page is the same.
+        if (sameView(sent, { renders, hash: window.location.hash })) {
+          main().prepend(el("p", { role: "status" }, tokenChangeMessage(action, body)));
+        }
         return undefined;
       }
       // The API's reason for a refused token never quotes it (NIC-1230's checkPersonToken).
@@ -1359,7 +1364,11 @@ async function renderContributors(): Promise<void> {
   );
 }
 
+/** How many renders have started: a page's own render tells whether another ran meanwhile. */
+let renders = 0;
+
 async function render(): Promise<void> {
+  renders += 1;
   const route = parseRoute(window.location.hash);
   if (route.page === "signed-out") {
     renderNav(undefined);

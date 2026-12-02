@@ -15,7 +15,7 @@
 | `auth list`                         |                                                 | Shows which providers have a credential, and stray secrets    |
 | `auth remove <id>`                  |                                                 | Schedules the credential for deletion, recoverable for 7 days |
 | `auth claude --mine`                | `claude-code` / `oauth-token`, your own         | Stores your own Claude token, for the PRs you open (below)    |
-| `auth remove --mine`                |                                                 | Removes your own Claude token, recoverable for 7 days         |
+| `auth remove --mine`                |                                                 | Erases your own Claude token (a tombstone), then deletes it   |
 
 `auth linear` stores a Linear API key for [ticket coverage](tickets.md), not a model credential. It goes in `lgtmoose/tickets/linear`, and only the control task can read it.
 
@@ -151,7 +151,7 @@ pnpm lgtmoose auth claude --mine
 - GitHub says who you are, from your GitHub token (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`), as for `lgtmoose findings`. You must be a person (not an App or a bot) and an active member of an org in `allowedOrgs`, or one of the user accounts listed there. The GitHub token is used for these calls and not kept.
 - It shows a warning of its own for a personal token: what it's used for (only reviews of the pull requests you open, on your plan), what Anthropic's terms say about your plan, and how to remove it. It then runs `claude setup-token` (or, with `--paste`, takes a token you have) and asks you to paste the token.
 - The token is stored as `lgtmoose/person/<your numeric GitHub user ID>`. The ID, not the login, since a login can be renamed. There is no option that names another person: the ID always comes from GitHub, for the token you ran it with. So nobody can store or remove someone else's token through LGTMoose. Whoever administers the AWS account (or the compose host) can still change any secret directly, as for every credential.
-- `pnpm lgtmoose auth remove --mine` schedules it for deletion, recoverable for 7 days. Storing a token again before then restores it with the new value. Removing needs only GitHub to say who you are, not an org membership, so you can remove yours after leaving the org.
+- `pnpm lgtmoose auth remove --mine` first overwrites the token with a tombstone (`PERSON_TOKEN_TOMBSTONE`, which every reader takes as no token), then schedules the secret for deletion, kept for 7 days. Storing a token before then restores the secret, which holds only the tombstone, and writes the new value: the old token never comes back. If the tombstone can't be written, nothing is deleted, and the command says so. Removing needs only GitHub to say who you are, not an org membership, so you can remove yours after leaving the org.
 
 ### Which batches use it
 

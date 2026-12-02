@@ -132,6 +132,40 @@ describe("token lookups under load", () => {
     expect(starts).toHaveLength(1);
   });
 
+  it("gives the permit back even when handling an answer throws", async () => {
+    let release: (value: undefined) => void = () => undefined;
+    let starts = 0;
+    const store: PersonCredentialStore = {
+      store: async () => ({ outcome: "created" as const }),
+      remove: async () => ({ status: "removed" as const }),
+      describe() {
+        starts += 1;
+        return starts === 1
+          ? new Promise((resolve) => (release = resolve))
+          : Promise.resolve(undefined);
+      },
+    };
+    // A clock that fails while the first answer is being handled.
+    let broken = false;
+    const now = () => {
+      if (broken) throw new Error("clock");
+      return Date.now();
+    };
+    const describer = tokenDescriber(store, { permits: 1, now });
+    const deadline = Date.now() + 10_000;
+    const first = describer.describe(1, deadline).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10);
+    broken = true;
+    release(undefined);
+    expect(await first).toBeInstanceOf(Error);
+    broken = false;
+    // The permit came back: the next person's lookup runs.
+    const second = describer.describe(2, deadline);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await second).toBeUndefined();
+    expect(starts).toBe(2);
+  });
+
   it("frees the permit of a describe that never answers, after its bound", async () => {
     const starts: number[] = [];
     const store: PersonCredentialStore = {

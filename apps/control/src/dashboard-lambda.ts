@@ -76,28 +76,23 @@ export function readDashboardEnv(
 const oauthSchema = z.object({ clientId: z.string().min(1), clientSecret: z.string().min(1) });
 
 /**
- * The longest one Secrets Manager call for a person's token may take. A store makes at most 7
- * calls in a row (create, restore, update, three checks whether a failed update landed with up
- * to 1.3 s between them, and putting a restored secret back up for deletion): about 15 s at most,
- * inside the Lambda's 20 s (`dashboard-stack.ts`). Each describe makes two, freeing its permit
- * within 4 s.
+ * The longest one Secrets Manager call for a person's token may take, retries and all: the
+ * store aborts and rejects it then (`boundedSender`). A store also checks, before restoring, that
+ * the Lambda's remaining time fits the calls a restore may need, and refuses if not. Each
+ * describe makes two calls, and gives its permit back within `DESCRIBE_CALL_MS`.
  */
 export const PERSON_SECRETS_CALL_MS = 2000;
 /**
- * One attempt's limits, so a stalled first attempt leaves time for the one retry
- * (`maxAttempts: 2`) inside `PERSON_SECRETS_CALL_MS`, backoff included.
+ * How long a connection may take to open. The SDK enforces this one (it rejects, and the call is
+ * retried within `PERSON_SECRETS_CALL_MS`). No `requestTimeout`: the SDK only logs a warning for
+ * it unless told to throw; `PERSON_SECRETS_CALL_MS` is what bounds a slow answer.
  */
-export const PERSON_SECRETS_ATTEMPT_MS = 550;
-export const PERSON_SECRETS_CONNECT_MS = 250;
+export const PERSON_SECRETS_CONNECT_MS = 500;
 
-/** A Secrets Manager client for people's tokens: short timeouts, one retry. */
+/** A Secrets Manager client for people's tokens: a short connection timeout, nothing else. */
 export function personSecretsClient(): SecretsManagerClient {
   return new SecretsManagerClient({
-    maxAttempts: 2,
-    requestHandler: {
-      connectionTimeout: PERSON_SECRETS_CONNECT_MS,
-      requestTimeout: PERSON_SECRETS_ATTEMPT_MS,
-    },
+    requestHandler: { connectionTimeout: PERSON_SECRETS_CONNECT_MS },
   });
 }
 
@@ -204,10 +199,19 @@ function dashboardDeps(): Promise<DashboardDeps> {
   return deps;
 }
 
-export async function handler(event: HttpApiEvent) {
+export async function handler(
+  event: HttpApiEvent,
+  context?: { getRemainingTimeInMillis?: () => number },
+) {
+  // When this invocation is cut off: the token form ends what it does before then.
+  const remaining = context?.getRemainingTimeInMillis?.();
   try {
+    const request = fromHttpApiEvent(event);
     return toHttpApiResult(
-      await handleDashboardRequest(await dashboardDeps(), fromHttpApiEvent(event)),
+      await handleDashboardRequest(
+        await dashboardDeps(),
+        remaining === undefined ? request : { ...request, deadline: Date.now() + remaining },
+      ),
     );
   } catch (error) {
     log("dashboard request failed", {

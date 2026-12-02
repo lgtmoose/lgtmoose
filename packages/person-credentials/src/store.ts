@@ -14,6 +14,8 @@ import {
   PERSON_CREDENTIAL_KIND,
   PERSON_CREDENTIAL_TAGS,
   PERSON_RECOVERY_DAYS,
+  PERSON_REMOVED_DESCRIPTION,
+  PERSON_TOKEN_TOMBSTONE,
   SECRET_NAMES,
   assertGitHubUserId,
 } from "@lgtmoose/config";
@@ -36,14 +38,28 @@ export interface PersonCredentialStore {
     userId: number,
     login: string,
     token: string,
-  ): Promise<{ outcome: StoreOutcome; runnerCannotRead?: readonly string[] }>;
-  /** Removes it: on AWS, scheduled for deletion and recoverable for `PERSON_RECOVERY_DAYS`. */
-  remove(userId: number): Promise<RemoveOutcome>;
+    options?: ChangeOptions,
+  ): Promise<{ outcome: StoreOutcome; runnerCannotRead?: readonly string[]; tagged?: false }>;
+  /**
+   * Removes it. On AWS the value is first overwritten with `PERSON_TOKEN_TOMBSTONE`, then the
+   * secret is scheduled for deletion, with a recovery window of `PERSON_RECOVERY_DAYS` (storing a
+   * token within it restores the secret, holding the tombstone, before writing the new token).
+   */
+  remove(userId: number, options?: ChangeOptions): Promise<RemoveOutcome>;
   /** Whether one is stored, when, and under which login. Never the value. */
   describe(userId: number): Promise<PersonCredentialInfo | undefined>;
 }
 
 export type StoreOutcome = "created" | "updated" | "restored";
+
+export interface ChangeOptions {
+  /**
+   * When the caller must have its answer (ms since the epoch): the dashboard's Lambda's remaining
+   * time. A store or remove that hasn't time for the calls it may need refuses before changing
+   * anything (`PersonStoreNoTimeError`). Unset: no limit.
+   */
+  deadline?: number;
+}
 
 export type RemoveOutcome =
   | { status: "removed"; deletionDate?: Date }
@@ -118,6 +134,7 @@ export interface PersonSecretsSender {
   ): Promise<{
     DeletionDate?: Date | undefined;
     DeletedDate?: Date | undefined;
+    Description?: string | undefined;
     VersionIdsToStages?: Record<string, string[]> | undefined;
     Tags?: { Key?: string | undefined; Value?: string | undefined }[] | undefined;
     Versions?: { VersionId?: string | undefined; CreatedDate?: Date | undefined }[] | undefined;
@@ -139,8 +156,12 @@ async function versionLanded(
   name: string,
   versionId: string,
   sleep: (ms: number) => Promise<void>,
+  deadline?: number,
+  callMs = 0,
 ): Promise<true | undefined> {
   for (const [attempt, wait] of LANDED_CHECK_WAITS_MS.entries()) {
+    // Never into the time a delete may still need (`undoRestore`), before the deadline.
+    if (deadline !== undefined && deadline - Date.now() < wait + 2 * callMs) break;
     if (attempt > 0) await sleep(wait);
     try {
       const { VersionIdsToStages } = await client.send(
@@ -155,8 +176,44 @@ async function versionLanded(
 }
 
 /**
- * The restore worked but the new token didn't land, so the OLD token is live again: schedule the
- * deletion again, with the same window, and say so. As `undoRestore` in the CLI's provider store.
+ * A store restored a removed secret, couldn't put the new token in, and couldn't schedule the
+ * deletion again, and the secret doesn't hold the tombstone: it was removed before removals left
+ * one (NIC-1231), so it holds the OLD token, live again. The person must remove it.
+ */
+export class OldTokenMayBeLiveError extends Error {
+  constructor(name: string, cause: unknown) {
+    super(
+      `Restored ${name} but couldn't store the new token, and couldn't schedule its deletion ` +
+        "again. It was removed before removals left a tombstone, so it may hold your OLD token, " +
+        "in use again: remove it (lgtmoose auth remove --mine, or the dashboard).",
+      { cause },
+    );
+    this.name = "OldTokenMayBeLiveError";
+  }
+}
+
+/** There isn't time left for the calls a store or remove needs: nothing was changed. */
+export class PersonStoreNoTimeError extends Error {
+  constructor() {
+    super("There isn't time to change the token safely now: nothing was changed. Try again.");
+    this.name = "PersonStoreNoTimeError";
+  }
+}
+
+/** Whether the secret holds the tombstone a removal leaves, by its description (never its value). */
+async function tombstoned(client: PersonSecretsSender, name: string): Promise<boolean> {
+  try {
+    const { Description } = await client.send(new DescribeSecretCommand({ SecretId: name }));
+    return Description === PERSON_REMOVED_DESCRIPTION;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The restore may have worked, but the new token didn't land: schedule the deletion again. With
+ * tombstones that's tidiness: the restored secret holds no token. If it fails and the secret
+ * isn't a tombstone (removed before them), the OLD token may be live: `OldTokenMayBeLiveError`.
  */
 async function undoRestore(client: PersonSecretsSender, name: string, cause: unknown) {
   try {
@@ -164,12 +221,9 @@ async function undoRestore(client: PersonSecretsSender, name: string, cause: unk
       new DeleteSecretCommand({ SecretId: name, RecoveryWindowInDays: PERSON_RECOVERY_DAYS }),
     );
   } catch (deleteError) {
-    throw new Error(
-      `Restored ${name} but couldn't store the new token, and scheduling its deletion again ` +
-        `failed too (${errorName(deleteError) ?? "error"}). It holds the OLD token: remove it ` +
-        "with lgtmoose auth remove --mine.",
-      { cause },
-    );
+    // Still scheduled (nothing was restored), or a tombstone: no token is live.
+    if (scheduledForDeletion(deleteError) || (await tombstoned(client, name))) return;
+    throw new OldTokenMayBeLiveError(name, cause);
   }
 }
 
@@ -228,14 +282,21 @@ export function secretsManagerPersonStore(
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const sender = boundedSender(client, options.callTimeoutMs);
+  const call = options.callTimeoutMs ?? 0;
+  // Whether `calls` more calls fit before `deadline`, each at its bound. Without a deadline (the
+  // CLI), always.
+  const timeFor = (deadline: number | undefined, calls: number) =>
+    deadline === undefined || deadline - Date.now() >= calls * call;
   return {
-    async store(userId, login, token) {
+    async store(userId, login, token, { deadline } = {}) {
       const name = SECRET_NAMES.person(userId);
       const value = normalizePersonToken(token);
       const tags = personCredentialTags(userId, checkLogin(login));
       const description =
         `Claude token of GitHub user ${userId} (${login}), for reviews of their own pull ` +
         "requests. Written by lgtmoose auth claude --mine; read by the credential broker only.";
+      // Create, restore and update, at least.
+      if (!timeFor(deadline, 3)) throw new PersonStoreNoTimeError();
       let outcome: StoreOutcome;
       try {
         await sender.send(
@@ -253,26 +314,18 @@ export function secretsManagerPersonStore(
         outcome = scheduled ? "restored" : "updated";
       }
       // A secret scheduled for deletion can't take a new value (Secrets Manager refuses any change
-      // to it but a restore), so it has to be restored first, holding the OLD token, and only then
-      // updated. That window is kept short and bounded: every call is bounded (`callTimeoutMs`),
-      // and a failed or timed-out update that didn't surely land schedules the deletion again
-      // (`undoRestore`), all well inside the dashboard Lambda's timeout.
+      // to it but a restore), so it's restored first, then updated. Removing a token overwrote it
+      // with the tombstone first, so what a restore brings back is no token: a store killed or
+      // failed after it leaves no token, never the old one. Only a secret removed before
+      // tombstones (NIC-1231) brings an old token back, and `undoRestore` deals with that.
       if (outcome === "restored") {
+        // Restore, update, a check whether it landed, and a delete: or nothing is restored.
+        if (!timeFor(deadline, 4)) throw new PersonStoreNoTimeError();
         try {
           await sender.send(new RestoreSecretCommand({ SecretId: name }));
         } catch (error) {
-          // It may have restored anyway (a timeout): put it back up for deletion. If it's still
-          // scheduled, Secrets Manager says so, and nothing was restored.
-          try {
-            await sender.send(
-              new DeleteSecretCommand({
-                SecretId: name,
-                RecoveryWindowInDays: PERSON_RECOVERY_DAYS,
-              }),
-            );
-          } catch (deleteError) {
-            if (!scheduledForDeletion(deleteError)) await undoRestore(sender, name, error);
-          }
+          // It may have restored anyway (a timeout): put it back up for deletion.
+          await undoRestore(sender, name, error);
           throw error;
         }
       }
@@ -288,20 +341,44 @@ export function secretsManagerPersonStore(
           }),
         );
       } catch (error) {
-        // It may have landed anyway (a timeout, a dropped connection): then all is well.
-        if ((await versionLanded(sender, name, versionId, sleep)) !== true) {
-          // A restored secret holds the OLD token, which may be why it was removed: unless the
-          // new one surely landed, it's scheduled for deletion again, never left live.
+        // It may have landed anyway (a timeout, a dropped connection): then all is well. If not,
+        // a restored secret goes back up for deletion: it holds no token (the tombstone), or,
+        // removed before tombstones, possibly the old one.
+        if ((await versionLanded(sender, name, versionId, sleep, deadline, call)) !== true) {
           if (outcome === "restored") await undoRestore(sender, name, error);
           throw error;
         }
       }
-      // The login may have changed since it was first stored.
-      await sender.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
+      // The login may have changed since it was first stored. The token is stored either way: a
+      // failed tag only leaves the old login on it, said in `tagged`.
+      try {
+        await sender.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
+      } catch {
+        return { outcome, tagged: false };
+      }
       return { outcome };
     },
-    async remove(userId) {
+    async remove(userId, { deadline } = {}) {
       const name = SECRET_NAMES.person(userId);
+      // The tombstone, then the delete.
+      if (!timeFor(deadline, 2)) throw new PersonStoreNoTimeError();
+      // First overwrite the token with the tombstone, so that restoring the secret (a store
+      // within the recovery window) never brings the token back. If that fails, nothing is
+      // deleted: the failure is reported, and the token stays as it was.
+      try {
+        await sender.send(
+          new UpdateSecretCommand({
+            SecretId: name,
+            SecretString: PERSON_TOKEN_TOMBSTONE,
+            Description: PERSON_REMOVED_DESCRIPTION,
+            ClientRequestToken: randomUUID(),
+          }),
+        );
+      } catch (error) {
+        if (errorName(error) === "ResourceNotFoundException") return { status: "missing" };
+        if (scheduledForDeletion(error)) return { status: "already-removed" };
+        throw error;
+      }
       try {
         const { DeletionDate } = await sender.send(
           new DeleteSecretCommand({ SecretId: name, RecoveryWindowInDays: PERSON_RECOVERY_DAYS }),
@@ -325,7 +402,10 @@ export function secretsManagerPersonStore(
         if (errorName(error) === "ResourceNotFoundException") return undefined;
         throw error;
       }
+      // Scheduled for deletion, or a tombstone a removal left (restored by a store that then
+      // failed): no token.
       if (secret.DeletedDate !== undefined) return undefined;
+      if (secret.Description === PERSON_REMOVED_DESCRIPTION) return undefined;
       const current = Object.entries(secret.VersionIdsToStages ?? {}).find(([, stages]) =>
         stages.includes("AWSCURRENT"),
       )?.[0];

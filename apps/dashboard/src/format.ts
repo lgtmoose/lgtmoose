@@ -229,19 +229,32 @@ export function tokenChangeMessage(
       ? `Your token is stored (${when(reply.storedAt)}).`
       : "Your token is stored.";
   }
-  if (reply.status === "missing" || reply.status === "already-removed") {
-    return "You had no token stored.";
-  }
+  if (reply.status === "already-removed") return "Your token was already removed.";
+  if (reply.status === "missing") return "You had no token stored.";
+  // The token itself is gone (overwritten before the deletion was scheduled); only its secret
+  // waits out the recovery window, which a new token reuses.
   return typeof reply.recoverableUntil === "string"
-    ? `Your token is removed. Recoverable until ${when(reply.recoverableUntil)} by storing one again.`
+    ? `Your token is removed. Until ${when(reply.recoverableUntil)}, storing a new token reuses the same secret.`
     : "Your token is removed.";
+}
+
+/**
+ * Whether the page is still the one a change was sent from, after its own re-render: exactly one
+ * render since (that one), and the same location. Otherwise the person moved on, and a message
+ * about the change would land on another page.
+ */
+export function sameView(
+  sent: { renders: number; hash: string },
+  now: { renders: number; hash: string },
+): boolean {
+  return now.renders === sent.renders + 1 && now.hash === sent.hash;
 }
 
 /** The Remove button's confirmation, with the deployment's recovery window. */
 export function removeConfirmText(recoveryDays: number | undefined): string {
   return recoveryDays === undefined
     ? "Remove your Claude token?"
-    : `Remove your Claude token? It can be recovered for ${recoveryDays} days by storing one again.`;
+    : `Remove your Claude token? It's erased at once. For ${recoveryDays} days its secret is kept, and storing a new token reuses it.`;
 }
 
 /**
@@ -296,7 +309,8 @@ export function runsOnLabel(row: {
   token: string;
   runsOn: string;
 }): string {
-  if (row.bot) return "Shared provider (bot)";
+  // A bot's always on the shared provider; under docker compose the page can't see anyone's.
+  if (row.bot) return row.token === "unavailable" ? NOT_HERE : "Shared provider (bot)";
   // Personal tokens off (or none stored): the shared provider, whether or not tokens can be seen.
   if (row.runsOn === "shared") return "Shared provider";
   if (row.token === "unavailable") return NOT_HERE;
@@ -304,6 +318,8 @@ export function runsOnLabel(row: {
     return row.you ? "Unknown: sign in again" : "Unknown (no user ID recorded yet)";
   }
   if (row.runsOn === "unknown") return "Couldn't check";
+  // Stored a year ago: refused, so reviews fall back to the shared provider.
+  if (row.runsOn === "expired") return "Expired token: shared provider";
   return row.runsOn === "own" ? "Own Claude token" : "Shared provider";
 }
 

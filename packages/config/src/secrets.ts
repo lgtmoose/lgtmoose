@@ -62,6 +62,23 @@ export const PERSON_CREDENTIAL_KIND = "person-credential";
 export const PERSON_RECOVERY_DAYS = 7;
 
 /**
+ * What a removed person token's secret holds (NIC-1231): removing one first overwrites the value
+ * with this, then schedules the deletion. So restoring the secret, which storing a new token
+ * within `PERSON_RECOVERY_DAYS` does first, can only ever bring this back, never the old token.
+ * Every reader takes it as no token (`isPersonTokenTombstone`).
+ */
+export const PERSON_TOKEN_TOMBSTONE = '{"removed":true}';
+
+/** The description a removed person token's secret carries, so it can be told apart unread. */
+export const PERSON_REMOVED_DESCRIPTION =
+  "Removed: holds no token. Scheduled for deletion by lgtmoose auth remove --mine or the dashboard.";
+
+/** Whether a person token's stored value is the tombstone a removal leaves. */
+export function isPersonTokenTombstone(value: string): boolean {
+  return value.trim() === PERSON_TOKEN_TOMBSTONE;
+}
+
+/**
  * Tag keys on a person's token. They describe the secret without its value: `app` is
  * `lgtmoose`, `kind` is `PERSON_CREDENTIAL_KIND`, `person` the numeric GitHub user ID, `login`
  * their login when they stored it (logins can be renamed: the ID is what counts), `harness`

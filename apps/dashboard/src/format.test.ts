@@ -22,6 +22,7 @@ import {
   NOT_HERE,
   runsOnLabel,
   removeConfirmText,
+  sameView,
   tokenChangeMessage,
   tokenFormState,
   tokenInputAttributes,
@@ -238,6 +239,12 @@ describe("the Contributors page (NIC-1231)", () => {
     // The store didn't answer: not "Shared provider", which could be wrong.
     expect(runsOnLabel({ ...row, token: "unknown", runsOn: "unknown" })).toBe("Couldn't check");
     expect(runsOnLabel({ ...row, bot: true, runsOn: "shared" })).toBe("Shared provider (bot)");
+    // Under docker compose, a bot's token status can't be seen either.
+    expect(runsOnLabel({ ...row, bot: true, token: "unavailable", runsOn: "shared" })).toBe(
+      NOT_HERE,
+    );
+    // A year old: refused, so not "Own Claude token".
+    expect(runsOnLabel({ ...row, runsOn: "expired" })).toBe("Expired token: shared provider");
     expect(runsOnLabel({ ...row, token: "unavailable", runsOn: "unknown" })).toBe(NOT_HERE);
     // Docker compose with personal tokens off: everyone's on the shared provider, said so.
     expect(runsOnLabel({ ...row, token: "unavailable", runsOn: "shared" })).toBe("Shared provider");
@@ -311,13 +318,32 @@ describe("the Contributors page (NIC-1231)", () => {
         recoverableDays: 7,
         recoverableUntil: "2026-12-08T10:00:00Z",
       }),
-    ).toMatch(/^Your token is removed\. Recoverable until .+ by storing one again\.$/);
+    ).toMatch(/^Your token is removed\. Until .+, storing a new token reuses the same secret\.$/);
+    // Never that the old token comes back: removing it erased it.
+    expect(
+      tokenChangeMessage("remove", { status: "removed", recoverableUntil: "2026-12-08T10:00:00Z" }),
+    ).not.toMatch(/recover/i);
     expect(tokenChangeMessage("remove", { status: "missing" })).toBe("You had no token stored.");
+    expect(tokenChangeMessage("remove", { status: "already-removed" })).toBe(
+      "Your token was already removed.",
+    );
+  });
+
+  it("shows a change's message only on the page it was sent from", async () => {
+    const sent = { renders: 4, hash: "#/contributors" };
+    // Only its own re-render ran since, on the same page: shown.
+    expect(sameView(sent, { renders: 5, hash: "#/contributors" })).toBe(true);
+    // The person went elsewhere meanwhile (another render), or is on another page: not shown.
+    expect(sameView(sent, { renders: 6, hash: "#/contributors" })).toBe(false);
+    expect(sameView(sent, { renders: 5, hash: "#/usage" })).toBe(false);
+    const dir = fileURLToPath(new URL(".", import.meta.url));
+    const app = await readFile(join(dir, "app.ts"), "utf8");
+    expect(app).toMatch(/if \(sameView\(sent, \{ renders, hash: window\.location\.hash \}\)\) \{/);
   });
 
   it("confirms a removal with the deployment's recovery window, not a fixed one", async () => {
     expect(removeConfirmText(14)).toBe(
-      "Remove your Claude token? It can be recovered for 14 days by storing one again.",
+      "Remove your Claude token? It's erased at once. For 14 days its secret is kept, and storing a new token reuses it.",
     );
     expect(removeConfirmText(undefined)).toBe("Remove your Claude token?");
     const dir = fileURLToPath(new URL(".", import.meta.url));

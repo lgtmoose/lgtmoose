@@ -12,12 +12,15 @@ import {
   tokenExpiry,
   type Contributor,
   type ContributorStore,
+  type ContributorsDeps,
   type PersonUse,
 } from "./dashboard-contributors.js";
 import type { DashboardGitHub } from "./dashboard-github.js";
 import { SESSION_COOKIE, sha256Hex, type DashboardRequest } from "./dashboard-http.js";
 import type { DashboardSession, DashboardStore } from "./dashboard-store.js";
 import {
+  OldTokenMayBeLiveError,
+  PersonStoreNoTimeError,
   secretsManagerPersonStore,
   type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
@@ -613,6 +616,99 @@ describe("the token form (NIC-1231)", () => {
     expect(credentials.calls).toEqual([]);
   });
 
+  it("hands the store and remove the Lambda's deadline, less a margin", async () => {
+    const credentials = fakeCredentials();
+    const seen: unknown[] = [];
+    const watching: PersonCredentialStore = {
+      ...credentials,
+      store: (userId, login, token, options) => {
+        seen.push(options);
+        return credentials.store(userId, login, token);
+      },
+      remove: (userId, options) => {
+        seen.push(options);
+        return credentials.remove(userId);
+      },
+    };
+    const { deps } = setup({ credentials: watching });
+    const deadline = Date.now() + 15_000;
+    for (const path of ["", "/remove"]) {
+      await handleDashboardRequest(
+        deps,
+        request("member", "POST", `/api/me/claude-token${path}`, {
+          body: JSON.stringify({ token: TOKEN, confirm: true }),
+          deadline,
+        }),
+      );
+    }
+    expect(seen).toEqual([
+      { deadline: deadline - REQUEST_MARGIN_MS },
+      { deadline: deadline - REQUEST_MARGIN_MS },
+    ]);
+  });
+
+  it("asks to try again when there isn't time to change the token safely", async () => {
+    const credentials = fakeCredentials();
+    credentials.fail = new PersonStoreNoTimeError();
+    const { deps } = setup();
+    deps.contributors = { ...(deps.contributors as ContributorsDeps), credentials };
+    for (const [path, body] of [
+      ["", { token: TOKEN, confirm: true }],
+      ["/remove", {}],
+    ] as const) {
+      const reply = await handleDashboardRequest(
+        deps,
+        request("member", "POST", `/api/me/claude-token${path}`, { body: JSON.stringify(body) }),
+      );
+      expect(reply.status).toBe(503);
+      expect(JSON.parse(reply.body)).toMatchObject({ error: "try-again" });
+    }
+  });
+
+  it("tells the person when their old token may be in use again, and logs it findably", async () => {
+    const credentials = fakeCredentials();
+    credentials.fail = new OldTokenMayBeLiveError("lgtmoose/person/202", new Error("boom"));
+    const { deps, logs } = setup({ credentials });
+    const reply = await handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/claude-token", {
+        body: JSON.stringify({ token: TOKEN, confirm: true }),
+      }),
+    );
+    expect(reply.status).toBe(500);
+    const body = JSON.parse(reply.body) as { error: string; reason: string };
+    expect(body.error).toBe("old-token-may-be-live");
+    expect(body.reason).toContain("old token may be in use");
+    expect(body.reason).toContain("Remove your token");
+    expect(logs.map((entry) => entry.message)).toContain(
+      "dashboard claude token: OLD TOKEN MAY BE LIVE",
+    );
+    expect(JSON.stringify(logs)).not.toContain(TOKEN);
+  });
+
+  it("says the token is stored when only re-tagging it failed, and logs a warning", async () => {
+    const credentials = fakeCredentials();
+    const untagged: PersonCredentialStore = {
+      ...credentials,
+      store: async (userId, login, token) => ({
+        ...(await credentials.store(userId, login, token)),
+        tagged: false as const,
+      }),
+    };
+    const { deps, logs } = setup({ credentials: untagged });
+    const reply = await handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/claude-token", {
+        body: JSON.stringify({ token: TOKEN, confirm: true }),
+      }),
+    );
+    expect(reply.status).toBe(200);
+    expect(JSON.parse(reply.body)).toMatchObject({ stored: true });
+    expect(logs.map((entry) => entry.message)).toContain(
+      "dashboard claude token stored, but its login tag wasn't updated",
+    );
+  });
+
   it("keeps a failing store's message, and the token, out of the reply and the log", async () => {
     const { deps, credentials, logs } = setup();
     credentials.fail = new Error(`could not store ${TOKEN}`);
@@ -805,6 +901,25 @@ describe("under docker compose (NIC-1231)", () => {
     expect(body.rows[0]).not.toHaveProperty("storedAt");
     expect(body.rows[0]).toHaveProperty("lastUsedAt");
     expect(credentials.calls).toEqual([]);
+  });
+
+  it("can't see a bot's token status here either", async () => {
+    const { deps } = setup({ compose: true });
+    const bot = (await rows(deps, "owner")).rows.find((row) => row.login === "dependabot[bot]");
+    expect(bot).toMatchObject({ bot: true, token: "unavailable" });
+  });
+});
+
+describe("an expired token (NIC-1231)", () => {
+  it("says reviews run on the shared provider, not on the expired token", async () => {
+    const { deps, credentials } = setup();
+    credentials.tokens.set(BOB, {
+      login: "bob",
+      token: "bob-token",
+      storedAt: new Date(NOW.getTime() - 400 * DAY),
+    });
+    const own = (await rows(deps, "member")).rows[0];
+    expect(own).toMatchObject({ token: "stored", expiry: "expired", runsOn: "expired" });
   });
 });
 

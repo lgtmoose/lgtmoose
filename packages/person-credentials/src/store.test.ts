@@ -2,9 +2,12 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PERSON_REMOVED_DESCRIPTION, PERSON_TOKEN_TOMBSTONE } from "@lgtmoose/config";
 import {
   COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
+  OldTokenMayBeLiveError,
+  PersonStoreNoTimeError,
   PersonTokenError,
   checkPersonToken,
   normalizePersonToken,
@@ -197,20 +200,49 @@ describe("secretsManagerPersonStore", () => {
       status: "removed",
       deletionDate: date,
     });
-    expect(removing.sent[0]?.input).toEqual({
+    // The tombstone first, then the delete.
+    expect(removing.sent.map((s) => s.command)).toEqual([
+      "UpdateSecretCommand",
+      "DeleteSecretCommand",
+    ]);
+    expect(removing.sent[0]?.input).toMatchObject({
+      SecretId: "lgtmoose/person/42",
+      SecretString: PERSON_TOKEN_TOMBSTONE,
+      Description: PERSON_REMOVED_DESCRIPTION,
+    });
+    expect(removing.sent[1]?.input).toEqual({
       SecretId: "lgtmoose/person/42",
       RecoveryWindowInDays: PERSON_RECOVERY_DAYS,
     });
-    const missing = sender({ DeleteSecretCommand: named("ResourceNotFoundException") });
+    const missing = sender({ UpdateSecretCommand: named("ResourceNotFoundException") });
     expect(await secretsManagerPersonStore(missing.client).remove(42)).toEqual({
       status: "missing",
     });
     const again = sender({
-      DeleteSecretCommand: named("InvalidRequestException", "marked for deletion"),
+      UpdateSecretCommand: named("InvalidRequestException", "marked for deletion"),
     });
     expect(await secretsManagerPersonStore(again.client).remove(42)).toEqual({
       status: "already-removed",
     });
+    expect(again.sent.map((s) => s.command)).toEqual(["UpdateSecretCommand"]);
+  });
+
+  it("deletes nothing when the tombstone can't be written, and says so", async () => {
+    const failing = sender({ UpdateSecretCommand: named("ThrottlingException") });
+    await expect(secretsManagerPersonStore(failing.client).remove(42)).rejects.toThrow(
+      "ThrottlingException",
+    );
+    expect(failing.sent.map((s) => s.command)).toEqual(["UpdateSecretCommand"]);
+  });
+
+  it("says a tombstoned secret holds no token", async () => {
+    const { client } = sender({
+      DescribeSecretCommand: {
+        Description: PERSON_REMOVED_DESCRIPTION,
+        VersionIdsToStages: { v1: ["AWSCURRENT"] },
+      },
+    });
+    expect(await secretsManagerPersonStore(client).describe(42)).toBeUndefined();
   });
 
   it("describes when and under which login a token was stored, never its value", async () => {
@@ -236,6 +268,141 @@ describe("secretsManagerPersonStore", () => {
     expect(await secretsManagerPersonStore(none.client).describe(42)).toBeUndefined();
     const deleting = sender({ DescribeSecretCommand: { DeletedDate: new Date() } });
     expect(await secretsManagerPersonStore(deleting.client).describe(42)).toBeUndefined();
+  });
+});
+
+/**
+ * One secret in a tiny model of Secrets Manager: its current value and description, and whether
+ * it's scheduled for deletion. `stall` names a command that never answers.
+ */
+function modelSecretsManager() {
+  const secret = {
+    exists: false,
+    value: "",
+    description: "",
+    scheduled: false,
+  };
+  const sent: string[] = [];
+  const marked = () => named("InvalidRequestException", "marked for deletion");
+  const client: PersonSecretsSender = {
+    async send(command) {
+      const name = command.constructor.name;
+      sent.push(name);
+      if (name === model.stall) return new Promise(() => undefined);
+      const input = command.input as unknown as Record<string, unknown>;
+      switch (name) {
+        case "CreateSecretCommand":
+          if (secret.exists) throw secret.scheduled ? marked() : named("ResourceExistsException");
+          Object.assign(secret, {
+            exists: true,
+            value: input.SecretString,
+            description: input.Description,
+          });
+          return {};
+        case "UpdateSecretCommand":
+          if (!secret.exists) throw named("ResourceNotFoundException");
+          if (secret.scheduled) throw marked();
+          secret.value = input.SecretString as string;
+          if (input.Description !== undefined) secret.description = input.Description as string;
+          return {};
+        case "DeleteSecretCommand":
+          if (!secret.exists) throw named("ResourceNotFoundException");
+          if (secret.scheduled) throw marked();
+          secret.scheduled = true;
+          return { DeletionDate: new Date() };
+        case "RestoreSecretCommand":
+          secret.scheduled = false;
+          return {};
+        case "DescribeSecretCommand":
+          return { Description: secret.description, VersionIdsToStages: {} };
+        default:
+          return {};
+      }
+    },
+  };
+  const model = { client, secret, sent, stall: undefined as string | undefined };
+  return model;
+}
+
+describe("removing leaves a tombstone, so a restore never brings a token back", () => {
+  it("overwrites the token before scheduling the deletion", async () => {
+    const sm = modelSecretsManager();
+    const store = secretsManagerPersonStore(sm.client);
+    await store.store(42, "dev", TOKEN);
+    expect(sm.secret.value).toBe(TOKEN);
+    await store.remove(42);
+    expect(sm.secret).toMatchObject({ value: PERSON_TOKEN_TOMBSTONE, scheduled: true });
+  });
+
+  it("leaves the tombstone current when a store is killed right after restoring", async () => {
+    // The update after the restore never answers: as if the Lambda were killed there.
+    const sm = modelSecretsManager();
+    const model = sm;
+    const store = secretsManagerPersonStore(sm.client);
+    sm.secret.exists = true;
+    sm.secret.value = TOKEN;
+    await store.remove(42);
+    model.stall = "UpdateSecretCommand";
+    void store.store(42, "dev", `${TOKEN}-new`);
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    expect(sm.sent).toContain("RestoreSecretCommand");
+    // Restored, live, and holding no token: never the old one.
+    expect(sm.secret).toMatchObject({ scheduled: false, value: PERSON_TOKEN_TOMBSTONE });
+    expect(sm.secret.value).not.toBe(TOKEN);
+  });
+
+  it("says when a secret removed before tombstones may hold the old token live again", async () => {
+    // Restored, the update fails and didn't land, and putting it back up for deletion fails.
+    const { client } = sender({
+      CreateSecretCommand: named("InvalidRequestException", "marked for deletion"),
+      UpdateSecretCommand: named("ThrottlingException"),
+      DeleteSecretCommand: named("ThrottlingException"),
+      DescribeSecretCommand: {
+        Description: "Claude token of GitHub user 42",
+        VersionIdsToStages: {},
+      },
+    });
+    const store = secretsManagerPersonStore(client, { sleep: async () => undefined });
+    await expect(store.store(42, "dev", TOKEN)).rejects.toBeInstanceOf(OldTokenMayBeLiveError);
+  });
+
+  it("isn't alarmed when the restored secret is a tombstone", async () => {
+    const { client } = sender({
+      CreateSecretCommand: named("InvalidRequestException", "marked for deletion"),
+      UpdateSecretCommand: named("ThrottlingException"),
+      DeleteSecretCommand: named("ThrottlingException"),
+      DescribeSecretCommand: { Description: PERSON_REMOVED_DESCRIPTION, VersionIdsToStages: {} },
+    });
+    const store = secretsManagerPersonStore(client, { sleep: async () => undefined });
+    await expect(store.store(42, "dev", TOKEN)).rejects.toThrow("ThrottlingException");
+  });
+
+  it("refuses before restoring when there isn't time for the calls a restore needs", async () => {
+    const { client, sent } = sender({
+      CreateSecretCommand: named("InvalidRequestException", "marked for deletion"),
+    });
+    const store = secretsManagerPersonStore(client, { callTimeoutMs: 2000 });
+    // Time for three calls, not for the four a restore may need.
+    await expect(
+      store.store(42, "dev", TOKEN, { deadline: Date.now() + 7000 }),
+    ).rejects.toBeInstanceOf(PersonStoreNoTimeError);
+    expect(sent.map((s) => s.command)).toEqual(["CreateSecretCommand"]);
+    // And a remove without time for the tombstone and the delete changes nothing.
+    await expect(store.remove(42, { deadline: Date.now() + 3000 })).rejects.toBeInstanceOf(
+      PersonStoreNoTimeError,
+    );
+    expect(sent).toHaveLength(1);
+  });
+
+  it("stores the token even when re-tagging it fails afterwards", async () => {
+    const { client } = sender({
+      CreateSecretCommand: named("ResourceExistsException"),
+      TagResourceCommand: named("ThrottlingException"),
+    });
+    expect(await secretsManagerPersonStore(client).store(42, "dev", TOKEN)).toEqual({
+      outcome: "updated",
+      tagged: false,
+    });
   });
 });
 
