@@ -143,11 +143,14 @@ export function tokenDescriber(
   const lastChange = new Map<number, { at: number; began: number; stored: boolean }>();
   // What to make of `info` for this person. An answer that contradicts a change just made may
   // only be Secrets Manager not having caught up yet: it's neither kept nor shown, and the page
-  // gets what the change did instead. That includes, after a store, a date from before the store
-  // began: the replaced token's, which may say it expired.
+  // gets what the change did instead. That includes, after a store, a current version written
+  // before the store began: the replaced token's, whose date may say it expired. (`written` is
+  // when the current version was written. The date shown can be older: the same token, stored
+  // again, keeps the date it was first stored.)
   const settled = (
     userId: number,
     info: PersonCredentialInfo | undefined,
+    written: Date | undefined,
   ): { keep: boolean; answer: PersonCredentialInfo | undefined } => {
     const change = lastChange.get(userId);
     if (change === undefined || now() - change.at >= settleMs) return { keep: true, answer: info };
@@ -157,10 +160,7 @@ export function tokenDescriber(
     if (info === undefined) {
       return { keep: false, answer: { storedAt: undefined, login: undefined } };
     }
-    if (
-      info.storedAt !== undefined &&
-      info.storedAt.getTime() < change.began - DESCRIBE_CLOCK_SKEW_MS
-    ) {
+    if (written !== undefined && written.getTime() < change.began - DESCRIBE_CLOCK_SKEW_MS) {
       return { keep: false, answer: { storedAt: undefined, login: info.login } };
     }
     return { keep: true, answer: info };
@@ -224,7 +224,8 @@ export function tokenDescriber(
             // Not kept if the token was stored or removed while it ran, nor if it says the
             // opposite of a change just made: then the page gets what that change did, not
             // what Secrets Manager still shows (stored, with no date known yet; or none).
-            const { keep, answer } = settled(userId, info);
+            const written = described?.versionStoredAt ?? described?.storedAt;
+            const { keep, answer } = settled(userId, info, written);
             if (keep && generation(userId) === started) kept.set(userId, { at: now(), info });
             return answer;
           } finally {

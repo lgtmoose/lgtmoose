@@ -557,10 +557,12 @@ async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
     token,
   );
   if (tagged === false) {
-    // Stored all the same: only the login on its tag may be out of date.
+    // Stored all the same: only its tags may be out of date (the login, and when this token was
+    // first stored, which then counts from now).
     deps.out(
-      `Warning: your token is stored, but its login tag couldn't be updated to ${me.login}. ` +
-        "Nothing depends on it; storing the token again retries.\n",
+      `Warning: your token is stored, but its tags couldn't be updated (the login, ${me.login}, ` +
+        "and when this token was first stored, so its expiry counts from now). Storing the same " +
+        "token again retries, and keeps the date it was first stored.\n",
     );
   }
   const verb = { created: "Stored", updated: "Replaced", restored: "Restored and replaced" }[
@@ -614,7 +616,11 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
     case "missing":
       throw new AuthError(`You have no Claude token stored (${name}).`);
     case "already-removed":
-      return `${name} was already scheduled for deletion. Storing a token again restores it.\n`;
+      return (
+        `${name} was already scheduled for deletion, so LGTMoose doesn't use it. If you store a ` +
+        "new token before it's deleted, the secret is kept for it, and the removed token's " +
+        "version stays in it, though LGTMoose never uses it.\n"
+      );
     default: {
       if (flags.secretsDir !== undefined) {
         return `Deleted your Claude token from the secrets directory. ${REVOKE_ADVICE}\n`;

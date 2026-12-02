@@ -19,8 +19,11 @@ import {
   PERSON_TOKEN_TOMBSTONE,
   SECRET_NAMES,
   assertGitHubUserId,
+  parsePersonFirstStored,
+  personFirstStoredTag,
+  personTokenFirstStored,
 } from "@lgtmoose/config";
-import { PersonTokenError, normalizePersonToken } from "./token.js";
+import { PersonTokenError, normalizePersonToken, personTokenFingerprint } from "./token.js";
 
 /**
  * One person's own Claude token (NIC-1230), stored as `lgtmoose/person/<github user id>`. Whoever
@@ -76,8 +79,13 @@ export type RemoveOutcome =
   | { status: "missing" };
 
 export interface PersonCredentialInfo {
-  /** When the current value was stored (the current version's creation date). */
+  /**
+   * When this token was first stored, which its expiry counts from: storing the same token again
+   * keeps it (the `firstStored` tag); without that tag, the current version's creation date.
+   */
   storedAt: Date | undefined;
+  /** When the current version was written, which a store of the same token moves on. */
+  versionStoredAt?: Date | undefined;
   /** The login when it was stored, as tagged. */
   login: string | undefined;
 }
@@ -86,6 +94,8 @@ export interface PersonCredentialInfo {
 export function personCredentialTags(
   userId: number,
   login: string,
+  /** The `firstStored` tag's value (`personFirstStoredTag`), when it's written. */
+  firstStored?: string,
 ): { Key: string; Value: string }[] {
   return [
     { Key: PERSON_CREDENTIAL_TAGS.app, Value: "lgtmoose" },
@@ -94,6 +104,9 @@ export function personCredentialTags(
     { Key: PERSON_CREDENTIAL_TAGS.login, Value: login },
     { Key: PERSON_CREDENTIAL_TAGS.harness, Value: "claude-code" },
     { Key: PERSON_CREDENTIAL_TAGS.auth, Value: "oauth-token" },
+    ...(firstStored === undefined
+      ? []
+      : [{ Key: PERSON_CREDENTIAL_TAGS.firstStored, Value: firstStored }]),
   ];
 }
 
@@ -171,11 +184,11 @@ async function versionLanded(
   reserveCalls = 0,
 ): Promise<true | undefined> {
   for (const [attempt, wait] of LANDED_CHECK_WAITS_MS.entries()) {
-    // This check, and the calls kept back for after it (`undoRestore`'s, after a restore), must
-    // fit before the deadline.
-    if (deadline !== undefined && deadline - Date.now() < wait + (1 + reserveCalls) * callMs) {
-      break;
-    }
+    // The first check, with no wait, is always made when one call fits: what follows a check
+    // that finds it landed needs less than what follows one that doesn't. Each later check, and
+    // the calls kept back for after it (`undoRestore`'s, after a restore), must fit.
+    const needs = attempt === 0 ? callMs : wait + (1 + reserveCalls) * callMs;
+    if (deadline !== undefined && deadline - Date.now() < needs) break;
     if (attempt > 0) await sleep(wait);
     try {
       const { VersionIdsToStages } = await client.send(
@@ -220,15 +233,42 @@ export class PersonStoreNoTimeError extends Error {
  * token) or, for a secret removed before tombstones, the old token: the person should check.
  */
 export class PersonTokenStateUnknownError extends Error {
-  constructor(name: string, cause: unknown) {
+  constructor(name: string, cause: unknown, during: "store" | "remove" = "store") {
     super(
-      `Restored ${name} but couldn't store the new token or schedule its deletion again, and ` +
-        "couldn't tell what it holds now. Check your token's state, and remove it if in doubt " +
-        "(lgtmoose auth remove --mine, or the dashboard).",
+      during === "store"
+        ? `Restored ${name} but couldn't store the new token or schedule its deletion again, ` +
+            "and couldn't tell what it holds now. Check your token's state, and remove it if in " +
+            "doubt (lgtmoose auth remove --mine, or the dashboard)."
+        : `Couldn't confirm that ${name} no longer holds your token: Secrets Manager didn't ` +
+            "answer in time. It may still be in use: remove it again (lgtmoose auth remove " +
+            "--mine, or the dashboard).",
       { cause },
     );
     this.name = "PersonTokenStateUnknownError";
   }
+}
+
+/**
+ * Whether a failed call may still have been applied: a timeout, an abort or a dropped
+ * connection, or a server error. A refusal (throttling, a validation or access error) wasn't.
+ */
+function mayHaveLanded(error: unknown): boolean {
+  const name = errorName(error) ?? "";
+  if (
+    [
+      "PersonSecretsTimeoutError",
+      "TimeoutError",
+      "AbortError",
+      "RequestTimeout",
+      "RequestTimeoutException",
+      "NetworkingError",
+      "InternalServiceError",
+    ].includes(name)
+  ) {
+    return true;
+  }
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && ["ECONNRESET", "ETIMEDOUT", "EPIPE"].includes(code);
 }
 
 /**
@@ -400,7 +440,18 @@ export function secretsManagerPersonStore(
     async store(userId, login, token, { deadline } = {}) {
       const name = SECRET_NAMES.person(userId);
       const value = normalizePersonToken(token);
-      const tags = personCredentialTags(userId, checkLogin(login));
+      const checkedLogin = checkLogin(login);
+      // Never the token: 12 hex characters of its hash, to tell whether it's stored again.
+      const fingerprint = personTokenFingerprint(value);
+      // Our own version id, so a failed call can be checked for whether it landed anyway, and
+      // the `firstStored` tag can say which version it describes.
+      const versionId = randomUUID();
+      const tagsWith = (firstStoredAt: Date) =>
+        personCredentialTags(
+          userId,
+          checkedLogin,
+          personFirstStoredTag(fingerprint, firstStoredAt, versionId),
+        );
       const description =
         `Claude token of GitHub user ${userId} (${login}), for reviews of their own pull ` +
         "requests. Written by lgtmoose auth claude --mine; read by the credential broker only.";
@@ -413,7 +464,8 @@ export function secretsManagerPersonStore(
             Name: name,
             SecretString: value,
             Description: description,
-            Tags: tags,
+            ClientRequestToken: versionId,
+            Tags: tagsWith(new Date()),
           }),
         );
         return { outcome: "created" };
@@ -438,8 +490,6 @@ export function secretsManagerPersonStore(
           throw error;
         }
       }
-      // Our own version id, so a failed call can be checked for whether it landed anyway.
-      const versionId = randomUUID();
       try {
         await sender.send(
           new UpdateSecretCommand({
@@ -461,10 +511,25 @@ export function secretsManagerPersonStore(
           throw error;
         }
       }
-      // The login may have changed since it was first stored. The token is stored either way: a
-      // failed tag only leaves the old login on it, said in `tagged`.
+      // The token is stored. Then its tags: the login may have changed since it was first stored,
+      // and `firstStored` keeps the date the same token was first stored (its expiry counts from
+      // then), or starts it now for a new token. Either way a failed or skipped tag is said in
+      // `tagged`: the login on it may be old, and the date falls back to this version's.
+      if (!timeFor(deadline, 2)) return { outcome, tagged: false };
+      let firstStoredAt = new Date();
       try {
-        await sender.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
+        const { Tags } = await sender.send(new DescribeSecretCommand({ SecretId: name }));
+        const earlier = parsePersonFirstStored(
+          Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
+        );
+        if (earlier?.fingerprint === fingerprint) firstStoredAt = earlier.at;
+      } catch {
+        // Not known: counted from now.
+      }
+      try {
+        await sender.send(
+          new TagResourceCommand({ SecretId: name, Tags: tagsWith(firstStoredAt) }),
+        );
       } catch {
         return { outcome, tagged: false };
       }
@@ -490,7 +555,23 @@ export function secretsManagerPersonStore(
       } catch (error) {
         if (errorName(error) === "ResourceNotFoundException") return { status: "missing" };
         if (scheduledForDeletion(error)) return { status: "already-removed" };
-        throw error;
+        // A refusal changed nothing: say so. A timeout or a dropped connection may have landed.
+        if (!mayHaveLanded(error)) throw error;
+        // Keeping back the delete's call.
+        const landed = await versionLanded(sender, name, tombstone, sleep, deadline, call, 1);
+        if (landed !== true) {
+          // Not confirmed. If the secret holds the tombstone after all (by its description),
+          // the token is no longer used: removed, though not scheduled. Otherwise it may still
+          // be in use, and that is what the person is told.
+          const holds = await tombstoned(sender, name);
+          if (holds === "scheduled") return { status: "already-removed" };
+          if (holds !== "tombstone") throw new PersonTokenStateUnknownError(name, error, "remove");
+          warn("person token tombstoned but not scheduled for deletion", {
+            secret: name,
+            error: errorName(error) ?? "error",
+          });
+          return { status: "removed", scheduled: false };
+        }
       }
       // Before the delete, since a secret scheduled for deletion takes no change; and only with
       // time left for it and the delete.
@@ -539,8 +620,12 @@ export function secretsManagerPersonStore(
       const versions = await sender.send(
         new ListSecretVersionIdsCommand({ SecretId: name, IncludeDeprecated: false }),
       );
+      const versionStoredAt = versions.Versions?.find(
+        (version) => version.VersionId === current,
+      )?.CreatedDate;
       return {
-        storedAt: versions.Versions?.find((version) => version.VersionId === current)?.CreatedDate,
+        storedAt: personTokenFirstStored(secret.Tags, current, versionStoredAt),
+        versionStoredAt,
         login: secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.login)?.Value,
       };
     },

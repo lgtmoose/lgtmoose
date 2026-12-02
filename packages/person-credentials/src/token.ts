@@ -1,4 +1,14 @@
+import { createHash } from "node:crypto";
 import { isClaudeOauthToken } from "@lgtmoose/config";
+
+/**
+ * A short fingerprint of a token: the first 12 hex characters (48 bits) of its SHA-256. It tells
+ * whether the same token is stored again, and can't give the token back: a setup-token token has
+ * far more randomness than 48 bits could narrow down.
+ */
+export function personTokenFingerprint(token: string): string {
+  return createHash("sha256").update(token, "utf8").digest("hex").slice(0, 12);
+}
 
 /** A person's token was refused before anything was stored. The message never quotes it. */
 export class PersonTokenError extends Error {

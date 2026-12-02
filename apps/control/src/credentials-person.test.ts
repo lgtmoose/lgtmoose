@@ -70,6 +70,8 @@ function setup(
     exists?: boolean;
     deleting?: boolean;
     since?: Date;
+    /** When this same token was first stored (its `firstStored` tag). */
+    firstStoredAt?: Date;
     limit?: number;
     sealFails?: boolean;
   } = {},
@@ -87,6 +89,7 @@ function setup(
         deleting: options.deleting ?? false,
         currentVersion: exists ? "pv1" : undefined,
         currentSince: options.since ?? new Date(1_000_000),
+        ...(options.firstStoredAt === undefined ? {} : { firstStoredAt: options.firstStoredAt }),
       };
     },
     async read(secretId) {
@@ -336,6 +339,21 @@ describe("a PR author's own token (NIC-1230)", () => {
     held(await acquire(deps));
     expect(personProblems).toEqual([{ userId: USER, reason: expect.stringContaining("year") }]);
     expect(providerProblems).toEqual([]);
+  });
+
+  it("counts a token's age from when it was first stored, not from storing it again", async () => {
+    // Stored again just now, but first stored 330 days ago: flagged.
+    const again = setup({ since: new Date(OAUTH_TOKEN_WARN_AFTER_MS), firstStoredAt: new Date(0) });
+    again.clock.now = OAUTH_TOKEN_WARN_AFTER_MS;
+    held(await acquire(again.deps));
+    expect(again.personProblems).toEqual([
+      { userId: USER, reason: expect.stringContaining("year") },
+    ]);
+    // A new token, stored just now: not flagged, whatever the version's date.
+    const fresh = setup({ since: new Date(0), firstStoredAt: new Date(OAUTH_TOKEN_WARN_AFTER_MS) });
+    fresh.clock.now = OAUTH_TOKEN_WARN_AFTER_MS;
+    held(await acquire(fresh.deps));
+    expect(fresh.personProblems).toEqual([]);
   });
 
   it("is busy while the person's slot is held, and takes over a stale one, deleting its handoff", async () => {

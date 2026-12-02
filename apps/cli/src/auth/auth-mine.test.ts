@@ -154,11 +154,14 @@ describe("auth claude --mine", () => {
     expect(h.run).not.toHaveBeenCalled();
   });
 
-  it("warns when the token is stored but its login tag couldn't be updated", async () => {
+  it("warns when the token is stored but its tags couldn't be updated", async () => {
     const h = harness({ untagged: true });
     const result = await h.go(["claude", "--mine", "--paste"]);
     expect(result.exitCode).toBe(0);
-    expect(result.all).toContain("Warning: your token is stored, but its login tag couldn't");
+    // Storing the same token again retries without restarting its expiry.
+    expect(result.all).toContain(
+      "Warning: your token is stored, but its tags couldn't be updated (the login, dev, and when this token was first stored, so its expiry counts from now). Storing the same token again retries, and keeps the date it was first stored.",
+    );
     expect(result.all).toContain("Stored your Claude token");
   });
 
@@ -217,6 +220,16 @@ describe("auth remove --mine", () => {
       removeOutcome: { status: "removed", scheduled: false },
     }).go(["remove", "--mine", "--yes"]);
     expect(unscheduled.exitCode).toBe(0);
+    // Already scheduled: no claim that storing again brings the token back.
+    const again = await harness({ removeOutcome: { status: "already-removed" } }).go([
+      "remove",
+      "--mine",
+      "--yes",
+    ]);
+    expect(again.stdout).toBe(
+      "lgtmoose/person/583231 was already scheduled for deletion, so LGTMoose doesn't use it. If you store a new token before it's deleted, the secret is kept for it, and the removed token's version stays in it, though LGTMoose never uses it.\n",
+    );
+    expect(again.stdout).not.toMatch(/restores/);
     expect(unscheduled.stdout).toBe(
       "LGTMoose no longer uses your Claude token: reviews of your pull requests use the configured providers from now on. lgtmoose/person/583231 couldn't be scheduled for deletion: run pnpm lgtmoose auth remove --mine again to schedule it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.\n",
     );

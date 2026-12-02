@@ -83,6 +83,11 @@ export interface CredentialSecrets {
     deleting: boolean;
     currentVersion: string | undefined;
     currentSince: Date | undefined;
+    /**
+     * A person's token only: when this same token was first stored (its `firstStored` tag),
+     * which its expiry counts from. Storing it again writes a new version, but keeps this.
+     */
+    firstStoredAt?: Date | undefined;
   }>;
   /** The current value. Only read to check a refresh is for the same account. */
   read(secretId: string): Promise<string>;
@@ -711,9 +716,11 @@ export async function acquirePersonLease(
   }
   if (!state.exists || state.currentVersion === undefined) return notUsed("none stored");
   if (state.deleting) return notUsed("being deleted");
+  // Its age counts from when this token was first stored, not from storing it again.
+  const storedSince = state.firstStoredAt ?? state.currentSince;
   if (
-    state.currentSince !== undefined &&
-    deps.now() - state.currentSince.getTime() >= OAUTH_TOKEN_WARN_AFTER_MS
+    storedSince !== undefined &&
+    deps.now() - storedSince.getTime() >= OAUTH_TOKEN_WARN_AFTER_MS
   ) {
     // Still used: it may have days left. Flagged for this person only.
     personal.problem(userId, "their Claude token was stored nearly a year ago and expires soon");

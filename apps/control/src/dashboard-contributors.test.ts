@@ -397,15 +397,18 @@ describe("the Contributors page (NIC-1231)", () => {
     });
   });
 
-  it("lists the viewer once when their session predates user IDs but their PRs have one", async () => {
+  it("keeps rows with a user ID apart from a session that predates user IDs", async () => {
     const { deps } = setup();
     const body = await rows(deps, "ownerLegacy");
     const alices = body.rows.filter((row) => row.login.toLowerCase() === "alice");
-    expect(alices).toHaveLength(1);
-    // One row, but the session never adopts an ID from a login match: sign in again.
+    // The session never adopts an ID from a login match (a login can change hands): its own row
+    // says sign in again, and the row with alice's ID is shown as anyone else's.
+    expect(alices).toHaveLength(2);
     expect(alices[0]).toMatchObject({ you: true, token: "unknown", runsOn: "unknown" });
     expect(alices[0]).not.toHaveProperty("userId");
     expect(alices[0]).not.toHaveProperty("storedAt");
+    expect(alices[0]).not.toHaveProperty("lastReviewedAt");
+    expect(alices[1]).toMatchObject({ you: false, userId: ALICE });
     // Still no form until they sign in again.
     expect(body.canChange).toBe(false);
   });
@@ -418,17 +421,22 @@ describe("the Contributors page (NIC-1231)", () => {
     });
     credentials.tokens.set(ERIN, { login: "alice", token: TOKEN, storedAt: NOW });
     const body = await rows(deps, "ownerLegacy");
-    expect(body.rows).toHaveLength(1);
-    const own = body.rows[0];
+    // The viewer's own row, then Erin's under "alice": hers, not folded into the viewer's.
+    expect(body.rows).toHaveLength(2);
+    const [own, hers] = body.rows;
     expect(own).toMatchObject({ you: true, token: "unknown", runsOn: "unknown" });
     expect(own).not.toHaveProperty("userId");
     expect(own).not.toHaveProperty("storedAt");
-    // Erin's last use was in other/app: not in acme's repositories, so none of it shows.
+    expect(own).not.toHaveProperty("lastReviewedAt");
     expect(own).not.toHaveProperty("lastUsedAt");
     expect(own).not.toHaveProperty("coolingDownUntil");
-    // Her token was never looked up, and her use only within acme's repositories.
-    expect(credentials.calls).not.toContain(`describe:${ERIN}`);
+    // As anyone else's row on an owner's view: her use only within acme's repositories (her
+    // last use was in other/app, so none shows), and no cooldown.
+    expect(hers).toMatchObject({ you: false, userId: ERIN, login: "alice", token: "stored" });
+    expect(hers).not.toHaveProperty("lastUsedAt");
+    expect(hers).not.toHaveProperty("coolingDownUntil");
     expect(contributors.usage).toEqual([{ userIds: [ERIN], repos: ["acme/api"] }]);
+    expect(credentials.calls).toContain(`describe:${ERIN}`);
   });
 
   it("keeps someone else who once had the viewer's login apart", async () => {

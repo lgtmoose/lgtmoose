@@ -9,6 +9,7 @@ import {
   OldTokenMayBeLiveError,
   PersonStoreNoTimeError,
   PersonTokenError,
+  PersonTokenStateUnknownError,
   checkPersonToken,
   normalizePersonToken,
   personSecretFile,
@@ -66,8 +67,11 @@ describe("checking a person's token", () => {
     expect(warning).toContain("lgtmoose auth remove --mine");
     // Removing stops its use; it doesn't erase or revoke it (NIC-1231).
     expect(warning).toContain("stops LGTMoose using it at once");
-    expect(warning).toContain("doesn't revoke it with Anthropic");
+    expect(warning).toContain("doesn't\nrevoke it with Anthropic");
     expect(warning).not.toMatch(/recoverable|erase/);
+    expect(warning).toContain(
+      "its secret is deleted 7 days later, unless you\nstore a new token first (under docker compose, its file is deleted at once)",
+    );
     expect(warning).not.toContain("lgtmoose.config.ts");
     expect(warning).not.toContain("auth api-key");
     expect(warning).not.toContain("lgtmoose deploy");
@@ -92,9 +96,19 @@ describe("secretsManagerPersonStore", () => {
         { Key: "lgtmoose:login", Value: "dev" },
         { Key: "lgtmoose:harness", Value: "claude-code" },
         { Key: "lgtmoose:auth", Value: "oauth-token" },
+        {
+          Key: "lgtmoose:first-stored",
+          Value: expect.stringMatching(/^[0-9a-f]{12}\/\d{4}-.+Z\/[0-9a-f-]{36}$/),
+        },
       ],
     });
+    // The version the tag names is the one the token was written as.
+    const version = String(sent[0]?.input.ClientRequestToken);
+    expect(JSON.stringify(sent[0]?.input.Tags)).toContain(`/${version}"`);
     expect(String(sent[0]?.input.Description)).not.toContain(TOKEN);
+    // Only a short fingerprint of it in the tags, never the token.
+    expect(JSON.stringify(sent[0]?.input.Tags)).not.toContain(TOKEN);
+    expect(JSON.stringify(sent[0]?.input.Tags)).not.toContain(TOKEN.slice(13, 25));
   });
 
   it("replaces an existing token, retags it, and restores one scheduled for deletion first", async () => {
@@ -102,9 +116,11 @@ describe("secretsManagerPersonStore", () => {
     expect(await secretsManagerPersonStore(existing.client).store(42, "renamed", TOKEN)).toEqual({
       outcome: "updated",
     });
+    // Looking up the first-stored tag before retagging.
     expect(existing.sent.map((s) => s.command)).toEqual([
       "CreateSecretCommand",
       "UpdateSecretCommand",
+      "DescribeSecretCommand",
       "TagResourceCommand",
     ]);
     const removed = sender({
@@ -267,6 +283,7 @@ describe("secretsManagerPersonStore", () => {
     });
     expect(await secretsManagerPersonStore(client).describe(42)).toEqual({
       storedAt: created,
+      versionStoredAt: created,
       login: "dev",
     });
     expect(sent.map((s) => s.command)).not.toContain("GetSecretValueCommand");
@@ -288,7 +305,8 @@ function modelSecretsManager() {
     description: "",
     scheduled: false,
     /** Every version's value and stages, as Secrets Manager keeps them until the deletion. */
-    versions: new Map<string, { value: string; stages: string[] }>(),
+    versions: new Map<string, { value: string; stages: string[]; created: Date }>(),
+    tags: new Map<string, string>(),
   };
   // A new current version: AWSCURRENT moves to it, AWSPREVIOUS to the one it replaces.
   const addVersion = (id: string, value: string) => {
@@ -303,7 +321,7 @@ function modelSecretsManager() {
         ];
       }
     }
-    secret.versions.set(id, { value, stages: ["AWSCURRENT"] });
+    secret.versions.set(id, { value, stages: ["AWSCURRENT"], created: new Date() });
   };
   const sent: string[] = [];
   const marked = () => named("InvalidRequestException", "marked for deletion");
@@ -321,8 +339,26 @@ function modelSecretsManager() {
             value: input.SecretString,
             description: input.Description,
           });
-          addVersion(`created-${secret.versions.size}`, input.SecretString as string);
+          addVersion(
+            (input.ClientRequestToken as string | undefined) ?? `created-${secret.versions.size}`,
+            input.SecretString as string,
+          );
+          for (const tag of (input.Tags ?? []) as { Key: string; Value: string }[]) {
+            secret.tags.set(tag.Key, tag.Value);
+          }
           return {};
+        case "TagResourceCommand":
+          for (const tag of (input.Tags ?? []) as { Key: string; Value: string }[]) {
+            secret.tags.set(tag.Key, tag.Value);
+          }
+          return {};
+        case "ListSecretVersionIdsCommand":
+          return {
+            Versions: [...secret.versions].map(([id, version]) => ({
+              VersionId: id,
+              CreatedDate: version.created,
+            })),
+          };
         case "UpdateSecretCommand":
           if (!secret.exists) throw named("ResourceNotFoundException");
           if (secret.scheduled) throw marked();
@@ -351,6 +387,7 @@ function modelSecretsManager() {
           return {
             Description: secret.description,
             ...(secret.scheduled ? { DeletedDate: new Date() } : {}),
+            Tags: [...secret.tags].map(([Key, Value]) => ({ Key, Value })),
             VersionIdsToStages: Object.fromEntries(
               [...secret.versions].map(([id, version]) => [id, version.stages]),
             ),
@@ -363,6 +400,63 @@ function modelSecretsManager() {
   const model = { client, secret, sent, stall: undefined as string | undefined };
   return model;
 }
+
+describe("when a token was first stored (NIC-1231)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: new Date("2026-01-01T00:00:00Z") });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const DAY = 24 * 3600 * 1000;
+
+  it("keeps the first date when the same token is stored again, and starts again for a new one", async () => {
+    const sm = modelSecretsManager();
+    const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
+    const first = new Date();
+    await store.store(42, "dev", TOKEN);
+    expect((await store.describe(42))?.storedAt).toEqual(first);
+    // The same token, stored again 100 days later: a new version, the same first date.
+    vi.setSystemTime(first.getTime() + 100 * DAY);
+    await store.store(42, "dev", `  ${TOKEN}\n`);
+    expect(await store.describe(42)).toEqual({
+      storedAt: first,
+      versionStoredAt: new Date(first.getTime() + 100 * DAY),
+      login: "dev",
+    });
+    // A new token resets it.
+    vi.setSystemTime(first.getTime() + 200 * DAY);
+    await store.store(42, "dev", `${TOKEN}-new`);
+    expect((await store.describe(42))?.storedAt).toEqual(new Date(first.getTime() + 200 * DAY));
+    // The same token again, after removing it: still its first date.
+    await store.remove(42);
+    vi.setSystemTime(first.getTime() + 201 * DAY);
+    await store.store(42, "dev", `${TOKEN}-new`);
+    expect((await store.describe(42))?.storedAt).toEqual(new Date(first.getTime() + 200 * DAY));
+  });
+
+  it("falls back to the version's date when the tag doesn't name the current version", async () => {
+    const sm = modelSecretsManager();
+    const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
+    await store.store(42, "dev", TOKEN);
+    // A new token, whose retagging fails: the tag still names the old token's version.
+    vi.setSystemTime(Date.now() + 300 * DAY);
+    const untagged = secretsManagerPersonStore(
+      {
+        send: (command) =>
+          command.constructor.name === "TagResourceCommand"
+            ? Promise.reject(named("ThrottlingException"))
+            : sm.client.send(command),
+      },
+      { warn: () => undefined },
+    );
+    expect(await untagged.store(42, "dev", `${TOKEN}-new`)).toEqual({
+      outcome: "updated",
+      tagged: false,
+    });
+    expect((await store.describe(42))?.storedAt).toEqual(new Date());
+  });
+});
 
 describe("removing leaves a tombstone, so a restore never brings a token back", () => {
   it("overwrites the token before scheduling the deletion", async () => {
@@ -424,6 +518,57 @@ describe("removing leaves a tombstone, so a restore never brings a token back", 
       },
     ]);
     expect(JSON.stringify(warnings)).not.toContain(TOKEN);
+  });
+
+  it("goes on with a removal whose tombstone timed out but landed", async () => {
+    const sm = modelSecretsManager();
+    const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
+    await store.store(42, "dev", TOKEN);
+    // The tombstone's write times out, but lands; the first check sees it.
+    const late: PersonSecretsSender = {
+      async send(command) {
+        if (command.constructor.name === "UpdateSecretCommand") {
+          await sm.client.send(command);
+          throw named("TimeoutError");
+        }
+        return sm.client.send(command);
+      },
+    };
+    const removing = secretsManagerPersonStore(late, {
+      sleep: async () => undefined,
+      warn: () => undefined,
+    });
+    expect(await removing.remove(42)).toMatchObject({ status: "removed" });
+    expect(await removing.remove(42)).toEqual({ status: "already-removed" });
+    expect(sm.secret).toMatchObject({ value: PERSON_TOKEN_TOMBSTONE, scheduled: true });
+  });
+
+  it("says removed but unscheduled, or that it can't tell, when a timed-out tombstone isn't confirmed", async () => {
+    // The checks never see the tombstone's version as current.
+    const timedOut = (description: string) =>
+      sender({
+        UpdateSecretCommand: named("TimeoutError"),
+        DescribeSecretCommand: { Description: description, VersionIdsToStages: {} },
+      });
+    const options = { sleep: async () => undefined, warn: () => undefined };
+    // Its description says the tombstone is there: the token is no longer used.
+    const tombstoned = timedOut(PERSON_REMOVED_DESCRIPTION);
+    expect(await secretsManagerPersonStore(tombstoned.client, options).remove(42)).toEqual({
+      status: "removed",
+      scheduled: false,
+    });
+    expect(tombstoned.sent.map((s) => s.command)).not.toContain("DeleteSecretCommand");
+    // Otherwise it may still be in use, and the person is told so.
+    const other = timedOut("Claude token of GitHub user 42");
+    await expect(
+      secretsManagerPersonStore(other.client, options).remove(42),
+    ).rejects.toBeInstanceOf(PersonTokenStateUnknownError);
+    // A refusal changed nothing: reported as it was, without checks.
+    const refused = sender({ UpdateSecretCommand: named("AccessDeniedException") });
+    await expect(secretsManagerPersonStore(refused.client, options).remove(42)).rejects.toThrow(
+      "AccessDeniedException",
+    );
+    expect(refused.sent.map((s) => s.command)).toEqual(["UpdateSecretCommand"]);
   });
 
   it("logs that it skipped taking the stage off when there was no time for it", async () => {
@@ -735,6 +880,32 @@ describe("a store bounded in time (the dashboard's)", () => {
     // Well inside the dashboard Lambda's 20 seconds.
     const deleted = sent.at(-1)?.at ?? Infinity;
     expect(deleted - started).toBeLessThan(15_000);
+  });
+
+  it("always makes the first check whether a timed-out write landed, when one call fits", async () => {
+    const sm = modelSecretsManager();
+    await secretsManagerPersonStore(sm.client, { warn: () => undefined }).store(42, "dev", TOKEN);
+    // The tombstone's write lands, but its answer never comes: cut off at the 2 s bound.
+    const slow: PersonSecretsSender = {
+      send(command) {
+        if (command.constructor.name === "UpdateSecretCommand") {
+          void sm.client.send(command);
+          return new Promise(() => undefined);
+        }
+        return sm.client.send(command);
+      },
+    };
+    const store = secretsManagerPersonStore(slow, {
+      callTimeoutMs: 2000,
+      warn: () => undefined,
+    });
+    // 4.5 s: after the 2 s timeout, room for one check and the delete, not for a check that
+    // also keeps back the delete's call before it's made.
+    const result = store.remove(42, { deadline: Date.now() + 4500 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    // Confirmed by the first check, so deleted: not "removed, not scheduled".
+    expect(await result).toEqual({ status: "removed", deletionDate: expect.any(Date) });
+    expect(sm.secret.scheduled).toBe(true);
   });
 
   it("puts it back up for deletion when the restore itself never answers", async () => {

@@ -390,6 +390,30 @@ describe("token lookups across a store or remove", () => {
     expect(calls).toBe(3);
   });
 
+  it("shows the first date of the same token stored again, by its new version's date", async () => {
+    const first = new Date(Date.now() - 200 * 24 * 3600 * 1000);
+    let calls = 0;
+    let written = first;
+    const store: PersonCredentialStore = {
+      async store() {
+        written = new Date();
+        return { outcome: "updated" as const };
+      },
+      remove: async () => ({ status: "removed" as const }),
+      async describe() {
+        calls += 1;
+        // The same token: its first date stays; the new version is dated now.
+        return { storedAt: first, versionStoredAt: written, login: "user1" };
+      },
+    };
+    const describer = tokenDescriber(store);
+    await describer.store(1, "user1", TOKEN);
+    // Only what the page reads, the first date, and kept.
+    expect(await describer.describe(1, later)).toEqual({ storedAt: first, login: "user1" });
+    await describer.describe(1, later);
+    expect(calls).toBe(1);
+  });
+
   it("keeps an answer a while per person, only what the page reads, and never a failure", async () => {
     let calls = 0;
     let fail = false;

@@ -417,25 +417,19 @@ export async function listContributors(
   const listed = owner
     ? await contributors.store.contributors(ownedRepos(session), CONTRIBUTORS_LIMIT)
     : [];
-  // The viewer's own entries in the list: by user ID, and by login for one without an ID on
-  // either side (PRs from before IDs were recorded, or a session from before they were kept).
-  // A login match with a different ID is someone else who had that login.
+  // The viewer's own entries in the list: by user ID, and by login only for a row without an ID
+  // (PRs from before IDs were recorded). A login match that carries an ID is that ID's person,
+  // even for a session from before IDs were kept: a login can be renamed and taken by someone
+  // else, so such a session never adopts one. Its own row says "sign in again", and rows with
+  // an ID stay their own, shown as anyone else's.
   const login = session.login.toLowerCase();
+  const selfId = session.userId;
   const mine = listed.filter(
     (person) =>
-      (session.userId !== undefined && person.userId === session.userId) ||
-      (person.login.toLowerCase() === login &&
-        (person.userId === undefined || session.userId === undefined)),
+      (selfId !== undefined && person.userId === selfId) ||
+      (person.userId === undefined && person.login.toLowerCase() === login),
   );
   const reviewed = mine.map((person) => person.lastReviewedAt.getTime());
-  // Only the session's own ID is the viewer's. A session from before IDs were kept never adopts
-  // one from a login match: a login can be renamed and taken by someone else. Its row says
-  // "sign in again", and the matched rows' use is shown as anyone else's would be.
-  const selfId = session.userId;
-  const matchedIds =
-    selfId !== undefined
-      ? []
-      : mine.flatMap((person) => (person.userId === undefined ? [] : [person.userId]));
   // The viewer first, as one row, whether or not a pull request of theirs was reviewed yet.
   const people: (Omit<Contributor, "lastReviewedAt"> & { lastReviewedAt?: Date })[] = [
     {
@@ -447,24 +441,15 @@ export async function listContributors(
   ];
   // The viewer's own row shows all their use. Others' rows, on an owner's view, only use in the
   // owner's repositories: not their reviews in another org, nor a cooldown that may come from one.
-  // So do rows matched only by login.
-  const othersIds = [
-    ...people.slice(1).flatMap((person) => (person.userId === undefined ? [] : [person.userId])),
-    ...matchedIds,
-  ];
+  const othersIds = people
+    .slice(1)
+    .flatMap((person) => (person.userId === undefined ? [] : [person.userId]));
   const use = new Map([
     ...(othersIds.length === 0
       ? []
       : await contributors.store.personUse(othersIds, now, ownedRepos(session))),
     ...(selfId === undefined ? [] : await contributors.store.personUse([selfId], now)),
   ]);
-  // A login-matched row's use, scoped as above, on the viewer's own row: the newest of them.
-  const matchedUse = matchedIds
-    .flatMap((id) => {
-      const entry = use.get(id);
-      return entry?.lastUsedAt === undefined ? [] : [entry];
-    })
-    .sort((a, b) => (b.lastUsedAt?.getTime() ?? 0) - (a.lastUsedAt?.getTime() ?? 0))[0];
   const credentials = contributors.credentials;
   // One deadline for the page: lookups go through this instance's describer (at most 8 calls at
   // once, shared calls, a short cache; `token-describer.ts`). Rows not answered by the deadline
@@ -509,9 +494,8 @@ export async function listContributors(
   }
   const rows = people.map((person, index) => {
     const stored = described[index];
-    // The viewer's own row without an ID: only what its login matched, scoped.
-    let personUse = index === 0 ? matchedUse : undefined;
-    if (person.userId !== undefined) personUse = use.get(person.userId);
+    // A row without an ID (the viewer's own, from an old session) has no use to show.
+    const personUse = person.userId === undefined ? undefined : use.get(person.userId);
     const token = typeof stored === "string" ? undefined : stored;
     // A stored token whose version date the store couldn't give has no expiry to show.
     const age =
@@ -619,16 +603,22 @@ function changeFailed(
     });
   }
   if (error instanceof PersonTokenStateUnknownError) {
-    // Restored, then neither updated nor deleted again, and Secrets Manager didn't say what it
-    // holds now: no token, or an old one removed before tombstones.
-    deps.log("dashboard claude token: state unknown after a failed store", {
-      userId,
-      error: name,
-    });
+    // A store: restored, then neither updated nor deleted again, and Secrets Manager didn't say
+    // what it holds now (no token, or an old one removed before tombstones). A remove: the
+    // tombstone's write timed out, and whether it landed couldn't be told.
+    deps.log(
+      `dashboard claude token: state unknown after a failed ${verb === "stored" ? "store" : "remove"}`,
+      {
+        userId,
+        error: name,
+      },
+    );
     return json(503, {
       error: "token-state-unknown",
       reason:
-        "Your new token wasn't stored, and we couldn't confirm what's stored for you now. Reload the page to check your token's state, and remove it if in doubt.",
+        verb === "stored"
+          ? "Your new token wasn't stored, and we couldn't confirm what's stored for you now. Reload the page to check your token's state, and remove it if in doubt."
+          : "We couldn't confirm your token was removed, so it may still be in use. Reload the page to check your token's state, and remove it again.",
     });
   }
   if (error instanceof OldTokenMayBeLiveError) {

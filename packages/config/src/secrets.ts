@@ -82,8 +82,9 @@ export function isPersonTokenTombstone(value: string): boolean {
  * Tag keys on a person's token. They describe the secret without its value: `app` is
  * `lgtmoose`, `kind` is `PERSON_CREDENTIAL_KIND`, `person` the numeric GitHub user ID, `login`
  * their login when they stored it (logins can be renamed: the ID is what counts), `harness`
- * `claude-code` and `auth` `oauth-token`. When it was stored is the secret's current version's
- * creation date.
+ * `claude-code` and `auth` `oauth-token`. `firstStored` is when this token was first stored, with
+ * its fingerprint (`personFirstStoredTag`): storing the same token again keeps it, so its expiry
+ * counts from then. Without it, from the current version's creation date.
  */
 export const PERSON_CREDENTIAL_TAGS = {
   app: "app",
@@ -92,7 +93,47 @@ export const PERSON_CREDENTIAL_TAGS = {
   login: "lgtmoose:login",
   harness: "lgtmoose:harness",
   auth: "lgtmoose:auth",
+  firstStored: "lgtmoose:first-stored",
 } as const;
+
+/**
+ * The `firstStored` tag's value: a token's fingerprint (12 hex characters of its SHA-256, never
+ * the token), when it was first stored, and the version it was last written as, as
+ * `<fingerprint>/<ISO date>/<version ID>`. A reader trusts the date only while that version is
+ * current: a tag left from an earlier token (its update failed) is ignored.
+ */
+export function personFirstStoredTag(fingerprint: string, at: Date, versionId: string): string {
+  return `${fingerprint}/${at.toISOString()}/${versionId}`;
+}
+
+/** The `firstStored` tag's parts, or undefined when it isn't one. */
+export function parsePersonFirstStored(
+  value: string | undefined,
+): { fingerprint: string; at: Date; versionId: string } | undefined {
+  const match =
+    /^([0-9a-f]{12})\/(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z)\/([0-9A-Za-z-]{1,64})$/.exec(
+      value ?? "",
+    );
+  if (match === null) return undefined;
+  const at = new Date(match[2] ?? "");
+  if (Number.isNaN(at.getTime())) return undefined;
+  return { fingerprint: match[1] ?? "", at, versionId: match[3] ?? "" };
+}
+
+/**
+ * When a person's current token was first stored: the `firstStored` tag's date, when the tag
+ * names the current version; otherwise that version's creation date.
+ */
+export function personTokenFirstStored(
+  tags: readonly { Key?: string | undefined; Value?: string | undefined }[] | undefined,
+  currentVersion: string | undefined,
+  currentSince: Date | undefined,
+): Date | undefined {
+  const tag = parsePersonFirstStored(
+    tags?.find((t) => t.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
+  );
+  return tag !== undefined && tag.versionId === currentVersion ? tag.at : currentSince;
+}
 
 /** Every person's token's cooldown key in `provider_cooldowns` starts with this. */
 export const PERSON_COOLDOWN_PREFIX = "person:";
