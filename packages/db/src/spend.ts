@@ -148,6 +148,82 @@ export function postgresSpend(db: Database) {
       });
     },
     /**
+     * Adds a later reservation onto a run's row (NIC-1239): the verifier is planned after the
+     * review batches, when their findings exist, so its cost can't be in the first reservation.
+     * `decide` sees the snapshot, which already counts this run's row, and the row. What it
+     * returns is added; `undefined` changes nothing. A settled row is left as post wrote it.
+     */
+    async extend(
+      runId: string,
+      target: SpendTarget,
+      now: Date,
+      decide: (
+        snapshot: SpendSnapshot,
+        existing:
+          | {
+              costUsd: number;
+              batches: number;
+              dispatched: DispatchedBatchRow[];
+              settled: boolean;
+            }
+          | undefined,
+      ) => SpendReservation | undefined,
+    ): Promise<{ settled: boolean; dispatched: DispatchedBatchRow[]; added?: SpendReservation }> {
+      return db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${LOCK_KEY}, 0))`);
+        const snapshot = await snapshotOf(tx as unknown as Database, target, now);
+        const [before] = await tx
+          .select({
+            costUsd: spendLedger.costUsd,
+            batches: spendLedger.batches,
+            dispatched: spendLedger.dispatched,
+            settled: spendLedger.settled,
+          })
+          .from(spendLedger)
+          .where(eq(spendLedger.runId, runId))
+          .for("update");
+        const existing =
+          before === undefined
+            ? undefined
+            : {
+                costUsd: money(before.costUsd),
+                batches: before.batches,
+                dispatched: [...before.dispatched],
+                settled: before.settled,
+              };
+        if (existing?.settled === true) return { settled: true, dispatched: existing.dispatched };
+        const added = decide(snapshot, existing);
+        if (added === undefined || added.batches <= 0) {
+          return { settled: false, dispatched: existing?.dispatched ?? [] };
+        }
+        const dispatched = [...(existing?.dispatched ?? []), ...(added.dispatched ?? [])];
+        if (before === undefined) {
+          const { month, day } = spendPeriod(now);
+          await tx.insert(spendLedger).values({
+            runId,
+            repo: target.repo.toLowerCase(),
+            prNumber: target.prNumber,
+            month,
+            day,
+            costUsd: added.costUsd.toFixed(4),
+            batches: added.batches,
+            dispatched,
+          });
+        } else {
+          await tx
+            .update(spendLedger)
+            .set({
+              costUsd: (money(before.costUsd) + added.costUsd).toFixed(4),
+              batches: before.batches + added.batches,
+              dispatched,
+              updatedAt: sql`now()`,
+            })
+            .where(eq(spendLedger.runId, runId));
+        }
+        return { settled: false, dispatched, added };
+      });
+    },
+    /**
      * Settles a run at what its batches reported. Repeating it (a retried post) writes the same
      * cost again. Returns the run's reserved estimate and its row, or undefined without one.
      */

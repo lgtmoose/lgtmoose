@@ -11,6 +11,7 @@ import {
   runJudge,
   runRecheck,
   runTicketCheck,
+  runVerifier,
   type BatchOutput,
   type BatchUrls,
 } from "@lgtmoose/pipeline";
@@ -212,6 +213,35 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
     deps.log("reply judged", {
       index: input.index,
       kind: output.judgement?.kind,
+      error: output.error,
+    });
+    return output;
+  }
+  if (input.role === "verifier") {
+    const verified = await runVerifier(
+      harness,
+      { index: input.index, prompt: input.prompt },
+      {
+        cwd: checkout,
+        model: deps.model ?? input.model,
+        timeoutMs: input.timeoutMs,
+        runId: batchRunId(input.runId, input.index),
+        ...thinkingCap(deps, input.tier),
+      },
+    );
+    const output: BatchOutput = batchOutputSchema.parse({
+      version: 1,
+      index: input.index,
+      ...(verified.verdicts === undefined ? {} : { verdicts: verified.verdicts }),
+      ...(verified.error === undefined ? {} : { error: verified.error.slice(0, 4000) }),
+      transcriptKeys: verified.transcriptKeys.slice(0, 3),
+      ...(verified.usage === undefined ? {} : { usage: verified.usage }),
+    });
+    await put(deps, urls.output, JSON.stringify(output));
+    deps.log("findings verified", {
+      index: input.index,
+      verdicts: output.verdicts?.length,
+      confirmed: output.verdicts?.filter((verdict) => verdict.confirmed).length,
       error: output.error,
     });
     return output;

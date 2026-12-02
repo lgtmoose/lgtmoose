@@ -114,6 +114,11 @@ export interface WorkflowStackProps extends StackProps {
   providers: DeployConfig["providers"];
   /** The provider that reviews the batches; it must be one of `providers`. */
   reviewerProviderId: string;
+  /**
+   * The provider the verifier starts on (`roles.verifier`). Unset: the reviewer. It must be
+   * one of `providers`.
+   */
+  verifierProviderId?: string;
   /** The reviewer's model; empty for the harness's default. */
   reviewerModel: string;
   /** Sandbox tasks per review at once. */
@@ -450,7 +455,7 @@ export class WorkflowStack extends Stack {
       throw new Error(`No sandbox task for the reviewer provider ${props.reviewerProviderId}.`);
     }
     const chain = [reviewer, ...props.providers.filter((provider) => provider.id !== reviewer.id)];
-    const reviewProviders: ReviewProvider[] = chain.map((provider) => {
+    const toReviewProvider = (provider: (typeof chain)[number], model?: string): ReviewProvider => {
       const taskDefinition = sandboxes.get(provider.id);
       const container = sandboxContainers.get(provider.id);
       if (taskDefinition === undefined || container === undefined) {
@@ -460,6 +465,7 @@ export class WorkflowStack extends Stack {
       return {
         providerId: provider.id,
         sandbox: { taskDefinition, container },
+        ...(model === undefined ? {} : { model }),
         ...(secret === undefined
           ? {}
           : {
@@ -470,7 +476,17 @@ export class WorkflowStack extends Stack {
               },
             }),
       };
-    });
+    };
+    const reviewProviders = chain.map((provider) => toReviewProvider(provider));
+    const verifierId = props.verifierProviderId ?? props.reviewerProviderId;
+    const verifier = props.providers.find((provider) => provider.id === verifierId) ?? reviewer;
+    const verifierChain = [
+      verifier,
+      ...props.providers.filter((provider) => provider.id !== verifier.id),
+    ];
+    const verifierProviders = verifierChain.map((provider) =>
+      toReviewProvider(provider, modelFor(provider, "deep")),
+    );
     this.reviewWorkflow = new ReviewWorkflow(this, "Review", {
       cluster: this.cluster,
       retention,
@@ -479,6 +495,7 @@ export class WorkflowStack extends Stack {
       controlSubnets: props.controlSubnets,
       controlSecurityGroup: props.controlSecurityGroup,
       providers: reviewProviders,
+      verifierProviders,
       sandboxSubnets: props.sandboxSubnets,
       sandboxSecurityGroup: props.sandboxSecurityGroup,
       maxConcurrency: props.maxConcurrency,

@@ -21,6 +21,11 @@ export interface RunOptions {
   /** Cap on the reviewer's thinking tokens. Unset keeps the model's own thinking. */
   thinkingTokens?: number;
   /**
+   * The verifier (NIC-1239). Set, and each fixture's new findings are checked before they're
+   * scored. Unset, the score is the reviewer's findings alone.
+   */
+  verifier?: { harness: Harness; model: string };
+  /**
    * How many times to run each fixture. The returned score is the first run, so a baseline still
    * compares one run. Further runs fill `hitRates` and `repeatErrors`, and add to the cost and time.
    */
@@ -81,6 +86,7 @@ export async function runFixture(
         batchTimeoutMs: options.batchTimeoutMs,
         runId: repeat > 1 ? `evals-${fixture.name}-run-${runNumber}` : `evals-${fixture.name}`,
         ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
+        ...(options.verifier === undefined ? {} : { verifier: options.verifier }),
       },
     );
     const costUsd = report.batches.reduce((sum, batch) => sum + (batch.usage?.costUsd ?? 0), 0);

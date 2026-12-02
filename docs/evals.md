@@ -78,7 +78,7 @@ pnpm evals --providers claude,chatgpt,cursor
 
 A provider without a credential is skipped, and the table says why. A rate or plan limit fails that batch: it's counted under "Limit hits", and the run goes on.
 
-- `--roles reviewer=claude` sets a provider per role, one configuration per flag (repeatable). Only the reviewer can be set today: the cross-file pass and the verifier have prompts but no step that runs them yet, so the flag refuses them rather than report numbers for a role that didn't run.
+- `--roles reviewer=claude,verifier=chatgpt` sets a provider per role, one configuration per flag (repeatable). The reviewer is required. Naming `verifier` checks each fixture's new findings before they're scored, so the table is the false-positive rate and recall with the verifier on. Leave it out for the same fixtures without it. The existing recall gate still applies to whichever you run. The cross-file pass has a prompt but no step yet, so the flag refuses it rather than report numbers for a role that didn't run.
 - `--model chatgpt=gpt-5-codex` sets one provider's model (repeatable). A bare `--model opus` is Claude Code's, as before. Without one, Claude Code runs `sonnet` and the others their own default.
 - `--claude`, `--codex` and `--cursor` point at the binaries when they aren't on `PATH`.
 

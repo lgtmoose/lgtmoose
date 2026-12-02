@@ -191,6 +191,28 @@ export interface RunManifest {
    * else. No review, check run, summary or label, and the PR's last reviewed head stays put.
    */
   conversationOnly?: true;
+  /**
+   * The PR's own spend caps were lifted for this run, a review command from someone with write
+   * access (NIC-1079). The verifier, reserved after the review, uses the same lift.
+   */
+  liftPrCaps?: true;
+  /**
+   * The verifier step's plan (NIC-1239): which new findings each verifier batch checks, and
+   * where each finding sits in a review batch's output or in carried findings. Written after
+   * the review batches, before they run. Absent on a run prepared before the step, whose
+   * findings are posted as the reviewer wrote them.
+   */
+  verification?: {
+    runs: { index: number; ids: string[] }[];
+    slots: {
+      id: string;
+      findingIndex: number;
+      batchIndex?: number;
+      carriedIndex?: number;
+    }[];
+    /** Verifier runs a spend cap didn't start. Their findings are kept, unverified. */
+    skipped: number;
+  };
 }
 
 /** What a ticket a spend cap kept from being checked says instead of its checklist. */
@@ -1305,6 +1327,7 @@ export async function prepare(
       installationId: job.installationId,
       review: prepared,
       ...(job.requested === undefined ? {} : { requested: job.requested }),
+      ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0
         ? {}
         : { judgements: keptJudges.map(({ prompt: _, ...rest }) => rest) }),

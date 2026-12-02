@@ -421,7 +421,8 @@ export type ControlCommand =
       /** The state's retry count for this attempt (from 0): unset when not told. */
       retry?: number;
     }
-  | { command: "fail"; executionArn: string; error: string };
+  | { command: "fail"; executionArn: string; error: string }
+  | { command: "verify"; executionArn: string; runId: string; taskToken: string };
 
 export function readCommand(env: Env): ControlCommand {
   const need = (name: string): string => {
@@ -457,6 +458,13 @@ export function readCommand(env: Env): ControlCommand {
     }
     case "fail":
       return { command, executionArn, error: env.LGTMOOSE_ERROR?.trim() || "unknown error" };
+    case "verify":
+      return {
+        command,
+        executionArn,
+        runId: need("LGTMOOSE_RUN_ID"),
+        taskToken: need("LGTMOOSE_TASK_TOKEN"),
+      };
     default:
       throw new Error(`Unknown LGTMOOSE_COMMAND ${JSON.stringify(command.slice(0, 40))}.`);
   }

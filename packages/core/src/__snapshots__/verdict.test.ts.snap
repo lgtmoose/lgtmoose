@@ -11,7 +11,7 @@ exports[`verifierOutputSchema > converts to JSON Schema for the harness 1`] = `
         "additionalProperties": false,
         "properties": {
           "adjusted_severity": {
-            "description": "Only when confirmed and the reviewer's severity is wrong: blocking, should_fix or nit, as the instructions define them.",
+            "description": "Only when confirmed and the reviewer's severity is too high: a lower one, blocking, should_fix or nit, as the instructions define them. Never a higher one.",
             "enum": [
               "blocking",
               "should_fix",
@@ -34,6 +34,36 @@ exports[`verifierOutputSchema > converts to JSON Schema for the harness 1`] = `
             "maxLength": 2000,
             "minLength": 1,
             "type": "string",
+          },
+          "trace": {
+            "additionalProperties": false,
+            "description": "When confirming a blocking finding: the input, then the path, then the wrong result. Leave it out otherwise.",
+            "properties": {
+              "input": {
+                "description": "The input that triggers the problem.",
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string",
+              },
+              "path": {
+                "description": "The path through the code, naming the files and functions.",
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string",
+              },
+              "result": {
+                "description": "The wrong result that input produces.",
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string",
+              },
+            },
+            "required": [
+              "input",
+              "path",
+              "result",
+            ],
+            "type": "object",
           },
         },
         "required": [

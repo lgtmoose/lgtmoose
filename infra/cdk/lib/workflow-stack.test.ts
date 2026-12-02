@@ -303,7 +303,14 @@ describe("review state machine", () => {
       Default: "Batches",
     });
     expect(States.Batches).toMatchObject({ Type: "Map", ItemsPath: "$.prepared.batches" });
-    expect(States.Batches?.Next).toBe("Post");
+    expect(States.Batches?.Next).toBe("PlanVerification");
+    expect(States.PlanVerification?.Next).toBe("Verify?");
+    expect(States["Verify?"]).toMatchObject({
+      Choices: [{ Variable: "$.verification.run", BooleanEquals: true, Next: "Verify" }],
+      Default: "Post",
+    });
+    expect(States.Verify).toMatchObject({ Type: "Map", ItemsPath: "$.verification.batches" });
+    expect(States.Verify?.Next).toBe("Post");
     expect(States.Post).toMatchObject({ End: true });
     // A stop mustn't cut a post short: post reports on a task token instead of `.sync`.
     expect(States.Post?.Resource).toContain("ecs:runTask.waitForTaskToken");
@@ -502,11 +509,18 @@ describe("review state machine", () => {
     // CDK leaves AssignPublicIp out for `assignPublicIp: false`; RunTask defaults it to DISABLED.
     expect(network.AssignPublicIp ?? "DISABLED").toBe("DISABLED");
     expect(network.Subnets.length).toBeGreaterThan(0);
-    // Every task the machine starts: no public addresses anywhere.
-    const all = [...Object.values(definition().States), ...Object.values(batchStates())].filter(
-      (s) => s.Resource?.includes("ecs:runTask"),
-    );
-    expect(all).toHaveLength(4);
+    // Every task the machine starts: no public addresses anywhere. The verifier's sandbox is
+    // the second map (NIC-1239); plan verification is the extra control task.
+    const verifyStates =
+      definition().States.Verify?.ItemProcessor?.States.AttemptVerify?.Branches?.[0]?.States ?? {};
+    const all = [
+      ...Object.values(definition().States),
+      ...Object.values(batchStates()),
+      ...Object.values(verifyStates),
+    ].filter((s) => s.Resource?.includes("ecs:runTask"));
+    expect(all).toHaveLength(6);
+    // The verifier's task runs the provider's deep-tier model.
+    expect(overrides(verifyStates.ReviewVerify).LGTMOOSE_MODEL).toBe("opus");
     for (const state of all) {
       expect(JSON.stringify(state.Parameters?.NetworkConfiguration)).not.toContain("ENABLED");
     }
@@ -543,7 +557,7 @@ describe("review state machine", () => {
 
   it("marks the run failed and posts nothing when a step fails", () => {
     const { States } = definition();
-    for (const name of ["Prepare", "Batches", "Post"]) {
+    for (const name of ["Prepare", "Batches", "PlanVerification", "Verify", "Post"]) {
       expect(States[name]?.Catch).toEqual([
         expect.objectContaining({ ErrorEquals: ["States.ALL"], Next: "MarkFailed" }),
       ]);

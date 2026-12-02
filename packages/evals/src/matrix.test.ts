@@ -78,8 +78,12 @@ describe("matrix flags", () => {
       label: "reviewer=cursor",
       roles: { reviewer: "cursor" },
     });
-    expect(() => assignmentFromRoles("reviewer=claude,verifier=chatgpt", EVAL_PROVIDERS)).toThrow(
-      /doesn't run the verifier role yet/,
+    expect(assignmentFromRoles("reviewer=claude,verifier=chatgpt", EVAL_PROVIDERS)).toEqual({
+      label: "reviewer=claude,verifier=chatgpt",
+      roles: { reviewer: "claude", verifier: "chatgpt" },
+    });
+    expect(() => assignmentFromRoles("reviewer=claude,crossFile=chatgpt", EVAL_PROVIDERS)).toThrow(
+      /doesn't run the crossFile role yet/,
     );
     expect(() => assignmentFromRoles("judge=claude", EVAL_PROVIDERS)).toThrow(/Unknown role/);
     expect(() => assignmentFromRoles("reviewer", EVAL_PROVIDERS)).toThrow(/role=provider/);

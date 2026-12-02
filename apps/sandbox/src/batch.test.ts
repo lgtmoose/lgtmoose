@@ -192,6 +192,37 @@ describe("runSandboxBatch", () => {
     expect(JSON.parse(s.puts.get("/runs/output.json") ?? "")).toEqual(output);
   });
 
+  it("runs a verifier batch on the task's model, and writes its verdicts", async () => {
+    const s = setup({
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 8,
+        prompt: "Check this finding",
+        role: "verifier",
+        tier: "deep",
+        model: "sonnet",
+        timeoutMs: 60_000,
+      },
+      output: {
+        verdicts: [
+          {
+            id: "F1",
+            confirmed: true,
+            reason: "An empty list skips the last price.",
+            trace: { input: "[]", path: "total()", result: "the last price is skipped" },
+          },
+        ],
+      },
+    });
+    s.deps.model = "opus";
+    s.deps.fastModel = "haiku";
+    const output = await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(s.runs[0]).toMatchObject({ model: "opus", tier: "deep" });
+    expect(output).toMatchObject({ index: 8, verdicts: [{ id: "F1", confirmed: true }] });
+    expect(output.findings).toBeUndefined();
+  });
+
   it("runs a recheck batch on the fast model, and writes its verdicts", async () => {
     const s = setup({
       input: {

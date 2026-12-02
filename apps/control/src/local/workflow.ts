@@ -6,7 +6,8 @@ import type { ControlDeps } from "../ports.js";
 import { fail } from "../fail.js";
 import { post } from "../post.js";
 import { prepare, type PrepareSettings } from "../prepare.js";
-import { POST_FAILED, PREPARE_FAILED } from "../run.js";
+import { POST_FAILED, PREPARE_FAILED, VERIFY_FAILED } from "../run.js";
+import { planVerification } from "../verify.js";
 
 /**
  * Post attempts running in this process, by the name they claim under (`<runner>#<attempt>`).
@@ -36,7 +37,8 @@ async function holderStatus(
  * infra/cdk/lib/review-workflow.ts, run in the runner's process. It calls the same steps the
  * control task runs (`prepare`, `post`, `fail`): only the orchestration around them is new.
  *
- * Debounce → prepare → (superseded: done) → each batch, up to `maxConcurrency` at once → post.
+ * Debounce → prepare → (superseded: done) → each batch, up to `maxConcurrency` at once → the
+ * verifier on new findings → post.
  * Prepare or post failing for good fails the run (`fail`), so a broken run never leaves a partial
  * review. A batch failing leaves its output missing, which the post step reads as a failed batch
  * (the review is then incomplete and can't approve), as on AWS.
@@ -219,6 +221,31 @@ export async function runExecution(
       });
     } catch (error) {
       control.log("batch failed", {
+        executionArn: arn,
+        runId: prepared.runId,
+        index: batch.index,
+        error: message(error),
+      });
+    }
+  });
+
+  // The verifier, once the review's findings exist (NIC-1239). A failed batch leaves no verdict,
+  // and post keeps that finding. Planning failing for good fails the run, as prepare does.
+  let verification: { batches: { index: number }[] } = { batches: [] };
+  try {
+    verification = await retried("verify", () =>
+      planVerification(control, prepared.runId, deps.settings),
+    );
+  } catch (error) {
+    await failRun(VERIFY_FAILED, message(error));
+    return;
+  }
+  await eachLimited(verification.batches, deps.maxConcurrency, async (batch) => {
+    if (!(await running())) return;
+    try {
+      await deps.runBatch({ runId: prepared.runId, index: batch.index, executionArn: arn });
+    } catch (error) {
+      control.log("verifier batch failed", {
         executionArn: arn,
         runId: prepared.runId,
         index: batch.index,

@@ -1,4 +1,6 @@
 import {
+  FINDING_LIMITS,
+  INJECTION_CATEGORY,
   isProtectedCategory,
   severityRank,
   MAX_FINDINGS_PER_VERIFIER_RUN,
@@ -6,6 +8,7 @@ import {
   type Finding,
   type Verdict,
 } from "@lgtmoose/core";
+import type { FileDiff } from "@lgtmoose/git";
 import { z } from "zod";
 import type { ConventionFile } from "./conventions.js";
 import { renderBatchFile, type BatchFile } from "./diff.js";
@@ -86,7 +89,9 @@ For each finding:
 2. Look for what would make it wrong: an earlier check or guard, validation in a caller, a type that rules the case out, a test that covers it, config that sets it, or code elsewhere in the repository that already handles it. Open the files you need.
 3. Check that the problem can actually happen: name the input or path that triggers it. A problem that needs something impossible is not real.
 4. Confirm only when you found concrete evidence that it is real and you can say where. If you can't show it, or the evidence is mixed, reject it. Don't confirm because the finding sounds plausible.
-5. If it's real but the severity is wrong, give the right one in adjusted_severity. blocking: merging would break something (wrong results, crashes, data loss, a security hole, a broken build or deploy). should_fix: a real problem that isn't immediately breaking. nit: a small, optional improvement a rule pack or convention file asks for. ${TEST_FINDING_SEVERITY}
+5. If it's real but less severe than reported, give the lower severity in adjusted_severity. Never raise a severity. blocking: merging would break something (wrong results, crashes, data loss, a security hole, a broken build or deploy). should_fix: a real problem that isn't immediately breaking. nit: a small, optional improvement a rule pack or convention file asks for. ${TEST_FINDING_SEVERITY}
+6. When you confirm a blocking finding, include trace: the input that triggers it, then the path through the code, then the wrong result. A blocking finding without that trace is posted as should-fix.
+7. A finding in authz, tenant_scoping, money, secrets or prompt_injection is never dropped or lowered, whatever you say. Still give an honest verdict.
 
 Give a verdict for every finding in this prompt, using its id. The reason states the evidence in a few plain sentences, naming files and lines.
 
@@ -233,25 +238,26 @@ export interface AppliedVerdicts {
   /** Rejected findings: not posted. Log them. */
   dropped: DroppedFinding[];
   /**
-   * The rejected findings in protected categories (authz, tenant_scoping, money, secrets).
-   * Also in `dropped`; keep them in the log for eval review, since a wrong rejection there is
-   * expensive.
+   * Rejected findings in a protected category (authz, tenant_scoping, money, secrets,
+   * prompt_injection). They stay in `kept` at the reported severity: a verifier can't drop one.
+   * Listed for the log, since a wrong rejection there is expensive.
    */
   protectedRejections: DroppedFinding[];
   /**
-   * Confirmed findings in protected categories whose severity the verifier lowered. Also in
-   * `kept`, with the lower severity; log them for eval review like rejections, since a
-   * blocking finding lowered to a nit lets the review approve.
+   * Confirmed findings in a protected category whose severity the verifier tried to lower.
+   * They stay in `kept` at `from`. Listed for the log: a blocking finding lowered to a nit
+   * would let the review approve.
    */
   protectedDowngrades: {
     id: string;
     finding: Finding;
     from: Finding["severity"];
+    to: Finding["severity"];
     reason: string;
   }[];
   /**
-   * Findings the verifier gave no verdict for (its run failed, or it skipped one). Not posted
-   * as verified; the caller decides whether to post them or retry.
+   * Findings the verifier gave no verdict for (its run failed, timed out, or it skipped one).
+   * Posted as they were, marked unverified.
    */
   unverified: { id: string; finding: Finding }[];
   /** Verdicts whose id matches no finding, or repeats one already answered. Ignored. */
@@ -259,10 +265,98 @@ export interface AppliedVerdicts {
 }
 
 /**
- * Applies verdicts to the findings they're for. Confirmed findings are kept, with
- * `adjusted_severity` applied; rejected ones are dropped with the verifier's reason, and
- * protected-category rejections and lowered severities are listed again for eval review. The
- * first verdict for an id counts; later ones and unknown ids are ignored.
+ * A protected category, plus prompt injection: the verifier can neither drop nor lower one.
+ * `isProtectedCategory` is the four money and access categories; injection is kept the same way.
+ */
+function verifierKeeps(category: string): boolean {
+  return isProtectedCategory(category) || category === INJECTION_CATEGORY;
+}
+
+/** The sentence appended to a finding whose verifier run didn't finish. */
+export const UNVERIFIED_MARK = "This finding was not verified: the check did not finish.";
+
+/** The finding, with the unverified mark on its body when the body has room for it. */
+export function markUnverified(finding: Finding): Finding {
+  if (finding.body.includes(UNVERIFIED_MARK)) return finding;
+  const next = `${finding.body}\n\n${UNVERIFIED_MARK}`;
+  if (next.length > FINDING_LIMITS.body) return finding;
+  return { ...finding, body: next };
+}
+
+/** What applying verdicts did, for the review summary. */
+export interface VerificationStats {
+  checked: number;
+  dropped: number;
+  changed: number;
+  unverified: number;
+}
+
+/** The summary line for one run's verifier. Plain text; the summary escapes it. */
+export function verificationNotice(stats: VerificationStats): string {
+  const findings = stats.checked === 1 ? "1 finding" : `${stats.checked} findings`;
+  const unverified = stats.unverified === 0 ? "" : `, and kept ${stats.unverified} unverified`;
+  return `Verifier checked ${findings}: dropped ${stats.dropped}, changed ${stats.changed}${unverified}.`;
+}
+
+/**
+ * The findings to post, in input order, after verdicts. An id with no verdict is kept and
+ * marked unverified. Ids are `F1`, `F2`, … in input order, the same ids `verifierRuns` gives,
+ * so verdicts from those runs apply here. A hole (`undefined`) is a finding the verifier rejected.
+ */
+export function settleFindings(
+  findings: readonly Finding[],
+  verdicts: readonly Verdict[],
+): { findings: (Finding | undefined)[]; stats: VerificationStats } {
+  const targets = findings.map((finding, index) => ({ id: `F${index + 1}`, finding }));
+  const applied = applyVerdicts(targets, verdicts);
+  const byId = new Map<string, Finding>();
+  for (const kept of applied.kept) byId.set(kept.id, kept.finding);
+  for (const item of applied.unverified) byId.set(item.id, markUnverified(item.finding));
+  let changed = 0;
+  const settled = targets.map((target) => {
+    const finding = byId.get(target.id);
+    if (finding === undefined) return undefined;
+    if (finding.severity !== target.finding.severity) changed += 1;
+    return finding;
+  });
+  return {
+    findings: settled,
+    stats: {
+      checked: findings.length,
+      dropped: applied.dropped.length,
+      changed,
+      unverified: applied.unverified.length,
+    },
+  };
+}
+
+/**
+ * The diff hunk that contains a finding's line, as the excerpt when the file itself isn't
+ * loaded. Line numbers are that side's. Undefined when the line isn't in the diff.
+ */
+export function hunkExcerpt(
+  file: FileDiff,
+  finding: Pick<Finding, "line" | "side">,
+): CodeExcerpt | undefined {
+  const number = (line: { oldLine?: number; newLine?: number }) =>
+    finding.side === "LEFT" ? line.oldLine : line.newLine;
+  for (const hunk of file.hunks) {
+    const lines = hunk.lines.filter((line) => number(line) !== undefined);
+    if (!lines.some((line) => number(line) === finding.line)) continue;
+    const first = lines[0];
+    if (first === undefined) continue;
+    const startLine = number(first) ?? finding.line;
+    return { startLine, lines: lines.map((line) => line.text) };
+  }
+  return undefined;
+}
+
+/**
+ * Applies verdicts to the findings they're for. Confirmed findings are kept. A lower
+ * `adjusted_severity` is applied; a higher one is ignored. A blocking finding with no trace
+ * (input, path, wrong result) is posted as should-fix. A protected finding, including
+ * prompt_injection, is never dropped or lowered. A finding with no verdict is unverified.
+ * The first verdict for an id counts; later ones and unknown ids are ignored.
  */
 export function applyVerdicts(
   targets: readonly VerifyTarget[],
@@ -287,19 +381,42 @@ export function applyVerdicts(
     const verdict = byId.get(id);
     if (verdict === undefined) {
       result.unverified.push({ id, finding });
-    } else if (verdict.confirmed) {
-      const severity = verdict.adjusted_severity ?? finding.severity;
-      const kept = { id, finding: { ...finding, severity }, reason: verdict.reason };
-      result.kept.push(kept);
-      const lowered = severityRank(severity) > severityRank(finding.severity);
-      if (lowered && isProtectedCategory(finding.rule_category)) {
-        result.protectedDowngrades.push({ ...kept, from: finding.severity });
-      }
-    } else {
-      const dropped = { id, finding, reason: verdict.reason };
-      result.dropped.push(dropped);
-      if (isProtectedCategory(finding.rule_category)) result.protectedRejections.push(dropped);
+      continue;
     }
+    const keptSafe = verifierKeeps(finding.rule_category);
+    if (!verdict.confirmed) {
+      const dropped = { id, finding, reason: verdict.reason };
+      if (keptSafe) {
+        result.protectedRejections.push(dropped);
+        result.kept.push({ id, finding, reason: verdict.reason });
+      } else {
+        result.dropped.push(dropped);
+      }
+      continue;
+    }
+    let severity = finding.severity;
+    const adjusted = verdict.adjusted_severity;
+    if (adjusted !== undefined && severityRank(adjusted) > severityRank(finding.severity)) {
+      if (keptSafe) {
+        result.protectedDowngrades.push({
+          id,
+          finding,
+          from: finding.severity,
+          to: adjusted,
+          reason: verdict.reason,
+        });
+      } else {
+        severity = adjusted;
+      }
+    }
+    if (severity === "blocking" && verdict.trace === undefined && !keptSafe) {
+      severity = "should_fix";
+    }
+    result.kept.push({
+      id,
+      finding: severity === finding.severity ? finding : { ...finding, severity },
+      reason: verdict.reason,
+    });
   }
   return result;
 }

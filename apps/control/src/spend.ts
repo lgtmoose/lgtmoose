@@ -43,6 +43,27 @@ export interface SpendSnapshot {
 /** The spend ledger, in the database. */
 export interface SpendStore {
   snapshot(target: { repo: string; prNumber: number }, now: Date): Promise<SpendSnapshot>;
+  /**
+   * Adds a later reservation onto the run's row, under the same lock (`extend` in
+   * @lgtmoose/db). The verifier is planned after the review, so its cost is reserved then.
+   */
+  extend(
+    runId: string,
+    target: { repo: string; prNumber: number },
+    now: Date,
+    decide: (
+      snapshot: SpendSnapshot,
+      existing:
+        | { costUsd: number; batches: number; dispatched: DispatchedBatch[]; settled: boolean }
+        | undefined,
+    ) => { costUsd: number; batches: number; dispatched?: readonly DispatchedBatch[] } | undefined,
+  ): Promise<{
+    /** The run was already settled, so nothing was added. */
+    settled: boolean;
+    /** The row's batches after this call. Empty when there is no row. */
+    dispatched: readonly DispatchedBatch[];
+    added?: { costUsd: number; batches: number; dispatched?: readonly DispatchedBatch[] };
+  }>;
   /** Reads the snapshot and records `decide`'s reservation, under one lock. */
   reserve<
     T extends
@@ -96,7 +117,7 @@ export function readBudgets(env: Readonly<Record<string, string | undefined>>): 
 /** One batch the run would dispatch, in the order it's kept. */
 export interface PlannedBatch {
   index: number;
-  kind: "review" | "judge" | "ticket" | "explain" | "bootstrap" | "recheck";
+  kind: "review" | "judge" | "ticket" | "explain" | "bootstrap" | "recheck" | "verify";
   tier: Tier;
 }
 
@@ -129,7 +150,7 @@ export function batchEstimate(
   const fallback = estimateCost(undefined, prices[batch.tier]);
   // The average is over every kind of batch, mostly reviewer ones; the small fast-tier ones
   // (judge, explain, ticket) cost less, so they're never estimated above their own default.
-  if (averageBatchUsd === undefined) return fallback;
+  if (averageBatchUsd === undefined || batch.kind === "verify") return fallback;
   return batch.kind === "review" ? averageBatchUsd : Math.min(averageBatchUsd, fallback);
 }
 
