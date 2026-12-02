@@ -633,10 +633,7 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
         result.deletionDate === undefined
           ? `after ${PERSON_RECOVERY_DAYS} days`
           : `on ${result.deletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-      return (
-        `${stopped} ${name}, including its earlier versions, is deleted ${when}; ` +
-        `${CLI} auth claude --mine before then reuses it for the new token. ${REVOKE_ADVICE}\n`
-      );
+      return `${stopped} ${name}, with every version, is deleted ${when}. If you store a new token before then (${CLI} auth claude --mine), the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it. ${REVOKE_ADVICE}\n`;
     }
   }
 }

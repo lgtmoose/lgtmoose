@@ -269,6 +269,9 @@ const REMOVE_CALLS = 2;
 /** Taking `AWSPREVIOUS` off the token's version: a DescribeSecret, then the stage change. */
 const UNSTAGE_CALLS = 2;
 
+/** What a removal logs when the token's version keeps `AWSPREVIOUS`. */
+const KEEPS_PREVIOUS = "person token's earlier version keeps AWSPREVIOUS";
+
 /** Where a store logs what went wrong without failing the call: never a value. */
 export type PersonStoreWarn = (message: string, fields: Record<string, unknown>) => void;
 
@@ -283,7 +286,7 @@ async function unstagePrevious(
   tombstone: string,
   warn: PersonStoreWarn,
 ): Promise<void> {
-  const kept = "person token's earlier version keeps AWSPREVIOUS";
+  const kept = KEEPS_PREVIOUS;
   try {
     const { VersionIdsToStages } = await client.send(new DescribeSecretCommand({ SecretId: name }));
     const stages = VersionIdsToStages ?? {};
@@ -493,6 +496,8 @@ export function secretsManagerPersonStore(
       // time left for it and the delete.
       if (timeFor(deadline, UNSTAGE_CALLS + 1)) {
         await unstagePrevious(sender, name, tombstone, warn);
+      } else {
+        warn(KEEPS_PREVIOUS, { secret: name, reason: "no-time" });
       }
       try {
         const { DeletionDate } = await sender.send(

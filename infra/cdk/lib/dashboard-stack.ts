@@ -188,14 +188,12 @@ export class DashboardStack extends Stack {
       new PolicyStatement({
         effect: Effect.ALLOW,
         // What `secretsManagerPersonStore` (@lgtmoose/person-credentials) calls: replace a value
-        // (UpdateSecret), restore one stored again within its recovery window, remove one (taking
-        // AWSPREVIOUS off the removed token's version: UpdateSecretVersionStage), and describe
-        // one (its current version's creation date: ListSecretVersionIds, no values).
+        // (UpdateSecret), restore one stored again within its recovery window, remove one, and
+        // describe one (its current version's creation date: ListSecretVersionIds, no values).
         actions: [
           "secretsmanager:DescribeSecret",
           "secretsmanager:ListSecretVersionIds",
           "secretsmanager:UpdateSecret",
-          "secretsmanager:UpdateSecretVersionStage",
           "secretsmanager:DeleteSecret",
           "secretsmanager:RestoreSecret",
         ],
@@ -213,6 +211,25 @@ export class DashboardStack extends Stack {
             [`aws:RequestTag/${PERSON_CREDENTIAL_TAGS.kind}`]: PERSON_CREDENTIAL_KIND,
           },
         },
+      }),
+    );
+    // A removal takes AWSPREVIOUS off the removed token's version, and that stage only
+    // (`secretsmanager:VersionStage` is the stage the call moves): never AWSCURRENT, which would
+    // make a removed token's version current again. Denied outright too, whatever else grants it.
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["secretsmanager:UpdateSecretVersionStage"],
+        resources: [personSecrets],
+        conditions: { StringEquals: { "secretsmanager:VersionStage": "AWSPREVIOUS" } },
+      }),
+    );
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["secretsmanager:UpdateSecretVersionStage"],
+        resources: [personSecrets],
+        conditions: { StringEquals: { "secretsmanager:VersionStage": "AWSCURRENT" } },
       }),
     );
     // A removal is always recoverable: never forced, and never with less than the store's 7 days.

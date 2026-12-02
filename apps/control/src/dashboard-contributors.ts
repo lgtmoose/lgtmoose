@@ -179,13 +179,17 @@ export function drizzleContributorStore(db: Db): ContributorStore {
         }
         if (!byId.has(userId)) byId.set(userId, { userId, login: row.login, lastReviewedAt });
       }
-      const byNewestLogin = new Map(
-        [...byId.values()].map((person) => [person.login.toLowerCase(), person]),
-      );
+      // Each newest login and its person; `null` when two user IDs share one (a login renamed
+      // away and taken by someone else): then which of them a login-only row was is unknown.
+      const byNewestLogin = new Map<string, Contributor | null>();
+      for (const person of byId.values()) {
+        const key = person.login.toLowerCase();
+        byNewestLogin.set(key, byNewestLogin.has(key) ? null : person);
+      }
       const alone: Contributor[] = [];
       for (const [key, row] of loginsOnly) {
         const person = byNewestLogin.get(key);
-        if (person === undefined) {
+        if (person === undefined || person === null) {
           alone.push(row);
         } else if (row.lastReviewedAt > person.lastReviewedAt) {
           person.lastReviewedAt = row.lastReviewedAt;

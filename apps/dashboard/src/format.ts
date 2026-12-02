@@ -240,8 +240,16 @@ export function tokenChangeMessage(
     return `LGTMoose no longer uses your token, but its secret couldn't be scheduled for deletion. Remove it again with ${CLI_REMOVE} to schedule it. ${REVOKE_ADVICE}`;
   }
   return typeof reply.recoverableUntil === "string"
-    ? `LGTMoose no longer uses your token. Its secret, including earlier versions, is deleted on ${when(reply.recoverableUntil)}; storing a new token before then reuses it. ${REVOKE_ADVICE}`
+    ? `LGTMoose no longer uses your token. Its secret, with every version, is deleted on ${when(reply.recoverableUntil)}. ${keptAfterRestore("before then")} ${REVOKE_ADVICE}`
     : `LGTMoose no longer uses your token. ${REVOKE_ADVICE}`;
+}
+
+/**
+ * What storing a new token within the recovery window does to the removed one: the secret is
+ * restored and kept, so the removed token's version stays in it (readable by version ID).
+ */
+function keptAfterRestore(within: string): string {
+  return `If you store a new token ${within}, the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it.`;
 }
 
 /** Removing a token from LGTMoose doesn't revoke it: only Anthropic can. */
@@ -274,7 +282,7 @@ export function refillAfter(status: number): boolean {
 export function removeConfirmText(recoveryDays: number | undefined): string {
   return recoveryDays === undefined
     ? `Remove your Claude token? LGTMoose stops using it at once. ${REVOKE_ADVICE}`
-    : `Remove your Claude token? LGTMoose stops using it at once. Its secret, including earlier versions, is deleted after ${recoveryDays} days; storing a new token before then reuses it. ${REVOKE_ADVICE}`;
+    : `Remove your Claude token? LGTMoose stops using it at once. Its secret, with every version, is deleted after ${recoveryDays} days. ${keptAfterRestore(`within those ${recoveryDays} days`)} ${REVOKE_ADVICE}`;
 }
 
 /**

@@ -426,6 +426,26 @@ describe("removing leaves a tombstone, so a restore never brings a token back", 
     expect(JSON.stringify(warnings)).not.toContain(TOKEN);
   });
 
+  it("logs that it skipped taking the stage off when there was no time for it", async () => {
+    const warnings: { message: string; fields: Record<string, unknown> }[] = [];
+    const { client, sent } = sender({ DeleteSecretCommand: { DeletionDate: new Date() } });
+    const store = secretsManagerPersonStore(client, {
+      callTimeoutMs: 2000,
+      warn: (message, fields) => warnings.push({ message, fields }),
+    });
+    // Time for the tombstone and the delete (4 s), not for the stage's two calls too (8 s).
+    expect(await store.remove(42, { deadline: Date.now() + 5000 })).toMatchObject({
+      status: "removed",
+    });
+    expect(sent.map((s) => s.command)).toEqual(["UpdateSecretCommand", "DeleteSecretCommand"]);
+    expect(warnings).toEqual([
+      {
+        message: "person token's earlier version keeps AWSPREVIOUS",
+        fields: { secret: "lgtmoose/person/42", reason: "no-time" },
+      },
+    ]);
+  });
+
   it("says a remove whose delete failed after the tombstone landed removed it, unscheduled", async () => {
     const warnings: { message: string; fields: Record<string, unknown> }[] = [];
     const { client } = sender({ DeleteSecretCommand: named("ThrottlingException") });

@@ -320,7 +320,7 @@ describe("the Contributors page (NIC-1231)", () => {
         recoverableUntil: "2026-12-08T10:00:00Z",
       }),
     ).toMatch(
-      /^LGTMoose no longer uses your token\. Its secret, including earlier versions, is deleted on .+; storing a new token before then reuses it\. If the token may have leaked, revoke it with Anthropic too, in your claude\.ai settings\.$/,
+      /^LGTMoose no longer uses your token\. Its secret, with every version, is deleted on .+\. If you store a new token before then, the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it\. If the token may have leaked, revoke it with Anthropic too, in your claude\.ai settings\.$/,
     );
     // Never that the old token comes back, nor that it's erased: its versions stay until the
     // secret is deleted.
@@ -329,6 +329,9 @@ describe("the Contributors page (NIC-1231)", () => {
       recoverableUntil: "2026-12-08T10:00:00Z",
     });
     expect(removed).not.toMatch(/recover|erase/i);
+    // Storing again within the window keeps the secret, and the removed token's version in it.
+    expect(removed).toContain("the removed token's version stays in it");
+    expect(removeConfirmText(7)).toContain("the removed token's version stays in it");
     // The tombstone landed, but the delete didn't: no longer used, and how to schedule it.
     expect(tokenChangeMessage("remove", { status: "removed", scheduled: false })).toBe(
       "LGTMoose no longer uses your token, but its secret couldn't be scheduled for deletion. Remove it again with pnpm lgtmoose auth remove --mine to schedule it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.",
@@ -363,7 +366,7 @@ describe("the Contributors page (NIC-1231)", () => {
 
   it("confirms a removal with the deployment's recovery window, not a fixed one", async () => {
     expect(removeConfirmText(14)).toBe(
-      "Remove your Claude token? LGTMoose stops using it at once. Its secret, including earlier versions, is deleted after 14 days; storing a new token before then reuses it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.",
+      "Remove your Claude token? LGTMoose stops using it at once. Its secret, with every version, is deleted after 14 days. If you store a new token within those 14 days, the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.",
     );
     expect(removeConfirmText(undefined)).toBe(
       "Remove your Claude token? LGTMoose stops using it at once. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.",

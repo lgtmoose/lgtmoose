@@ -209,7 +209,7 @@ describe("auth remove --mine", () => {
   it("says honestly what a remove did: no longer used, deleted later, and revoke it if leaked", async () => {
     const result = await harness().go(["remove", "--mine", "--yes"]);
     expect(result.stdout).toBe(
-      "LGTMoose no longer uses your Claude token: reviews of your pull requests use the configured providers from now on. lgtmoose/person/583231, including its earlier versions, is deleted on 2026-12-08 10:00 UTC; pnpm lgtmoose auth claude --mine before then reuses it for the new token. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.\n",
+      "LGTMoose no longer uses your Claude token: reviews of your pull requests use the configured providers from now on. lgtmoose/person/583231, with every version, is deleted on 2026-12-08 10:00 UTC. If you store a new token before then (pnpm lgtmoose auth claude --mine), the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.\n",
     );
     expect(result.stdout).not.toMatch(/erase|restores/i);
     // The tombstone landed, but the delete didn't: removed, and how to schedule it.

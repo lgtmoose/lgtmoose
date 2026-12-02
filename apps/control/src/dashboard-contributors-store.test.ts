@@ -169,6 +169,19 @@ describe("the contributor store (NIC-1231)", () => {
     ]);
   });
 
+  it("keeps a login-only row apart when two user IDs share that newest login", async () => {
+    // "sam" renamed away and someone else took the login: both IDs' newest login is "sam".
+    await pull("shared/app", "sam", 901, [{ status: "succeeded", at: at(10) }]);
+    await pull("shared/app", "sam", 902, [{ status: "succeeded", at: at(4) }]);
+    // From before IDs were recorded: either of them, or neither.
+    await pull("shared/app", "Sam", null, [{ status: "succeeded", at: at(1) }]);
+    expect(await store.contributors(["shared/app"], 10)).toEqual([
+      { userId: undefined, login: "Sam", lastReviewedAt: at(1) },
+      { userId: 902, login: "sam", lastReviewedAt: at(4) },
+      { userId: 901, login: "sam", lastReviewedAt: at(10) },
+    ]);
+  });
+
   it("leaves out repositories it isn't given, and caps the list", async () => {
     expect((await store.contributors(["other/app"], 10)).map((person) => person.login)).toEqual([
       "alice",

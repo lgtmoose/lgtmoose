@@ -206,6 +206,25 @@ describe("DashboardStack", () => {
       "secretsmanager:DeleteSecret",
       "secretsmanager:DeleteSecret",
       "secretsmanager:GetSecretValue",
+      "secretsmanager:UpdateSecretVersionStage",
+    ]);
+    // Moving a stage: only AWSPREVIOUS, in a statement of its own, and never AWSCURRENT, which
+    // would make a removed token's version current again.
+    const staging = (effect: string) =>
+      person.filter(
+        (statement) =>
+          statement.Effect === effect &&
+          [statement.Action].flat().includes("secretsmanager:UpdateSecretVersionStage"),
+      );
+    expect(staging("Allow")).toHaveLength(1);
+    expect([staging("Allow")[0]?.Action].flat()).toEqual([
+      "secretsmanager:UpdateSecretVersionStage",
+    ]);
+    expect(staging("Allow")[0]?.Condition).toEqual({
+      StringEquals: { "secretsmanager:VersionStage": "AWSPREVIOUS" },
+    });
+    expect(staging("Deny").map((statement) => statement.Condition)).toEqual([
+      { StringEquals: { "secretsmanager:VersionStage": "AWSCURRENT" } },
     ]);
     // Never reading one, whatever else grants it.
     expect(
