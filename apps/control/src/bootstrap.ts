@@ -2111,10 +2111,30 @@ function defers(text: string): boolean {
 function commentPolarity(text: string): WriterSentence {
   const all = sentences(text);
   return {
+    // A deferral puts a suggestion off, so an affirmative rule can't come from it. It is not
+    // itself a negation: `licensesNegatedRule` is what lets a negated rule through.
     negated: all.some((sentence) => sentence.negated) || defers(text),
     rebuts: all.some((sentence) => sentence.rebuts),
     contrasts: all.some((sentence) => sentence.contrasts),
   };
+}
+
+/**
+ * The comment with deferral phrases removed (`DEFERRAL`, `DEFERRAL_TICKET`), so "not in this PR"
+ * or "in a follow-up" can't be read as the writer stating a negation.
+ */
+function withoutDeferral(text: string): string {
+  return text.replace(new RegExp(DEFERRAL.source, "gi"), " ").replace(DEFERRAL_TICKET, " ");
+}
+
+/**
+ * Whether a writer states a negation a negated rule can rest on: a negating sentence, a rebuttal,
+ * or a contrast, after deferral phrases are set aside. "We'll revisit pagination in a follow-up"
+ * defers, and "We'll add retries, not in this PR" does too; neither says "don't".
+ */
+function licensesNegatedRule(text: string): boolean {
+  const stated = withoutDeferral(text);
+  return sentences(stated).some((sentence) => sentence.negated || sentence.contrasts);
 }
 
 /**
@@ -2123,9 +2143,11 @@ function commentPolarity(text: string): WriterSentence {
  * - it has at least `MIN_CONTENT_WORDS` content words, and at least 60% of them are in the cited
  *   writers' comments (the rest may be the model's paraphrase or the cited context's words);
  * - it negates as the cited writers' comments do, comment by comment. If any cited writer comment
- *   negates anywhere (a contrast's "not" aside), the candidate must negate. If the candidate
- *   negates, a cited writer comment must negate, rebut what it answers ("No: we keep ??…" allows
- *   "Don't replace ?? with ||…"), or contrast ("use ??, not ||" allows "don't use ||").
+ *   negates anywhere (a contrast's "not" aside) or defers what was asked, the candidate must
+ *   negate. If the candidate negates, a cited writer must state a negation, rebut what it answers
+ *   ("No: we keep ??…" allows "Don't replace ?? with ||…"), or contrast ("use ??, not ||" allows
+ *   "don't use ||"). A deferral doesn't state one: "Don't revisit pagination…" isn't learned from
+ *   "We'll revisit pagination in a follow-up".
  *
  * Reading a whole comment is coarse on purpose: a flipped prohibition is worse than a missed rule.
  * So "We never log tokens. Store sessions in Redis…" can't teach "Store sessions in Redis".
@@ -2143,9 +2165,7 @@ export function ungrounded(text: string, writers: readonly string[]): Ungrounded
   const comments = writers.map(commentPolarity);
   const negated = negates(text);
   if (!negated) return comments.some((comment) => comment.negated) ? "polarity" : undefined;
-  return comments.some((comment) => comment.negated || comment.rebuts || comment.contrasts)
-    ? undefined
-    : "polarity";
+  return writers.some((writer) => licensesNegatedRule(writer)) ? undefined : "polarity";
 }
 
 /** Whether a candidate's text is grounded in the writers' own words (`ungrounded`). */

@@ -3210,6 +3210,66 @@ describe("review round 15 (NIC-1236)", () => {
     ).toMatchObject({ ok: true });
   });
 
+  it("refuses a negated rule learned from a deferral, without a bot", () => {
+    const comments = [
+      { id: "c1", pr: 9, commentId: 91, url: "u1", role: "writer" as const },
+      { id: "c2", pr: 9, commentId: 92, url: "u2", role: "writer" as const },
+    ];
+    const checked = (texts: Map<string, string>, text: string) =>
+      checkCandidate({ kind: "convention", text, sources: ["c1", "c2"] }, comments, { texts });
+    const deferred = new Map([
+      [
+        "c1",
+        "We'll revisit pagination in a follow-up because the API returns unbounded lists today.",
+      ],
+      [
+        "c2",
+        "Pagination changes belong in a follow-up because the list endpoint returns every row.",
+      ],
+    ]);
+    expect(
+      checked(deferred, "Don't revisit pagination because the API returns unbounded lists today."),
+    ).toMatchObject({ ok: false, reason: "its text says the opposite of a maintainer's words" });
+    // ", not in this PR" is a deferral, not a contrast that rejects retries.
+    expect(
+      checked(
+        new Map([
+          [
+            "c1",
+            "We'll add retries for the payment client, not in this PR, because the client is shared across services.",
+          ],
+          [
+            "c2",
+            "Retry work for the payment client waits because the client is shared across services and a change there is risky.",
+          ],
+        ]),
+        "Don't add retries for the payment client because the client is shared across services.",
+      ),
+    ).toMatchObject({ ok: false, reason: "its text says the opposite of a maintainer's words" });
+    // A negation stated beside a deferral still licenses a rule about that negation.
+    expect(
+      checked(
+        new Map([
+          [
+            "c1",
+            "We'll revisit pagination in a follow-up. Never log raw tokens because they end up in the audit trail.",
+          ],
+          [
+            "c2",
+            "Raw tokens stay out of logs because they end up in the audit trail and the log store is shared.",
+          ],
+        ]),
+        "Never log raw tokens because they end up in the audit trail.",
+      ),
+    ).toMatchObject({ ok: true });
+    // An operator contrast is still a stated negation: deferral stripping doesn't touch it.
+    expect(
+      ungrounded("Don't use || for amounts because zero is a valid amount in this ledger.", [
+        "We use ??, not ||, for amounts because zero is a valid amount in this ledger.",
+      ]),
+    ).toBeUndefined();
+  });
+
   it("refuses an affirmative rule taking up a contrast's rejected object, without a bot", () => {
     const comments = [
       { id: "c1", pr: 9, commentId: 91, url: "u1", role: "writer" as const },
