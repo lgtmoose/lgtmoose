@@ -81,6 +81,9 @@ describe("CI evidence (NIC-1240)", () => {
     expect(linkExplainsCheck(signals, { ...finding, explains_check: "Test" }).explains_check).toBe(
       "test",
     );
+    expect(
+      linkExplainsCheck(signals, { ...finding, explains_check: " test " }).explains_check,
+    ).toBe("test");
     expect(linkExplainsCheck(signals, { ...finding, explains_check: "lint" }).explains_check).toBe(
       undefined,
     );

@@ -581,10 +581,13 @@ function injectionReason(hit: TextInjection): string {
     where = `a comment by ${/^[A-Za-z0-9-]+(\[bot\])?$/.test(login) ? login : "an unknown author"}`;
   }
   if (hit.source === "ci") {
-    const name = hit.author ?? "";
-    where = /^[A-Za-z0-9][A-Za-z0-9 _.+/-]{0,80}$/.test(name)
-      ? `CI output from ${name}`
-      : "CI output";
+    const name = (hit.author ?? "").trim();
+    // Names are one line by the time they're stored (`clean`). The summary escapes the rest, so
+    // a real check name such as `build (pull_request)` can be shown.
+    where =
+      name !== "" && name.length <= 100 && !/[\r\n]/.test(name)
+        ? `CI output from ${name}`
+        : "CI output";
   }
   return `${HOLD_TEXT.prompt_injection} in ${where}: ${describeKinds(hit.kinds)}`;
 }

@@ -236,9 +236,20 @@ export function redactCiSignals(signals: readonly CiSignal[]): CiSignal[] {
   return fit(dedupe(next));
 }
 
-/** The title, summary and annotation messages, for the prompt-injection scan. */
-export function ciSignalText(signal: Pick<CiSignal, "title" | "summary" | "annotations">): string {
-  return [signal.title, signal.summary, ...signal.annotations.map((note) => note.message)]
+/**
+ * Every attacker-controlled string a signal shows the model, for the prompt-injection scan: the
+ * check's name and annotation paths are attributes on the untrusted blocks, and the title, summary
+ * and messages are the block text.
+ */
+export function ciSignalText(
+  signal: Pick<CiSignal, "name" | "title" | "summary" | "annotations">,
+): string {
+  return [
+    signal.name,
+    signal.title,
+    signal.summary,
+    ...signal.annotations.flatMap((note) => [note.path, note.message]),
+  ]
     .filter((part): part is string => part !== undefined && part !== "")
     .join("\n");
 }
@@ -303,13 +314,20 @@ export function ciForSummary(
  * A citation of anything else is dropped: the model may invent a check.
  */
 export function linkExplainsCheck(signals: readonly { name: string }[], finding: Finding): Finding {
-  const cited = finding.explains_check;
-  if (cited === undefined) return finding;
+  const cited = finding.explains_check?.trim();
+  if (cited === undefined || cited === "") {
+    if (finding.explains_check === undefined) return finding;
+    const rest: Finding = { ...finding };
+    delete rest.explains_check;
+    return rest;
+  }
   const match = signals.find((signal) => signal.name.toLowerCase() === cited.toLowerCase());
   if (match === undefined) {
     const rest: Finding = { ...finding };
     delete rest.explains_check;
     return rest;
   }
-  return match.name === cited ? finding : { ...finding, explains_check: match.name };
+  return match.name === finding.explains_check
+    ? finding
+    : { ...finding, explains_check: match.name };
 }
