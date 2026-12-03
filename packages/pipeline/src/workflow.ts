@@ -189,11 +189,14 @@ export const batchInputSchema = z
      * the ticket checker on one ticket (`buildTicketCoveragePrompt`), whose output is a
      * `coverage`, the explainer on one finding (`buildExplainPrompt`), whose output is an
      * `explanation`, or the bootstrapper on a batch of a repository's past review comments
-     * (`buildBootstrapPrompt`, NIC-1080), whose output is `candidates`, or the recheck on our
-     * open findings the new commits may have fixed (`buildRecheckPrompt`, NIC-1120), whose
-     * output is `verdicts`.
+     * (`buildBootstrapPrompt`, NIC-1080), whose output is `candidates`, the recheck on our open
+     * findings the new commits may have fixed (`buildRecheckPrompt`, NIC-1120), or the verifier
+     * on this run's new findings (`buildVerifierPrompt`, NIC-1239). Both of those return
+     * `verdicts`.
      */
-    role: z.enum(["reviewer", "judge", "ticket", "explain", "bootstrap", "recheck"]).optional(),
+    role: z
+      .enum(["reviewer", "judge", "ticket", "explain", "bootstrap", "recheck", "verifier"])
+      .optional(),
     /**
      * The model tier: the judge runs on `fast`. The sandbox then runs its provider's fast model
      * (`LGTMOOSE_FAST_MODEL`) instead of `model`.

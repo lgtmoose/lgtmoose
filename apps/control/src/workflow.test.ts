@@ -4444,6 +4444,45 @@ function memorySpend(spent: Partial<SpendSnapshot> = {}, lastCapped?: string) {
       }
       return { snapshot: seen, decision };
     },
+    async extend(runId, _target, _now, decide) {
+      const row = reserved.get(runId);
+      const base = snapshot();
+      const reservedUsd = row === undefined || row.settled !== undefined ? 0 : row.costUsd;
+      const seen = {
+        ...base,
+        prDayUsd: base.prDayUsd + reservedUsd,
+        repoMonthUsd: base.repoMonthUsd + reservedUsd,
+        monthUsd: base.monthUsd + reservedUsd,
+      };
+      const existing =
+        row === undefined
+          ? undefined
+          : {
+              costUsd: row.costUsd,
+              batches: row.batches,
+              dispatched: [...(row.dispatched ?? [])],
+              settled: row.settled !== undefined,
+              day: "2026-11-15",
+            };
+      if (existing?.settled === true) return { settled: true, dispatched: existing.dispatched };
+      const added = decide(seen, existing);
+      if (added === undefined || added.batches <= 0) {
+        return { settled: false, dispatched: existing?.dispatched ?? [] };
+      }
+      if (row === undefined) {
+        reserved.set(runId, {
+          costUsd: added.costUsd,
+          batches: added.batches,
+          dispatched: added.dispatched ?? [],
+        });
+      } else {
+        row.costUsd += added.costUsd;
+        row.batches += added.batches;
+        row.dispatched = [...(row.dispatched ?? []), ...(added.dispatched ?? [])];
+      }
+      const rowNow = reserved.get(runId);
+      return { settled: false, dispatched: [...(rowNow?.dispatched ?? [])], added };
+    },
     async settle(runId, costUsd) {
       const row = reserved.get(runId);
       if (row === undefined) return undefined;

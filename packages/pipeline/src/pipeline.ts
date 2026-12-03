@@ -13,6 +13,7 @@ import {
   mergeSameIssue,
   recheckOutputSchema,
   reviewerOutputSchema,
+  verifierOutputSchema,
   severityRank,
   MAX_TICKET_GAPS,
   coverageLevel,
@@ -56,10 +57,17 @@ import {
   RECHECK_TIER,
   REPLY_JUDGE_TIER,
   TICKET_CHECKER_TIER,
+  VERIFIER_TIER,
   buildReviewerParts,
+  buildVerifierPrompt,
   clipBatchNotes,
+  codeExcerpt,
   renderBatch,
   selectRulePacks,
+  settleFindings,
+  verifierRuns,
+  verdictsForRun,
+  verificationNotice,
   placeFindings,
   readConventionFilesAt,
   type PromptLearning,
@@ -110,6 +118,11 @@ export interface ReviewOptions {
   thinkingTokens?: number;
   /** Groups this run's transcripts. */
   runId: string;
+  /**
+   * The verifier (NIC-1239). Set, and each new finding is checked on the deep tier before the
+   * report is built. Unset, findings are posted as the reviewer wrote them.
+   */
+  verifier?: { harness: Harness; model: string; thinkingTokens?: number; timeoutMs?: number };
 }
 
 export interface BatchReport {
@@ -1212,6 +1225,39 @@ export async function runRecheck(
   }
 }
 
+/**
+ * Runs the verifier on one group of new findings (its prompt from `buildVerifierPrompt`), on
+ * the deep tier. A failed run is an outcome with `error`, never a throw: the findings stay,
+ * marked unverified.
+ */
+export async function runVerifier(
+  harness: Harness,
+  job: { index: number; prompt: string },
+  options: Omit<RunBatchOptions, "system">,
+): Promise<RecheckOutcome> {
+  try {
+    const result = await harness.run({
+      prompt: job.prompt,
+      cwd: options.cwd,
+      schema: verifierOutputSchema,
+      model: options.model,
+      timeoutMs: options.timeoutMs,
+      runId: options.runId,
+      ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
+      tier: VERIFIER_TIER,
+    });
+    return {
+      index: job.index,
+      verdicts: result.output.verdicts,
+      transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
+      ...(result.usage === undefined ? {} : { usage: result.usage }),
+    };
+  } catch (error) {
+    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
+    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+  }
+}
+
 /** What the ticket checker's run on one ticket came to: a checklist, or why it failed. */
 export interface TicketOutcome {
   index: number;
@@ -1764,11 +1810,152 @@ function reviewedFiles(
   ];
 }
 
+/** Adds one run's usage onto a batch, so a later total still counts it. */
+function addUsage(batch: BatchOutcome, extra: HarnessUsage | undefined): void {
+  if (extra === undefined) return;
+  const usage = batch.usage;
+  const sum = (left: number | undefined, right: number | undefined) => (left ?? 0) + (right ?? 0);
+  batch.usage = {
+    inputTokens: sum(usage?.inputTokens, extra.inputTokens),
+    outputTokens: sum(usage?.outputTokens, extra.outputTokens),
+    cacheReadTokens: sum(usage?.cacheReadTokens, extra.cacheReadTokens),
+    cacheWriteTokens: sum(usage?.cacheWriteTokens, extra.cacheWriteTokens),
+    costUsd: sum(usage?.costUsd, extra.costUsd),
+  };
+}
+
+/**
+ * Checks this run's new findings with the verifier and writes the survivors back onto the
+ * batches and the carried findings. A run that fails keeps its findings, marked unverified.
+ */
+async function verifyPrepared(
+  deps: ReviewDeps,
+  repo: Repo,
+  prepared: PreparedReview,
+  outcomes: readonly BatchOutcome[],
+  verifier: NonNullable<ReviewOptions["verifier"]>,
+  cwd: string,
+  runId: string,
+): Promise<{ carried: PreparedReview["carried"]; notice?: string }> {
+  const collected: Finding[] = [];
+  const slots: { kind: "batch" | "carried"; index: number; findingIndex: number }[] = [];
+  for (const outcome of outcomes) {
+    for (const [findingIndex, finding] of (outcome.findings ?? []).entries()) {
+      collected.push(finding);
+      slots.push({ kind: "batch", index: outcome.index, findingIndex });
+    }
+  }
+  prepared.carried.forEach((carried, index) => {
+    carried.findings.forEach((finding, findingIndex) => {
+      collected.push(finding);
+      slots.push({ kind: "carried", index, findingIndex });
+    });
+  });
+  if (collected.length === 0) return { carried: prepared.carried };
+
+  const byPath = new Map(prepared.files.map((file) => [file.path, file]));
+  const read = lineReader(repo);
+  const excerpts = await Promise.all(
+    collected.map(async (finding) => {
+      const file = byPath.get(finding.path);
+      const blob = finding.side === "LEFT" ? file?.oldBlob : file?.newBlob;
+      const lines = await read(blob);
+      return lines.length === 0 ? undefined : codeExcerpt(lines, finding);
+    }),
+  );
+  const conventions = await readConventionFilesAt(repo, prepared.pr.baseSha, {
+    globs: prepared.config.conventions,
+  });
+  const selected = await selectRulePacks(prepared.config.rulepacks, {
+    repo,
+    baseSha: prepared.pr.baseSha,
+  });
+  const comments = prepared.comments.slice(0, 40).map((comment) => ({
+    author: comment.author,
+    body: comment.body.slice(0, 2000),
+    ...(comment.path === undefined ? {} : { path: comment.path }),
+    ...(comment.line === undefined ? {} : { line: comment.line }),
+  }));
+  const files = prepared.plan.files.map((planned) => ({
+    file: planned.file,
+    depth: planned.depth,
+  }));
+  const pr = {
+    title: prepared.pr.title,
+    body: prepared.pr.body,
+    author: prepared.pr.author,
+    baseRef: prepared.pr.baseRef,
+    headRef: prepared.pr.headRef,
+  };
+  const verdicts: Verdict[] = [];
+  const runs = verifierRuns(collected);
+  for (const [index, targets] of runs.entries()) {
+    const count = targets.length;
+    deps.progress(`Verifying ${count} ${count === 1 ? "finding" : "findings"}…`);
+    const prompt = buildVerifierPrompt({
+      pr,
+      comments,
+      conventions: conventions.files,
+      rulePacks: selected.packs,
+      files,
+      targets: targets.map((target) => {
+        const at = Number(target.id.slice(1)) - 1;
+        const excerpt = excerpts[at];
+        return excerpt === undefined ? target : { ...target, excerpt };
+      }),
+    });
+    const checked = await runVerifier(
+      verifier.harness,
+      { index, prompt },
+      {
+        cwd,
+        model: verifier.model,
+        timeoutMs: verifier.timeoutMs ?? 20 * 60_000,
+        runId: `${runId}-verify-${index}`,
+        ...(verifier.thinkingTokens === undefined
+          ? {}
+          : { thinkingTokens: verifier.thinkingTokens }),
+      },
+    );
+    const host = outcomes.find((outcome) => outcome.usage !== undefined) ?? outcomes[0];
+    if (host !== undefined) addUsage(host, checked.usage);
+    if (checked.verdicts === undefined) {
+      deps.progress("A verifier run failed; those findings stay unverified.");
+      continue;
+    }
+    verdicts.push(
+      ...verdictsForRun(
+        checked.verdicts,
+        targets.map((target) => target.id),
+      ),
+    );
+  }
+  const settled = settleFindings(collected, verdicts);
+  const byBatch = new Map<number, Finding[]>();
+  for (const outcome of outcomes) {
+    if (outcome.findings !== undefined) byBatch.set(outcome.index, []);
+  }
+  const carried = prepared.carried.map((entry) => ({ ...entry, findings: [] as Finding[] }));
+  settled.findings.forEach((finding, index) => {
+    if (finding === undefined) return;
+    const slot = slots[index];
+    if (slot === undefined) return;
+    if (slot.kind === "batch") byBatch.get(slot.index)?.push(finding);
+    else carried[slot.index]?.findings.push(finding);
+  });
+  for (const outcome of outcomes) {
+    const next = byBatch.get(outcome.index);
+    if (next !== undefined) outcome.findings = next;
+  }
+  return { carried, notice: verificationNotice(settled.stats) };
+}
+
 /**
  * Reviews one PR on this machine and returns what would be posted, without posting anything:
  * clone, plan, a reviewer run per batch, placement, duplicate checks and the decision. The
  * review workflow (NIC-811) runs the same stages in separate tasks: `prepareReview`, `runBatch`
- * per batch in a sandbox, then `finishReview`.
+ * per batch in a sandbox, then `finishReview`. With `options.verifier`, new findings are checked
+ * first.
  */
 export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promise<ReviewReport> {
   const { target } = options;
@@ -1802,8 +1989,26 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
         }),
       );
     }
+    const verified =
+      options.verifier === undefined
+        ? undefined
+        : await verifyPrepared(
+            deps,
+            repo,
+            prepared,
+            outcomes,
+            { ...options.verifier, timeoutMs: options.batchTimeoutMs },
+            work.dir,
+            options.runId,
+          );
     const latest = await deps.github.pull(target);
-    return await finishReview(repo, prepared, outcomes, latest.headSha);
+    return await finishReview(
+      repo,
+      verified === undefined ? prepared : { ...prepared, carried: verified.carried },
+      outcomes,
+      latest.headSha,
+      verified?.notice === undefined ? {} : { notices: [verified.notice] },
+    );
   } finally {
     await work.remove();
   }

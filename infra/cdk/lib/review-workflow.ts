@@ -166,6 +166,11 @@ export interface ReviewWorkflowProps {
    * (`providerChain`). At least one.
    */
   providers: readonly ReviewProvider[];
+  /**
+   * The providers a verifier batch runs on, the `roles.verifier` chain. Unset: `providers`.
+   * Its model override is the provider's deep-tier model.
+   */
+  verifierProviders?: readonly ReviewProvider[];
   sandboxSubnets: SubnetSelection;
   sandboxSecurityGroup: ISecurityGroup;
   /**
@@ -208,6 +213,11 @@ export interface ReviewProvider {
     limit: number;
     secret: ISecret;
   };
+  /**
+   * Overrides the task's `LGTMOOSE_MODEL` for this chain. The verifier's chain sets the
+   * provider's deep-tier model (NIC-1239). Unset: the task definition's model.
+   */
+  model?: string;
 }
 
 /**
@@ -222,17 +232,20 @@ export interface ReviewProvider {
  * 3. Batches (map, `maxConcurrency` at once): presign the batch's URLs, then run the reviewer's
  *    sandbox task on it. A batch that still fails after its retries is left without an output,
  *    which the post step counts as a failed batch: the review is incomplete and can't approve.
- * 4. Post (control task, waits for its task token, so a stop can't cut it short): reads the
- *    outputs and posts one review, the check run, the summary and the status label (or
- *    records them in shadow mode).
+ * 4. Plan the verifier (control task): reads the new findings, reserves their cost and writes
+ *    one deep-tier batch per blocking or should-fix finding, nits grouped (NIC-1239).
+ * 5. Verify (map, the `roles.verifier` chain): a batch that fails leaves no verdict, and post
+ *    keeps that finding. Then post.
+ * 6. Post (control task, waits for its task token, so a stop can't cut it short): reads the
+ *    outputs, drops what the verifier rejected, and posts one review, the check run, the
+ *    summary and the status label (or records them in shadow mode).
  *
  * Any step failing for good runs the control task's fail step, which marks the run failed and
  * posts nothing more, and the execution fails. An execution stopped from outside (StopExecution)
  * skips it: the dispatcher marks the run superseded before it stops one, and a prepare or post
  * task still running then marks the run when its task token turns out dead.
  *
- * Extension points (M4): the cross-file and verify passes go between the batches and post, as
- * steps in `afterBatches`; each reads and writes the run's objects like the batches do.
+ * The cross-file pass still goes in `afterBatches`, between the verifier and post.
  */
 /**
  * Batch 0 starts immediately. Every later batch waits `seconds`, so the first batch can write
@@ -361,81 +374,83 @@ export class ReviewWorkflow extends Construct {
 
     const [first] = props.providers;
     if (first === undefined) throw new Error("The review workflow needs at least one provider.");
-    const batchFailed = new Pass(this, "BatchFailed", {
-      comment: "No output: the post step counts the batch as failed.",
-    });
-    // Each provider in turn, from the reviewer's: an attempt, then (unless it's the last) a look
-    // at the batch's output, and the next provider when this one hit a limit or an auth failure,
-    // couldn't take the prompt, or left no usable output (`checkOutcome`). The last provider's
-    // outcome stands: a batch that failed there is a failed batch, so the review is incomplete
-    // and can't approve.
-    // Built from the last provider back, so each attempt knows where its batch goes next. Every
-    // attempt is recorded in the batch's attempts/<position>.json (NIC-1230): which provider, and why the
-    // batch moved on or stopped there.
-    let onward: IChainable = batchFailed;
-    const last = props.providers.length - 1;
-    for (let i = last; i >= 0; i -= 1) {
-      const provider = props.providers[i]!;
-      // The reviewer's states keep their plain names; a fallback's carry its provider's id.
-      const suffix = i === 0 ? "" : `-${provider.providerId}`;
-      const attempt = this.attempt(props, presignFunction, provider, suffix);
-      const outcome = (extra: Record<string, unknown>) =>
-        new LambdaInvoke(
-          this,
-          `${extra.failed === true ? "RecordFailed" : "CheckOutcome"}${suffix}`,
-          {
-            lambdaFunction: presignFunction,
-            payload: TaskInput.fromObject({
-              action: "outcome",
-              runId: JsonPath.stringAt("$.runId"),
-              index: JsonPath.numberAt("$.index"),
-              providerId: provider.providerId,
-              // Its place in the batch's chain: 0 is the PR author's own token.
-              position: i + 1,
-              ...(i === last ? { last: true } : {}),
-              ...extra,
-            }),
-            payloadResponseOnly: true,
-            resultPath: extra.failed === true ? JsonPath.DISCARD : "$.outcome",
-            taskTimeout: Timeout.duration(Duration.minutes(1)),
-          },
-        );
-      // An attempt that failed outright (its retries spent, no credential slot, an unusable
-      // credential) is recorded, then goes on to the next provider, or fails the batch after the
-      // last. A record that can't be written doesn't hold the batch up.
-      const recordFailed = outcome({ failed: true });
-      recordFailed.addCatch(onward, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
-      recordFailed.next(onward);
-      attempt.addCatch(recordFailed, { errors: [Errors.ALL], resultPath: "$.error" });
-      const check = outcome({});
-      check.addRetry({
-        errors: [Errors.ALL],
-        maxAttempts: 3,
-        interval: Duration.seconds(5),
-        backoffRate: 2,
-        jitterStrategy: JitterType.FULL,
+    // Each provider in turn: an attempt, then (unless it's the last) a look at the batch's
+    // output, and the next provider when this one hit a limit or an auth failure, couldn't take
+    // the prompt, or left no usable output (`checkOutcome`). The last provider's outcome stands.
+    // Built from the last provider back. `label` is "" for the reviewer, whose state names stay
+    // as they were, and "Verify" for the verifier chain (NIC-1239).
+    const providerChain = (providers: readonly ReviewProvider[], label: string): IChainable => {
+      const failed = new Pass(this, label === "" ? "BatchFailed" : `BatchFailed${label}`, {
+        comment: "No output: the post step counts the batch as failed.",
       });
-      // The output can't be read: leave it as it is for the post step to judge.
-      check.addCatch(new Succeed(this, `OutcomeUnknown${suffix}`), {
-        errors: [Errors.ALL],
-        resultPath: JsonPath.DISCARD,
-      });
-      if (i < last) {
-        const choice = new Choice(this, `FallBack${suffix}?`)
-          .when(Condition.booleanEquals("$.outcome.fallback", true), onward)
-          .otherwise(new Succeed(this, `BatchDone${suffix}`));
-        attempt.next(check).next(choice);
-      } else {
-        // The last provider's outcome stands; it's only recorded.
-        attempt.next(check).next(new Succeed(this, `BatchDone${suffix}`));
+      let onward: IChainable = failed;
+      const last = providers.length - 1;
+      for (let i = last; i >= 0; i -= 1) {
+        const provider = providers[i]!;
+        let suffix = `-${provider.providerId}`;
+        if (i === 0) suffix = label;
+        else if (label !== "") suffix = `${label}-${provider.providerId}`;
+        const attempt = this.attempt(props, presignFunction, provider, suffix);
+        const outcome = (extra: Record<string, unknown>) =>
+          new LambdaInvoke(
+            this,
+            `${extra.failed === true ? "RecordFailed" : "CheckOutcome"}${suffix}`,
+            {
+              lambdaFunction: presignFunction,
+              payload: TaskInput.fromObject({
+                action: "outcome",
+                runId: JsonPath.stringAt("$.runId"),
+                index: JsonPath.numberAt("$.index"),
+                providerId: provider.providerId,
+                // Its place in the batch's chain: 0 is the PR author's own token.
+                position: i + 1,
+                ...(i === last ? { last: true } : {}),
+                ...extra,
+              }),
+              payloadResponseOnly: true,
+              resultPath: extra.failed === true ? JsonPath.DISCARD : "$.outcome",
+              taskTimeout: Timeout.duration(Duration.minutes(1)),
+            },
+          );
+        // An attempt that failed outright (its retries spent, no credential slot, an unusable
+        // credential) is recorded, then goes on to the next provider, or fails the batch after the
+        // last. A record that can't be written doesn't hold the batch up.
+        const recordFailed = outcome({ failed: true });
+        recordFailed.addCatch(onward, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
+        recordFailed.next(onward);
+        attempt.addCatch(recordFailed, { errors: [Errors.ALL], resultPath: "$.error" });
+        const check = outcome({});
+        check.addRetry({
+          errors: [Errors.ALL],
+          maxAttempts: 3,
+          interval: Duration.seconds(5),
+          backoffRate: 2,
+          jitterStrategy: JitterType.FULL,
+        });
+        // The output can't be read: leave it as it is for the post step to judge.
+        check.addCatch(new Succeed(this, `OutcomeUnknown${suffix}`), {
+          errors: [Errors.ALL],
+          resultPath: JsonPath.DISCARD,
+        });
+        if (i < last) {
+          const choice = new Choice(this, `FallBack${suffix}?`)
+            .when(Condition.booleanEquals("$.outcome.fallback", true), onward)
+            .otherwise(new Succeed(this, `BatchDone${suffix}`));
+          attempt.next(check).next(choice);
+        } else {
+          // The last provider's outcome stands; it's only recorded.
+          attempt.next(check).next(new Succeed(this, `BatchDone${suffix}`));
+        }
+        onward = attempt;
       }
-      onward = attempt;
-    }
+      return onward;
+    };
     // With personal tokens on, a batch whose PR names its author tries their token first.
+    const reviewChain = providerChain(props.providers, "");
     const batch =
       props.personal === undefined
-        ? onward
-        : this.personalAttempt(props, props.personal, presignFunction, onward);
+        ? reviewChain
+        : this.personalAttempt(props, props.personal, presignFunction, reviewChain);
 
     // Every batch starts on the reviewer's provider, so at most as many run at once as its
     // credential allows (`credentialConcurrency`); the broker's leases also cap it across
@@ -523,12 +538,50 @@ export class ReviewWorkflow extends Construct {
     });
     failRun.addCatch(failed, { errors: [Errors.ALL], resultPath: "$.failError" });
     const onFailure = failRun.next(failed);
-    for (const step of [prepare, batches, post]) {
+
+    const planVerification = runControl(
+      "PlanVerification",
+      [
+        { name: "LGTMOOSE_COMMAND", value: "verify" },
+        { name: "LGTMOOSE_RUN_ID", value: JsonPath.stringAt("$.prepared.runId") },
+        { name: "LGTMOOSE_TASK_TOKEN", value: JsonPath.taskToken },
+      ],
+      IntegrationPattern.WAIT_FOR_TASK_TOKEN,
+      "$.verification",
+    );
+    planVerification.addRetry({
+      errors: [Errors.ALL],
+      maxAttempts: 2,
+      interval: Duration.seconds(30),
+      backoffRate: 2,
+      jitterStrategy: JitterType.FULL,
+    });
+    const verifyProviders = props.verifierProviders ?? props.providers;
+    const [verifyFirst] = verifyProviders;
+    if (verifyFirst === undefined) throw new Error("The verifier needs at least one provider.");
+    const verifyBatches = new MapState(this, "Verify", {
+      itemsPath: "$.verification.batches",
+      maxConcurrency: Math.min(props.maxConcurrency, verifyFirst.credential?.limit ?? Infinity),
+      itemSelector: {
+        runId: JsonPath.stringAt("$.prepared.runId"),
+        index: JsonPath.numberAt("$$.Map.Item.Value.index"),
+      },
+      resultPath: JsonPath.DISCARD,
+    });
+    // No stagger: each verifier prompt is its own findings, not a shared prefix.
+    verifyBatches.itemProcessor(providerChain(verifyProviders, "Verify"));
+    verifyBatches.next(post);
+    const verifyOrPost = new Choice(this, "Verify?")
+      .when(Condition.booleanEquals("$.verification.run", true), verifyBatches)
+      .otherwise(post);
+    planVerification.next(verifyOrPost);
+
+    for (const step of [prepare, batches, planVerification, verifyBatches, post]) {
       step.addCatch(onFailure, { errors: [Errors.ALL], resultPath: "$.error" });
     }
 
-    /** M4: cross-file and verify go here, between the batches and post. */
-    const afterBatches: IChainable = post;
+    /** The cross-file pass still goes here, between the verifier and post. */
+    const afterBatches: IChainable = planVerification;
 
     const debounce = new Wait(this, "Debounce", {
       comment: "A newer push in the meantime stops this execution before it clones.",
@@ -644,6 +697,9 @@ export class ReviewWorkflow extends Construct {
           containerDefinition: provider.sandbox.container,
           environment: [
             { name: "LGTMOOSE_BATCH_URLS", value: JsonPath.stringAt("$.presigned.urls") },
+            ...(provider.model === undefined
+              ? []
+              : [{ name: "LGTMOOSE_MODEL", value: provider.model }]),
           ],
         },
       ],

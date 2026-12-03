@@ -92,12 +92,14 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     images: config.images,
   });
 
-  const reviewer = resolveRoles(config).reviewer;
+  const roles = resolveRoles(config);
+  const reviewer = roles.reviewer;
   const workflow = new WorkflowStack(app, STACK_NAMES.workflow, {
     env,
     profile: config.profile,
     providers: config.providers,
     reviewerProviderId: reviewer.id,
+    verifierProviderId: roles.verifier.id,
     reviewerModel: reviewerModel(reviewer),
     maxConcurrency: config.maxConcurrency,
     batchStaggerSeconds: config.batchStaggerSeconds,

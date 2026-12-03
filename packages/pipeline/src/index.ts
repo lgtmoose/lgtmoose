@@ -14,6 +14,7 @@ export {
   runJudge,
   runRecheck,
   runTicketCheck,
+  runVerifier,
   type BootstrapOutcome,
   type ExplainOutcome,
   reviewedBlobOf,

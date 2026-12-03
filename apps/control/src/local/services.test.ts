@@ -107,6 +107,10 @@ describe("the runner's settings", () => {
       ["chatgpt", { secretId: "lgtmoose/provider/chatgpt", limit: 1 }],
       ["claude", { secretId: "lgtmoose/provider/claude", limit: 2 }],
     ]);
+    expect(settings.verifierProviders.map((provider) => [provider.id, provider.model])).toEqual([
+      ["claude", "opus"],
+      ["chatgpt", "default"],
+    ]);
     expect(settings.embeddings).toEqual({ provider: "none" });
     expect(settings.tickets).toEqual({ provider: "none" });
   });

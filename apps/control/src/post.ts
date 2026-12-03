@@ -77,6 +77,7 @@ import { JUDGE_REPLY_MARKER } from "./replies.js";
 import { ticketReview } from "./tickets.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { commandHandle, readManifest, type RunManifest } from "./prepare.js";
+import { applyVerification } from "./verify.js";
 import {
   authorMayDeclineBlocking,
   readerDeclineSource,
@@ -997,6 +998,10 @@ function dispatchedBatches(manifest: RunManifest): DispatchedBatch[] {
     ...(manifest.recheck === undefined
       ? []
       : [{ index: manifest.recheck.index, tier: "fast" as const }]),
+    ...(manifest.verification?.runs ?? []).map((run) => ({
+      index: run.index,
+      tier: "deep" as const,
+    })),
   ];
 }
 
@@ -1012,6 +1017,7 @@ function batchRoles(manifest: RunManifest): Map<number, string> {
     if (explain.index !== undefined) roles.set(explain.index, "explainer");
   }
   if (manifest.recheck !== undefined) roles.set(manifest.recheck.index, "recheck");
+  for (const run of manifest.verification?.runs ?? []) roles.set(run.index, "verifier");
   return roles;
 }
 
@@ -1748,13 +1754,33 @@ export async function post(
     return postConversation(deps, runId, run, manifest, { attempt, taskStatus });
   }
   const prepared = manifest.review;
-  const outcomes = (
+  const readOutcomes = (
     await Promise.all(
       prepared.jobs
         .filter((job) => job.prompt !== undefined)
         .map((job) => readOutcome(deps.store, runId, job.index)),
     )
   ).filter((outcome): outcome is BatchOutcome => outcome !== undefined);
+  let outcomes = readOutcomes;
+  let verifiedCarried = prepared.carried;
+  let verificationNotice: string | undefined;
+  if (manifest.verification !== undefined) {
+    const verdicts = new Map(
+      await Promise.all(
+        manifest.verification.runs.map(
+          async (run) => [run.index, await readVerdicts(deps.store, runId, run.index)] as const,
+        ),
+      ),
+    );
+    const applied = applyVerification(outcomes, prepared.carried, manifest.verification, verdicts);
+    if (applied === undefined) {
+      deps.log("verifier not applied: findings moved", { runId });
+    } else {
+      outcomes = applied.outcomes;
+      verifiedCarried = applied.carried;
+      verificationNotice = applied.notice;
+    }
+  }
 
   const { target, pr, config } = prepared;
   const pull: PullRef = { owner: target.owner, repo: target.repo, pull: target.number };
@@ -1974,9 +2000,10 @@ export async function post(
     const fixedThreads = new Set((await deps.findings.fixedCommentIds?.(run.pullRequestId)) ?? []);
     const reviewed: PreparedReview =
       fixedThreads.size === 0
-        ? prepared
+        ? { ...prepared, carried: verifiedCarried }
         : {
             ...prepared,
+            carried: verifiedCarried,
             comments: prepared.comments.filter((comment) => {
               const root = comment.inReplyTo ?? comment.id;
               return root === undefined || !fixedThreads.has(root);
@@ -1997,7 +2024,14 @@ export async function post(
           : {
               spendCap: { batches: manifest.spendCap.batches, reason: manifest.spendCap.reason },
             }),
-        ...(manifest.notices === undefined ? {} : { notices: manifest.notices }),
+        ...(manifest.notices === undefined && verificationNotice === undefined
+          ? {}
+          : {
+              notices: [
+                ...(manifest.notices ?? []),
+                ...(verificationNotice === undefined ? [] : [verificationNotice]),
+              ],
+            }),
         ...(shadowRetired.length > 0 ? { shadowRetired } : {}),
         ...(handle === undefined ? {} : { commandHandle: handle }),
         earlier: open.map(withoutId),
