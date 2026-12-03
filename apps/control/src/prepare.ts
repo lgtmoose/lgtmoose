@@ -541,12 +541,18 @@ function samePlan(a: PreparedReview, b: PreparedReview): boolean {
 
 /** `into` with the reviewer prompts of `from`, a rebuild with the same plan (`samePlan`). */
 function promptsFrom(from: PreparedReview, into: PreparedReview): PreparedReview {
-  return {
+  // CI evidence is baked into the prompts, so the summary's list has to be the same read.
+  const review: PreparedReview = {
     ...into,
     jobs: from.jobs,
     ...(from.reviewerSystem === undefined ? {} : { reviewerSystem: from.reviewerSystem }),
     ...(from.reviewerShared === undefined ? {} : { reviewerShared: from.reviewerShared }),
   };
+  if (from.ci === undefined) {
+    delete review.ci;
+    return review;
+  }
+  return { ...review, ci: from.ci };
 }
 
 type RunGitHub = Awaited<ReturnType<ControlDeps["github"]>>;

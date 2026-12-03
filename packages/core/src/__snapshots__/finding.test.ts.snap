@@ -22,6 +22,12 @@ exports[`reviewerOutputSchema > converts to JSON Schema for the harness 1`] = `
             "minLength": 1,
             "type": "string",
           },
+          "explains_check": {
+            "description": "The name of a CI signal this finding explains, copied exactly. Leave it out when the finding does not explain a CI failure.",
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string",
+          },
           "line": {
             "description": "The line the finding is about, numbered as in the diff. For a range, its last line.",
             "exclusiveMinimum": 0,

@@ -506,6 +506,9 @@ importers:
       '@lgtmoose/harness':
         specifier: workspace:*
         version: link:../harness
+      '@lgtmoose/learnings':
+        specifier: workspace:*
+        version: link:../learnings
       '@lgtmoose/planner':
         specifier: workspace:*
         version: link:../planner

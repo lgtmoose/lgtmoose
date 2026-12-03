@@ -79,6 +79,7 @@ import {
   renderSummary,
   type TicketCoverage,
 } from "@lgtmoose/summary";
+import { ciForSummary, linkExplainsCheck, redactCiSignals, type CiSignal } from "./ci.js";
 import {
   describeKinds,
   detectInjection,
@@ -471,6 +472,12 @@ export interface PreparedReview {
    * added then and no longer does: reported in the summary, nothing to review in them.
    */
   noLongerChanged: { path: string; lines: string[] }[];
+  /**
+   * Failing checks and required checks that have not passed, read at prepare (NIC-1240).
+   * Capped and redacted. The reviewer sees the text; the summary names the checks. Absent when
+   * none were read. The sandbox does not fetch them.
+   */
+  ci?: CiSignal[];
 }
 
 /**
@@ -572,6 +579,12 @@ function injectionReason(hit: TextInjection): string {
     const login = hit.author ?? "";
     // The summary escapes it besides.
     where = `a comment by ${/^[A-Za-z0-9-]+(\[bot\])?$/.test(login) ? login : "an unknown author"}`;
+  }
+  if (hit.source === "ci") {
+    const name = hit.author ?? "";
+    where = /^[A-Za-z0-9][A-Za-z0-9 _.+/-]{0,80}$/.test(name)
+      ? `CI output from ${name}`
+      : "CI output";
   }
   return `${HOLD_TEXT.prompt_injection} in ${where}: ${describeKinds(hit.kinds)}`;
 }
@@ -900,6 +913,7 @@ export async function prepareReview(
   );
   const generalComments = visible.filter((comment) => comment.path === undefined);
   const inlineComments = visible.filter((comment) => comment.path !== undefined);
+  const ci = await readCiEvidence(deps, target, pr);
   const context = {
     pr: {
       title: pr.title,
@@ -910,6 +924,7 @@ export async function prepareReview(
     },
     conventions: conventions.files,
     rulePacks,
+    ...(ci.length === 0 ? {} : { ci }),
   };
   // The same for every batch: it doesn't depend on the batch's files.
   let reviewerSystem: string | undefined;
@@ -972,7 +987,38 @@ export async function prepareReview(
     carried,
     unchanged,
     noLongerChanged: diff.noLongerChanged,
+    ...(ci.length === 0 ? {} : { ci }),
   };
+}
+
+/**
+ * CI evidence for the reviewer (NIC-1240). A failure to read it, or to read which checks are
+ * required, never fails the review: the run continues without those signals.
+ */
+async function readCiEvidence(
+  deps: PrepareDeps,
+  target: PullTarget,
+  pr: PullRequest,
+): Promise<CiSignal[]> {
+  if (deps.github.ciEvidence === undefined) return [];
+  let required: string[] = [];
+  try {
+    required = (await deps.github.requiredChecks?.(target, pr.baseRef)) ?? [];
+  } catch (error) {
+    deps.progress(
+      `Required checks unread (${errorText(error)}); CI evidence uses failed checks only.`,
+    );
+  }
+  try {
+    const signals = redactCiSignals(await deps.github.ciEvidence(target, pr.headSha, required));
+    if (signals.length > 0) {
+      deps.progress(`CI evidence: ${signals.map((signal) => signal.name).join(", ")}.`);
+    }
+    return signals;
+  } catch (error) {
+    deps.progress(`CI evidence unread (${errorText(error)}).`);
+    return [];
+  }
 }
 
 /** A batch's learnings from `deps.learnings`; none when there's no retriever or it fails. */
@@ -1406,6 +1452,7 @@ export async function finishReview(
   // Files whose findings weren't all kept: not recorded as reviewed, so they're read again
   // next time rather than the cut findings being lost.
   const unsettled = new Set<string>();
+  const cited = (finding: Finding) => linkExplainsCheck(prepared.ci ?? [], finding);
   const place = (findings: readonly Finding[], batch: Batch) => {
     const placed = placeFindings(findings, batch);
     inline.push(...placed.inline);
@@ -1422,7 +1469,7 @@ export async function finishReview(
   for (const carried of prepared.carried) {
     const own = new Set(carried.files);
     const files = plan.files.filter((planned) => own.has(planned.file.path));
-    place(carried.findings, { index: -1, files, changedLines: 0 });
+    place(carried.findings.map(cited), { index: -1, files, changedLines: 0 });
   }
   for (const job of prepared.jobs) {
     if (job.skipped === true) {
@@ -1454,7 +1501,7 @@ export async function finishReview(
       batches.push({ ...report, error: outcome?.error ?? "the batch produced no result" });
       continue;
     }
-    place(outcome.findings, batch);
+    place(outcome.findings.map(cited), batch);
     batches.push(outcome.notes === undefined ? report : { ...report, notes: outcome.notes });
   }
 
@@ -1630,8 +1677,8 @@ export async function finishReview(
     [...open, ...Array.from({ length: tickets.gaps }, () => ({ severity: "should_fix" as const }))],
     {
       complete,
-      // Text in the title, body, comments or linked tickets aimed at the reviewer. Hits on added
-      // lines are blocking findings instead, which hold approval on their own.
+      // Text in the title, body, comments, CI output or linked tickets aimed at the reviewer.
+      // Hits on added lines are blocking findings instead, which hold approval on their own.
       injectionFlagged: injection.text.length > 0 || ticketsInjected.length > 0,
       headMoved: latestHeadSha !== pr.headSha,
     },
@@ -1686,6 +1733,9 @@ export async function finishReview(
       ...(options.notices === undefined || options.notices.length === 0
         ? {}
         : { notices: options.notices }),
+      ...(prepared.ci === undefined || prepared.ci.length === 0
+        ? {}
+        : { ci: ciForSummary(prepared.ci) }),
       ...(options.commandHandle === undefined ? {} : { commandHandle: options.commandHandle }),
       ...(shadowRetired > 0 ? { shadowRetired } : {}),
       ...(blockerOf.size === 0 ? {} : { blockers: blockerOf }),

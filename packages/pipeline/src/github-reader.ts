@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+  ciRunsToRead,
+  presentCiEvidence,
+  type RawAnnotation,
+  type RawCheckRun,
+  type RawCommitStatus,
+} from "./ci.js";
 import type { PullComment, PullReader, PullTarget } from "./pull.js";
 
 /**
@@ -45,16 +52,39 @@ const pullSchema = z.object({
 const checkRunsSchema = z.object({
   check_runs: z.array(
     z.object({
+      id: z.number().int().optional(),
       name: z.string(),
       status: z.string(),
       conclusion: z.string().nullable().optional(),
+      // Title and summary only. `output.text` is the raw log and is not read.
+      output: z
+        .object({
+          title: z.string().nullable().optional(),
+          summary: z.string().nullable().optional(),
+        })
+        .nullable()
+        .optional(),
     }),
   ),
 });
 
 const combinedStatusSchema = z.object({
-  statuses: z.array(z.object({ context: z.string(), state: z.string() })),
+  statuses: z.array(
+    z.object({
+      context: z.string(),
+      state: z.string(),
+      description: z.string().nullable().optional(),
+    }),
+  ),
 });
+
+const annotationsSchema = z.array(
+  z.object({
+    path: z.string().optional(),
+    start_line: z.number().int().nullable().optional(),
+    message: z.string().nullable().optional(),
+  }),
+);
 
 /** The rules API's rules for a branch: required status checks are one type. */
 const branchRulesSchema = z.array(
@@ -162,6 +192,81 @@ export function githubPullReader(get: GitHubGet): PullReader {
     return items.slice(0, limit);
   }
 
+  async function listedRuns(target: PullTarget, sha: string): Promise<RawCheckRun[]> {
+    const runs: RawCheckRun[] = [];
+    for (let page = 1; page <= CHECK_RUN_PAGES; page += 1) {
+      const reply = checkRunsSchema.parse(
+        await get(
+          `${base(target)}/commits/${sha}/check-runs?filter=latest&per_page=${PAGE_SIZE}&page=${page}`,
+        ),
+      );
+      for (const run of reply.check_runs) {
+        const title = run.output?.title ?? undefined;
+        const summary = run.output?.summary ?? undefined;
+        const conclusion = run.conclusion ?? undefined;
+        runs.push({
+          name: run.name,
+          status: run.status,
+          ...(run.id === undefined ? {} : { id: run.id }),
+          ...(conclusion === undefined ? {} : { conclusion }),
+          ...(title === undefined || title === "" ? {} : { title }),
+          ...(summary === undefined || summary === "" ? {} : { summary }),
+        });
+      }
+      if (reply.check_runs.length < PAGE_SIZE) break;
+    }
+    return runs;
+  }
+
+  async function listedStatuses(target: PullTarget, sha: string): Promise<RawCommitStatus[]> {
+    // An App installed before it asked for `statuses: read` gets 403 here (404 on some private
+    // repositories): then only check runs count, as docs/upgrading.md says.
+    try {
+      const reply = combinedStatusSchema.parse(
+        await get(`${base(target)}/commits/${sha}/status?per_page=${PAGE_SIZE}`),
+      );
+      return reply.statuses.map((status) => {
+        const description = status.description ?? "";
+        return {
+          context: status.context,
+          state: status.state,
+          ...(description === "" ? {} : { description }),
+        };
+      });
+    } catch (error) {
+      if (!hasStatus(error, 403) && !hasStatus(error, 404)) throw error;
+      return [];
+    }
+  }
+
+  async function annotationsFor(
+    target: PullTarget,
+    id: number | undefined,
+  ): Promise<RawAnnotation[]> {
+    if (id === undefined || !Number.isSafeInteger(id) || id <= 0) return [];
+    try {
+      const notes = annotationsSchema.parse(
+        await get(`${base(target)}/check-runs/${id}/annotations?per_page=${PAGE_SIZE}`),
+      );
+      return notes.flatMap((note) => {
+        const path = note.path?.trim() ?? "";
+        const message = note.message?.trim() ?? "";
+        if (path === "" || message === "") return [];
+        const line = note.start_line;
+        return [
+          {
+            path,
+            message,
+            ...(typeof line === "number" && line > 0 ? { line } : {}),
+          },
+        ];
+      });
+    } catch {
+      // One check's annotations being unreadable leaves its title and summary.
+      return [];
+    }
+  }
+
   return {
     async pull(target) {
       const pr = pullSchema.parse(await get(`${base(target)}/pulls/${target.number}`));
@@ -191,34 +296,33 @@ export function githubPullReader(get: GitHubGet): PullReader {
     },
     async checksAt(target, sha) {
       if (!SHA.safeParse(sha).success) throw new Error("Not a commit SHA.");
-      const runs: { name: string; status: string; conclusion: string | undefined }[] = [];
-      for (let page = 1; page <= CHECK_RUN_PAGES; page += 1) {
-        const reply = checkRunsSchema.parse(
-          await get(
-            `${base(target)}/commits/${sha}/check-runs?filter=latest&per_page=${PAGE_SIZE}&page=${page}`,
-          ),
-        );
-        for (const run of reply.check_runs) {
-          runs.push({
-            name: run.name,
-            status: run.status,
-            conclusion: run.conclusion ?? undefined,
-          });
-        }
-        if (reply.check_runs.length < PAGE_SIZE) break;
-      }
-      // The combined status: the latest state of each context. An App installed before it asked
-      // for `statuses: read` gets 403 here (404 on some private repositories): then only check
-      // runs count, as docs/upgrading.md says.
-      let statuses: { context: string; state: string }[] = [];
-      try {
-        statuses = combinedStatusSchema.parse(
-          await get(`${base(target)}/commits/${sha}/status?per_page=${PAGE_SIZE}`),
-        ).statuses;
-      } catch (error) {
-        if (!hasStatus(error, 403) && !hasStatus(error, 404)) throw error;
-      }
-      return { runs, statuses };
+      const [runs, statuses] = await Promise.all([
+        listedRuns(target, sha),
+        listedStatuses(target, sha),
+      ]);
+      return {
+        runs: runs.map((run) => ({
+          name: run.name,
+          status: run.status,
+          conclusion: run.conclusion,
+        })),
+        statuses: statuses.map((status) => ({ context: status.context, state: status.state })),
+      };
+    },
+    async ciEvidence(target, sha, required) {
+      if (!SHA.safeParse(sha).success) throw new Error("Not a commit SHA.");
+      const [runs, statuses] = await Promise.all([
+        listedRuns(target, sha),
+        listedStatuses(target, sha),
+      ]);
+      const chosen = ciRunsToRead(runs, statuses, required);
+      const annotated = await Promise.all(
+        chosen.runs.map(async (run) => ({
+          ...run,
+          annotations: await annotationsFor(target, run.id),
+        })),
+      );
+      return presentCiEvidence(annotated, chosen.statuses);
     },
     async requiredChecks(target, branch) {
       const encoded = branch.split("/").map(encodeURIComponent).join("/");

@@ -121,6 +121,11 @@ export interface SummaryInput {
    * or empty: no column.
    */
   blockers?: ReadonlyMap<Finding, FindingBlocker>;
+  /**
+   * Failing checks at this commit (NIC-1240): the name, the state, and where the first
+   * annotation points. Names come from the repository, so they're escaped.
+   */
+  ci?: readonly { name: string; state: string; path?: string; line?: number }[];
 }
 
 /** A GitHub App slug: what `commandHandle` must look like to be shown as code. */
@@ -586,6 +591,37 @@ function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
   return `_Model usage: ${parts.join(" · ")}_`;
 }
 
+/** How many CI signals the summary names before it says "N more". */
+const CI_SHOWN = 8;
+
+/** The summary's line for failing CI, and which open findings explain one of them. */
+function renderCiSignals(input: SummaryInput): string | undefined {
+  const signals = input.ci ?? [];
+  if (signals.length === 0) return undefined;
+  const shown = signals.slice(0, CI_SHOWN);
+  const parts = shown.map((signal) => {
+    const where =
+      signal.path === undefined
+        ? ""
+        : ` (${inline(clip(signal.path, 120))}${signal.line === undefined ? "" : `:${signal.line}`})`;
+    return `\`${inline(clip(signal.name, 80))}\` ${inline(clip(signal.state, 40))}${where}`;
+  });
+  if (signals.length > shown.length) parts.push(`${signals.length - shown.length} more`);
+  const known = new Set(signals.map((signal) => signal.name));
+  const explained = new Map<string, number>();
+  for (const finding of input.findings) {
+    const name = finding.explains_check;
+    if (name === undefined || !known.has(name)) continue;
+    explained.set(name, (explained.get(name) ?? 0) + 1);
+  }
+  const cites = [...explained.entries()].map(([name, n]) => {
+    const noun = n === 1 ? "finding explains" : "findings explain";
+    return `${n} ${noun} \`${inline(clip(name, 80))}\``;
+  });
+  const extra = cites.length === 0 ? "" : ` ${cites.join(", ")}.`;
+  return `_CI signals: ${parts.join("; ")}.${extra}_`;
+}
+
 function renderAt(
   input: SummaryInput,
   ctx: Context,
@@ -602,6 +638,8 @@ function renderAt(
   sections.push(renderChanges(input, ctx, detail));
   sections.push(renderStatus(input));
   for (const notice of input.notices ?? []) sections.push(`_${inline(clip(notice, 300))}_`);
+  const ci = renderCiSignals(input);
+  if (ci !== undefined) sections.push(ci);
   const retired = renderShadowRetired(input.shadowRetired, input.commandHandle);
   if (retired !== undefined) sections.push(retired);
   const findings = renderFindings(input.findings, detail.findingRows, input.blockers);

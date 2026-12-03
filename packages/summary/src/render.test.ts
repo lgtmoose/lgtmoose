@@ -182,6 +182,22 @@ describe("renderSummary", () => {
     expect(renderSummary(input())).not.toContain("didn");
   });
 
+  it("lists failing CI and which findings explain it, escaped (NIC-1240)", () => {
+    const text = renderSummary(
+      input({
+        ci: [{ name: "test", state: "failure", path: "src/pay.ts", line: 4 }],
+        findings: [finding({ explains_check: "test", title: "Total is wrong" })],
+      }),
+    );
+    expect(text).toContain(
+      "_CI signals: `test` failure (src\\/pay\\.ts:4). 1 finding explains `test`._",
+    );
+    const hostile = renderSummary(input({ ci: [{ name: "a` <b>", state: "failure" }] }));
+    expect(hostile).not.toContain("<b>");
+    expect(hostile).toContain("CI signals");
+    expect(renderSummary(input())).not.toContain("CI signals");
+  });
+
   it("says how many findings from shadow mode no longer count, with the real handle (NIC-1141)", () => {
     expect(renderSummary(input({ shadowRetired: 2, commandHandle: "lgtmoose-acme" }))).toContain(
       "_2 findings from shadow mode were never posted and no longer count; comment `@lgtmoose-acme full review` to raise any that still apply._",
