@@ -14,6 +14,7 @@ import {
   selectRulePacks,
   settleFindings,
   verifierRuns,
+  verdictsForRun,
   verificationNotice,
 } from "@lgtmoose/roles";
 import { readOutcome } from "./outcomes.js";
@@ -93,7 +94,7 @@ export function applyVerification(
   const verdicts: Verdict[] = [];
   for (const run of verification.runs) {
     const got = verdictsByRun.get(run.index);
-    if (got !== undefined) verdicts.push(...got);
+    if (got !== undefined) verdicts.push(...verdictsForRun(got, run.ids));
   }
   const settled = settleFindings(findings, verdicts);
   const byBatch = new Map<number, Finding[]>();
@@ -205,9 +206,16 @@ export async function planVerification(
         const have = new Set((existing?.dispatched ?? []).map((batch) => batch.index));
         const fresh = wanted.filter((batch) => !have.has(batch.index));
         if (fresh.length === 0) return undefined;
+        const today = now.toISOString().slice(0, 10);
         const plan = planSpend({
           caps: effectiveCaps(spend.budgets, prepared.config.budgets),
-          snapshot,
+          // This run's row is already in the snapshot, so `prDayRuns` counts the review the
+          // verifier belongs to. The runs cap admits runs; it doesn't stop the rest of one
+          // that was already admitted. A row from an earlier UTC day isn't in today's count.
+          snapshot:
+            existing !== undefined && existing.day === today
+              ? { ...snapshot, prDayRuns: Math.max(0, snapshot.prDayRuns - 1) }
+              : snapshot,
           override: manifest.liftPrCaps === true,
           wanted: fresh,
           prices,

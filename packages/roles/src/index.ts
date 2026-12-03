@@ -39,6 +39,7 @@ export {
   hunkExcerpt,
   markUnverified,
   settleFindings,
+  verdictsForRun,
   verificationNotice,
   verifierRuns,
   type AppliedVerdicts,

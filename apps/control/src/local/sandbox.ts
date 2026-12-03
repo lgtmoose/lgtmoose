@@ -99,6 +99,11 @@ export interface DockerBatchDeps {
   broker: Omit<BrokerDeps, "credentials" | "secrets">;
   /** The reviewer's provider first, then the others (`providerChain`). */
   providers: readonly SandboxProvider[];
+  /**
+   * The verifier's chain (`roles.verifier`), models already the deep tier. Unset: `providers`,
+   * so a runner that doesn't name one keeps the reviewer's.
+   */
+  verifierProviders?: readonly SandboxProvider[];
   image: string;
   network: string;
   /** The runner process starting the sandboxes: their `lgtmoose.runner` label (NIC-1056). */
@@ -283,13 +288,25 @@ async function runContainer(
   }
 }
 
+/** The batch input's role, when the object is JSON. Anything else is a reviewer batch. */
+function batchRole(input: string | undefined): string | undefined {
+  if (input === undefined) return undefined;
+  try {
+    const role = (JSON.parse(input) as { role?: unknown }).role;
+    return typeof role === "string" ? role : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A `BatchRunner` that runs batches in sandbox containers, with leases and fallback. */
 export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
+  const listed = [...deps.providers, ...(deps.verifierProviders ?? [])];
   const broker: BrokerDeps = {
     ...deps.broker,
     secrets: deps.secrets,
     credentials: Object.fromEntries(
-      deps.providers.flatMap((provider) =>
+      listed.flatMap((provider) =>
         provider.credential === undefined
           ? []
           : [
@@ -318,11 +335,16 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
       (event, fields) => deps.log(event, fields),
     );
   return async (batch) => {
+    const input = await deps.store.getText(runKeys(batch.runId).batchInput(batch.index));
+    const providers =
+      batchRole(input) === "verifier" ? (deps.verifierProviders ?? deps.providers) : deps.providers;
     // A PR author's own token first (NIC-1230), when the run names them and it's on.
     if (
       batch.person !== undefined &&
       deps.personal !== undefined &&
-      broker.personal !== undefined
+      broker.personal !== undefined &&
+      // The verifier chain never spends the author's token (NIC-1239).
+      batchRole(input) !== "verifier"
     ) {
       const done = await personAttempt(deps, broker, deps.personal, {
         ...batch,
@@ -330,8 +352,8 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
       });
       if (done !== "fall back") return;
     }
-    for (const [position, provider] of deps.providers.entries()) {
-      const last = position === deps.providers.length - 1;
+    for (const [position, provider] of providers.entries()) {
+      const last = position === providers.length - 1;
       const fields = { runId: batch.runId, index: batch.index, providerId: provider.id };
       const recordProvider = (outcome: BatchAttempt["outcome"], reason: string) =>
         record(batch, {

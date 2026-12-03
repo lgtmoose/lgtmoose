@@ -165,6 +165,8 @@ export function postgresSpend(db: Database) {
               batches: number;
               dispatched: DispatchedBatchRow[];
               settled: boolean;
+              /** UTC day the row was reserved, `YYYY-MM-DD`. */
+              day: string;
             }
           | undefined,
       ) => SpendReservation | undefined,
@@ -178,6 +180,7 @@ export function postgresSpend(db: Database) {
             batches: spendLedger.batches,
             dispatched: spendLedger.dispatched,
             settled: spendLedger.settled,
+            day: spendLedger.day,
           })
           .from(spendLedger)
           .where(eq(spendLedger.runId, runId))
@@ -190,6 +193,7 @@ export function postgresSpend(db: Database) {
                 batches: before.batches,
                 dispatched: [...before.dispatched],
                 settled: before.settled,
+                day: before.day,
               };
         if (existing?.settled === true) return { settled: true, dispatched: existing.dispatched };
         const added = decide(snapshot, existing);

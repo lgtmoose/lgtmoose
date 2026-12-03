@@ -4462,6 +4462,7 @@ function memorySpend(spent: Partial<SpendSnapshot> = {}, lastCapped?: string) {
               batches: row.batches,
               dispatched: [...(row.dispatched ?? [])],
               settled: row.settled !== undefined,
+              day: "2026-11-15",
             };
       if (existing?.settled === true) return { settled: true, dispatched: existing.dispatched };
       const added = decide(seen, existing);

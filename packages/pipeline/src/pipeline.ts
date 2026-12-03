@@ -66,6 +66,7 @@ import {
   selectRulePacks,
   settleFindings,
   verifierRuns,
+  verdictsForRun,
   verificationNotice,
   placeFindings,
   readConventionFilesAt,
@@ -1922,7 +1923,12 @@ async function verifyPrepared(
       deps.progress("A verifier run failed; those findings stay unverified.");
       continue;
     }
-    verdicts.push(...checked.verdicts);
+    verdicts.push(
+      ...verdictsForRun(
+        checked.verdicts,
+        targets.map((target) => target.id),
+      ),
+    );
   }
   const settled = settleFindings(collected, verdicts);
   const byBatch = new Map<number, Finding[]>();

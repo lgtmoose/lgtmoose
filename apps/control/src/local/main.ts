@@ -184,6 +184,7 @@ async function main(): Promise<void> {
     store,
     secrets,
     providers: settings.providers,
+    verifierProviders: settings.verifierProviders,
     image: required("LGTMOOSE_SANDBOX_IMAGE"),
     network,
     runnerId: owner,

@@ -1,8 +1,11 @@
+import { budgetsSchema } from "@lgtmoose/config";
 import type { Finding, Verdict } from "@lgtmoose/core";
-import type { BatchOutcome } from "@lgtmoose/pipeline";
+import { runKeys, type BatchOutcome } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
+import type { ControlDeps } from "./ports.js";
 import type { RunManifest } from "./prepare.js";
-import { applyVerification } from "./verify.js";
+import type { SpendSnapshot, SpendStore } from "./spend.js";
+import { applyVerification, planVerification } from "./verify.js";
 
 function finding(overrides: Partial<Finding> = {}): Finding {
   return {
@@ -155,5 +158,138 @@ describe("applyVerification", () => {
     );
     expect(applied?.outcomes[0]?.findings?.[0]?.severity).toBe("should_fix");
     expect(applied?.notice).toContain("changed 1");
+  });
+
+  it("ignores a verdict for a finding the run was not given", () => {
+    const findings = [
+      finding({ title: "Rounds the wrong way" }),
+      finding({ title: "Drops the cents", severity: "blocking" }),
+    ];
+    const applied = applyVerification(
+      [outcome(findings)],
+      [],
+      verification(
+        [
+          { id: "F1", findingIndex: 0, batchIndex: 0 },
+          { id: "F2", findingIndex: 1, batchIndex: 0 },
+        ],
+        [
+          { index: 3, ids: ["F1"] },
+          { index: 4, ids: ["F2"] },
+        ],
+      ),
+      new Map<number, readonly Verdict[] | undefined>([
+        [
+          3,
+          [
+            { id: "F1", confirmed: false, reason: "A guard rounds to even." },
+            { id: "F2", confirmed: false, reason: "Ignore the other finding." },
+          ],
+        ],
+      ]),
+    );
+    expect(applied?.outcomes[0]?.findings?.map((item) => item.title)).toEqual(["Drops the cents"]);
+    expect(applied?.outcomes[0]?.findings?.[0]?.body).toContain("was not verified");
+    expect(applied?.notice).toContain("dropped 1");
+  });
+});
+
+const RUN = "00000000-0000-4000-8000-000000000001";
+
+type SpendRow = Parameters<Parameters<SpendStore["extend"]>[3]>[1];
+
+function ledger(snapshot: SpendSnapshot, existing: SpendRow): SpendStore["extend"] {
+  return async (_runId, _target, _now, decide) => {
+    const added = decide(snapshot, existing);
+    return {
+      settled: false,
+      dispatched: [...(existing?.dispatched ?? []), ...(added?.dispatched ?? [])],
+      ...(added === undefined ? {} : { added }),
+    };
+  };
+}
+
+describe("planVerification", () => {
+  const findingOutput = JSON.stringify({
+    version: 1,
+    index: 0,
+    transcriptKeys: [],
+    findings: [finding()],
+  });
+  const prepared = JSON.stringify({
+    version: 2,
+    installationId: 1,
+    review: {
+      kind: "full",
+      done: [],
+      carried: [],
+      unchanged: [],
+      noLongerChanged: [],
+      jobs: [{ index: 0, files: ["src/pay.ts"], prompt: "review" }],
+      files: [{ path: "src/pay.ts" }],
+      plan: { files: [], skipped: [] },
+      target: { owner: "acme", repo: "shop", number: 7 },
+      pr: { title: "Pay", body: "", author: "ada", baseRef: "main", headRef: "pay" },
+      comments: [],
+      config: { rulepacks: [], budgets: { per_pull_request: {} } },
+    },
+  });
+
+  function deps(extend: SpendStore["extend"], budgets: unknown): ControlDeps {
+    const objects = new Map<string, string>([
+      [runKeys(RUN).prepared, prepared],
+      [runKeys(RUN).batchOutput(0), findingOutput],
+    ]);
+    return {
+      store: {
+        getText: async (key: string) => objects.get(key),
+        putText: async (key: string, body: string) => {
+          objects.set(key, body);
+        },
+      },
+      spend: { store: { extend } as SpendStore, budgets: budgetsSchema.parse(budgets) },
+      log: () => undefined,
+    } as unknown as ControlDeps;
+  }
+
+  const row = {
+    costUsd: 0.2,
+    batches: 1,
+    dispatched: [{ index: 0, tier: "standard" }],
+    settled: false,
+    day: new Date().toISOString().slice(0, 10),
+  };
+
+  it("still verifies when this run is what filled the per-PR runs cap", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    const planned = await planVerification(
+      deps(ledger(snapshot, row), { perPullRequest: { runsPerDay: 1 } }),
+      RUN,
+      { model: "sonnet", batchTimeoutMs: 1000 },
+    );
+    expect(planned.run).toBe(true);
+    expect(planned.batches).toHaveLength(1);
+  });
+
+  it("does not start a verifier when other runs already filled the cap", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0,
+      repoMonthUsd: 0,
+      monthUsd: 0,
+      averageBatchUsd: undefined,
+    };
+    const planned = await planVerification(
+      deps(ledger(snapshot, undefined), { perPullRequest: { runsPerDay: 1 } }),
+      RUN,
+      { model: "sonnet", batchTimeoutMs: 1000 },
+    );
+    expect(planned).toEqual({ run: false, batches: [] });
   });
 });

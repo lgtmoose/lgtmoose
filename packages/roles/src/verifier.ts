@@ -299,6 +299,15 @@ export function verificationNotice(stats: VerificationStats): string {
 }
 
 /**
+ * Verdicts that belong to one verifier run. A run can only judge the findings it was given:
+ * an id from another run, or from a run a cap didn't start, is ignored.
+ */
+export function verdictsForRun(verdicts: readonly Verdict[], ids: readonly string[]): Verdict[] {
+  const allowed = new Set(ids);
+  return verdicts.filter((verdict) => allowed.has(verdict.id));
+}
+
+/**
  * The findings to post, in input order, after verdicts. An id with no verdict is kept and
  * marked unverified. Ids are `F1`, `F2`, … in input order, the same ids `verifierRuns` gives,
  * so verdicts from those runs apply here. A hole (`undefined`) is a finding the verifier rejected.

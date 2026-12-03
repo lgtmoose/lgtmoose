@@ -155,9 +155,13 @@ const codex: SandboxProvider = {
   credential: { secretId: "lgtmoose/providers/codex", limit: 2 },
 };
 
-async function setup(providers: SandboxProvider[], behave: Parameters<typeof fakeDocker>[0]) {
+async function setup(
+  providers: SandboxProvider[],
+  behave: Parameters<typeof fakeDocker>[0],
+  options?: { input?: string; verifierProviders?: SandboxProvider[] },
+) {
   const store = memoryStore();
-  await store.putText(keys.batchInput(0), '{"input":true}');
+  await store.putText(keys.batchInput(0), options?.input ?? '{"input":true}');
   await store.putText(keys.checkout, "tarball");
   // Another run's objects, which no container may see.
   await store.putText(runKeys(OTHER).batchInput(0), "other run");
@@ -181,6 +185,9 @@ async function setup(providers: SandboxProvider[], behave: Parameters<typeof fak
       problem: () => undefined,
     },
     providers,
+    ...(options?.verifierProviders === undefined
+      ? {}
+      : { verifierProviders: options.verifierProviders }),
     image: "lgtmoose-sandbox:test",
     network: "lgtmoose-sandbox",
     runnerId: "runner-test",
@@ -262,6 +269,23 @@ describe("the docker batch runner", () => {
     }));
     await t.run();
     expect(t.fake.created).toHaveLength(1);
+  });
+
+  it("runs a verifier batch on the verifier chain's deep model", async () => {
+    const t = await setup(
+      [{ ...claude, model: "sonnet" }],
+      () => ({ [name(keys.batchOutput(0))]: output({ verdicts: [] }) }),
+      {
+        input: JSON.stringify({ role: "verifier" }),
+        verifierProviders: [{ ...claude, model: "opus" }],
+      },
+    );
+    await t.run();
+    expect(t.fake.created).toHaveLength(1);
+    expect(t.fake.created[0]?.spec.env).toMatchObject({
+      LGTMOOSE_PROVIDER: "claude",
+      LGTMOOSE_MODEL: "opus",
+    });
   });
 
   it("moves on when no output comes back, and removes the container", async () => {

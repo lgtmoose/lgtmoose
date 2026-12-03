@@ -54,7 +54,14 @@ export interface SpendStore {
     decide: (
       snapshot: SpendSnapshot,
       existing:
-        | { costUsd: number; batches: number; dispatched: DispatchedBatch[]; settled: boolean }
+        | {
+            costUsd: number;
+            batches: number;
+            dispatched: DispatchedBatch[];
+            settled: boolean;
+            /** UTC day the row was reserved, `YYYY-MM-DD`. */
+            day: string;
+          }
         | undefined,
     ) => { costUsd: number; batches: number; dispatched?: readonly DispatchedBatch[] } | undefined,
   ): Promise<{
