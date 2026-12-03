@@ -56,6 +56,12 @@ export {
   type TicketCoverageInput,
 } from "./ticket-coverage.js";
 export {
+  NAMED_CHECKS_TIER,
+  buildNamedChecksPrompt,
+  type NamedCheckPrompt,
+  type NamedChecksPromptInput,
+} from "./named-checks.js";
+export {
   REPLY_JUDGE_TIER,
   buildReplyJudgePrompt,
   type JudgedFinding,

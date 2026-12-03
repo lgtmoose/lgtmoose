@@ -106,6 +106,8 @@ export interface ConversationEnv {
   githubAppSecretArn: string;
   /** Nothing is written to GitHub in shadow mode. Anything but "false" is on. */
   shadow: boolean;
+  /** `ARTIFACT_BUCKET`: where named-check overrides are stored. Without it, `override` can't. */
+  artifactBucket?: string;
 }
 
 /** Reads the conversation Lambda's settings, or says which variables are missing. */
@@ -117,7 +119,12 @@ export function readConversationEnv(env: Env): ConversationEnv | { missing: stri
     githubAppSecretArn: VARIABLES.githubAppSecretArn,
   });
   if ("missing" in read) return read;
-  return { ...read, shadow: env.LGTMOOSE_SHADOW?.trim() !== "false" };
+  const artifactBucket = env.ARTIFACT_BUCKET?.trim();
+  return {
+    ...read,
+    shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
+    ...(artifactBucket === undefined || artifactBucket === "" ? {} : { artifactBucket }),
+  };
 }
 
 /** What the reconciler Lambda reads from its environment, set by the Workflow stack. */

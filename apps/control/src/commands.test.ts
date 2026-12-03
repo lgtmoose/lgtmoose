@@ -207,6 +207,14 @@ describe("parseCommand", () => {
     const id = "0d6f6a2e-5b1c-4f43-9a8b-1c2d3e4f5a6b";
     expect(parseCommand(`forget ${id.toUpperCase()}`)).toEqual({ name: "forget", id });
     expect(parseCommand(`approve ${id}`)).toEqual({ name: "approve", id });
+    expect(parseCommand("override migration-rollback")).toEqual({
+      name: "override",
+      check: "migration-rollback",
+    });
+    expect(parseCommand("Override Migration-Rollback")).toEqual({
+      name: "override",
+      check: "migration-rollback",
+    });
   });
 
   it("takes anything else as unknown", () => {
@@ -217,6 +225,8 @@ describe("parseCommand", () => {
     expect(parseCommand("approve")).toEqual({ name: "unknown", word: "approve" });
     expect(parseCommand("approve this please")).toEqual({ name: "unknown", word: "approve" });
     expect(parseCommand("explain here")).toEqual({ name: "unknown", word: "explain" });
+    expect(parseCommand("override")).toEqual({ name: "unknown", word: "override" });
+    expect(parseCommand("override Not A Name")).toEqual({ name: "unknown", word: "override" });
     expect(parseCommand("learn:")).toEqual({ name: "unknown", word: "learn" });
   });
 
@@ -272,6 +282,7 @@ describe("helpText", () => {
       "learnings",
       "approve",
       "forget",
+      "override",
       "help",
     ]) {
       expect(text).toContain(`@moose ${command}`);

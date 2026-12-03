@@ -122,6 +122,10 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `review.auto_pause_after` | integer, 1 to 50 |  | After this many automatic reviews of a pull request, later pushes wait. Unset never pauses. @lgtmoose review, full review and resume start the count over. |
 | `decline` | object | `{}` | Who may decline findings that hold the merge. |
 | `decline.blocking_by` | list of string matching `^(?!-)(?!.*--)(?!.*-$)[A-Za-z0-9-]{1,39}$` | `[]` | GitHub logins that may decline a blocking finding on their own pull request. Read at the tip of the default branch, and only for pull requests based on it. Protected categories (authz, tenant_scoping, money, secrets) and prompt_injection findings still need someone else. |
+| `checks` | list of object | `[]` | Pass/fail questions about the whole pull request. Each has a name, an instruction and a mode: off, warning or error. Read from the base branch. At most 20. An error that fails or is inconclusive blocks the merge; a warning that fails or is inconclusive is a should-fix. Inconclusive is never a pass. |
+| `checks[].name` (required) | string matching `^[a-z][a-z0-9-]{0,39}$` |  | The check's name: lowercase, cited by @lgtmoose override. |
+| `checks[].instruction` (required) | string |  | The question the check asks about the whole pull request, such as whether a migration has a rollback. |
+| `checks[].mode` (required) | `"off"` or `"warning"` or `"error"` |  | off: don't run it. warning: a failure is a should-fix. error: a failure blocks the merge. Inconclusive is never a pass. |
 | `labels` | object | `{}` | The three status labels LGTMoose keeps on a PR: pending, changes and approved. |
 | `labels.pending` | string | `"Ready for Review"` | Set when a review holds for a person: it was incomplete, or flagged a prompt-injection attempt. |
 | `labels.changes` | string | `"Requires Changes"` | Set when blocking or should-fix findings are open. |

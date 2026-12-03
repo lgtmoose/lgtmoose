@@ -70,6 +70,8 @@ function fakeDeps(
     baseRef?: string;
     /** The App's slug; `lgtmoose` when left out. */
     slug?: string;
+    /** Named checks at the PR's base (NIC-1241). Left out, the fake can't read them. */
+    checks?: { name: string; instruction: string; mode: "off" | "warning" | "error" }[];
   } = {},
 ) {
   const reviewsRead: number[] = [];
@@ -129,6 +131,14 @@ function fakeDeps(
                   ]);
                 }
                 return lists?.[ref] ?? [];
+              },
+            }),
+        ...(options.checks === undefined
+          ? {}
+          : {
+              namedChecksAt: async (_repo: string, sha: string) => {
+                asked.push(`checks@${sha}`);
+                return options.checks ?? [];
               },
             }),
         files: async () => ["src/a.ts", "docs/b.md"],
@@ -1523,5 +1533,85 @@ describe("command handles (NIC-1119)", () => {
     });
     expect(plain.queued).toEqual([]);
     expect(plain.replies).toEqual([]);
+  });
+});
+
+describe("override (NIC-1241)", () => {
+  const checks = [
+    {
+      name: "migration-rollback",
+      instruction: "A migration has a rollback.",
+      mode: "error" as const,
+    },
+  ];
+
+  function artifacts() {
+    const objects = new Map<string, { text: string; etag: string }>();
+    let n = 0;
+    return {
+      objects,
+      async putText(key: string, body: string) {
+        objects.set(key, { text: body, etag: String(++n) });
+      },
+      async getText(key: string) {
+        return objects.get(key)?.text;
+      },
+      async getTagged(key: string) {
+        return objects.get(key);
+      },
+      async createText(key: string, body: string) {
+        if (objects.has(key)) return undefined;
+        const etag = String(++n);
+        objects.set(key, { text: body, etag });
+        return etag;
+      },
+      async replaceText(key: string, body: string, etag: string) {
+        const current = objects.get(key);
+        if (current?.etag !== etag) return undefined;
+        const next = String(++n);
+        objects.set(key, { text: body, etag: next });
+        return next;
+      },
+      async deleteIfMatch() {},
+      async putFile() {},
+    };
+  }
+
+  it("records an override from someone with write access, for the next review", async () => {
+    const store = artifacts();
+    const f = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+      permissions: { maintainer: "write" },
+      checks,
+    });
+    f.deps.artifacts = store;
+    expect(await handleConversation(f.deps, job())).toMatchObject({ ok: true, replied: true });
+    expect(f.replies[0]?.body).toContain("Recorded");
+    expect(f.replies[0]?.body).toContain("next review");
+    expect(f.asked).toContain(`checks@${"b".repeat(40)}`);
+    const saved = [...store.objects.values()].map((object) => object.text).join("\n");
+    expect(saved).toContain("migration-rollback");
+    expect(saved).toContain("A migration has a rollback.");
+    expect(saved).toContain("maintainer");
+  });
+
+  it("refuses the pull request's author unless decline.blocking_by allows them, and refuses a thread", async () => {
+    const author = fakeDeps(from("author", "@lgtmoose override migration-rollback"), {
+      permissions: { author: "write" },
+      pullAuthor: "author",
+      checks,
+    });
+    author.deps.artifacts = artifacts();
+    expect(await handleConversation(author.deps, job())).toMatchObject({ ok: false });
+    expect(author.replies[0]?.body).toContain("decline.blocking_by");
+
+    const thread = fakeDeps(
+      from("maintainer", "@lgtmoose override migration-rollback", { threadRootId: 1 }),
+      { permissions: { maintainer: "write" }, checks },
+    );
+    thread.deps.artifacts = artifacts();
+    expect(
+      await handleConversation(thread.deps, job({ kind: "review_comment", commentId: 9 })),
+    ).toMatchObject({ ok: false });
+    expect(thread.replies[0]?.body).toContain("not in a thread");
   });
 });

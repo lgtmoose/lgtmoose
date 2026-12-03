@@ -1,0 +1,4 @@
+checks:
+  - name: client-contract
+    instruction: A new endpoint matches the production client's contract.
+    mode: warning
