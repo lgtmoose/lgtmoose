@@ -372,4 +372,89 @@ describe("githubPullReader", () => {
       expect(await none.requiredChecks?.(target, "main")).toEqual([]);
     });
   });
+
+  describe("CI evidence (NIC-1240)", () => {
+    const token = `ghp_${"a".repeat(20)}`;
+    const withStatus = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status });
+
+    it("reads a failing check's title, summary and annotations, not a passing check or the raw log", async () => {
+      const { get, calls } = fakeGet({
+        [`/repos/acme/shop/commits/${SHA_A}/check-runs?filter=latest&per_page=100&page=1`]: {
+          check_runs: [
+            {
+              id: 11,
+              name: "test",
+              status: "completed",
+              conclusion: "failure",
+              output: {
+                title: "test failed",
+                summary: `leaked ${token}`,
+                text: "raw log must stay out",
+              },
+            },
+            {
+              id: 12,
+              name: "build",
+              status: "completed",
+              conclusion: "success",
+              output: { title: "ok", summary: "fine" },
+            },
+            {
+              id: 13,
+              name: "LGTMoose",
+              status: "completed",
+              conclusion: "failure",
+              output: { title: "ours" },
+            },
+          ],
+        },
+        [`/repos/acme/shop/commits/${SHA_A}/status?per_page=100`]: {
+          statuses: [{ context: "ci/legacy", state: "failure", description: "exited 1" }],
+        },
+        "/repos/acme/shop/check-runs/11/annotations?per_page=100": [
+          { path: "src/pay.ts", start_line: 4, message: "expected 3, got 4" },
+        ],
+      });
+      const signals = await githubPullReader(get).ciEvidence?.(target, SHA_A, []);
+      expect(signals).toEqual([
+        {
+          name: "test",
+          kind: "check",
+          state: "failure",
+          title: "test failed",
+          summary: "leaked [redacted token]",
+          annotations: [{ path: "src/pay.ts", line: 4, message: "expected 3, got 4" }],
+        },
+        {
+          name: "ci/legacy",
+          kind: "status",
+          state: "failure",
+          summary: "exited 1",
+          annotations: [],
+        },
+      ]);
+      expect(JSON.stringify(signals)).not.toContain("raw log");
+      expect(JSON.stringify(signals)).not.toContain(token);
+      expect(calls.some((path) => path.includes("/check-runs/12/"))).toBe(false);
+      expect(calls.some((path) => path.includes("/check-runs/13/"))).toBe(false);
+    });
+
+    it("includes a required check that has not passed, and keeps the check when annotations are unreadable", async () => {
+      const get: GitHubGet = async (path) => {
+        if (path.includes("/check-runs/21/annotations")) throw withStatus(403);
+        if (path.includes("/check-runs?")) {
+          return {
+            check_runs: [
+              { id: 21, name: "e2e", status: "in_progress", conclusion: null },
+              { id: 22, name: "lint", status: "completed", conclusion: "success" },
+            ],
+          };
+        }
+        return { statuses: [] };
+      };
+      expect(await githubPullReader(get).ciEvidence?.(target, SHA_A, ["e2e", "lint"])).toEqual([
+        { name: "e2e", kind: "check", state: "in_progress", annotations: [] },
+      ]);
+    });
+  });
 });
