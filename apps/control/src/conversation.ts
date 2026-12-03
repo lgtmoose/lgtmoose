@@ -1,4 +1,5 @@
 import type { FindingBlocker, ReviewJob, Severity } from "@lgtmoose/core";
+import type { CheckMode } from "@lgtmoose/config";
 import {
   approveLearning,
   forgetLearning,
@@ -19,6 +20,8 @@ import {
   parseCommands,
   type Command,
 } from "./commands.js";
+import { saveCheckOverride } from "./named-checks.js";
+import type { ArtifactStore } from "./ports.js";
 import { describeFinding } from "./explain.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
@@ -118,6 +121,15 @@ export interface ConversationGitHub {
    * is invalid. Optional: without it, nobody.
    */
   declineBlockingBy?(repo: string, sha: string): Promise<readonly string[]>;
+  /**
+   * Named checks in `.lgtmoose.yaml` at commit `sha` (the PR's base, NIC-1241). Throws a
+   * `ConfigError` when the config there is invalid. Optional: without it, an override can't be
+   * confirmed.
+   */
+  namedChecksAt?(
+    repo: string,
+    sha: string,
+  ): Promise<readonly { name: string; instruction: string; mode: CheckMode }[]>;
   /** The paths the PR changes, at head. */
   files(repo: string, number: number): Promise<string[]>;
   /** The collaborators API: a login's permission on the repository; `none` when unread. */
@@ -261,6 +273,11 @@ export interface ConversationDeps {
   shadow: boolean;
   log(message: string, fields?: Record<string, unknown>): void;
   now?: () => Date;
+  /**
+   * Where named-check overrides are stored (NIC-1241). Left out, `override` says it can't be
+   * recorded.
+   */
+  artifacts?: ArtifactStore;
 }
 
 export type ConversationResult =
@@ -904,7 +921,99 @@ async function run(context: Context, command: Command): Promise<Outcome> {
       return approveCommand(context, command.id);
     case "learnings":
       return learningsCommand(context);
+    case "override":
+      return overrideCommand(context, command.check);
   }
+}
+
+/**
+ * `override <check>` (NIC-1241): a failed or inconclusive named check no longer counts, while
+ * its question on the base branch stays the same. The next review applies it; this one doesn't
+ * re-run. Same permission as declining a blocking finding: write access, and the pull request's
+ * author only when `decline.blocking_by` allows it. Not in a thread.
+ */
+async function overrideCommand(context: Context, checkName: string): Promise<Outcome> {
+  if (context.kind === "review_comment") {
+    return {
+      ok: false,
+      reply: "`override` works in a pull request comment or a review, not in a thread.",
+    };
+  }
+  const store = context.deps.artifacts;
+  if (store === undefined || context.github.namedChecksAt === undefined) {
+    return { ok: false, reply: "An override can't be recorded here." };
+  }
+  const permission = await context.permission(context.comment.author);
+  if (RANK[permission] < RANK.write) {
+    return { ok: false, reply: "Overriding a check needs write access." };
+  }
+  const pull = await context.pull();
+  if (sameLogin(context.comment.author, pull.author)) {
+    if (context.github.declineBlockingBy === undefined) {
+      return {
+        ok: false,
+        reply:
+          "The pull request's author can override a check only when `decline.blocking_by` lets them decline a blocking finding.",
+      };
+    }
+    const check = await authorMayDeclineBlocking(
+      conversationDeclineSource(context.github),
+      context.job.repo,
+      context.job.prNumber,
+      pull.author,
+      (message, fields) => context.deps.log(message, fields),
+    );
+    if (!check.allowed) {
+      const detail = declineRefusal(check);
+      return {
+        ok: false,
+        reply: [
+          "The pull request's author can override a check only when `decline.blocking_by` lets them decline a blocking finding.",
+          ...(detail === undefined ? [] : [detail]),
+        ].join(" "),
+      };
+    }
+  }
+  if (pull.baseSha === undefined) {
+    return {
+      ok: false,
+      reply: "The pull request's base can't be read, so the check can't be confirmed.",
+    };
+  }
+  let checks: readonly { name: string; instruction: string; mode: CheckMode }[];
+  try {
+    checks = await context.github.namedChecksAt(context.job.repo, pull.baseSha);
+  } catch (error) {
+    context.deps.log("named checks not read", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { ok: false, reply: "The repository's checks couldn't be read." };
+  }
+  const found = checks.find(
+    (check) => check.name.toLowerCase() === checkName && check.mode !== "off",
+  );
+  if (found === undefined) {
+    return {
+      ok: false,
+      reply: `\`${checkName}\` isn't a check on this pull request's base branch.`,
+    };
+  }
+  try {
+    await saveCheckOverride(store, context.job.repo, context.job.prNumber, {
+      name: found.name,
+      instruction: found.instruction,
+      login: context.comment.author,
+    });
+  } catch (error) {
+    context.deps.log("check override not saved", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { ok: false, reply: "The override couldn't be recorded. Try again." };
+  }
+  return {
+    ok: true,
+    reply: `Recorded. The next review won't count \`${found.name}\` while its question stays the same.`,
+  };
 }
 
 /**

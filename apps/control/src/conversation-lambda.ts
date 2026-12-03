@@ -2,9 +2,11 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SQSClient } from "@aws-sdk/client-sqs";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
+import { S3Client } from "@aws-sdk/client-s3";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { drizzleConversationStore, githubConversation, sqsJobQueue } from "./conversation-aws.js";
+import { s3ArtifactStore } from "./s3-store.js";
 import { handleConversation, type ConversationDeps } from "./conversation.js";
 import { drizzleReplyStore } from "./replies-aws.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
@@ -127,6 +129,9 @@ function conversationDeps(): Promise<ConversationDeps> {
       commandHint: readCommandHint(process.env),
       queue: sqsJobQueue(new SQSClient({}), env.jobQueueUrl),
       shadow: env.shadow,
+      ...(env.artifactBucket === undefined
+        ? {}
+        : { artifacts: s3ArtifactStore(new S3Client({}), env.artifactBucket) }),
       log,
     };
   })().catch((error: unknown) => {

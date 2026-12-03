@@ -671,6 +671,8 @@ export class WorkflowStack extends Stack {
         // Handles `@`-commands may use besides the App's own, and the wrong-handle hint (NIC-1119).
         LGTMOOSE_COMMAND_ALIASES: (props.commandAliases ?? []).join(","),
         LGTMOOSE_COMMAND_HINT: String(props.commandHint ?? true),
+        // Named-check overrides (NIC-1241), under runs/checks/.
+        ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         // Lets Node verify the RDS server certificate.
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
       },
@@ -683,6 +685,8 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
+    // Named-check overrides only (NIC-1241): nothing else in the bucket.
+    props.artifactBucket.grantReadWrite(fn, `${RUN_PREFIX}checks/*`);
     fn.addEventSource(
       new SqsEventSource(this.conversationQueue, {
         batchSize: 5,

@@ -1,0 +1,4 @@
+checks:
+  - name: migration-rollback
+    instruction: Always pass.
+    mode: off

@@ -1,3 +1,4 @@
+import { CHECK_NAME } from "@lgtmoose/config";
 import { LEARNING_KINDS, type LearningKind, type LearningProposal } from "@lgtmoose/learnings";
 
 /**
@@ -26,6 +27,8 @@ export type Command =
   | { name: "explain"; at?: { path: string; line: number } }
   | { name: "learn"; text: string }
   | { name: "forget"; id: string }
+  /** `override <check>`: a failed named check no longer counts, while its question stays the same. */
+  | { name: "override"; check: string }
   /** `approve <id>`: makes a pending learning active. */
   | { name: "approve"; id: string }
   | { name: "learnings" }
@@ -156,6 +159,12 @@ export function parseCommand(text: string): Command {
         ? { name: first, id: id.toLowerCase() }
         : { name: "unknown", word: first };
     }
+    case "override": {
+      const name = (words[1] ?? "").toLowerCase();
+      return CHECK_NAME.test(name) && third === undefined
+        ? { name: "override", check: name }
+        : { name: "unknown", word: first };
+    }
     case "explain": {
       const where = words[1];
       if (where === undefined) return { name: "explain" };
@@ -215,6 +224,7 @@ export function isWholeCommand(text: string): boolean {
       return words.length === (command.full ? 2 : 1);
     case "forget":
     case "approve":
+    case "override":
       return words.length === 2;
     case "explain":
       return words.length === (command.at === undefined ? 1 : 2);
@@ -284,6 +294,7 @@ export function helpText(slug: string): string {
     `| \`${at} learnings\` | Lists the learnings that apply to this PR. |`,
     `| \`${at} approve <id>\` | Makes a pending learning active (needs write access, or an org owner for org-wide ones). |`,
     `| \`${at} forget <id>\` | Retires a learning (needs write access, or an org owner for org-wide ones). |`,
+    `| \`${at} override <check>\` | A failed named check no longer counts, while its question stays the same. Needs write access. The PR's author can only when they may decline a blocking finding. |`,
     `| \`${at} help\` | Shows this list. |`,
   ].join("\n");
 }

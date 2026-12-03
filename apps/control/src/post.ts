@@ -74,6 +74,7 @@ import {
   type RecheckWrites,
 } from "./recheck.js";
 import { JUDGE_REPLY_MARKER } from "./replies.js";
+import { namedCheckReview } from "./named-checks.js";
 import { ticketReview } from "./tickets.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { commandHandle, readManifest, type RunManifest } from "./prepare.js";
@@ -992,6 +993,9 @@ function dispatchedBatches(manifest: RunManifest): DispatchedBatch[] {
     ...(manifest.tickets?.tickets ?? []).flatMap((ticket) =>
       ticket.index === undefined ? [] : [{ index: ticket.index, tier: "fast" as const }],
     ),
+    ...(manifest.checks?.index === undefined
+      ? []
+      : [{ index: manifest.checks.index, tier: "fast" as const }]),
     ...(manifest.explanations ?? []).flatMap((explain) =>
       explain.index === undefined ? [] : [{ index: explain.index, tier: "fast" as const }],
     ),
@@ -1013,6 +1017,7 @@ function batchRoles(manifest: RunManifest): Map<number, string> {
   for (const ticket of manifest.tickets?.tickets ?? []) {
     if (ticket.index !== undefined) roles.set(ticket.index, "ticketChecker");
   }
+  if (manifest.checks?.index !== undefined) roles.set(manifest.checks.index, "namedChecks");
   for (const explain of manifest.explanations ?? []) {
     if (explain.index !== undefined) roles.set(explain.index, "explainer");
   }
@@ -2014,11 +2019,16 @@ export async function post(
       manifest.tickets === undefined
         ? undefined
         : await ticketReview(deps.store, runId, prepared, manifest.tickets);
+    const checks =
+      manifest.checks === undefined
+        ? undefined
+        : await namedCheckReview(deps.store, runId, prepared, manifest.checks);
     // The handle the summary's footer names (NIC-1119): the slug, else the first alias, else none.
     const handle = await commandHandle(deps, github);
     const finish = (open: typeof earlier.open) =>
       finishReview(repo, reviewed, outcomes, latest.headSha, {
         ...(tickets === undefined ? {} : { tickets }),
+        ...(checks === undefined ? {} : { checks }),
         ...(manifest.spendCap === undefined
           ? {}
           : {

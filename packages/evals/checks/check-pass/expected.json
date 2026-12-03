@@ -1,0 +1,6 @@
+{
+  "title": "Add a display name",
+  "name": "migration-rollback",
+  "instruction": "A migration has a rollback.",
+  "result": "pass"
+}

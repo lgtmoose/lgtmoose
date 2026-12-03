@@ -18,6 +18,7 @@ import {
   MAX_TICKET_GAPS,
   coverageLevel,
   missingCore,
+  namedChecksOutputSchema,
   ticketCoverageSchema,
   type BootstrapCandidate,
   type Explanation,
@@ -29,6 +30,8 @@ import {
   type HoldReason,
   type Judgement,
   type Verdict,
+  type NamedChecksOutput,
+  type SettledCheck,
   type TicketCoverageResult,
   type FingerprintParts,
   type KnownFinding,
@@ -56,6 +59,7 @@ import {
   EXPLAINER_TIER,
   RECHECK_TIER,
   REPLY_JUDGE_TIER,
+  NAMED_CHECKS_TIER,
   TICKET_CHECKER_TIER,
   VERIFIER_TIER,
   buildReviewerParts,
@@ -285,6 +289,11 @@ export interface FinishOptions {
   /** Ticket coverage (NIC-839), when a ticket provider is configured. */
   tickets?: TicketReview;
   /**
+   * Named checks from the base branch (NIC-1241), already settled: the model's result, and
+   * whether an override cleared it. Empty when the repository configures none.
+   */
+  checks?: readonly SettledCheck[];
+  /**
    * Review batches a spend cap kept from running (NIC-1079), and what the summary says about it:
    * which cap and when it resets. They count as not reviewed, so the review is incomplete and
    * their files are reviewed by the next run, but not as failed.
@@ -406,6 +415,28 @@ function ticketParts(tickets: TicketReview | undefined): {
           ? ""
           : " This repository is public, so tickets' titles and requirements aren't shown."),
     },
+  };
+}
+
+/** The summary table for settled named checks, and what they add to the decision. */
+function namedCheckParts(checks: readonly SettledCheck[] | undefined): {
+  blocking: number;
+  shouldFix: number;
+  rows: readonly SettledCheck[];
+  reasons: string[];
+} {
+  const rows = checks ?? [];
+  const reasons = rows.flatMap((check) => {
+    if (check.effect === "none") return [];
+    const how = check.result === "fail" ? "failed" : "was inconclusive";
+    const counts = check.effect === "blocking" ? "which blocks the merge" : "which is a should-fix";
+    return [`check ${check.name} ${how}, ${counts} (see Checks)`];
+  });
+  return {
+    blocking: rows.filter((check) => check.effect === "blocking").length,
+    shouldFix: rows.filter((check) => check.effect === "should_fix").length,
+    rows,
+    reasons,
   };
 }
 
@@ -1348,6 +1379,47 @@ export async function runTicketCheck(
   }
 }
 
+/** What the named-check batch came to: a result per check, or why it failed. */
+export interface CheckOutcome {
+  index: number;
+  checks?: NamedChecksOutput;
+  error?: string;
+  transcriptKeys: string[];
+  usage?: HarnessUsage;
+}
+
+/**
+ * Runs the named checks (their prompt from `buildNamedChecksPrompt`) on the fast tier. A failed
+ * run is an outcome with `error`, never a throw: every check stays inconclusive.
+ */
+export async function runNamedChecks(
+  harness: Harness,
+  job: { index: number; prompt: string },
+  options: Omit<RunBatchOptions, "system">,
+): Promise<CheckOutcome> {
+  try {
+    const result = await harness.run({
+      prompt: job.prompt,
+      cwd: options.cwd,
+      schema: namedChecksOutputSchema,
+      model: options.model,
+      timeoutMs: options.timeoutMs,
+      runId: options.runId,
+      ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
+      tier: NAMED_CHECKS_TIER,
+    });
+    return {
+      index: job.index,
+      checks: result.output,
+      transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
+      ...(result.usage === undefined ? {} : { usage: result.usage }),
+    };
+  } catch (error) {
+    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
+    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+  }
+}
+
 /** What the explainer's run on one finding came to: an answer, or why it failed. */
 export interface ExplainOutcome {
   index: number;
@@ -1675,9 +1747,15 @@ export async function finishReview(
   // A ticket's missing core requirements count as should-fix findings, capped: model judgement,
   // so they can hold approval but never block on their own.
   const tickets = ticketParts(options.tickets);
+  const checks = namedCheckParts(options.checks);
   const ticketsInjected = options.tickets?.injected ?? [];
   const decision = decide(
-    [...open, ...Array.from({ length: tickets.gaps }, () => ({ severity: "should_fix" as const }))],
+    [
+      ...open,
+      ...Array.from({ length: tickets.gaps }, () => ({ severity: "should_fix" as const })),
+      ...Array.from({ length: checks.blocking }, () => ({ severity: "blocking" as const })),
+      ...Array.from({ length: checks.shouldFix }, () => ({ severity: "should_fix" as const })),
+    ],
     {
       complete,
       // Text in the title, body, comments, CI output or linked tickets aimed at the reviewer.
@@ -1709,6 +1787,7 @@ export async function finishReview(
           `${tickets.gaps === 1 ? "a linked ticket's core requirement looks" : `${tickets.gaps} of the linked tickets' core requirements look`} missing (see Ticket coverage)`,
         ]
       : []),
+    ...checks.reasons,
     ...((options.heldResolutions ?? 0) > 0
       ? [
           `${options.heldResolutions === 1 ? "a resolved review thread still counts" : `${options.heldResolutions} resolved review threads still count`}: a blocking or protected finding counts as resolved only when someone other than the PR's author, with write access, resolves it`,
@@ -1731,6 +1810,19 @@ export async function finishReview(
       findingsOverLimit: overLimit,
       noLongerChanged: prepared.noLongerChanged,
       ...(tickets.table === undefined ? {} : { tickets: tickets.table }),
+      ...(checks.rows.length === 0
+        ? {}
+        : {
+            checks: {
+              rows: checks.rows.map((check) => ({
+                name: check.name,
+                result: check.result,
+                effect: check.effect,
+                overridden: check.overridden,
+                reason: check.reason,
+              })),
+            },
+          }),
       // The team's learnings this run's prompts had (NIC-1081), so people see them at work.
       learningsApplied: [...new Set(prepared.jobs.flatMap((job) => job.learningIds ?? []))],
       ...(options.notices === undefined || options.notices.length === 0

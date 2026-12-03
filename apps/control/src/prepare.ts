@@ -26,6 +26,7 @@ import {
   EXPLAINER_TIER,
   RECHECK_TIER,
   REPLY_JUDGE_TIER,
+  NAMED_CHECKS_TIER,
   TICKET_CHECKER_TIER,
   buildReplyJudgePrompt,
 } from "@lgtmoose/roles";
@@ -39,6 +40,12 @@ import {
 } from "./recheck.js";
 import { asksFor, carriedOf, jobTarget, withoutConversation, type WorkflowJob } from "./job.js";
 import { TICKET_TIMEOUT_MS, prepareTickets, type TicketsManifest } from "./tickets.js";
+import {
+  CHECK_SPEND_CAP_NOTE,
+  NAMED_CHECKS_TIMEOUT_MS,
+  prepareNamedChecks,
+  type ChecksManifest,
+} from "./named-checks.js";
 import { reviewGate, waitingCheckRun } from "./trigger.js";
 import {
   checksGate,
@@ -159,6 +166,11 @@ export interface RunManifest {
   judgements?: JudgeJob[];
   /** The PR's linked tickets (NIC-839); their checker batches follow the judges'. */
   tickets?: TicketsManifest;
+  /**
+   * Named checks from the base branch (NIC-1241). One batch follows the tickets', unless a
+   * result at this head was reused.
+   */
+  checks?: ChecksManifest;
   /** The `explain`s this run answers (NIC-1053); their batches follow the tickets'. */
   explanations?: ExplainJob[];
   /**
@@ -242,11 +254,12 @@ export interface PrepareOutput {
 }
 
 /** What a batch does, for whether it may run on the PR author's own token. */
-export type PersonalBatchKind = "review" | "recheck" | "ticket" | "judge" | "explain";
+export type PersonalBatchKind = "review" | "recheck" | "ticket" | "checks" | "judge" | "explain";
 
 /**
- * Whether a batch runs on the PR author's own token (NIC-1230): the review, the recheck and the
- * ticket checks do, as the author's own PR's work. A reply judgement or an explain does only when
+ * Whether a batch runs on the PR author's own token (NIC-1230): the review, the recheck, the
+ * ticket checks and the named checks do, as the author's own PR's work. A reply judgement or an
+ * explain does only when
  * the author asked for it (`triggeredBy`, a login), so someone else's request never spends the
  * author's plan; theirs use the provider chain.
  */
@@ -1104,6 +1117,20 @@ export async function prepare(
             ...judges.map((j) => j.index),
           ) + 1,
         );
+    // Named checks, one batch for every question the base branch still runs. A conversation-only
+    // run has none, the same as tickets.
+    const checksPrepared = conversationOnly
+      ? {}
+      : await prepareNamedChecks(
+          deps,
+          prepared,
+          Math.max(
+            -1,
+            ...prepared.jobs.map((batch) => batch.index),
+            ...judges.map((j) => j.index),
+            ...tickets.batches.map((ticket) => ticket.index),
+          ) + 1,
+        );
     // Findings someone asked to have explained, after the tickets' batches.
     const explains = await explainJobs(deps, {
       pullRequestId: run.pullRequestId,
@@ -1118,6 +1145,7 @@ export async function prepare(
           ...prepared.jobs.map((batch) => batch.index),
           ...judges.map((j) => j.index),
           ...tickets.batches.map((ticket) => ticket.index),
+          ...(checksPrepared.batch === undefined ? [] : [checksPrepared.batch.index]),
         ) + 1,
     });
     // The recheck, after the explains: an incremental one only when the review came out
@@ -1136,14 +1164,16 @@ export async function prepare(
                 ...prepared.jobs.map((batch) => batch.index),
                 ...judges.map((j) => j.index),
                 ...tickets.batches.map((ticket) => ticket.index),
+                ...(checksPrepared.batch === undefined ? [] : [checksPrepared.batch.index]),
                 ...explains.flatMap((explain) =>
                   explain.index === undefined ? [] : [explain.index],
                 ),
               ) + 1,
           };
     // What the caps let run, reserved before anything is dispatched: people's replies and
-    // explains first, then tickets, then the review's batches in plan order (riskiest first),
-    // then the recheck last (NIC-1120): near a cap, it's what's dropped, never a review batch.
+    // explains first, then tickets, then named checks, then the review's batches in plan order
+    // (riskiest first), then the recheck last (NIC-1120): near a cap, it's what's dropped,
+    // never a review batch.
     const wanted: PlannedBatch[] = [
       ...judges.map((judge) => ({
         index: judge.index,
@@ -1160,6 +1190,15 @@ export async function prepare(
         kind: "ticket" as const,
         tier: TICKET_CHECKER_TIER as Tier,
       })),
+      ...(checksPrepared.batch === undefined
+        ? []
+        : [
+            {
+              index: checksPrepared.batch.index,
+              kind: "checks" as const,
+              tier: NAMED_CHECKS_TIER as Tier,
+            },
+          ]),
       ...prepared.jobs.flatMap((batch) =>
         batch.prompt === undefined
           ? []
@@ -1221,6 +1260,10 @@ export async function prepare(
               return rest;
             }),
           };
+    let checksManifest = checksPrepared.manifest;
+    if (checksManifest?.index !== undefined && !spent.runs(checksManifest.index)) {
+      checksManifest = { defined: checksManifest.defined, note: CHECK_SPEND_CAP_NOTE };
+    }
     const cappedReview = notRun.filter((batch) => batch.kind === "review").map((b) => b.index);
     // The recheck closes a finding the review didn't raise again, which says nothing about a
     // file a capped review batch didn't read: with any review batch left out, no recheck.
@@ -1299,6 +1342,20 @@ export async function prepare(
       await deps.store.putText(keys.batchInput(ticket.index), JSON.stringify(input));
       batches.push(withPerson(ticket.index, "ticket"));
     }
+    if (checksManifest?.index !== undefined && checksPrepared.batch !== undefined) {
+      const input: BatchInput = batchInputSchema.parse({
+        version: 1,
+        runId: run.runId,
+        index: checksPrepared.batch.index,
+        prompt: checksPrepared.batch.prompt,
+        role: "checks",
+        tier: NAMED_CHECKS_TIER,
+        model: settings.model,
+        timeoutMs: Math.min(settings.batchTimeoutMs, NAMED_CHECKS_TIMEOUT_MS),
+      });
+      await deps.store.putText(keys.batchInput(checksPrepared.batch.index), JSON.stringify(input));
+      batches.push(withPerson(checksPrepared.batch.index, "checks"));
+    }
     for (const explain of keptExplains) {
       if (explain.index === undefined || explain.prompt === undefined) continue;
       const input: BatchInput = batchInputSchema.parse({
@@ -1338,6 +1395,7 @@ export async function prepare(
         ? {}
         : { judgements: keptJudges.map(({ prompt: _, ...rest }) => rest) }),
       ...(ticketsManifest === undefined ? {} : { tickets: ticketsManifest }),
+      ...(checksManifest === undefined ? {} : { checks: checksManifest }),
       ...(keptExplains.length === 0
         ? {}
         : { explanations: keptExplains.map(({ prompt: _, ...rest }) => rest) }),

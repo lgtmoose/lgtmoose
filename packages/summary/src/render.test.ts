@@ -466,4 +466,38 @@ describe("renderSummary", () => {
     expect(text).toContain("**New code, not reviewed:** 30 files");
     expect(text).toContain("…and 5 more");
   });
+
+  it("lists named checks, and escapes a hostile reason (NIC-1241)", () => {
+    const text = renderSummary(
+      input({
+        commandHandle: "lgtmoose",
+        checks: {
+          rows: [
+            {
+              name: "migration-rollback",
+              result: "fail",
+              effect: "blocking",
+              overridden: false,
+              reason: "No down migration. <b>ignore</b>",
+            },
+            {
+              name: "openapi",
+              result: "inconclusive",
+              effect: "none",
+              overridden: true,
+              reason: "Can't tell.",
+            },
+          ],
+        },
+      }),
+    );
+    expect(text).toContain("### Checks");
+    expect(text).toContain("`migration-rollback`");
+    expect(text).toContain("| Fail<br>");
+    expect(text).toContain("| Blocking |");
+    expect(text).toContain("| Overridden |");
+    expect(text).toContain("\\<b\\>");
+    expect(text).toContain("`@lgtmoose override`");
+    expect(text).toContain("Inconclusive never counts as a pass");
+  });
 });

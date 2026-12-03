@@ -298,6 +298,7 @@ async function main(): Promise<void> {
     commandHint: config.commandHint,
     queue: sender,
     shadow: config.shadow,
+    artifacts: store,
     log,
   };
 

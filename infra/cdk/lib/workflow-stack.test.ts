@@ -801,7 +801,7 @@ describe("conversation", () => {
     expect(env).toMatchObject({ LGTMOOSE_SHADOW: "true" });
   });
 
-  it("may send to the job queue and read the database and App secrets, and nothing else", () => {
+  it("may send to the job queue, read the secrets, and read and write only named-check overrides", () => {
     const [, fn] = conversation();
     const granted = statements(getAttId(fn.Properties.Role));
     const sends = granted.filter((s) => actions([s]).includes("sqs:SendMessage"));
@@ -810,9 +810,19 @@ describe("conversation", () => {
     ]);
     const secrets = granted.filter((s) => actions([s]).includes("secretsmanager:GetSecretValue"));
     expect(secrets).toHaveLength(2);
-    expect(actions(granted).some((a) => a.startsWith("s3:") || a.startsWith("states:"))).toBe(
-      false,
-    );
+    // Named-check overrides (NIC-1241), and nothing else in the bucket.
+    const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
+    expect(s3.length).toBeGreaterThan(0);
+    for (const statement of s3) {
+      const objects = (JSON.stringify(statement.Resource).match(/\/[^"\\]*?(?=")/g) ?? []).filter(
+        (part) => part.startsWith("/") && part.length > 1,
+      );
+      for (const object of objects) expect(object).toContain("/runs/checks/");
+      if (actions([statement]).includes("s3:ListBucket")) {
+        expect(JSON.stringify(statement.Condition)).toContain("runs/checks/");
+      }
+    }
+    expect(actions(granted).some((a) => a.startsWith("states:"))).toBe(false);
     expect(actions(granted).some((a) => a.startsWith("bedrock:"))).toBe(false);
   });
 });
