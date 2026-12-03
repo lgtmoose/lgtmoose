@@ -59,13 +59,43 @@ Return only a JSON object that matches this JSON Schema, with no other text:
             "description": "The evidence, in a few plain sentences: the guard, caller, test or code path that shows the problem is or isn't real."
           },
           "adjusted_severity": {
-            "description": "Only when confirmed and the reviewer's severity is wrong: blocking, should_fix or nit, as the instructions define them.",
+            "description": "Only when confirmed and the reviewer's severity is too high: a lower one, blocking, should_fix or nit, as the instructions define them. Never a higher one.",
             "type": "string",
             "enum": [
               "blocking",
               "should_fix",
               "nit"
             ]
+          },
+          "trace": {
+            "description": "When confirming a blocking finding: the input, then the path, then the wrong result. Leave it out otherwise.",
+            "type": "object",
+            "properties": {
+              "input": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "The input that triggers the problem."
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "The path through the code, naming the files and functions."
+              },
+              "result": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "The wrong result that input produces."
+              }
+            },
+            "required": [
+              "input",
+              "path",
+              "result"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
