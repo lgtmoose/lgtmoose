@@ -151,12 +151,12 @@ describe("parseDeployConfig", () => {
     expect(
       issuesOf({ ...minimal, images: { source: "release", version: "0.1.0" } }),
     ).toContainEqual(expect.objectContaining({ path: "images.digests" }));
-    // A release's sandbox image has no Cursor CLI.
+    // A release's sandbox image has no Grok Build CLI.
     expect(
       issuesOf({
         ...minimal,
         images: release,
-        providers: [{ id: "cursor", harness: "cursor-agent", auth: "api-key" }],
+        providers: [{ id: "cursor", harness: "grok-build", auth: "api-key" }],
       }),
     ).toContainEqual(expect.objectContaining({ path: "providers[0].harness" }));
   });
@@ -237,7 +237,7 @@ describe("parseDeployConfig", () => {
         providers: [
           { id: "claude", harness: "claude-code", auth: "oauth-token", models: { deep: "opus" } },
           { id: "chatgpt", harness: "codex", auth: "chatgpt-login" },
-          { id: "cursor", harness: "cursor-agent", auth: "service-account" },
+          { id: "cursor", harness: "grok-build", auth: "service-account" },
         ],
         roles: { reviewer: "claude", verifier: "chatgpt" },
         maxConcurrency: 8,
@@ -270,12 +270,23 @@ describe("parseDeployConfig", () => {
   it("rejects an auth method the harness doesn't support, naming the key", () => {
     const issues = issuesOf({
       ...minimal,
-      providers: [{ id: "c", harness: "cursor-agent", auth: "bedrock" }],
+      providers: [{ id: "c", harness: "grok-build", auth: "bedrock" }],
     });
     expect(issues).toEqual([
       {
         path: "providers[0].auth",
-        message: 'cursor-agent doesn\'t support "bedrock". Use one of: api-key, service-account',
+        message: 'grok-build doesn\'t support "bedrock". Use one of: api-key, service-account',
+      },
+    ]);
+  });
+
+  it("refuses the old cursor-agent harness, naming grok-build", () => {
+    expect(
+      issuesOf({ ...minimal, providers: [{ id: "c", harness: "cursor-agent", auth: "api-key" }] }),
+    ).toEqual([
+      {
+        path: "providers[0].harness",
+        message: 'cursor-agent is now "grok-build": set harness: "grok-build"',
       },
     ]);
   });
@@ -322,12 +333,12 @@ describe("parseDeployConfig", () => {
 });
 
 describe("isPlanCredential", () => {
-  it("covers subscription credentials, including a Codex access token and a Cursor user key", () => {
+  it("covers subscription credentials, including a Codex access token and a Grok Build user key", () => {
     expect(isPlanCredential({ harness: "claude-code", auth: "oauth-token" })).toBe(true);
     expect(isPlanCredential({ harness: "codex", auth: "chatgpt-login" })).toBe(true);
     expect(isPlanCredential({ harness: "codex", auth: "access-token" })).toBe(true);
-    expect(isPlanCredential({ harness: "cursor-agent", auth: "api-key" })).toBe(true);
-    expect(isPlanCredential({ harness: "cursor-agent", auth: "service-account" })).toBe(false);
+    expect(isPlanCredential({ harness: "grok-build", auth: "api-key" })).toBe(true);
+    expect(isPlanCredential({ harness: "grok-build", auth: "service-account" })).toBe(false);
     expect(isPlanCredential({ harness: "codex", auth: "api-key" })).toBe(false);
     expect(isPlanCredential({ harness: "claude-code", auth: "bedrock" })).toBe(false);
   });
@@ -337,9 +348,9 @@ describe("credentialConcurrency", () => {
   it("defaults to 1 for a ChatGPT sign-in, 2 for other plans and 16 for keys", () => {
     expect(credentialConcurrency({ harness: "codex", auth: "chatgpt-login" })).toBe(1);
     expect(credentialConcurrency({ harness: "claude-code", auth: "oauth-token" })).toBe(2);
-    expect(credentialConcurrency({ harness: "cursor-agent", auth: "api-key" })).toBe(2);
+    expect(credentialConcurrency({ harness: "grok-build", auth: "api-key" })).toBe(2);
     expect(credentialConcurrency({ harness: "codex", auth: "api-key" })).toBe(16);
-    expect(credentialConcurrency({ harness: "cursor-agent", auth: "service-account" })).toBe(16);
+    expect(credentialConcurrency({ harness: "grok-build", auth: "service-account" })).toBe(16);
   });
 
   it("takes the provider's concurrency", () => {

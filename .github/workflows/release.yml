@@ -122,8 +122,8 @@ jobs:
         image:
           - { name: control, file: apps/control/Dockerfile, context: . }
           - { name: egress-proxy, file: apps/egress-proxy/Dockerfile, context: apps/egress-proxy }
-          # Without build args: the Cursor CLI isn't installed, since its checksum isn't recorded
-          # (sandboxBuildArgs in infra/cdk). Deploy from a build to use cursor-agent.
+          # Without build args: the Grok Build CLI isn't installed, since its checksum isn't recorded
+          # (sandboxBuildArgs in infra/cdk). Deploy from a build to use grok-build.
           - { name: sandbox, file: infra/sandbox/Dockerfile, context: . }
     permissions:
       contents: read

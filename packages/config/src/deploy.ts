@@ -6,7 +6,7 @@ import { toConfigError } from "./errors.js";
 export const HARNESS_AUTH = {
   "claude-code": ["oauth-token", "api-key", "bedrock", "vertex"],
   codex: ["chatgpt-login", "access-token", "api-key"],
-  "cursor-agent": ["api-key", "service-account"],
+  "grok-build": ["api-key", "service-account"],
   "agent-sdk": ["api-key", "bedrock", "vertex"],
 } as const;
 
@@ -38,13 +38,13 @@ export const PLAN_AUTH_METHODS: readonly AuthMethod[] = [
 
 /**
  * Whether a provider's credential belongs to a person's subscription plan: a plan auth method,
- * or a Cursor user API key, which bills to that user's Cursor plan. A Cursor service-account
+ * or a Grok Build user API key, which bills to that user's Grok Build plan. A Grok Build service-account
  * key belongs to the team.
  */
 export function isPlanCredential(provider: { harness: Harness; auth: AuthMethod }): boolean {
   return (
     PLAN_AUTH_METHODS.includes(provider.auth) ||
-    (provider.harness === "cursor-agent" && provider.auth === "api-key")
+    (provider.harness === "grok-build" && provider.auth === "api-key")
   );
 }
 
@@ -72,7 +72,7 @@ const modelName = z
 /**
  * Models per tier when a provider's `models` leaves a tier out. Claude Code and the Agent SDK
  * take aliases that follow the newest model of each family, also on Bedrock and Vertex. Codex
- * and Cursor are left to their CLI's own default model: Codex maps the tier to a reasoning
+ * and Grok Build are left to their CLI's own default model: Codex maps the tier to a reasoning
  * effort instead (see the harness).
  */
 export const DEFAULT_TIER_MODELS: Readonly<
@@ -81,7 +81,7 @@ export const DEFAULT_TIER_MODELS: Readonly<
   "claude-code": { fast: "haiku", standard: "sonnet", deep: "opus" },
   "agent-sdk": { fast: "haiku", standard: "sonnet", deep: "opus" },
   codex: {},
-  "cursor-agent": {},
+  "grok-build": {},
 };
 
 /** The most sandbox tasks one credential can be configured for at once. */
@@ -111,8 +111,14 @@ const providerSchema = z
         "Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it.",
       ),
     harness: z
-      .enum(HARNESSES)
-      .describe("The agent that runs the review: claude-code, codex, cursor-agent or agent-sdk."),
+      .enum(HARNESSES, {
+        // Cursor is now Grok Build: the old harness name is refused rather than mapped.
+        error: (issue) =>
+          issue.input === "cursor-agent"
+            ? 'cursor-agent is now "grok-build": set harness: "grok-build"'
+            : undefined,
+      })
+      .describe("The agent that runs the review: claude-code, codex, grok-build or agent-sdk."),
     credentials: z
       .enum(CREDENTIAL_SCOPES)
       .default("shared")
@@ -134,13 +140,13 @@ const providerSchema = z
     /**
      * A cap on thinking tokens per tier. Claude Code reads it as `MAX_THINKING_TOKENS` and
      * raises anything under 1024 to 1024, its minimum budget. Unset keeps the model's own
-     * thinking. Codex and Cursor ignore it.
+     * thinking. Codex and Grok Build ignore it.
      */
     thinkingTokens: z
       .partialRecord(z.enum(TIERS), z.number().int().min(1024).max(128_000))
       .optional()
       .describe(
-        "Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Cursor ignore it.",
+        "Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it.",
       ),
     /**
      * Google Cloud settings for `vertex` auth. The service-account key itself is the stored
@@ -811,13 +817,13 @@ export const deployConfigSchema = z
         });
       }
       seen.add(provider.id);
-      // A release's sandbox image is built without the Cursor CLI (see docs/releasing.md).
-      if (config.images.source === "release" && provider.harness === "cursor-agent") {
+      // A release's sandbox image is built without the Grok Build CLI (see docs/releasing.md).
+      if (config.images.source === "release" && provider.harness === "grok-build") {
         ctx.addIssue({
           code: "custom",
           path: ["providers", index, "harness"],
           message:
-            'a release\'s sandbox image has no Cursor CLI: use images: { source: "build" } for cursor-agent',
+            'a release\'s sandbox image has no Grok Build CLI: use images: { source: "build" } for grok-build',
         });
       }
     });

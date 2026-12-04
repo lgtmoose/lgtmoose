@@ -9,7 +9,7 @@ import {
   AgentSdkHarness,
   ClaudeCodeHarness,
   CodexHarness,
-  CursorHarness,
+  GrokBuildHarness,
   type Harness,
 } from "@lgtmoose/harness";
 import { KMSClient } from "@aws-sdk/client-kms";
@@ -106,7 +106,7 @@ async function main(): Promise<void> {
         const harnessVars = providerVars ?? personalHarnessEnv(process.env, handedOver);
         const options = { transcripts, env: harnessVars, tmpRoot: TMP };
         if (env.harness === "codex") return new CodexHarness({ ...options, onAuthRefreshed });
-        if (env.harness === "cursor-agent") return new CursorHarness(options);
+        if (env.harness === "grok-build") return new GrokBuildHarness(options);
         if (env.harness === "agent-sdk") {
           // The image's pinned claude (CLAUDE_CODE_VERSION), which the SDK version tracks.
           // Never the SDK's bundled binary, whose version the policy wasn't checked against.

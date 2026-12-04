@@ -2,26 +2,26 @@
 
 `lgtmoose auth` stores each model provider's credential in AWS Secrets Manager, in the region from `lgtmoose.config.ts`. Values are read without echo, and are never printed, logged or saved to disk. The one exception is `auth codex`, which needs a temporary `CODEX_HOME` for `codex login`. That directory is private (mode 0700) and is deleted as soon as `codex login` finishes, before the upload, whether it worked, failed or was stopped with Ctrl+C.
 
-| Command                             | Harness / auth                                  | What it does                                                                                   |
-| ----------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `auth claude`                       | `claude-code` / `oauth-token`                   | Runs `claude setup-token`, then asks you to paste the token                                    |
-| `auth codex`                        | `codex` / `chatgpt-login`                       | Runs `codex login` and uploads its `auth.json`                                                 |
-| `auth codex --access-token`         | `codex` / `access-token`                        | Asks for a Codex access token                                                                  |
-| `auth cursor`                       | `cursor-agent` / `api-key` or `service-account` | Asks for a Cursor API key                                                                      |
-| `auth api-key --provider anthropic` | `claude-code` or `agent-sdk` / `api-key`        | Asks for an Anthropic API key                                                                  |
-| `auth api-key --provider openai`    | `codex` / `api-key`                             | Asks for an OpenAI API key                                                                     |
-| `auth vertex <key-file>`            | `claude-code` or `agent-sdk` / `vertex`         | Uploads a Google Cloud service-account key (JSON)                                              |
-| `auth bedrock`                      | any / `bedrock`                                 | Checks Anthropic model access in the region. Stores nothing                                    |
-| `auth list`                         |                                                 | Shows which providers have a credential, and stray secrets                                     |
-| `auth remove <id>`                  |                                                 | Schedules the credential for deletion, recoverable for 7 days                                  |
-| `auth claude --mine`                | `claude-code` / `oauth-token`, your own         | Stores your own Claude token, for the PRs you open (below)                                     |
-| `auth remove --mine`                |                                                 | Stops LGTMoose using your own Claude token (a tombstone), then deletes its secret after 7 days |
+| Command                             | Harness / auth                                | What it does                                                                                   |
+| ----------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `auth claude`                       | `claude-code` / `oauth-token`                 | Runs `claude setup-token`, then asks you to paste the token                                    |
+| `auth codex`                        | `codex` / `chatgpt-login`                     | Runs `codex login` and uploads its `auth.json`                                                 |
+| `auth codex --access-token`         | `codex` / `access-token`                      | Asks for a Codex access token                                                                  |
+| `auth grok-build`                   | `grok-build` / `api-key` or `service-account` | Asks for a Grok Build API key                                                                  |
+| `auth api-key --provider anthropic` | `claude-code` or `agent-sdk` / `api-key`      | Asks for an Anthropic API key                                                                  |
+| `auth api-key --provider openai`    | `codex` / `api-key`                           | Asks for an OpenAI API key                                                                     |
+| `auth vertex <key-file>`            | `claude-code` or `agent-sdk` / `vertex`       | Uploads a Google Cloud service-account key (JSON)                                              |
+| `auth bedrock`                      | any / `bedrock`                               | Checks Anthropic model access in the region. Stores nothing                                    |
+| `auth list`                         |                                               | Shows which providers have a credential, and stray secrets                                     |
+| `auth remove <id>`                  |                                               | Schedules the credential for deletion, recoverable for 7 days                                  |
+| `auth claude --mine`                | `claude-code` / `oauth-token`, your own       | Stores your own Claude token, for the PRs you open (below)                                     |
+| `auth remove --mine`                |                                               | Stops LGTMoose using your own Claude token (a tombstone), then deletes its secret after 7 days |
 
 `auth linear` stores a Linear API key for [ticket coverage](tickets.md), not a model credential. It goes in `lgtmoose/tickets/linear`, and only the control task can read it.
 
 Each command stores the credential for the provider in `lgtmoose.config.ts` that uses its harness and auth method. When more than one provider fits, pick one with `--id <id>`.
 
-Before storing a plan credential, auth shows a warning about vendor terms and asks you to confirm. Plan credentials are `oauth-token`, `chatgpt-login`, a Codex `access-token` (it belongs to a ChatGPT plan) and a Cursor user `api-key` (it bills to that user's Cursor plan). A Cursor `service-account` key belongs to the team, so it gets no warning. `--accept-vendor-terms` answers yes. [Providers](providers.md) has what each vendor's terms say, with sources, and the recommended credential per vendor.
+Before storing a plan credential, auth shows a warning about vendor terms and asks you to confirm. Plan credentials are `oauth-token`, `chatgpt-login`, a Codex `access-token` (it belongs to a ChatGPT plan) and a Grok Build user `api-key` (it bills to that user's Grok Build plan). A Grok Build `service-account` key belongs to the team, so it gets no warning. `--accept-vendor-terms` answers yes. [Providers](providers.md) has what each vendor's terms say, with sources, and the recommended credential per vendor.
 
 `auth bedrock` checks the model each Bedrock provider uses for each tier: its `models`, or the harness default. The command fails if a tier can't run.
 
@@ -102,11 +102,11 @@ The broker controls how review runs use the stored credentials. It runs as two L
   - A lease ends early when its review was stopped (a newer push, say). If a lease is never given back, it expires after 40 minutes.
 - **Concurrency.** A provider's `concurrency` in `lgtmoose.config.ts` sets how many slots it has. The defaults:
 
-  | Credential                                                                              | Slots     |
-  | --------------------------------------------------------------------------------------- | --------- |
-  | ChatGPT sign-in (`chatgpt-login`)                                                       | 1, always |
-  | Other plan credentials (`oauth-token`, a Codex `access-token`, a Cursor user `api-key`) | 2         |
-  | API keys and service accounts                                                           | 16        |
+  | Credential                                                                                  | Slots     |
+  | ------------------------------------------------------------------------------------------- | --------- |
+  | ChatGPT sign-in (`chatgpt-login`)                                                           | 1, always |
+  | Other plan credentials (`oauth-token`, a Codex `access-token`, a Grok Build user `api-key`) | 2         |
+  | API keys and service accounts                                                               | 16        |
 
   Lower it for a plan that objects to parallel use:
 
@@ -220,7 +220,7 @@ An active inference profile whose model the source region doesn't offer or doesn
 
 A bare model ID, `:200k`-style variants included, is checked as configured, since that's what Claude Code calls. One that takes only provisioned throughput can't be used: pin a model that takes on-demand calls.
 
-Not checked, and listed under "Not checked:" at deploy with the reason: model aliases such as `sonnet`, which Claude Code resolves to a model ID only when it runs (pin model IDs to have them checked); ARNs, which are used as given; Vertex AI; Cursor; and subscription sign-ins, which have no cheap way to ask. A model several tiers share is checked once.
+Not checked, and listed under "Not checked:" at deploy with the reason: model aliases such as `sonnet`, which Claude Code resolves to a model ID only when it runs (pin model IDs to have them checked); ARNs, which are used as given; Vertex AI; Grok Build; and subscription sign-ins, which have no cheap way to ask. A model several tiers share is checked once.
 
 - **At deploy.** A model that can't be called is a warning, before anything is deployed, naming the provider, the tiers, the model ID, the region and the fix: usually the Bedrock console's model access page, or the right profile ID. The deploy goes ahead, since a fallback provider may still cover it and model access can be granted after. The identity running `lgtmoose deploy` needs `bedrock:GetInferenceProfile`, `bedrock:GetFoundationModel` and `bedrock:GetFoundationModelAvailability`; without them, the models are reported as not checked.
 - **In the health check.** The 6-hourly check sets the `LGTMoose` `ModelUnavailable` metric for each provider with a checked model: 1 when one of its models can't be called; 0 when none can't be called and at least one passed or is an active profile whose access couldn't be verified; nothing when every check of it couldn't run. A model that can't be called is reported the moment it's found, so a later check that hangs can't lose it; a provider is cleared once all its checks are done. No check is started with less than 60 seconds of the invocation left (one check takes at most 42: two Bedrock calls, each with two attempts and 5-second connection and request limits), and a provider it didn't finish is never cleared. Each provider has an alarm on it, `Lgtmoose-Workflow-ModelAlarm-<id>`; `aws cloudwatch describe-alarms --alarm-name-prefix Lgtmoose-Workflow-ModelAlarm` lists them. The log line `model unavailable` names the tiers, model, region and fix. A check that couldn't run (throttled, say) never raises the alarm. It doesn't hold it up either: when another of the provider's models passes, the provider reports 0, so a throttled check of a model that was unavailable can let the alarm clear until a later run finds it unavailable again. On AWS only Bedrock models are checked here: the Lambda's role may describe exactly the pinned profiles and models in the stack's region, plus `bedrock:GetFoundationModelAvailability` (granted on `*`: AWS's reference couldn't be confirmed to support resource-level permissions for it), and can't call any model or read any secret. An API key that stops working shows up as a run refused for auth instead (`CredentialProblem`). Under docker compose the runner already holds the keys, so it checks API-key models too. Compose can't run Bedrock providers at all (it refuses them at start), so there is no Bedrock model to check there. If a run ever has Bedrock checks but no Bedrock client, it logs `Bedrock models not checked` once rather than passing them silently.
@@ -253,13 +253,13 @@ The credential broker and the CDK stacks rely on this.
 
 - **Tags** (keys in `PROVIDER_CREDENTIAL_TAGS`). They describe the secret without its value:
 
-  | Key                 | Value                                     |
-  | ------------------- | ----------------------------------------- |
-  | `app`               | `lgtmoose`                                |
-  | `lgtmoose:kind`     | `provider-credential`                     |
-  | `lgtmoose:provider` | the provider `id`                         |
-  | `lgtmoose:harness`  | `claude-code`, `codex`, `cursor-agent`, … |
-  | `lgtmoose:auth`     | the provider's `auth`, such as `api-key`  |
+  | Key                 | Value                                    |
+  | ------------------- | ---------------------------------------- |
+  | `app`               | `lgtmoose`                               |
+  | `lgtmoose:kind`     | `provider-credential`                    |
+  | `lgtmoose:provider` | the provider `id`                        |
+  | `lgtmoose:harness`  | `claude-code`, `codex`, `grok-build`, …  |
+  | `lgtmoose:auth`     | the provider's `auth`, such as `api-key` |
 
   Storing again replaces the value with a new version and resets the tags and description, in case the provider's harness or auth changed.
 

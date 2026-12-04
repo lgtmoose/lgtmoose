@@ -18,7 +18,7 @@ import { DATABASE_NAME, DataStack } from "./data-stack.js";
 import { MetaStack } from "./meta-stack.js";
 import { NetworkStack } from "./network-stack.js";
 import { ProxyStack } from "./proxy-stack.js";
-import { ALLOW_UNVERIFIED_CURSOR_ENV } from "./sandbox-image.js";
+import { ALLOW_UNVERIFIED_GROK_BUILD_ENV } from "./sandbox-image.js";
 import { WorkflowStack } from "./workflow-stack.js";
 
 export const LGTMOOSE_VERSION = "0.0.0";
@@ -132,9 +132,9 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     bootstrapMaxCostUsd: config.learnings.bootstrapMaxCostUsd,
     repeatThreshold: config.learnings.repeatThreshold,
     ...(config.tickets === undefined ? {} : { tickets: config.tickets }),
-    allowUnverifiedCursor:
-      process.env[ALLOW_UNVERIFIED_CURSOR_ENV] === "1" ||
-      isTrue(app.node.tryGetContext(CDK_CONTEXT.allowUnverifiedCursor)),
+    allowUnverifiedGrokBuild:
+      process.env[ALLOW_UNVERIFIED_GROK_BUILD_ENV] === "1" ||
+      isTrue(app.node.tryGetContext(CDK_CONTEXT.allowUnverifiedGrokBuild)),
     images: config.images,
     personalCredentials: config.personalCredentials,
   });

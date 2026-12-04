@@ -13,7 +13,7 @@ The model only reads repo files and returns findings as JSON. Plain code does ev
 | Dispatcher        | Lambda                                | No                       | Start a Step Functions run, supersede older runs                                      |
 | Review workflow   | Step Functions                        | No                       | prepare → map batches → cross-file → map verify → post                                |
 | Control tasks     | Fargate                               | Yes                      | Clone and plan; dedupe, decide and post                                               |
-| Sandbox tasks     | Fargate, private subnet, egress proxy | **No**                   | Run the harness (`claude -p`, `codex exec`, `cursor agent`) on one batch              |
+| Sandbox tasks     | Fargate, private subnet, egress proxy | **No**                   | Run the harness (`claude -p`, `codex exec`, `agent`) on one batch                     |
 | Credential broker | Lambdas + Secrets Manager             | No                       | Lease each sandbox task one model credential; write back refreshed tokens             |
 | Conversation      | Lambda, fed by its own FIFO queue     | Yes (comments)           | `@lgtmoose` commands; replies queued for the judge. No model calls.                   |
 | Reconciler        | Scheduled Lambda                      | Yes (read, labels)       | Re-queue missed PRs updated recently, re-sync labels, read reactions. No model calls. |
@@ -95,7 +95,7 @@ Each vendor's official CLI runs headless behind a small adapter, restricted to r
 
 - `claude-code`: OAuth token from `claude setup-token`, `ANTHROPIC_API_KEY`, or Bedrock/Vertex
 - `codex`: ChatGPT sign-in (`auth.json`), Codex access token, or `OPENAI_API_KEY`
-- `cursor-agent`: user or service-account API key
+- `grok-build`: user or service-account API key
 - `agent-sdk`: Claude Agent SDK in-process, for API-key and Bedrock users
 
 Before using a plan credential, read [Providers](providers.md): what each vendor's terms say, with sources, and the recommended credential per vendor. `lgtmoose setup` starts with a Bedrock provider, which needs no stored key.
@@ -105,7 +105,7 @@ Before using a plan credential, read [Providers](providers.md): what each vendor
 - **Fallback order.** `providers` in `lgtmoose.config.ts` is an ordered list. Each role (`reviewer`, `crossFile`, `verifier`, `replyJudge`, `ticketExtractor`) starts on the provider `roles` gives it, or the first one. It falls back to the others in order.
 - **When a run falls back.** A rate limit, a used-up plan or a rejected credential sends the run to the next provider. Any other failure, such as a timeout or invalid output, fails the batch, since another provider would most likely fail the same way.
 - **Cooldowns.** A provider that hit a limit sits out until its reset time, when the CLI gives one. Otherwise it sits out for a default: a minute for a rate limit, an hour for a used-up plan, ten minutes for a rejected credential. Cooldowns live in the `provider_cooldowns` table, so every batch and run skips that provider without calling it.
-- **Tiers.** Each provider maps the tiers `fast`, `standard` and `deep` to models through `models`. Claude Code and the Agent SDK default to the aliases `haiku`, `sonnet` and `opus`, which follow each family's newest model. Codex and Cursor default to their CLI's own model; Codex turns the tier into a reasoning effort.
+- **Tiers.** Each provider maps the tiers `fast`, `standard` and `deep` to models through `models`. Claude Code and the Agent SDK default to the aliases `haiku`, `sonnet` and `opus`, which follow each family's newest model. Codex and Grok Build default to their CLI's own model; Codex turns the tier into a reasoning effort.
 - **Usage.** Every attempt is recorded in `provider_usage`: tokens, cost, limit hits and the provider it fell back to. The summary comment ends with usage per provider.
 
 ### Batches in the review workflow

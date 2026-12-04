@@ -38,7 +38,7 @@ export function releaseNotes({ tag, owner, digests, changelog }) {
 
 ## Images
 
-Built for linux/arm64 from this tag, scanned with Trivy (no fixable high or critical vulnerabilities), and pushed with an SBOM and a build provenance attestation. The sandbox image has no Cursor CLI: deploy from a build to use cursor-agent.
+Built for linux/arm64 from this tag, scanned with Trivy (no fixable high or critical vulnerabilities), and pushed with an SBOM and a build provenance attestation. The sandbox image has no Grok Build CLI: deploy from a build to use grok-build.
 
 | Image | Digest |
 | --- | --- |
