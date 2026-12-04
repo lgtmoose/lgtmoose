@@ -1,4 +1,4 @@
-import { effectiveCaps, tierPrices } from "@lgtmoose/config";
+import { effectiveCaps, sharedProviders, tierPrices } from "@lgtmoose/config";
 import type { Finding, Verdict } from "@lgtmoose/core";
 import {
   batchInputSchema,
@@ -181,7 +181,7 @@ function outputOf(
 export async function planVerification(
   deps: ControlDeps,
   runId: string,
-  settings: Pick<PrepareSettings, "model" | "batchTimeoutMs">,
+  settings: Pick<PrepareSettings, "model" | "batchTimeoutMs" | "chain">,
 ): Promise<VerifyOutput> {
   const keys = runKeys(runId);
   const text = await deps.store.getText(keys.prepared);
@@ -189,6 +189,16 @@ export async function planVerification(
   const manifest = readManifest(text);
   if (manifest.verification !== undefined) return outputOf(manifest.verification, manifest);
   if (manifest.conversationOnly === true) return { run: false, batches: [] };
+  // The verifier runs on the shared providers, or, for a run that waits on its author, on their
+  // personal chain (`authorOnly.person`). A deployment with only personal providers has no
+  // shared one: without the author's, there's nothing to run it on.
+  if (
+    manifest.authorOnly?.person === undefined &&
+    settings.chain !== undefined &&
+    sharedProviders(settings.chain).length === 0
+  ) {
+    return { run: false, batches: [] };
+  }
 
   const prepared = manifest.review;
   const read = await Promise.all(

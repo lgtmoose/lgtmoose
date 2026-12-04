@@ -1,12 +1,22 @@
 import { DecryptCommand } from "@aws-sdk/client-kms";
 import { openHandoff, parseKmsHandoff } from "@lgtmoose/pipeline";
 
-/** Which batch a handoff is opened for, and which personal provider this task runs. */
+/** Which batch a handoff is opened for. */
 export interface HandoffBatch {
   runId: string;
   index: number;
-  /** This task's provider (`LGTMOOSE_PROVIDER`): a handoff sealed for another isn't opened. */
-  providerId?: string;
+}
+
+/**
+ * This task's personal provider (`LGTMOOSE_PROVIDER`), which every handoff must be sealed for:
+ * a task that takes a handoff without naming one doesn't start.
+ */
+function taskProvider(providerId: string | undefined): string {
+  const id = providerId?.trim();
+  if (id === undefined || id === "") {
+    throw new Error("LGTMOOSE_PROVIDER must name this task's personal provider to take a handoff.");
+  }
+  return id;
 }
 
 /** The part of KMSClient the sandbox uses, so tests can fake `send`. */
@@ -21,11 +31,12 @@ export interface KmsDecrypter {
  * that context, so the object and its URL are useless anywhere else. Errors never quote the
  * object or the credential.
  */
-export function kmsHandoffOpener(client: KmsDecrypter) {
+export function kmsHandoffOpener(client: KmsDecrypter, provider: string | undefined) {
+  const providerId = taskProvider(provider);
   return {
     async open(body: string, batch: HandoffBatch): Promise<string> {
       const { ciphertext, context, sealed } = parseKmsHandoff(body, batch);
-      if (batch.providerId !== undefined && context.provider !== batch.providerId) {
+      if (context.provider !== providerId) {
         throw new Error("The credential handoff is for another provider.");
       }
       let reply;
@@ -39,14 +50,22 @@ export function kmsHandoffOpener(client: KmsDecrypter) {
         );
       }
       if (reply.Plaintext === undefined) throw new Error("KMS returned no plaintext.");
-      return openHandoff(sealed, Buffer.from(reply.Plaintext).toString("utf8"), batch);
+      return openHandoff(sealed, Buffer.from(reply.Plaintext).toString("utf8"), {
+        ...batch,
+        providerId,
+      });
     },
   };
 }
 
-/** Opens an AES-sealed handoff with the key the docker compose runner gave the container. */
-export function keyHandoffOpener(key: string) {
+/**
+ * Opens an AES-sealed handoff with the key the docker compose runner gave the container. The
+ * provider is in the sealed data's associated data, so one sealed for another doesn't open.
+ */
+export function keyHandoffOpener(key: string, provider: string | undefined) {
+  const providerId = taskProvider(provider);
   return {
-    open: async (sealed: string, batch: HandoffBatch) => openHandoff(sealed, key, batch),
+    open: async (sealed: string, batch: HandoffBatch) =>
+      openHandoff(sealed, key, { ...batch, providerId }),
   };
 }

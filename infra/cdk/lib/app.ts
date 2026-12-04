@@ -10,7 +10,8 @@ import {
   egressAllowlist,
   modelFor,
   personalProviders,
-  resolveRoles,
+  providerChain,
+  roleProvider,
   sharedProviders,
   type DeployConfig,
   type ProviderConfig,
@@ -98,14 +99,18 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     images: config.images,
   });
 
-  const roles = resolveRoles(config);
-  const reviewer = roles.reviewer;
+  // With only personal providers there's no shared chain: the reviewer's model is its first
+  // personal provider's.
+  const reviewer = roleProvider(config, "reviewer");
+  if (reviewer === undefined) throw new Error("config has no provider");
+  const sharedReviewer = providerChain(config, "reviewer")[0];
+  const sharedVerifier = providerChain(config, "verifier")[0];
   const workflow = new WorkflowStack(app, STACK_NAMES.workflow, {
     env,
     profile: config.profile,
     providers: sharedProviders(config),
-    reviewerProviderId: reviewer.id,
-    verifierProviderId: roles.verifier.id,
+    ...(sharedReviewer === undefined ? {} : { reviewerProviderId: sharedReviewer.id }),
+    ...(sharedVerifier === undefined ? {} : { verifierProviderId: sharedVerifier.id }),
     reviewerModel: reviewerModel(reviewer),
     maxConcurrency: config.maxConcurrency,
     batchStaggerSeconds: config.batchStaggerSeconds,

@@ -3,7 +3,7 @@ import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
 import { settleSpend } from "./post.js";
-import { personForBatch, personalCredentialFor } from "./prepare.js";
+import { notCoolingDown, personForBatch, personalCredentialFor } from "./prepare.js";
 
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 
@@ -275,6 +275,24 @@ describe("personalCredentialFor (NIC-1230)", () => {
     });
   });
 
+  it("lists every personal provider with whenLimited wait, and says to wait on a limited one", () => {
+    const waiting = config({
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+      access: { whenLimited: "wait" },
+    });
+    // Every one: the broker skips those the author didn't store, so the first they did runs.
+    expect(personalCredentialFor(author, waiting)).toEqual({
+      userId: 583231,
+      providers: ["codex", "claude"],
+      waitWhenLimited: true,
+      stayWhenLimited: true,
+    });
+  });
+
   it("names nobody with no personal provider", () => {
     expect(personalCredentialFor(author, undefined)).toBeUndefined();
     expect(personalCredentialFor(author, config({}))).toBeUndefined();
@@ -292,5 +310,50 @@ describe("personalCredentialFor (NIC-1230)", () => {
     ]) {
       expect(personalCredentialFor(pr, legacy)).toBeUndefined();
     }
+  });
+});
+
+describe("prepare with the author's credentials cooling down (NIC-1230)", () => {
+  const later = new Date(Date.now() + 60_000);
+  const deps = (cooledKeys: string[]) => {
+    const logs: string[] = [];
+    return {
+      logs,
+      deps: {
+        runs: {
+          personCooldowns: {
+            cooledUntil: async (keys: readonly string[]) =>
+              new Map(keys.filter((k) => cooledKeys.includes(k)).map((k) => [k, later])),
+            coolDown: async () => undefined,
+          },
+        },
+        log: (message: string) => logs.push(message),
+      } as unknown as Pick<ControlDeps, "runs" | "log">,
+    };
+  };
+  const person = { userId: 42, providers: ["codex", "claude"], waitWhenLimited: true };
+
+  it("leaves out the ones cooling down while any is left", async () => {
+    const d = deps(["person:42:codex"]);
+    expect(await notCoolingDown(d.deps, RUN, person)).toEqual({ ...person, providers: ["claude"] });
+  });
+
+  it("keeps the person, cooled providers and all, when every one is cooling down and batches wait", async () => {
+    const d = deps(["person:42:codex", "person:42:claude"]);
+    expect(await notCoolingDown(d.deps, RUN, person)).toEqual(person);
+    expect(d.logs).toEqual(["personal credentials cooling down: the batches wait for them"]);
+  });
+
+  it("goes to the shared providers when every one is cooling down and batches don't wait", async () => {
+    const d = deps(["person:42:codex", "person:42:claude"]);
+    expect(await notCoolingDown(d.deps, RUN, { ...person, waitWhenLimited: false })).toBe(
+      undefined,
+    );
+  });
+
+  it("leaves none out with whenLimited wait, so the batch waits on the first the author has", async () => {
+    const d = deps(["person:42:codex"]);
+    const staying = { ...person, stayWhenLimited: true as const };
+    expect(await notCoolingDown(d.deps, RUN, staying)).toEqual(staying);
   });
 });

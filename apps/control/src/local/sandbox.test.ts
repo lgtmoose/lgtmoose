@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
 import {
+  PERSON_LIMITED_WAIT_MS,
   dockerBatchRunner,
   LOCAL_BATCH_ORIGIN,
   removeStrandedSandboxes,
@@ -126,6 +127,8 @@ const secrets = (values: Record<string, string>): CredentialSecrets => ({
       deleting: false,
       currentVersion: value === undefined ? undefined : `v-${value.length}`,
       currentSince: new Date(0),
+      // A personal provider's secret carries its auth method as a tag.
+      ...(/^lgtmoose\/person\/\d+\/./.test(secretId) ? { auth: "oauth-token" } : {}),
     };
   },
   async read(secretId) {
@@ -329,8 +332,15 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
   async function personSetup(
     stored: boolean,
     behave: (files: Map<string, Buffer>, env: Record<string, string>) => Record<string, string>,
-    /** The batch's person past its user ID: the providers, and whether it waits when limited. */
-    chain: { providers?: string[]; waitWhenLimited?: boolean } = {},
+    options: {
+      second?: boolean;
+      /** The batch's person past its user ID: providers, waitWhenLimited, stayWhenLimited. */
+      person?: Record<string, unknown>;
+      slept?: number[];
+      /** Rounds a waiting batch tries, and the wait between them. */
+      rounds?: number;
+      waitMs?: number;
+    } = {},
   ) {
     const logs: string[] = [];
     const sleeps: number[] = [];
@@ -351,6 +361,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       secrets: secrets({
         "lgtmoose/providers/codex": "codex-key",
         ...(stored ? { [`lgtmoose/person/${USER}`]: TOKEN } : {}),
+        ...(options.second === true ? { [`lgtmoose/person/${USER}/claude-two`]: TOKEN } : {}),
       }),
       broker: {
         store,
@@ -368,6 +379,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
               authMethods: ["oauth-token"],
               concurrency: 1,
             },
+            "claude-two": { harness: "claude-code", authMethods: ["oauth-token"], concurrency: 1 },
           },
           problem: () => undefined,
           seal: sealWithFreshKey,
@@ -383,6 +395,17 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
             model: "sonnet",
             fastModel: "haiku",
           },
+          ...(options.second === true
+            ? [
+                {
+                  id: "claude-two",
+                  harness: "claude-code" as const,
+                  auth: "oauth-token" as const,
+                  model: "opus",
+                  fastModel: "haiku",
+                },
+              ]
+            : []),
         ],
         // The verifier's personal chain: the same provider, on its deep-tier model.
         verifierProviders: [
@@ -395,8 +418,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
           },
         ],
         leaseWaitMs: 0,
-        limitedRounds: 3,
-        limitedWaitMs: 1_000,
+        limitedRounds: options.rounds ?? 2,
+        ...(options.waitMs === undefined ? {} : { limitedWaitMs: options.waitMs }),
       },
       image: "lgtmoose-sandbox:test",
       network: "lgtmoose-sandbox",
@@ -406,11 +429,19 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       memoryBytes: 1 << 30,
       cpus: 1,
       leaseWaitMs: 0,
-      sleep: async (ms: number) => void sleeps.push(ms),
+      sleep: async (ms: number) => {
+        sleeps.push(ms);
+        options.slept?.push(ms);
+      },
       log: (event: string) => void logs.push(event),
     });
     const run = (index = 0) =>
-      runner({ runId: RUN, index, executionArn: "arn", person: { userId: USER, ...chain } });
+      runner({
+        runId: RUN,
+        index,
+        executionArn: "arn",
+        person: { userId: USER, ...options.person },
+      });
     return { store, fake, audit, run, logs, sleeps };
   }
 
@@ -443,6 +474,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(t.fake.created).toHaveLength(1);
     const [container] = t.fake.created;
     expect(container?.spec.env).toMatchObject({
+      // The sandbox opens a handoff only for the provider it names.
+      LGTMOOSE_PROVIDER: "claude-personal",
       LGTMOOSE_HARNESS: "claude-code",
       LGTMOOSE_AUTH: "oauth-token",
       LGTMOOSE_CREDENTIAL_SOURCE: "handoff",
@@ -491,7 +524,11 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
   });
 
   describe("a batch that waits on its author (access.whenLimited next-personal or wait)", () => {
-    const strict = { providers: ["claude-personal"], waitWhenLimited: true };
+    const strict = {
+      person: { providers: ["claude-personal"], waitWhenLimited: true },
+      rounds: 3,
+      waitMs: 1_000,
+    };
 
     it("waits for their credential a bounded number of rounds, then ends unreviewed, never on the providers", async () => {
       const t = await personSetup(
@@ -540,7 +577,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
               ? output({ error: "plan_limit: usage limit reached" })
               : output({ findings: [] }),
         }),
-        { providers: ["claude-personal"], waitWhenLimited: false },
+        { person: { providers: ["claude-personal"], waitWhenLimited: false } },
       );
       await t.run();
       expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual([
@@ -588,7 +625,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       const t = await personSetup(
         true,
         () => ({ [name(keys.batchOutput(3))]: output({ findings: [] }) }),
-        { providers: ["claude-personal"], waitWhenLimited: false },
+        { person: { providers: ["claude-personal"], waitWhenLimited: false } },
       );
       await t.run(3);
       expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["codex"]);
@@ -596,5 +633,43 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         false,
       );
     });
+  });
+
+  it("waits on the first credential the author has when it's limited, with whenLimited wait", async () => {
+    const limitedFirst = () => ({
+      [name(keys.batchOutput(0))]: output({ error: "plan_limit: usage limit reached" }),
+    });
+    const person = {
+      providers: ["claude-personal", "claude-two"],
+      waitWhenLimited: true,
+      stayWhenLimited: true,
+    };
+    // The author stored only the second: the first is skipped, and the second is the one used.
+    const second = await personSetup(
+      false,
+      () => ({
+        [name(keys.batchOutput(0))]: output({ findings: [] }),
+      }),
+      { second: true, person },
+    );
+    await second.run();
+    expect(second.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toEqual(["opus"]);
+
+    // Both stored, the first limited: each round waits on it, never the second, and the batch
+    // ends unreviewed rather than use the shared providers (it waits on its author).
+    const slept: number[] = [];
+    const stay = await personSetup(true, limitedFirst, { second: true, person, slept });
+    await stay.run();
+    expect(stay.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).not.toContain("opus");
+    expect(slept).toContain(PERSON_LIMITED_WAIT_MS);
+    expect(stay.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+
+    // next-personal: the second is tried after the first's limit.
+    const next = await personSetup(true, limitedFirst, {
+      second: true,
+      person: { providers: person.providers, waitWhenLimited: true },
+    });
+    await next.run();
+    expect(next.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toContain("opus");
   });
 });

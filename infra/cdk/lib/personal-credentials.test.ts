@@ -217,7 +217,11 @@ describe("personal Claude tokens on", () => {
       [["States.ALL"], "PersonalWait?"],
     ]);
     expect(items["Busy-Person-claude-personal"]?.Next).toBe("MarkLimited-Person-claude-personal");
-    expect(items["MarkLimited-Person-claude-personal"]?.Next).toBe("PersonalWait?");
+    expect(items["MarkLimited-Person-claude-personal"]?.Next).toBe("Stay-Person-claude-personal?");
+    expect(items["Stay-Person-claude-personal?"]).toMatchObject({
+      Choices: [{ Next: "PersonalWait?" }],
+      Default: "PersonalWait?",
+    });
   });
 
   it("grants and expires exactly the prefixes the broker writes, as @lgtmoose/pipeline names them", () => {
@@ -411,6 +415,44 @@ describe("personal providers (NIC-1230)", () => {
     expect(presign("claude")).not.toHaveProperty("credentialRefresh");
   });
 
+  it("goes on, not fails, when the broker's lease step says none was used", () => {
+    // Step Functions fails the execution when a Choice compares a path that isn't there, so
+    // each rule that reads `limited` must check it's present first.
+    type Rule = Record<string, unknown> & { Next?: string };
+    const read = (input: Record<string, unknown>, path: string) =>
+      path
+        .replace(/^\$\./, "")
+        .split(".")
+        .reduce<unknown>(
+          (at, key) =>
+            at !== null && typeof at === "object"
+              ? (at as Record<string, unknown>)[key]
+              : undefined,
+          input,
+        );
+    const holds = (rule: Rule, input: Record<string, unknown>): boolean => {
+      if (Array.isArray(rule.And)) return (rule.And as Rule[]).every((r) => holds(r, input));
+      const value = read(input, rule.Variable as string);
+      if ("IsPresent" in rule) return (value !== undefined) === rule.IsPresent;
+      if ("BooleanEquals" in rule) {
+        if (value === undefined) throw new Error(`States.Runtime: ${String(rule.Variable)}`);
+        return value === rule.BooleanEquals;
+      }
+      throw new Error(`unhandled rule ${JSON.stringify(rule)}`);
+    };
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    for (const id of ["codex", "claude"]) {
+      const choice = items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Token-Person-${id}?`];
+      const next = (personLease: Record<string, unknown>) =>
+        ((choice?.Choices ?? []) as Rule[]).find((r) => holds(r, { personLease }))?.Next ??
+        choice?.Default;
+      expect(next({ none: "none stored", limited: false })).toBe(`NoToken-Person-${id}`);
+      expect(next({ none: "none stored" })).toBe(`NoToken-Person-${id}`);
+      expect(next({ none: "cooling down", limited: true })).toBe(`Limited-Person-${id}`);
+      expect(next({ slot: 0, holder: "h" })).toBe(`Presign-Person-${id}`);
+    }
+  });
+
   it("waits for a slot, a bounded number of rounds, when prepare says to and one was limited", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     const authorOnly = {
@@ -505,6 +547,185 @@ describe("personal providers (NIC-1230)", () => {
     expect(dashboard).toContain('"LGTMOOSE_PERSONAL_CREDENTIALS":"true"');
     expect(dashboard).toContain("LGTMOOSE_PERSONAL_PROVIDERS");
     expect(dashboard).toContain('\\"id\\":\\"codex\\"');
+  });
+});
+
+describe("personal providers with whenLimited wait (NIC-1230)", () => {
+  let s: ReturnType<typeof synth>;
+  beforeAll(() => {
+    s = synth({
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+      access: { whenMissing: "notify", whenLimited: "wait", bots: "shared" },
+    });
+  }, 120_000);
+
+  it("has a task and an attempt for every personal provider, not just the first", () => {
+    const providers = Object.values(s.resources)
+      .filter(
+        (r) =>
+          r.Type === "AWS::ECS::TaskDefinition" &&
+          JSON.stringify(r.Properties.ContainerDefinitions).includes("LGTMOOSE_CREDENTIAL_SOURCE"),
+      )
+      .map((r) => {
+        const [container] = r.Properties.ContainerDefinitions as {
+          Environment: { Name: string; Value: unknown }[];
+        }[];
+        return container?.Environment.find((e) => e.Name === "LGTMOOSE_PROVIDER")?.Value;
+      });
+    expect(providers).toEqual(expect.arrayContaining(["codex", "claude"]));
+    expect(providers).toHaveLength(2);
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    expect(items["Attempt-Person-codex"]).toBeDefined();
+    expect(items["Attempt-Person-claude"]).toBeDefined();
+  });
+
+  it("waits on a limited one when prepare says to stay, else tries the next", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    expect(items["MarkLimited-Person-codex"]?.Next).toBe("Stay-Person-codex?");
+    expect(items["Stay-Person-codex?"]).toMatchObject({
+      Choices: [
+        {
+          And: [
+            { Variable: "$.item.person.stayWhenLimited", IsPresent: true },
+            { Variable: "$.item.person.stayWhenLimited", BooleanEquals: true },
+          ],
+          Next: "PersonalWait?",
+        },
+      ],
+      Default: "Listed-Person-claude",
+    });
+  });
+});
+
+describe("a deployment with only personal providers (NIC-1230)", () => {
+  let s: ReturnType<typeof synth>;
+  beforeAll(() => {
+    s = synth({
+      providers: [
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        {
+          id: "claude",
+          harness: "claude-code",
+          credentials: "personal",
+          auth: "oauth-token",
+          models: { standard: "sonnet" },
+        },
+      ],
+      roles: { reviewer: "claude" },
+    });
+  }, 120_000);
+
+  it("synthesizes, with no shared sandbox or provider secret, and a task per personal provider", () => {
+    const definitions = Object.values(s.resources).filter(
+      (r) => r.Type === "AWS::ECS::TaskDefinition",
+    );
+    const sandboxes = definitions.filter((r) =>
+      JSON.stringify(r.Properties.ContainerDefinitions).includes("LGTMOOSE_HARNESS"),
+    );
+    expect(
+      sandboxes.map((r) =>
+        JSON.stringify(r.Properties.ContainerDefinitions).includes("LGTMOOSE_CREDENTIAL_SOURCE"),
+      ),
+    ).toEqual([true, true]);
+    const data = JSON.stringify(Template.fromStack(s.stacks.data).toJSON());
+    expect(data).not.toContain("lgtmoose/provider/");
+    // The control task describes the reviewer by its personal provider's model.
+    expect(JSON.stringify(s.resources)).toContain(
+      '"Name":"LGTMOOSE_REVIEWER_MODEL","Value":"sonnet"',
+    );
+  });
+
+  it("runs batches on the author's own credentials only, and verifies on them too", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    expect(items["Attempt-Person-claude"]).toBeDefined();
+    expect(items["Attempt-Person-codex"]).toBeDefined();
+    // Nothing usable of theirs: no shared provider to try, so the batch has no output.
+    expect(items["PersonalWait?"]?.Default).toBe("BatchFailed");
+    // Every reviewed run here waits on its author (`whenLimited` defaults to next-personal), so
+    // its verifier runs on their personal chain (NIC-1239), never on a shared one.
+    expect(s.States["Verify?"]).toMatchObject({ Default: "Post" });
+    const verify = s.States.Verify?.ItemProcessor?.States ?? {};
+    expect(verify["Attempt-VerifyPerson-claude"]).toBeDefined();
+    expect(verify["Attempt-VerifyPerson-codex"]).toBeDefined();
+    // No shared verifier attempt: only the author's.
+    expect(
+      Object.keys(verify).filter((id) =>
+        /^Attempt(Verify)?-(?!VerifyPerson)|^AttemptVerify$/.test(id),
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("a personal-only deployment whose verifier waits on the author (NIC-1239)", () => {
+  let s: ReturnType<typeof synth>;
+  beforeAll(() => {
+    s = synth({
+      providers: [
+        {
+          id: "codex",
+          harness: "codex",
+          credentials: "personal",
+          auth: "api-key",
+          models: { deep: "codex-deep" },
+        },
+        {
+          id: "claude",
+          harness: "claude-code",
+          credentials: "personal",
+          auth: "oauth-token",
+          models: { deep: "opus" },
+        },
+      ],
+      roles: { reviewer: "claude", verifier: "codex" },
+      access: { whenMissing: "block", whenLimited: "wait", bots: "skip" },
+    });
+  }, 120_000);
+
+  it("has a Verify map on the author's chain only, verifier first, deep tier", () => {
+    expect(s.States.PlanVerification?.Next).toBe("Verify?");
+    expect(s.States["Verify?"]).toMatchObject({
+      Choices: [{ Next: "Verify" }],
+      Default: "Post",
+    });
+    const verify = s.States.Verify;
+    expect(verify?.ItemSelector).toHaveProperty("item.$", "$$.Map.Item.Value");
+    const items = verify?.ItemProcessor?.States ?? {};
+    // No shared verifier provider: a batch without `person` has no output.
+    expect(items["PersonalVerify?"]).toMatchObject({
+      Choices: [{ Next: "PersonalStartVerify" }],
+      Default: "BatchFailedVerify",
+    });
+    expect(items.BatchFailedVerify).toMatchObject({ Type: "Pass", End: true });
+    expect(items["PersonalRoundVerify"]?.Next).toBe("Listed-VerifyPerson-codex");
+    const branch = (id: string) => items[`Attempt-VerifyPerson-${id}`]?.Branches?.[0]?.States ?? {};
+    for (const [id, model] of [
+      ["codex", "codex-deep"],
+      ["claude", "opus"],
+    ] as const) {
+      expect(JSON.stringify(branch(id)[`Review-VerifyPerson-${id}`]?.Parameters)).toContain(
+        `{"Name":"LGTMOOSE_MODEL","Value":"${model}"}`,
+      );
+    }
+    // Waits on the verifier's provider when it's limited, then ends with no output.
+    expect(items["MarkLimited-VerifyPerson-codex"]?.Next).toBe("Stay-VerifyPerson-codex?");
+    expect(items["Stay-VerifyPerson-codex?"]).toMatchObject({
+      Choices: [{ Next: "PersonalWaitVerify?" }],
+      Default: "Listed-VerifyPerson-claude",
+    });
+    expect(items["PersonalWaitVerify?"]).toMatchObject({
+      Choices: [{ Next: "PersonalWaitVerify" }, { Next: "PersonalExhaustedVerify" }],
+      Default: "BatchFailedVerify",
+    });
+    expect(items.PersonalExhaustedVerify).toMatchObject({ Type: "Pass", End: true });
+    expect(
+      Object.keys(items).filter((id) =>
+        /^Attempt(Verify)?-(?!VerifyPerson)|^AttemptVerify$/.test(id),
+      ),
+    ).toEqual([]);
   });
 });
 

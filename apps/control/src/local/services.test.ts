@@ -138,6 +138,36 @@ describe("the runner's settings", () => {
     expect(localSettings(parseDeployConfig(base)).personalVerifierProviders).toEqual([]);
   });
 
+  it("runs a config with only personal providers: no shared chain, the reviewer's model from a personal one", () => {
+    const settings = localSettings(
+      parseDeployConfig({
+        ...base,
+        providers: [
+          { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+          {
+            id: "claude",
+            harness: "claude-code",
+            credentials: "personal",
+            auth: "oauth-token",
+            models: { standard: "sonnet" },
+          },
+        ],
+        roles: { reviewer: "claude" },
+      }),
+    );
+    expect(settings.providers).toEqual([]);
+    expect(settings.verifierProviders).toEqual([]);
+    expect(settings.personalProviders.map((provider) => provider.id)).toEqual(["claude", "codex"]);
+    expect(settings.reviewerModel).toBe("sonnet");
+    // The verifier still has the author's chain, for runs that wait on them.
+    expect(
+      settings.personalVerifierProviders.map((provider) => [provider.id, provider.model]),
+    ).toEqual([
+      ["codex", "default"],
+      ["claude", "opus"],
+    ]);
+  });
+
   it("checks the proxy's allowlist against the config", () => {
     const config = parseDeployConfig(base);
     const want = egressAllowlist(config);

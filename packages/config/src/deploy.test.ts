@@ -14,6 +14,7 @@ import {
   personalModelFor,
   providerChain,
   resolveRoles,
+  roleProvider,
   type DeployConfigInput,
 } from "./deploy.js";
 import { egressAllowlist } from "./egress.js";
@@ -536,6 +537,20 @@ describe("personal providers", () => {
     expect(() => resolveRoles(parseDeployConfig({ ...base, providers: [claude] }))).toThrow(
       /shared/,
     );
+  });
+
+  it("gives a personal-only deployment no shared chain, and its roles a personal provider", () => {
+    const only = parseDeployConfig({
+      ...base,
+      providers: [codex, claude],
+      roles: { reviewer: "claude" },
+    });
+    expect(providerChain(only, "reviewer")).toEqual([]);
+    expect(providerChain(only, "verifier")).toEqual([]);
+    expect(roleProvider(only, "reviewer")?.id).toBe("claude");
+    expect(roleProvider(only, "verifier")?.id).toBe("codex");
+    const mixed = parseDeployConfig({ ...base, providers: [claude, bedrock] });
+    expect(roleProvider(mixed, "reviewer")?.id).toBe("bedrock");
   });
 
   describe("chainFor", () => {

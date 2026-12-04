@@ -126,8 +126,11 @@ function noProxy(region: string): string {
 export interface WorkflowStackProps extends StackProps {
   profile: Profile;
   providers: DeployConfig["providers"];
-  /** The provider that reviews the batches; it must be one of `providers`. */
-  reviewerProviderId: string;
+  /**
+   * The provider that reviews the batches; it must be one of `providers`. Unset only with no
+   * shared provider: then batches run on their author's personal providers alone.
+   */
+  reviewerProviderId?: string;
   /**
    * The provider the verifier starts on (`roles.verifier`). Unset: the reviewer. It must be
    * one of `providers`.
@@ -536,10 +539,13 @@ export class WorkflowStack extends Stack {
     // A batch is reviewed on the reviewer's provider, then on the others in config order when it
     // hits a limit there (`providerChain` in @lgtmoose/config).
     const reviewer = props.providers.find((provider) => provider.id === props.reviewerProviderId);
-    if (reviewer === undefined) {
+    if (reviewer === undefined && props.providers.length > 0) {
       throw new Error(`No sandbox task for the reviewer provider ${props.reviewerProviderId}.`);
     }
-    const chain = [reviewer, ...props.providers.filter((provider) => provider.id !== reviewer.id)];
+    const chain =
+      reviewer === undefined
+        ? []
+        : [reviewer, ...props.providers.filter((provider) => provider.id !== reviewer.id)];
     const toReviewProvider = (provider: (typeof chain)[number], model?: string): ReviewProvider => {
       const taskDefinition = sandboxes.get(provider.id);
       const container = sandboxContainers.get(provider.id);
@@ -565,10 +571,10 @@ export class WorkflowStack extends Stack {
     const reviewProviders = chain.map((provider) => toReviewProvider(provider));
     const verifierId = props.verifierProviderId ?? props.reviewerProviderId;
     const verifier = props.providers.find((provider) => provider.id === verifierId) ?? reviewer;
-    const verifierChain = [
-      verifier,
-      ...props.providers.filter((provider) => provider.id !== verifier.id),
-    ];
+    const verifierChain =
+      verifier === undefined
+        ? []
+        : [verifier, ...props.providers.filter((provider) => provider.id !== verifier.id)];
     const verifierProviders = verifierChain.map((provider) =>
       toReviewProvider(provider, modelFor(provider, "deep")),
     );

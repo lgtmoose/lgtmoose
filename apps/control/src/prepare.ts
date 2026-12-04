@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import {
+  accessPolicy,
   effectiveCaps,
   parseRepoConfigYaml,
   personChainCooldownKey,
@@ -102,41 +103,48 @@ export interface PersonBatch {
   userId: number;
   providers: string[];
   waitWhenLimited: boolean;
+  /**
+   * `whenLimited: "wait"`: a limit waits on the provider that hit it, the first the author
+   * stored, rather than trying the next. Left out otherwise.
+   */
+  stayWhenLimited?: true;
 }
 
 /**
  * The author's personal chain without the providers whose credential sits out after a limit or
  * refusal (`personChainCooldownKey` in `provider_cooldowns`, which post sets). When every one
- * does, the run uses the shared providers from the start, unless the batch waits for the
- * author's credentials (`waitWhenLimited`: `access.whenLimited` of `next-personal` or `wait`,
- * which never fall back to the shared providers): then it keeps the whole chain, and the
- * workflow waits for a slot, or ends the batch unreviewed. A cooldown store that can't be read
+ * does and the batches wait when limited (`waitWhenLimited`), the chain is kept whole, so the
+ * workflow's wait loop waits for them; without, the run uses the shared providers from the
+ * start. With `stayWhenLimited` (`whenLimited: "wait"`) nothing is left out: the batches wait on
+ * the first credential the author has, cooling down or not. A cooldown store that can't be read
  * doesn't hold a run up.
  */
-async function notCoolingDown(
-  deps: ControlDeps,
+export async function notCoolingDown(
+  deps: Pick<ControlDeps, "runs" | "log">,
   runId: string,
   person: PersonBatch | undefined,
 ): Promise<PersonBatch | undefined> {
   const cooldowns = deps.runs.personCooldowns;
   if (person === undefined || cooldowns === undefined) return person;
+  if (person.stayWhenLimited === true) return person;
   try {
     const keys = person.providers.map((id) => personChainCooldownKey(person.userId, id));
     const cooled = await cooldowns.cooledUntil(keys, new Date());
     const providers = person.providers.filter((_, i) => !cooled.has(keys[i]!));
     if (providers.length > 0) return { ...person, providers };
+    const until = [...cooled.values()].map((at) => at.toISOString());
     if (person.waitWhenLimited) {
       deps.log("personal credentials cooling down: the batches wait for them", {
         runId,
         personalUserId: person.userId,
-        until: [...cooled.values()].map((until) => until.toISOString()),
+        until,
       });
       return person;
     }
     deps.log("personal credentials cooling down: the shared providers review this run", {
       runId,
       personalUserId: person.userId,
-      until: [...cooled.values()].map((until) => until.toISOString()),
+      until,
     });
     return undefined;
   } catch (error) {
@@ -169,7 +177,12 @@ export function personalCredentialFor(
   }
   if (pr.authorType !== "human") return undefined;
   if (pr.fromFork !== false) return undefined;
-  return { userId: pr.authorId, ...personal };
+  return {
+    userId: pr.authorId,
+    providers: personal.providers,
+    waitWhenLimited: personal.waitWhenLimited,
+    ...(personal.stayWhenLimited ? { stayWhenLimited: true as const } : {}),
+  };
 }
 
 /**
@@ -726,6 +739,8 @@ async function gateOnCredentials(
     userId,
     providers: personalChainForRole(chain, decision.personal, "reviewer").map((p) => p.id),
     waitWhenLimited: decision.waitWhenLimited,
+    // `whenLimited: "wait"`: a limit waits on the one provider, as `personalChainOf` says.
+    ...(accessPolicy(chain).whenLimited === "wait" ? { stayWhenLimited: true as const } : {}),
   });
   return { turnedAway: false, person, legacy: false };
 }

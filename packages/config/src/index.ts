@@ -70,6 +70,7 @@ export {
   personalModelFor,
   providerChain,
   resolveRoles,
+  roleProvider,
   type AuthMethod,
   type DeployConfig,
   type DeployConfigInput,

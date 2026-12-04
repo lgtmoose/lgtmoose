@@ -5,6 +5,7 @@ import {
   HARNESSES,
   ROLES,
   TIERS,
+  accessPolicy,
   chainFor,
   personalChainForRole,
   personalProviders,
@@ -102,15 +103,17 @@ export function personalConcurrency(
 
 /**
  * A person's batch chain before the access gate: every personal provider, in the order the
- * workflow tries them (`personalChainForRole` for the reviewer), and whether a limit on all of
- * them waits for a slot rather than moving on to the shared providers. Undefined with no
- * personal provider. The ids are those of every personal provider, as if the author stored a
- * credential for each: the broker finds which they did.
+ * workflow tries them (`personalChainForRole` for the reviewer), whether a limit on all of them
+ * waits for a slot rather than moving on to the shared providers, and whether a limit waits on
+ * the one that hit it (`whenLimited: "wait"`, `stayWhenLimited`) rather than trying the next.
+ * Undefined with no personal provider. The ids are every personal provider's, whatever the
+ * policy: which ones the author stored is the broker's to find out at run time, and one they
+ * didn't store is skipped, so "wait" uses the first one they have.
  */
 export function personalChainOf(
   config: ChainConfig,
   role: Role = "reviewer",
-): { providers: string[]; waitWhenLimited: boolean } | undefined {
+): { providers: string[]; waitWhenLimited: boolean; stayWhenLimited: boolean } | undefined {
   const personal = personalProviders(config);
   if (personal.length === 0) return undefined;
   const decision = chainFor(config, {
@@ -120,8 +123,9 @@ export function personalChainOf(
   });
   if (decision.kind !== "review" || decision.personal.length === 0) return undefined;
   return {
-    providers: personalChainForRole(config, decision.personal, role).map((p) => p.id),
+    providers: personalChainForRole(config, personal, role).map((p) => p.id),
     waitWhenLimited: decision.waitWhenLimited,
+    stayWhenLimited: accessPolicy(config).whenLimited === "wait",
   };
 }
 

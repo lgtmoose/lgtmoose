@@ -36,6 +36,7 @@ describe("the personal providers' environment variable", () => {
     expect(personalChainOf(read!)).toEqual({
       providers: ["claude", "codex"],
       waitWhenLimited: true,
+      stayWhenLimited: false,
     });
     expect(readChainConfig(undefined)).toBeUndefined();
     expect(() => readChainConfig('{"providers": 1}')).toThrow("LGTMOOSE_PERSONAL_PROVIDERS");
@@ -46,8 +47,27 @@ describe("the personal providers' environment variable", () => {
     expect(personalChainOf(readChainConfig(chainConfigEnv(legacy))!)).toEqual({
       providers: [LEGACY_PERSONAL_PROVIDER_ID],
       waitWhenLimited: false,
+      stayWhenLimited: false,
     });
     expect(personalChainOf(parseDeployConfig(base))).toBeUndefined();
+  });
+
+  it("lists every personal provider with whenLimited wait, and waits on the one that's limited", () => {
+    const config = parseDeployConfig({
+      ...base,
+      providers: [
+        ...base.providers,
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+      access: { whenLimited: "wait" },
+    });
+    // Not just the first: an author who stored only claude's must still get a task for it.
+    expect(personalChainOf(readChainConfig(chainConfigEnv(config))!)).toEqual({
+      providers: ["codex", "claude"],
+      waitWhenLimited: true,
+      stayWhenLimited: true,
+    });
   });
 
   it("runs a ChatGPT sign-in one task at a time, and others at 2 unless set", () => {

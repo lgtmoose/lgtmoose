@@ -433,10 +433,12 @@ describe("the access gate in the prepare step", () => {
     });
     const one = harness({ stored: ["codex", "claude"] });
     const waited = await prepare(one.deps, job(), EXECUTION, settings(wait));
+    // And a limit waits on that one (`stayWhenLimited`), as `personalChainOf` says.
     expect(waited.batches[0]?.person).toEqual({
       userId: AUTHOR_ID,
       providers: ["claude"],
       waitWhenLimited: true,
+      stayWhenLimited: true,
     });
   });
 

@@ -402,8 +402,11 @@ export class ReviewWorkflow extends Construct {
       String(PRESIGNER_SESSION.toSeconds()),
     );
 
+    // With only personal providers there's no shared chain: a batch runs on its author's own.
     const [first] = props.providers;
-    if (first === undefined) throw new Error("The review workflow needs at least one provider.");
+    if (first === undefined && props.personal === undefined) {
+      throw new Error("The review workflow needs at least one provider.");
+    }
     // Each provider in turn: an attempt, then (unless it's the last) a look at the batch's
     // output, and the next provider when this one hit a limit or an auth failure, couldn't take
     // the prompt, or left no usable output (`checkOutcome`). The last provider's outcome stands.
@@ -487,7 +490,7 @@ export class ReviewWorkflow extends Construct {
     // Every batch starts on the reviewer's provider, so at most as many run at once as its
     // credential allows (`credentialConcurrency`); the broker's leases also cap it across
     // reviews, and a batch waiting for a slot waits in its lease step, not in a sandbox task.
-    const concurrency = Math.min(props.maxConcurrency, first.credential?.limit ?? Infinity);
+    const concurrency = Math.min(props.maxConcurrency, first?.credential?.limit ?? Infinity);
     const batches = new MapState(this, "Batches", {
       itemsPath: "$.prepared.batches",
       maxConcurrency: concurrency,
@@ -590,40 +593,49 @@ export class ReviewWorkflow extends Construct {
     });
     const verifyProviders = props.verifierProviders ?? props.providers;
     const [verifyFirst] = verifyProviders;
-    if (verifyFirst === undefined) throw new Error("The verifier needs at least one provider.");
-    const verifyBatches = new MapState(this, "Verify", {
-      itemsPath: "$.verification.batches",
-      maxConcurrency: Math.min(props.maxConcurrency, verifyFirst.credential?.limit ?? Infinity),
-      itemSelector: {
-        runId: JsonPath.stringAt("$.prepared.runId"),
-        index: JsonPath.numberAt("$$.Map.Item.Value.index"),
-        // With `person` when the run waits on its author's credentials (`planVerification`):
-        // then it runs on their personal chain only, never on the shared providers.
-        ...(props.personal === undefined ? {} : { item: JsonPath.objectAt("$$.Map.Item.Value") }),
-      },
-      resultPath: JsonPath.DISCARD,
-    });
-    // No stagger: each verifier prompt is its own findings, not a shared prefix.
-    const verifyChain = providerChain(verifyProviders, "Verify");
-    verifyBatches.itemProcessor(
-      props.personal === undefined
-        ? verifyChain
-        : this.personalAttempt(
-            props,
-            props.personal.verifierProviders ?? props.personal.providers,
-            presignFunction,
-            verifyChain,
-            "Verify",
-          ),
-    );
-    verifyBatches.next(post);
-    const verifyOrPost = new Choice(this, "Verify?")
-      .when(Condition.booleanEquals("$.verification.run", true), verifyBatches)
-      .otherwise(post);
-    planVerification.next(verifyOrPost);
+    // The verifier runs on the shared providers, or, for a run that waits on its author
+    // (`planVerification` sets `person`), on their personal chain only (NIC-1239). With neither,
+    // the control task plans no verifier runs, and there's no Verify state. A personal-only
+    // deployment still verifies its strict runs on the author's own credentials.
+    let verifyBatches: MapState | undefined;
+    if (verifyFirst === undefined && props.personal === undefined) {
+      planVerification.next(post);
+    } else {
+      verifyBatches = new MapState(this, "Verify", {
+        itemsPath: "$.verification.batches",
+        maxConcurrency: Math.min(props.maxConcurrency, verifyFirst?.credential?.limit ?? Infinity),
+        itemSelector: {
+          runId: JsonPath.stringAt("$.prepared.runId"),
+          index: JsonPath.numberAt("$$.Map.Item.Value.index"),
+          // With `person` when the run waits on its author's credentials (`planVerification`):
+          // then it runs on their personal chain only, never on the shared providers.
+          ...(props.personal === undefined ? {} : { item: JsonPath.objectAt("$$.Map.Item.Value") }),
+        },
+        resultPath: JsonPath.DISCARD,
+      });
+      // No stagger: each verifier prompt is its own findings, not a shared prefix. With no shared
+      // verifier provider the chain is only `BatchFailedVerify`: no output.
+      const verifyChain = providerChain(verifyProviders, "Verify");
+      verifyBatches.itemProcessor(
+        props.personal === undefined
+          ? verifyChain
+          : this.personalAttempt(
+              props,
+              props.personal.verifierProviders ?? props.personal.providers,
+              presignFunction,
+              verifyChain,
+              "Verify",
+            ),
+      );
+      verifyBatches.next(post);
+      const verifyOrPost = new Choice(this, "Verify?")
+        .when(Condition.booleanEquals("$.verification.run", true), verifyBatches)
+        .otherwise(post);
+      planVerification.next(verifyOrPost);
+    }
 
     for (const step of [prepare, batches, planVerification, verifyBatches, post]) {
-      step.addCatch(onFailure, { errors: [Errors.ALL], resultPath: "$.error" });
+      step?.addCatch(onFailure, { errors: [Errors.ALL], resultPath: "$.error" });
     }
 
     /** The cross-file pass still goes here, between the verifier and post. */
@@ -785,9 +797,11 @@ export class ReviewWorkflow extends Construct {
    * attempt, its lease given back each time; one that never gets a slot within
    * `PERSON_LEASE_WAIT` is recorded as busy and goes on. When every one the author has was
    * limited or busy and prepare said to wait (`item.person.waitWhenLimited`), the batch waits
-   * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times. Such a batch
-   * never goes to the chain: once the rounds are spent, or none of the author's credentials could
-   * be used, it ends with no output (`PersonalExhausted`). Without the wait (the deprecated
+   * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times. With
+   * `item.person.stayWhenLimited` (`whenLimited: "wait"`), the first limited one ends the round,
+   * so the batch waits on the first credential the author has. Such a batch never goes to the
+   * chain: once the rounds are spent, or none of the author's credentials could be used, it ends
+   * with no output (`PersonalExhausted`). Without the wait (the deprecated
    * `personalCredentials.claude`, or `access.whenLimited: "shared"`) it goes to the chain.
    */
   private personalAttempt(
@@ -825,7 +839,7 @@ export class ReviewWorkflow extends Construct {
       Condition.isPresent("$.item.person.waitWhenLimited"),
       Condition.booleanEquals("$.item.person.waitWhenLimited", true),
     );
-    let onward: IChainable = new Choice(this, `PersonalWait${label}?`)
+    const waitChoice = new Choice(this, `PersonalWait${label}?`)
       .when(
         Condition.and(
           authorOnly,
@@ -836,6 +850,7 @@ export class ReviewWorkflow extends Construct {
       )
       .when(authorOnly, waitsOnAuthor)
       .otherwise(chain);
+    let onward: IChainable = waitChoice;
     for (let j = providers.length - 1; j >= 0; j -= 1) {
       onward = this.personalProviderAttempt(
         props,
@@ -844,6 +859,7 @@ export class ReviewWorkflow extends Construct {
         presignFunction,
         onward,
         label,
+        waitChoice,
       );
     }
     start.next(onward);
@@ -875,6 +891,7 @@ export class ReviewWorkflow extends Construct {
     presignFunction: NodejsFunction,
     onward: IChainable,
     label: string,
+    waitChoice: IChainable,
   ): IChainable {
     const fn = this.broker(props);
     // Upper case: no provider id can have it, so no fallback provider's state shares a name.
@@ -1008,7 +1025,15 @@ export class ReviewWorkflow extends Construct {
     lease.next(
       new Choice(this, `Token${suffix}?`)
         .when(Condition.isPresent("$.personLease.holder"), presign)
-        .when(Condition.booleanEquals("$.personLease.limited", true), limited)
+        // The broker always says `limited`; checked first anyway, so a reply without it can't
+        // fail the execution.
+        .when(
+          Condition.and(
+            Condition.isPresent("$.personLease.limited"),
+            Condition.booleanEquals("$.personLease.limited", true),
+          ),
+          limited,
+        )
         .otherwise(noToken),
     );
     presign.next(sandbox).next(releaseAfterTask);
@@ -1036,7 +1061,18 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ limited: true }),
       resultPath: "$.personLimited",
     });
-    markLimited.next(onward);
+    // `whenLimited: "wait"` (`item.person.stayWhenLimited`): wait on this one, not the next.
+    markLimited.next(
+      new Choice(this, `Stay${suffix}?`)
+        .when(
+          Condition.and(
+            Condition.isPresent("$.item.person.stayWhenLimited"),
+            Condition.booleanEquals("$.item.person.stayWhenLimited", true),
+          ),
+          waitChoice,
+        )
+        .otherwise(onward),
+    );
     // Every slot stayed busy: recorded, then on.
     const busy = invoke(
       `Busy${suffix}`,
