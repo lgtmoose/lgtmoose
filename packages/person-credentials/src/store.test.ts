@@ -456,7 +456,7 @@ describe("when a token was first stored (NIC-1231)", () => {
     );
   });
 
-  it("leaves the first date alone when it can't read it before retagging", async () => {
+  it("refuses a store whose tags it can't read, changing nothing", async () => {
     const sm = modelSecretsManager();
     const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
     await store.store(42, "dev", CLAUDE, TOKEN);
@@ -472,13 +472,16 @@ describe("when a token was first stored (NIC-1231)", () => {
       },
       { warn: () => undefined },
     );
-    expect(await blind.store(42, "renamed", CLAUDE, TOKEN)).toEqual({
-      outcome: "updated",
-      dateTagged: false,
-    });
-    // Untouched, though the login was retagged.
+    // Without the method stored now, a new one tagged first couldn't be put back if the value
+    // didn't land: refused before anything changes.
+    const versions = sm.secret.versions.size;
+    await expect(blind.store(42, "renamed", CLAUDE, `${TOKEN}-new`)).rejects.toThrow(
+      "TimeoutError",
+    );
+    expect(sm.secret.versions.size).toBe(versions);
+    expect(sm.secret.value).toBe(TOKEN);
     expect(sm.secret.tags.get("lgtmoose:first-stored")).toBe(before);
-    expect(sm.secret.tags.get("lgtmoose:login")).toBe("renamed");
+    expect(sm.secret.tags.get("lgtmoose:login")).toBe("dev");
     // Storing it again, with its tags readable, keeps the first date.
     await store.store(42, "renamed", CLAUDE, TOKEN);
     expect(sm.secret.tags.get("lgtmoose:first-stored")?.split("/")[1]).toBe(before?.split("/")[1]);
@@ -912,9 +915,15 @@ describe("a restore that times out everywhere, against its deadline", () => {
         if (name === "CreateSecretCommand") {
           return Promise.reject(named("InvalidRequestException", "marked for deletion"));
         }
-        // Restoring and tagging work: what follows them is under test.
+        // Restoring, tagging and the first look at the tags work: what follows is under test.
         if (name === "RestoreSecretCommand" || name === "TagResourceCommand") {
           return Promise.resolve({});
+        }
+        if (
+          name === "DescribeSecretCommand" &&
+          !sent.slice(0, -1).some((s) => s.command === name)
+        ) {
+          return Promise.resolve({ Tags: [] });
         }
         return new Promise(() => undefined);
       },

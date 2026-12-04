@@ -64,8 +64,8 @@ export interface PersonCredentialStore {
    * compose secrets directory, `runnerCannotRead` lists the paths the runner (uid
    * `COMPOSE_RUNNER_UID`) can't read yet, when they couldn't be given to it: until they are
    * `chown`ed, reviews don't use the token. `tagged: false`: its tags weren't updated (the
-   * login, and when it was first stored). `dateTagged: false`: only that date wasn't (it
-   * couldn't be read first), so its expiry counts from now. `firstStoredAt`: the same token was
+   * login, and when it was first stored). `dateTagged: false`: only that date wasn't, so
+   * its expiry counts from now (no store returns it now: one that can't read the tags fails). `firstStoredAt`: the same token was
    * stored again, and kept this earlier date as when it was first stored.
    */
   store(
@@ -551,24 +551,19 @@ export function secretsManagerPersonStore(
       ) {
         throw new PersonStoreNoTimeError();
       }
-      let existing: { Key?: string | undefined; Value?: string | undefined }[] | undefined;
-      try {
-        existing = (await sender.send(new DescribeSecretCommand({ SecretId: name }))).Tags ?? [];
-      } catch {
-        // Unread: the method is tagged before the value all the same.
-        existing = undefined;
-      }
-      const previousAuth = existing?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value;
+      // Unreadable, the store is refused, nothing changed: without the method stored now, a
+      // new one tagged first couldn't be put back if the value then didn't land.
+      const existing =
+        (await sender.send(new DescribeSecretCommand({ SecretId: name }))).Tags ?? [];
+      const previousAuth = existing.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value;
       const retag = previousAuth !== credential.auth;
-      // Undefined when the existing tags couldn't be read: then `firstStored` isn't written, since
-      // a date written now could overwrite the same token's first one.
-      let firstStoredAt: Date | undefined = existing === undefined ? undefined : new Date();
+      let firstStoredAt = new Date();
       // The same token's earlier first date, when one was found and kept.
       let kept: Date | undefined;
       // A tag with another fingerprint is another token's (or, written before fingerprints were
       // keyed per secret, unreadable as this one's): this token starts its date now.
       const earlier = parsePersonFirstStored(
-        existing?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
+        existing.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
       );
       if (earlier?.fingerprint === fingerprint) {
         firstStoredAt = earlier.at;
@@ -661,17 +656,12 @@ export function secretsManagerPersonStore(
         await sender.send(
           new TagResourceCommand({
             SecretId: name,
-            Tags:
-              firstStoredAt === undefined
-                ? personCredentialTags(userId, checkedLogin, credential)
-                : tagsWith(firstStoredAt),
+            Tags: tagsWith(firstStoredAt),
           }),
         );
       } catch {
         return { outcome, tagged: false };
       }
-      // The login is tagged, but not the date: it falls back to this version's until a retry.
-      if (firstStoredAt === undefined) return { outcome, dateTagged: false };
       // Only once the tag holding it was written.
       return kept === undefined ? { outcome } : { outcome, firstStoredAt: kept };
     },
