@@ -526,6 +526,15 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(stay.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).not.toContain("opus");
     expect(slept).toContain(PERSON_LIMITED_WAIT_MS);
 
+    // Both stored, the first gives no usable output (not a limit): on to the shared providers,
+    // never the second personal one.
+    const unusable = await personSetup(true, () => ({}), { second: true, person });
+    await unusable.run();
+    const models = unusable.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL);
+    expect(models[0]).toBe("sonnet");
+    expect(models).not.toContain("opus");
+    expect(unusable.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toContain("codex");
+
     // next-personal: the second is tried after the first's limit.
     const next = await personSetup(true, limitedFirst, {
       second: true,

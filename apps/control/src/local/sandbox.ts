@@ -467,9 +467,12 @@ async function personalChain(
       if (!names.has(provider.id)) continue;
       const result = await personAttempt(deps, broker, personal, provider, position, batch);
       if (result === "done") return "done";
+      // `whenLimited: "wait"`: only the first credential the author has is used. Any other
+      // fallback from it goes to the shared providers, never the next personal one.
+      if (result === "fell back" && batch.person.stayWhenLimited === true) return "fall back";
       if (result === "limited") {
         ran = true;
-        // `whenLimited: "wait"`: wait on this one, not the next.
+        // Wait on this one, not the next.
         if (batch.person.stayWhenLimited === true) break;
       }
     }
@@ -491,7 +494,8 @@ async function personalChain(
  * into the batch's handoff (or says there's none), the container reads and deletes it, and
  * release says whether to move on. A slot that stays busy past `leaseWaitMs` is recorded and
  * counts as limited. A container that fails moves on too (its lease is given back first).
- * `none`: the author stored nothing usable for it; `limited`: it was tried, and moved on.
+ * `none`: the author stored nothing usable for it; `limited`: it hit a limit or stayed busy;
+ * `fell back`: it was used and moved on for another reason (no usable output, a failed task).
  */
 async function personAttempt(
   deps: DockerBatchDeps,
@@ -500,7 +504,7 @@ async function personAttempt(
   provider: SandboxProvider,
   position: number,
   batch: { runId: string; index: number; executionArn: string; person: { userId: number } },
-): Promise<"done" | "limited" | "none"> {
+): Promise<"done" | "limited" | "fell back" | "none"> {
   const ref = {
     userId: batch.person.userId,
     providerId: provider.id,
@@ -557,13 +561,13 @@ async function personAttempt(
       output,
     );
     if (!fallback) return "done";
-    return limited ? "limited" : "none";
+    return limited ? "limited" : "fell back";
   } catch (error) {
     deps.log("personal credential lease not given back", {
       ...ref,
       error: error instanceof Error ? error.message : String(error),
     });
-    // Unknown: the next credential reviews it rather than leave the batch without one.
-    return "none";
+    // Unknown: another credential reviews it rather than leave the batch without one.
+    return "fell back";
   }
 }

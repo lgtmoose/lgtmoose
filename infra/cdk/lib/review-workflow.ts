@@ -813,6 +813,7 @@ export class ReviewWorkflow extends Construct {
         presignFunction,
         onward,
         waitChoice,
+        chain,
       );
     }
     start.next(onward);
@@ -844,6 +845,7 @@ export class ReviewWorkflow extends Construct {
     presignFunction: NodejsFunction,
     onward: IChainable,
     waitChoice: IChainable,
+    chain: IChainable,
   ): IChainable {
     const fn = this.broker(props);
     // Upper case: no provider id can have it, so no fallback provider's state shares a name.
@@ -970,9 +972,21 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ fallback: true, limited: true }),
       resultPath: "$.personOutcome",
     });
+    // Whether the author's credential was handed to a task this attempt (`whenLimited: "wait"`
+    // uses only the first they have).
+    const unused = new Pass(this, `Unused${suffix}`, {
+      result: Result.fromObject({ used: false }),
+      resultPath: "$.personUsed",
+    });
+    unused.next(lease);
+    const used = new Pass(this, `Used${suffix}`, {
+      result: Result.fromObject({ used: true }),
+      resultPath: "$.personUsed",
+    });
+    used.next(presign);
     lease.next(
       new Choice(this, `Token${suffix}?`)
-        .when(Condition.isPresent("$.personLease.holder"), presign)
+        .when(Condition.isPresent("$.personLease.holder"), used)
         // The broker always says `limited`; checked first anyway, so a reply without it can't
         // fail the execution.
         .when(
@@ -987,14 +1001,16 @@ export class ReviewWorkflow extends Construct {
     presign.next(sandbox).next(releaseAfterTask);
 
     const attempt = new Parallel(this, `Attempt${suffix}`, {
-      // Every outcome says both (`releasePersonLease`, and the passes above).
+      // Every outcome says both (`releasePersonLease`, and the passes above), and every branch
+      // sets `personUsed`.
       resultSelector: {
         "fallback.$": "$[0].personOutcome.fallback",
         "limited.$": "$[0].personOutcome.limited",
+        "used.$": "$[0].personUsed.used",
       },
       resultPath: "$.personal",
     });
-    attempt.branch(lease);
+    attempt.branch(unused);
     // No retry for a busy credential: it waited in its lease step already.
     attempt.addRetry({ errors: [CREDENTIAL_BUSY], maxAttempts: 0 });
     attempt.addRetry({
@@ -1030,8 +1046,17 @@ export class ReviewWorkflow extends Construct {
     busy.addCatch(markLimited, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
     busy.next(markLimited);
     attempt.addCatch(busy, { errors: [CREDENTIAL_BUSY], resultPath: "$.error" });
+    // `whenLimited: "wait"`: a fallback from the credential that was used, other than a limit,
+    // goes to the shared chain, never the next personal provider.
+    const staying = Condition.and(
+      Condition.isPresent("$.item.person.stayWhenLimited"),
+      Condition.booleanEquals("$.item.person.stayWhenLimited", true),
+    );
     // Anything else that failed for good: on (its release recorded why).
-    attempt.addCatch(onward, { errors: [Errors.ALL], resultPath: "$.error" });
+    attempt.addCatch(new Choice(this, `Failed${suffix}?`).when(staying, chain).otherwise(onward), {
+      errors: [Errors.ALL],
+      resultPath: "$.error",
+    });
     attempt.next(
       new Choice(this, `FallBack${suffix}?`)
         .when(
@@ -1040,6 +1065,14 @@ export class ReviewWorkflow extends Construct {
             Condition.booleanEquals("$.personal.limited", true),
           ),
           markLimited,
+        )
+        .when(
+          Condition.and(
+            Condition.booleanEquals("$.personal.fallback", true),
+            Condition.booleanEquals("$.personal.used", true),
+            staying,
+          ),
+          chain,
         )
         .when(Condition.booleanEquals("$.personal.fallback", true), onward)
         .otherwise(new Succeed(this, `BatchDone${suffix}`)),

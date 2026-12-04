@@ -199,6 +199,8 @@ describe("personal Claude tokens on", () => {
     expect(items["FallBack-Person-claude-personal?"]).toMatchObject({
       Choices: [
         { Next: "MarkLimited-Person-claude-personal" },
+        // `whenLimited: "wait"`: the credential that was used falls back to the chain.
+        { Next: "Attempt" },
         { Variable: "$.personal.fallback", BooleanEquals: true, Next: "PersonalWait?" },
       ],
       Default: "BatchDone-Person-claude-personal",
@@ -214,8 +216,12 @@ describe("personal Claude tokens on", () => {
       items["Attempt-Person-claude-personal"]?.Catch?.map((c) => [c.ErrorEquals, c.Next]),
     ).toEqual([
       [["Lgtmoose.CredentialBusy"], "Busy-Person-claude-personal"],
-      [["States.ALL"], "PersonalWait?"],
+      [["States.ALL"], "Failed-Person-claude-personal?"],
     ]);
+    expect(items["Failed-Person-claude-personal?"]).toMatchObject({
+      Choices: [{ Next: "Attempt" }],
+      Default: "PersonalWait?",
+    });
     expect(items["Busy-Person-claude-personal"]?.Next).toBe("MarkLimited-Person-claude-personal");
     expect(items["MarkLimited-Person-claude-personal"]?.Next).toBe("Stay-Person-claude-personal?");
     expect(items["Stay-Person-claude-personal?"]).toMatchObject({
@@ -449,7 +455,7 @@ describe("personal providers (NIC-1230)", () => {
       expect(next({ none: "none stored", limited: false })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "none stored" })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "cooling down", limited: true })).toBe(`Limited-Person-${id}`);
-      expect(next({ slot: 0, holder: "h" })).toBe(`Presign-Person-${id}`);
+      expect(next({ slot: 0, holder: "h" })).toBe(`Used-Person-${id}`);
     }
   });
 
@@ -530,6 +536,39 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     expect(items["Attempt-Person-codex"]).toBeDefined();
     expect(items["Attempt-Person-claude"]).toBeDefined();
+  });
+
+  it("sends any other fallback of the credential that was used to the shared chain, never the next", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    const branch = items["Attempt-Person-codex"]?.Branches?.[0]?.States ?? {};
+    // Every branch says whether the credential was handed over.
+    expect(items["Attempt-Person-codex"]?.Branches?.[0]?.StartAt).toBe("Unused-Person-codex");
+    expect(branch["Used-Person-codex"]?.Next).toBe("Presign-Person-codex");
+    expect(items["Attempt-Person-codex"]?.ResultSelector).toMatchObject({
+      "used.$": "$[0].personUsed.used",
+    });
+    const fallBack = items["FallBack-Person-codex?"]?.Choices as Record<string, unknown>[];
+    expect(fallBack[1]).toEqual({
+      And: [
+        { Variable: "$.personal.fallback", BooleanEquals: true },
+        { Variable: "$.personal.used", BooleanEquals: true },
+        {
+          And: [
+            { Variable: "$.item.person.stayWhenLimited", IsPresent: true },
+            { Variable: "$.item.person.stayWhenLimited", BooleanEquals: true },
+          ],
+        },
+      ],
+      Next: "Attempt",
+    });
+    // Not used (none stored): on to the next personal provider.
+    expect(items["FallBack-Person-codex?"]).toMatchObject({
+      Choices: [{}, {}, { Next: "Listed-Person-claude" }],
+    });
+    expect(items["Failed-Person-codex?"]).toMatchObject({
+      Choices: [{ Next: "Attempt" }],
+      Default: "Listed-Person-claude",
+    });
   });
 
   it("waits on a limited one when prepare says to stay, else tries the next", () => {
