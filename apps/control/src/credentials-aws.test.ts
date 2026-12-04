@@ -67,6 +67,16 @@ describe("secretsManagerCredentials", () => {
     expect(await describe("old")).not.toHaveProperty("firstStoredAt");
   });
 
+  it("says when anything about the secret last changed, its tags included", async () => {
+    const changed = new Date("2026-02-03T00:00:00Z");
+    const c = client<SecretsManagerClient>((command) =>
+      command.constructor.name === "DescribeSecretCommand"
+        ? { VersionIdsToStages: { cur: ["AWSCURRENT"] }, LastChangedDate: changed }
+        : { Versions: [] },
+    );
+    expect(await secretsManagerCredentials(c).describe("s")).toMatchObject({ changedAt: changed });
+  });
+
   it("tells a missing secret and one scheduled for deletion", async () => {
     const missing = client<SecretsManagerClient>(() => {
       throw named("ResourceNotFoundException");

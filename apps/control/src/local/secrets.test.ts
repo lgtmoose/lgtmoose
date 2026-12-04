@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LEGACY_PERSONAL_PROVIDER_ID, SECRET_NAMES } from "@lgtmoose/config";
@@ -56,6 +56,13 @@ describe("a personal provider's auth method under docker compose (NIC-1230)", ()
       exists: true,
       auth: "api-key",
     });
+    // The method's file is written first: whichever changed last is the change's time.
+    const file = join(person, "lgtmoose__person__43__codex");
+    const later = new Date(Date.now() + 60_000);
+    await utimes(`${file}.auth`, later, later);
+    expect(
+      (await secrets.describe(SECRET_NAMES.personProvider(43, "codex"))).changedAt?.getTime(),
+    ).toBe(later.getTime());
     // A provider's own secret has no auth file to read.
     expect(await secrets.describe(SECRET_NAMES.provider("claude"))).not.toHaveProperty("auth");
   });

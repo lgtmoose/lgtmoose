@@ -99,6 +99,11 @@ export interface CredentialSecrets {
     firstStoredAt?: Date | undefined;
     /** A person's credential only: the auth method it was stored as (its `auth` tag). */
     auth?: string | undefined;
+    /**
+     * When anything about it last changed, its tags included: a store writes the method's tag
+     * before the value, so a value that doesn't match its method this soon is a change under way.
+     */
+    changedAt?: Date | undefined;
   }>;
   /** The current value. Only read to check a refresh is for the same account. */
   read(secretId: string): Promise<string>;
@@ -885,6 +890,12 @@ async function describePersonSecret(
   return { secretId: legacy, state: { ...old, auth: "oauth-token" } };
 }
 
+/**
+ * How long after a person's credential changed a value that doesn't match its method is taken
+ * for a store under way (method first, then value), rather than flagged as wrong.
+ */
+export const METHOD_CHANGE_GRACE_MS = 5 * 60_000;
+
 /** `claude setup-token` tokens' expiry warning applies to these only. */
 const isClaudeOauth = (provider: PersonalProvider, auth: string) =>
   provider.harness === "claude-code" && auth === "oauth-token";
@@ -1022,6 +1033,12 @@ export async function acquirePersonLease(
   // A removal's tombstone (restored by a store that then failed): none, and nothing wrong.
   if (isPersonTokenTombstone(value)) return giveBack("none stored (removed)", false);
   if (checkPersonCredential(provider.harness, auth as AuthMethod, value) !== true) {
+    // A store changes the method's tag, then the value: caught between the two, the value is
+    // the old method's. Skipped for this batch, and not flagged, while the change is that recent.
+    const changed = state.changedAt ?? state.currentSince;
+    if (changed !== undefined && deps.now() - changed.getTime() < METHOD_CHANGE_GRACE_MS) {
+      return giveBack(`not a ${auth} credential, but changed just now`);
+    }
     personal.problem(
       userId,
       providerId,

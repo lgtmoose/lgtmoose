@@ -10,6 +10,7 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   CredentialBusyError,
+  METHOD_CHANGE_GRACE_MS,
   acquirePersonLease,
   followsAttempt,
   personLeaseKey,
@@ -30,7 +31,10 @@ const AUTH_JSON = (access: string, account = "acct-1") =>
   JSON.stringify({ tokens: { access_token: access, refresh_token: "r", account_id: account } });
 
 function setup(
-  secrets: Record<string, { value: string; auth?: string; version?: string; deleting?: boolean }>,
+  secrets: Record<
+    string,
+    { value: string; auth?: string; version?: string; deleting?: boolean; changedAt?: Date }
+  >,
 ) {
   const objects = new Map<string, { text: string; etag: string }>();
   let n = 0;
@@ -72,6 +76,7 @@ function setup(
             currentVersion: secret.version ?? "v1",
             currentSince: new Date(1000),
             ...(secret.auth === undefined ? {} : { auth: secret.auth }),
+            ...(secret.changedAt === undefined ? {} : { changedAt: secret.changedAt }),
           };
     },
     async read(secretId) {
@@ -169,6 +174,34 @@ describe("a person's credential per personal provider", () => {
     expect([...s.objects.keys()].some((key) => key.startsWith("credentials/handoffs/"))).toBe(
       false,
     );
+  });
+
+  it("skips a value that doesn't match its method without flagging it, while a change is recent", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    // Stored as an API key, but the value is still the sign-in: the method's tag is written
+    // first, then the value.
+    const changing = setup({
+      [name]: {
+        value: AUTH_JSON("SECRET-A"),
+        auth: "api-key",
+        changedAt: new Date(2_000_000 - 60_000),
+      },
+    });
+    expect(await acquire(changing.deps, "codex")).toMatchObject({ stored: true });
+    expect(changing.problems).toEqual([]);
+    expect(
+      [...changing.objects.keys()].some((key) => key.startsWith("credentials/handoffs/")),
+    ).toBe(false);
+    // Long after a change, it's flagged.
+    const settled = setup({
+      [name]: {
+        value: AUTH_JSON("SECRET-A"),
+        auth: "api-key",
+        changedAt: new Date(2_000_000 - METHOD_CHANGE_GRACE_MS),
+      },
+    });
+    await acquire(settled.deps, "codex");
+    expect(settled.problems).toMatchObject([{ userId: USER, providerId: "codex" }]);
   });
 
   it("refuses an auth method the provider doesn't take, and flags it for that provider", async () => {

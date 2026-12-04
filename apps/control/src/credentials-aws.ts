@@ -67,6 +67,8 @@ export function secretsManagerCredentials(client: SecretsManagerClient): Credent
         currentSince,
         ...(firstStoredAt === undefined ? {} : { firstStoredAt }),
         ...(auth === undefined ? {} : { auth }),
+        // Any change, its tags included.
+        ...(secret.LastChangedDate === undefined ? {} : { changedAt: secret.LastChangedDate }),
       };
     },
     async read(secretId) {
