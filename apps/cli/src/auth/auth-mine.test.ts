@@ -540,5 +540,10 @@ describe("--mine for personal providers", () => {
     expect(h.providers).toEqual(["grok", "codex-mine", "grok", "claude-mine"]);
     // Nothing stored for an id that isn't a personal provider.
     expect((await h.go(["remove", "--mine", "--yes", "--id", "other"])).exitCode).toBe(1);
+    // One that can't be a provider id at all is refused as the flags are read, not as a raw error.
+    const bad = await h.go(["remove", "--mine", "--yes", "--id", "Not_An_Id"]);
+    expect(bad.exitCode).not.toBe(0);
+    expect(bad.stderr).toContain('"Not_An_Id" isn\'t a provider id: lowercase letters');
+    expect(bad.stderr).not.toContain("not a provider id");
   });
 });
