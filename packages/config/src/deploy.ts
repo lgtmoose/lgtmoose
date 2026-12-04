@@ -51,6 +51,13 @@ export function isPlanCredential(provider: { harness: Harness; auth: AuthMethod 
 /** What a provider `id` may look like. Also the last part of its secret's name. */
 export const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
+/**
+ * The id of the personal Claude provider the deprecated `personalCredentials: { claude: true }`
+ * stands for. Its people's tokens are still read from the old `lgtmoose/person/<user id>` until
+ * `lgtmoose migrate person-secrets` copies them to `lgtmoose/person/<user id>/<this id>`.
+ */
+export const LEGACY_PERSONAL_PROVIDER_ID = "claude-personal";
+
 export const ROLES = [
   "reviewer",
   "crossFile",
@@ -225,6 +232,17 @@ const providerSchema = z
         path: ["concurrency"],
         message:
           "a ChatGPT sign-in runs one task at a time: a refresh rotates its tokens, so another task's copy would stop working",
+      });
+    }
+    // Its people's old Claude tokens are read for this id: only a Claude token provider may use it.
+    if (
+      provider.id === LEGACY_PERSONAL_PROVIDER_ID &&
+      (provider.harness !== "claude-code" || methods.some((method) => method !== "oauth-token"))
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["id"],
+        message: `"${LEGACY_PERSONAL_PROVIDER_ID}" is kept for a claude-code provider with auth "oauth-token": its people's old Claude tokens are read for it`,
       });
     }
     const allowed: readonly string[] = HARNESS_AUTH[provider.harness];
@@ -942,13 +960,6 @@ export function parseDeployConfig(input: unknown, source = "lgtmoose.config.ts")
 export function sharedProviders(config: Pick<DeployConfig, "providers">): ProviderConfig[] {
   return config.providers.filter((provider) => provider.credentials !== "personal");
 }
-
-/**
- * The id of the personal Claude provider the deprecated `personalCredentials: { claude: true }`
- * stands for. Its people's tokens are still read from the old `lgtmoose/person/<user id>` until
- * `lgtmoose migrate person-secrets` copies them to `lgtmoose/person/<user id>/<this id>`.
- */
-export const LEGACY_PERSONAL_PROVIDER_ID = "claude-personal";
 
 /**
  * Providers each PR author brings their own credential for (`credentials: "personal"`), in config

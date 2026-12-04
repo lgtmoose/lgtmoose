@@ -69,6 +69,29 @@ describe("parseDeployConfig", () => {
     ).toEqual([expect.objectContaining({ path: "providers[0].thinkingTokens.fast" })]);
   });
 
+  it("keeps the legacy personal provider id for a Claude token provider", () => {
+    const bedrock = { id: "bedrock", harness: "claude-code", auth: "bedrock" } as const;
+    const listed = (provider: object) => ({
+      ...minimal,
+      providers: [
+        bedrock,
+        { id: LEGACY_PERSONAL_PROVIDER_ID, credentials: "personal", ...provider },
+      ],
+    });
+    expect(
+      parseDeployConfig(listed({ harness: "claude-code", auth: "oauth-token" })).providers[1],
+    ).toMatchObject({ id: LEGACY_PERSONAL_PROVIDER_ID });
+    for (const provider of [
+      { harness: "codex", auth: "chatgpt-login" },
+      { harness: "claude-code", auth: "api-key" },
+      { harness: "claude-code", auth: ["oauth-token", "api-key"] },
+    ]) {
+      expect(issuesOf(listed(provider))).toEqual([
+        expect.objectContaining({ path: "providers[1].id" }),
+      ]);
+    }
+  });
+
   it("fills defaults for a minimal config", () => {
     expect(parseDeployConfig(minimal)).toEqual({
       region: "us-east-1",
