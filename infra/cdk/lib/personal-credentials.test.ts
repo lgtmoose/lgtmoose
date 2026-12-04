@@ -448,6 +448,12 @@ describe("personal providers (NIC-1230)", () => {
     const data = JSON.stringify(Template.fromStack(s.stacks.data).toJSON());
     expect(data).not.toContain("lgtmoose/provider/codex");
   });
+
+  it("has the dashboard store a token for the personal Claude provider", () => {
+    const dashboard = JSON.stringify(Template.fromStack(s.stacks.dashboard!).toJSON());
+    expect(dashboard).toContain('"LGTMOOSE_PERSONAL_TOKEN_PROVIDER":"claude"');
+    expect(dashboard).toContain('"LGTMOOSE_PERSONAL_CREDENTIALS":"true"');
+  });
 });
 
 describe("personal Claude tokens off (the default)", () => {

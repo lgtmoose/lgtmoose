@@ -1,4 +1,4 @@
-import { SECRET_NAMES } from "@lgtmoose/config";
+import { SECRET_NAMES, dashboardTokenProvider } from "@lgtmoose/config";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
@@ -73,10 +73,15 @@ async function main(): Promise<void> {
     settings === undefined
       ? process.env.LGTMOOSE_SHADOW?.trim() !== "false"
       : settings.config.shadow;
+  // The personal provider whose Claude token the page shows (`dashboardTokenProvider`).
+  const tokenProvider =
+    settings === undefined
+      ? process.env.LGTMOOSE_PERSONAL_TOKEN_PROVIDER?.trim() || undefined
+      : dashboardTokenProvider(settings.config);
   const personalCredentials =
     settings === undefined
       ? process.env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true"
-      : settings.config.personalCredentials.claude;
+      : tokenProvider !== undefined;
   const key = await signingKey(secretsDir);
 
   const databaseUrl = required("DATABASE_URL");
@@ -95,9 +100,12 @@ async function main(): Promise<void> {
     // people's tokens under compose: a file it could write is one it could read, which the
     // internet-facing service mustn't. People store theirs with the CLI on the host instead.
     contributors: {
-      store: drizzleContributorStore(db),
+      store: drizzleContributorStore(db, tokenProvider),
       credentials: undefined,
       enabled: personalCredentials,
+      ...(tokenProvider === undefined
+        ? {}
+        : { provider: { providerId: tokenProvider, harness: "claude-code", auth: "oauth-token" } }),
     },
     feedbackReport: viewFeedbackReport(pool),
     github: githubDashboard({ timeoutMs: 8000 }),

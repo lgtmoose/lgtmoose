@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { LEGACY_PERSONAL_PROVIDER_ID, parseDeployConfig } from "./deploy.js";
 import {
   chainConfigEnv,
+  dashboardTokenProvider,
   personalChainOf,
   personalConcurrency,
   readChainConfig,
@@ -55,5 +56,26 @@ describe("the personal providers' environment variable", () => {
     expect(personalConcurrency({ concurrency: 3 }, "chatgpt-login")).toBe(1);
     expect(personalConcurrency({}, "api-key")).toBe(2);
     expect(personalConcurrency({ concurrency: 4 }, "oauth-token")).toBe(4);
+  });
+
+  it("gives the dashboard the first personal Claude provider that takes an OAuth token", () => {
+    expect(dashboardTokenProvider(parseDeployConfig(base))).toBeUndefined();
+    const legacy = parseDeployConfig({ ...base, personalCredentials: { claude: true } });
+    expect(dashboardTokenProvider(legacy)).toBe(LEGACY_PERSONAL_PROVIDER_ID);
+    const listed = parseDeployConfig({
+      ...base,
+      providers: [
+        ...base.providers,
+        { id: "codex", harness: "codex", credentials: "personal", auth: "chatgpt-login" },
+        { id: "key", harness: "claude-code", credentials: "personal", auth: "api-key" },
+        {
+          id: "mine",
+          harness: "claude-code",
+          credentials: "personal",
+          auth: ["api-key", "oauth-token"],
+        },
+      ],
+    });
+    expect(dashboardTokenProvider(listed)).toBe("mine");
   });
 });

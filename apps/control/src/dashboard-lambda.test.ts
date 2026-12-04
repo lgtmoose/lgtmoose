@@ -11,6 +11,7 @@ import {
   PERSON_SECRETS_CONNECT_MS,
   lambdaHandler,
   personSecretsClient,
+  readDashboardEnv,
 } from "./dashboard-lambda.js";
 import type { DashboardSession } from "./dashboard-store.js";
 
@@ -18,6 +19,29 @@ import type { DashboardSession } from "./dashboard-store.js";
 
 const ORIGIN = "https://d123.cloudfront.net";
 const TOKEN = `sk-ant-oat01-${"A".repeat(60)}`;
+
+describe("the dashboard's environment", () => {
+  const env = {
+    DATABASE_SECRET_ARN: "arn:db",
+    DATABASE_NAME: "lgtmoose",
+    OAUTH_SECRET_ID: "oauth",
+    SIGNING_KEY_SECRET_ARN: "arn:key",
+    ORIGIN_PARAMETER_NAME: "/origin",
+    ARTIFACT_BUCKET: "bucket",
+    ALLOWED_ORGS: "acme",
+  };
+
+  it("reads the personal provider whose token the page stores, when there is one", () => {
+    expect(readDashboardEnv(env)).not.toHaveProperty("personalTokenProvider");
+    expect(
+      readDashboardEnv({
+        ...env,
+        LGTMOOSE_PERSONAL_CREDENTIALS: "true",
+        LGTMOOSE_PERSONAL_TOKEN_PROVIDER: " claude ",
+      }),
+    ).toMatchObject({ personalCredentials: true, personalTokenProvider: "claude" });
+  });
+});
 
 describe("the person-token client", () => {
   it("sets only the connection timeout the SDK enforces, and no request timeout it would only warn about", async () => {

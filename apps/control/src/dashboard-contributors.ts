@@ -2,7 +2,7 @@ import {
   CLI_COMMAND,
   LEGACY_PERSONAL_PROVIDER_ID,
   isClaudeOauthToken,
-  personCooldownKey,
+  personChainCooldownKey,
 } from "@lgtmoose/config";
 import { providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
 import {
@@ -174,7 +174,15 @@ function reasonCode(value: unknown): string | undefined {
   return typeof value === "string" && /^[a-z][a-z_-]{0,39}$/.test(value) ? value : undefined;
 }
 
-export function drizzleContributorStore(db: Db): ContributorStore {
+/**
+ * The Contributors page's database reads. `providerId` is the personal provider whose cooldown
+ * a person's row shows (`personChainCooldownKey`): the personal Claude provider by default.
+ */
+export function drizzleContributorStore(
+  db: Db,
+  providerId: string = LEGACY_PERSONAL_PROVIDER_ID,
+): ContributorStore {
+  const cooldownKey = (userId: number) => personChainCooldownKey(userId, providerId);
   return {
     async contributors(repos, limit) {
       if (repos.length === 0) return [];
@@ -287,7 +295,7 @@ export function drizzleContributorStore(db: Db): ContributorStore {
                   ),
                 ),
               );
-      const keys = userIds.map(personCooldownKey);
+      const keys = userIds.map(cooldownKey);
       const cooldowns =
         repos !== undefined
           ? []
@@ -302,7 +310,7 @@ export function drizzleContributorStore(db: Db): ContributorStore {
         const runRows = rows.filter(
           (row) => toId(row.userId) === userId && row.runId === run?.runId,
         );
-        const cooldown = cooldowns.find((entry) => entry.providerId === personCooldownKey(userId));
+        const cooldown = cooldowns.find((entry) => entry.providerId === cooldownKey(userId));
         if (runRows.length === 0 && cooldown === undefined) continue;
         use.set(userId, {
           ...(runRows.length === 0

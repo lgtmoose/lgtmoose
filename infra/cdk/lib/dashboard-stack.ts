@@ -104,10 +104,11 @@ export interface DashboardStackProps extends StackProps {
    */
   shadow?: boolean;
   /**
-   * Whether reviews use people's own credentials (any personal provider, NIC-1230). The
-   * Contributors page says whose credential each person's reviews run on. Defaults to off.
+   * The personal provider whose Claude token the Contributors page shows and stores
+   * (`dashboardTokenProvider`, NIC-1230): the page says whose credential each person's reviews
+   * run on. Left out: personal tokens off.
    */
-  personalCredentials?: boolean;
+  personalTokenProvider?: string;
 }
 
 /**
@@ -160,7 +161,10 @@ export class DashboardStack extends Stack {
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
         LGTMOOSE_SHADOW: String(props.shadow ?? true),
         // The Contributors page (NIC-1231): whether stored tokens are used.
-        LGTMOOSE_PERSONAL_CREDENTIALS: String(props.personalCredentials ?? false),
+        LGTMOOSE_PERSONAL_CREDENTIALS: String(props.personalTokenProvider !== undefined),
+        ...(props.personalTokenProvider === undefined
+          ? {}
+          : { LGTMOOSE_PERSONAL_TOKEN_PROVIDER: props.personalTokenProvider }),
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
       },
       bundling: { externalModules: ["pg-native"] },
