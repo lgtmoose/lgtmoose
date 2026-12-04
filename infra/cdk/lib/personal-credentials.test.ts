@@ -376,20 +376,24 @@ describe("personal Claude tokens on", () => {
     const encrypters = kmsGrants.filter((g) => g.actions.includes("kms:Encrypt"));
     expect(encrypters.map((g) => g.id)).toHaveLength(1);
     expect(encrypters[0]?.id).toMatch(/BrokerFunction/);
-    // Both only with exactly the handoff context's keys, each present.
-    for (const grant of [...decrypters, ...encrypters]) {
-      expect(grant.condition).toEqual({
-        "ForAllValues:StringEquals": {
-          "kms:EncryptionContextKeys": ["run", "batch", "person", "provider"],
-        },
-        Null: {
-          "kms:EncryptionContext:run": "false",
-          "kms:EncryptionContext:batch": "false",
-          "kms:EncryptionContext:person": "false",
-          "kms:EncryptionContext:provider": "false",
-        },
-      });
-    }
+    // Both only with exactly the handoff context's keys, each present; the sandbox only for its
+    // own provider's handoffs.
+    const context = {
+      "ForAllValues:StringEquals": {
+        "kms:EncryptionContextKeys": ["run", "batch", "person", "provider"],
+      },
+      Null: {
+        "kms:EncryptionContext:run": "false",
+        "kms:EncryptionContext:batch": "false",
+        "kms:EncryptionContext:person": "false",
+        "kms:EncryptionContext:provider": "false",
+      },
+    };
+    expect(encrypters[0]?.condition).toEqual(context);
+    expect(decrypters[0]?.condition).toEqual({
+      ...context,
+      StringEquals: { "kms:EncryptionContext:provider": "claude-personal" },
+    });
     // The sandbox reaches KMS through its VPC endpoint.
     expect(JSON.stringify(Template.fromStack(s.stacks.network).toJSON())).toContain(".kms");
   });
@@ -456,6 +460,26 @@ describe("personal providers (NIC-1230)", () => {
     expect(envs).toHaveLength(2);
     // Neither is a shared sandbox: those hold a provider's secret.
     expect(JSON.stringify(s.resources)).not.toContain("Sandbox-codexTask");
+  });
+
+  it("lets each personal provider's task role open only that provider's handoffs", () => {
+    const pins = Object.entries(s.resources)
+      .filter(([, r]) => r.Type === "AWS::IAM::Role")
+      .flatMap(([id]) =>
+        s
+          .roleStatements(id)
+          .filter((st) => st.Effect === "Allow" && actions([st]).includes("kms:Decrypt"))
+          .map((st) => [
+            id.match(/^PersonalSandbox(\w+?)TaskTaskRole/)?.[1],
+            (st.Condition as { StringEquals?: Record<string, string> } | undefined)?.StringEquals?.[
+              "kms:EncryptionContext:provider"
+            ],
+          ]),
+      );
+    expect(pins.sort()).toEqual([
+      ["claude", "claude"],
+      ["codex", "codex"],
+    ]);
   });
 
   it("tries them in config order at positions 0 and 1, then the shared ones from 2", () => {

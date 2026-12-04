@@ -475,7 +475,8 @@ export class WorkflowStack extends Stack {
           effect: Effect.ALLOW,
           actions: ["kms:Decrypt"],
           resources: [handoffKey!.keyArn],
-          conditions: handoffContextCondition(),
+          // Only its own provider's handoffs.
+          conditions: handoffContextCondition(provider.id),
         }),
       );
       personalDefinitions.set(provider.id, definition);

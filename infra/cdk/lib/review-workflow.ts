@@ -59,13 +59,21 @@ const LEASE_PREFIX = "credentials/leases/";
  */
 export const HANDOFF_CONTEXT_KEYS = ["run", "batch", "person", "provider"] as const;
 
-/** The IAM condition that limits the handoff key's use to the handoff encryption context. */
-export function handoffContextCondition(): Record<string, Record<string, unknown>> {
+/**
+ * The IAM condition that limits the handoff key's use to the handoff encryption context. With
+ * `provider`, only to that provider's handoffs: a personal provider's task role opens no other's.
+ */
+export function handoffContextCondition(
+  provider?: string,
+): Record<string, Record<string, unknown>> {
   return {
     "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": [...HANDOFF_CONTEXT_KEYS] },
     Null: Object.fromEntries(
       HANDOFF_CONTEXT_KEYS.map((key) => [`kms:EncryptionContext:${key}`, "false"]),
     ),
+    ...(provider === undefined
+      ? {}
+      : { StringEquals: { "kms:EncryptionContext:provider": provider } }),
   };
 }
 
