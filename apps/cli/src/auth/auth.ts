@@ -88,7 +88,7 @@ export { PLAN_CREDENTIAL_HEADER };
 
 /** A plan credential `isPlanCredential` recognises, as harness/auth. */
 type PlanCredentialKind =
-  "claude-code/oauth-token" | "codex/chatgpt-login" | "codex/access-token" | "cursor-agent/api-key";
+  "claude-code/oauth-token" | "codex/chatgpt-login" | "codex/access-token" | "grok-build/api-key";
 
 const PLAN_CREDENTIAL_ADVICE: Record<PlanCredentialKind, string> = {
   // Shared with the dashboard's token form (NIC-1231).
@@ -105,8 +105,8 @@ dedicated bot user in the workspace, not as a person, and keep the deployment pr
 An OpenAI API key avoids the question: set this provider's auth to "api-key", run the
 command below, then ${CLI} deploy:
   ${CLI} auth api-key --provider openai`,
-  "cursor-agent/api-key": `A user API key bills to that person's Cursor plan, and Cursor's terms appear to forbid
-sharing logins (see docs/providers.md). Cursor's service accounts (Enterprise) are made for automation: set this provider's
+  "grok-build/api-key": `A user API key bills to that person's Grok Build plan, and Grok Build's terms appear to forbid
+sharing logins (see docs/providers.md). Grok Build's service accounts (Enterprise) are made for automation: set this provider's
 auth to "service-account" in lgtmoose.config.ts, store a service-account key, then
 ${CLI} deploy. Without Enterprise, a claude-code provider on Bedrock, or one with an
 Anthropic API key (${CLI} auth api-key --provider anthropic), avoids the question.`,
@@ -136,7 +136,7 @@ and not kept on disk (codex's temporary sign-in directory is deleted straight af
 Methods:
   claude                    Run \`claude setup-token\`, then paste the token it prints
   codex                     Run \`codex login\` (ChatGPT sign-in) and upload its auth.json
-  cursor                    Paste a Cursor user or service-account API key
+  grok-build                Paste a Grok Build user or service-account API key
   bedrock                   Check the Bedrock models each tier pins can be called here. Aliases such
                             as sonnet are only hinted at; pin model ids to check them. Stores nothing
   api-key --provider <p>    Paste an API key: anthropic or openai
@@ -239,7 +239,7 @@ const KINDS = {
     },
   },
   codexAccessToken: { label: "Codex access token", validate: noSpaces },
-  cursorKey: { label: "Cursor API key", validate: noSpaces },
+  grokBuildKey: { label: "Grok Build API key", validate: noSpaces },
 } satisfies Record<string, CredentialKind>;
 
 interface Flags {
@@ -300,7 +300,7 @@ function parseFlags(argv: readonly string[]): Flags {
 const METHOD_FLAGS: Record<string, readonly (keyof Flags)[]> = {
   claude: ["id", "paste", "acceptVendorTerms", "mine", "secretsDir"],
   codex: ["id", "deviceAuth", "accessToken", "acceptVendorTerms"],
-  cursor: ["id", "acceptVendorTerms"],
+  "grok-build": ["id", "acceptVendorTerms"],
   bedrock: ["id"],
   "api-key": ["id", "provider"],
   vertex: ["id"],
@@ -695,19 +695,19 @@ async function authCodex(flags: Flags, deps: AuthDeps): Promise<string> {
   return store(config, provider, authJson, deps, flags);
 }
 
-async function authCursor(flags: Flags, deps: AuthDeps): Promise<string> {
+async function authGrokBuild(flags: Flags, deps: AuthDeps): Promise<string> {
   const config = await loadConfig(deps);
   const provider = pickProvider(
     config,
     [
-      { harness: "cursor-agent", auth: "api-key" },
-      { harness: "cursor-agent", auth: "service-account" },
+      { harness: "grok-build", auth: "api-key" },
+      { harness: "grok-build", auth: "service-account" },
     ],
     flags.id,
-    "auth cursor",
+    "auth grok-build",
   );
   await confirmPlanCredential(provider, flags, deps);
-  return store(config, provider, await ask(KINDS.cursorKey, deps), deps, flags);
+  return store(config, provider, await ask(KINDS.grokBuildKey, deps), deps, flags);
 }
 
 async function authApiKey(flags: Flags, deps: AuthDeps): Promise<string> {
@@ -1268,6 +1268,14 @@ export async function runAuth(
     flags = parseFlags(argv);
     if (flags.help) return { exitCode: 0, stdout: AUTH_HELP, stderr: "" };
     if (flags.positionals[0] === undefined) return { exitCode: 1, stdout: "", stderr: AUTH_HELP };
+    if (flags.positionals[0] === "cursor") {
+      // Cursor is now Grok Build; the old method name points at the new one.
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: `auth cursor is now auth grok-build (Cursor is now Grok Build): run ${CLI} auth grok-build.\n`,
+      };
+    }
     checkFlags(flags.positionals[0], flags);
   } catch (error) {
     if (error instanceof UsageError) {
@@ -1290,8 +1298,8 @@ export async function runAuth(
         return ok(await authClaude(flags, deps));
       case "codex":
         return ok(await authCodex(flags, deps));
-      case "cursor":
-        return ok(await authCursor(flags, deps));
+      case "grok-build":
+        return ok(await authGrokBuild(flags, deps));
       case "api-key":
         return ok(await authApiKey(flags, deps));
       case "vertex":

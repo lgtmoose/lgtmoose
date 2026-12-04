@@ -422,8 +422,8 @@ describe("credentialEnv", () => {
     expect(credentialEnv("codex", "chatgpt-login", "{}")).toEqual({ CODEX_AUTH_JSON: "{}" });
     expect(credentialEnv("codex", "access-token", "a")).toEqual({ CODEX_ACCESS_TOKEN: "a" });
     expect(credentialEnv("codex", "api-key", "k")).toEqual({ CODEX_API_KEY: "k" });
-    expect(credentialEnv("cursor-agent", "api-key", "k")).toEqual({ CURSOR_API_KEY: "k" });
-    expect(credentialEnv("cursor-agent", "service-account", "k")).toEqual({
+    expect(credentialEnv("grok-build", "api-key", "k")).toEqual({ CURSOR_API_KEY: "k" });
+    expect(credentialEnv("grok-build", "service-account", "k")).toEqual({
       CURSOR_API_KEY: "k",
     });
     expect(credentialEnv("agent-sdk", "api-key", "k")).toEqual({ ANTHROPIC_API_KEY: "k" });

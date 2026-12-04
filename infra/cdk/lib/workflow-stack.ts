@@ -190,10 +190,10 @@ export interface WorkflowStackProps extends StackProps {
    */
   tickets?: DeployConfig["tickets"];
   /**
-   * Build the sandbox image with the Cursor CLI even though its checksum isn't recorded
+   * Build the sandbox image with the Grok Build CLI even though its checksum isn't recorded
    * (`sandboxBuildArgs`). Off by default.
    */
-  allowUnverifiedCursor?: boolean;
+  allowUnverifiedGrokBuild?: boolean;
   /** Where the control and sandbox images come from (`images` in the deploy config). */
   images?: DeployConfig["images"];
   /**
@@ -268,7 +268,7 @@ export class WorkflowStack extends Stack {
       file: "infra/sandbox/Dockerfile",
       buildArgs:
         images.source === "build"
-          ? sandboxBuildArgs(props.providers, props.allowUnverifiedCursor ?? false)
+          ? sandboxBuildArgs(props.providers, props.allowUnverifiedGrokBuild ?? false)
           : {},
     });
 

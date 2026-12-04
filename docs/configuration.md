@@ -15,11 +15,11 @@ One per install, in your checkout. `lgtmoose setup` writes it; `lgtmoose deploy`
 | `allowedOrgs` (required) | list of string matching `^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`, at least 1 |  | GitHub orgs or users whose repositories LGTMoose reviews. Others are ignored. |
 | `providers` (required) | list of object, at least 1 |  | Model providers in fallback order: a rate limit, a used-up plan or a rejected credential moves a run to the next one. |
 | `providers[].id` (required) | string matching `^[a-z][a-z0-9-]{0,31}$` |  | Your name for the provider. Its credential is stored as lgtmoose/provider/&lt;id&gt;, and roles refer to it. |
-| `providers[].harness` (required) | `"claude-code"` or `"codex"` or `"cursor-agent"` or `"agent-sdk"` |  | The agent that runs the review: claude-code, codex, cursor-agent or agent-sdk. |
+| `providers[].harness` (required) | `"claude-code"` or `"codex"` or `"grok-build"` or `"agent-sdk"` |  | The agent that runs the review: claude-code, codex, grok-build or agent-sdk. |
 | `providers[].credentials` | `"shared"` or `"personal"` | `"shared"` | shared: one credential for the deployment, reviewing everyone's PRs. personal: each PR author stores their own (lgtmoose auth &lt;harness&gt; --mine), used only for the PRs they open. |
 | `providers[].auth` (required) | any |  | How the harness signs in. Each harness accepts only some methods. A personal provider may list several: what a person may store for it, such as ["oauth-token", "api-key"]. |
 | `providers[].models` | map of `"fast"` or `"standard"` or `"deep"` to string matching `^[\w.:@/[\]-]{1,128}$` |  | Model per tier (fast, standard, deep). Tiers left out use the harness default: haiku, sonnet and opus for Claude Code and the Agent SDK, the CLI's own model for Codex and Cursor. |
-| `providers[].thinkingTokens` | map of `"fast"` or `"standard"` or `"deep"` to integer, 1024 to 128000 |  | Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Cursor ignore it. |
+| `providers[].thinkingTokens` | map of `"fast"` or `"standard"` or `"deep"` to integer, 1024 to 128000 |  | Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it. |
 | `providers[].vertex` | object |  | Google Cloud settings, for auth: "vertex" only. |
 | `providers[].vertex.region` | string matching <code>^(global&#124;us&#124;eu&#124;[a-z&#93;+-[a-z&#93;+\d+)$</code> | `"global"` | CLOUD_ML_REGION: global, a multi-region (us, eu) or a region (us-east5). |
 | `providers[].vertex.projectId` | string matching `^[a-z][a-z0-9-]{4,28}[a-z0-9]$` |  | Google Cloud project. Defaults to the stored service-account key's project_id. |
@@ -96,7 +96,7 @@ One per install, in your checkout. `lgtmoose setup` writes it; `lgtmoose deploy`
 | `access.bots` | `"skip"` or `"shared"` | `"skip"` | PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers. |
 | `dashboard` | boolean | `true` | Deploy the dashboard (Lgtmoose-Dashboard): a CloudFront site where members of allowedOrgs sign in with GitHub and see open findings and review runs for the repositories they can see. false: no dashboard stack. |
 
-Each harness accepts only some `auth` methods: `claude-code` takes `oauth-token`, `api-key`, `bedrock` and `vertex`; `codex` takes `chatgpt-login`, `access-token` and `api-key`; `cursor-agent` takes `api-key` and `service-account`; `agent-sdk` takes `api-key`, `bedrock` and `vertex`. See [Providers and auth](credentials.md).
+Each harness accepts only some `auth` methods: `claude-code` takes `oauth-token`, `api-key`, `bedrock` and `vertex`; `codex` takes `chatgpt-login`, `access-token` and `api-key`; `grok-build` takes `api-key` and `service-account`; `agent-sdk` takes `api-key`, `bedrock` and `vertex`. See [Providers and auth](credentials.md).
 
 ## `.lgtmoose.yaml`: per repository
 

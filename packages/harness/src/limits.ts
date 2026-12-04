@@ -5,7 +5,7 @@ import { statusesIn } from "./status.js";
 /**
  * Failure wording the CLIs share: plan and spend limits, throttling and refused credentials, with
  * any wait or reset time the message gives. First collected from Codex 0.166's messages; the
- * cursor adapter adds its own wording on top (see `classifyCursorFailure`).
+ * grok-build adapter adds its own wording on top (see `classifyGrokBuildFailure`).
  */
 export interface LimitFailure {
   kind: Extract<HarnessErrorKind, "rate_limit" | "plan_limit" | "auth">;
@@ -140,7 +140,7 @@ export function isGenericError(text: string): boolean {
 }
 
 /**
- * Classifies a failed run from the error the CLI reported on purpose (`reported`: Cursor's JSON
+ * Classifies a failed run from the error the CLI reported on purpose (`reported`: Grok Build's JSON
  * error result, Codex's failure event) and its raw stderr. Wording is read only in the report,
  * with `classify`. stderr is read for machine signals only (`classifyMachineSignals`): when
  * there's no report, or when the report is generic ("Request failed") and so may have its

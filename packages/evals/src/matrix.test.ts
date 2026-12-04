@@ -74,9 +74,9 @@ describe("matrix flags", () => {
   });
 
   it("takes --roles as role=provider pairs, and refuses roles the pipeline doesn't run", () => {
-    expect(assignmentFromRoles("reviewer=cursor", EVAL_PROVIDERS)).toEqual({
-      label: "reviewer=cursor",
-      roles: { reviewer: "cursor" },
+    expect(assignmentFromRoles("reviewer=grok-build", EVAL_PROVIDERS)).toEqual({
+      label: "reviewer=grok-build",
+      roles: { reviewer: "grok-build" },
     });
     expect(assignmentFromRoles("reviewer=claude,verifier=chatgpt", EVAL_PROVIDERS)).toEqual({
       label: "reviewer=claude,verifier=chatgpt",
@@ -87,29 +87,29 @@ describe("matrix flags", () => {
     );
     expect(() => assignmentFromRoles("judge=claude", EVAL_PROVIDERS)).toThrow(/Unknown role/);
     expect(() => assignmentFromRoles("reviewer", EVAL_PROVIDERS)).toThrow(/role=provider/);
-    expect(() => assignmentFromRoles("reviewer=claude,reviewer=cursor", EVAL_PROVIDERS)).toThrow(
-      /twice/,
-    );
+    expect(() =>
+      assignmentFromRoles("reviewer=claude,reviewer=grok-build", EVAL_PROVIDERS),
+    ).toThrow(/twice/);
     expect(() => assignmentFromRoles("reviewer=nope", EVAL_PROVIDERS)).toThrow(/Unknown provider/);
   });
 
   it("merges --providers and --roles without repeating a configuration", () => {
     const all = matrixAssignments(
-      { providers: "claude,cursor", roles: ["reviewer=cursor", "reviewer=chatgpt"] },
+      { providers: "claude,grok-build", roles: ["reviewer=grok-build", "reviewer=chatgpt"] },
       EVAL_PROVIDERS,
     );
     expect(all.map((entry) => entry.label)).toEqual([
       "reviewer=claude",
-      "reviewer=cursor",
+      "reviewer=grok-build",
       "reviewer=chatgpt",
     ]);
   });
 
   it("reads --model per provider, with a bare name for claude", () => {
-    expect(modelsFrom(["opus", "chatgpt=gpt-5-codex", "cursor = auto"])).toEqual({
+    expect(modelsFrom(["opus", "chatgpt=gpt-5-codex", "grok-build = auto"])).toEqual({
       claude: "opus",
       chatgpt: "gpt-5-codex",
-      cursor: "auto",
+      "grok-build": "auto",
     });
     expect(modelsFrom(undefined)).toEqual({});
   });
@@ -122,7 +122,7 @@ describe("built-in providers", () => {
     }
     expect(EVAL_PROVIDERS.claude?.unavailable({ ANTHROPIC_API_KEY: "k" })).toBeUndefined();
     expect(EVAL_PROVIDERS.chatgpt?.unavailable({ OPENAI_API_KEY: "k" })).toBeUndefined();
-    expect(EVAL_PROVIDERS.cursor?.unavailable({ CURSOR_API_KEY: "k" })).toBeUndefined();
+    expect(EVAL_PROVIDERS["grok-build"]?.unavailable({ CURSOR_API_KEY: "k" })).toBeUndefined();
     expect(EVAL_PROVIDERS["agent-sdk"]?.unavailable({ CLAUDE_CODE_OAUTH_TOKEN: "t" })).toMatch(
       /not CLAUDE_CODE_OAUTH_TOKEN/,
     );

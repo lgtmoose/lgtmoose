@@ -20,17 +20,17 @@ import { redact, valueContainsSecret } from "../redact.js";
 import { transcriptKey, type TranscriptStore } from "../transcript.js";
 import { addUsage } from "../usage.js";
 import { classifyReportedFailure } from "../limits.js";
-import { cursorAuth } from "./auth.js";
-import { cursorCliConfig } from "./policy.js";
+import { grokBuildAuth } from "./auth.js";
+import { grokBuildCliConfig } from "./policy.js";
 import {
-  classifyCursorFailure,
-  cursorUsage,
-  findCursorResult,
-  type CursorResult,
+  classifyGrokBuildFailure,
+  grokBuildUsage,
+  findGrokBuildResult,
+  type GrokBuildResult,
 } from "./result.js";
 import { copyWorkspace, type WorkspaceCopy } from "./workspace.js";
 
-export interface CursorHarnessOptions {
+export interface GrokBuildHarnessOptions {
   /** Where each attempt's output is saved. */
   transcripts: TranscriptStore;
   /** The `agent` binary. Defaults to `agent` on PATH. */
@@ -58,15 +58,15 @@ const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
  * (MAX_ARG_STRLEN). A prompt up to this size goes on the command line; a longer one is written
  * to a task file in the workspace, and the command line tells the model to read it.
  */
-export const MAX_CURSOR_ARG_PROMPT_BYTES = 120 * 1024;
+export const MAX_GROK_BUILD_ARG_PROMPT_BYTES = 120 * 1024;
 /**
  * The largest prompt accepted at all: past this, reading the task file would take the model
  * more turns than a review has. Larger fails as `input_too_large`, which the fallback chain moves
  * on from.
  */
-export const MAX_CURSOR_PROMPT_BYTES = 4 * 1024 * 1024;
+export const MAX_GROK_BUILD_PROMPT_BYTES = 4 * 1024 * 1024;
 
-export interface CursorArgsOptions {
+export interface GrokBuildArgsOptions {
   /** Omit for the account's default model. */
   model?: string;
   /** Continue this chat (the repair retry) instead of starting one. */
@@ -82,7 +82,7 @@ export interface CursorArgsOptions {
  * is a copy of the checkout without them (`copyWorkspace`). The prompt comes last, after `--`, so
  * a prompt starting with `-` isn't read as a flag.
  */
-export function cursorArgs(options: CursorArgsOptions): string[] {
+export function grokBuildArgs(options: GrokBuildArgsOptions): string[] {
   return [
     "--print",
     "--output-format",
@@ -104,21 +104,21 @@ type Attempt<T> =
   | { kind: "invalid"; problems: string; usage: HarnessUsage; key: string };
 
 /**
- * Runs the Cursor CLI headless (`agent -p`) in read-only ask mode, on a copy of the checkout in
+ * Runs the Grok Build CLI headless (`agent -p`) in read-only ask mode, on a copy of the checkout in
  * the run's temporary directory, which the repair attempt reuses and which goes when the run
  * ends. The caller's tree is never changed.
  */
-export class CursorHarness implements Harness {
-  readonly id = "cursor-agent";
-  private readonly options: CursorHarnessOptions;
+export class GrokBuildHarness implements Harness {
+  readonly id = "grok-build";
+  private readonly options: GrokBuildHarnessOptions;
 
-  constructor(options: CursorHarnessOptions) {
+  constructor(options: GrokBuildHarnessOptions) {
     this.options = options;
   }
 
   async run<T>(options: HarnessRunOptions<T>): Promise<HarnessResult<T>> {
     const source = this.options.env ?? process.env;
-    const auth = cursorAuth(source);
+    const auth = grokBuildAuth(source);
     const runId = options.runId ?? randomUUID();
     const deadline = Date.now() + options.timeoutMs;
     const tier = options.tier ?? "standard";
@@ -129,7 +129,7 @@ export class CursorHarness implements Harness {
     const schemaSuffix = schemaPromptSuffix(schemaJson(options.schema));
     // Before copying anything; the note about the copy adds a sentence, checked again below.
     checkPromptSize(fullPrompt(options) + schemaSuffix, keys);
-    const root = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-cursor-"));
+    const root = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-grok-build-"));
     try {
       const { dir: workspace, copy } = await copyCheckout(options.cwd, root, keys);
       const firstPrompt = fullPrompt(options) + copyNote(copy) + schemaSuffix;
@@ -138,7 +138,7 @@ export class CursorHarness implements Harness {
       const home = join(root, "home");
       await mkdir(join(home, ".cursor"), { recursive: true });
       await mkdir(join(home, "tmp"));
-      await writeFile(join(home, ".cursor", "cli-config.json"), cursorCliConfig(workspace));
+      await writeFile(join(home, ".cursor", "cli-config.json"), grokBuildCliConfig(workspace));
       const env: Record<string, string> = {
         PATH: source.PATH ?? "/usr/local/bin:/usr/bin:/bin",
         ...networkEnv(source),
@@ -157,7 +157,7 @@ export class CursorHarness implements Harness {
         }
         const proc = await runProcess({
           command: this.options.binaryPath ?? "agent",
-          args: cursorArgs({
+          args: grokBuildArgs({
             ...(model === undefined ? {} : { model }),
             ...(sessionId === undefined ? {} : { resumeSessionId: sessionId }),
             prompt: await deliver(workspace, taskDir, n, prompt),
@@ -172,10 +172,10 @@ export class CursorHarness implements Harness {
         });
         const key = transcriptKey(runId, n);
         await saveAttemptTranscript(this.options.transcripts, key, proc, n, secrets, keys);
-        const result = findCursorResult(proc.stdout);
+        const result = findGrokBuildResult(proc.stdout);
         failIfUnusable(proc, result, secrets, keys, options.timeoutMs);
         sessionId = result.session_id ?? sessionId;
-        const usage = cursorUsage(result);
+        const usage = grokBuildUsage(result);
         const parsed = parseAnswer(result.result);
         if (!parsed.ok) return { kind: "invalid", problems: parsed.error, usage, key };
         const checked = options.schema.safeParse(parsed.value);
@@ -263,20 +263,20 @@ async function freeTaskDir(workspace: string): Promise<string> {
   }
 }
 
-/** Refuses a prompt too large to review at all (`MAX_CURSOR_PROMPT_BYTES`). */
+/** Refuses a prompt too large to review at all (`MAX_GROK_BUILD_PROMPT_BYTES`). */
 function checkPromptSize(prompt: string, keys: readonly string[]): void {
   const bytes = Buffer.byteLength(prompt);
-  if (bytes <= MAX_CURSOR_PROMPT_BYTES) return;
+  if (bytes <= MAX_GROK_BUILD_PROMPT_BYTES) return;
   throw new HarnessError(
     "input_too_large",
-    `The prompt is ${bytes} bytes; the cursor-agent harness takes at most ${MAX_CURSOR_PROMPT_BYTES}. Split the batch, or review it with another provider.`,
+    `The prompt is ${bytes} bytes; the grok-build harness takes at most ${MAX_GROK_BUILD_PROMPT_BYTES}. Split the batch, or review it with another provider.`,
     { transcriptKeys: keys },
   );
 }
 
 /**
  * What goes on the command line for attempt `n`: the prompt itself when it fits in one argument
- * (`MAX_CURSOR_ARG_PROMPT_BYTES`), otherwise a pointer to a task file holding it, which the
+ * (`MAX_GROK_BUILD_ARG_PROMPT_BYTES`), otherwise a pointer to a task file holding it, which the
  * model reads with its Read tool. The file sits in the workspace, where reads are allowed, in
  * the run's own task directory (`freeTaskDir`).
  */
@@ -284,7 +284,7 @@ async function deliver(workspace: string, taskDir: string, n: number, raw: strin
   // No argument can carry a NUL (spawn refuses it), and a read tool may take a file holding one
   // for binary, so NULs become U+FFFD; they can't matter to a review.
   const prompt = raw.replaceAll("\0", "�");
-  if (Buffer.byteLength(prompt) <= MAX_CURSOR_ARG_PROMPT_BYTES) return prompt;
+  if (Buffer.byteLength(prompt) <= MAX_GROK_BUILD_ARG_PROMPT_BYTES) return prompt;
   const file = `${taskDir}/prompt-${n}.md`;
   await mkdir(join(workspace, taskDir), { recursive: true });
   await writeFile(join(workspace, file), prompt);
@@ -298,11 +298,11 @@ async function deliver(workspace: string, taskDir: string, n: number, raw: strin
 /** Throws the right HarnessError when a run didn't print a successful result. */
 function failIfUnusable(
   proc: ProcessResult,
-  result: CursorResult | undefined,
+  result: GrokBuildResult | undefined,
   secrets: readonly string[],
   keys: readonly string[],
   timeoutMs: number,
-): asserts result is CursorResult {
+): asserts result is GrokBuildResult {
   const fail = (
     kind: HarnessError["kind"],
     message: string,
@@ -326,7 +326,7 @@ function failIfUnusable(
   const detail = [errorText, stderr].filter(Boolean).join("\n") || "no output";
   // Wording only in the JSON error result; stderr for machine signals, without an error result
   // or behind a generic one.
-  const limit = classifyReportedFailure(errorText, stderr, classifyCursorFailure);
+  const limit = classifyReportedFailure(errorText, stderr, classifyGrokBuildFailure);
   if (limit !== undefined) {
     const { kind, ...extra } = limit;
     throw fail(kind, `agent stopped: ${detail}`, extra);

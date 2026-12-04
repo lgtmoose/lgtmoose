@@ -64,23 +64,23 @@ After a change that's meant to move the numbers, run it with `--update-baseline`
 To compare providers on the same fixtures, name them with `--providers`:
 
 ```bash
-pnpm evals --providers claude,chatgpt,cursor
+pnpm evals --providers claude,chatgpt,grok-build
 ```
 
 `pnpm evals` builds the package and runs it from the repository root. Each provider reviews every fixture in turn:
 
-| Provider    | Runs                         | Credential (from the environment)                                                                  |
-| ----------- | ---------------------------- | -------------------------------------------------------------------------------------------------- |
-| `claude`    | Claude Code (`claude -p`)    | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, Bedrock or Vertex                                  |
-| `agent-sdk` | the Claude Agent SDK         | `ANTHROPIC_API_KEY`, Bedrock or Vertex (not a claude.ai sign-in)                                   |
-| `chatgpt`   | the Codex CLI (`codex exec`) | `CODEX_AUTH_JSON` (a ChatGPT sign-in), `CODEX_ACCESS_TOKEN`, or `CODEX_API_KEY` / `OPENAI_API_KEY` |
-| `cursor`    | the Cursor CLI (`agent`)     | `CURSOR_API_KEY`                                                                                   |
+| Provider     | Runs                         | Credential (from the environment)                                                                  |
+| ------------ | ---------------------------- | -------------------------------------------------------------------------------------------------- |
+| `claude`     | Claude Code (`claude -p`)    | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, Bedrock or Vertex                                  |
+| `agent-sdk`  | the Claude Agent SDK         | `ANTHROPIC_API_KEY`, Bedrock or Vertex (not a claude.ai sign-in)                                   |
+| `chatgpt`    | the Codex CLI (`codex exec`) | `CODEX_AUTH_JSON` (a ChatGPT sign-in), `CODEX_ACCESS_TOKEN`, or `CODEX_API_KEY` / `OPENAI_API_KEY` |
+| `grok-build` | the Grok Build CLI (`agent`) | `CURSOR_API_KEY`                                                                                   |
 
 A provider without a credential is skipped, and the table says why. A rate or plan limit fails that batch: it's counted under "Limit hits", and the run goes on.
 
 - `--roles reviewer=claude,verifier=chatgpt` sets a provider per role, one configuration per flag (repeatable). The reviewer is required. Naming `verifier` checks each fixture's new findings before they're scored, so the table is the false-positive rate and recall with the verifier on. Leave it out for the same fixtures without it. The existing recall gate still applies to whichever you run. The cross-file pass has a prompt but no step yet, so the flag refuses it rather than report numbers for a role that didn't run.
 - `--model chatgpt=gpt-5-codex` sets one provider's model (repeatable). A bare `--model opus` is Claude Code's, as before. Without one, Claude Code runs `sonnet` and the others their own default.
-- `--claude`, `--codex` and `--cursor` point at the binaries when they aren't on `PATH`.
+- `--claude`, `--codex` and `--grok-build` point at the binaries when they aren't on `PATH`.
 
 A matrix run isn't gated on the baseline. It writes to `--out` (default `./eval-report`, which git ignores):
 

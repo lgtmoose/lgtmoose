@@ -80,12 +80,12 @@ Options:
                        run. The report adds how often each expected finding was hit.
   --claude <path>      The claude binary (default: claude on PATH), also for agent-sdk
   --codex <path>       The codex binary (default: codex on PATH)
-  --cursor <path>      The Cursor agent binary (default: agent on PATH)
+  --grok-build <path>  The Grok Build agent binary (default: agent on PATH)
   -h, --help
 
 Provider matrix (instead of the single Claude Code run and its baseline gate):
   --providers <ids>    Run every fixture with the reviewer on each provider in turn, such as
-                       claude,chatgpt,cursor. Providers: ${Object.keys(EVAL_PROVIDERS).join(", ")}
+                       claude,chatgpt,grok-build. Providers: ${Object.keys(EVAL_PROVIDERS).join(", ")}
   --roles <spec>       One configuration with a provider per role, such as reviewer=claude
                        (repeatable). Only roles the pipeline runs today can be set: reviewer
   --results <dir>      Also keep a timestamped copy of matrix.json here, to compare runs later
@@ -132,7 +132,7 @@ async function main(argv: readonly string[]): Promise<number> {
       repeat: { type: "string" },
       claude: { type: "string" },
       codex: { type: "string" },
-      cursor: { type: "string" },
+      "grok-build": { type: "string" },
       providers: { type: "string" },
       roles: { type: "string", multiple: true },
       results: { type: "string" },
@@ -175,7 +175,7 @@ async function main(argv: readonly string[]): Promise<number> {
     claude: values.claude,
     "agent-sdk": values.claude,
     chatgpt: values.codex,
-    cursor: values.cursor,
+    "grok-build": values["grok-build"],
   };
   const baselinePath = resolve(values.baseline ?? join(PACKAGE_DIR, "baseline.json"));
 
