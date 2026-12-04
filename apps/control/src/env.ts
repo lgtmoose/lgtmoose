@@ -1,4 +1,11 @@
-import { GITHUB_LOGIN } from "@lgtmoose/config";
+import {
+  GITHUB_LOGIN,
+  PERSONAL_PROVIDERS_ENV,
+  personalChainOf,
+  readChainConfig,
+  type ChainConfig,
+} from "@lgtmoose/config";
+import { firstSharedPosition } from "@lgtmoose/pipeline";
 import { DEFAULT_ACCEPTANCE_THRESHOLD, DEFAULT_MIN_SAMPLES } from "@lgtmoose/core";
 import { DEFAULT_MAX_FEEDBACK_COMMENTS } from "./feedback.js";
 import { DEFAULT_MAX_EXPLANATIONS } from "./explain.js";
@@ -214,10 +221,21 @@ export interface ReviewSettings {
    */
   maxExplanations?: number;
   /**
-   * `LGTMOOSE_PERSONAL_CLAUDE` (`personalCredentials.claude`, NIC-1230): a PR by a person, from
-   * the base repository, names its author for the batches to try their own Claude token first.
+   * `LGTMOOSE_PERSONAL_PROVIDERS` (NIC-1230): the config's personal providers, access and roles.
+   * With any personal provider, a PR by a person, from the base repository, names its author for
+   * the batches to try their own credentials first. Left out: none.
    */
-  personalClaude?: boolean;
+  chain?: ChainConfig;
+}
+
+/**
+ * Where a batch's shared providers' attempts start: after one position per personal provider a
+ * batch can try, in `personalChainOf` order, as the workflow and the compose runner record them.
+ */
+export function firstSharedFor(chain: ChainConfig | undefined): number {
+  return firstSharedPosition(
+    chain === undefined ? 0 : (personalChainOf(chain)?.providers.length ?? 0),
+  );
 }
 
 export const DEFAULT_BATCH_TIMEOUT_MS = 20 * 60_000;
@@ -270,6 +288,7 @@ export function readCommandAliases(env: Env): string[] {
 }
 
 export function readReviewSettings(env: Env): ReviewSettings {
+  const chain = readChainConfig(env[PERSONAL_PROVIDERS_ENV]);
   const timeout = env.LGTMOOSE_BATCH_TIMEOUT_MS?.trim();
   const batchTimeoutMs = timeout ? Number(timeout) : DEFAULT_BATCH_TIMEOUT_MS;
   if (!Number.isSafeInteger(batchTimeoutMs) || batchTimeoutMs <= 0) {
@@ -287,8 +306,8 @@ export function readReviewSettings(env: Env): ReviewSettings {
     maxExplanations: readMaxExplanations(env),
     // Shadow mode is the safe side: only an explicit "false" posts to GitHub.
     shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
-    // Off unless the stack turned it on: only an explicit "true".
-    personalClaude: env.LGTMOOSE_PERSONAL_CLAUDE?.trim() === "true",
+    // None unless the stack set it.
+    ...(chain === undefined ? {} : { chain }),
   };
 }
 

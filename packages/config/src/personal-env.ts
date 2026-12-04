@@ -11,7 +11,9 @@ import {
   type DeployConfig,
   type ProviderConfig,
   type Role,
+  LEGACY_PERSONAL_PROVIDER_ID,
 } from "./deploy.js";
+import { personCooldownKey, personProviderCooldownKey } from "./secrets.js";
 
 /**
  * What the control task, the credential broker and the dashboard need of lgtmoose.config.ts for
@@ -121,4 +123,15 @@ export function personalChainOf(
     providers: personalChainForRole(config, decision.personal, role).map((p) => p.id),
     waitWhenLimited: decision.waitWhenLimited,
   };
+}
+
+/**
+ * The `provider_cooldowns` key of one person's credential for one personal provider:
+ * `personProviderCooldownKey`. The personal Claude provider keeps `personCooldownKey`, the key it
+ * had before personal providers, so a cooldown set across a deploy still counts.
+ */
+export function personChainCooldownKey(userId: number, providerId: string): string {
+  return providerId === LEGACY_PERSONAL_PROVIDER_ID
+    ? personCooldownKey(userId)
+    : personProviderCooldownKey(userId, providerId);
 }

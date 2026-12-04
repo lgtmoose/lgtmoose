@@ -355,10 +355,31 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         random: () => 0,
         audit: (event, fields) => audit.push(`${event} ${JSON.stringify(fields)}`),
         problem: () => undefined,
-        personal: { limit: 1, problem: () => undefined, seal: sealWithFreshKey },
+        personal: {
+          providers: {
+            "claude-personal": {
+              harness: "claude-code",
+              authMethods: ["oauth-token"],
+              concurrency: 1,
+            },
+          },
+          problem: () => undefined,
+          seal: sealWithFreshKey,
+        },
       },
       providers: [codex],
-      personal: { model: "sonnet", fastModel: "haiku", leaseWaitMs: 0 },
+      personal: {
+        providers: [
+          {
+            id: "claude-personal",
+            harness: "claude-code",
+            auth: "oauth-token",
+            model: "sonnet",
+            fastModel: "haiku",
+          },
+        ],
+        leaseWaitMs: 0,
+      },
       image: "lgtmoose-sandbox:test",
       network: "lgtmoose-sandbox",
       runnerId: "runner-test",

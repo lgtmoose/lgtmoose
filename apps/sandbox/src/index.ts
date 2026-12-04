@@ -73,16 +73,22 @@ async function main(): Promise<void> {
   const handoffKey = process.env.LGTMOOSE_HANDOFF_KEY?.trim();
   delete process.env.LGTMOOSE_HANDOFF_KEY;
   const personal = env.credentialSource === "handoff";
-  // The agent-sdk harness refuses OAuth tokens: a person's token runs on claude-code only.
-  if (personal && (env.harness !== "claude-code" || env.auth !== "oauth-token")) {
-    throw new Error("A person's token runs on the claude-code harness with oauth-token only.");
-  }
+  // Which auth method a person's credential uses comes with it, in the handoff: the task only
+  // names the harness and the personal provider (`LGTMOOSE_PROVIDER`).
   let handoff: ReturnType<typeof keyHandoffOpener> | undefined;
   if (personal) {
-    handoff =
+    const opener =
       handoffKey === undefined || handoffKey === ""
         ? kmsHandoffOpener(new KMSClient({}))
         : keyHandoffOpener(handoffKey);
+    const providerId = process.env.LGTMOOSE_PROVIDER?.trim();
+    handoff = {
+      open: (sealed, batch) =>
+        opener.open(sealed, {
+          ...batch,
+          ...(providerId === undefined || providerId === "" ? {} : { providerId }),
+        }),
+    };
   }
   const providerVars = personal
     ? undefined
@@ -101,9 +107,10 @@ async function main(): Promise<void> {
       dropSymlinks,
       ...(handoff === undefined ? {} : { handoff }),
       harness: (transcripts, onAuthRefreshed, handedOver): Harness => {
-        // Only the CLI's own environment ever holds the person's token, and it gets no AWS
+        // Only the CLI's own environment ever holds the person's credential, and it gets no AWS
         // credentials: the task role may decrypt handoffs.
-        const harnessVars = providerVars ?? personalHarnessEnv(process.env, handedOver);
+        const harnessVars =
+          providerVars ?? personalHarnessEnv(process.env, env.harness, handedOver);
         const options = { transcripts, env: harnessVars, tmpRoot: TMP };
         if (env.harness === "codex") return new CodexHarness({ ...options, onAuthRefreshed });
         if (env.harness === "grok-build") return new GrokBuildHarness(options);

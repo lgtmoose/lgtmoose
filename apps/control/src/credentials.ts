@@ -1,15 +1,23 @@
 import {
   DEFAULT_COOLDOWN_MS,
+  LEGACY_PERSONAL_PROVIDER_ID,
   SECRET_NAMES,
-  isClaudeOauthToken,
   isPersonTokenTombstone,
   isCooldownReason,
+  personalConcurrency,
+  personalProviders,
+  type AuthMethod,
+  type ChainConfig,
+  type Harness,
 } from "@lgtmoose/config";
+import { checkPersonCredential } from "@lgtmoose/person-credentials";
 import {
+  MAX_ATTEMPT_POSITION,
   assertRunId,
   attemptOutcome,
   recordAttempt,
   handoffKey,
+  handoffPayload,
   newHandoffKey,
   PERSON_LEASE_PREFIX,
   runKeys,
@@ -88,6 +96,8 @@ export interface CredentialSecrets {
      * which its expiry counts from. Storing it again writes a new version, but keeps this.
      */
     firstStoredAt?: Date | undefined;
+    /** A person's credential only: the auth method it was stored as (its `auth` tag). */
+    auth?: string | undefined;
   }>;
   /** The current value. Only read to check a refresh is for the same account. */
   read(secretId: string): Promise<string>;
@@ -114,23 +124,51 @@ export interface BrokerDeps {
   /** `CredentialProblem` for a provider: 1 with a reason, or 0 when it's fine. */
   problem(providerId: string, value: 0 | 1, reason?: string): void;
   /**
-   * PR authors' own Claude tokens (NIC-1230), when `personalCredentials.claude` is on: how many
-   * tasks one person's token may run at once, and how a problem with one person's token is
-   * flagged (per person: never a provider's `CredentialProblem` or its alarm).
+   * PR authors' own credentials (NIC-1230), when any provider is personal: the personal
+   * providers, and how a problem with one person's credential is flagged (per person and
+   * provider: never a shared provider's `CredentialProblem` or its alarm).
    */
   personal?: {
-    limit: number;
-    problem(userId: number, reason: string): void;
+    /** The personal providers by id (`personalProviders`, from `LGTMOOSE_PERSONAL_PROVIDERS`). */
+    providers: Readonly<Record<string, PersonalProvider>>;
+    problem(userId: number, providerId: string, reason: string): void;
     /**
-     * Seals a person's token for one batch's handoff. On AWS, KMS under the context `{ run,
-     * batch, person }`, with no key returned; under docker compose, AES with a fresh key the
-     * runner gives the container (`sealWithFreshKey`).
+     * Seals a person's credential (`handoffPayload`) for one batch's handoff. On AWS, KMS under
+     * the context `{ run, batch, person, provider }`, with no key returned; under docker compose,
+     * AES with a fresh key the runner gives the container (`sealWithFreshKey`).
      */
     seal(
-      token: string,
-      batch: { runId: string; index: number; userId: number },
+      payload: string,
+      batch: { runId: string; index: number; userId: number; providerId: string },
     ): Promise<{ body: string; key?: string }>;
   };
+}
+
+/** A personal provider, as the broker needs it. */
+export interface PersonalProvider {
+  harness: Harness;
+  /** What a person may store for it. */
+  authMethods: readonly AuthMethod[];
+  /** Tasks one person's credential may run at once (`personalConcurrency`). */
+  concurrency?: number | undefined;
+}
+
+/** The personal providers the broker leases for, by id; undefined with none. */
+export function personalProvidersOf(
+  config: ChainConfig,
+): Record<string, PersonalProvider> | undefined {
+  const providers = personalProviders(config);
+  if (providers.length === 0) return undefined;
+  return Object.fromEntries(
+    providers.map((provider) => [
+      provider.id,
+      {
+        harness: provider.harness,
+        authMethods: provider.authMethods,
+        concurrency: provider.concurrency,
+      },
+    ]),
+  );
 }
 
 /** No slot is free: the state machine waits and asks again. Its name is the error it matches. */
@@ -160,6 +198,8 @@ const leaseSchema = z
     versionId: z.string(),
     takenAt: z.number(),
     expiresAt: z.number(),
+    /** A person's lease only: the auth method handed over, so a sign-in's refresh is stored. */
+    auth: z.string().optional(),
   })
   .strict();
 
@@ -195,10 +235,19 @@ export const releaseEventSchema = batchRefSchema
     lease: z.object({ slot: z.number().int().min(0), holder: z.string().min(16) }).strict(),
   })
   .strict();
-/** A PR author's own token (NIC-1230): the batch, and whose token, by GitHub user ID. */
+/**
+ * A PR author's own credential (NIC-1230): the batch, whose, by GitHub user ID, and for which
+ * personal provider, with the attempt's position in the batch's chain. A state machine from
+ * before personal providers sends neither: the personal Claude provider, at position 0.
+ */
 const personRefSchema = z
   .object({
     userId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    providerId: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{0,31}$/)
+      .default(LEGACY_PERSONAL_PROVIDER_ID),
+    position: z.number().int().min(0).max(MAX_ATTEMPT_POSITION).default(0),
     runId: batchRefSchema.shape.runId,
     index: z.number().int().min(0),
   })
@@ -232,9 +281,9 @@ export const brokerEventSchema = z.discriminatedUnion("action", [
 ]);
 export type AcquireEvent = z.infer<typeof acquireEventSchema>;
 export type ReleaseEvent = z.infer<typeof releaseEventSchema>;
-export type AcquirePersonEvent = z.infer<typeof acquirePersonEventSchema>;
-export type ReleasePersonEvent = z.infer<typeof releasePersonEventSchema>;
-export type SkipPersonEvent = z.infer<typeof skipPersonEventSchema>;
+export type AcquirePersonEvent = z.input<typeof acquirePersonEventSchema>;
+export type ReleasePersonEvent = z.input<typeof releasePersonEventSchema>;
+export type SkipPersonEvent = z.input<typeof skipPersonEventSchema>;
 
 export function leaseKey(providerId: string, slot: number): string {
   return `${LEASE_PREFIX}${providerId}/${slot}.json`;
@@ -472,20 +521,23 @@ function signInOf(text: string): { account: string | undefined } | undefined {
 async function storeRefresh(
   deps: BrokerDeps,
   providerId: string,
-  credential: BrokerCredential,
+  credential: Pick<BrokerCredential, "secretId">,
   lease: Lease,
+  /** Flags a problem: the provider's `CredentialProblem`, or the person's. */
+  flag: (reason: string) => void = (reason) => deps.problem(providerId, 1, reason),
+  extra: Record<string, unknown> = {},
 ): Promise<string | undefined> {
   const key = runKeys(lease.runId).batchCredential(lease.index);
   const object = await deps.store.getTagged(key);
   if (object === undefined) return undefined;
-  const fields = { providerId, runId: lease.runId, index: lease.index };
+  const fields = { providerId, ...extra, runId: lease.runId, index: lease.index };
   try {
     const refreshed = object.text;
     const signIn =
       Buffer.byteLength(refreshed) <= MAX_REFRESH_BYTES ? signInOf(refreshed) : undefined;
     if (signIn === undefined) {
       deps.audit("refreshed credential not stored: not a sign-in's auth.json", fields);
-      deps.problem(providerId, 1, "a task handed back a credential that isn't an auth.json");
+      flag("a task handed back a credential that isn't an auth.json");
       return undefined;
     }
     const state = await deps.secrets.describe(credential.secretId);
@@ -502,20 +554,14 @@ async function storeRefresh(
     const stored = signInOf(await deps.secrets.read(credential.secretId))?.account;
     if (stored === undefined) {
       deps.audit("refreshed credential not stored: the stored sign-in has no account ID", fields);
-      deps.problem(
-        providerId,
-        1,
+      flag(
         "the stored ChatGPT sign-in has no account ID, so refreshed tokens can't be stored; run lgtmoose auth codex again",
       );
       return undefined;
     }
     if (signIn.account !== stored) {
       deps.audit("refreshed credential not stored: it's not for the same account", fields);
-      deps.problem(
-        providerId,
-        1,
-        "a task handed back a credential that isn't for the same account",
-      );
+      flag("a task handed back a credential that isn't for the same account");
       return undefined;
     }
     const versionId = await deps.secrets.write(credential.secretId, refreshed, lease.holder);
@@ -579,27 +625,45 @@ export async function checkCredentials(
   return results;
 }
 
-// --- PR authors' own Claude tokens (NIC-1230) -------------------------------------------------
+// --- PR authors' own credentials, per personal provider (NIC-1230) ------------------------------
 
 /** Where a person's leases live (`PERSON_LEASE_PREFIX` in @lgtmoose/pipeline). */
 export { PERSON_LEASE_PREFIX };
 
-export function personLeaseKey(userId: number, slot: number): string {
-  return `${PERSON_LEASE_PREFIX}${userId}/${slot}.json`;
+/**
+ * The prefix of one person's leases and cooldown for one personal provider. The personal Claude
+ * provider keeps the names it had before personal providers, so leases taken across a deploy
+ * still count.
+ */
+function personPrefix(userId: number, providerId: string): string {
+  return providerId === LEGACY_PERSONAL_PROVIDER_ID
+    ? `${PERSON_LEASE_PREFIX}${userId}/`
+    : `${PERSON_LEASE_PREFIX}${userId}/${providerId}/`;
+}
+
+export function personLeaseKey(
+  userId: number,
+  slot: number,
+  providerId: string = LEGACY_PERSONAL_PROVIDER_ID,
+): string {
+  return `${personPrefix(userId, providerId)}${slot}.json`;
 }
 
 /**
- * A person's token's cooldown, beside their leases: written when a batch on it hits a limit or is
- * refused, so the run's later batches (and other runs) skip it at once. The post step also records
- * it in `provider_cooldowns` (`person:<id>`) for prepare and the dashboard.
+ * A person's credential's cooldown, beside its leases: written when a batch on it hits a limit
+ * or is refused, so the run's later batches (and other runs) skip it at once. The post step also
+ * records it in `provider_cooldowns` (`personProviderCooldownKey`) for prepare and the dashboard.
  */
-export function personCooldownObject(userId: number): string {
-  return `${PERSON_LEASE_PREFIX}${userId}/cooldown.json`;
+export function personCooldownObject(
+  userId: number,
+  providerId: string = LEGACY_PERSONAL_PROVIDER_ID,
+): string {
+  return `${personPrefix(userId, providerId)}cooldown.json`;
 }
 
 const cooldownSchema = z.object({ until: z.number(), reason: z.string().max(40) }).strict();
 
-/** What the person's acquire step returns: a lease, or why the token isn't used. */
+/** What the person's acquire step returns: a lease, or why the credential isn't used. */
 export type PersonLeaseResult =
   | (HeldLease & {
       /**
@@ -608,12 +672,22 @@ export type PersonLeaseResult =
        */
       handoffKey?: string;
     })
-  /** No usable token: the batch goes to the provider chain at once, as for a PR without one. */
-  | { none: string };
+  /**
+   * No usable credential: the batch goes on at once, as for a PR without one. `limited`: there
+   * is one, but it's cooling down after a limit or refusal, so a batch that waits when every
+   * personal credential is limited waits for it.
+   */
+  | { none: string; limited?: true };
 
 function personalOf(deps: BrokerDeps): NonNullable<BrokerDeps["personal"]> {
   if (deps.personal === undefined) throw new Error("Personal credentials aren't on.");
   return deps.personal;
+}
+
+function personalProviderOf(deps: BrokerDeps, providerId: string): PersonalProvider {
+  const provider = personalOf(deps).providers[providerId];
+  if (provider === undefined) throw new Error(`${providerId} isn't a personal provider.`);
+  return provider;
 }
 
 function blindOf(deps: BrokerDeps): BlindWrites {
@@ -635,11 +709,15 @@ function parseCooldown(text: string): z.infer<typeof cooldownSchema> | undefined
 }
 
 /**
- * Whether the person's token is cooling down now, and why. A missing or unreadable cooldown
- * object reads as no cooldown.
+ * Whether the person's credential is cooling down now, and why. A missing or unreadable
+ * cooldown object reads as no cooldown.
  */
-async function coolingDown(deps: BrokerDeps, userId: number): Promise<string | undefined> {
-  const current = await deps.store.getTagged(personCooldownObject(userId));
+async function coolingDown(
+  deps: BrokerDeps,
+  userId: number,
+  providerId: string,
+): Promise<string | undefined> {
+  const current = await deps.store.getTagged(personCooldownObject(userId, providerId));
   const cooldown = current === undefined ? undefined : parseCooldown(current.text);
   return cooldown !== undefined && cooldown.until > deps.now() ? cooldown.reason : undefined;
 }
@@ -648,19 +726,18 @@ async function coolingDown(deps: BrokerDeps, userId: number): Promise<string | u
 const COOLDOWN_WRITE_TRIES = 5;
 
 /**
- * Puts the person's token in a cooldown until `until`, never shortening one already there: a
- * later, shorter cooldown (a rate limit's minute) leaves an earlier, longer one (a plan limit's
+ * Puts the person's credential in a cooldown until `until`, never shortening one already there:
+ * a later, shorter cooldown (a rate limit's minute) leaves an earlier, longer one (a plan limit's
  * hour) as it is. Each write is conditional on the object being what was read (its ETag, or
  * absent), and tried again when another release wrote first. Returns the cooldown's end as it
  * stands.
  */
 async function extendCooldown(
   deps: BrokerDeps,
-  userId: number,
+  key: string,
   until: number,
   reason: string,
 ): Promise<number> {
-  const key = personCooldownObject(userId);
   const body = JSON.stringify({ until, reason });
   for (let attempt = 0; attempt < COOLDOWN_WRITE_TRIES; attempt += 1) {
     const current = await deps.store.getTagged(key);
@@ -676,38 +753,65 @@ async function extendCooldown(
 }
 
 /**
- * Takes one of a PR author's token slots for a batch, and hands their token to that batch's task
- * alone. A token cooling down after a limit or refusal isn't used. The person's secret
- * (`lgtmoose/person/<user id>`) is described next: when there's none, or it's being deleted, the
- * batch uses the provider chain (`{ none }`), as for a PR without a token. A slot is taken as for
- * a provider (`takeSlot`); taking over a stale lease deletes its holder's handoff. Then the token
- * is read, sealed for this run, batch and person (`personal.seal`: KMS on AWS) and written to the
- * batch's handoff object. Any failure after the slot was taken gives it back. All slots busy:
- * `CredentialBusyError`. The token is never returned, logged or put in the state machine.
+ * The person's secret for a personal provider, described: `lgtmoose/person/<user id>/<provider
+ * id>`. The personal Claude provider also reads the old `lgtmoose/person/<user id>` until it's
+ * migrated (`lgtmoose migrate person-secrets`), as an `oauth-token`.
+ */
+async function describePersonSecret(
+  deps: BrokerDeps,
+  userId: number,
+  providerId: string,
+): Promise<{ secretId: string; state: Awaited<ReturnType<CredentialSecrets["describe"]>> }> {
+  const secretId = SECRET_NAMES.personProvider(userId, providerId);
+  const state = await deps.secrets.describe(secretId);
+  if (state.exists || providerId !== LEGACY_PERSONAL_PROVIDER_ID) return { secretId, state };
+  const legacy = SECRET_NAMES.person(userId);
+  const old = await deps.secrets.describe(legacy);
+  return { secretId: legacy, state: { ...old, auth: "oauth-token" } };
+}
+
+/** `claude setup-token` tokens' expiry warning applies to these only. */
+const isClaudeOauth = (provider: PersonalProvider, auth: string) =>
+  provider.harness === "claude-code" && auth === "oauth-token";
+
+/**
+ * Takes one of a PR author's slots on one of their personal providers for a batch, and hands
+ * their credential to that batch's task alone. A credential cooling down after a limit or
+ * refusal isn't used. The person's secret for the provider is described next
+ * (`describePersonSecret`): when there's none, or it's being deleted, the batch goes on
+ * (`{ none }`), as for a PR without one. Its auth method (the `auth` tag) must be one the
+ * provider takes. A slot is taken as for a provider (`takeSlot`), up to the provider's
+ * concurrency (`personalConcurrency`: a ChatGPT sign-in has one); taking over a stale lease
+ * deletes its holder's handoff, and stores a sign-in's refresh it left. Then the credential is
+ * read, checked (`checkPersonCredential`), sealed with its auth method for this run, batch,
+ * person and provider (`personal.seal`: KMS on AWS) and written to the batch's handoff object.
+ * Any failure after the slot was taken gives it back. All slots busy: `CredentialBusyError`. The
+ * value is never returned, logged or put in the state machine.
  */
 export async function acquirePersonLease(
   deps: BrokerDeps,
   event: AcquirePersonEvent,
 ): Promise<PersonLeaseResult> {
-  const { userId, runId, index, executionArn } = acquirePersonEventSchema.parse(event);
+  const { userId, providerId, runId, index, executionArn } = acquirePersonEventSchema.parse(event);
   const personal = personalOf(deps);
+  const provider = personalProviderOf(deps, providerId);
   const blind = blindOf(deps);
-  const secretId = SECRET_NAMES.person(userId);
-  const fields = { credential: "person", userId, runId, index };
-  const notUsed = (reason: string): PersonLeaseResult => {
+  const fields = { credential: "person", userId, providerId, runId, index };
+  const notUsed = (reason: string, limited = false): PersonLeaseResult => {
     deps.audit("personal credential not used", { ...fields, reason });
-    return { none: reason };
+    return limited ? { none: reason, limited: true } : { none: reason };
   };
-  const cooling = await coolingDown(deps, userId);
-  if (cooling !== undefined) return notUsed(`cooling down after ${cooling}`);
+  const cooling = await coolingDown(deps, userId, providerId);
+  if (cooling !== undefined) return notUsed(`cooling down after ${cooling}`, true);
+  let secretId: string;
   let state: Awaited<ReturnType<CredentialSecrets["describe"]>>;
   try {
-    state = await deps.secrets.describe(secretId);
+    ({ secretId, state } = await describePersonSecret(deps, userId, providerId));
   } catch (error) {
     if (error instanceof Error && error.name === "SecretUnreadable") {
       // Stored, but this process can't read it (compose: a file not yet `chown 10001`). Said
-      // for this person, so a review falling back to the chain isn't silent. Never the value.
-      personal.problem(userId, error.message);
+      // for this person, so a review moving on isn't silent. Never the value.
+      personal.problem(userId, providerId, error.message);
       return notUsed("its secret is stored but can't be read");
     }
     return notUsed(
@@ -716,6 +820,15 @@ export async function acquirePersonLease(
   }
   if (!state.exists || state.currentVersion === undefined) return notUsed("none stored");
   if (state.deleting) return notUsed("being deleted");
+  const auth = state.auth;
+  if (auth === undefined || !(provider.authMethods as readonly string[]).includes(auth)) {
+    personal.problem(
+      userId,
+      providerId,
+      `their stored credential's auth method isn't one ${providerId} takes`,
+    );
+    return notUsed("its auth method isn't one the provider takes");
+  }
 
   const now = deps.now();
   const lease: Lease = {
@@ -726,19 +839,48 @@ export async function acquirePersonLease(
     versionId: state.currentVersion,
     takenAt: now,
     expiresAt: now + deps.leaseTtlMs,
+    auth,
   };
-  const got = await takeSlot(deps, (slot) => personLeaseKey(userId, slot), personal.limit, lease);
-  if (got === undefined) throw new CredentialBusyError(`person ${userId}`, personal.limit);
+  const limit = personalConcurrency(provider, auth as AuthMethod);
+  const got = await takeSlot(
+    deps,
+    (slot) => personLeaseKey(userId, slot, providerId),
+    limit,
+    lease,
+    async (key, held, etag) => {
+      // A stopped holder's ChatGPT sign-in may have left a refresh: stored first, as for a
+      // provider, and this lease records the version it starts with.
+      if (held?.auth !== "chatgpt-login") return etag;
+      const stored = await storeRefresh(
+        deps,
+        providerId,
+        { secretId },
+        held,
+        (reason) => personal.problem(userId, providerId, reason),
+        { userId },
+      );
+      if (stored === undefined) return etag;
+      lease.versionId = stored;
+      return deps.store.replaceText(key, JSON.stringify(lease), etag);
+    },
+  );
+  if (got === undefined) throw new CredentialBusyError(`person ${userId} on ${providerId}`, limit);
   const { slot, etag, previous } = got;
   const giveBack = async (reason: string): Promise<PersonLeaseResult> => {
-    await deps.store.deleteIfMatch(personLeaseKey(userId, slot), etag);
+    await deps.store.deleteIfMatch(personLeaseKey(userId, slot, providerId), etag);
     return notUsed(reason);
   };
   // A stale holder's handoff goes with its lease (if its task never read it). Its own batch's is
   // replaced just below. A failed delete doesn't stop this lease: the old handoff is sealed to
   // its own batch, its URLs expire within 15 minutes and the bucket drops it within a day.
   if (previous !== undefined && !(previous.runId === runId && previous.index === index)) {
-    const stale = { credential: "person", userId, runId: previous.runId, index: previous.index };
+    const stale = {
+      credential: "person",
+      userId,
+      providerId,
+      runId: previous.runId,
+      index: previous.index,
+    };
     try {
       await blind.delete(handoffKey(previous.runId, previous.index));
       deps.audit("credential handoff deleted: its lease expired or was taken over", stale);
@@ -750,36 +892,50 @@ export async function acquirePersonLease(
     }
   }
 
-  let token: string;
+  let value: string;
   try {
-    token = (await deps.secrets.read(secretId)).trim();
+    value = (await deps.secrets.read(secretId)).trim();
   } catch (error) {
     return giveBack(
       `its secret couldn't be read (${error instanceof Error ? error.name : "error"})`,
     );
   }
-  // A removal's tombstone (restored by a store that then failed): no token, and nothing wrong.
-  if (isPersonTokenTombstone(token)) return giveBack("none stored (removed)");
-  if (!isClaudeOauthToken(token)) {
-    personal.problem(userId, "their stored value isn't a Claude token from claude setup-token");
-    return giveBack("not a Claude token");
+  // A removal's tombstone (restored by a store that then failed): none, and nothing wrong.
+  if (isPersonTokenTombstone(value)) return giveBack("none stored (removed)");
+  if (checkPersonCredential(provider.harness, auth as AuthMethod, value) !== true) {
+    personal.problem(
+      userId,
+      providerId,
+      `their stored value isn't a ${provider.harness} ${auth} credential`,
+    );
+    return giveBack(`not a ${auth} credential`);
   }
   // Only for a token it will use: never a tombstone's age. It counts from when this token was
   // first stored, not from storing it again.
   const storedSince = state.firstStoredAt ?? state.currentSince;
   if (
+    isClaudeOauth(provider, auth) &&
     storedSince !== undefined &&
     deps.now() - storedSince.getTime() >= OAUTH_TOKEN_WARN_AFTER_MS
   ) {
     // Still used: it may have days left. Flagged for this person only.
-    personal.problem(userId, "their Claude token was stored nearly a year ago and expires soon");
+    personal.problem(
+      userId,
+      providerId,
+      "their Claude token was stored nearly a year ago and expires soon",
+    );
   }
   let sealed: { body: string; key?: string };
   try {
-    sealed = await personal.seal(token, { runId, index, userId });
+    sealed = await personal.seal(handoffPayload({ auth, value }), {
+      runId,
+      index,
+      userId,
+      providerId,
+    });
     await blind.putText(handoffKey(runId, index), sealed.body);
   } catch (error) {
-    // Nothing handed over: the slot is free again, and the batch uses the chain.
+    // Nothing handed over: the slot is free again, and the batch goes on.
     await blind.delete(handoffKey(runId, index)).catch(() => undefined);
     return giveBack(
       `its handoff couldn't be written (${error instanceof Error ? error.name : "error"})`,
@@ -792,6 +948,7 @@ export async function acquirePersonLease(
     {
       ...fields,
       slot,
+      auth,
       versionId: lease.versionId,
       executionArn,
       ...(previous === undefined
@@ -807,33 +964,36 @@ export async function acquirePersonLease(
 }
 
 /**
- * Seals a token for docker compose: AES-256-GCM under a fresh key, which the runner gives the
- * container (`sealHandoff`). On AWS the broker seals with KMS instead (credentials-aws.ts).
+ * Seals a credential for docker compose: AES-256-GCM under a fresh key, which the runner gives
+ * the container (`sealHandoff`). On AWS the broker seals with KMS instead (credentials-aws.ts).
  */
 export async function sealWithFreshKey(
-  token: string,
+  payload: string,
   batch: { runId: string; index: number },
 ): Promise<{ body: string; key: string }> {
   const key = newHandoffKey();
-  return { body: sealHandoff(token, key, batch), key };
+  return { body: sealHandoff(payload, key, batch), key };
 }
 
 /**
  * Gives a person's slot back after its batch's task, whatever the task did. The handoff object
- * is deleted if the task left it (it deletes it as soon as it reads it). The batch's output says
- * whether to go on to the provider chain (`attemptOutcome`): a plan limit, a rate limit or an
- * auth refusal does, as does no usable output. A limit or refusal also puts the token in a
+ * is deleted if the task left it (it deletes it as soon as it reads it). A ChatGPT sign-in's
+ * refreshed `auth.json` is stored in the person's own secret, as for a provider (`storeRefresh`:
+ * only while the batch holds its lease, the secret is unchanged, and for the same account). The
+ * batch's output says whether to go on (`attemptOutcome`): a plan limit, a rate limit or an auth
+ * refusal does, as does no usable output. A limit or refusal also puts the credential in a
  * cooldown at once (`personCooldownObject`), and a refusal for auth is flagged for this person
- * only. The attempt is recorded as the batch's position 0, by the person's user ID.
+ * and provider only. The attempt is recorded at the event's position, by user ID and provider.
  */
 export async function releasePersonLease(
   deps: BrokerDeps,
   event: ReleasePersonEvent,
   output: string | undefined,
-): Promise<{ fallback: boolean; reason: string }> {
-  const { userId, runId, index, lease, failed } = releasePersonEventSchema.parse(event);
+): Promise<{ fallback: boolean; reason: string; limited: boolean }> {
+  const { userId, providerId, position, runId, index, lease, failed } =
+    releasePersonEventSchema.parse(event);
   const personal = personalOf(deps);
-  const key = personLeaseKey(userId, lease.slot);
+  const key = personLeaseKey(userId, lease.slot, providerId);
   const current = await deps.store.getTagged(key);
   const held = current === undefined ? undefined : parseLease(current.text);
   const ours =
@@ -844,25 +1004,55 @@ export async function releasePersonLease(
   const blind = blindOf(deps);
   // Gone already when the task read it; deleted here whatever happened.
   await blind.delete(handoffKey(runId, index));
+  let stored: string | undefined;
+  if (ours && held?.auth === "chatgpt-login") {
+    try {
+      const { secretId } = await describePersonSecret(deps, userId, providerId);
+      stored = await storeRefresh(
+        deps,
+        providerId,
+        { secretId },
+        held,
+        (reason) => personal.problem(userId, providerId, reason),
+        { userId },
+      );
+    } catch (error) {
+      deps.audit("refreshed credential not stored", {
+        userId,
+        providerId,
+        runId,
+        index,
+        error: error instanceof Error ? error.name : "error",
+      });
+    }
+  } else if (!ours) {
+    await dropRefresh(deps, runId, index, providerId, "the batch no longer holds its lease");
+  }
   const versionId = ours ? held.versionId : undefined;
   const result =
     failed === true
       ? { fallback: true, outcome: "fell_back" as const, reason: "attempt failed" }
       : attemptOutcome(output, true);
   if (failed !== true && authFailed(output)) {
-    personal.problem(userId, "a review run on their token was refused for auth");
+    personal.problem(userId, providerId, "a review run on their credential was refused for auth");
   }
-  // A limit or a refusal: the token sits out now, so the run's later batches skip it at once.
+  // A limit or a refusal: the credential sits out now, so the run's later batches skip it.
   const coolMs =
     result.fallback && isCooldownReason(result.reason)
       ? DEFAULT_COOLDOWN_MS[result.reason]
       : undefined;
   if (coolMs !== undefined) {
     try {
-      const until = await extendCooldown(deps, userId, deps.now() + coolMs, result.reason);
+      const until = await extendCooldown(
+        deps,
+        personCooldownObject(userId, providerId),
+        deps.now() + coolMs,
+        result.reason,
+      );
       deps.audit("personal credential cooling down", {
         credential: "person",
         userId,
+        providerId,
         reason: result.reason,
         until: new Date(until).toISOString(),
       });
@@ -870,6 +1060,7 @@ export async function releasePersonLease(
       deps.audit("personal credential cooldown not stored", {
         credential: "person",
         userId,
+        providerId,
         error: error instanceof Error ? error.name : "error",
       });
     }
@@ -878,11 +1069,13 @@ export async function releasePersonLease(
   deps.audit("personal credential lease given back", {
     credential: "person",
     userId,
+    providerId,
     runId,
     index,
     slot: lease.slot,
     held: ours,
     ...(versionId === undefined ? {} : { versionId }),
+    ...(stored === undefined ? {} : { storedVersionId: stored }),
     outcome: result.outcome,
     reason: result.reason,
   });
@@ -893,34 +1086,46 @@ export async function releasePersonLease(
     runId,
     index,
     {
-      position: 0,
-      credential: { kind: "person", userId, ...(versionId === undefined ? {} : { versionId }) },
+      position,
+      credential: {
+        kind: "person",
+        userId,
+        providerId,
+        ...(versionId === undefined ? {} : { versionId }),
+      },
       outcome: result.outcome,
       reason: result.reason,
     },
     new Date(deps.now()),
     (event, fields) => deps.audit(event, fields),
   );
-  return { fallback: result.fallback, reason: result.reason };
+  // `limited`: it hit a limit or was refused, so a batch told to wait for a slot does.
+  return { fallback: result.fallback, reason: result.reason, limited: coolMs !== undefined };
 }
 
 /**
- * A batch that never got a slot on its author's token (every one stayed busy): recorded as
- * falling back, so the run's record says why the provider chain reviewed it.
+ * A batch that never got a slot on its author's credential for a provider (every one stayed
+ * busy): recorded as falling back, so the run's record says why it moved on.
  */
 export async function skipPerson(deps: BrokerDeps, event: SkipPersonEvent): Promise<void> {
-  const { userId, runId, index, reason } = skipPersonEventSchema.parse(event);
+  const { userId, providerId, position, runId, index, reason } = skipPersonEventSchema.parse(event);
   await recordAttempt(
     (key, body) => blindOf(deps).putText(key, body),
     runId,
     index,
-    { position: 0, credential: { kind: "person", userId }, outcome: "fell_back", reason },
+    {
+      position,
+      credential: { kind: "person", userId, providerId },
+      outcome: "fell_back",
+      reason,
+    },
     new Date(deps.now()),
     (event, fields) => deps.audit(event, fields),
   );
   deps.audit("personal credential not used", {
     credential: "person",
     userId,
+    providerId,
     runId,
     index,
     reason,

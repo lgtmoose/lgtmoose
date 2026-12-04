@@ -1,0 +1,229 @@
+import { SECRET_NAMES } from "@lgtmoose/config";
+import {
+  handoffKey,
+  openHandoff,
+  parseAttempt,
+  parseHandoffPayload,
+  runKeys,
+} from "@lgtmoose/pipeline";
+import { describe, expect, it } from "vitest";
+import {
+  CredentialBusyError,
+  acquirePersonLease,
+  personLeaseKey,
+  releasePersonLease,
+  sealWithFreshKey,
+  skipPerson,
+  type BrokerDeps,
+  type CredentialSecrets,
+} from "./credentials.js";
+
+/** A person's credentials for several personal providers (NIC-1230). */
+
+const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
+const EXEC = "arn:aws:states:us-east-1:1:execution:review:a";
+const USER = 583231;
+const REVIEWED = JSON.stringify({ version: 1, index: 0, findings: [], transcriptKeys: [] });
+const AUTH_JSON = (access: string, account = "acct-1") =>
+  JSON.stringify({ tokens: { access_token: access, refresh_token: "r", account_id: account } });
+
+function setup(secrets: Record<string, { value: string; auth?: string; version?: string }>) {
+  const objects = new Map<string, { text: string; etag: string }>();
+  let n = 0;
+  const tag = () => `"${++n}"`;
+  const written: { secretId: string; value: string }[] = [];
+  const problems: { userId: number; providerId: string; reason: string }[] = [];
+  const store = {
+    createText: async (key: string, body: string) => {
+      if (objects.has(key)) return undefined;
+      const etag = tag();
+      objects.set(key, { text: body, etag });
+      return etag;
+    },
+    replaceText: async (key: string, body: string, etag: string) => {
+      if (objects.get(key)?.etag !== etag) return undefined;
+      const next = tag();
+      objects.set(key, { text: body, etag: next });
+      return next;
+    },
+    getTagged: async (key: string) => objects.get(key),
+    deleteIfMatch: async (key: string, etag: string) => {
+      if (objects.get(key)?.etag === etag) objects.delete(key);
+    },
+    putText: async (key: string, body: string) => {
+      objects.set(key, { text: body, etag: tag() });
+    },
+    delete: async (key: string) => {
+      objects.delete(key);
+    },
+  };
+  const credentialSecrets: CredentialSecrets = {
+    async describe(secretId) {
+      const secret = secrets[secretId];
+      return secret === undefined
+        ? { exists: false, deleting: false, currentVersion: undefined, currentSince: undefined }
+        : {
+            exists: true,
+            deleting: false,
+            currentVersion: secret.version ?? "v1",
+            currentSince: new Date(1000),
+            ...(secret.auth === undefined ? {} : { auth: secret.auth }),
+          };
+    },
+    async read(secretId) {
+      return secrets[secretId]!.value;
+    },
+    async write(secretId, value) {
+      written.push({ secretId, value });
+      secrets[secretId] = { ...secrets[secretId]!, value, version: "v2" };
+      return "v2";
+    },
+  };
+  const keys: string[] = [];
+  const deps: BrokerDeps = {
+    store,
+    secrets: credentialSecrets,
+    executionRunning: async () => true,
+    credentials: {},
+    leaseTtlMs: 60_000,
+    now: () => 2_000_000,
+    newToken: () => `holder-${String(++n).padStart(16, "0")}`,
+    random: () => 0,
+    audit: () => undefined,
+    problem: () => undefined,
+    personal: {
+      providers: {
+        "claude-personal": { harness: "claude-code", authMethods: ["oauth-token"] },
+        codex: { harness: "codex", authMethods: ["chatgpt-login", "api-key"], concurrency: 3 },
+        grok: { harness: "grok-build", authMethods: ["api-key"] },
+      },
+      problem: (userId, providerId, reason) => problems.push({ userId, providerId, reason }),
+      seal: async (payload, batch) => {
+        const sealed = await sealWithFreshKey(payload, batch);
+        keys.push(sealed.key);
+        return sealed;
+      },
+    },
+  };
+  const opened = (index: number) =>
+    parseHandoffPayload(
+      openHandoff(objects.get(handoffKey(RUN, index))!.text, keys.at(-1)!, { runId: RUN, index }),
+    );
+  return { deps, objects, written, problems, opened };
+}
+
+const acquire = (deps: BrokerDeps, providerId: string, index = 0, position = 0) =>
+  acquirePersonLease(deps, {
+    action: "acquire-person",
+    userId: USER,
+    providerId,
+    position,
+    runId: RUN,
+    index,
+    executionArn: EXEC,
+  });
+
+describe("a person's credential per personal provider", () => {
+  it("hands over each provider's own secret, with its auth method", async () => {
+    const s = setup({
+      [SECRET_NAMES.personProvider(USER, "grok")]: { value: "key_SECRET", auth: "api-key" },
+    });
+    expect(await acquire(s.deps, "grok")).toMatchObject({ slot: expect.any(Number) });
+    expect(s.opened(0)).toEqual({ auth: "api-key", value: "key_SECRET" });
+    expect(s.objects.has(personLeaseKey(USER, 0, "grok"))).toBe(true);
+    // Nothing stored for codex: none, and not limited.
+    expect(await acquire(s.deps, "codex", 1)).toEqual({ none: "none stored" });
+  });
+
+  it("reads the personal Claude provider's old secret until it's migrated", async () => {
+    const s = setup({ [SECRET_NAMES.person(USER)]: { value: "sk-ant-oat01-SECRET-abcdefgh" } });
+    expect(await acquire(s.deps, "claude-personal")).toMatchObject({ slot: 0 });
+    expect(s.opened(0)).toEqual({ auth: "oauth-token", value: "sk-ant-oat01-SECRET-abcdefgh" });
+    // Another provider never reads it.
+    expect(await acquire(s.deps, "grok", 1)).toEqual({ none: "none stored" });
+  });
+
+  it("refuses an auth method the provider doesn't take, and flags it for that provider", async () => {
+    const s = setup({
+      [SECRET_NAMES.personProvider(USER, "grok")]: { value: "x", auth: "service-account" },
+    });
+    expect(await acquire(s.deps, "grok")).toEqual({
+      none: "its auth method isn't one the provider takes",
+    });
+    expect(s.problems).toMatchObject([{ userId: USER, providerId: "grok" }]);
+  });
+
+  it("runs a ChatGPT sign-in one task at a time, and stores its refresh in the person's own secret", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex", 0, 1);
+    if ("none" in lease) throw new Error("no lease");
+    await expect(acquire(s.deps, "codex", 1, 1)).rejects.toBeInstanceOf(CredentialBusyError);
+    // The task refreshed its sign-in.
+    s.objects.set(runKeys(RUN).batchCredential(0), { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const released = await releasePersonLease(
+      s.deps,
+      {
+        action: "release-person",
+        userId: USER,
+        providerId: "codex",
+        position: 1,
+        runId: RUN,
+        index: 0,
+        lease: { slot: lease.slot, holder: lease.holder },
+      },
+      REVIEWED,
+    );
+    expect(released.fallback).toBe(false);
+    expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+    // Recorded at its own position, with its provider.
+    const attempt = parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(0, 1))?.text);
+    expect(attempt).toMatchObject({
+      position: 1,
+      credential: { kind: "person", userId: USER, providerId: "codex" },
+      outcome: "reviewed",
+    });
+  });
+
+  it("never stores a refresh for another ChatGPT account", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    s.objects.set(runKeys(RUN).batchCredential(0), {
+      text: AUTH_JSON("SECRET-B", "acct-2"),
+      etag: '"r"',
+    });
+    await releasePersonLease(
+      s.deps,
+      {
+        action: "release-person",
+        userId: USER,
+        providerId: "codex",
+        runId: RUN,
+        index: 0,
+        lease: { slot: lease.slot, holder: lease.holder },
+      },
+      REVIEWED,
+    );
+    expect(s.written).toEqual([]);
+    expect(s.problems).toMatchObject([{ providerId: "codex" }]);
+  });
+
+  it("records a busy provider at its position", async () => {
+    const s = setup({});
+    await skipPerson(s.deps, {
+      action: "skip-person",
+      userId: USER,
+      providerId: "grok",
+      position: 2,
+      runId: RUN,
+      index: 0,
+      reason: "busy",
+    });
+    expect(parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(0, 2))?.text)).toMatchObject({
+      credential: { providerId: "grok" },
+      outcome: "fell_back",
+    });
+  });
+});

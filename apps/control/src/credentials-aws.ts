@@ -7,12 +7,19 @@ import {
 } from "@aws-sdk/client-secrets-manager";
 import { DescribeExecutionCommand, type SFNClient } from "@aws-sdk/client-sfn";
 import { EncryptCommand } from "@aws-sdk/client-kms";
-import { personTokenFirstStored } from "@lgtmoose/config";
-import { handoffContext, kmsHandoffBody } from "@lgtmoose/pipeline";
+import {
+  PERSONAL_PROVIDERS_ENV,
+  PERSON_CREDENTIAL_TAGS,
+  personTokenFirstStored,
+  readChainConfig,
+} from "@lgtmoose/config";
+import { handoffContext, kmsHandoffBody, newHandoffKey, sealHandoff } from "@lgtmoose/pipeline";
 import {
   brokerCredentialsSchema,
+  personalProvidersOf,
   type BrokerCredential,
   type CredentialSecrets,
+  type PersonalProvider,
 } from "./credentials.js";
 import { errorName } from "./sfn.js";
 
@@ -51,12 +58,15 @@ export function secretsManagerCredentials(client: SecretsManagerClient): Credent
       }
       // A person's token's `firstStored` tag, when it names the current version (NIC-1231).
       const firstStoredAt = personTokenFirstStored(secret.Tags, currentVersion, undefined);
+      // A person's credential's auth method, as stored (`PERSON_CREDENTIAL_TAGS.auth`).
+      const auth = secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value;
       return {
         exists: true,
         deleting: secret.DeletedDate !== undefined,
         currentVersion,
         currentSince,
         ...(firstStoredAt === undefined ? {} : { firstStoredAt }),
+        ...(auth === undefined ? {} : { auth }),
       };
     },
     async read(secretId) {
@@ -127,7 +137,7 @@ export function reportProblem(providerId: string, value: 0 | 1, reason?: string)
 export const PERSON_CREDENTIAL_PROBLEM_METRIC = "PersonalCredentialProblem";
 
 /** Reports a problem with one person's token, as an embedded metric and an audit line. */
-export function reportPersonProblem(userId: number, reason: string): void {
+export function reportPersonProblem(userId: number, providerId: string, reason: string): void {
   logLine("personal credential problem", {
     audit: true,
     _aws: {
@@ -135,12 +145,13 @@ export function reportPersonProblem(userId: number, reason: string): void {
       CloudWatchMetrics: [
         {
           Namespace: METRIC_NAMESPACE,
-          Dimensions: [["Person"]],
+          Dimensions: [["Person", "Provider"]],
           Metrics: [{ Name: PERSON_CREDENTIAL_PROBLEM_METRIC, Unit: "Count" }],
         },
       ],
     },
     Person: String(userId),
+    Provider: providerId,
     userId,
     [PERSON_CREDENTIAL_PROBLEM_METRIC]: 1,
     reason,
@@ -153,29 +164,32 @@ export interface KmsEncrypter {
 }
 
 /**
- * Seals a person's token with KMS for one batch's handoff (NIC-1230): `Encrypt` under the
- * handoff key, with the encryption context `{ run, batch, person }`. Only the personal sandbox
- * task role may decrypt with that key, and only with those context keys; nothing that could open
- * it travels with the task.
+ * Seals a person's credential with KMS for one batch's handoff (NIC-1230): the payload under a
+ * fresh AES key (`sealHandoff`), and that key with `Encrypt` under the handoff key, with the
+ * encryption context `{ run, batch, person, provider }`. Only the personal sandbox task roles may
+ * decrypt with that key, and only with those context keys; nothing that could open it travels
+ * with the task.
  */
 export function kmsSeal(
   client: KmsEncrypter,
   keyId: string,
 ): (
-  token: string,
-  batch: { runId: string; index: number; userId: number },
+  payload: string,
+  batch: { runId: string; index: number; userId: number; providerId: string },
 ) => Promise<{ body: string }> {
-  return async (token, batch) => {
-    const context = handoffContext(batch.runId, batch.index, batch.userId);
+  return async (payload, batch) => {
+    const context = handoffContext(batch.runId, batch.index, batch.userId, batch.providerId);
+    const key = newHandoffKey();
+    const sealed = sealHandoff(payload, key, batch);
     const reply = await client.send(
       new EncryptCommand({
         KeyId: keyId,
-        Plaintext: Buffer.from(token, "utf8"),
+        Plaintext: Buffer.from(key, "utf8"),
         EncryptionContext: { ...context },
       }),
     );
     if (reply.CiphertextBlob === undefined) throw new Error("KMS returned no ciphertext.");
-    return { body: kmsHandoffBody(reply.CiphertextBlob, context) };
+    return { body: kmsHandoffBody(reply.CiphertextBlob, context, sealed) };
   };
 }
 
@@ -187,20 +201,15 @@ export function handoffKmsKeyFromEnv(env: Readonly<Record<string, string | undef
 }
 
 /**
- * The broker's personal-token settings, from `LGTMOOSE_PERSONAL_LIMIT` (set by the stack when
- * `personalCredentials.claude` is on): how many tasks one person's token may run at once.
- * Undefined when it isn't set: personal tokens are off.
+ * The personal providers the broker leases for, from `LGTMOOSE_PERSONAL_PROVIDERS` (set by the
+ * stack when any provider is personal): each one's harness, auth methods and concurrency.
+ * Undefined when it isn't set, or names none: personal credentials are off.
  */
-export function personalLimitFromEnv(
+export function personalProvidersFromEnv(
   env: Readonly<Record<string, string | undefined>>,
-): number | undefined {
-  const raw = env.LGTMOOSE_PERSONAL_LIMIT?.trim();
-  if (raw === undefined || raw === "") return undefined;
-  const limit = Number(raw);
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 4) {
-    throw new Error("LGTMOOSE_PERSONAL_LIMIT must be a whole number from 1 to 4.");
-  }
-  return limit;
+): Record<string, PersonalProvider> | undefined {
+  const config = readChainConfig(env[PERSONAL_PROVIDERS_ENV]);
+  return config === undefined ? undefined : personalProvidersOf(config);
 }
 
 /** 1 while one of a provider's pinned models can't be called, 0 when a check finds all can. */

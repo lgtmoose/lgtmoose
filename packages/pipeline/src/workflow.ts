@@ -240,9 +240,10 @@ const githubUserId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
 /**
  * One attempt at a batch, as recorded in `batchAttempt(index, position)` (NIC-1230): which
- * credential it ran on (a person's own token, by GitHub user ID, or a provider's) and how it
- * ended. `position` is the attempt's place in the batch's chain: 0 for the PR author's token,
- * then 1, 2… for the providers in fallback order. Written only by trusted code (the broker, the
+ * credential it ran on (a person's own, by GitHub user ID and personal provider, or a shared
+ * provider's) and how it ended. `position` is the attempt's place in the batch's chain: the PR
+ * author's personal providers first, from 0, in the workflow's order (`personalChainOf`), then
+ * the shared providers in fallback order from `firstSharedPosition`. Written only by trusted code (the broker, the
  * outcome check, the docker compose runner); the post step records it in `batch_credentials`.
  */
 export const batchAttemptSchema = z
@@ -253,6 +254,11 @@ export const batchAttemptSchema = z
         .object({
           kind: z.literal("person"),
           userId: githubUserId,
+          /** The personal provider. Left out by records from before personal providers. */
+          providerId: z
+            .string()
+            .regex(/^[a-z][a-z0-9-]{0,31}$/)
+            .optional(),
           /** The secret version the lease handed over. */
           versionId: z.string().max(100).optional(),
         })
@@ -320,22 +326,33 @@ export async function recordAttempt(
 }
 
 /**
- * A batch's recorded attempts, in order: the author's token (position 0) if it was tried, then
- * the providers from 1 until one is missing or the batch stopped there. A retried attempt left
- * one record per position, its last.
+ * The position of a batch's first shared provider, with `personal` personal providers: after
+ * them, and never before 1, so a deployment with none, or only the deprecated personal Claude
+ * provider, numbers them as before personal providers.
+ */
+export function firstSharedPosition(personal: number): number {
+  return Math.max(personal, 1);
+}
+
+/**
+ * A batch's recorded attempts, in order: the author's personal providers it tried (positions
+ * below `firstShared`, any of which may be missing: one they stored nothing for), then the shared
+ * providers from `firstShared` until one is missing or the batch stopped there. A retried attempt
+ * left one record per position, its last.
  */
 export async function readAttempts(
   getText: (key: string) => Promise<string | undefined>,
   runId: string,
   index: number,
+  firstShared = 1,
 ): Promise<BatchAttempt[]> {
   const keys = runKeys(runId);
   const attempts: BatchAttempt[] = [];
   for (let position = 0; position <= MAX_ATTEMPT_POSITION; position += 1) {
     const attempt = parseAttempt(await getText(keys.batchAttempt(index, position)));
-    // Position 0 is there only when the batch tried its author's token.
+    // A personal provider's position is there only when the batch tried it.
     if (attempt === undefined || attempt.position !== position) {
-      if (position === 0) continue;
+      if (position < firstShared) continue;
       break;
     }
     attempts.push(attempt);

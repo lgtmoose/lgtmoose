@@ -85,17 +85,32 @@ export function harnessEnv(
   return { ...env, ...credential };
 }
 
+/** The auth methods a person's own credential may use, per harness (`PERSONAL_AUTH`). */
+const PERSONAL_AUTH: Readonly<Record<string, readonly string[]>> = {
+  "claude-code": ["oauth-token", "api-key"],
+  codex: ["chatgpt-login", "access-token", "api-key"],
+  "grok-build": ["api-key"],
+  "agent-sdk": ["api-key"],
+};
+
 /**
- * The CLI's environment for a PR author's own token (NIC-1230): as `harnessEnv`, with no AWS
- * variable at all. An OAuth-token run needs no AWS credentials, and the personal sandbox's task
- * role may decrypt handoffs: the CLI, and anything it starts, must never reach it. The sandbox
- * process decrypts the handoff itself before the CLI starts.
+ * The CLI's environment for a PR author's own credential (NIC-1230), from the batch's handoff
+ * (`{ auth, value }`): as `harnessEnv`, named the way the CLI expects for that auth method
+ * (`credentialEnv`), with no AWS variable at all. A person's credential needs no AWS
+ * credentials, and the personal sandbox's task role may decrypt handoffs: the CLI, and anything
+ * it starts, must never reach it. The sandbox process decrypts the handoff itself before the CLI
+ * starts. Bedrock, Vertex and service accounts are never a person's.
  */
 export function personalHarnessEnv(
   task: Readonly<Record<string, string | undefined>>,
-  token: string | undefined,
+  harness: string,
+  handedOver: { auth: string; value: string } | undefined,
 ): Record<string, string> {
-  const env = harnessEnv(task, credentialEnv("claude-code", "oauth-token", token));
+  if (handedOver === undefined) throw new Error("No credential was handed over.");
+  if (!(PERSONAL_AUTH[harness] ?? []).includes(handedOver.auth)) {
+    throw new Error(`A person's credential can't run ${harness} with ${handedOver.auth}.`);
+  }
+  const env = harnessEnv(task, credentialEnv(harness, handedOver.auth, handedOver.value));
   for (const name of Object.keys(env)) {
     if (name.startsWith("AWS_")) delete env[name];
   }

@@ -1,3 +1,4 @@
+import { chainConfigEnv, parseDeployConfig } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_BATCH_TIMEOUT_MS,
@@ -63,15 +64,19 @@ describe("readReviewSettings", () => {
       shadow: true,
       maxReplyJudgements: 10,
       maxExplanations: 5,
-      personalClaude: false,
     });
   });
 
-  it("names PR authors for their own tokens only when the stack says true (NIC-1230)", () => {
-    expect(readReviewSettings({ LGTMOOSE_PERSONAL_CLAUDE: "true" }).personalClaude).toBe(true);
-    for (const value of ["", "false", "1", "yes"]) {
-      expect(readReviewSettings({ LGTMOOSE_PERSONAL_CLAUDE: value }).personalClaude).toBe(false);
-    }
+  it("reads the personal providers only when the stack set them (NIC-1230)", () => {
+    const config = parseDeployConfig({
+      region: "eu-west-2",
+      allowedOrgs: ["acme"],
+      providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+      personalCredentials: { claude: true },
+    });
+    const chain = readReviewSettings({ LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(config) }).chain;
+    expect(chain?.personalCredentials.claude).toBe(true);
+    expect(readReviewSettings({ LGTMOOSE_PERSONAL_PROVIDERS: "" }).chain).toBeUndefined();
   });
 
   it("reads the most explains answered by a model per run", () => {
