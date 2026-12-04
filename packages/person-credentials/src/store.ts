@@ -289,6 +289,23 @@ export class PersonStoreNoTimeError extends Error {
 }
 
 /**
+ * A removal of the personal Claude provider's credential removed its own secret but not the old
+ * Claude-only one (`lgtmoose/person/<id>`). That one would be read again once the provider's own
+ * is deleted, so the person is told to remove it again; a retry removes only what's left.
+ */
+export class PersonLegacyNotRemovedError extends Error {
+  constructor(name: string, cause: unknown) {
+    super(
+      `Removed your credential, but not your old Claude token in ${name}, which reviews could ` +
+        "use again once the new one is deleted. Remove it again (lgtmoose auth remove --mine, " +
+        "or the dashboard).",
+      { cause },
+    );
+    this.name = "PersonLegacyNotRemovedError";
+  }
+}
+
+/**
  * A store restored a removed secret and couldn't put the new token in or schedule the deletion
  * again, and Secrets Manager didn't say what the secret now holds. It may be the tombstone (no
  * token) or, for a secret removed before tombstones, the old token: the person should check.
@@ -682,9 +699,9 @@ export function secretsManagerPersonStore(
       if (!timeFor(options.deadline, names.length * REMOVE_CALLS)) {
         throw new PersonStoreNoTimeError();
       }
-      // Each name on its own: one that fails doesn't stop the other. Reviews read the old
-      // Claude-only name only while the provider's own doesn't exist, so with that one removed
-      // the old one's failure is said, not thrown.
+      // Each name on its own: one that fails doesn't stop the other. Either failing is thrown:
+      // reviews read the old Claude-only name again once the provider's own is deleted, so it
+      // must go too. A retry finds the removed one already removed.
       const outcomes: RemoveOutcome[] = [];
       const failures: { name: string; error: unknown }[] = [];
       for (const name of names) {
@@ -694,23 +711,23 @@ export function secretsManagerPersonStore(
           failures.push({ name, error });
         }
       }
-      const combined = combineRemoves(outcomes);
-      if (failures.length > 0 && combined.status !== "removed") throw failures[0]!.error;
-      for (const { name, error } of failures) {
-        warn("Couldn't remove one of a person's secrets", {
-          secret: name,
-          error: errorName(error),
-        });
-      }
-      return combined;
+      const [failed] = failures;
+      if (failed === undefined) return combineRemoves(outcomes);
+      if (failed.name !== names[0])
+        throw new PersonLegacyNotRemovedError(failed.name, failed.error);
+      throw failed.error;
     },
     removeSecret: (name) => removeOne(name, {}),
     async describe(userId, providerId) {
       const [own, legacy] = personCredentialNames(userId, providerId);
       const info = await describeOne(own!);
-      if (info !== undefined || legacy === undefined) return info;
+      // The old Claude-only name only while the provider's own was never made: one removed
+      // (scheduled, or holding the tombstone) means none, never the old token again.
+      if (info !== "missing" || legacy === undefined) return info === "missing" ? undefined : info;
       const old = await describeOne(legacy);
-      return old === undefined ? undefined : { ...old, auth: "oauth-token", legacy: true };
+      return old === "missing" || old === undefined
+        ? undefined
+        : { ...old, auth: "oauth-token", legacy: true };
     },
   };
 
@@ -796,12 +813,13 @@ export function secretsManagerPersonStore(
     }
   }
 
-  async function describeOne(name: string): Promise<PersonCredentialInfo | undefined> {
+  /** One name's credential: undefined when it holds none, "missing" when there's no secret. */
+  async function describeOne(name: string): Promise<PersonCredentialInfo | "missing" | undefined> {
     let secret;
     try {
       secret = await sender.send(new DescribeSecretCommand({ SecretId: name }));
     } catch (error) {
-      if (errorName(error) === "ResourceNotFoundException") return undefined;
+      if (errorName(error) === "ResourceNotFoundException") return "missing";
       throw error;
     }
     // Scheduled for deletion, or a tombstone a removal left (restored by a store that then

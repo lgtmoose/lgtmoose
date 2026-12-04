@@ -28,7 +28,9 @@ const REVIEWED = JSON.stringify({ version: 1, index: 0, findings: [], transcript
 const AUTH_JSON = (access: string, account = "acct-1") =>
   JSON.stringify({ tokens: { access_token: access, refresh_token: "r", account_id: account } });
 
-function setup(secrets: Record<string, { value: string; auth?: string; version?: string }>) {
+function setup(
+  secrets: Record<string, { value: string; auth?: string; version?: string; deleting?: boolean }>,
+) {
   const objects = new Map<string, { text: string; etag: string }>();
   let n = 0;
   const tag = () => `"${++n}"`;
@@ -65,7 +67,7 @@ function setup(secrets: Record<string, { value: string; auth?: string; version?:
         ? { exists: false, deleting: false, currentVersion: undefined, currentSince: undefined }
         : {
             exists: true,
-            deleting: false,
+            deleting: secret.deleting === true,
             currentVersion: secret.version ?? "v1",
             currentSince: new Date(1000),
             ...(secret.auth === undefined ? {} : { auth: secret.auth }),
@@ -154,6 +156,18 @@ describe("a person's credential per personal provider", () => {
       limited: false,
       stored: false,
     });
+  });
+
+  it("never goes back to the old Claude token once the provider's own secret was removed", async () => {
+    const s = setup({
+      [SECRET_NAMES.person(USER)]: { value: "sk-ant-oat01-OLD-abcdefgh" },
+      [SECRET_NAMES.personProvider(USER, "claude-personal")]: { value: "x", deleting: true },
+    });
+    expect(await acquire(s.deps, "claude-personal")).toMatchObject({ stored: false });
+    expect(s.written).toEqual([]);
+    expect([...s.objects.keys()].some((key) => key.startsWith("credentials/handoffs/"))).toBe(
+      false,
+    );
   });
 
   it("refuses an auth method the provider doesn't take, and flags it for that provider", async () => {

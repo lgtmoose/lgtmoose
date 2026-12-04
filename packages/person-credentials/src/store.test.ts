@@ -12,6 +12,7 @@ import {
   COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
   OldTokenMayBeLiveError,
+  PersonLegacyNotRemovedError,
   PersonStoreNoTimeError,
   PersonTokenError,
   PersonTokenStateUnknownError,
@@ -229,7 +230,7 @@ describe("secretsManagerPersonStore", () => {
     expect(sent).toEqual([]);
   });
 
-  it("removes the old Claude provider's two names apart, and fails only when neither went", async () => {
+  it("removes the old Claude provider's two names apart, and tells the person when either fails", async () => {
     const OWN = `lgtmoose/person/42/${LEGACY_PERSONAL_PROVIDER_ID}`;
     const OLD = "lgtmoose/person/42";
     /** Every call on a name in `failing` is throttled; the rest answer. */
@@ -245,20 +246,19 @@ describe("secretsManagerPersonStore", () => {
       };
       return { c, sent };
     };
-    const warned: Record<string, unknown>[] = [];
-    const warn = (_message: string, fields: Record<string, unknown>) => void warned.push(fields);
-    // The old name fails, the provider's own is removed: removed, and the failure said.
+    const warn = () => undefined;
+    // The old name fails, the provider's own is removed: the person is told to remove it again,
+    // since the old token would be read once the provider's own is deleted.
     const oldFails = client([OLD]);
-    expect(
-      await secretsManagerPersonStore(oldFails.c, { warn }).remove(42, LEGACY_PERSONAL_PROVIDER_ID),
-    ).toMatchObject({ status: "removed" });
-    expect(oldFails.sent.some((call) => call.endsWith(` ${OLD}`))).toBe(true);
-    expect(warned).toContainEqual({ secret: OLD, error: "ThrottlingException" });
-    // The provider's own fails: the old name is still tried, and removing it is enough.
+    await expect(
+      secretsManagerPersonStore(oldFails.c, { warn }).remove(42, LEGACY_PERSONAL_PROVIDER_ID),
+    ).rejects.toBeInstanceOf(PersonLegacyNotRemovedError);
+    expect(oldFails.sent.some((call) => call.endsWith(` ${OWN}`))).toBe(true);
+    // The provider's own fails: the old name is still tried, and the own one's error thrown.
     const ownFails = client([OWN]);
-    expect(
-      await secretsManagerPersonStore(ownFails.c, { warn }).remove(42, LEGACY_PERSONAL_PROVIDER_ID),
-    ).toMatchObject({ status: "removed" });
+    await expect(
+      secretsManagerPersonStore(ownFails.c, { warn }).remove(42, LEGACY_PERSONAL_PROVIDER_ID),
+    ).rejects.toThrow("ThrottlingException");
     expect(ownFails.sent.some((call) => call.endsWith(` ${OLD}`))).toBe(true);
     // Neither: thrown.
     await expect(
@@ -267,6 +267,13 @@ describe("secretsManagerPersonStore", () => {
         LEGACY_PERSONAL_PROVIDER_ID,
       ),
     ).rejects.toThrow("ThrottlingException");
+    // Both: removed.
+    expect(
+      await secretsManagerPersonStore(client([]).c, { warn }).remove(
+        42,
+        LEGACY_PERSONAL_PROVIDER_ID,
+      ),
+    ).toMatchObject({ status: "removed" });
     // Time for one name's removal, not both: neither is started.
     const short = client([]);
     await expect(
@@ -277,6 +284,39 @@ describe("secretsManagerPersonStore", () => {
       ),
     ).rejects.toBeInstanceOf(PersonStoreNoTimeError);
     expect(short.sent).toEqual([]);
+  });
+
+  it("reads the old Claude-only name only while the provider's own was never made", async () => {
+    const OWN = `lgtmoose/person/42/${LEGACY_PERSONAL_PROVIDER_ID}`;
+    const OLD = "lgtmoose/person/42";
+    const live = {
+      VersionIdsToStages: { v1: ["AWSCURRENT"] },
+      Tags: [{ Key: "lgtmoose:login", Value: "dev" }],
+    };
+    const describing = (own: unknown) => {
+      const asked: string[] = [];
+      const c: PersonSecretsSender = {
+        async send(command) {
+          const id = String((command.input as { SecretId?: string }).SecretId);
+          if (command.constructor.name === "ListSecretVersionIdsCommand") return {} as never;
+          asked.push(id);
+          if (id === OLD) return live as never;
+          if (own === undefined) throw named("ResourceNotFoundException");
+          return own as never;
+        },
+      };
+      return { c, asked };
+    };
+    const describe = (own: unknown) =>
+      secretsManagerPersonStore(describing(own).c).describe(42, LEGACY_PERSONAL_PROVIDER_ID);
+    // Never made: the old one, as an OAuth token.
+    expect(await describe(undefined)).toMatchObject({ legacy: true, auth: "oauth-token" });
+    // Removed, scheduled or holding the tombstone: none, never the old token again.
+    expect(await describe({ ...live, DeletedDate: new Date() })).toBeUndefined();
+    expect(await describe({ ...live, Description: PERSON_REMOVED_DESCRIPTION })).toBeUndefined();
+    const removed = describing({ ...live, DeletedDate: new Date() });
+    await secretsManagerPersonStore(removed.c).describe(42, LEGACY_PERSONAL_PROVIDER_ID);
+    expect(removed.asked).toEqual([OWN]);
   });
 
   it("removes with a recovery window, and tells missing and already removed apart", async () => {

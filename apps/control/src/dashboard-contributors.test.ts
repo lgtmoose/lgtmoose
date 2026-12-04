@@ -21,6 +21,7 @@ import type { DashboardSession, DashboardStore } from "./dashboard-store.js";
 import {
   OldTokenMayBeLiveError,
   PersonStoreNoTimeError,
+  PersonLegacyNotRemovedError,
   PersonTokenStateUnknownError,
   secretsManagerPersonStore,
   type PersonCredential,
@@ -700,6 +701,23 @@ describe("the token form (NIC-1231)", () => {
       expect(reply.status).toBe(503);
       expect(JSON.parse(reply.body)).toMatchObject({ error: "try-again" });
     }
+  });
+
+  it("tells the person to remove again when their old Claude token wasn't removed", async () => {
+    const credentials = fakeCredentials();
+    credentials.fail = new PersonLegacyNotRemovedError("lgtmoose/person/202", new Error("boom"));
+    const { deps, logs } = setup({ credentials });
+    const reply = await handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/claude-token/remove"),
+    );
+    expect(reply.status).toBe(502);
+    const body = JSON.parse(reply.body) as { error: string; reason: string };
+    expect(body.error).toBe("old-token-not-removed");
+    expect(body.reason).toContain("Remove your token again");
+    expect(logs.map((entry) => entry.message)).toContain(
+      "dashboard claude token: old secret not removed",
+    );
   });
 
   it("asks the person to check when what's stored can't be told, and logs it", async () => {
