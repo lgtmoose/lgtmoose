@@ -132,7 +132,43 @@ The broker controls how review runs use the stored credentials. It runs as two L
 
 A Bedrock provider has no stored credential. It has no lease, no slots and no credential alarm. Its models have their own alarm (see below).
 
+## Personal providers
+
+A personal provider runs each pull request on its author's own credential: their Claude plan or Anthropic API key, their ChatGPT sign-in, Codex access token or OpenAI API key, or their Grok Build API key. Mark a provider personal with `credentials: "personal"`, and list in `auth` every method a person may store for it:
+
+```ts
+providers: [
+  { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+  { id: "claude", harness: "claude-code", credentials: "personal", auth: ["oauth-token", "api-key"] },
+  { id: "codex", harness: "codex", credentials: "personal", auth: ["chatgpt-login", "access-token", "api-key"] },
+  { id: "grok", harness: "grok-build", credentials: "personal", auth: "api-key" },
+],
+```
+
+| Harness       | Auth methods a person may store            | What they store                                                                         |
+| ------------- | ------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `claude-code` | `oauth-token`, `api-key`                   | A `claude setup-token` token, or an Anthropic API key                                   |
+| `codex`       | `chatgpt-login`, `access-token`, `api-key` | Codex's `auth.json` after a ChatGPT sign-in, a Codex access token, or an OpenAI API key |
+| `grok-build`  | `api-key`                                  | A Grok Build user API key                                                               |
+
+Bedrock, Vertex AI and Grok Build service accounts are shared only: a personal provider can't use them.
+
+- A personal provider has no deployment secret. Each person stores their own, as `lgtmoose/person/<user id>/<provider id>`, with `lgtmoose auth claude --mine`, `codex --mine`, `grok-build --mine` or `api-key --mine --provider anthropic|openai`. Add `--id <provider id>` when more than one personal provider uses that method. `lgtmoose auth list --mine` shows what you've stored; `lgtmoose auth remove --mine` removes all of yours, or one with `--id`.
+- `concurrency` is how many sandbox tasks one person's credential runs at once, across reviews: 2 by default. A ChatGPT sign-in always runs one at a time, since each run may refresh it; the broker writes the refreshed `auth.json` back to the person's own secret.
+- `models` and `thinkingTokens` work as for a shared provider.
+- A batch tries its author's personal providers in config order, then the shared providers. What happens when an author has none stored, or theirs are limited, is the `access` policy: see [Configuration](configuration.md). This release keeps who gets reviewed as before: an author with nothing stored, a bot or a fork is reviewed on the shared providers, and a batch told to wait for a slot waits at most about an hour, then uses them.
+- A deployment needs at least one shared provider for now: the reply judge, the verifier and runs by people with nothing stored use it.
+- Each personal provider adds a sandbox task definition of its own (no secret), and its hosts to the egress allowlist for every method in `auth`. Any personal provider adds the handoff KMS key and the KMS VPC endpoint.
+
+### The deprecated `personalCredentials`
+
+`personalCredentials: { claude: true }` still works, and behaves as before: it stands for a personal Claude provider with the id `claude-personal` (`LEGACY_PERSONAL_PROVIDER_ID`), `oauth-token` only, its `concurrency` and `models`, and an `access` policy that always falls back to the shared providers. It's ignored once any provider is marked personal. Move to a provider with `credentials: "personal"` when you can.
+
+Its tokens were stored as `lgtmoose/person/<user id>`. Reviews still read that name, but `lgtmoose migrate person-secrets` moves each one to `lgtmoose/person/<user id>/claude-personal`, keeping the login and the date it was first stored, then removes the old one the usual way. Someone who stored a new one since keeps theirs. Under docker compose, add `--secrets-dir deploy/compose/secrets/person`. It prints user IDs and counts, never a value, and can run at any time.
+
 ## PR authors' own Claude tokens
+
+This section describes the deprecated `personalCredentials: { claude: true }`. Most of it holds for every personal provider (above): where they differ, the personal provider's way is noted.
 
 Each contributor can store their own Claude token (from `claude setup-token`). The pull requests they open are then reviewed on their own Claude plan, not on the shared providers. A PR whose author has no token is reviewed on the providers as before, so Bedrock stays the default. It's off until you turn it on:
 
@@ -150,7 +186,7 @@ pnpm lgtmoose auth claude --mine
 
 - GitHub says who you are, from your GitHub token (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`), as for `lgtmoose findings`. You must be a person (not an App or a bot) and an active member of an org in `allowedOrgs`, or one of the user accounts listed there. The GitHub token is used for these calls and not kept.
 - It shows a warning of its own for a personal token: what it's used for (only reviews of the pull requests you open, on your plan), what Anthropic's terms say about your plan, and how to remove it. It then runs `claude setup-token` (or, with `--paste`, takes a token you have) and asks you to paste the token.
-- The token is stored as `lgtmoose/person/<your numeric GitHub user ID>`. The ID, not the login, since a login can be renamed. Its expiry (a year) counts from when that token was first stored: storing the same token again keeps the date, through a `lgtmoose:first-stored` tag with a 12-character fingerprint of the token (never the token; see [Security](security.md)). A new token starts it again. There is no option that names another person: the ID always comes from GitHub, for the token you ran it with. So nobody can store or remove someone else's token through LGTMoose. Whoever administers the AWS account (or the compose host) can still change any secret directly, as for every credential.
+- The token is stored as `lgtmoose/person/<your numeric GitHub user ID>/claude-personal` (before this release, `lgtmoose/person/<id>`, which is still read until `lgtmoose migrate person-secrets` moves it; a personal provider's is `lgtmoose/person/<id>/<provider id>`). The ID, not the login, since a login can be renamed. Its expiry (a year) counts from when that token was first stored: storing the same token again keeps the date, through a `lgtmoose:first-stored` tag with a 12-character fingerprint of the token (never the token; see [Security](security.md)). A new token starts it again. There is no option that names another person: the ID always comes from GitHub, for the token you ran it with. So nobody can store or remove someone else's token through LGTMoose. Whoever administers the AWS account (or the compose host) can still change any secret directly, as for every credential.
 - `pnpm lgtmoose auth remove --mine` first overwrites the token with a tombstone (`PERSON_TOKEN_TOMBSTONE`, which every reader takes as no token), then schedules the secret for deletion, kept for 7 days. Storing a token before then restores the secret, which holds only the tombstone, and writes the new value: the old token never comes back. If the tombstone can't be written, nothing is deleted, and the command says so. Removing stops LGTMoose using the token at once, but doesn't erase it: the token's version loses `AWSPREVIOUS` (best-effort), and stays in the secret, readable by its version ID by whoever may read the secret, until the secret and every version are deleted after the 7 days. If you store a new token within those 7 days, the secret is kept, and the removed token's version stays in it, readable by version ID, though LGTMoose never uses it. Nor does it revoke the token with Anthropic: if it may have leaked, revoke it there too (claude.ai settings). If the tombstone lands but the deletion can't be scheduled, the token is no longer used, and the command says to run it again to schedule the deletion. Removing needs only GitHub to say who you are, not an org membership, so you can remove yours after leaving the org.
 
 ### Which batches use it
@@ -164,33 +200,33 @@ pnpm lgtmoose auth claude --mine
 
 A plan limit, a rate limit or an auth refusal on the person's token moves the batch to the provider chain (the reviewer's provider, then the others, as configured), as does a run that leaves no usable output or a task that keeps failing. A batch that waits 5 minutes without a free slot on the person's token (asking every 30 seconds) also goes to the chain.
 
-After a limit or a refusal, the token sits out at once: for a minute after a rate limit, an hour after a plan limit and ten minutes after an auth refusal (the harness's own cooldowns). The broker records it beside the person's leases when it gives the lease back, so the run's later batches go straight to the chain without trying the token again. The post step also records it in `provider_cooldowns`, as `person:<id>`, so the author's next runs start on the chain until it's over.
+After a limit or a refusal, the token sits out at once: for a minute after a rate limit, an hour after a plan limit and ten minutes after an auth refusal (the harness's own cooldowns). The broker records it beside the person's leases when it gives the lease back, so the run's later batches go straight to the chain without trying the token again. The post step also records it in `provider_cooldowns`, as `person:<id>` (a personal provider's as `person:<id>:<provider id>`, `personProviderCooldownKey`), so the author's next runs skip it until it's over.
 
 ### What's recorded
 
 - **The broker log** records each lease on a person's token (`personal credential lease taken`, `… given back`) with the person's user ID, the run, the batch, the slot and the secret's version ID, never a value.
-- **The run's record** (`provider_usage`) has one row per attempt at each batch. A person's token has `person_id` set to their user ID and `provider_id` set to `person`; a provider has its id and no `person_id`. An attempt that moved on has `limit_hit` and `fell_back_to`, and for a person's token the reason (`rate_limit`, `plan_limit` or `auth`) in `details.personFallback`. `details` also has the batch, the attempt's place in the chain and the outcome. `pull_requests.author_id` holds each PR author's user ID. A record that can't be written is logged and never fails a batch.
+- **The run's record** (`provider_usage`) has one row per attempt at each batch. A person's credential has `person_id` set to their user ID and `provider_id` set to the personal provider's id (`claude-personal` for the deprecated config; `person` on rows recorded before personal providers); a provider has its id and no `person_id`. An attempt that moved on has `limit_hit` and `fell_back_to`, and for a person's token the reason (`rate_limit`, `plan_limit` or `auth`) in `details.personFallback`. `details` also has the batch, the attempt's place in the chain and the outcome. `pull_requests.author_id` holds each PR author's user ID. A record that can't be written is logged and never fails a batch.
 - **The dashboard's provider pages** leave people's tokens out: their usage rows and their `person:<id>` cooldowns are for the contributors page (NIC-1231), which shows them only to org owners and the person.
 - **Spend.** A batch whose last attempt ran on its author's own token (reviewed there, or failed there with nothing after, such as a timeout) was paid for by the author's plan, so it's left out of the deployment's spend ledger and caps: when the post step settles the run, and when the reconciler settles a run post never reached (a superseded one, say). A batch that fell back counts at what the provider that took it reported.
 
 ### Limits and health
 
 - Each person's token has 2 lease slots by default (`personalCredentials.concurrency`).
-- A refused token, a stored value that isn't a Claude token, or one stored 330 days ago or more is flagged for that person: the broker's log line `personal credential problem` with their user ID, and the `LGTMoose` `PersonalCredentialProblem` metric with a `Person` dimension. It doesn't touch any provider's `CredentialProblem`, so it never fires a provider's alarm.
+- A refused token, a stored value that isn't a Claude token, or one stored 330 days ago or more is flagged for that person: the broker's log line `personal credential problem` with their user ID, and the `LGTMoose` `PersonalCredentialProblem` metric with `Person` and `Provider` dimensions. It doesn't touch any provider's `CredentialProblem`, so it never fires a provider's alarm.
 
 ### How the token reaches its review
 
 A provider's secret is built into its own task definition. That can't work per person, so a person's token takes another route, built so that it never appears in a task definition, in RunTask overrides, in DescribeTasks, in the state machine's state or history, in a log or a transcript. See [Security](security.md#pr-authors-own-tokens) for why this is safe.
 
 1. Prepare (the control task) marks each batch that runs on the author's token with their user ID. It never reads a secret.
-2. The broker Lambda takes a lease on the person's token. It skips a token that's cooling down, then describes `lgtmoose/person/<id>`; with none stored, the batch goes straight to the chain. Otherwise it reads the token and seals it with KMS (`Encrypt` under the deployment's handoff key, with the encryption context `{ run, batch, person }`), and writes the ciphertext to `credentials/handoffs/<run>/<batch>.json`. It returns the lease, and nothing that opens the handoff. Anything that fails after the slot was taken gives the slot back.
+2. The broker Lambda takes a lease on the person's token. It skips a token that's cooling down, then describes `lgtmoose/person/<id>`; with none stored, the batch goes straight to the chain. Otherwise it reads the token and seals it with KMS (`Encrypt` under the deployment's handoff key, with the encryption context `{ run, batch, person, provider }`; the credential's auth method and value are sealed together, under a fresh AES key that KMS encrypts, so a ChatGPT sign-in's `auth.json` fits), and writes the ciphertext to `credentials/handoffs/<run>/<batch>.json`. It returns the lease, and nothing that opens the handoff. Anything that fails after the slot was taken gives the slot back.
 3. The presign step adds a GET and a DELETE for that object to the batch's `urls.json`, valid for 15 minutes at most.
-4. The person's sandbox task definition has no secret, and its RunTask overrides carry only the batch's URL. The sandbox reads the object, deletes it at once, and decrypts it with KMS using its own task role, the only role allowed to, under that batch's context. It passes the token to the Claude Code CLI as `CLAUDE_CODE_OAUTH_TOKEN`, only in the CLI's own environment.
+4. The person's sandbox task definition has no secret, and its RunTask overrides carry only the batch's URL. The sandbox reads the object, deletes it at once, and decrypts it with KMS using its own task role, the only role allowed to, under that batch's context. It passes the token to the Claude Code CLI as `CLAUDE_CODE_OAUTH_TOKEN`, only in the CLI's own environment. A personal provider's task does the same with its auth method's variable or file: an API key's variable, a Codex access token, or Codex's `auth.json` in its own home. Each personal provider has its own task definition, and its task opens only handoffs sealed for that provider.
 5. When the lease is given back (whatever the task did), the broker deletes the object if anything is left, and taking over an expired or stopped lease deletes its holder's. The bucket expires anything under `credentials/handoffs/` after a day as a backstop.
 
 ### Under docker compose
 
-Supported, through a subdirectory of the secrets directory of its own, `secrets/person/`. Only the runner mounts it: the dashboard (NIC-1231) never does, so under compose its token form isn't offered and people use the CLI below. The runner reads it from `LGTMOOSE_PERSON_SECRETS_DIR` (by default `<secrets dir>/person`; `compose.yaml` sets it). The token is the file `lgtmoose__person__<user id>`, with the person's login beside it in `lgtmoose__person__<user id>.login`.
+Supported, through a subdirectory of the secrets directory of its own, `secrets/person/`. Only the runner mounts it: the dashboard (NIC-1231) never does, so under compose its token form isn't offered and people use the CLI below. The runner reads it from `LGTMOOSE_PERSON_SECRETS_DIR` (by default `<secrets dir>/person`; `compose.yaml` sets it). The token is the file `lgtmoose__person__<user id>__<provider id>`, with the person's login beside it in `….login` and the auth method in `….auth` (the deprecated config's old file, `lgtmoose__person__<user id>`, is still read until `lgtmoose migrate person-secrets --secrets-dir deploy/compose/secrets/person` moves it).
 
 - `pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person` writes them (mode 0600) after the same GitHub check, creating `secrets/person/` (mode 0700) if it's missing.
 - The runner runs as uid 10001, so it must own the directory and both files. Run as root, the command `chown`s them to 10001 itself. Run as anyone else, it prints the `sudo chown 10001 …` to run, and says reviews don't use the token until you have.
@@ -273,8 +309,8 @@ Running `auth` again for a provider whose secret was removed in the last 7 days 
 
 ### A person's own token
 
-- **Name:** `lgtmoose/person/<id>`, where `<id>` is the person's numeric GitHub user ID: `SECRET_NAMES.person(id)`, prefix `PERSON_SECRET_PREFIX` (`@lgtmoose/config`). Under docker compose, the file `lgtmoose__person__<id>` in `secrets/person/` (`LGTMOOSE_PERSON_SECRETS_DIR`).
-- **Value:** the `sk-ant-oat…` token from `claude setup-token`, trimmed. It's checked before it's stored, and again before the broker hands it to a review.
-- **Tags** (keys in `PERSON_CREDENTIAL_TAGS`): `app` = `lgtmoose`, `lgtmoose:kind` = `person-credential`, `lgtmoose:person` = the user ID, `lgtmoose:login` = their login when it was stored, `lgtmoose:harness` = `claude-code`, `lgtmoose:auth` = `oauth-token`. When it was stored is the current version's creation date.
-- **Who reads it:** the credential broker alone. No task definition, task role or execution role can.
+- **Name:** `lgtmoose/person/<id>/<provider id>`, where `<id>` is the person's numeric GitHub user ID: `SECRET_NAMES.personProvider(id, providerId)`, prefix `PERSON_SECRET_PREFIX` (`@lgtmoose/config`). The deprecated config's old `lgtmoose/person/<id>` (`SECRET_NAMES.person(id)`) is read until it's migrated. Under docker compose, the file `lgtmoose__person__<id>__<provider id>` in `secrets/person/` (`LGTMOOSE_PERSON_SECRETS_DIR`).
+- **Value:** what its auth method takes, trimmed: an `sk-ant-oat…` token, an API key, a Codex access token, or Codex's `auth.json` (with a refresh token). It's checked before it's stored, and again before the broker hands it to a review.
+- **Tags** (keys in `PERSON_CREDENTIAL_TAGS`): `app` = `lgtmoose`, `lgtmoose:kind` = `person-credential`, `lgtmoose:person` = the user ID, `lgtmoose:login` = their login when it was stored, `lgtmoose:provider` = the personal provider's id, `lgtmoose:harness` and `lgtmoose:auth` = the provider's harness and the method stored. When it was stored is the current version's creation date.
+- **Who reads it:** the credential broker alone, which also writes a ChatGPT sign-in's refresh back. No task definition, task role or execution role can.
 - `@lgtmoose/person-credentials` stores, removes and describes one (never returning the value), for Secrets Manager and for the compose secrets directory. The CLI uses it, and so does the dashboard's token form on AWS (NIC-1231).
