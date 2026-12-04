@@ -538,7 +538,11 @@ async function personAttempt(
     }
     await deps.sleep(PERSON_LEASE_POLL_MS);
   }
-  if ("none" in lease) return lease.limited === true ? "limited" : "none";
+  if ("none" in lease) {
+    if (lease.limited) return "limited";
+    // Stored but not usable now: as a fallback from it, so "wait" doesn't try the next.
+    return lease.stored ? "fell back" : "none";
+  }
   const held = { slot: lease.slot, holder: lease.holder };
   let output: string | undefined;
   let failed = false;

@@ -968,6 +968,11 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ fallback: true, limited: false }),
       resultPath: "$.personOutcome",
     });
+    const unusable = new Pass(this, `Unusable${suffix}`, {
+      result: Result.fromObject({ used: true }),
+      resultPath: "$.personUsed",
+    });
+    unusable.next(noToken);
     const limited = new Pass(this, `Limited${suffix}`, {
       result: Result.fromObject({ fallback: true, limited: true }),
       resultPath: "$.personOutcome",
@@ -995,6 +1000,15 @@ export class ReviewWorkflow extends Construct {
             Condition.booleanEquals("$.personLease.limited", true),
           ),
           limited,
+        )
+        // Stored but not usable now (cooling down after an auth refusal, unreadable, a bad
+        // value): counts as used, so `whenLimited: "wait"` goes to the shared chain.
+        .when(
+          Condition.and(
+            Condition.isPresent("$.personLease.stored"),
+            Condition.booleanEquals("$.personLease.stored", true),
+          ),
+          unusable,
         )
         .otherwise(noToken),
     );

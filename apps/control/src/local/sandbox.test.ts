@@ -535,6 +535,26 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(models).not.toContain("opus");
     expect(unusable.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toContain("codex");
 
+    // Both stored, the first refused for auth: it cools down, and the next batch finds it
+    // stored but not usable. That ends the personal chain too: the shared providers, not the
+    // second personal one.
+    const refused = await personSetup(
+      true,
+      (_files, env) => ({
+        [name(keys.batchOutput(0))]:
+          env.LGTMOOSE_HARNESS === "codex"
+            ? output({ findings: [] })
+            : output({ error: "auth: token revoked" }),
+      }),
+      { second: true, person },
+    );
+    await refused.run(0);
+    const before = refused.fake.created.length;
+    await refused.run(1);
+    const later = refused.fake.created.slice(before).map((c) => c.spec.env.LGTMOOSE_HARNESS);
+    expect(later).toEqual(["codex"]);
+    expect(refused.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).not.toContain("opus");
+
     // next-personal: the second is tried after the first's limit.
     const next = await personSetup(true, limitedFirst, {
       second: true,

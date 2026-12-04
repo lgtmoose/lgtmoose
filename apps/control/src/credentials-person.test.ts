@@ -259,6 +259,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(await acquire(deps)).toEqual({
       none: expect.stringContaining("handoff couldn't"),
       limited: false,
+      stored: true,
     });
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
     expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
@@ -271,6 +272,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(await acquire(writing.deps)).toEqual({
       none: expect.stringContaining("AccessDenied"),
       limited: false,
+      stored: true,
     });
     expect(writing.store.objects.has(personLeaseKey(USER, 0))).toBe(false);
   });
@@ -294,6 +296,7 @@ describe("a PR author's own token (NIC-1230)", () => {
       expect(await acquire(deps, RUN, index)).toEqual({
         none: "cooling down after plan_limit",
         limited: true,
+        stored: true,
       });
     }
     expect(kms.calls).toHaveLength(1);
@@ -305,7 +308,11 @@ describe("a PR author's own token (NIC-1230)", () => {
   it("uses the provider chain when the author stored no token, or it's being deleted", async () => {
     for (const options of [{ exists: false }, { deleting: true }]) {
       const { deps, store, reads, audit } = setup(options);
-      expect(await acquire(deps)).toEqual({ none: expect.any(String), limited: false });
+      expect(await acquire(deps)).toEqual({
+        none: expect.any(String),
+        limited: false,
+        stored: false,
+      });
       expect(reads).toEqual([]);
       expect([...store.objects.keys()].filter((key) => key.startsWith(HANDOFF_PREFIX))).toEqual([]);
       expect(audit[0]?.event).toBe("personal credential not used");
@@ -322,6 +329,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(await acquire(deps)).toEqual({
       none: "its secret is stored but can't be read",
       limited: false,
+      stored: true,
     });
     expect(reads).toEqual([]);
     expect(personProblems).toEqual([{ userId: USER, reason: message }]);
@@ -337,6 +345,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(await acquire(other.deps)).toEqual({
       none: "its secret couldn't be described (EIO)",
       limited: false,
+      stored: false,
     });
     expect(other.personProblems).toEqual([]);
   });
@@ -345,7 +354,11 @@ describe("a PR author's own token (NIC-1230)", () => {
     const { deps, store, personProblems, providerProblems } = setup({
       value: "sk-ant-api03-not-a-plan-token",
     });
-    expect(await acquire(deps)).toEqual({ none: "not a oauth-token credential", limited: false });
+    expect(await acquire(deps)).toEqual({
+      none: "not a oauth-token credential",
+      limited: false,
+      stored: true,
+    });
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
     expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
     expect(personProblems).toEqual([{ userId: USER, reason: expect.stringContaining("isn't") }]);
@@ -356,7 +369,11 @@ describe("a PR author's own token (NIC-1230)", () => {
     const { deps, store, personProblems, providerProblems } = setup({
       value: PERSON_TOKEN_TOMBSTONE,
     });
-    expect(await acquire(deps)).toEqual({ none: "none stored (removed)", limited: false });
+    expect(await acquire(deps)).toEqual({
+      none: "none stored (removed)",
+      limited: false,
+      stored: false,
+    });
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
     expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
     expect(personProblems).toEqual([]);
@@ -370,7 +387,11 @@ describe("a PR author's own token (NIC-1230)", () => {
       since: new Date(0),
     });
     clock.now = 340 * 24 * 3600 * 1000;
-    expect(await acquire(deps)).toEqual({ none: "none stored (removed)", limited: false });
+    expect(await acquire(deps)).toEqual({
+      none: "none stored (removed)",
+      limited: false,
+      stored: false,
+    });
     expect(personProblems).toEqual([]);
   });
 
@@ -480,7 +501,11 @@ describe("a PR author's own token (NIC-1230)", () => {
       expect(result).toEqual({ fallback: true, reason: kind, limited: kind !== "auth" });
       // Each cools down, so the run's next batches skip it; an auth one isn't limited either.
       const next = await acquire(deps, RUN, 1);
-      expect(next).toEqual({ none: `cooling down after ${kind}`, limited: kind !== "auth" });
+      expect(next).toEqual({
+        none: `cooling down after ${kind}`,
+        limited: kind !== "auth",
+        stored: true,
+      });
       expect(parseAttempt(store.objects.get(runKeys(RUN).batchAttempt(0, 0))?.text)).toMatchObject({
         outcome: "fell_back",
         reason: kind,
