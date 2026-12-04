@@ -136,26 +136,36 @@ export async function migratePersonSecrets(
       continue;
     }
     if (firstStored !== undefined) {
-      const copied = await client.send(new DescribeSecretCommand({ SecretId: newName }));
-      const version = Object.entries(copied.VersionIdsToStages ?? {}).find(([, stages]) =>
-        stages.includes("AWSCURRENT"),
-      )?.[0];
-      if (version !== undefined) {
-        await client.send(
-          new TagResourceCommand({
-            SecretId: newName,
-            Tags: personCredentialTags(
-              userId,
-              login,
-              LEGACY,
-              personFirstStoredTag(
-                personTokenFingerprint(value.trim(), newName),
-                firstStored,
-                version,
+      // The copy stands without its date (it then counts from now): said, and on to the next.
+      try {
+        const copied = await client.send(new DescribeSecretCommand({ SecretId: newName }));
+        const version = Object.entries(copied.VersionIdsToStages ?? {}).find(([, stages]) =>
+          stages.includes("AWSCURRENT"),
+        )?.[0];
+        if (version !== undefined) {
+          await client.send(
+            new TagResourceCommand({
+              SecretId: newName,
+              Tags: personCredentialTags(
+                userId,
+                login,
+                LEGACY,
+                personFirstStoredTag(
+                  personTokenFingerprint(value.trim(), newName),
+                  firstStored,
+                  version,
+                ),
               ),
-            ),
-          }),
-        );
+            }),
+          );
+        }
+      } catch (error) {
+        report.skipped.push({
+          userId,
+          reason:
+            "copied, but the date it was first stored couldn't be carried over " +
+            `(${error instanceof Error ? error.name : "error"})`,
+        });
       }
     }
     const removed = await store.removeSecret(oldName);

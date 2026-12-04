@@ -130,6 +130,56 @@ describe("migratePersonSecrets", () => {
     });
   });
 
+  it("goes on, and says so, when a copy's first date can't be tagged", async () => {
+    const sm = secretsManager();
+    const first = new Date("2026-01-02T00:00:00.000Z");
+    for (const id of [42, 43]) {
+      const name = `lgtmoose/person/${id}`;
+      sm.secrets.set(name, {
+        value: TOKEN,
+        description: "Claude token",
+        tags: new Map([
+          ["lgtmoose:login", "dev"],
+          [
+            "lgtmoose:first-stored",
+            personFirstStoredTag(personTokenFingerprint(TOKEN, name), first, "v1"),
+          ],
+        ]),
+        current: "v1",
+        scheduled: false,
+      });
+    }
+    // Tagging 42's copy fails.
+    const client = {
+      send: (command: { constructor: { name: string }; input: unknown }) =>
+        command.constructor.name === "TagResourceCommand" &&
+        (command.input as { SecretId?: string }).SecretId === NEW
+          ? Promise.reject(Object.assign(new Error("slow"), { name: "ThrottlingException" }))
+          : sm.client.send(command as never),
+    } as unknown as PersonSecretsSender & MigrateSender;
+    const store = secretsManagerPersonStore(client, { warn: () => undefined });
+    const report = await migratePersonSecrets(client, store);
+    expect(report.migrated.toSorted((a, b) => a - b)).toEqual([42, 43]);
+    expect(report.skipped).toEqual([
+      {
+        userId: 42,
+        reason:
+          "copied, but the date it was first stored couldn't be carried over (ThrottlingException)",
+      },
+    ]);
+    // Both copied, and both old tokens tombstoned; only 43's copy keeps its first date.
+    expect(sm.secrets.get(NEW)?.value).toBe(TOKEN);
+    expect(sm.secrets.get(NEW)?.tags.get("lgtmoose:first-stored")).not.toContain(
+      first.toISOString(),
+    );
+    expect(
+      sm.secrets
+        .get(`lgtmoose/person/43/${LEGACY_PERSONAL_PROVIDER_ID}`)
+        ?.tags.get("lgtmoose:first-stored"),
+    ).toContain(first.toISOString());
+    expect(sm.secrets.get("lgtmoose/person/42")?.value).toBe(PERSON_TOKEN_TOMBSTONE);
+  });
+
   it("keeps a new credential stored since, and only removes the old token", async () => {
     const sm = secretsManager();
     sm.secrets.set("lgtmoose/person/42", {
