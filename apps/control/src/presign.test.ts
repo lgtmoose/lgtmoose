@@ -3,6 +3,7 @@ import {
   batchTranscriptKeys,
   batchUrlsSchema,
   handoffKey,
+  personRefreshKey,
   runKeys,
 } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
@@ -73,7 +74,7 @@ describe("presignBatch", () => {
     await expect(presignBatch(d.deps, event, 900)).rejects.toThrow("provider ID");
     await presignBatch(d.deps, { ...event, providerId: "codex" }, 900);
     const urls = batchUrlsSchema.parse(JSON.parse(d.objects.get(keys.batchUrls(1)) ?? ""));
-    expect(urls.credential).toContain(`${keys.batchPersonCredential(1, "codex")}?method=PUT`);
+    expect(urls.credential).toContain(`${personRefreshKey(RUN_ID, 1, "codex")}?method=PUT`);
     expect(d.signed.map((s) => s.key)).not.toContain(keys.batchCredential(1));
   });
 

@@ -1,6 +1,7 @@
 import { SECRET_NAMES } from "@lgtmoose/config";
 import {
   handoffKey,
+  personRefreshKey,
   openHandoff,
   parseAttempt,
   parseHandoffPayload,
@@ -189,7 +190,7 @@ describe("a person's credential per personal provider", () => {
     if ("none" in lease) throw new Error("no lease");
     await expect(acquire(s.deps, "codex", 1, 1)).rejects.toBeInstanceOf(CredentialBusyError);
     // The task refreshed its sign-in.
-    s.objects.set(runKeys(RUN).batchPersonCredential(0, "codex"), {
+    s.objects.set(personRefreshKey(RUN, 0, "codex"), {
       text: AUTH_JSON("SECRET-B"),
       etag: '"r"',
     });
@@ -225,7 +226,7 @@ describe("a person's credential per personal provider", () => {
     const slot = personLeaseKey(USER, first.slot, "codex");
     const stale = s.objects.get(slot)?.text;
     // That attempt refreshed its sign-in and stopped; the batch's next attempt takes over.
-    const left = runKeys(RUN).batchPersonCredential(0, "codex");
+    const left = personRefreshKey(RUN, 0, "codex");
     s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
     const real = s.deps.secrets;
     s.deps.secrets = {
@@ -253,7 +254,7 @@ describe("a person's credential per personal provider", () => {
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
     const lease = await acquire(s.deps, "codex");
     if ("none" in lease) throw new Error("no lease");
-    const left = runKeys(RUN).batchPersonCredential(0, "codex");
+    const left = personRefreshKey(RUN, 0, "codex");
     s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
     const event = {
       action: "release-person" as const,
@@ -338,7 +339,7 @@ describe("a person's credential per personal provider", () => {
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
     const lease = await acquire(s.deps, "codex");
     if ("none" in lease) throw new Error("no lease");
-    s.objects.set(runKeys(RUN).batchPersonCredential(0, "codex"), {
+    s.objects.set(personRefreshKey(RUN, 0, "codex"), {
       text: AUTH_JSON("SECRET-B", "acct-2"),
       etag: '"r"',
     });

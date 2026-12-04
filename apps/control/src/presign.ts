@@ -5,6 +5,7 @@ import {
   batchTranscriptKeys,
   batchUrlsSchema,
   handoffKey,
+  personRefreshKey,
   recordAttempt,
   runKeys,
   type BatchUrls,
@@ -50,7 +51,7 @@ const presignEventFields = z
     handoff: z.boolean().optional(),
     /**
      * With a handoff and a refresh: the person's provider, whose own key takes the refreshed
-     * `auth.json` (`batchPersonCredential`), never the shared providers' one.
+     * `auth.json` (`personRefreshKey`), never the shared providers' one.
      */
     providerId: z
       .string()
@@ -105,7 +106,7 @@ export async function presignBatch(
           credential: await deps.presign(
             "PUT",
             handoff === true && providerId !== undefined
-              ? keys.batchPersonCredential(index, providerId)
+              ? personRefreshKey(runId, index, providerId)
               : keys.batchCredential(index),
             expiresInSeconds,
           ),

@@ -82,9 +82,11 @@ export {
 } from "./workflow.js";
 export {
   HANDOFF_PREFIX,
+  PERSON_REFRESH_PREFIX,
   PERSON_LEASE_PREFIX,
   handoffContext,
   handoffKey,
+  personRefreshKey,
   handoffPayload,
   parseHandoffPayload,
   type HandoffPayload,

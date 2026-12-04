@@ -8,7 +8,7 @@ import {
 } from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
-import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX } from "@lgtmoose/pipeline";
+import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
 import { appWithoutBundling } from "./test-utils.js";
 
 /** PR authors' own Claude tokens in the CDK app (NIC-1230). */
@@ -352,6 +352,36 @@ describe("personal Claude tokens on", () => {
       s
         .roleStatements(control)
         .some((st) => st.Effect === "Deny" && JSON.stringify(st.Resource).includes(HANDOFF_PREFIX)),
+    ).toBe(true);
+  });
+
+  it("keeps a person's refreshed sign-in from the control task: the presigner PUTs, the broker reads", () => {
+    const grants = Object.entries(s.resources)
+      .filter(([, r]) => r.Type === "AWS::IAM::Role")
+      .flatMap(([id]) =>
+        s
+          .roleStatements(id)
+          .filter((st) => JSON.stringify(st.Resource).includes(PERSON_REFRESH_PREFIX))
+          .map((st) => ({ id, effect: st.Effect, actions: actions([st]).sort() })),
+      );
+    const allowed = grants.filter((grant) => grant.effect === "Allow");
+    expect(allowed).toHaveLength(2);
+    expect(allowed.find((grant) => grant.id.includes("PresignerRole"))?.actions).toEqual([
+      "s3:PutObject",
+    ]);
+    expect(allowed.find((grant) => grant.id.includes("BrokerFunction"))?.actions).toEqual([
+      "s3:DeleteObject",
+      "s3:GetObject",
+    ]);
+    // The control task reads and writes the whole bucket otherwise.
+    expect(PERSON_REFRESH_PREFIX.startsWith("runs/")).toBe(false);
+    expect(
+      grants.some(
+        (grant) =>
+          grant.effect === "Deny" &&
+          grant.id.startsWith("ControlTaskTaskRole") &&
+          grant.actions.includes("s3:*"),
+      ),
     ).toBe(true);
   });
 

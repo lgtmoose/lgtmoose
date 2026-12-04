@@ -1,4 +1,4 @@
-import { runKeys, type BatchOutput } from "@lgtmoose/pipeline";
+import { personRefreshKey, runKeys, type BatchOutput } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import { sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
@@ -480,7 +480,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
   });
 
   it("takes a person's refresh under their provider's own key, never the shared one", async () => {
-    const personKey = keys.batchPersonCredential(0, "claude-personal");
+    const personKey = personRefreshKey(RUN, 0, "claude-personal");
     const t = await personSetup(
       true,
       () => ({

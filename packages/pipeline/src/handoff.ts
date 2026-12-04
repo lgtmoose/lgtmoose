@@ -34,6 +34,26 @@ export const HANDOFF_PREFIX = "credentials/handoffs/";
  */
 export const PERSON_LEASE_PREFIX = "credentials/person-leases/";
 
+/**
+ * Where a PR author's own ChatGPT sign-in's refreshed `auth.json` is handed back: outside
+ * `runs/`, so the control task (denied this prefix) never reads a person's tokens, and apart from
+ * the shared providers' `batchCredential`, so a shared provider's release never reads it. Only
+ * the presigner (a PUT for the task) and the broker reach it.
+ */
+export const PERSON_REFRESH_PREFIX = "credentials/refresh/";
+
+/**
+ * The S3 key of one batch's refreshed sign-in for one personal provider. Short, so its local
+ * file name under docker compose fits one tar header, even for a 32-character provider ID.
+ */
+export function personRefreshKey(runId: string, index: number, providerId: string): string {
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(providerId)) {
+    throw new Error(`Not a provider ID: ${providerId}`);
+  }
+  return `${PERSON_REFRESH_PREFIX}${assertRunId(runId)}/${index}-${providerId}`;
+}
+
 /** The S3 key of one batch's handoff. */
 export function handoffKey(runId: string, index: number): string {
   if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);

@@ -43,7 +43,7 @@ import {
   PERSON_LIMITED_WAIT_MS,
   PERSON_SECRET_PREFIX,
 } from "@lgtmoose/config";
-import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX } from "@lgtmoose/pipeline";
+import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
 import { lgtmooseFunction } from "./lambda.js";
 import { secretArnPattern, secretId } from "./secret-ref.js";
 
@@ -392,6 +392,14 @@ export class ReviewWorkflow extends Construct {
           effect: Effect.ALLOW,
           actions: ["s3:GetObject", "s3:DeleteObject"],
           resources: [props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`)],
+        }),
+      );
+      // A PUT for a person's refreshed ChatGPT sign-in, which only the broker reads.
+      presigner.addToPolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:PutObject"],
+          resources: [props.artifactBucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`)],
         }),
       );
     }
@@ -1263,6 +1271,14 @@ export class ReviewWorkflow extends Construct {
             bucket.arnForObjects(`${PERSON_LEASE_PREFIX}*`),
             bucket.arnForObjects(`${HANDOFF_PREFIX}*`),
           ],
+        }),
+      );
+      // Their refreshed ChatGPT sign-ins: read, and deleted once stored or refused.
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:GetObject", "s3:DeleteObject"],
+          resources: [bucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`)],
         }),
       );
       fn.addToRolePolicy(

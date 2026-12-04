@@ -85,18 +85,6 @@ export function runKeys(runId: string) {
      */
     batchCredential: (index: number) => `${batch(index)}credential.json`,
     /**
-     * A PR author's own ChatGPT sign-in's refreshed `auth.json`, by provider: kept apart from
-     * `batchCredential`, so a shared provider's release on the same batch never reads it. Short,
-     * so its local file name fits one tar header under docker compose, even for a 32-character
-     * provider ID.
-     */
-    batchPersonCredential: (index: number, providerId: string) => {
-      if (!/^[a-z][a-z0-9-]{0,31}$/.test(providerId)) {
-        throw new Error(`Not a provider ID: ${providerId}`);
-      }
-      return `${batch(index)}p-${providerId}`;
-    },
-    /**
      * Which credential one attempt at the batch used, and how it ended (`BatchAttempt`,
      * NIC-1230), by its place in the batch's chain: written whole by the credential broker or the
      * outcome check (trusted code, never the sandbox), with no read first, and read by the post

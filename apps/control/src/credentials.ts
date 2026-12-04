@@ -17,6 +17,7 @@ import {
   attemptOutcome,
   recordAttempt,
   handoffKey,
+  personRefreshKey,
   handoffPayload,
   newHandoffKey,
   PERSON_LEASE_PREFIX,
@@ -660,13 +661,13 @@ async function storeRefresh(
 
 /**
  * Where a batch's task hands a refreshed `auth.json` back: a person's under their provider
- * (`batchPersonCredential`), so a shared provider's release on the same batch never reads it.
+ * (`personRefreshKey`, outside `runs/`), so a shared provider's release on the same batch never reads it.
  */
 function refreshKey(runId: string, index: number, providerId: string, userId?: number): string {
   const keys = runKeys(runId);
   return userId === undefined
     ? keys.batchCredential(index)
-    : keys.batchPersonCredential(index, providerId);
+    : personRefreshKey(runId, index, providerId);
 }
 
 async function dropRefresh(

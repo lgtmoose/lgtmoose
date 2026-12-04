@@ -42,7 +42,7 @@ import {
   type ChainConfig,
   type DeployConfig,
 } from "@lgtmoose/config";
-import { HANDOFF_PREFIX } from "@lgtmoose/pipeline";
+import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
 import { lgtmooseFunction } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
 import { bedrockStatements, modelCheckStatements } from "./bedrock.js";
@@ -332,12 +332,16 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(controlRole);
     props.artifactBucket.grantReadWrite(controlRole);
     // The control task reads and writes the whole bucket, except PR authors' sealed tokens
-    // (NIC-1230): only the broker writes those, and only a task's presigned URLs read them.
+    // (NIC-1230): only the broker writes those, and only a task's presigned URLs read them. Nor
+    // their refreshed ChatGPT sign-ins, which a task writes and only the broker reads.
     controlRole.addToPrincipalPolicy(
       new PolicyStatement({
         effect: Effect.DENY,
         actions: ["s3:*"],
-        resources: [props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`)],
+        resources: [
+          props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`),
+          props.artifactBucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`),
+        ],
       }),
     );
     // Learnings are ranked in the control task, never in the sandbox: only it may embed.

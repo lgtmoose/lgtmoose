@@ -2,6 +2,7 @@ import { MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import {
   HANDOFF_PREFIX,
+  PERSON_REFRESH_PREFIX,
   handoffContext,
   handoffKey,
   handoffPayload,
@@ -10,6 +11,7 @@ import {
   openHandoff,
   parseHandoffPayload,
   parseKmsHandoff,
+  personRefreshKey,
   sealHandoff,
 } from "./handoff.js";
 
@@ -82,6 +84,18 @@ describe("credential handoff (NIC-1230)", () => {
     expect(sealHandoff(TOKEN, a, { runId: RUN, index: 0, providerId: "claude" })).not.toBe(
       sealHandoff(TOKEN, a, { runId: RUN, index: 0, providerId: "claude" }),
     );
+  });
+
+  it("keeps a person's refresh outside runs/, by provider, in a short name", () => {
+    expect(personRefreshKey(RUN, 3, "codex")).toBe(`${PERSON_REFRESH_PREFIX}${RUN}/3-codex`);
+    expect(PERSON_REFRESH_PREFIX.startsWith("runs/")).toBe(false);
+    expect(personRefreshKey(RUN, 3, "codex")).not.toBe(personRefreshKey(RUN, 3, "grok"));
+    // As docker compose names it in the container (`io/<name>`): the name past `io/` fits the
+    // 100 bytes of one tar header's name field.
+    const longest = personRefreshKey(RUN, 99, `c${"x".repeat(31)}`);
+    expect(encodeURIComponent(longest).length).toBeLessThanOrEqual(100);
+    expect(() => personRefreshKey(RUN, 3, "../x")).toThrow("Not a provider ID");
+    expect(() => personRefreshKey(RUN, -1, "codex")).toThrow();
   });
 
   it("keeps handoffs outside runs/, one per batch", () => {

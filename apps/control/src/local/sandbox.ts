@@ -8,6 +8,7 @@ import {
   attemptOutcome,
   firstSharedPosition,
   handoffKey as handoffKeyOf,
+  personRefreshKey,
   recordAttempt,
   runKeys,
   type BatchAttempt,
@@ -186,7 +187,7 @@ async function runContainer(
     : provider.auth === "chatgpt-login" && provider.credential !== undefined;
   // A person's refresh has its own key, so a shared provider's release never reads it.
   const refreshKey = personal
-    ? keys.batchPersonCredential(batch.index, provider.id)
+    ? personRefreshKey(batch.runId, batch.index, provider.id)
     : keys.batchCredential(batch.index);
   // The URL set, as on AWS, with local URLs: each names one object of this batch only.
   const presigned = await presignBatch(
