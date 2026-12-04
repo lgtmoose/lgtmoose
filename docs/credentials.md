@@ -134,6 +134,8 @@ A Bedrock provider has no stored credential. It has no lease, no slots and no cr
 
 ## PR authors' own Claude tokens
 
+With providers marked `credentials: "personal"`, a PR whose author hasn't stored a credential isn't reviewed by default, and the PR says how to add one: see [Access](access.md) for the gate, its comment and check run, the `access` settings and how to roll it out.
+
 Each contributor can store their own Claude token (from `claude setup-token`). The pull requests they open are then reviewed on their own Claude plan, not on the shared providers. A PR whose author has no token is reviewed on the providers as before, so Bedrock stays the default. It's off until you turn it on:
 
 ```ts

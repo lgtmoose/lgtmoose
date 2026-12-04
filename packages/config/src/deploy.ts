@@ -788,7 +788,7 @@ export const deployConfigSchema = z
       .strict()
       .optional()
       .describe(
-        "Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/credentials.md.",
+        "Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/access.md.",
       ),
     dashboard: z
       .boolean()

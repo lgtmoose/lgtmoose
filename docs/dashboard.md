@@ -29,7 +29,7 @@ Findings, runs and repositories can be filtered to one repository. Findings' and
 
 ### Statuses
 
-A run's Status says how it ended: `succeeded`, `covered` (another run's review already covered its head), `failed`, `superseded` (something newer stopped it: a newer push, or the pull request closing), or `turned away`. A run is turned away when its gate said no before it reviewed anything, and the status says why: "turned away: waiting for a trigger" (`review.on_push: manual` after the first review, a label or command trigger that hasn't fired, or automatic reviews paused), "turned away: waiting for CI" (`review.wait_for_checks`), "turned away: spend cap", or "turned away: not a review trigger" (an event that doesn't start reviews here, such as a label that isn't the review label). A turned-away run costs nothing and counts as a superseded one does everywhere else. Runs recorded before turned-away runs were kept (NIC-1221) show `superseded` for both.
+A run's Status says how it ended: `succeeded`, `covered` (another run's review already covered its head), `failed`, `superseded` (something newer stopped it: a newer push, or the pull request closing), or `turned away`. A run is turned away when its gate said no before it reviewed anything, and the status says why: "turned away: waiting for a trigger" (`review.on_push: manual` after the first review, a label or command trigger that hasn't fired, or automatic reviews paused), "turned away: waiting for CI" (`review.wait_for_checks`), "turned away: spend cap", "turned away: not a review trigger" (an event that doesn't start reviews here, such as a label that isn't the review label), "turned away: waiting on credentials" (its author hasn't stored a personal credential: see [Access](access.md)), or "turned away: a bot's or a fork's PR" (the access gate skips those). A turned-away run costs nothing and counts as a superseded one does everywhere else. Runs recorded before turned-away runs were kept (NIC-1221) show `superseded` for both.
 
 ### Decisions
 
@@ -98,6 +98,8 @@ You can only change your own token. The API takes your user ID from your session
 
 - **Stored** and **Expires** say "Not available here", and so does **Reviews run on** while personal tokens are on (with them off, it says **Shared provider**, as everywhere; bots always do). **Last used**, **Last use** and **Cooling down** come from the database, as on AWS.
 - There's no token form. **Your Claude token** shows the commands to run on the host instead: `pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person` to store yours, and `pnpm lgtmoose auth remove --mine --secrets-dir deploy/compose/secrets/person` to remove it. The token endpoints answer 409 with the same advice.
+
+**Waiting on credentials**, for owners of an org in `allowedOrgs`: the open pull requests in their orgs' repositories that LGTMoose turned away because their author hasn't stored a personal credential, who opened each, and since when, longest waiting first. See [Access](access.md#waiting-on-credentials).
 
 ## How sign-in works
 

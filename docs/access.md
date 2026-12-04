@@ -1,0 +1,76 @@
+# Access: reviews on each person's own credentials
+
+With a provider marked `credentials: "personal"`, LGTMoose reviews each person's pull requests on their own credential, and a person who hasn't added one doesn't get a review. Their pull request says so, and says how to add one. This page covers that gate: what it decides, what the pull request shows, the `access` settings, and how to roll it out. [Providers and auth](credentials.md) covers storing the credentials themselves.
+
+A deployment without personal providers has no gate: every pull request is reviewed on the shared providers, as before.
+
+## What the gate decides
+
+Before it clones anything or reserves any spend, the prepare step looks up which of the deployment's personal providers the pull request's author has a credential stored for. Then:
+
+| The author                               | `access`                                                             | What happens                                                                                                                                                                                                                                                                                 |
+| ---------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Has a credential for a personal provider | any                                                                  | Reviewed on it. Their stored personal providers are tried in config order.                                                                                                                                                                                                                   |
+| Has none                                 | `whenMissing: "block"` (the default)                                 | Not reviewed. The run is turned away ("turned away: waiting on credentials" on the dashboard's Review runs page and in `lgtmoose runs`), the commit gets a check run, and the pull request gets [the credentials comment](#the-credentials-comment). Nothing is cloned and nothing is spent. |
+| Has none                                 | `whenMissing: "notify"`                                              | Reviewed on the shared providers, and the pull request gets the same comment, saying it was reviewed on shared credentials for now. No check run.                                                                                                                                            |
+| Is a bot, or the PR comes from a fork    | `bots: "skip"` (the default)                                         | Not reviewed, and nothing is posted ("turned away: a bot's or a fork's PR"). A bot and a fork can't store a credential. A PR whose head repository was deleted, or whose author GitHub can't name, counts as one too.                                                                        |
+| Is a bot, or the PR comes from a fork    | `bots: "shared"`                                                     | Reviewed on the shared providers.                                                                                                                                                                                                                                                            |
+| Hit a limit on their credential          | `whenLimited: "next-personal"` (the default), `"wait"` or `"shared"` | Their next stored personal provider, then a wait for a free slot; the same one; or the shared providers. See [Providers and auth](credentials.md).                                                                                                                                           |
+
+`notify`, `bots: "shared"` and `whenLimited: "shared"` need a provider with `credentials: "shared"`: the config refuses them without one.
+
+The gate runs after the review's trigger: a pull request that waits for a trigger or for its CI is turned away for that, and says so, before its credentials are looked up.
+
+### Replies and `explain`
+
+A reply judgement and an `@lgtmoose explain` on a pull request run on its author's credentials, whoever asked. The pull request is reviewed on its author's credentials or not at all, and a deployment with only personal providers has nothing else to answer on. On a pull request whose author has stored nothing, a run for replies or explains is turned away like a review.
+
+### How it's looked up
+
+On AWS the control task describes the author's secret for each personal provider (`lgtmoose/person/<user id>/<provider id>`) with `DescribeSecret`. Its role may describe `lgtmoose/person/*` and is denied `GetSecretValue` there: it never reads a credential. Only the credential broker does, when it leases one for a batch. A secret that doesn't exist, is scheduled for deletion, or holds the tombstone a removal leaves counts as not stored. For the provider the deprecated `personalCredentials.claude` stands for, the old name `lgtmoose/person/<user id>` counts too.
+
+Under docker compose the runner checks whether the person's file is in the person secrets directory: `lgtmoose__person__<user id>__<provider id>` (or `lgtmoose__person__<user id>` for the deprecated name), not empty. It never opens it.
+
+When the lookup fails (Secrets Manager throttled it, say), the run goes on as if the author had every personal provider stored, and posts no comment: the broker finds out what is stored when it leases a batch, as it would without the gate. The control task logs `author credentials not looked up`. A wrong "add your credentials" comment would be worse than none.
+
+## The credentials comment
+
+A pull request gets one comment, with the hidden marker `<!-- lgtmoose:credentials-required -->`. The first turned-away run creates it, and every later one finds it by its marker and edits it in place, so a pull request never gets a second. It names the author, so GitHub notifies them:
+
+> **LGTMoose hasn't reviewed this pull request yet.** This deployment reviews each person's PRs on their own credentials, and @octocat hasn't added any.
+>
+> Add one of these, then push or comment `@your-app review`:
+>
+> | Provider | Accepts                                | Add it                                                                    |
+> | -------- | -------------------------------------- | ------------------------------------------------------------------------- |
+> | `claude` | Claude plan token or Anthropic API key | Contributors page, or `pnpm lgtmoose auth claude-code --mine --id claude` |
+> | `codex`  | ChatGPT sign-in or OpenAI API key      | Contributors page, or `pnpm lgtmoose auth codex --mine --id codex`        |
+>
+> Your credential is used only for PRs you open, never for anyone else's.
+
+The table lists the config's personal providers, each with what a person may store for it (its `auth` list). "Contributors page" links the dashboard's Contributors page when the dashboard is deployed; under docker compose, where the dashboard has no token form, only the command is shown. The handle is the App's, or the first of `commandAliases` when the App's name can't be read.
+
+The check run on the commit is titled "Add your credentials to get a review". Its conclusion follows the repository's `gate.check_run`: `action_required` when it's `required` (the default), so a branch protection rule on the check keeps the pull request from merging unreviewed; `neutral` when it's `optional`; none when it's `off`.
+
+Once a later run reviews the pull request on the author's own credential, the comment is edited to say so: "**Credentials added.** LGTMoose reviewed this pull request on @octocat's own credentials", with the provider when the broker recorded it.
+
+### After they add one
+
+The author's next push, or a `review` command, reviews the pull request. They don't have to do either: the [reconciler](architecture.md) looks at open pull requests whose latest run was turned away for credentials, and queues a review of the current commit once the author has one stored. It does that once per turned-away run, and looks up at most 25 authors per sweep (every 30 minutes by default), so a large backlog is worked through over a few sweeps. The `CredentialsAdded` metric counts the reviews it queued.
+
+## Waiting on credentials
+
+The dashboard's Contributors page has a **Waiting on credentials** list for owners of an org in `allowedOrgs`: the open pull requests in their orgs' repositories whose latest run was turned away for credentials, who opened each, and since when, longest waiting first. Anyone else doesn't see it. Their own pull requests already say so.
+
+## Rolling it out
+
+Moving a team from shared credentials to their own:
+
+1. Add the personal providers to `lgtmoose.config.ts` beside the shared one, with `access: { whenMissing: "notify" }`, and run `lgtmoose deploy`. Everyone is still reviewed, on the shared provider until they add a credential, and each pull request whose author hasn't gets the comment saying how.
+2. Tell the team, and watch who adds one on the Contributors page. With `notify`, a run isn't turned away, so the Waiting on credentials list stays empty: the comments on pull requests and the Contributors page show who hasn't.
+3. Switch to `whenMissing: "block"` (or remove `whenMissing`: it's the default) and deploy. From then on a pull request whose author hasn't added a credential isn't reviewed. Watch **Waiting on credentials**: each one there is a person to nudge.
+4. Once nothing uses the shared provider (no `notify`, `bots: "shared"` or `whenLimited: "shared"`, and the shared provider's usage on the dashboard's Usage page has stopped), remove it and deploy. Bots' and forks' pull requests are then skipped (`bots: "skip"`).
+
+### The deprecated `personalCredentials`
+
+`personalCredentials: { claude: true }` keeps today's behaviour until it's removed: no lookup, no gate and no comment. A PR whose author stored a Claude token is reviewed on it first, and everything else on the shared providers, as before. Bots and forks are reviewed on the shared providers. Replace it with a personal provider and the `access` block to get the gate.

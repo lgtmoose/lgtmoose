@@ -695,7 +695,7 @@
       "additionalProperties": false
     },
     "access": {
-      "description": "Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/credentials.md.",
+      "description": "Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/access.md.",
       "type": "object",
       "properties": {
         "whenMissing": {
