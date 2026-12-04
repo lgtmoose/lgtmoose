@@ -35,6 +35,9 @@ function report(result: MigrateReport & { runnerCannotRead?: string[] }): string
     `Already had a new one (old token removed): ${result.superseded.join(", ") || "none"}.`,
   ];
   for (const skip of result.skipped) lines.push(`Skipped user ${skip.userId}: ${skip.reason}.`);
+  for (const warning of result.warnings) {
+    lines.push(`Moved user ${warning.userId}, with a warning: ${warning.reason}.`);
+  }
   if (result.runnerCannotRead !== undefined && result.runnerCannotRead.length > 0) {
     lines.push(
       `The runner (uid ${COMPOSE_RUNNER_UID}) can't read the moved files yet. Give them to it:`,

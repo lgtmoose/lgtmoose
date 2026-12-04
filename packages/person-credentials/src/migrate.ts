@@ -49,6 +49,8 @@ export interface MigrateReport {
   /** Already had a credential under the new name: the old one was only removed. */
   superseded: number[];
   skipped: { userId: number; reason: string }[];
+  /** Migrated, but something after the copy didn't work: a person in `migrated` too. */
+  warnings: { userId: number; reason: string }[];
 }
 
 /** An old Claude-only secret's name: `lgtmoose/person/<id>`, with nothing after the id. */
@@ -100,7 +102,7 @@ export async function migratePersonSecrets(
   client: MigrateSender,
   store: SecretsManagerPersonStore,
 ): Promise<MigrateReport> {
-  const report: MigrateReport = { migrated: [], superseded: [], skipped: [] };
+  const report: MigrateReport = { migrated: [], superseded: [], skipped: [], warnings: [] };
   for (const oldName of await oldSecretNames(client)) {
     const userId = Number(OLD_NAME.exec(oldName)?.[1]);
     const old = await client.send(new DescribeSecretCommand({ SecretId: oldName }));
@@ -177,7 +179,7 @@ export async function migratePersonSecrets(
           );
         }
       } catch (error) {
-        report.skipped.push({
+        report.warnings.push({
           userId,
           reason:
             "copied, but the date it was first stored couldn't be carried over " +
@@ -187,7 +189,7 @@ export async function migratePersonSecrets(
     }
     const removed = await store.removeSecret(oldName);
     if (removed.status === "removed" && removed.scheduled === false) {
-      report.skipped.push({
+      report.warnings.push({
         userId,
         reason: "copied, and the old secret holds the tombstone, but its deletion isn't scheduled",
       });
@@ -212,6 +214,7 @@ export async function migratePersonSecretFiles(
     migrated: [],
     superseded: [],
     skipped: [],
+    warnings: [],
     runnerCannotRead: [],
   } as MigrateReport & {
     runnerCannotRead: string[];
@@ -260,7 +263,7 @@ export async function migratePersonSecretFiles(
           await utimes(path, mtime, mtime);
         }
       } catch (error) {
-        report.skipped.push({
+        report.warnings.push({
           userId,
           reason:
             "copied, but the date it was first stored couldn't be carried over " +

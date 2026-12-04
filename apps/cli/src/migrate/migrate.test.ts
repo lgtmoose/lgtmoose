@@ -17,6 +17,7 @@ function deps(): MigrateDeps & { migrate: ReturnType<typeof vi.fn> } {
       migrated: [42],
       superseded: [7],
       skipped: [{ userId: 9, reason: "its secret has no login tag" }],
+      warnings: [{ userId: 42, reason: "copied, but its deletion isn't scheduled" }],
     })),
   };
 }
@@ -30,6 +31,11 @@ describe("migrate person-secrets", () => {
     expect(result.stdout).toContain("Moved 1: 42.");
     expect(result.stdout).toContain("old token removed): 7.");
     expect(result.stdout).toContain("Skipped user 9: its secret has no login tag.");
+    // A warning is on a moved person, never a skipped one.
+    expect(result.stdout).toContain(
+      "Moved user 42, with a warning: copied, but its deletion isn't scheduled.",
+    );
+    expect(result.stdout).not.toContain("Skipped user 42");
   });
 
   it("moves compose files with --secrets-dir, and refuses anything else", async () => {

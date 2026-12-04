@@ -121,6 +121,7 @@ describe("migratePersonSecrets", () => {
       migrated: [42],
       superseded: [],
       skipped: [],
+      warnings: [],
     });
     const copied = sm.secrets.get(NEW);
     expect(copied?.value).toBe(TOKEN);
@@ -135,6 +136,37 @@ describe("migratePersonSecrets", () => {
       migrated: [],
       superseded: [],
       skipped: [],
+      warnings: [],
+    });
+  });
+
+  it("warns on a migrated person whose old secret's deletion couldn't be scheduled", async () => {
+    const sm = secretsManager();
+    sm.secrets.set("lgtmoose/person/42", {
+      value: TOKEN,
+      description: "Claude token",
+      tags: new Map([["lgtmoose:login", "dev"]]),
+      current: "v1",
+      scheduled: false,
+    });
+    const client = {
+      send: (command: { constructor: { name: string }; input: unknown }) =>
+        command.constructor.name === "DeleteSecretCommand"
+          ? Promise.reject(Object.assign(new Error("slow"), { name: "ThrottlingException" }))
+          : sm.client.send(command as never),
+    } as unknown as PersonSecretsSender & MigrateSender;
+    const store = secretsManagerPersonStore(client, { warn: () => undefined });
+    expect(await migratePersonSecrets(client, store)).toEqual({
+      migrated: [42],
+      superseded: [],
+      skipped: [],
+      warnings: [
+        {
+          userId: 42,
+          reason:
+            "copied, and the old secret holds the tombstone, but its deletion isn't scheduled",
+        },
+      ],
     });
   });
 
@@ -184,7 +216,9 @@ describe("migratePersonSecrets", () => {
     const store = secretsManagerPersonStore(client, { warn: () => undefined });
     const report = await migratePersonSecrets(client, store);
     expect(report.migrated.toSorted((a, b) => a - b)).toEqual([42, 43]);
-    expect(report.skipped).toEqual([
+    // Migrated with a warning, not also skipped.
+    expect(report.skipped).toEqual([]);
+    expect(report.warnings).toEqual([
       {
         userId: 42,
         reason:
@@ -247,6 +281,7 @@ describe("migratePersonSecrets", () => {
       migrated: [],
       superseded: [],
       skipped: [],
+      warnings: [],
     });
     expect(sm.sent.filter((call) => call.command === "GetSecretValueCommand")).toEqual([]);
   });
@@ -268,7 +303,7 @@ describe("migratePersonSecretFiles", () => {
     const stored = new Date("2026-01-02T03:04:05.000Z");
     await utimes(join(dir, "lgtmoose__person__42"), stored, stored);
     const report = await migratePersonSecretFiles(dir, { uid: COMPOSE_RUNNER_UID });
-    expect(report).toMatchObject({ migrated: [42], skipped: [] });
+    expect(report).toMatchObject({ migrated: [42], skipped: [], warnings: [] });
     const file = join(dir, `lgtmoose__person__42__${LEGACY_PERSONAL_PROVIDER_ID}`);
     expect(await readFile(file, "utf8")).toBe(TOKEN);
     expect(await readFile(`${file}.auth`, "utf8")).toBe("oauth-token");
