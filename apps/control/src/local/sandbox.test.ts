@@ -564,6 +564,27 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(next.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toContain("opus");
   });
 
+  it("tries a release that throws again, while the lease is held, before falling back", async () => {
+    const slept: number[] = [];
+    const t = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      { slept },
+    );
+    // Giving the lease back fails once.
+    const deleteIfMatch = t.store.deleteIfMatch.bind(t.store);
+    let failures = 0;
+    t.store.deleteIfMatch = async (key, etag) => {
+      if (key.includes(`/${USER}`) && failures++ === 0) throw new Error("no answer");
+      return deleteIfMatch(key, etag);
+    };
+    await t.run(0);
+    // Reviewed on the author's credential: the shared provider never ran.
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["claude-code"]);
+    expect(slept).toEqual([5_000]);
+    expect(failures).toBeGreaterThan(1);
+  });
+
   it("waits for a limited credential past one stored but not usable now, under next-personal", async () => {
     // The first is refused for auth (batch 0), so it cools down; the second hits a limit each
     // time. Batch 0 doesn't wait: the first ran and fell back. Batch 1 finds the first stored

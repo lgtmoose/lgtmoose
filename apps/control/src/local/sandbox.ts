@@ -430,6 +430,12 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
 
 /** How long the compose runner waits between asks for a slot on a person's credential. */
 const PERSON_LEASE_POLL_MS = 20_000;
+/**
+ * A release that throws (a ChatGPT refresh that couldn't be stored, say) is tried this many
+ * times, this long apart, as the state machine's release step is, while the lease is still held.
+ */
+const PERSON_RELEASE_ATTEMPTS = 4;
+const PERSON_RELEASE_RETRY_MS = 5_000;
 /** When every personal credential is limited: how long between rounds, as on AWS. */
 export const PERSON_LIMITED_WAIT_MS = 5 * 60_000;
 export const PERSON_LIMITED_ROUNDS = 12;
@@ -569,20 +575,24 @@ async function personAttempt(
       error: error instanceof Error ? error.message : "unknown error",
     });
   }
-  try {
-    const { fallback, limited } = await releasePersonLease(
-      broker,
-      { action: "release-person", ...ref, lease: held, ...(failed ? { failed: true } : {}) },
-      output,
-    );
-    if (!fallback) return "done";
-    return limited ? "limited" : "fell back";
-  } catch (error) {
-    deps.log("personal credential lease not given back", {
-      ...ref,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    // Unknown: another credential reviews it rather than leave the batch without one.
-    return "fell back";
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const { fallback, limited } = await releasePersonLease(
+        broker,
+        { action: "release-person", ...ref, lease: held, ...(failed ? { failed: true } : {}) },
+        output,
+      );
+      if (!fallback) return "done";
+      return limited ? "limited" : "fell back";
+    } catch (error) {
+      deps.log("personal credential lease not given back", {
+        ...ref,
+        attempt,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // Unknown: another credential reviews it rather than leave the batch without one.
+      if (attempt >= PERSON_RELEASE_ATTEMPTS) return "fell back";
+      await deps.sleep(PERSON_RELEASE_RETRY_MS);
+    }
   }
 }

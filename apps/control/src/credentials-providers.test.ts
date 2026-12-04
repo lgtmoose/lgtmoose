@@ -230,6 +230,38 @@ describe("a person's credential per personal provider", () => {
     });
   });
 
+  it("fails a release whose refresh can't be stored, keeping both, so a retry stores it", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const left = runKeys(RUN).batchCredential(0);
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder },
+    };
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow("no answer");
+    expect(s.objects.has(left)).toBe(true);
+    expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(true);
+    s.deps.secrets = real;
+    expect((await releasePersonLease(s.deps, event, REVIEWED)).fallback).toBe(false);
+    expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+    expect(s.objects.has(left)).toBe(false);
+    expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(false);
+  });
+
   it("never stores a refresh for another ChatGPT account", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });

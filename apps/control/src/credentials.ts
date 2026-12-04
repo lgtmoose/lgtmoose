@@ -1076,6 +1076,9 @@ export async function releasePersonLease(
         { userId },
       );
     } catch (error) {
+      // Thrown, as `releaseLease` does: the release step's retries store it while the batch
+      // still holds its lease. Once they're spent, the lease expires and whoever takes the slot
+      // over stores it (`refreshOnTakeOver`).
       deps.audit("refreshed credential not stored", {
         userId,
         providerId,
@@ -1083,6 +1086,7 @@ export async function releasePersonLease(
         index,
         error: error instanceof Error ? error.name : "error",
       });
+      throw error;
     }
   } else if (!ours) {
     await dropRefresh(deps, runId, index, providerId, "the batch no longer holds its lease");
