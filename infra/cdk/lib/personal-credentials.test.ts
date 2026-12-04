@@ -476,10 +476,13 @@ describe("personal providers (NIC-1230)", () => {
             ],
           ]),
       );
-    expect(pins.sort()).toEqual([
-      ["claude", "claude"],
-      ["codex", "codex"],
-    ]);
+    expect(pins).toEqual(
+      expect.arrayContaining([
+        ["claude", "claude"],
+        ["codex", "codex"],
+      ]),
+    );
+    expect(pins).toHaveLength(2);
   });
 
   it("tries them in config order at positions 0 and 1, then the shared ones from 2", () => {
