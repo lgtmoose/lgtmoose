@@ -176,7 +176,9 @@ function fakeKms() {
     },
     /** The handed-over value: its key opened with KMS, then the payload with that key. */
     decrypt(body: string, batch: { runId: string; index: number }): string {
-      const { ciphertext, context, sealed: payload } = parseKmsHandoff(body, batch);
+      const handoff = parseKmsHandoff(body, batch);
+      if (handoff.version !== 3) throw new Error("not a version 3 handoff");
+      const { ciphertext, context, sealed: payload } = handoff;
       const entry = sealed.get(Buffer.from(ciphertext).toString("utf8"));
       if (entry === undefined || JSON.stringify(entry.context) !== JSON.stringify(context)) {
         throw new Error("InvalidCiphertextException");
