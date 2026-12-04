@@ -122,11 +122,13 @@ describe("secretsManagerPersonStore", () => {
     ).toEqual({
       outcome: "updated",
     });
-    // Looking up the first-stored tag before retagging.
+    // Its tags read first; with no auth method on them, the method is tagged before the value,
+    // and the rest after.
     expect(existing.sent.map((s) => s.command)).toEqual([
       "CreateSecretCommand",
-      "UpdateSecretCommand",
       "DescribeSecretCommand",
+      "TagResourceCommand",
+      "UpdateSecretCommand",
       "TagResourceCommand",
     ]);
     const removed = sender({
@@ -152,7 +154,9 @@ describe("secretsManagerPersonStore", () => {
     ).rejects.toThrow();
     expect(refused.sent.map((s) => s.command)).toEqual([
       "CreateSecretCommand",
+      "DescribeSecretCommand",
       "RestoreSecretCommand",
+      "TagResourceCommand",
       "UpdateSecretCommand",
       "DescribeSecretCommand",
       "DescribeSecretCommand",
@@ -722,14 +726,16 @@ describe("removing leaves a tombstone, so a restore never brings a token back", 
     await store.store(42, "dev", CLAUDE, TOKEN);
     await store.remove(42, "claude");
     let checks = 0;
+    let updated = false;
     const late: PersonSecretsSender = {
       async send(command) {
         const name = command.constructor.name;
         if (name === "UpdateSecretCommand") {
+          updated = true;
           await sm.client.send(command).catch(() => undefined);
           throw named("TimeoutError");
         }
-        if (name === "DescribeSecretCommand" && checks < 3) {
+        if (name === "DescribeSecretCommand" && updated && checks < 3) {
           // The landed checks don't see it yet.
           checks += 1;
           return { VersionIdsToStages: {} };
@@ -800,7 +806,7 @@ describe("removing leaves a tombstone, so a restore never brings a token back", 
       CreateSecretCommand: named("InvalidRequestException", "marked for deletion"),
     });
     const store = secretsManagerPersonStore(client, { callTimeoutMs: 2000 });
-    // Time for the first three calls, not for the five a restore may need.
+    // Time for the first three calls, not for the seven a restore may need.
     await expect(
       store.store(42, "dev", CLAUDE, TOKEN, { deadline: Date.now() + 7000 }),
     ).rejects.toBeInstanceOf(PersonStoreNoTimeError);
@@ -813,14 +819,78 @@ describe("removing leaves a tombstone, so a restore never brings a token back", 
   });
 
   it("stores the token even when re-tagging it fails afterwards", async () => {
+    // The same auth method as stored: the tags after the value are the login and date alone.
     const { client } = sender({
       CreateSecretCommand: named("ResourceExistsException"),
+      DescribeSecretCommand: { Tags: [{ Key: "lgtmoose:auth", Value: "oauth-token" }] },
       TagResourceCommand: named("ThrottlingException"),
     });
     expect(await secretsManagerPersonStore(client).store(42, "dev", CLAUDE, TOKEN)).toEqual({
       outcome: "updated",
       tagged: false,
     });
+  });
+
+  it("tags a changed auth method before the value, and changes nothing when it can't", async () => {
+    const API_KEY = { providerId: "claude", harness: "claude-code", auth: "api-key" } as const;
+    const KEY = "sk-ant-api03-PERSONAL-KEY-abcdefghijklmnopqrstuvwxyz";
+    const sm = modelSecretsManager();
+    const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
+    await store.store(42, "dev", CLAUDE, TOKEN);
+    // The tag can't be written: the store fails, and the old token keeps its method.
+    const untaggable = secretsManagerPersonStore(
+      {
+        send: (command) =>
+          command.constructor.name === "TagResourceCommand"
+            ? Promise.reject(named("ThrottlingException"))
+            : sm.client.send(command),
+      },
+      { warn: () => undefined },
+    );
+    await expect(untaggable.store(42, "dev", API_KEY, KEY)).rejects.toThrow("ThrottlingException");
+    expect(sm.secret.value).toBe(TOKEN);
+    expect(sm.secret.tags.get("lgtmoose:auth")).toBe("oauth-token");
+    // The rest of the tags fail after the value: still stored under its method.
+    let tagged = 0;
+    const once = secretsManagerPersonStore(
+      {
+        send: (command) => {
+          if (command.constructor.name === "TagResourceCommand" && ++tagged > 1) {
+            return Promise.reject(named("ThrottlingException"));
+          }
+          return sm.client.send(command);
+        },
+      },
+      { warn: () => undefined },
+    );
+    expect(await once.store(42, "dev", API_KEY, KEY)).toEqual({
+      outcome: "updated",
+      tagged: false,
+    });
+    expect(sm.secret.value).toBe(KEY);
+    expect(sm.secret.tags.get("lgtmoose:auth")).toBe("api-key");
+    // The update is refused after the new method was tagged: the old method goes back on.
+    const refused = secretsManagerPersonStore(
+      {
+        send: (command) =>
+          command.constructor.name === "UpdateSecretCommand"
+            ? Promise.reject(named("ValidationException"))
+            : sm.client.send(command),
+      },
+      { warn: () => undefined, sleep: async () => undefined },
+    );
+    await expect(refused.store(42, "dev", CLAUDE, TOKEN)).rejects.toThrow("ValidationException");
+    expect(sm.secret.value).toBe(KEY);
+    expect(sm.secret.tags.get("lgtmoose:auth")).toBe("api-key");
+    // The same method again tags nothing before the value.
+    sm.sent.length = 0;
+    await store.store(42, "dev", API_KEY, KEY);
+    expect(sm.sent).toEqual([
+      "CreateSecretCommand",
+      "DescribeSecretCommand",
+      "UpdateSecretCommand",
+      "TagResourceCommand",
+    ]);
   });
 });
 
@@ -842,7 +912,10 @@ describe("a restore that times out everywhere, against its deadline", () => {
         if (name === "CreateSecretCommand") {
           return Promise.reject(named("InvalidRequestException", "marked for deletion"));
         }
-        if (name === "RestoreSecretCommand") return Promise.resolve({});
+        // Restoring and tagging work: what follows them is under test.
+        if (name === "RestoreSecretCommand" || name === "TagResourceCommand") {
+          return Promise.resolve({});
+        }
         return new Promise(() => undefined);
       },
     };
@@ -867,8 +940,8 @@ describe("a restore that times out everywhere, against its deadline", () => {
   }
 
   it("ends, undo and all, before the deadline, and says the state is unknown", async () => {
-    // Just above the five calls the restore path may need.
-    const { error, settledAt, deadline, sent } = await settle(10_500);
+    // Just above the seven calls the restore path may need, its look at the tags first.
+    const { error, settledAt, deadline, sent } = await settle(14_500);
     expect(sent.map((s) => s.command)).toContain("RestoreSecretCommand");
     expect(sent.map((s) => s.command)).toContain("DeleteSecretCommand");
     expect(settledAt).toBeLessThanOrEqual(deadline);
@@ -878,7 +951,7 @@ describe("a restore that times out everywhere, against its deadline", () => {
 
   it("stops checking whether the update landed while there's still time to undo", async () => {
     // Enough for a few landed checks, but only if each keeps back the undo's two calls too.
-    const { error, settledAt, deadline } = await settle(12_000);
+    const { error, settledAt, deadline } = await settle(16_000);
     expect(error).toBe("PersonTokenStateUnknownError");
     expect(settledAt).toBeLessThanOrEqual(deadline);
   });
@@ -909,9 +982,9 @@ describe("a restore that times out everywhere, against its deadline", () => {
     expect(await result).toEqual({ outcome: "updated" });
   });
 
-  it("doesn't restore at all with time for only four of those calls", async () => {
-    // Enough under the old count (4 calls), whose checks then ran past the deadline.
-    const { error, settledAt, deadline, sent } = await settle(8400);
+  it("doesn't restore at all without time for every one of those calls", async () => {
+    // Time for six calls, one short of the seven.
+    const { error, settledAt, deadline, sent } = await settle(12_400);
     expect(error).toBe("PersonStoreNoTimeError");
     expect(sent.map((s) => s.command)).toEqual(["CreateSecretCommand"]);
     expect(settledAt).toBeLessThanOrEqual(deadline);
@@ -963,15 +1036,18 @@ describe("a store bounded in time (the dashboard's)", () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(await result).toBe("PersonSecretsTimeoutError");
     const names = sent.map((entry) => entry.command);
-    // Restored, then the update timed out (and was aborted), so: deleted again, last.
-    expect(names.slice(0, 3)).toEqual([
+    // Restored and its method tagged, then the update timed out (and was aborted), so: deleted
+    // again, last.
+    expect(names.slice(0, 5)).toEqual([
       "CreateSecretCommand",
+      "DescribeSecretCommand",
       "RestoreSecretCommand",
+      "TagResourceCommand",
       "UpdateSecretCommand",
     ]);
     expect(sent.find((entry) => entry.command === "UpdateSecretCommand")?.aborted).toBe(true);
     expect(names.at(-1)).toBe("DeleteSecretCommand");
-    expect(names).not.toContain("TagResourceCommand");
+    expect(names.filter((name) => name === "TagResourceCommand")).toHaveLength(1);
     // Well inside the dashboard Lambda's 20 seconds.
     const deleted = sent.at(-1)?.at ?? Infinity;
     expect(deleted - started).toBeLessThan(15_000);
@@ -1042,6 +1118,7 @@ describe("a store bounded in time (the dashboard's)", () => {
     expect(await result).toBeInstanceOf(Error);
     expect(sent.map((entry) => entry.command)).toEqual([
       "CreateSecretCommand",
+      "DescribeSecretCommand",
       "RestoreSecretCommand",
       "DeleteSecretCommand",
     ]);
