@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -12,6 +12,7 @@ import {
   migratePersonSecretFiles,
   migratePersonSecrets,
   personTokenFingerprint,
+  secretsDirPersonStore,
   secretsManagerPersonStore,
   type MigrateSender,
   type PersonSecretsSender,
@@ -28,6 +29,8 @@ function secretsManager() {
     tags: Map<string, string>;
     current: string;
     scheduled: boolean;
+    /** When its current version was made. */
+    created?: Date;
   };
   const secrets = new Map<string, Secret>();
   const sent: { command: string; secret: string }[] = [];
@@ -74,7 +77,12 @@ function secretsManager() {
           if (secret === undefined) throw notFound();
           return { SecretString: secret.value };
         case "ListSecretVersionIdsCommand":
-          return { Versions: [] };
+          return {
+            Versions:
+              secret?.created === undefined
+                ? []
+                : [{ VersionId: secret.current, CreatedDate: secret.created }],
+          };
         case "DescribeSecretCommand":
           if (secret === undefined) throw notFound();
           return {
@@ -128,6 +136,22 @@ describe("migratePersonSecrets", () => {
       superseded: [],
       skipped: [],
     });
+  });
+
+  it("carries an untagged token's age from its version's date", async () => {
+    const sm = secretsManager();
+    const created = new Date("2025-06-07T00:00:00.000Z");
+    sm.secrets.set("lgtmoose/person/42", {
+      value: TOKEN,
+      description: "Claude token",
+      tags: new Map([["lgtmoose:login", "dev"]]),
+      current: "v1",
+      scheduled: false,
+      created,
+    });
+    const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
+    expect((await migratePersonSecrets(sm.client, store)).migrated).toEqual([42]);
+    expect(sm.secrets.get(NEW)?.tags.get("lgtmoose:first-stored")).toContain(created.toISOString());
   });
 
   it("goes on, and says so, when a copy's first date can't be tagged", async () => {
@@ -240,11 +264,19 @@ describe("migratePersonSecretFiles", () => {
   it("moves each old file to the provider's, with its login, and deletes the old one", async () => {
     await writeFile(join(dir, "lgtmoose__person__42"), TOKEN);
     await writeFile(join(dir, "lgtmoose__person__42.login"), "dev");
+    // Stored long ago: its age goes with it.
+    const stored = new Date("2026-01-02T03:04:05.000Z");
+    await utimes(join(dir, "lgtmoose__person__42"), stored, stored);
     const report = await migratePersonSecretFiles(dir, { uid: COMPOSE_RUNNER_UID });
     expect(report).toMatchObject({ migrated: [42], skipped: [] });
     const file = join(dir, `lgtmoose__person__42__${LEGACY_PERSONAL_PROVIDER_ID}`);
     expect(await readFile(file, "utf8")).toBe(TOKEN);
     expect(await readFile(`${file}.auth`, "utf8")).toBe("oauth-token");
+    for (const path of [file, `${file}.auth`, `${file}.login`]) {
+      expect((await stat(path)).mtime).toEqual(stored);
+    }
+    const store = secretsDirPersonStore(dir, { uid: COMPOSE_RUNNER_UID });
+    expect((await store.describe(42, LEGACY_PERSONAL_PROVIDER_ID))?.storedAt).toEqual(stored);
     expect((await readdir(dir)).sort()).toEqual(
       [
         `lgtmoose__person__42__${LEGACY_PERSONAL_PROVIDER_ID}`,
