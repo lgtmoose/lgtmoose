@@ -512,17 +512,19 @@ describe("personal providers (NIC-1230)", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     for (const id of ["codex", "claude"]) {
       const choice = items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Token-Person-${id}?`];
-      const next = (personLease: Record<string, unknown>) =>
-        ((choice?.Choices ?? []) as Rule[]).find((r) => holds(r, { personLease }))?.Next ??
-        choice?.Default;
+      const next = (personLease: Record<string, unknown>, person: Record<string, unknown> = {}) =>
+        ((choice?.Choices ?? []) as Rule[]).find((r) => holds(r, { personLease, item: { person } }))
+          ?.Next ?? choice?.Default;
       expect(next({ none: "none stored", limited: false })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "none stored" })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "cooling down", limited: true })).toBe(`Limited-Person-${id}`);
       expect(next({ slot: 0, holder: "h" })).toBe(`Used-Person-${id}`);
-      // Stored but not usable now: counts as used, then on as for none.
-      expect(next({ none: "cooling down after auth", limited: false, stored: true })).toBe(
-        `Unusable-Person-${id}`,
-      );
+      // Stored but not usable now: under "wait", counts as used, then on as for none.
+      const unusable = { none: "cooling down after auth", limited: false, stored: true };
+      expect(next(unusable, { stayWhenLimited: true })).toBe(`Unusable-Person-${id}`);
+      // Otherwise as for none: it didn't run, so it doesn't stop a wait for the others.
+      expect(next(unusable)).toBe(`NoToken-Person-${id}`);
+      expect(next(unusable, { waitWhenLimited: true })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "cooling down after plan_limit", limited: true, stored: true })).toBe(
         `Limited-Person-${id}`,
       );

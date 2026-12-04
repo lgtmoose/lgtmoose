@@ -1017,11 +1017,14 @@ export class ReviewWorkflow extends Construct {
           limited,
         )
         // Stored but not usable now (cooling down after an auth refusal, unreadable, a bad
-        // value): counts as used, so `whenLimited: "wait"` goes to the shared chain.
+        // value): under `whenLimited: "wait"` it counts as used, so the shared chain takes the
+        // batch. Otherwise it's as if nothing were stored: it neither ran nor blocks a wait.
         .when(
           Condition.and(
             Condition.isPresent("$.personLease.stored"),
             Condition.booleanEquals("$.personLease.stored", true),
+            Condition.isPresent("$.item.person.stayWhenLimited"),
+            Condition.booleanEquals("$.item.person.stayWhenLimited", true),
           ),
           unusable,
         )

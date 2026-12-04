@@ -508,7 +508,12 @@ async function personAttempt(
   personal: NonNullable<DockerBatchDeps["personal"]>,
   provider: SandboxProvider,
   position: number,
-  batch: { runId: string; index: number; executionArn: string; person: { userId: number } },
+  batch: {
+    runId: string;
+    index: number;
+    executionArn: string;
+    person: { userId: number; stayWhenLimited?: boolean };
+  },
 ): Promise<"done" | "limited" | "fell back" | "none"> {
   const ref = {
     userId: batch.person.userId,
@@ -545,8 +550,9 @@ async function personAttempt(
   }
   if ("none" in lease) {
     if (lease.limited) return "limited";
-    // Stored but not usable now: as a fallback from it, so "wait" doesn't try the next.
-    return lease.stored ? "fell back" : "none";
+    // Stored but not usable now: under "wait", as a fallback from it, so the next isn't tried.
+    // Otherwise as if nothing were stored: it neither ran nor blocks a wait for the others.
+    return lease.stored && batch.person.stayWhenLimited === true ? "fell back" : "none";
   }
   const held = { slot: lease.slot, holder: lease.holder };
   let output: string | undefined;
