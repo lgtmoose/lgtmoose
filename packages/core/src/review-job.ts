@@ -78,6 +78,13 @@ export interface ReviewJob {
    * is queued for replies waiting for the reply judge, and doesn't run on a paused PR.
    */
   requested?: ReviewRequest;
+  /**
+   * Queued by the reconciler for a run the access gate turned away (`credentials_required`)
+   * once the author stored a credential. That run had already passed its trigger, so this one
+   * isn't gated again by `review.trigger`, `on_push` or `auto_pause_after`. It's not a requested
+   * review: it doesn't lift the PR's caps or restart the automatic-review count.
+   */
+  credentialsAdded?: true;
   /** ISO 8601 time the gateway received the delivery. */
   receivedAt: string;
   /**

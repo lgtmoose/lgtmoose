@@ -541,7 +541,12 @@ describe("PRs turned away for their author's credentials", () => {
     const deliveryId = reconcileDeliveryId(`acme/shop#7@${HEAD}:credentials:run-1`);
     expect(sent).toEqual([
       {
-        job: expect.objectContaining({ kind: "pr_updated", headSha: HEAD, deliveryId }),
+        job: expect.objectContaining({
+          kind: "pr_updated",
+          credentialsAdded: true,
+          headSha: HEAD,
+          deliveryId,
+        }),
         groupId: "acme/shop#7",
         dedupeId: deliveryId,
       },

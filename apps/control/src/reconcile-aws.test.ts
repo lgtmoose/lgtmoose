@@ -139,8 +139,19 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     const three = await start(3, X, "arn:gate-3", "2026-11-14T10:00:00Z");
     await runs.turnAwayRun(three.runId, "bot_or_fork");
 
+    // PR 4: turned away for credentials, then a run for replies the gate turned away: still
+    // waiting, on the earlier run.
+    const four = await start(4, X, "arn:gate-4a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(four.runId, "credentials_required");
+    const reply = await start(4, X, "arn:gate-4b", "2026-11-14T11:00:00Z");
+    await runs.turnAwayRun(reply.runId, "conversation_credentials");
+    // PR 5: only a run for replies, turned away: not waiting.
+    const five = await start(5, X, "arn:gate-5", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(five.runId, "conversation_credentials");
+
     const waiting = await store.waitingOnCredentials?.("acme/gate");
-    expect([...(waiting ?? new Map()).keys()]).toEqual([1]);
+    expect([...(waiting ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([1, 4]);
+    expect(waiting?.get(4)).toMatchObject({ runId: four.runId });
     expect(waiting?.get(1)).toMatchObject({ runId: one.runId, headSha: X, authorId: 583231 });
     // The run's event time, as the runs are ordered.
     expect(waiting?.get(1)?.since).toEqual(new Date("2026-11-14T10:00:00Z"));

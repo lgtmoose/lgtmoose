@@ -40,13 +40,19 @@ export function trustedActor(
 
 export function reviewGate(
   settings: ReviewSettings,
-  job: Pick<WorkflowJob, "kind" | "requested" | "label" | "actor" | "botActor">,
+  job: Pick<
+    WorkflowJob,
+    "kind" | "requested" | "label" | "actor" | "botActor" | "credentialsAdded"
+  >,
   pr: { labels: readonly string[] },
   reviewedBefore: boolean,
   /** Succeeded automatic reviews since the last `resume` or requested review. */
   automaticReviews = 0,
 ): GateDecision {
   if (job.requested === "review" || job.requested === "full_review") return { review: true };
+  // Re-queued for a run the access gate turned away once the author stored a credential: that
+  // run passed this gate already (and `label_once` took its label off), so the review goes on.
+  if (job.credentialsAdded === true) return { review: true };
   // A run for replies or an `explain` isn't anyone asking for a code review: the reply judge and
   // the explainer queue it. It's gated as a push would be; when that waits, the run only judges
   // and explains (`conversationOnly` in the prepare step).

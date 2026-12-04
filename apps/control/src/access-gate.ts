@@ -25,6 +25,18 @@ import type { RunManifest } from "./prepare.js";
 /** The hidden marker the one credentials comment on a PR carries, to find and edit it. */
 export const CREDENTIALS_NOTICE_MARKER = "lgtmoose:credentials-required";
 
+/**
+ * The object that says a PR has a credentials notice (the gate posted one: turned away, or
+ * `notify`), so only its runs look for the notice to edit (`noteCredentialsAdded`): another PR's
+ * post step doesn't list its comments for one it never got. Holds the comment's ID.
+ */
+export function credentialsNoticeKey(repo: string, prNumber: number): string {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(prNumber)) {
+    throw new Error(`Not a pull request: ${JSON.stringify(repo)}#${prNumber}`);
+  }
+  return `pulls/${repo.toLowerCase()}/${prNumber}/credentials-notice.json`;
+}
+
 /** The check run on a PR whose author has no credential stored. */
 export const CREDENTIALS_CHECK_TITLE = "Add your credentials to get a review";
 
@@ -136,12 +148,12 @@ export function credentialsNotice(input: {
   handle: string | undefined;
   /** The dashboard's origin, when it's deployed. */
   dashboardUrl: string | undefined;
-  /** `notify`: this PR was reviewed on the shared providers all the same. */
+  /** `notify`: this PR is reviewed on the shared providers all the same (posted as it starts). */
   reviewedOnShared: boolean;
 }): string {
   const who = `@${input.author}`;
   const lead = input.reviewedOnShared
-    ? `**LGTMoose reviewed this pull request on the deployment's shared credentials, for now.** This deployment is moving to review each person's PRs on their own credentials, and ${who} hasn't added any.`
+    ? `**LGTMoose will review this pull request on the deployment's shared credentials, for now.** This deployment is moving to review each person's PRs on their own credentials, and ${who} hasn't added any.`
     : `**LGTMoose hasn't reviewed this pull request yet.** This deployment reviews each person's PRs on their own credentials, and ${who} hasn't added any.`;
   const contributors =
     input.dashboardUrl === undefined

@@ -1,5 +1,6 @@
 import { pullRequestDispatches, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import type { TurnedAwayReason } from "@lgtmoose/core";
 import type { Db } from "./database.js";
 import { ownedRepos } from "./dashboard-contributors.js";
 import { json, type DashboardResponse } from "./dashboard-http.js";
@@ -11,6 +12,13 @@ import type { DashboardSession } from "./dashboard-store.js";
  * hasn't stored a personal credential (`credentials_required`), who opened each, and since when.
  * It's what to watch while rolling out `access.whenMissing: "block"`: see docs/access.md.
  */
+
+/**
+ * The runs that say whether a PR waits on credentials: all but those for replies or `explain`
+ * the access gate turned away (`conversation_credentials`), which review no new code and leave
+ * the PR as the run before them left it. Also what the reconciler reads (`waitingOnCredentials`).
+ */
+export const decidesCredentialsWait = sql`${reviewRuns.turnedAway} is distinct from ${"conversation_credentials" satisfies TurnedAwayReason}`;
 
 /** The most pull requests the list shows, longest waiting first. */
 export const WAITING_LIMIT = 200;
@@ -65,6 +73,7 @@ export function drizzleWaitingStore(db: Db): WaitingStore {
           and(
             inArray(sql`lower(${pullRequests.repo})`, [...repos]),
             isNull(pullRequestDispatches.closedAt),
+            decidesCredentialsWait,
           ),
         )
         .orderBy(reviewRuns.pullRequestId, desc(runOrder));
@@ -83,9 +92,12 @@ export function drizzleWaitingStore(db: Db): WaitingStore {
         })
         .from(reviewRuns)
         .where(
-          inArray(
-            reviewRuns.pullRequestId,
-            waiting.map((row) => row.pullRequestId),
+          and(
+            inArray(
+              reviewRuns.pullRequestId,
+              waiting.map((row) => row.pullRequestId),
+            ),
+            decidesCredentialsWait,
           ),
         )
         .orderBy(reviewRuns.pullRequestId, desc(runOrder));

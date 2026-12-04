@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CREDENTIALS_CHECK_TITLE,
   CREDENTIALS_NOTICE_MARKER,
+  credentialsNoticeKey,
   noteCredentialsAdded,
 } from "./access-gate.js";
 import type { AuthorCredentialLookup } from "./author-credentials.js";
@@ -124,10 +125,14 @@ interface Setup {
   findings?: FindingRecord[];
   /** Every post to GitHub fails, as in an outage. */
   postsFail?: boolean;
+  /** The head the PR was last reviewed at. */
+  lastReviewedSha?: string;
+  /** The bucket, shared with an earlier harness. */
+  objects?: Map<string, string>;
 }
 
 function harness(setup: Setup = {}) {
-  const objects = new Map<string, string>();
+  const objects = setup.objects ?? new Map<string, string>();
   const logs: { message: string; fields?: Record<string, unknown> }[] = [];
   const turnedAway: string[] = [];
   const checkRuns: CheckRunInput[] = [];
@@ -195,7 +200,7 @@ function harness(setup: Setup = {}) {
         runId: runId(runs),
         pullRequestId: "pr-1",
         summaryCommentId: undefined,
-        lastReviewedSha: undefined,
+        lastReviewedSha: setup.lastReviewedSha,
         statusLabel: undefined,
         lastReviewEvent: undefined,
         lastReviewId: undefined,
@@ -323,6 +328,28 @@ const settings = (config: ChainConfig = PERSONAL, extra: Partial<PrepareSettings
 });
 
 describe("the access gate in the prepare step", () => {
+  it("turns away a run for replies on a reviewed head with nothing posted, leaving the PR as it was", async () => {
+    for (const requested of ["replies", "explain"] as const) {
+      const h = harness({ lastReviewedSha: headSha });
+      const output = await prepare(h.withSpend(), job({ requested }), EXECUTION, settings());
+      expect(output).toEqual({ runId: runId(1), superseded: true, batches: [] });
+      expect(h.turnedAway).toEqual(["conversation_credentials"]);
+      // No check run to block a reviewed head, no comment saying it wasn't reviewed.
+      expect(h.checkRuns).toEqual([]);
+      expect(h.commentWrites).toEqual([]);
+      expect(h.clones.count).toBe(0);
+      expect(h.spendCalls).toEqual([]);
+    }
+  });
+
+  it("gates a run for replies on a head not yet reviewed as a review: it reviews the new code", async () => {
+    const h = harness({ lastReviewedSha: "c".repeat(40) });
+    await prepare(h.withSpend(), job({ requested: "replies" }), EXECUTION, settings());
+    expect(h.turnedAway).toEqual(["credentials_required"]);
+    expect(h.checkRuns).toHaveLength(1);
+    expect(h.commentWrites).toEqual([expect.objectContaining({ created: true })]);
+  });
+
   it("turns away an author with nothing stored: one check run and one comment, no clone, no spend", async () => {
     const h = harness();
     const output = await prepare(h.withSpend(), job(), EXECUTION, settings());
@@ -381,7 +408,9 @@ describe("the access gate in the prepare step", () => {
     expect(h.turnedAway).toEqual([]);
     expect(h.checkRuns).toEqual([]);
     expect([...h.comments.values()].map((c) => c.body)).toEqual([
-      expect.stringContaining("reviewed this pull request on the deployment's shared credentials"),
+      expect.stringContaining(
+        "will review this pull request on the deployment's shared credentials",
+      ),
     ]);
   });
 
@@ -610,10 +639,22 @@ describe("the access gate in the prepare step", () => {
     expect(botRun.batches.every((batch) => batch.person === undefined)).toBe(true);
   });
 
+  it("leaves the notice out of a run on a PR that never got one: post lists no comments for it", async () => {
+    const h = harness({ stored: ["claude"] });
+    await prepare(h.deps, job(), EXECUTION, settings());
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}");
+    expect(manifest.credentialsNotice).toBeUndefined();
+    expect(manifest.authorOnly).toBeDefined();
+  });
+
   it("says in the notice once a later run reviewed on the author's credential", async () => {
     const h = harness();
     await prepare(h.deps, job(), EXECUTION, settings());
-    const later = harness({ stored: ["claude"] });
+    expect(JSON.parse(h.objects.get(credentialsNoticeKey("acme/app", 12)) ?? "{}")).toEqual({
+      commentId: 100,
+    });
+    // The same bucket: the turned-away run's record of its notice is there.
+    const later = harness({ stored: ["claude"], objects: new Map(h.objects) });
     await prepare(later.deps, job(), EXECUTION, settings());
     const manifest = JSON.parse(later.objects.get(runKeys(runId(1)).prepared) ?? "{}");
     expect(manifest.credentialsNotice).toEqual({ author: "dev" });

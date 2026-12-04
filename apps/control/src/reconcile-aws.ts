@@ -11,6 +11,7 @@ import {
 import { syncStatusLabel } from "@lgtmoose/summary";
 import { and, asc, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
+import { decidesCredentialsWait } from "./dashboard-waiting.js";
 import type { Db } from "./database.js";
 import { repoConfigAt } from "./repo-config.js";
 
@@ -130,7 +131,8 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
       return row;
     },
     async waitingOnCredentials(repo) {
-      // Each PR's newest run, kept when it was turned away for its author's credentials.
+      // Each PR's newest run, kept when it was turned away for its author's credentials. A run
+      // for replies the gate turned away leaves the PR as it was: the run before it says.
       const rows = await db
         .selectDistinctOn([reviewRuns.pullRequestId], {
           number: pullRequests.number,
@@ -144,7 +146,9 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         })
         .from(reviewRuns)
         .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-        .where(sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`)
+        .where(
+          and(sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`, decidesCredentialsWait),
+        )
         .orderBy(reviewRuns.pullRequestId, desc(runOrder));
       const waiting = new Map<number, CredentialsWaitRow>();
       for (const row of rows) {

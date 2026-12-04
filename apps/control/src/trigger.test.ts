@@ -36,6 +36,20 @@ describe("reviewGate", () => {
     }
   });
 
+  it("runs a review re-queued once the author stored a credential: its run passed the gate", () => {
+    const requeued = { ...push, credentialsAdded: true as const };
+    for (const review of [
+      { trigger: "auto", on_push: "manual" },
+      { trigger: "label", label_once: true },
+      { trigger: "command" },
+      { auto_pause_after: 1 },
+    ]) {
+      expect(reviewGate(settings(review), requeued, none, true, 5)).toEqual({ review: true });
+      // The push it stands in for would have waited.
+      expect(reviewGate(settings(review), push, none, true, 5)).toMatchObject({ review: false });
+    }
+  });
+
   it("gates a run for replies or explain as a push: the judge didn't ask for a code review", () => {
     for (const requested of ["replies", "explain"] as const) {
       const asked = { kind: "pr_updated" as const, actor: "dev", requested };

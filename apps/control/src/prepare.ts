@@ -40,6 +40,7 @@ import {
   accessDecision,
   credentialsCheckRun,
   credentialsNotice,
+  credentialsNoticeKey,
   legacyOnly,
 } from "./access-gate.js";
 import { EXPLAIN_TIMEOUT_MS, explainJobs, type ExplainJob } from "./explain.js";
@@ -242,8 +243,9 @@ export interface RunManifest {
   notices?: string[];
   /**
    * The run's batches run on its author's own credentials (the access gate): when one reviewed
-   * there, the post step edits the PR's credentials notice, if it has one, to say so. Left out
-   * with the deprecated `personalCredentials.claude`, which posts no notice.
+   * there, the post step edits the PR's credentials notice to say so. Set only when the gate
+   * posted the PR one (`credentialsNoticeKey`), so other PRs' comments aren't listed for it. Left
+   * out with the deprecated `personalCredentials.claude`, which posts no notice.
    */
   credentialsNotice?: { author: string };
   /**
@@ -664,6 +666,12 @@ export async function commandHandle(
  * - `missing` (`access.whenMissing: "block"`): the run is turned away (`credentials_required`),
  *   the head gets the check run `credentialsCheckRun` makes, and the PR the one credentials
  *   comment, created once and edited in place after.
+ *   A run that reviews no new code (`reviewsNewCode` false: it answers replies or `explain`, on a
+ *   head that was reviewed or whose review waits for its trigger) is turned away
+ *   (`conversation_credentials`) with nothing posted: no check run, which would block a reviewed
+ *   head from merging, and no comment, which says the PR wasn't reviewed. Its replies stay
+ *   pending, and the reconciler asks for a run for them again, which answers them once the
+ *   author has stored a credential.
  * - `skip` (a bot or a fork, `access.bots: "skip"`): turned away (`bot_or_fork`), nothing posted.
  * - `review` with `notice` (`whenMissing: "notify"`): the same comment, and the run goes on.
  *
@@ -689,6 +697,7 @@ async function gateOnCredentials(
   runId: string,
   settings: PrepareSettings,
   repoGate: RepoConfig["gate"],
+  reviewsNewCode: boolean,
 ): Promise<
   | { turnedAway: true }
   | { turnedAway: false; person: PersonBatch | undefined; legacy: boolean; unchecked?: true }
@@ -715,9 +724,14 @@ async function gateOnCredentials(
       reviewedOnShared,
     });
     // Found by its marker and edited, so a PR has one, however many pushes it gets.
-    await github
+    const { id } = await github
       .poster(runId, pull)
       .upsertSummaryComment(pull, body, undefined, CREDENTIALS_NOTICE_MARKER);
+    // Remembered, so the post step of a later run on the author's credentials edits it.
+    await deps.store.putText(
+      credentialsNoticeKey(`${target.owner}/${target.repo}`, target.number),
+      JSON.stringify({ commentId: id }),
+    );
   };
   // A post that fails doesn't fail the run: the gate's decision stands either way.
   const bestEffort = async (what: string, post: () => Promise<unknown>) => {
@@ -733,6 +747,14 @@ async function gateOnCredentials(
   if (decision.kind === "skip") {
     await deps.runs.turnAwayRun(runId, "bot_or_fork");
     deps.log("not reviewed: a bot's or a fork's PR", { runId });
+    return { turnedAway: true };
+  }
+  if (decision.kind === "missing" && !reviewsNewCode) {
+    deps.log("replies not answered: the author has no credential stored", {
+      runId,
+      ...(userId === undefined ? {} : { personalUserId: userId }),
+    });
+    await deps.runs.turnAwayRun(runId, "conversation_credentials");
     return { turnedAway: true };
   }
   if (decision.kind === "missing") {
@@ -781,6 +803,27 @@ async function gateOnCredentials(
     legacy: false,
     ...(unknown === true && decision.waitWhenLimited ? { unchecked: true as const } : {}),
   };
+}
+
+/**
+ * Whether the gate posted the PR a credentials notice (`credentialsNoticeKey`). When that can't
+ * be read, taken as yes: the post step then finds out, as it would without the record.
+ */
+async function credentialsNoticePosted(
+  deps: ControlDeps,
+  runId: string,
+  repo: string,
+  prNumber: number,
+): Promise<boolean> {
+  try {
+    return (await deps.store.getText(credentialsNoticeKey(repo, prNumber))) !== undefined;
+  } catch (error) {
+    deps.log("credentials notice record not read", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return true;
+  }
 }
 
 /** The dashboard's origin, for the notice's link; undefined without one or when it can't be read. */
@@ -1092,7 +1135,20 @@ export async function prepare(
 
   // The access gate, for a run its trigger let through: before the spend caps and the clone, so
   // a PR whose author stored no credential costs nothing.
-  const access = await gateOnCredentials(deps, github, target, pr, run.runId, settings, repoGate);
+  // A run for replies or `explain` on a head that was reviewed reviews no new code either.
+  const answersOnly =
+    conversationOnly ||
+    ((job.requested === "replies" || job.requested === "explain") && lastReviewed === pr.headSha);
+  const access = await gateOnCredentials(
+    deps,
+    github,
+    target,
+    pr,
+    run.runId,
+    settings,
+    repoGate,
+    !answersOnly,
+  );
   if (access.turnedAway) return { runId: run.runId, superseded: true, batches: [] };
 
   // Spend caps (NIC-1079), for a run the trigger gate let through: a run it skipped reserves
@@ -1559,6 +1615,11 @@ export async function prepare(
       await deps.store.putText(keys.batchInput(keptRecheck.index), JSON.stringify(input));
       batches.push(withPerson(keptRecheck.index, "recheck"));
     }
+    // Only a PR the gate posted a notice on has one for the post step to edit.
+    const hasNotice =
+      person !== undefined &&
+      !access.legacy &&
+      (await credentialsNoticePosted(deps, run.runId, job.repo, job.prNumber));
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
       installationId: job.installationId,
@@ -1592,9 +1653,7 @@ export async function prepare(
           }),
       ...(conversationOnly ? { conversationOnly: true as const } : {}),
       ...(notices === undefined ? {} : { notices }),
-      ...(person === undefined || access.legacy
-        ? {}
-        : { credentialsNotice: { author: pr.author } }),
+      ...(hasNotice ? { credentialsNotice: { author: pr.author } } : {}),
       // Whenever the run waits on its author, even with no batch of its own to dispatch: the
       // verifier may still check carried findings, and must use their credentials too.
       ...(person?.waitWhenLimited !== true

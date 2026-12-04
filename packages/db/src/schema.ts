@@ -197,7 +197,8 @@ export const reviewRuns = pgTable(
      * Why a `turned_away` run never reviewed (NIC-1221): `trigger` (it waits for a trigger),
      * `not_a_trigger` (its event doesn't start reviews), `checks` (it waits for CI),
      * `spend_cap`, `credentials_required` (its author stored no personal credential: the access
-     * gate) or `bot_or_fork` (the access gate skips those). Plain text, so a new reason needs no
+     * gate), `bot_or_fork` (the access gate skips those) or `conversation_credentials` (a run for
+     * replies or `explain` the access gate turned away, which leaves its PR as it was). Plain text, so a new reason needs no
      * migration. Null for every other run, and for runs from before it was kept, which were
      * recorded as superseded.
      */

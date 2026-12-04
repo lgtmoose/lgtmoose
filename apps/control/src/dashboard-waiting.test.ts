@@ -69,6 +69,14 @@ describe("waiting on credentials", () => {
     // #2 waited, then waits for a trigger instead: not listed.
     await turnedAway("Acme/App", 2, X, "2026-11-14T10:00:00Z");
     await turnedAway("Acme/App", 2, Y, "2026-11-14T11:00:00Z", "trigger");
+    // #5 waits; a later run for replies the gate turned away leaves it waiting, since the first.
+    await turnedAway("Acme/App", 5, X, "2026-11-14T09:00:00Z");
+    await turnedAway("Acme/App", 5, X, "2026-11-14T09:30:00Z", "conversation_credentials");
+    await turnedAway("Acme/App", 5, X, "2026-11-14T12:00:00Z");
+    await turnedAway("Acme/App", 5, X, "2026-11-14T13:00:00Z", "conversation_credentials");
+    // #6 was reviewed (a run that didn't wait); a reply then turned away doesn't make it wait.
+    await turnedAway("Acme/App", 6, X, "2026-11-14T10:00:00Z", "not_a_trigger");
+    await turnedAway("Acme/App", 6, X, "2026-11-14T11:00:00Z", "conversation_credentials");
     // #3 waits, but it's closed.
     await turnedAway("Acme/App", 3, X, "2026-11-14T10:00:00Z");
     await db
@@ -82,6 +90,13 @@ describe("waiting on credentials", () => {
     const pulls = await store.waitingOnCredentials(["acme/app"], 10);
     // Since its first turned-away run's event, as the runs are ordered, not when it was written.
     expect(pulls).toEqual([
+      {
+        repo: "Acme/App",
+        number: 5,
+        author: "dev5",
+        authorId: 1005,
+        since: new Date("2026-11-14T09:00:00Z"),
+      },
       {
         repo: "Acme/App",
         number: 1,
@@ -98,7 +113,7 @@ describe("waiting on credentials", () => {
       pulls: { number: number; since: string }[];
     };
     expect(owner.scope).toBe("owner");
-    expect(owner.pulls.map((pull) => pull.number)).toEqual([1]);
+    expect(owner.pulls.map((pull) => pull.number)).toEqual([5, 1]);
     const member = JSON.parse(
       (await listWaiting({ waiting: store }, session({ ownerOrgs: [] }))).body,
     ) as { scope: string; pulls: unknown[] };

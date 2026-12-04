@@ -653,7 +653,13 @@ async function queueCredentialsAdded(
       );
       try {
         await deps.queue.send(
-          { ...jobBase(context, pull), kind: "pr_updated", deliveryId, actor: pull.author },
+          {
+            ...jobBase(context, pull),
+            kind: "pr_updated",
+            credentialsAdded: true,
+            deliveryId,
+            actor: pull.author,
+          },
           { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
         );
       } catch (error) {
