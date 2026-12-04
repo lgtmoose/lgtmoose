@@ -1,7 +1,13 @@
 import { Template } from "aws-cdk-lib/assertions";
 import {
   DEFAULT_COOLDOWN_MS,
+  EXECUTION_HISTORY_LIMIT,
+  PERSON_ATTEMPT_EVENTS,
   PERSON_LIMITED_ROUNDS,
+  PERSON_ROUND_EVENTS,
+  PERSON_WAIT_EVENT_BUDGET,
+  maxWaitingBatches,
+  personWaitEvents,
   PERSON_SECRET_PREFIX,
   parseDeployConfig,
   type DeployConfigInput,
@@ -760,6 +766,70 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
     const limited = (person: object) => follow(items, "Stay-Person-codex?", { item: { person } });
     expect(limited({ stayWhenLimited: true })).toBe("PersonalWait?");
     expect(limited({})).toBe("Listed-Person-claude");
+  });
+
+  it("keeps a waiting batch's events within the bound prepare sizes the waiting batches by", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    // At most what one state's events can be, each retry included: a task is entered,
+    // scheduled, started, ended and exited, and each retry schedules, starts and fails again.
+    const eventsOf = (state: State): number => {
+      const retries = (state.Retry ?? []).reduce((sum, r) => sum + (r.MaxAttempts ?? 3), 0);
+      if (state.Type === "Task") return 6 + 3 * retries;
+      if (state.Type === "Parallel") {
+        const branch = (state.Branches ?? [])
+          .flatMap((b) => Object.values(b.States))
+          .reduce((sum, inner) => sum + eventsOf(inner), 0);
+        return 4 + branch;
+      }
+      return 2;
+    };
+    for (const id of ["codex", "claude"]) {
+      // The longest path through one provider's attempt in a round that goes on waiting: its
+      // lease waits for a slot (every retry), then the credential runs and is limited. A path
+      // that fails or retries the sandbox falls back, which ends the wait (`personWaitEvents`
+      // adds those once).
+      const branch = items[`Attempt-Person-${id}`]!.Branches![0]!.States;
+      const outer = (name: string) => items[`${name}-Person-${id}`]!;
+      const inner = (name: string) => branch[`${name}-Person-${id}`]!;
+      const path = [
+        outer("Listed"),
+        items[`Has-Person-${id}?`]!,
+        { ...outer("Attempt"), Retry: [], Branches: [] },
+        inner("Unused"),
+        inner("Lease"),
+        branch[`Token-Person-${id}?`]!,
+        inner("Used"),
+        { ...inner("Presign"), Retry: [] },
+        inner("Review"),
+        { ...inner("Release"), Retry: [] },
+        items[`FallBack-Person-${id}?`]!,
+        outer("MarkLimited"),
+        items[`Stay-Person-${id}?`]!,
+      ];
+      const total = path.reduce((sum, state) => sum + eventsOf(state), 0);
+      expect(total).toBeLessThanOrEqual(PERSON_ATTEMPT_EVENTS);
+      // Every busy retry is in it.
+      expect(eventsOf(inner("Lease"))).toBeGreaterThanOrEqual(30);
+    }
+    const round = [
+      "PersonalRound",
+      "PersonalRoundOther",
+      "PersonalWait?",
+      "PersonalWait",
+      "PersonalWaited",
+    ];
+    expect(round.reduce((sum, name) => sum + eventsOf(items[name]!), 0)).toBeLessThanOrEqual(
+      PERSON_ROUND_EVENTS,
+    );
+    // The batches prepare lets wait stay within the budget, under the history limit.
+    for (const providers of [1, 2, 3, 8]) {
+      const waiting = maxWaitingBatches(providers);
+      expect(waiting).toBeGreaterThanOrEqual(1);
+      if (personWaitEvents(providers) <= PERSON_WAIT_EVENT_BUDGET) {
+        expect(waiting * personWaitEvents(providers)).toBeLessThanOrEqual(PERSON_WAIT_EVENT_BUDGET);
+      }
+    }
+    expect(PERSON_WAIT_EVENT_BUDGET).toBeLessThan(EXECUTION_HISTORY_LIMIT);
   });
 
   it("sends a limit or refusal straight to the shared chain under whenLimited shared", () => {

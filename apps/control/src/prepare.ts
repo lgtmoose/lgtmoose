@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import {
   effectiveCaps,
+  maxWaitingBatches,
   parseRepoConfigYaml,
   personChainCooldownKey,
   personalChainOf,
@@ -319,6 +320,29 @@ export function personForBatch(
       : undefined;
   }
   return person;
+}
+
+/**
+ * Keeps the batches that wait on personal credentials within the execution's event history
+ * (`maxWaitingBatches`): the first that many wait, in order, and the rest try each personal
+ * credential once (the first alone with `stayWhenLimited`), then the shared providers.
+ */
+export function capWaitingBatches<T extends { index: number; person?: PersonBatch }>(
+  batches: T[],
+): { batches: T[]; notWaiting: number } {
+  let waiting = 0;
+  let notWaiting = 0;
+  const capped = batches.map((batch) => {
+    const person = batch.person;
+    if (person === undefined || !person.waitWhenLimited) return batch;
+    if (waiting < maxWaitingBatches(person.providers.length)) {
+      waiting += 1;
+      return batch;
+    }
+    notWaiting += 1;
+    return { ...batch, person: { ...person, waitWhenLimited: false } };
+  });
+  return { batches: capped, notWaiting };
 }
 
 /**
@@ -1379,6 +1403,14 @@ export async function prepare(
       });
       await deps.store.putText(keys.batchInput(keptRecheck.index), JSON.stringify(input));
       batches.push(withPerson(keptRecheck.index, "recheck"));
+    }
+    const waitCap = capWaitingBatches(batches);
+    batches.splice(0, batches.length, ...waitCap.batches);
+    if (waitCap.notWaiting > 0) {
+      deps.log("personal credentials: some batches go to the shared providers rather than wait", {
+        runId: run.runId,
+        notWaiting: waitCap.notWaiting,
+      });
     }
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,

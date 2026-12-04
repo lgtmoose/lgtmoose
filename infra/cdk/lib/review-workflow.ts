@@ -41,6 +41,7 @@ import type { IKey } from "aws-cdk-lib/aws-kms";
 import {
   PERSON_LIMITED_ROUNDS,
   PERSON_LIMITED_WAIT_MS,
+  SANDBOX_TRIES,
   PERSON_SECRET_PREFIX,
 } from "@lgtmoose/config";
 import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
@@ -160,8 +161,8 @@ export const TASK_HEARTBEAT = Duration.minutes(5);
 export const BATCH_TIMEOUT = Duration.minutes(20);
 /** Image pull, checkout download and extraction on top of the model's limit. */
 const SANDBOX_OVERHEAD = Duration.minutes(10);
-/** How often a failed sandbox task is started again. */
-const SANDBOX_ATTEMPTS = 3;
+/** How often a failed sandbox task is started, the first time included (`SANDBOX_TRIES`). */
+const SANDBOX_ATTEMPTS = SANDBOX_TRIES;
 
 /** How long a batch's presigned URLs last: one attempt, with room to start the task. */
 const URL_TTL = BATCH_TIMEOUT.plus(SANDBOX_OVERHEAD).plus(Duration.minutes(15));
@@ -834,6 +835,9 @@ export class ReviewWorkflow extends Construct {
       time: WaitTime.duration(PERSON_LIMITED_WAIT),
     });
     wait.next(waited);
+    // Every round adds events to the execution's history (25,000 at most), and the batches run
+    // in an inline map. Prepare lets only `maxWaitingBatches` batches wait; personal-credentials.test checks
+    // a round's longest path against `PERSON_ATTEMPT_EVENTS`.
     const waitChoice = new Choice(this, "PersonalWait?")
       .when(
         Condition.and(

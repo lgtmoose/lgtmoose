@@ -1,9 +1,21 @@
-import { DEFAULT_COOLDOWN_MS, budgetsSchema, parseDeployConfig } from "@lgtmoose/config";
+import {
+  DEFAULT_COOLDOWN_MS,
+  PERSON_WAIT_EVENT_BUDGET,
+  budgetsSchema,
+  maxWaitingBatches,
+  parseDeployConfig,
+  personWaitEvents,
+} from "@lgtmoose/config";
 import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
 import { settleSpend } from "./post.js";
-import { notCoolingDown, personForBatch, personalCredentialFor } from "./prepare.js";
+import {
+  capWaitingBatches,
+  notCoolingDown,
+  personForBatch,
+  personalCredentialFor,
+} from "./prepare.js";
 
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 
@@ -227,6 +239,58 @@ describe("personForBatch (NIC-1230)", () => {
 
   it("names nobody without an eligible author", () => {
     expect(personForBatch(undefined, "Dev", "review")).toBeUndefined();
+  });
+});
+
+describe("capWaitingBatches", () => {
+  const waits = (providers: string[], extra: Record<string, unknown> = {}) => ({
+    userId: 42,
+    providers,
+    waitWhenLimited: true,
+    ...extra,
+  });
+
+  it("lets as many batches wait as the history allows, and the rest go to the shared providers", () => {
+    const person = waits(["claude-personal"]);
+    const cap = maxWaitingBatches(1);
+    const batches = Array.from({ length: cap + 3 }, (_, index) => ({ index, person }));
+    const out = capWaitingBatches(batches);
+    expect(out.notWaiting).toBe(3);
+    expect(out.batches.filter((b) => b.person.waitWhenLimited)).toHaveLength(cap);
+    expect(out.batches.slice(cap).every((b) => !b.person.waitWhenLimited)).toBe(true);
+    // Only the wait changes.
+    expect(out.batches[cap]!.person).toEqual({ ...person, waitWhenLimited: false });
+    // Waiting batches stay within the budget.
+    expect(cap * personWaitEvents(1)).toBeLessThanOrEqual(PERSON_WAIT_EVENT_BUDGET);
+  });
+
+  it("allows fewer waiting batches with more personal providers, but always one", () => {
+    expect(maxWaitingBatches(2)).toBeLessThan(maxWaitingBatches(1));
+    expect(maxWaitingBatches(50)).toBe(1);
+    for (const providers of [1, 2, 3]) {
+      expect(maxWaitingBatches(providers) * personWaitEvents(providers)).toBeLessThanOrEqual(
+        PERSON_WAIT_EVENT_BUDGET,
+      );
+    }
+  });
+
+  it("keeps stayWhenLimited on a batch that no longer waits", () => {
+    const person = waits(["claude-personal"], { stayWhenLimited: true });
+    const batches = Array.from({ length: maxWaitingBatches(1) + 1 }, (_, index) => ({
+      index,
+      person,
+    }));
+    const last = capWaitingBatches(batches).batches.at(-1)!;
+    expect(last.person).toEqual({ ...person, waitWhenLimited: false });
+  });
+
+  it("leaves batches that never wait, or have no person, alone", () => {
+    const moving = { userId: 42, providers: ["claude-personal"], waitWhenLimited: false };
+    const batches = [
+      ...Array.from({ length: 20 }, (_, index) => ({ index, person: moving })),
+      { index: 20 },
+    ];
+    expect(capWaitingBatches(batches)).toEqual({ batches, notWaiting: 0 });
   });
 });
 
