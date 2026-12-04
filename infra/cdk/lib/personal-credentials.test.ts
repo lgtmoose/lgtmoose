@@ -413,21 +413,36 @@ describe("personal providers (NIC-1230)", () => {
 
   it("waits for a slot, a bounded number of rounds, when prepare says to and one was limited", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    const authorOnly = {
+      And: [
+        { Variable: "$.item.person.waitWhenLimited", IsPresent: true },
+        { Variable: "$.item.person.waitWhenLimited", BooleanEquals: true },
+      ],
+    };
     expect(items["PersonalWait?"]).toMatchObject({
       Choices: [
         {
           And: [
-            { Variable: "$.item.person.waitWhenLimited", BooleanEquals: true },
+            authorOnly,
             { Variable: "$.personLimited.limited", BooleanEquals: true },
             { Variable: "$.personRound.n", NumericLessThan: 11 },
           ],
           Next: "PersonalWait",
         },
+        // The rounds spent, or nothing of theirs usable: never the shared providers.
+        { ...authorOnly, Next: "PersonalExhausted" },
       ],
+      // Only a batch that doesn't wait (`whenLimited: "shared"`, the deprecated config) goes on.
       Default: "Attempt",
     });
     expect(items.PersonalWait).toMatchObject({ Seconds: 300, Next: "PersonalWaited" });
     expect(items.PersonalWaited?.Next).toBe("PersonalRound");
+  });
+
+  it("ends a batch that waits on its author with no output, not on the shared providers", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    expect(items.PersonalExhausted).toMatchObject({ Type: "Pass", End: true });
+    expect(items.PersonalExhausted).not.toHaveProperty("Next");
   });
 
   it("lets the broker write a person's secret back, and reaches each provider's hosts", () => {

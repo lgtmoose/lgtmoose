@@ -4592,6 +4592,25 @@ describe("spend caps (NIC-1079)", () => {
     expect(review).toMatchObject({ event: "COMMENT" });
   });
 
+  it("says a batch that waited on its author's own credentials, with no output, is waiting on them", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    // As prepare writes it when the author's batches never use the shared providers.
+    const key = runKeys(RUN_ID).prepared;
+    const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+    h.objects.set(
+      key,
+      JSON.stringify({ ...manifest, authorOnly: { author: "dev", batches: [0] } }),
+    );
+    // The batch ran out of their credentials: no output.
+    expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true, complete: false });
+    const [check] = shadowRecords(h.objects, "check-run");
+    expect(check).toMatchObject({ title: "Waiting on the author's credentials" });
+    const [summary] = shadowRecords(h.objects, "summary-comment");
+    expect(String(summary?.body)).toContain("1 batch waiting on the author");
+    expect(String(summary?.body)).not.toContain("1 batch failed");
+  });
+
   it("posts nothing when the head's last posted run was stopped by the same cap", async () => {
     const h = harness();
     const spend = memorySpend({ monthUsd: 100 }, "monthly");

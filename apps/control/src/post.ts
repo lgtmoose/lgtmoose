@@ -21,6 +21,7 @@ import {
   type Repo,
 } from "@lgtmoose/git";
 import {
+  AUTHOR_CREDENTIALS_ERROR,
   finishReview,
   headKeys,
   otherReviewerFindings,
@@ -44,7 +45,7 @@ import {
 } from "@lgtmoose/poster";
 import { syncStatusLabel } from "@lgtmoose/summary";
 import { z } from "zod";
-import { noteCredentialsAdded } from "./access-gate.js";
+import { WAITING_ON_AUTHOR_TITLE, noteCredentialsAdded } from "./access-gate.js";
 import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
 import {
@@ -2041,6 +2042,10 @@ export async function post(
           : {
               spendCap: { batches: manifest.spendCap.batches, reason: manifest.spendCap.reason },
             }),
+        // Batches that never use the shared providers: one with no output waited on its author.
+        ...(manifest.authorOnly === undefined
+          ? {}
+          : { authorOnly: { batches: manifest.authorOnly.batches } }),
         ...(manifest.notices === undefined && verificationNotice === undefined
           ? {}
           : {
@@ -2474,13 +2479,21 @@ export async function post(
     else progress.checkRunAnnotations = checkRunAnnotations;
     await save();
   };
+  // A batch that ran out of its author's own credentials says so first (`authorOnly`).
+  const checkTitle = () => {
+    if (manifest.spendCap !== undefined) return SPEND_CAP_TITLE;
+    if (report.batches.some((batch) => batch.error === AUTHOR_CREDENTIALS_ERROR)) {
+      return WAITING_ON_AUTHOR_TITLE;
+    }
+    return CHECK_TITLE[decision.event];
+  };
   const writeCheckRun = async () => {
     if (decision.conclusion === undefined || progress.checkRun) return;
     await saveIntent();
     await poster.completeCheckRun(pull, {
       headSha: pr.headSha,
       conclusion: decision.conclusion,
-      title: manifest.spendCap === undefined ? CHECK_TITLE[decision.event] : SPEND_CAP_TITLE,
+      title: checkTitle(),
       summary: report.summary,
       annotations,
       // A retry finds the run an earlier attempt created, instead of adding another.

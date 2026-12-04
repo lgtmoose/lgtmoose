@@ -290,6 +290,13 @@ export interface FinishOptions {
    * their files are reviewed by the next run, but not as failed.
    */
   spendCap?: { batches: readonly number[]; reason: string };
+  /**
+   * Batches that run on the PR author's own credentials and never move on to the shared
+   * providers (`access.whenLimited` of `next-personal` or `wait`). One of them with no usable
+   * output waited on the author's credentials (every one limited, busy or unusable): the summary
+   * says so, and the review is incomplete.
+   */
+  authorOnly?: { batches: readonly number[] };
   /** Notes for the summary about how the run started (`SummaryInput.notices`), such as CI. */
   notices?: readonly string[];
   /**
@@ -313,6 +320,9 @@ export interface FinishOptions {
 
 /** What a batch a spend cap kept from running reports as its error. */
 export const SPEND_CAP_ERROR = "not run: a spend cap was reached";
+
+/** What a batch that ran out of its author's own credentials reports as its error (`authorOnly`). */
+export const AUTHOR_CREDENTIALS_ERROR = "not reviewed: waiting on the author's credentials";
 
 /**
  * The tickets a PR names and how the ticket checker found the PR covers them (NIC-839), for the
@@ -1447,6 +1457,7 @@ export async function finishReview(
   const { pr, plan, config } = prepared;
   const byIndex = new Map(outcomes.map((outcome) => [outcome.index, outcome]));
   const capped = new Set(options.spendCap?.batches ?? []);
+  const authorOnly = new Set(options.authorOnly?.batches ?? []);
   const batches: BatchReport[] = [];
   const inline: Finding[] = [];
   const body: Finding[] = [];
@@ -1501,7 +1512,10 @@ export async function finishReview(
     };
     const batch = plan.batches.find((candidate) => candidate.index === job.index);
     if (outcome?.findings === undefined || batch === undefined) {
-      batches.push({ ...report, error: outcome?.error ?? "the batch produced no result" });
+      const error = authorOnly.has(job.index)
+        ? AUTHOR_CREDENTIALS_ERROR
+        : (outcome?.error ?? "the batch produced no result");
+      batches.push({ ...report, error });
       continue;
     }
     place(outcome.findings.map(cited), batch);
@@ -1661,8 +1675,11 @@ export async function finishReview(
 
   const unreviewed = unreviewedReasons(plan.skipped);
   const cappedBatches = batches.filter((batch) => batch.error === SPEND_CAP_ERROR).length;
-  const failedBatches = batches.filter((batch) => batch.error !== undefined).length - cappedBatches;
-  const complete = failedBatches === 0 && cappedBatches === 0 && unreviewed.length === 0;
+  const waitingBatches = batches.filter((batch) => batch.error === AUTHOR_CREDENTIALS_ERROR).length;
+  const failedBatches =
+    batches.filter((batch) => batch.error !== undefined).length - cappedBatches - waitingBatches;
+  const complete =
+    failedBatches === 0 && cappedBatches === 0 && waitingBatches === 0 && unreviewed.length === 0;
   // Retired from shadow mode and not raised again by this run (NIC-1141); none to mention on a
   // full review that reviewed everything: the one the note asks for. Post records the same test
   // as the run's `complete`.
@@ -1690,6 +1707,11 @@ export async function finishReview(
   const reasons = [
     ...(decision.outcome === "skipped" ? ["the PR's head moved during the run"] : []),
     ...(failedBatches > 0 ? [`${count(failedBatches, "batch", "batches")} failed`] : []),
+    ...(waitingBatches > 0
+      ? [
+          `${count(waitingBatches, "batch", "batches")} waiting on the author's own credentials: every one they stored was limited or unavailable`,
+        ]
+      : []),
     ...(cappedBatches > 0 || (options.spendCap !== undefined && decision.outcome !== "skipped")
       ? [
           options.spendCap?.reason ??

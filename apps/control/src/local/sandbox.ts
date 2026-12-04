@@ -352,6 +352,16 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
         ...batch,
         person: batch.person,
       });
+      if (done === "waits on the author") {
+        // The policy keeps the author's PRs off the shared providers: no output, and the post
+        // step says the batch waits on their credentials (`authorOnly`), as on AWS.
+        deps.log("batch not reviewed: waiting on the author's credentials", {
+          runId: batch.runId,
+          index: batch.index,
+          userId: batch.person.userId,
+        });
+        return;
+      }
       if (done !== "fall back") return;
     }
     // After the personal providers' positions, as on AWS (`firstSharedPosition`).
@@ -439,7 +449,9 @@ export const PERSON_LIMITED_ROUNDS = 12;
  * batch names, in order (`personAttempt`). When every one the author stored is limited and the
  * batch waits rather than move on (`waitWhenLimited`), it waits and tries them again, for at
  * most `limitedRounds` rounds. One they stored nothing for is skipped. No credential at all, or
- * the rounds spent: the shared providers.
+ * the rounds spent: the shared providers, unless the batch waits (`waitWhenLimited`, set only by
+ * `access.whenLimited` of `next-personal` or `wait`), which never uses them: then it ends
+ * unreviewed (`waits on the author`).
  */
 async function personalChain(
   deps: DockerBatchDeps,
@@ -451,10 +463,11 @@ async function personalChain(
     executionArn: string;
     person: { userId: number; providers?: readonly string[]; waitWhenLimited?: boolean };
   },
-): Promise<"done" | "fall back"> {
+): Promise<"done" | "fall back" | "waits on the author"> {
   // A batch from before personal providers names none: the personal Claude provider.
   const names = new Set(batch.person.providers ?? [LEGACY_PERSONAL_PROVIDER_ID]);
   const rounds = personal.limitedRounds ?? PERSON_LIMITED_ROUNDS;
+  const exhausted = batch.person.waitWhenLimited === true ? "waits on the author" : "fall back";
   for (let round = 0; round < rounds; round += 1) {
     let ran = false;
     for (const [position, provider] of personal.providers.entries()) {
@@ -463,7 +476,8 @@ async function personalChain(
       if (result === "done") return "done";
       if (result === "limited") ran = true;
     }
-    if (batch.person.waitWhenLimited !== true || !ran) return "fall back";
+    if (batch.person.waitWhenLimited !== true || !ran) return exhausted;
+    if (round === rounds - 1) break;
     if (!(await broker.executionRunning(batch.executionArn))) return "done";
     deps.log("every personal credential is limited; waiting for a slot", {
       runId: batch.runId,
@@ -472,7 +486,7 @@ async function personalChain(
     });
     await deps.sleep(personal.limitedWaitMs ?? PERSON_LIMITED_WAIT_MS);
   }
-  return "fall back";
+  return exhausted;
 }
 
 /**

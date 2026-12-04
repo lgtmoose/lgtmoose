@@ -99,8 +99,9 @@ export const PERSON_LEASE_WAIT = {
 /**
  * When every personal credential a PR author has is limited and the deployment waits for them
  * (`access.whenLimited` of `next-personal` or `wait`), how long a batch waits before it tries them
- * again, and how many rounds it tries, the last one included, before it uses the provider chain:
- * about an hour, as under docker compose (`PERSON_LIMITED_WAIT_MS` in @lgtmoose/control).
+ * again, and how many rounds it tries, the last one included, before it ends unreviewed (never on
+ * the provider chain): about an hour, as under docker compose (`PERSON_LIMITED_WAIT_MS` in
+ * @lgtmoose/control).
  */
 export const PERSON_LIMITED_WAIT = Duration.minutes(5);
 export const PERSON_LIMITED_ROUNDS = 12;
@@ -759,8 +760,10 @@ export class ReviewWorkflow extends Construct {
    * attempt, its lease given back each time; one that never gets a slot within
    * `PERSON_LEASE_WAIT` is recorded as busy and goes on. When every one the author has was
    * limited or busy and prepare said to wait (`item.person.waitWhenLimited`), the batch waits
-   * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times, then goes to
-   * the chain.
+   * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times. Such a batch
+   * never goes to the chain: once the rounds are spent, or none of the author's credentials could
+   * be used, it ends with no output (`PersonalExhausted`). Without the wait (the deprecated
+   * `personalCredentials.claude`, or `access.whenLimited: "shared"`) it goes to the chain.
    */
   private personalAttempt(
     props: ReviewWorkflowProps,
@@ -784,15 +787,27 @@ export class ReviewWorkflow extends Construct {
       time: WaitTime.duration(PERSON_LIMITED_WAIT),
     });
     wait.next(waited);
+    // The policy keeps the author's PRs off the shared providers (`waitWhenLimited`, which only
+    // `access.whenLimited` of `next-personal` or `wait` sets): the batch ends with no output, and
+    // the post step says it waits on the author's credentials (`authorOnly`).
+    const waitsOnAuthor = new Pass(this, "PersonalExhausted", {
+      comment:
+        "Every credential the author stored was limited or unusable, and their PRs never use the shared providers: no output.",
+    });
+    const authorOnly = Condition.and(
+      Condition.isPresent("$.item.person.waitWhenLimited"),
+      Condition.booleanEquals("$.item.person.waitWhenLimited", true),
+    );
     let onward: IChainable = new Choice(this, "PersonalWait?")
       .when(
         Condition.and(
-          Condition.booleanEquals("$.item.person.waitWhenLimited", true),
+          authorOnly,
           Condition.booleanEquals("$.personLimited.limited", true),
           Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1),
         ),
         wait,
       )
+      .when(authorOnly, waitsOnAuthor)
       .otherwise(chain);
     for (let j = personal.providers.length - 1; j >= 0; j -= 1) {
       onward = this.personalProviderAttempt(

@@ -779,7 +779,7 @@ export const deployConfigSchema = z
           .enum(["next-personal", "wait", "shared"])
           .default("next-personal")
           .describe(
-            "An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot. wait: wait on the same one. shared: move to the shared providers.",
+            "An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot (about an hour), then leave the batch unreviewed. wait: the same, on the first one only. shared: move to the shared providers.",
           ),
         bots: z
           .enum(["skip", "shared"])

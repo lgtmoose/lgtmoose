@@ -329,7 +329,11 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
   async function personSetup(
     stored: boolean,
     behave: (files: Map<string, Buffer>, env: Record<string, string>) => Record<string, string>,
+    /** The batch's person past its user ID: the providers, and whether it waits when limited. */
+    chain: { providers?: string[]; waitWhenLimited?: boolean } = {},
   ) {
+    const logs: string[] = [];
+    const sleeps: number[] = [];
     const store = Object.assign(memoryStore(), {
       async delete(key: string) {
         store.objects.delete(key);
@@ -379,6 +383,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
           },
         ],
         leaseWaitMs: 0,
+        limitedRounds: 3,
+        limitedWaitMs: 1_000,
       },
       image: "lgtmoose-sandbox:test",
       network: "lgtmoose-sandbox",
@@ -388,12 +394,12 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       memoryBytes: 1 << 30,
       cpus: 1,
       leaseWaitMs: 0,
-      sleep: async () => undefined,
-      log: () => undefined,
+      sleep: async (ms: number) => void sleeps.push(ms),
+      log: (event: string) => void logs.push(event),
     });
     const run = (index = 0) =>
-      runner({ runId: RUN, index, executionArn: "arn", person: { userId: USER } });
-    return { store, fake, audit, run };
+      runner({ runId: RUN, index, executionArn: "arn", person: { userId: USER, ...chain } });
+    return { store, fake, audit, run, logs, sleeps };
   }
 
   it("tries an exhausted token on the first batch only: the next batches go straight to the providers", async () => {
@@ -470,5 +476,66 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     }));
     await none.run();
     expect(none.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["codex"]);
+  });
+
+  describe("a batch that waits on its author (access.whenLimited next-personal or wait)", () => {
+    const strict = { providers: ["claude-personal"], waitWhenLimited: true };
+
+    it("waits for their credential a bounded number of rounds, then ends unreviewed, never on the providers", async () => {
+      const t = await personSetup(
+        true,
+        (_files, env) => ({
+          [name(keys.batchOutput(0))]:
+            env.LGTMOOSE_HARNESS === "claude-code"
+              ? output({ error: "rate_limit: too many requests" })
+              : output({ findings: [] }),
+        }),
+        strict,
+      );
+      await t.run();
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+      expect(t.fake.created.length).toBeGreaterThan(0);
+      // Waits between rounds, not after the last.
+      // Three rounds: a wait between each, none after the last.
+      expect(t.sleeps.filter((ms) => ms === 1_000)).toHaveLength(2);
+      expect(
+        t.logs.filter(
+          (event) => event === "every personal credential is limited; waiting for a slot",
+        ),
+      ).toHaveLength(2);
+      expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
+      // Nothing recorded at the providers' positions.
+      expect(await t.store.getText(keys.batchAttempt(0, 1))).toBeUndefined();
+    });
+
+    it("ends unreviewed when the author's credential can't be used, rather than use the providers", async () => {
+      const t = await personSetup(
+        false,
+        () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+        strict,
+      );
+      await t.run();
+      expect(t.fake.created).toEqual([]);
+      expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
+    });
+
+    it("still falls back to the providers when the batch doesn't wait (whenLimited shared)", async () => {
+      const t = await personSetup(
+        true,
+        (_files, env) => ({
+          [name(keys.batchOutput(0))]:
+            env.LGTMOOSE_HARNESS === "claude-code"
+              ? output({ error: "plan_limit: usage limit reached" })
+              : output({ findings: [] }),
+        }),
+        { providers: ["claude-personal"], waitWhenLimited: false },
+      );
+      await t.run();
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual([
+        "claude-code",
+        "codex",
+      ]);
+      expect(t.logs).not.toContain("batch not reviewed: waiting on the author's credentials");
+    });
   });
 });

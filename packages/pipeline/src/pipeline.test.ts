@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CiSignal } from "./ci.js";
 import type { PullComment, PullReader, PullRequest } from "./pull.js";
 import {
+  AUTHOR_CREDENTIALS_ERROR,
   finishReview,
   prepareReview,
   runReview,
@@ -517,6 +518,35 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(report.complete).toBe(true);
     expect(report.batches).toMatchObject([{ index: 0, done: true }]);
     expect(report.reviewedFiles.map((file) => file.path).toSorted()).toEqual(ALL.toSorted());
+  });
+
+  it("says a batch that ran out of its author's own credentials waits on them, not that it failed", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const index = prepared.jobs[0]?.index ?? 0;
+    expect(prepared.jobs[0]?.prompt).toBeDefined();
+    const failed = await finishReview(repo, prepared, [], headSha);
+    expect(failed.summary).toContain("1 batch failed");
+
+    const report = await finishReview(repo, prepared, [], headSha, {
+      authorOnly: { batches: [index] },
+    });
+    expect(report.complete).toBe(false);
+    expect(report.batches).toMatchObject([{ index, error: AUTHOR_CREDENTIALS_ERROR }]);
+    expect(report.summary).not.toContain("1 batch failed");
+    expect(report.summary).toContain("1 batch waiting on the author");
+    expect(report.summary).toContain("every one they stored was limited or unavailable");
+    // A batch that reviewed on them stands as it is.
+    const reviewed = await finishReview(
+      repo,
+      prepared,
+      [{ index, findings: [], transcriptKeys: [] }],
+      headSha,
+      {
+        authorOnly: { batches: [index] },
+      },
+    );
+    expect(reviewed.complete).toBe(true);
   });
 
   it("counts linked tickets' missing core requirements as capped should-fix gaps", async () => {
