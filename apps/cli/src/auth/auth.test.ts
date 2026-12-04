@@ -208,13 +208,12 @@ describe("auth", () => {
     );
     // --mine never names anyone: no id, no provider.
     expect((await runAuth(["remove", "--mine", "123"], getDeps)).stderr).toContain(
-      "--mine takes no id",
+      "--mine names no person",
     );
-    expect((await runAuth(["claude", "--mine", "--id", "claude"], getDeps)).stderr).toContain(
-      "leave out --id",
-    );
-    expect((await runAuth(["codex", "--mine"], getDeps)).stderr).toContain(
-      "auth codex doesn't take --mine",
+    // A shared provider's remove takes the id itself, not --id.
+    expect((await runAuth(["remove", "x", "--id", "y"], getDeps)).exitCode).toBe(1);
+    expect((await runAuth(["bedrock", "--mine"], getDeps)).stderr).toContain(
+      "auth bedrock doesn't take --mine",
     );
     expect((await runAuth(["claude", "--secrets-dir", "s"], getDeps)).stderr).toContain(
       "--secrets-dir goes with --mine",

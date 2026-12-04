@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
 import {
   COMPOSE_RUNNER_UID,
   secretsDirPersonStore,
@@ -13,6 +14,7 @@ import { IdentityError, verifyGitHubIdentity } from "./identity.js";
 
 /** `lgtmoose auth claude --mine` and `auth remove --mine` (NIC-1230). */
 
+const LEGACY = LEGACY_PERSONAL_PROVIDER_ID;
 const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
 
 function harness(
@@ -21,6 +23,10 @@ function harness(
     confirm?: boolean;
     identity?: { id: number; login: string } | Error;
     personal?: boolean;
+    /** Providers for lgtmoose.config.ts, in place of one shared Bedrock provider. */
+    providers?: Record<string, unknown>[];
+    /** What the recording store's describe says, per provider id. */
+    described?: Record<string, { login: string; auth: string; storedAt?: Date }>;
     /** False: GitHub says who they are, but they're no longer a member of an allowed org. */
     member?: boolean;
     /** What a compose secrets directory store says the runner can't read yet. */
@@ -39,13 +45,15 @@ function harness(
 ) {
   const stored: { userId: number; login: string; token: string }[] = [];
   const removed: number[] = [];
+  const providers: string[] = [];
   const asked: (readonly string[] | undefined)[] = [];
   const where: unknown[] = [];
   const out: string[] = [];
   const answers = [...(options.answers ?? [TOKEN])];
   const store: PersonCredentialStore = {
-    store: async (userId, login, token) => {
+    store: async (userId, login, credential, token) => {
       stored.push({ userId, login, token });
+      providers.push(`${credential.providerId}/${credential.harness}/${credential.auth}`);
       return {
         outcome: "created" as const,
         ...(options.runnerCannotRead === undefined
@@ -56,8 +64,9 @@ function harness(
         ...(options.firstStoredAt === undefined ? {} : { firstStoredAt: options.firstStoredAt }),
       };
     },
-    remove: async (userId) => {
+    remove: async (userId, providerId) => {
       removed.push(userId);
+      providers.push(providerId);
       return (
         options.removeOutcome ?? {
           status: "removed",
@@ -65,7 +74,8 @@ function harness(
         }
       );
     },
-    describe: async () => undefined,
+    describe: async (_userId, providerId) =>
+      options.described?.[providerId] as Awaited<ReturnType<PersonCredentialStore["describe"]>>,
   };
   const deps: AuthDeps = {
     configPath: "/repo/lgtmoose.config.ts",
@@ -74,8 +84,12 @@ function harness(
       loadConfig: async () => ({
         region: "eu-west-2",
         allowedOrgs: ["acme"],
-        providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
-        personalCredentials: { claude: options.personal ?? true },
+        providers: options.providers ?? [
+          { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        ],
+        ...(options.providers === undefined
+          ? { personalCredentials: { claude: options.personal ?? true } }
+          : {}),
       }),
     },
     prompter: {
@@ -116,7 +130,7 @@ function harness(
     const result = await runAuth(argv, async () => deps);
     return { ...result, all: [...out, result.stdout, result.stderr].join("") };
   };
-  return { go, stored, removed, where, asked, run: deps.run };
+  return { go, stored, removed, providers, where, asked, run: deps.run };
 }
 
 describe("auth claude --mine", () => {
@@ -128,7 +142,7 @@ describe("auth claude --mine", () => {
     expect(h.where).toEqual([{ region: "eu-west-2" }]);
     expect(h.run).toHaveBeenCalledWith("claude", ["setup-token"], {});
     expect(result.all).toContain("Warning: this stores a credential tied to one person's");
-    expect(result.all).toContain("lgtmoose/person/583231");
+    expect(result.all).toContain(`lgtmoose/person/583231/${LEGACY}`);
     expect(result.all).not.toContain(TOKEN);
   });
 
@@ -178,7 +192,7 @@ describe("auth claude --mine", () => {
       "--paste",
     ]);
     expect(again.all).toContain(
-      "Stored your Claude token in lgtmoose/person/583231 (eu-west-2) (first stored 2026-03-01 09:30 UTC).",
+      `Stored your Claude token in lgtmoose/person/583231/${LEGACY} (eu-west-2) (first stored 2026-03-01 09:30 UTC).`,
     );
     // A new token: no first date to mention.
     const fresh = await harness().go(["claude", "--mine", "--paste"]);
@@ -201,7 +215,7 @@ describe("auth claude --mine", () => {
       const h = harness({ identity: { id: 77, login: "jdoe_acme" }, store });
       const result = await h.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
       expect(result.exitCode).toBe(0);
-      expect((await store.describe(77))?.login).toBe("jdoe_acme");
+      expect((await store.describe(77, LEGACY))?.login).toBe("jdoe_acme");
       // A login that isn't one is refused with a message, not a bare error.
       const bad = harness({ identity: { id: 78, login: "not.a.login" }, store });
       const refused = await bad.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
@@ -235,13 +249,13 @@ describe("auth remove --mine", () => {
     const result = await h.go(["remove", "--mine", "--yes"]);
     expect(result.exitCode).toBe(0);
     expect(h.removed).toEqual([583231]);
-    expect(result.stdout).toContain("lgtmoose/person/583231");
+    expect(result.stdout).toContain(`lgtmoose/person/583231/${LEGACY}`);
   });
 
   it("says honestly what a remove did: no longer used, deleted later, and revoke it if leaked", async () => {
     const result = await harness().go(["remove", "--mine", "--yes"]);
     expect(result.stdout).toBe(
-      "LGTMoose no longer uses your Claude token: reviews of your pull requests use the configured providers from now on. lgtmoose/person/583231, with every version, is deleted on 2026-12-08 10:00 UTC. If you store a new token before then (pnpm lgtmoose auth claude --mine), the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.\n",
+      `LGTMoose no longer uses your Claude token: reviews of your pull requests use the configured providers from now on. lgtmoose/person/583231/${LEGACY}, with every version, is deleted on 2026-12-08 10:00 UTC. If you store a new token before then (pnpm lgtmoose auth claude --mine), the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.\n`,
     );
     expect(result.stdout).not.toMatch(/erase|restores/i);
     // The tombstone landed, but the delete didn't: removed, and how to schedule it.
@@ -256,11 +270,11 @@ describe("auth remove --mine", () => {
       "--yes",
     ]);
     expect(again.stdout).toBe(
-      "lgtmoose/person/583231 was already scheduled for deletion, so LGTMoose doesn't use it. If you store a new token before it's deleted, the secret is kept for it, and the removed token's version stays in it, though LGTMoose never uses it.\n",
+      `lgtmoose/person/583231/${LEGACY} was already scheduled for deletion, so LGTMoose doesn't use it. If you store a new token before it's deleted, the secret is kept for it, and the removed token's version stays in it, though LGTMoose never uses it.\n`,
     );
     expect(again.stdout).not.toMatch(/restores/);
     expect(unscheduled.stdout).toBe(
-      "LGTMoose no longer uses your Claude token: reviews of your pull requests use the configured providers from now on. lgtmoose/person/583231 couldn't be scheduled for deletion: run pnpm lgtmoose auth remove --mine again to schedule it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.\n",
+      `LGTMoose no longer uses your Claude token: reviews of your pull requests use the configured providers from now on. lgtmoose/person/583231/${LEGACY} couldn't be scheduled for deletion: run pnpm lgtmoose auth remove --mine again to schedule it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.\n`,
     );
   });
 
@@ -422,5 +436,80 @@ describe("verifyGitHubIdentity", () => {
     await expect(verifyGitHubIdentity(github(routes).fetchFn, GH_TOKEN, ["acme"])).rejects.toThrow(
       "isn't an active member",
     );
+  });
+});
+
+describe("--mine for personal providers", () => {
+  const providers = [
+    { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+    { id: "codex-mine", harness: "codex", credentials: "personal", auth: "access-token" },
+    { id: "grok", harness: "grok-build", credentials: "personal", auth: "api-key" },
+    {
+      id: "claude-mine",
+      harness: "claude-code",
+      credentials: "personal",
+      auth: ["oauth-token", "api-key"],
+    },
+  ];
+
+  it("stores each under the caller's ID and the provider's own name", async () => {
+    const h = harness({ providers, answers: ["sk-not-an-access-token", "SECRET-ACCESS"] });
+    const codex = await h.go(["codex", "--mine", "--accept-vendor-terms"]);
+    expect(codex.exitCode).toBe(0);
+    expect(codex.all).toContain("lgtmoose/person/583231/codex-mine");
+    expect(codex.all).toContain("your own ChatGPT plan");
+    expect(h.providers).toEqual(["codex-mine/codex/access-token"]);
+    expect(h.stored[0]?.token).toBe("SECRET-ACCESS");
+    expect(codex.all).not.toContain("SECRET-ACCESS");
+
+    const grok = harness({ providers, answers: ["key_SECRET"] });
+    expect((await grok.go(["grok-build", "--mine"])).exitCode).toBe(0);
+    expect(grok.providers).toEqual(["grok/grok-build/api-key"]);
+
+    const key = harness({ providers, answers: ["sk-ant-api03-SECRET"] });
+    const stored = await key.go(["api-key", "--provider", "anthropic", "--mine"]);
+    expect(stored.exitCode).toBe(0);
+    expect(key.providers).toEqual(["claude-mine/claude-code/api-key"]);
+    expect(stored.all).not.toContain("subscription plan");
+
+    const claude = harness({ providers });
+    expect((await claude.go(["claude", "--mine", "--paste"])).exitCode).toBe(0);
+    expect(claude.providers).toEqual(["claude-mine/claude-code/oauth-token"]);
+  });
+
+  it("refuses a shared or unknown provider, and a method the provider doesn't take", async () => {
+    const h = harness({ providers });
+    const shared = await h.go(["claude", "--mine", "--id", "bedrock"]);
+    expect(shared.stderr).toContain('Provider "bedrock" is shared');
+    const unknown = await h.go(["claude", "--mine", "--id", "nope"]);
+    expect(unknown.stderr).toContain('no personal provider "nope"');
+    const wrong = await h.go(["grok-build", "--mine", "--id", "codex-mine"]);
+    expect(wrong.stderr).toContain("doesn't store");
+    // A personal provider's credential is never stored as a shared one.
+    const notMine = await h.go(["grok-build", "--id", "grok"]);
+    expect(notMine.exitCode).toBe(1);
+    expect(notMine.stderr).toContain("--mine");
+    expect(h.stored).toEqual([]);
+  });
+
+  it("lists which personal providers have a credential, and removes one or all", async () => {
+    const h = harness({
+      providers,
+      described: {
+        grok: { login: "dev", auth: "api-key", storedAt: new Date("2026-11-01T00:00:00Z") },
+      },
+    });
+    const list = await h.go(["list", "--mine"]);
+    expect(list.exitCode).toBe(0);
+    expect(list.stdout).toContain("grok-build/api-key, stored 2026-11-01");
+    expect(list.stdout).toContain("auth codex --mine --id codex-mine");
+    expect(list.stdout).toContain("auth claude --mine --id claude-mine");
+
+    expect((await h.go(["remove", "--mine", "--yes", "--id", "grok"])).exitCode).toBe(0);
+    expect(h.providers).toEqual(["grok"]);
+    expect((await h.go(["remove", "--mine", "--yes"])).exitCode).toBe(0);
+    expect(h.providers).toEqual(["grok", "codex-mine", "grok", "claude-mine"]);
+    // Nothing stored for an id that isn't a personal provider.
+    expect((await h.go(["remove", "--mine", "--yes", "--id", "other"])).exitCode).toBe(1);
   });
 });

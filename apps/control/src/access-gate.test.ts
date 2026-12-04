@@ -74,17 +74,17 @@ describe("credentialsNotice", () => {
 describe("accessDecision", () => {
   it("decides missing, review and skip from the lookup", async () => {
     const lookup = (stored: string[]) => ({ stored: async () => stored });
-    expect((await accessDecision({ config }, lookup([]), person, log)).decision).toEqual({
+    expect((await accessDecision(config, lookup([]), person, log)).decision).toEqual({
       kind: "missing",
     });
-    const mine = await accessDecision({ config }, lookup(["claude"]), person, log);
+    const mine = await accessDecision(config, lookup(["claude"]), person, log);
     expect(mine).toMatchObject({ decision: { kind: "review" }, userId: 7, legacy: false });
     for (const pr of [
       { ...person, authorType: "bot" as const },
       { ...person, fromFork: true },
       { authorType: "human" as const, fromFork: false },
     ]) {
-      expect((await accessDecision({ config }, lookup([]), pr, log)).decision).toEqual({
+      expect((await accessDecision(config, lookup([]), pr, log)).decision).toEqual({
         kind: "skip",
       });
     }
@@ -96,13 +96,13 @@ describe("accessDecision", () => {
         throw new Error("throttled");
       },
     };
-    const decided = await accessDecision({ config }, failing, person, log);
+    const decided = await accessDecision(config, failing, person, log);
     expect(decided).toMatchObject({ unknown: true, userId: 7, decision: { kind: "review" } });
   });
 
   it("decides nothing for a deployment without personal providers", async () => {
     const plain = parseDeployConfig({ allowedOrgs: ["lgtmoose"], providers: [bedrock] });
-    const decided = await accessDecision({ config: plain }, undefined, person, log);
+    const decided = await accessDecision(plain, undefined, person, log);
     expect(decided.decision).toMatchObject({ kind: "review", personal: [], notice: false });
     expect(await accessDecision(undefined, undefined, person, log)).toMatchObject({
       decision: { kind: "review", personal: [] },

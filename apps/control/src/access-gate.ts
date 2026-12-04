@@ -1,8 +1,7 @@
 import {
-  LEGACY_PERSONAL_PROVIDER_ID,
   chainFor,
   personalProviders,
-  type AccessConfig,
+  type ChainConfig,
   type ChainDecision,
   type ProviderConfig,
   type RepoConfig,
@@ -21,12 +20,6 @@ import type { RunManifest } from "./prepare.js";
  * this before it clones or reserves any spend.
  */
 
-/** What the control task knows of the deploy config for the gate (`LGTMOOSE_ACCESS`). */
-export interface AccessSettings {
-  /** `chainFor`'s input: the providers (personal and shared), the access block, the legacy flag. */
-  config: AccessConfig;
-}
-
 /** The hidden marker the one credentials comment on a PR carries, to find and edit it. */
 export const CREDENTIALS_NOTICE_MARKER = "lgtmoose:credentials-required";
 
@@ -34,12 +27,23 @@ export const CREDENTIALS_NOTICE_MARKER = "lgtmoose:credentials-required";
 export const CREDENTIALS_CHECK_TITLE = "Add your credentials to get a review";
 
 /**
- * Whether the deployment uses only the deprecated `personalCredentials: { claude: true }`, not
- * providers marked personal: it keeps today's behaviour (no lookup, no gate, no notice).
+ * The check run's title when a batch that runs on its author's credentials only ran out of them
+ * (`access.whenLimited` of `next-personal` or `wait`): the review is incomplete, not failed.
  */
-export function legacyOnly(config: AccessSettings["config"]): boolean {
-  const personal = personalProviders(config);
-  return personal.length === 1 && personal[0]?.id === LEGACY_PERSONAL_PROVIDER_ID;
+export const WAITING_ON_AUTHOR_TITLE = "Waiting on the author's credentials";
+
+/**
+ * Whether the deployment uses only the deprecated `personalCredentials: { claude: true }`, not
+ * providers marked personal: it keeps today's behaviour (no lookup, no gate, no notice, and the
+ * shared providers when the author's token is limited). A config can't have both.
+ */
+export function legacyOnly(
+  config: Pick<ChainConfig, "providers" | "personalCredentials">,
+): boolean {
+  return (
+    config.personalCredentials.claude &&
+    !config.providers.some((provider) => provider.credentials === "personal")
+  );
 }
 
 /**
@@ -54,14 +58,15 @@ export function legacyOnly(config: AccessSettings["config"]): boolean {
  *   no notice is posted: a wrong "add your credentials" is worse than none.
  */
 export async function accessDecision(
-  settings: AccessSettings | undefined,
+  chain: ChainConfig | undefined,
   lookup: AuthorCredentialLookup | undefined,
   pr: Pick<PullRequest, "authorId" | "authorType" | "fromFork">,
   log: (message: string, fields?: Record<string, unknown>) => void,
 ): Promise<{ decision: ChainDecision; userId?: number; legacy: boolean; unknown?: true }> {
-  const config: AccessConfig = settings?.config ?? {
+  const config: ChainConfig = chain ?? {
     providers: [],
     personalCredentials: { claude: false, concurrency: 2 },
+    roles: {},
   };
   const personal = personalProviders(config);
   const ids = personal.map((provider) => provider.id);
@@ -222,7 +227,7 @@ export async function noteCredentialsAdded(
  * `personalCredentials.claude` turns nothing away).
  */
 export function reconcileCredentials(
-  config: AccessConfig | undefined,
+  config: ChainConfig | undefined,
   lookup: AuthorCredentialLookup,
 ): { lookup: AuthorCredentialLookup; personalIds: string[] } | undefined {
   if (config === undefined || legacyOnly(config)) return undefined;

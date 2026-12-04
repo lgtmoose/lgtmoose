@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { parseDeployConfig, type AccessConfig } from "@lgtmoose/config";
+import { parseDeployConfig, type ChainConfig } from "@lgtmoose/config";
 import { cloneAtSha } from "@lgtmoose/git";
 import { runKeys, type PullReader, type PullRequest } from "@lgtmoose/pipeline";
 import type { CheckRunInput, Poster } from "@lgtmoose/poster";
@@ -91,7 +91,7 @@ const codex = {
 } as const;
 const bedrock = { id: "bedrock", harness: "claude-code", auth: "bedrock" } as const;
 
-function accessConfig(input: object): AccessConfig {
+function accessConfig(input: object): ChainConfig {
   return parseDeployConfig({ allowedOrgs: ["lgtmoose"], ...input });
 }
 
@@ -119,6 +119,8 @@ interface Setup {
   stored?: string[] | "fails";
   /** Replies waiting for the reply judge. */
   replies?: PendingReply[];
+  /** Personal credentials cooling down, by `provider_cooldowns` key. */
+  cooling?: string[];
   findings?: FindingRecord[];
 }
 
@@ -208,6 +210,14 @@ function harness(setup: Setup = {}) {
       return [];
     },
     async setPlan() {},
+    personCooldowns: {
+      async cooledUntil(keys: readonly string[]) {
+        const until = new Date(Date.now() + 60_000);
+        return new Map(
+          keys.filter((key) => setup.cooling?.includes(key)).map((key) => [key, until]),
+        );
+      },
+    },
   } as unknown as RunStore;
   const findingStore = {
     async trackedFindings() {
@@ -301,10 +311,10 @@ function harness(setup: Setup = {}) {
   };
 }
 
-const settings = (config: AccessConfig = PERSONAL, extra: Partial<PrepareSettings> = {}) => ({
+const settings = (config: ChainConfig = PERSONAL, extra: Partial<PrepareSettings> = {}) => ({
   model: "sonnet",
   batchTimeoutMs: 60_000,
-  access: { config },
+  chain: config,
   ...extra,
 });
 
@@ -390,9 +400,83 @@ describe("the access gate in the prepare step", () => {
     const output = await prepare(h.deps, job(), EXECUTION, settings());
     expect(output.superseded).toBe(false);
     expect(output.batches.length).toBeGreaterThan(0);
-    expect(output.batches.every((batch) => batch.person?.userId === AUTHOR_ID)).toBe(true);
+    // Only the provider they stored, and the batches wait for it rather than use bedrock.
+    for (const batch of output.batches) {
+      expect(batch.person).toEqual({
+        userId: AUTHOR_ID,
+        providers: ["codex"],
+        waitWhenLimited: true,
+      });
+    }
     expect(h.comments.size).toBe(0);
     expect(h.checkRuns).toEqual([]);
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}");
+    expect(manifest.authorOnly).toEqual({
+      author: "dev",
+      batches: output.batches.map((batch) => batch.index),
+    });
+  });
+
+  it("names the stored providers in config order, and only the first with whenLimited wait", async () => {
+    const both = harness({ stored: ["codex", "claude"] });
+    const output = await prepare(both.deps, job(), EXECUTION, settings());
+    expect(output.batches[0]?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["claude", "codex"],
+      waitWhenLimited: true,
+    });
+    const wait = accessConfig({
+      providers: [claude, codex, bedrock],
+      access: { whenLimited: "wait" },
+    });
+    const one = harness({ stored: ["codex", "claude"] });
+    const waited = await prepare(one.deps, job(), EXECUTION, settings(wait));
+    expect(waited.batches[0]?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["claude"],
+      waitWhenLimited: true,
+    });
+  });
+
+  it("keeps the author's chain when all of it is cooling down, so the batches wait for it", async () => {
+    const h = harness({
+      stored: ["claude"],
+      cooling: [`person:${AUTHOR_ID}:claude`, `person:${AUTHOR_ID}:codex`],
+    });
+    const output = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(output.superseded).toBe(false);
+    expect(output.batches.length).toBeGreaterThan(0);
+    for (const batch of output.batches) {
+      expect(batch.person).toEqual({
+        userId: AUTHOR_ID,
+        providers: ["claude"],
+        waitWhenLimited: true,
+      });
+    }
+    expect(h.logs.map((log) => log.message)).toContain(
+      "personal credentials cooling down: the batches wait for them",
+    );
+  });
+
+  it("moves to the shared providers, cooling down, only with whenLimited shared", async () => {
+    const shared = accessConfig({
+      providers: [claude, codex, bedrock],
+      access: { whenLimited: "shared" },
+    });
+    const h = harness({ stored: ["claude"], cooling: [`person:${AUTHOR_ID}:claude`] });
+    const output = await prepare(h.deps, job(), EXECUTION, settings(shared));
+    expect(output.batches.length).toBeGreaterThan(0);
+    expect(output.batches.every((batch) => batch.person === undefined)).toBe(true);
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}");
+    expect(manifest.authorOnly).toBeUndefined();
+    // Not cooling down: their credential first, then the shared providers (no wait).
+    const free = harness({ stored: ["claude"] });
+    const named = await prepare(free.deps, job(), EXECUTION, settings(shared));
+    expect(named.batches[0]?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["claude"],
+      waitWhenLimited: false,
+    });
   });
 
   it("falls back to the broker's lookup, with no notice, when the lookup fails", async () => {
@@ -447,29 +531,40 @@ describe("the access gate in the prepare step", () => {
     expect(judge).toBeDefined();
     expect(output.batches.find((batch) => batch.index === judge)).toEqual({
       index: judge,
-      person: { userId: AUTHOR_ID },
+      person: { userId: AUTHOR_ID, providers: ["claude"], waitWhenLimited: true },
     });
   });
 
   it("keeps the deprecated personalCredentials.claude as it was: no lookup, no gate, no notice", async () => {
     const legacy = accessConfig({ providers: [bedrock], personalCredentials: { claude: true } });
-    for (const s of [
-      settings(legacy),
-      { model: "sonnet", batchTimeoutMs: 60_000, personalClaude: true },
-    ]) {
-      const h = harness();
-      const output = await prepare(h.deps, job(), EXECUTION, s);
-      expect(output.superseded).toBe(false);
-      expect(output.batches.every((batch) => batch.person?.userId === AUTHOR_ID)).toBe(true);
-      expect(h.lookups).toEqual([]);
-      expect(h.comments.size).toBe(0);
-      expect(h.checkRuns).toEqual([]);
+    const h = harness();
+    const output = await prepare(h.deps, job(), EXECUTION, settings(legacy));
+    expect(output.superseded).toBe(false);
+    expect(output.batches.length).toBeGreaterThan(0);
+    for (const batch of output.batches) {
+      // Its one provider, falling back to the shared ones when limited.
+      expect(batch.person).toEqual({
+        userId: AUTHOR_ID,
+        providers: ["claude-personal"],
+        waitWhenLimited: false,
+      });
     }
+    expect(h.lookups).toEqual([]);
+    expect(h.comments.size).toBe(0);
+    expect(h.checkRuns).toEqual([]);
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}");
+    expect(manifest.authorOnly).toBeUndefined();
+    expect(manifest.credentialsNotice).toBeUndefined();
+    // Cooling down: the shared providers review it, as before.
+    const cooling = harness({ cooling: [`person:${AUTHOR_ID}`] });
+    const cooled = await prepare(cooling.deps, job(), EXECUTION, settings(legacy));
+    expect(cooled.batches.length).toBeGreaterThan(0);
+    expect(cooled.batches.every((batch) => batch.person === undefined)).toBe(true);
     // A bot's PR is still reviewed, on the providers.
     const bot = harness({ pr: { authorType: "bot" } });
-    const output = await prepare(bot.deps, job(), EXECUTION, settings(legacy));
-    expect(output.superseded).toBe(false);
-    expect(output.batches.every((batch) => batch.person === undefined)).toBe(true);
+    const botRun = await prepare(bot.deps, job(), EXECUTION, settings(legacy));
+    expect(botRun.superseded).toBe(false);
+    expect(botRun.batches.every((batch) => batch.person === undefined)).toBe(true);
   });
 
   it("says in the notice once a later run reviewed on the author's credential", async () => {

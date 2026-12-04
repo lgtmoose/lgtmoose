@@ -47,6 +47,11 @@ export interface DashboardEnv {
   shadow: boolean;
   /** `LGTMOOSE_PERSONAL_CREDENTIALS`: reviews use people's own tokens. Only "true" is on. */
   personalCredentials: boolean;
+  /**
+   * `LGTMOOSE_PERSONAL_TOKEN_PROVIDER`: the personal provider whose Claude token the page shows
+   * and stores (`dashboardTokenProvider`). Left out, the personal Claude provider.
+   */
+  personalTokenProvider?: string;
 }
 
 export function readDashboardEnv(
@@ -71,6 +76,9 @@ export function readDashboardEnv(
     artifactBucket: value("ARTIFACT_BUCKET"),
     shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
     personalCredentials: env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true",
+    ...(env.LGTMOOSE_PERSONAL_TOKEN_PROVIDER?.trim()
+      ? { personalTokenProvider: env.LGTMOOSE_PERSONAL_TOKEN_PROVIDER.trim() }
+      : {}),
   };
 }
 
@@ -132,7 +140,16 @@ function dashboardDeps(): Promise<DashboardDeps> {
       // `lgtmoose/person/*`, never read one; whose is decided from the session.
       waiting: drizzleWaitingStore(db),
       contributors: {
-        store: drizzleContributorStore(db),
+        store: drizzleContributorStore(db, env.personalTokenProvider),
+        ...(env.personalTokenProvider === undefined
+          ? {}
+          : {
+              provider: {
+                providerId: env.personalTokenProvider,
+                harness: "claude-code" as const,
+                auth: "oauth-token" as const,
+              },
+            }),
         // Created once per instance, so its describer (`describerFor`: 8 calls at once, shared
         // calls, a 90 s cache) is shared by every page this instance serves.
         // Its own client, bounded so a whole store (restore, update, checking whether a failed

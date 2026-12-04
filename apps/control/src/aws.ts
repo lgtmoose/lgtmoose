@@ -1124,6 +1124,8 @@ export async function awsControlDeps(
      * when the dashboard is deployed: the credentials notice links its Contributors page.
      */
     dashboardOriginParameter?: string;
+    /** Where a batch's shared attempts start (`firstSharedFor`). Left out, 1. */
+    firstShared?: number;
   },
 ): Promise<ControlDeps & { close(): Promise<void> }> {
   const secrets = new SecretsManagerClient({});
@@ -1195,6 +1197,7 @@ export async function awsControlDeps(
         : { repeatThreshold: options.repeatThreshold }),
       ...(options.budgets === undefined ? {} : { budgets: options.budgets }),
       ...(options.commandAliases === undefined ? {} : { commandAliases: options.commandAliases }),
+      ...(options.firstShared === undefined ? {} : { firstShared: options.firstShared }),
     }),
     // The access gate describes people's secrets, never reads them.
     authorCredentials: awsAuthorCredentials((command) => secrets.send(command)),
@@ -1239,6 +1242,8 @@ export interface ControlParts {
   budgets?: Budgets;
   /** `commandAliases` (NIC-1119): a check run names the first when the App's slug can't be read. */
   commandAliases?: readonly string[];
+  /** Where a batch's shared attempts start (`firstSharedFor`). Left out, 1. */
+  firstShared?: number;
 }
 
 /**
@@ -1275,6 +1280,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     tokens: parts.tokens,
     ...(parts.commandAliases === undefined ? {} : { commandAliases: parts.commandAliases }),
     shadow: parts.shadow,
+    ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
     async github(installationId) {
       const token = installationTokenProvider({
         appId: app.appId,
@@ -1440,6 +1446,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     spend: {
       store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0]),
       budgets: parts.budgets ?? budgetsSchema.parse({}),
+      ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
     },
     checksWaits: drizzleChecksWaits(db),
   };

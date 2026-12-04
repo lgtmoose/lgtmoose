@@ -15,11 +15,15 @@ export {
 } from "./budgets.js";
 export { ConfigError, type ConfigIssue } from "./errors.js";
 export {
-  ACCESS_ENV,
-  accessEnvironment,
-  readAccessEnvironment,
-  type AccessConfig,
-} from "./access-env.js";
+  PERSONAL_PROVIDERS_ENV,
+  chainConfigEnv,
+  dashboardTokenProvider,
+  personChainCooldownKey,
+  personalChainOf,
+  personalConcurrency,
+  readChainConfig,
+  type ChainConfig,
+} from "./personal-env.js";
 export {
   COOLDOWN_REASONS,
   DEFAULT_COOLDOWN_MS,

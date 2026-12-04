@@ -1,0 +1,234 @@
+import { readFile, readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  DescribeSecretCommand,
+  GetSecretValueCommand,
+  ListSecretsCommand,
+  TagResourceCommand,
+} from "@aws-sdk/client-secrets-manager";
+import {
+  LEGACY_PERSONAL_PROVIDER_ID,
+  PERSON_CREDENTIAL_TAGS,
+  PERSON_REMOVED_DESCRIPTION,
+  PERSON_SECRET_PREFIX,
+  isPersonTokenTombstone,
+  parsePersonFirstStored,
+  personFirstStoredTag,
+  personTokenFirstStored,
+} from "@lgtmoose/config";
+import {
+  personCredentialName,
+  personCredentialTags,
+  secretsDirPersonStore,
+  type SecretsDirOptions,
+  type SecretsManagerPersonStore,
+} from "./store.js";
+import { personTokenFingerprint, type PersonCredential } from "./token.js";
+
+/**
+ * `lgtmoose migrate person-secrets`: copies each person's old Claude-only token
+ * (`lgtmoose/person/<id>`, from `personalCredentials: { claude: true }`) to the deprecated
+ * personal Claude provider's own name (`lgtmoose/person/<id>/<LEGACY_PERSONAL_PROVIDER_ID>`),
+ * then removes the old one the usual way: the tombstone, then the deletion. When it was first
+ * stored carries over, so the token's expiry warning still counts from then. A person who already
+ * stored a new one keeps it; their old token is only removed.
+ */
+
+/** The deprecated personal Claude provider's credential, as the old secrets hold it. */
+const LEGACY: PersonCredential = {
+  providerId: LEGACY_PERSONAL_PROVIDER_ID,
+  harness: "claude-code",
+  auth: "oauth-token",
+};
+
+/** What a migration did, per person: never a value. */
+export interface MigrateReport {
+  migrated: number[];
+  /** Already had a credential under the new name: the old one was only removed. */
+  superseded: number[];
+  skipped: { userId: number; reason: string }[];
+}
+
+/** An old Claude-only secret's name: `lgtmoose/person/<id>`, with nothing after the id. */
+const OLD_NAME = /^lgtmoose\/person\/(\d{1,16})$/;
+
+/** The calls a migration makes on top of a store's own. */
+export interface MigrateSender {
+  send(
+    command:
+      ListSecretsCommand | DescribeSecretCommand | GetSecretValueCommand | TagResourceCommand,
+  ): Promise<{
+    SecretList?: { Name?: string | undefined }[] | undefined;
+    NextToken?: string | undefined;
+    SecretString?: string | undefined;
+    VersionId?: string | undefined;
+    DeletedDate?: Date | undefined;
+    Description?: string | undefined;
+    VersionIdsToStages?: Record<string, string[]> | undefined;
+    Tags?: { Key?: string | undefined; Value?: string | undefined }[] | undefined;
+  }>;
+}
+
+async function oldSecretNames(client: MigrateSender): Promise<string[]> {
+  const names: string[] = [];
+  let next: string | undefined;
+  do {
+    const page = await client.send(
+      new ListSecretsCommand({
+        Filters: [{ Key: "name", Values: [PERSON_SECRET_PREFIX] }],
+        ...(next === undefined ? {} : { NextToken: next }),
+      }),
+    );
+    for (const secret of page.SecretList ?? []) {
+      // The name filter also matches later words of a name: keep only the old shape.
+      if (secret.Name !== undefined && OLD_NAME.test(secret.Name)) names.push(secret.Name);
+    }
+    next = page.NextToken;
+  } while (next !== undefined);
+  return names;
+}
+
+/** Migrates every old Claude-only secret in Secrets Manager. */
+export async function migratePersonSecrets(
+  client: MigrateSender,
+  store: SecretsManagerPersonStore,
+): Promise<MigrateReport> {
+  const report: MigrateReport = { migrated: [], superseded: [], skipped: [] };
+  for (const oldName of await oldSecretNames(client)) {
+    const userId = Number(OLD_NAME.exec(oldName)?.[1]);
+    const old = await client.send(new DescribeSecretCommand({ SecretId: oldName }));
+    // Removed already (scheduled, or holding the tombstone): nothing to copy.
+    if (old.DeletedDate !== undefined || old.Description === PERSON_REMOVED_DESCRIPTION) continue;
+    const newName = personCredentialName(userId, LEGACY_PERSONAL_PROVIDER_ID);
+    const current = await store.describe(userId, LEGACY_PERSONAL_PROVIDER_ID);
+    if (current !== undefined && current.legacy !== true) {
+      // They stored a new one since: theirs stands, and the old token goes.
+      await store.removeSecret(oldName);
+      report.superseded.push(userId);
+      continue;
+    }
+    const value = (await client.send(new GetSecretValueCommand({ SecretId: oldName })))
+      .SecretString;
+    if (value === undefined || isPersonTokenTombstone(value)) continue;
+    const login = old.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.login)?.Value;
+    if (login === undefined) {
+      report.skipped.push({ userId, reason: "its secret has no login tag" });
+      continue;
+    }
+    const oldCurrent = Object.entries(old.VersionIdsToStages ?? {}).find(([, stages]) =>
+      stages.includes("AWSCURRENT"),
+    )?.[0];
+    // When this token was first stored: its tag (if it's this token's), else its version's date.
+    const tag = parsePersonFirstStored(
+      old.Tags?.find((t) => t.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
+    );
+    const firstStored =
+      tag !== undefined && tag.fingerprint === personTokenFingerprint(value.trim(), oldName)
+        ? personTokenFirstStored(old.Tags, oldCurrent, undefined)
+        : undefined;
+    try {
+      await store.store(userId, login, LEGACY, value);
+    } catch (error) {
+      report.skipped.push({
+        userId,
+        reason: `couldn't be copied (${error instanceof Error ? error.name : "error"})`,
+      });
+      continue;
+    }
+    if (firstStored !== undefined) {
+      const copied = await client.send(new DescribeSecretCommand({ SecretId: newName }));
+      const version = Object.entries(copied.VersionIdsToStages ?? {}).find(([, stages]) =>
+        stages.includes("AWSCURRENT"),
+      )?.[0];
+      if (version !== undefined) {
+        await client.send(
+          new TagResourceCommand({
+            SecretId: newName,
+            Tags: personCredentialTags(
+              userId,
+              login,
+              LEGACY,
+              personFirstStoredTag(
+                personTokenFingerprint(value.trim(), newName),
+                firstStored,
+                version,
+              ),
+            ),
+          }),
+        );
+      }
+    }
+    const removed = await store.removeSecret(oldName);
+    if (removed.status === "removed" && removed.scheduled === false) {
+      report.skipped.push({
+        userId,
+        reason: "copied, and the old secret holds the tombstone, but its deletion isn't scheduled",
+      });
+    }
+    report.migrated.push(userId);
+  }
+  return report;
+}
+
+/** An old Claude-only file under docker compose: `lgtmoose__person__<id>`. */
+const OLD_FILE = /^lgtmoose__person__(\d{1,16})$/;
+
+/**
+ * Migrates every old Claude-only file in the compose people's secrets directory: copied to the
+ * deprecated personal Claude provider's file, then the old one deleted.
+ */
+export async function migratePersonSecretFiles(
+  dir: string,
+  options: SecretsDirOptions = {},
+): Promise<MigrateReport & { runnerCannotRead: string[] }> {
+  const report = {
+    migrated: [],
+    superseded: [],
+    skipped: [],
+    runnerCannotRead: [],
+  } as MigrateReport & {
+    runnerCannotRead: string[];
+  };
+  const store = secretsDirPersonStore(dir, options);
+  let files: string[];
+  try {
+    files = await readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return report;
+    throw error;
+  }
+  for (const file of files) {
+    const match = OLD_FILE.exec(file);
+    if (match === null) continue;
+    const userId = Number(match[1]);
+    const old = join(dir, file);
+    const current = await store.describe(userId, LEGACY_PERSONAL_PROVIDER_ID);
+    if (current !== undefined && current.legacy !== true) {
+      report.superseded.push(userId);
+    } else {
+      const value = await readFile(old, "utf8");
+      const login = await readFile(`${old}.login`, "utf8").then(
+        (text) => text.trim(),
+        () => "",
+      );
+      if (login === "") {
+        report.skipped.push({ userId, reason: "it has no login file" });
+        continue;
+      }
+      try {
+        const stored = await store.store(userId, login, LEGACY, value);
+        report.runnerCannotRead.push(...(stored.runnerCannotRead ?? []));
+      } catch (error) {
+        report.skipped.push({
+          userId,
+          reason: `couldn't be copied (${error instanceof Error ? error.name : "error"})`,
+        });
+        continue;
+      }
+      report.migrated.push(userId);
+    }
+    await rm(old, { force: true });
+    await rm(`${old}.login`, { force: true });
+  }
+  return report;
+}

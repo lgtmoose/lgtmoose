@@ -21,7 +21,7 @@ import {
   handoffKmsKeyFromEnv,
   kmsSeal,
   logLine,
-  personalLimitFromEnv,
+  personalProvidersFromEnv,
   reportPersonProblem,
   reportProblem,
   secretsManagerCredentials,
@@ -40,7 +40,7 @@ function deps(): BrokerDeps {
   if (!Number.isSafeInteger(ttl) || ttl <= 0) {
     throw new Error("LGTMOOSE_LEASE_TTL_SECONDS must be a whole number of seconds.");
   }
-  const personalLimit = personalLimitFromEnv(process.env);
+  const personalProviders = personalProvidersFromEnv(process.env);
   return {
     store: s3ArtifactStore(s3, bucket),
     secrets: secretsManagerCredentials(secrets),
@@ -52,11 +52,11 @@ function deps(): BrokerDeps {
     random: Math.random,
     audit: (event, fields) => logLine(event, { audit: true, ...fields }),
     problem: reportProblem,
-    ...(personalLimit === undefined
+    ...(personalProviders === undefined
       ? {}
       : {
           personal: {
-            limit: personalLimit,
+            providers: personalProviders,
             problem: reportPersonProblem,
             // KMS, so nothing that opens the handoff travels with the task (NIC-1230).
             seal: kmsSeal(kms, handoffKmsKeyFromEnv(process.env)),

@@ -1,4 +1,4 @@
-import { DEFAULT_COOLDOWN_MS, budgetsSchema } from "@lgtmoose/config";
+import { DEFAULT_COOLDOWN_MS, budgetsSchema, parseDeployConfig } from "@lgtmoose/config";
 import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
@@ -135,6 +135,55 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     expect(off.settled[0]!).toBeGreaterThan(r.settled[0]!);
   });
 
+  it("reads every personal provider's attempt before the shared ones, and cools each down by its own key", async () => {
+    const r = run();
+    const at = new Date().toISOString();
+    const objects = new Map<string, string>();
+    const put = (attempt: BatchAttempt) =>
+      objects.set(runKeys(RUN).batchAttempt(0, attempt.position), JSON.stringify(attempt));
+    // Three personal providers: the author stored none for the second, so position 1 is missing.
+    put({
+      position: 0,
+      credential: { kind: "person", userId: 42, providerId: "codex" },
+      outcome: "fell_back",
+      reason: "plan_limit",
+      at,
+    });
+    put({
+      position: 2,
+      credential: { kind: "person", userId: 42, providerId: "claude-personal" },
+      outcome: "fell_back",
+      reason: "rate_limit",
+      at,
+    });
+    put({
+      position: 3,
+      credential: { kind: "provider", providerId: "bedrock" },
+      outcome: "reviewed",
+      reason: "reviewed",
+      at,
+    });
+    const deps = {
+      ...r.deps,
+      firstShared: 3,
+      store: { getText: async (key: string) => objects.get(key) },
+    } as ControlDeps;
+    await settleSpend(
+      deps,
+      RUN,
+      { review: { jobs: [{ index: 0, prompt: "p" }], config: {} }, judgements: [] } as never,
+      "x/y",
+    );
+    expect(r.recorded).toEqual([
+      [
+        expect.objectContaining({
+          attempts: [0, 2, 3].map((position) => expect.objectContaining({ position })),
+        }),
+      ],
+    ]);
+    expect(r.cooled.map((entry) => entry.key)).toEqual(["person:42:codex", "person:42"]);
+  });
+
   it("logs a record that can't be written, and settles the spend anyway", async () => {
     const r = run({ recordFails: true });
     await expect(settleSpend(r.deps, RUN, r.manifest as never, "acme/shop")).resolves.toBe(
@@ -159,7 +208,7 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
 });
 
 describe("personForBatch (NIC-1230)", () => {
-  const person = { userId: 42 };
+  const person = { userId: 42, providers: ["claude-personal"], waitWhenLimited: false };
 
   it("runs the author's own PR work on their token: review, recheck and ticket checks", () => {
     for (const kind of ["review", "recheck", "ticket"] as const) {
@@ -191,12 +240,44 @@ describe("personForBatch (NIC-1230)", () => {
 describe("personalCredentialFor (NIC-1230)", () => {
   const author = { authorId: 583231, authorType: "human" as const, fromFork: false };
 
+  const config = (input: Record<string, unknown>) =>
+    parseDeployConfig({
+      region: "eu-west-2",
+      allowedOrgs: ["acme"],
+      providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+      ...input,
+    });
+  const legacy = config({ personalCredentials: { claude: true } });
+
   it("names a person's PR from the base repository, by numeric user ID", () => {
-    expect(personalCredentialFor(author, true)).toEqual({ userId: 583231 });
+    // The deprecated personal Claude token: its provider, then the shared providers.
+    expect(personalCredentialFor(author, legacy)).toEqual({
+      userId: 583231,
+      providers: ["claude-personal"],
+      waitWhenLimited: false,
+    });
   });
 
-  it("names nobody when personal tokens are off", () => {
-    expect(personalCredentialFor(author, false)).toBeUndefined();
+  it("lists every personal provider, in the order a batch tries them", () => {
+    const personal = config({
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+      roles: { reviewer: "claude" },
+      access: { whenLimited: "next-personal" },
+    });
+    expect(personalCredentialFor(author, personal)).toEqual({
+      userId: 583231,
+      providers: ["claude", "codex"],
+      waitWhenLimited: true,
+    });
+  });
+
+  it("names nobody with no personal provider", () => {
+    expect(personalCredentialFor(author, undefined)).toBeUndefined();
+    expect(personalCredentialFor(author, config({}))).toBeUndefined();
   });
 
   it("names nobody for a bot, a fork, or anything GitHub didn't say", () => {
@@ -209,7 +290,7 @@ describe("personalCredentialFor (NIC-1230)", () => {
       { ...author, authorId: 0 },
       { ...author, authorId: 1.5 },
     ]) {
-      expect(personalCredentialFor(pr, true)).toBeUndefined();
+      expect(personalCredentialFor(pr, legacy)).toBeUndefined();
     }
   });
 });

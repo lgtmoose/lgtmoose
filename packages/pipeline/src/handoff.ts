@@ -3,8 +3,9 @@ import { z } from "zod";
 import { assertRunId } from "./workflow.js";
 
 /**
- * The one-time handoff of a PR author's own token to the one sandbox task that reviews a batch
- * on it (NIC-1230). The credential broker reads the person's secret when it takes the lease and
+ * The one-time handoff of a PR author's own credential to the one sandbox task that reviews a
+ * batch on it (NIC-1230), for one personal provider. What's sealed is `{ auth, value }`
+ * (`handoffPayload`): the auth method the person stored, and its value. The credential broker reads the person's secret when it takes the lease and
  * seals it. The sealed object goes to `handoffKey(runId, index)`, which the sandbox reads through
  * a presigned GET and deletes at once through a presigned DELETE (both in its `urls.json`). The
  * broker deletes the object when the lease is given back or taken over, and the bucket expires
@@ -12,10 +13,12 @@ import { assertRunId } from "./workflow.js";
  *
  * Two ways to seal it:
  *
- * - **On AWS, with KMS** (`kmsHandoffBody`): the broker encrypts the token with a key only it may
- *   encrypt with and only the personal sandbox task role may decrypt with, under the encryption
- *   context `{ run, batch, person }`. No key travels anywhere: the object and its URL are useless
- *   without that task role, and a ciphertext moved to another batch doesn't decrypt.
+ * - **On AWS, with KMS** (`kmsHandoffBody`): the broker seals the payload with AES-256-GCM under
+ *   a fresh key, and encrypts that key with a KMS key only it may encrypt with and only the
+ *   personal sandbox task roles may decrypt with, under the encryption context `{ run, batch,
+ *   person, provider }`. (KMS encrypts at most 4 KB itself; a Codex sign-in can be more.) No
+ *   key travels in the clear: the object and its URL are useless without that task role, and a
+ *   ciphertext moved to another batch or provider doesn't decrypt.
  * - **Under docker compose, with AES-256-GCM** (`sealHandoff`): a fresh key for the lease, which
  *   the runner gives the container. The run and batch are the associated data.
  */
@@ -41,7 +44,8 @@ const sealedSchema = z
     version: z.literal(1),
     iv: z.string().regex(/^[A-Za-z0-9_-]{16}$/),
     tag: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
-    data: z.string().regex(/^[A-Za-z0-9_-]{1,4096}$/),
+    // A Codex sign-in's auth.json is a few KB; a person may store at most 16 KB.
+    data: z.string().regex(/^[A-Za-z0-9_-]{1,24000}$/),
   })
   .strict();
 
@@ -108,51 +112,81 @@ export function openHandoff(
   }
 }
 
-/** The KMS encryption context of one batch's handoff: names the run, the batch and the person. */
+/**
+ * The KMS encryption context of one batch's handoff: names the run, the batch, the person and
+ * the personal provider.
+ */
 export interface HandoffContext {
   run: string;
   batch: string;
   person: string;
+  provider: string;
 }
 
+const PROVIDER_ID = /^[a-z][a-z0-9-]{0,31}$/;
+
 /** The encryption context for a batch's handoff, as both the broker and the sandbox build it. */
-export function handoffContext(runId: string, index: number, userId: number): HandoffContext {
+export function handoffContext(
+  runId: string,
+  index: number,
+  userId: number,
+  providerId: string,
+): HandoffContext {
   if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
   if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error(`Not a user ID: ${userId}`);
-  return { run: assertRunId(runId), batch: String(index), person: String(userId) };
+  if (!PROVIDER_ID.test(providerId)) throw new Error("Not a provider id.");
+  return {
+    run: assertRunId(runId),
+    batch: String(index),
+    person: String(userId),
+    provider: providerId,
+  };
 }
 
 const kmsSealedSchema = z
   .object({
-    version: z.literal(2),
+    version: z.literal(3),
     context: z
       .object({
         run: z.string(),
         batch: z.string().regex(/^\d{1,6}$/),
         person: z.string().regex(/^\d{1,16}$/),
+        provider: z.string().regex(PROVIDER_ID),
       })
       .strict(),
+    /** The fresh AES key, encrypted with KMS under `context`. */
     ciphertext: z.string().regex(/^[A-Za-z0-9+/]{1,8192}={0,2}$/),
+    /** The payload, sealed under that key (`sealHandoff`). */
+    sealed: z.string().max(32_000),
   })
   .strict();
 
-/** A KMS-sealed handoff's body: the ciphertext, and the context it decrypts under. Not secret. */
-export function kmsHandoffBody(ciphertext: Uint8Array, context: HandoffContext): string {
+/**
+ * A KMS-sealed handoff's body: the encrypted key, the context it decrypts under, and the payload
+ * sealed under the key. Not secret.
+ */
+export function kmsHandoffBody(
+  encryptedKey: Uint8Array,
+  context: HandoffContext,
+  sealed: string,
+): string {
   return JSON.stringify({
-    version: 2,
+    version: 3,
     context,
-    ciphertext: Buffer.from(ciphertext).toString("base64"),
+    ciphertext: Buffer.from(encryptedKey).toString("base64"),
+    sealed,
   });
 }
 
 /**
- * Reads a KMS-sealed handoff for one batch: the ciphertext and its context, which must name this
- * run and batch (the sandbox never decrypts another batch's). Throws without quoting the body.
+ * Reads a KMS-sealed handoff for one batch: the encrypted key, its context, which must name this
+ * run and batch (the sandbox never decrypts another batch's), and the sealed payload. Throws
+ * without quoting the body.
  */
 export function parseKmsHandoff(
   body: string,
   batch: { runId: string; index: number },
-): { ciphertext: Uint8Array; context: HandoffContext } {
+): { ciphertext: Uint8Array; context: HandoffContext; sealed: string } {
   let sealed: z.infer<typeof kmsSealedSchema>;
   try {
     sealed = kmsSealedSchema.parse(JSON.parse(body));
@@ -162,5 +196,37 @@ export function parseKmsHandoff(
   if (sealed.context.run !== batch.runId || sealed.context.batch !== String(batch.index)) {
     throw new Error("The credential handoff is for another batch.");
   }
-  return { ciphertext: Buffer.from(sealed.ciphertext, "base64"), context: sealed.context };
+  return {
+    ciphertext: Buffer.from(sealed.ciphertext, "base64"),
+    context: sealed.context,
+    sealed: sealed.sealed,
+  };
+}
+
+/** What a handoff carries: the auth method the person stored, and its value. */
+export interface HandoffPayload {
+  auth: string;
+  value: string;
+}
+
+const payloadSchema = z
+  .object({ auth: z.string().regex(/^[a-z][a-z-]{0,31}$/), value: z.string().min(1) })
+  .strict();
+
+/** The text a handoff seals. */
+export function handoffPayload(payload: HandoffPayload): string {
+  return JSON.stringify(payloadSchema.parse(payload));
+}
+
+/**
+ * A handoff's opened text, as `{ auth, value }`. Never quotes it. A bare value (from a broker
+ * before handoffs carried the auth) is the personal Claude token, an `oauth-token`.
+ */
+export function parseHandoffPayload(text: string): HandoffPayload {
+  if (!text.trimStart().startsWith("{")) return { auth: "oauth-token", value: text };
+  try {
+    return payloadSchema.parse(JSON.parse(text));
+  } catch {
+    throw new Error("The credential handoff's contents aren't a credential.");
+  }
 }

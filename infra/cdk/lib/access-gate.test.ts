@@ -67,6 +67,7 @@ const onPersonSecrets = (statement: Statement) =>
 describe("the access gate's infrastructure", () => {
   let personal: Resources;
   let plain: Resources;
+  let legacy: Resources;
 
   beforeAll(() => {
     personal = workflowResources({
@@ -83,6 +84,10 @@ describe("the access gate's infrastructure", () => {
     });
     plain = workflowResources({
       providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+    });
+    legacy = workflowResources({
+      providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+      personalCredentials: { claude: true },
     });
   }, 120_000);
 
@@ -108,7 +113,7 @@ describe("the access gate's infrastructure", () => {
   });
 
   it("gives them the providers and the access block, and the control task the dashboard's origin", () => {
-    const access = JSON.parse(String(control(personal).env.LGTMOOSE_ACCESS)) as {
+    const access = JSON.parse(String(control(personal).env.LGTMOOSE_PERSONAL_PROVIDERS)) as {
       providers: { id: string; credentials: string }[];
       access: object;
     };
@@ -121,7 +126,9 @@ describe("the access gate's infrastructure", () => {
       whenLimited: "next-personal",
       bots: "skip",
     });
-    expect(reconciler(personal).env.LGTMOOSE_ACCESS).toBe(control(personal).env.LGTMOOSE_ACCESS);
+    expect(reconciler(personal).env.LGTMOOSE_PERSONAL_PROVIDERS).toBe(
+      control(personal).env.LGTMOOSE_PERSONAL_PROVIDERS,
+    );
     expect(control(personal).env.LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER).toBe(ORIGIN_PARAMETER_NAME);
     const ssm = statements(personal, control(personal).role).filter((s) =>
       actionsOf(s).includes("ssm:GetParameter"),
@@ -133,7 +140,16 @@ describe("the access gate's infrastructure", () => {
   it("adds none of it without a personal provider", () => {
     for (const { role, env } of [control(plain), reconciler(plain)]) {
       expect(statements(plain, role).filter(onPersonSecrets)).toEqual([]);
-      expect(env.LGTMOOSE_ACCESS).toBeUndefined();
+      expect(env.LGTMOOSE_PERSONAL_PROVIDERS).toBeUndefined();
+    }
+  });
+
+  it("doesn't let the deprecated personalCredentials describe people's secrets: it has no gate", () => {
+    for (const { role } of [control(legacy), reconciler(legacy)]) {
+      const described = statements(legacy, role)
+        .filter(onPersonSecrets)
+        .filter((s) => actionsOf(s).includes("secretsmanager:DescribeSecret"));
+      expect(described).toEqual([]);
     }
   });
 });

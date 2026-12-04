@@ -1,0 +1,206 @@
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  LEGACY_PERSONAL_PROVIDER_ID,
+  PERSON_TOKEN_TOMBSTONE,
+  personFirstStoredTag,
+} from "@lgtmoose/config";
+import {
+  COMPOSE_RUNNER_UID,
+  migratePersonSecretFiles,
+  migratePersonSecrets,
+  personTokenFingerprint,
+  secretsManagerPersonStore,
+  type MigrateSender,
+  type PersonSecretsSender,
+} from "./index.js";
+
+const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
+const NEW = `lgtmoose/person/42/${LEGACY_PERSONAL_PROVIDER_ID}`;
+
+/** Secrets Manager with several secrets: value, description, tags, versions, deletion. */
+function secretsManager() {
+  type Secret = {
+    value: string;
+    description: string;
+    tags: Map<string, string>;
+    current: string;
+    scheduled: boolean;
+  };
+  const secrets = new Map<string, Secret>();
+  const sent: { command: string; secret: string }[] = [];
+  const notFound = () => Object.assign(new Error("missing"), { name: "ResourceNotFoundException" });
+  const client = {
+    async send(command: { constructor: { name: string }; input: unknown }) {
+      const name = command.constructor.name;
+      const input = command.input as Record<string, string | undefined> & { Tags?: unknown };
+      const id = String(input.SecretId ?? input.Name ?? "");
+      sent.push({ command: name, secret: id });
+      const secret = secrets.get(id);
+      const tagsOf = (list: unknown) =>
+        new Map(((list ?? []) as { Key: string; Value: string }[]).map((t) => [t.Key, t.Value]));
+      switch (name) {
+        case "ListSecretsCommand":
+          return { SecretList: [...secrets.keys()].map((Name) => ({ Name })) };
+        case "CreateSecretCommand":
+          if (secret !== undefined) {
+            throw Object.assign(new Error("exists"), { name: "ResourceExistsException" });
+          }
+          secrets.set(id, {
+            value: String(input.SecretString),
+            description: String(input.Description),
+            tags: tagsOf(input.Tags),
+            current: String(input.ClientRequestToken),
+            scheduled: false,
+          });
+          return {};
+        case "TagResourceCommand":
+          if (secret === undefined) throw notFound();
+          for (const [key, value] of tagsOf(input.Tags)) secret.tags.set(key, value);
+          return {};
+        case "UpdateSecretCommand":
+          if (secret === undefined) throw notFound();
+          secret.value = String(input.SecretString);
+          if (input.Description !== undefined) secret.description = String(input.Description);
+          secret.current = String(input.ClientRequestToken);
+          return {};
+        case "DeleteSecretCommand":
+          if (secret === undefined) throw notFound();
+          secret.scheduled = true;
+          return { DeletionDate: new Date() };
+        case "GetSecretValueCommand":
+          if (secret === undefined) throw notFound();
+          return { SecretString: secret.value };
+        case "ListSecretVersionIdsCommand":
+          return { Versions: [] };
+        case "DescribeSecretCommand":
+          if (secret === undefined) throw notFound();
+          return {
+            Description: secret.description,
+            ...(secret.scheduled ? { DeletedDate: new Date() } : {}),
+            Tags: [...secret.tags].map(([Key, Value]) => ({ Key, Value })),
+            VersionIdsToStages: { [secret.current]: ["AWSCURRENT"] },
+          };
+        default:
+          return {};
+      }
+    },
+  };
+  return { client: client as unknown as PersonSecretsSender & MigrateSender, secrets, sent };
+}
+
+describe("migratePersonSecrets", () => {
+  it("copies an old token with its login and first date, then tombstones the old one", async () => {
+    const sm = secretsManager();
+    const first = new Date("2026-01-02T00:00:00.000Z");
+    sm.secrets.set("lgtmoose/person/42", {
+      value: TOKEN,
+      description: "Claude token",
+      tags: new Map([
+        ["lgtmoose:login", "dev"],
+        [
+          "lgtmoose:first-stored",
+          personFirstStoredTag(personTokenFingerprint(TOKEN, "lgtmoose/person/42"), first, "v1"),
+        ],
+      ]),
+      current: "v1",
+      scheduled: false,
+    });
+    const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
+    expect(await migratePersonSecrets(sm.client, store)).toEqual({
+      migrated: [42],
+      superseded: [],
+      skipped: [],
+    });
+    const copied = sm.secrets.get(NEW);
+    expect(copied?.value).toBe(TOKEN);
+    expect(copied?.tags.get("lgtmoose:login")).toBe("dev");
+    expect(copied?.tags.get("lgtmoose:provider")).toBe(LEGACY_PERSONAL_PROVIDER_ID);
+    expect(copied?.tags.get("lgtmoose:first-stored")).toContain(first.toISOString());
+    const old = sm.secrets.get("lgtmoose/person/42");
+    expect(old?.value).toBe(PERSON_TOKEN_TOMBSTONE);
+    expect(old?.scheduled).toBe(true);
+    // Running it again finds nothing to do.
+    expect(await migratePersonSecrets(sm.client, store)).toEqual({
+      migrated: [],
+      superseded: [],
+      skipped: [],
+    });
+  });
+
+  it("keeps a new credential stored since, and only removes the old token", async () => {
+    const sm = secretsManager();
+    sm.secrets.set("lgtmoose/person/42", {
+      value: TOKEN,
+      description: "Claude token",
+      tags: new Map([["lgtmoose:login", "dev"]]),
+      current: "v1",
+      scheduled: false,
+    });
+    sm.secrets.set(NEW, {
+      value: `${TOKEN}-new`,
+      description: "new",
+      tags: new Map([["lgtmoose:auth", "oauth-token"]]),
+      current: "v2",
+      scheduled: false,
+    });
+    const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
+    expect(await migratePersonSecrets(sm.client, store)).toMatchObject({ superseded: [42] });
+    expect(sm.secrets.get(NEW)?.value).toBe(`${TOKEN}-new`);
+    expect(sm.secrets.get("lgtmoose/person/42")?.scheduled).toBe(true);
+  });
+
+  it("leaves names that aren't the old shape, and removed ones, alone", async () => {
+    const sm = secretsManager();
+    sm.secrets.set("lgtmoose/person/7/codex", {
+      value: "sk-x",
+      description: "codex",
+      tags: new Map(),
+      current: "v1",
+      scheduled: false,
+    });
+    sm.secrets.set("lgtmoose/person/8", {
+      value: PERSON_TOKEN_TOMBSTONE,
+      description: "x",
+      tags: new Map(),
+      current: "v1",
+      scheduled: true,
+    });
+    const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
+    expect(await migratePersonSecrets(sm.client, store)).toEqual({
+      migrated: [],
+      superseded: [],
+      skipped: [],
+    });
+    expect(sm.sent.filter((call) => call.command === "GetSecretValueCommand")).toEqual([]);
+  });
+});
+
+describe("migratePersonSecretFiles", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "lgtmoose-migrate-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("moves each old file to the provider's, with its login, and deletes the old one", async () => {
+    await writeFile(join(dir, "lgtmoose__person__42"), TOKEN);
+    await writeFile(join(dir, "lgtmoose__person__42.login"), "dev");
+    const report = await migratePersonSecretFiles(dir, { uid: COMPOSE_RUNNER_UID });
+    expect(report).toMatchObject({ migrated: [42], skipped: [] });
+    const file = join(dir, `lgtmoose__person__42__${LEGACY_PERSONAL_PROVIDER_ID}`);
+    expect(await readFile(file, "utf8")).toBe(TOKEN);
+    expect(await readFile(`${file}.auth`, "utf8")).toBe("oauth-token");
+    expect((await readdir(dir)).sort()).toEqual(
+      [
+        `lgtmoose__person__42__${LEGACY_PERSONAL_PROVIDER_ID}`,
+        `lgtmoose__person__42__${LEGACY_PERSONAL_PROVIDER_ID}.auth`,
+        `lgtmoose__person__42__${LEGACY_PERSONAL_PROVIDER_ID}.login`,
+      ].sort(),
+    );
+  });
+});

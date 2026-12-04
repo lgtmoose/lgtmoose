@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
+import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
 import {
   attemptOutcome,
+  firstSharedPosition,
   handoffKey as handoffKeyOf,
   recordAttempt,
   runKeys,
@@ -82,6 +84,8 @@ export interface SandboxProvider {
   fastThinkingTokens?: number;
   /** The stored credential, with how many sandboxes may hold it at once. Undefined: none. */
   credential?: { secretId: string; limit: number };
+  /** A personal provider that may run a ChatGPT sign-in: its refresh is handed back. */
+  refresh?: boolean;
 }
 
 export interface DockerBatchDeps {
@@ -116,11 +120,18 @@ export interface DockerBatchDeps {
   /** How long a batch waits for a credential slot before it gives up on that provider. */
   leaseWaitMs: number;
   /**
-   * PR authors' own Claude tokens (NIC-1230), from the secrets directory
-   * (`lgtmoose__person__<id>`): the models they run, and how long a batch waits for a slot on one
-   * before it uses the providers. The broker's `personal` holds the slots per person.
+   * PR authors' own credentials (NIC-1230), from the secrets directory
+   * (`lgtmoose__person__<id>__<provider id>`): the personal providers in the order a batch tries
+   * them, how long a batch waits for a slot on one before it moves on, and how long it waits
+   * when every one is limited (`waitWhenLimited`). The broker's `personal` holds the slots.
    */
-  personal?: { model: string; fastModel: string; leaseWaitMs: number };
+  personal?: {
+    providers: readonly SandboxProvider[];
+    leaseWaitMs: number;
+    /** Between rounds when every personal credential is limited, and how many rounds at most. */
+    limitedWaitMs?: number;
+    limitedRounds?: number;
+  };
   sleep(ms: number): Promise<void>;
   log(message: string, fields?: Record<string, unknown>): void;
 }
@@ -151,17 +162,6 @@ async function holdLease(
   }
 }
 
-/** The sandbox that runs a PR author's own token: claude-code, its token from the handoff. */
-function personSandbox(personal: NonNullable<DockerBatchDeps["personal"]>): SandboxProvider {
-  return {
-    id: "person",
-    harness: "claude-code",
-    auth: "oauth-token",
-    model: personal.model,
-    fastModel: personal.fastModel,
-  };
-}
-
 /**
  * Runs one attempt's container and copies back what it wrote. Returns the batch output. With
  * `handoffKey`, the container runs a PR author's own token (NIC-1230): the sealed handoff the
@@ -175,8 +175,10 @@ async function runContainer(
   handoffKey?: string,
 ): Promise<string | undefined> {
   const keys = runKeys(batch.runId);
-  const refresh = provider.auth === "chatgpt-login" && provider.credential !== undefined;
   const personal = handoffKey !== undefined;
+  const refresh = personal
+    ? provider.refresh === true
+    : provider.auth === "chatgpt-login" && provider.credential !== undefined;
   // The URL set, as on AWS, with local URLs: each names one object of this batch only.
   const presigned = await presignBatch(
     {
@@ -338,26 +340,28 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
     const input = await deps.store.getText(runKeys(batch.runId).batchInput(batch.index));
     const providers =
       batchRole(input) === "verifier" ? (deps.verifierProviders ?? deps.providers) : deps.providers;
-    // A PR author's own token first (NIC-1230), when the run names them and it's on.
+    // A PR author's own credentials first (NIC-1230), when the run names them and they're on.
     if (
       batch.person !== undefined &&
       deps.personal !== undefined &&
       broker.personal !== undefined &&
-      // The verifier chain never spends the author's token (NIC-1239).
+      // The verifier chain never spends the author's credentials (NIC-1239).
       batchRole(input) !== "verifier"
     ) {
-      const done = await personAttempt(deps, broker, deps.personal, {
+      const done = await personalChain(deps, broker, deps.personal, {
         ...batch,
         person: batch.person,
       });
       if (done !== "fall back") return;
     }
+    // After the personal providers' positions, as on AWS (`firstSharedPosition`).
+    const firstShared = firstSharedPosition(deps.personal?.providers.length ?? 0);
     for (const [position, provider] of providers.entries()) {
       const last = position === providers.length - 1;
       const fields = { runId: batch.runId, index: batch.index, providerId: provider.id };
       const recordProvider = (outcome: BatchAttempt["outcome"], reason: string) =>
         record(batch, {
-          position: position + 1,
+          position: firstShared + position,
           credential: { kind: "provider", providerId: provider.id },
           outcome,
           reason,
@@ -424,23 +428,76 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
   };
 }
 
-/** How long the compose runner waits between asks for a slot on a person's token. */
+/** How long the compose runner waits between asks for a slot on a person's credential. */
 const PERSON_LEASE_POLL_MS = 20_000;
+/** When every personal credential is limited: how long between rounds, as on AWS. */
+export const PERSON_LIMITED_WAIT_MS = 5 * 60_000;
+export const PERSON_LIMITED_ROUNDS = 12;
 
 /**
- * One batch on its PR author's own token (NIC-1230), as the state machine's personal attempt on
- * AWS: the broker takes a lease and seals the token into the batch's handoff (or says there's
- * none), the container reads and deletes it, and release says whether to fall back. A slot that
- * stays busy past `leaseWaitMs` is recorded and the providers take over. A container that fails
- * falls back too (its lease is given back first).
+ * A batch's personal chain (NIC-1230), as the state machine's on AWS: each personal provider the
+ * batch names, in order (`personAttempt`). When every one the author stored is limited and the
+ * batch waits rather than move on (`waitWhenLimited`), it waits and tries them again, for at
+ * most `limitedRounds` rounds. One they stored nothing for is skipped. No credential at all, or
+ * the rounds spent: the shared providers.
+ */
+async function personalChain(
+  deps: DockerBatchDeps,
+  broker: BrokerDeps,
+  personal: NonNullable<DockerBatchDeps["personal"]>,
+  batch: {
+    runId: string;
+    index: number;
+    executionArn: string;
+    person: { userId: number; providers?: readonly string[]; waitWhenLimited?: boolean };
+  },
+): Promise<"done" | "fall back"> {
+  // A batch from before personal providers names none: the personal Claude provider.
+  const names = new Set(batch.person.providers ?? [LEGACY_PERSONAL_PROVIDER_ID]);
+  const rounds = personal.limitedRounds ?? PERSON_LIMITED_ROUNDS;
+  for (let round = 0; round < rounds; round += 1) {
+    let ran = false;
+    for (const [position, provider] of personal.providers.entries()) {
+      if (!names.has(provider.id)) continue;
+      const result = await personAttempt(deps, broker, personal, provider, position, batch);
+      if (result === "done") return "done";
+      if (result === "limited") ran = true;
+    }
+    if (batch.person.waitWhenLimited !== true || !ran) return "fall back";
+    if (!(await broker.executionRunning(batch.executionArn))) return "done";
+    deps.log("every personal credential is limited; waiting for a slot", {
+      runId: batch.runId,
+      index: batch.index,
+      userId: batch.person.userId,
+    });
+    await deps.sleep(personal.limitedWaitMs ?? PERSON_LIMITED_WAIT_MS);
+  }
+  return "fall back";
+}
+
+/**
+ * One batch on its PR author's own credential for one personal provider (NIC-1230), as the
+ * state machine's personal attempt on AWS: the broker takes a lease and seals the credential
+ * into the batch's handoff (or says there's none), the container reads and deletes it, and
+ * release says whether to move on. A slot that stays busy past `leaseWaitMs` is recorded and
+ * counts as limited. A container that fails moves on too (its lease is given back first).
+ * `none`: the author stored nothing usable for it; `limited`: it was tried, and moved on.
  */
 async function personAttempt(
   deps: DockerBatchDeps,
   broker: BrokerDeps,
   personal: NonNullable<DockerBatchDeps["personal"]>,
+  provider: SandboxProvider,
+  position: number,
   batch: { runId: string; index: number; executionArn: string; person: { userId: number } },
-): Promise<"done" | "fall back"> {
-  const ref = { userId: batch.person.userId, runId: batch.runId, index: batch.index };
+): Promise<"done" | "limited" | "none"> {
+  const ref = {
+    userId: batch.person.userId,
+    providerId: provider.id,
+    position,
+    runId: batch.runId,
+    index: batch.index,
+  };
   const started = Date.now();
   let lease: Awaited<ReturnType<typeof acquirePersonLease>> | undefined;
   for (;;) {
@@ -453,28 +510,28 @@ async function personAttempt(
       break;
     } catch (error) {
       if (!(error instanceof CredentialBusyError)) {
-        deps.log("personal token not used", {
+        deps.log("personal credential not used", {
           ...ref,
           error: error instanceof Error ? error.message : "unknown error",
         });
-        return "fall back";
+        return "none";
       }
     }
     if (!(await broker.executionRunning(batch.executionArn))) return "done";
     if (Date.now() - started >= personal.leaseWaitMs) {
       await skipPerson(broker, { action: "skip-person", ...ref, reason: "busy" });
-      return "fall back";
+      return "limited";
     }
     await deps.sleep(PERSON_LEASE_POLL_MS);
   }
-  if ("none" in lease) return "fall back";
+  if ("none" in lease) return lease.limited === true ? "limited" : "none";
   const held = { slot: lease.slot, holder: lease.holder };
   let output: string | undefined;
   let failed = false;
   try {
     if (lease.handoffKey === undefined)
       throw new Error("The runner seals with a key: none came back.");
-    output = await runContainer(deps, personSandbox(personal), batch, lease.handoffKey);
+    output = await runContainer(deps, provider, batch, lease.handoffKey);
   } catch (error) {
     failed = true;
     deps.log("sandbox attempt failed", {
@@ -484,18 +541,19 @@ async function personAttempt(
     });
   }
   try {
-    const { fallback } = await releasePersonLease(
+    const { fallback, limited } = await releasePersonLease(
       broker,
       { action: "release-person", ...ref, lease: held, ...(failed ? { failed: true } : {}) },
       output,
     );
-    return fallback ? "fall back" : "done";
+    if (!fallback) return "done";
+    return limited ? "limited" : "none";
   } catch (error) {
     deps.log("personal credential lease not given back", {
       ...ref,
       error: error instanceof Error ? error.message : String(error),
     });
-    // Unknown: the providers review it rather than leave the batch without one.
-    return "fall back";
+    // Unknown: the next credential reviews it rather than leave the batch without one.
+    return "none";
   }
 }

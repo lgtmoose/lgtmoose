@@ -8,7 +8,11 @@ import {
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { SQSClient } from "@aws-sdk/client-sqs";
-import { ACCESS_ENV, BOOTSTRAP_REQUEST_PREFIX, readAccessEnvironment } from "@lgtmoose/config";
+import {
+  BOOTSTRAP_REQUEST_PREFIX,
+  PERSONAL_PROVIDERS_ENV,
+  readChainConfig,
+} from "@lgtmoose/config";
 import { reconcileCredentials } from "./access-gate.js";
 import { awsAuthorCredentials } from "./author-credentials.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
@@ -30,6 +34,7 @@ import { z } from "zod";
 import { databasePool, parseSecret, readSecret } from "./database.js";
 import { GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
 import {
+  firstSharedFor,
   readBootstrapMaxCost,
   readMaxPendingLearnings,
   readReconcileEnv,
@@ -67,7 +72,7 @@ type LambdaDeps = ReconcileDeps & {
    * The spend ledger and the batch outputs (read-only), to settle runs post never reached
    * (NIC-1079). Without a bucket, such runs settle at their estimate.
    */
-  spend: { store: SpendStore; budgets: Budgets };
+  spend: { store: SpendStore; budgets: Budgets; firstShared: number };
   runOutputs: { getText(key: string): Promise<string | undefined> };
   /** Findings declined from the CLI or the dashboard, for outcome learning (NIC-1140). */
   answers: AnswerLearningDeps;
@@ -129,7 +134,7 @@ function reconcileDeps(): Promise<LambdaDeps> {
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     const db = drizzle({ client: pool });
     const credentials = reconcileCredentials(
-      readAccessEnvironment(process.env[ACCESS_ENV]),
+      readChainConfig(process.env[PERSONAL_PROVIDERS_ENV]),
       awsAuthorCredentials((command) => secrets.send(command)),
     );
     const bucket = env.artifactBucket;
@@ -211,7 +216,11 @@ function reconcileDeps(): Promise<LambdaDeps> {
         log,
       } satisfies AnswerLearningDeps,
       ...(bootstraps === undefined ? {} : { bootstraps }),
-      spend: { store: postgresSpend(db), budgets: readBudgets(process.env) },
+      spend: {
+        store: postgresSpend(db),
+        budgets: readBudgets(process.env),
+        firstShared: firstSharedFor(readChainConfig(process.env[PERSONAL_PROVIDERS_ENV])),
+      },
       runOutputs:
         bucket === undefined ? { getText: async () => undefined } : s3ArtifactStore(s3, bucket),
       github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),

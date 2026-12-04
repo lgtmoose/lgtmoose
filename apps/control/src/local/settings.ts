@@ -4,6 +4,8 @@ import {
   egressAllowlist,
   modelFor,
   parseDeployConfig,
+  personalChainOf,
+  personalProviders,
   providerChain,
   providerNeedsSecret,
   SECRET_NAMES,
@@ -32,6 +34,11 @@ export interface LocalSettings {
    * tier, the same override the AWS verifier chain sets on `LGTMOOSE_MODEL`.
    */
   verifierProviders: SandboxProvider[];
+  /**
+   * The personal providers (NIC-1230), in the order a batch tries them (`personalChainOf`):
+   * people's own credentials, from the secrets directory's person subdirectory. Empty: none.
+   */
+  personalProviders: SandboxProvider[];
   reviewerModel: string;
   embeddings: EmbeddingsSettings;
   tickets: TicketSettings;
@@ -81,6 +88,24 @@ export function localSettings(config: DeployConfig): LocalSettings {
   const verifierProviders = providerChain(config, "verifier").map((provider) =>
     toSandboxProvider(provider, modelFor(provider, "deep")),
   );
+  // The order a batch tries an author's personal providers in, as on AWS.
+  const personalById = new Map(
+    personalProviders(config).map((provider) => [provider.id, provider]),
+  );
+  const personal = (personalChainOf(config)?.providers ?? []).flatMap((id) => {
+    const provider = personalById.get(id);
+    if (provider === undefined) return [];
+    // A person's credential comes from the broker, never the provider's secret.
+    const sandbox = toSandboxProvider(provider);
+    delete sandbox.credential;
+    return [
+      {
+        ...sandbox,
+        // A person's ChatGPT sign-in hands its refresh back, as a provider's does.
+        ...(provider.authMethods.includes("chatgpt-login") ? { refresh: true } : {}),
+      },
+    ];
+  });
   const reviewer = providerChain(config, "reviewer")[0];
   // The same values the Workflow stack sets on the control task (embeddingsEnvironment and
   // ticketsEnvironment in infra/cdk/lib/workflow-stack.ts), read the same way.
@@ -90,6 +115,7 @@ export function localSettings(config: DeployConfig): LocalSettings {
     config,
     providers,
     verifierProviders,
+    personalProviders: personal,
     reviewerModel: reviewer === undefined ? "" : (modelFor(reviewer, "standard") ?? ""),
     embeddings: readEmbeddingsSettings(
       embeddings.provider === "openai"

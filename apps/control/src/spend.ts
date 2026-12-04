@@ -510,7 +510,12 @@ export const SETTLE_BATCH = 50;
  * is logged, never thrown, and the rest wait for the next run. Returns how many it settled.
  */
 export async function settleStaleSpend(
-  spend: { store: Pick<SpendStore, "unsettled" | "settle">; budgets: Budgets },
+  spend: {
+    store: Pick<SpendStore, "unsettled" | "settle">;
+    budgets: Budgets;
+    /** Where a batch's shared attempts start (`firstSharedFor`); left out, 1. */
+    firstShared?: number;
+  },
   artifacts: Pick<ArtifactStore, "getText">,
   now: Date,
   log: (message: string, fields?: Record<string, unknown>) => void,
@@ -529,6 +534,7 @@ export async function settleStaleSpend(
             (key) => artifacts.getText(key),
             run.runId,
             batch.index,
+            spend.firstShared,
           );
           if (!paidByPerson(attempts)) ours.push(batch);
         }

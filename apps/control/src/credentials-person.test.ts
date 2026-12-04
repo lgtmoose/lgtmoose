@@ -3,7 +3,9 @@ import { DEFAULT_COOLDOWN_MS, PERSON_TOKEN_TOMBSTONE } from "@lgtmoose/config";
 import {
   HANDOFF_PREFIX,
   handoffKey,
+  openHandoff,
   parseAttempt,
+  parseHandoffPayload,
   parseKmsHandoff,
   runKeys,
 } from "@lgtmoose/pipeline";
@@ -90,6 +92,7 @@ function setup(
         currentVersion: exists ? "pv1" : undefined,
         currentSince: options.since ?? new Date(1_000_000),
         ...(options.firstStoredAt === undefined ? {} : { firstStoredAt: options.firstStoredAt }),
+        auth: "oauth-token",
       };
     },
     async read(secretId) {
@@ -118,8 +121,14 @@ function setup(
     audit: (event, fields) => audit.push({ event, fields }),
     problem: (...args) => providerProblems.push(args),
     personal: {
-      limit: options.limit ?? 1,
-      problem: (userId, reason) => personProblems.push({ userId, reason }),
+      providers: {
+        "claude-personal": {
+          harness: "claude-code",
+          authMethods: ["oauth-token"],
+          concurrency: options.limit ?? 1,
+        },
+      },
+      problem: (userId, _providerId, reason) => personProblems.push({ userId, reason }),
       seal: async (sealing, batch) => {
         if (options.sealFails === true)
           throw Object.assign(new Error("down"), { name: "KMSInternal" });
@@ -165,13 +174,14 @@ function fakeKms() {
       });
       return { CiphertextBlob: Buffer.from(id) };
     },
+    /** The handed-over value: its key opened with KMS, then the payload with that key. */
     decrypt(body: string, batch: { runId: string; index: number }): string {
-      const { ciphertext, context } = parseKmsHandoff(body, batch);
+      const { ciphertext, context, sealed: payload } = parseKmsHandoff(body, batch);
       const entry = sealed.get(Buffer.from(ciphertext).toString("utf8"));
       if (entry === undefined || JSON.stringify(entry.context) !== JSON.stringify(context)) {
         throw new Error("InvalidCiphertextException");
       }
-      return entry.plaintext;
+      return parseHandoffPayload(openHandoff(payload, entry.plaintext, batch)).value;
     },
   };
 }
@@ -203,7 +213,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     const { deps, store, reads, audit, kms } = setup();
     const lease = held(await acquire(deps, RUN, 2));
     // Only their own secret, by numeric user ID.
-    expect(reads).toEqual([`lgtmoose/person/${USER}`]);
+    expect(reads).toEqual([`lgtmoose/person/${USER}/claude-personal`]);
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(true);
     expect(personLeaseKey(USER, 0).startsWith(PERSON_LEASE_PREFIX)).toBe(true);
     const sealed = store.objects.get(handoffKey(RUN, 2))!.text;
@@ -211,7 +221,12 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(kms.calls).toEqual([
       {
         KeyId: KMS_KEY,
-        EncryptionContext: { run: RUN, batch: "2", person: String(USER) },
+        EncryptionContext: {
+          run: RUN,
+          batch: "2",
+          person: String(USER),
+          provider: "claude-personal",
+        },
       },
     ]);
     expect(kms.decrypt(sealed, { runId: RUN, index: 2 })).toBe(TOKEN);
@@ -261,7 +276,7 @@ describe("a PR author's own token (NIC-1230)", () => {
       { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(first) },
       output("plan_limit: usage limit reached"),
     );
-    expect(result).toEqual({ fallback: true, reason: "plan_limit" });
+    expect(result).toEqual({ fallback: true, reason: "plan_limit", limited: true });
     expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toEqual({
       until: clock.now + DEFAULT_COOLDOWN_MS.plan_limit,
       reason: "plan_limit",
@@ -270,6 +285,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     for (const index of [1, 2, 3]) {
       expect(await acquire(deps, RUN, index)).toEqual({
         none: "cooling down after plan_limit",
+        limited: true,
       });
     }
     expect(kms.calls).toHaveLength(1);
@@ -315,7 +331,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     const { deps, store, personProblems, providerProblems } = setup({
       value: "sk-ant-api03-not-a-plan-token",
     });
-    expect(await acquire(deps)).toEqual({ none: "not a Claude token" });
+    expect(await acquire(deps)).toEqual({ none: "not a oauth-token credential" });
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
     expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
     expect(personProblems).toEqual([{ userId: USER, reason: expect.stringContaining("isn't") }]);
@@ -396,6 +412,7 @@ describe("a PR author's own token (NIC-1230)", () => {
       fields: {
         credential: "person",
         userId: USER,
+        providerId: "claude-personal",
         runId: OTHER_RUN,
         index: 1,
         error: "AccessDenied",
@@ -420,7 +437,7 @@ describe("a PR author's own token (NIC-1230)", () => {
       { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(lease) },
       output(),
     );
-    expect(result).toEqual({ fallback: false, reason: "reviewed" });
+    expect(result).toEqual({ fallback: false, reason: "reviewed", limited: false });
     expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
     const record = parseAttempt(store.objects.get(runKeys(RUN).batchAttempt(0, 0))?.text);
@@ -444,7 +461,8 @@ describe("a PR author's own token (NIC-1230)", () => {
         { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(lease) },
         output(`${kind}: Claude said no`),
       );
-      expect(result).toEqual({ fallback: true, reason: kind });
+      // Each is one a credential cools down for: a batch told to wait does.
+      expect(result).toEqual({ fallback: true, reason: kind, limited: true });
       expect(parseAttempt(store.objects.get(runKeys(RUN).batchAttempt(0, 0))?.text)).toMatchObject({
         outcome: "fell_back",
         reason: kind,
@@ -471,7 +489,7 @@ describe("a PR author's own token (NIC-1230)", () => {
         },
         undefined,
       ),
-    ).toEqual({ fallback: true, reason: "attempt failed" });
+    ).toEqual({ fallback: true, reason: "attempt failed", limited: false });
     await skipPerson(deps, {
       action: "skip-person",
       userId: USER,
@@ -584,6 +602,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(await releasePersonLease(deps, event, undefined)).toEqual({
       fallback: true,
       reason: "no output",
+      limited: false,
     });
     // The handoff still goes, and the attempt is still recorded.
     expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);

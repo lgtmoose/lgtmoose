@@ -1,4 +1,9 @@
-import { CLI_COMMAND, isClaudeOauthToken, personCooldownKey } from "@lgtmoose/config";
+import {
+  CLI_COMMAND,
+  LEGACY_PERSONAL_PROVIDER_ID,
+  isClaudeOauthToken,
+  personChainCooldownKey,
+} from "@lgtmoose/config";
 import { providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
 import {
   PERSON_RECOVERY_DAYS,
@@ -8,6 +13,7 @@ import {
   PersonTokenError,
   checkPersonToken,
   personalTokenWarning,
+  type PersonCredential,
   type PersonCredentialInfo,
   type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
@@ -168,7 +174,15 @@ function reasonCode(value: unknown): string | undefined {
   return typeof value === "string" && /^[a-z][a-z_-]{0,39}$/.test(value) ? value : undefined;
 }
 
-export function drizzleContributorStore(db: Db): ContributorStore {
+/**
+ * The Contributors page's database reads. `providerId` is the personal provider whose cooldown
+ * a person's row shows (`personChainCooldownKey`): the personal Claude provider by default.
+ */
+export function drizzleContributorStore(
+  db: Db,
+  providerId: string = LEGACY_PERSONAL_PROVIDER_ID,
+): ContributorStore {
+  const cooldownKey = (userId: number) => personChainCooldownKey(userId, providerId);
   return {
     async contributors(repos, limit) {
       if (repos.length === 0) return [];
@@ -281,7 +295,7 @@ export function drizzleContributorStore(db: Db): ContributorStore {
                   ),
                 ),
               );
-      const keys = userIds.map(personCooldownKey);
+      const keys = userIds.map(cooldownKey);
       const cooldowns =
         repos !== undefined
           ? []
@@ -296,7 +310,7 @@ export function drizzleContributorStore(db: Db): ContributorStore {
         const runRows = rows.filter(
           (row) => toId(row.userId) === userId && row.runId === run?.runId,
         );
-        const cooldown = cooldowns.find((entry) => entry.providerId === personCooldownKey(userId));
+        const cooldown = cooldowns.find((entry) => entry.providerId === cooldownKey(userId));
         if (runRows.length === 0 && cooldown === undefined) continue;
         use.set(userId, {
           ...(runRows.length === 0
@@ -324,11 +338,23 @@ export interface ContributorsDeps {
   /** Whether the deployment uses people's own tokens (`personalCredentials`). */
   enabled: boolean;
   /**
+   * The personal provider whose token the page shows and the form stores: the personal Claude
+   * provider (`LEGACY_PERSONAL_PROVIDER_ID` by default).
+   */
+  provider?: PersonCredential;
+  /**
    * How long one page may spend describing tokens, in all (`DESCRIBE_BUDGET_MS` by default).
    * Rows not described in time say "Couldn't check" rather than failing the page.
    */
   describeBudgetMs?: number;
 }
+
+/** The personal Claude provider the deprecated `personalCredentials.claude` stands for. */
+const LEGACY_CLAUDE: PersonCredential = {
+  providerId: LEGACY_PERSONAL_PROVIDER_ID,
+  harness: "claude-code",
+  auth: "oauth-token",
+};
 
 /** How long one Contributors page may spend describing tokens: well inside the Lambda's 20 s. */
 export const DESCRIBE_BUDGET_MS = 8000;
@@ -506,7 +532,10 @@ export async function listContributors(
         return "unknown" as const;
       }
       try {
-        const answer = await untilDeadline(describer.describe(userId, deadline), deadline);
+        const answer = await untilDeadline(
+          describer.describe(userId, (contributors.provider ?? LEGACY_CLAUDE).providerId, deadline),
+          deadline,
+        );
         if (answer !== LATE) return answer ?? ("none" as const);
         late += 1;
         return "unknown" as const;
@@ -688,10 +717,11 @@ export async function changeOwnToken(
   if (credentials === undefined) return json(409, { error: "use-the-cli", reason: USE_THE_CLI });
   const userId = session.userId;
   if (userId === undefined) return json(409, { error: "sign-in-again" });
+  const provider = contributors.provider ?? LEGACY_CLAUDE;
   if (action === "remove") {
     let removed;
     try {
-      removed = await describerFor(credentials).remove(userId, { deadline });
+      removed = await describerFor(credentials).remove(userId, provider.providerId, { deadline });
     } catch (error) {
       return changeFailed(deps, userId, "removed", error);
     }
@@ -739,7 +769,7 @@ export async function changeOwnToken(
   let dateTagged = true;
   let keptFirst: Date | undefined;
   try {
-    const stored = await describerFor(credentials).store(userId, session.login, token, {
+    const stored = await describerFor(credentials).store(userId, session.login, provider, token, {
       deadline,
     });
     outcome = stored.outcome;
@@ -773,7 +803,7 @@ export async function changeOwnToken(
   if (describeMs >= MIN_AFTER_STORE_DESCRIBE_MS) {
     const deadline = Date.now() + describeMs;
     const answer = await untilDeadline(
-      describerFor(credentials).describe(userId, deadline),
+      describerFor(credentials).describe(userId, provider.providerId, deadline),
       deadline,
     ).catch(() => undefined);
     described = answer === LATE ? undefined : answer;

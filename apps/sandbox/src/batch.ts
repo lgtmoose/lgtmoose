@@ -5,6 +5,7 @@ import {
   batchOutputSchema,
   batchRunId,
   batchUrlsSchema,
+  parseHandoffPayload,
   runBatch,
   runBootstrap,
   runExplain,
@@ -14,6 +15,7 @@ import {
   runVerifier,
   type BatchOutput,
   type BatchUrls,
+  type HandoffPayload,
 } from "@lgtmoose/pipeline";
 
 export interface SandboxDeps {
@@ -35,8 +37,8 @@ export interface SandboxDeps {
   harness(
     transcripts: TranscriptStore,
     onAuthRefreshed: (credential: string) => Promise<void>,
-    /** The PR author's own token, from the batch's handoff (`handoff`). */
-    handedOver?: string,
+    /** The PR author's own credential and its auth method, from the batch's handoff. */
+    handedOver?: HandoffPayload,
   ): Harness;
   /**
    * How this task opens its credential handoff, for a task that runs a PR author's own token
@@ -106,7 +108,7 @@ async function takeHandoff(
   deps: SandboxDeps,
   urls: BatchUrls,
   input: { runId: string; index: number },
-): Promise<string | undefined> {
+): Promise<HandoffPayload | undefined> {
   if (deps.handoff === undefined) {
     if (urls.handoff !== undefined) {
       throw new Error("This task doesn't run a person's token, but its batch has a handoff.");
@@ -131,9 +133,11 @@ async function takeHandoff(
     // The broker deletes it when the lease is given back; say so, and go on.
     deps.log("the credential handoff couldn't be deleted yet", { status: deleted.status });
   }
-  const token = await deps.handoff.open(sealed, { runId: input.runId, index: input.index });
-  deps.log("took the credential handoff");
-  return token;
+  const payload = parseHandoffPayload(
+    await deps.handoff.open(sealed, { runId: input.runId, index: input.index }),
+  );
+  deps.log("took the credential handoff", { auth: payload.auth });
+  return payload;
 }
 
 /** Transcripts go to their presigned PUTs. A key without one is logged and dropped. */

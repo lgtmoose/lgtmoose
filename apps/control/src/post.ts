@@ -3,7 +3,8 @@ import {
   DEFAULT_COOLDOWN_MS,
   effectiveCaps,
   isCooldownReason,
-  personCooldownKey,
+  LEGACY_PERSONAL_PROVIDER_ID,
+  personChainCooldownKey,
   statusLabels,
 } from "@lgtmoose/config";
 import type { Finding, FindingBlocker, FindingPlace, ReviewEvent, Verdict } from "@lgtmoose/core";
@@ -1047,7 +1048,10 @@ export async function coolDownPeople(
     try {
       const at = Date.parse(attempt.at);
       await cooldowns.coolDown(
-        personCooldownKey(attempt.credential.userId),
+        personChainCooldownKey(
+          attempt.credential.userId,
+          attempt.credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID,
+        ),
         new Date((Number.isFinite(at) ? Math.min(at, now) : now) + ms),
         attempt.reason,
       );
@@ -1086,7 +1090,12 @@ async function attemptedBatches(
     const batches: AttemptedBatch[] = [];
     for (const batch of dispatchedBatches(manifest)) {
       const { index } = batch;
-      const attempts = await readAttempts((key) => deps.store.getText(key), runId, index);
+      const attempts = await readAttempts(
+        (key) => deps.store.getText(key),
+        runId,
+        index,
+        deps.firstShared,
+      );
       if (attempts.length === 0) continue;
       const usage = await batchUsage(deps.store, runId, batch, deps.spend?.budgets);
       batches.push({

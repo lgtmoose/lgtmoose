@@ -56,8 +56,11 @@ export type BatchRunner = (batch: {
   runId: string;
   index: number;
   executionArn: string;
-  /** The PR author whose own Claude token the batch tries first (`PrepareOutput.person`). */
-  person?: { userId: number };
+  /**
+   * The PR author whose own credentials the batch tries first, and on which personal providers
+   * (`PrepareOutput.batches[].person`).
+   */
+  person?: { userId: number; providers?: readonly string[]; waitWhenLimited?: boolean };
 }) => Promise<void>;
 
 export interface LocalWorkflowDeps {

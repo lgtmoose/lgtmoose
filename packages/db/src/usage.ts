@@ -88,7 +88,12 @@ export async function insertProviderUsage(
 export interface BatchCredentialAttempt {
   position: number;
   credential:
-    | { kind: "person"; userId: number; versionId?: string | undefined }
+    | {
+        kind: "person";
+        userId: number;
+        versionId?: string | undefined;
+        providerId?: string | undefined;
+      }
     | { kind: "provider"; providerId: string };
   outcome: "reviewed" | "fell_back" | "failed";
   reason: string;
@@ -96,7 +101,8 @@ export interface BatchCredentialAttempt {
 }
 
 /**
- * What `provider_id` says for an attempt on a PR author's own token, beside its `person_id`. The
+ * What `provider_id` says for an attempt on a PR author's own token recorded before personal
+ * providers (each attempt since names its own), beside its `person_id`. The
  * dashboard's provider lists leave out every row with a `person_id`, so this never merges with a
  * provider's usage, whatever the providers are called.
  */
@@ -133,8 +139,11 @@ export function batchUsageRows(
     usage?: BatchOutputUsage | undefined;
   }[],
 ): ProviderUsageRow[] {
+  // A person's attempt names its personal provider; one recorded before them, `person`.
   const nameOf = (attempt: BatchCredentialAttempt) =>
-    attempt.credential.kind === "provider" ? attempt.credential.providerId : PERSON_USAGE_PROVIDER;
+    attempt.credential.kind === "provider"
+      ? attempt.credential.providerId
+      : (attempt.credential.providerId ?? PERSON_USAGE_PROVIDER);
   return batches.flatMap((batch) =>
     batch.attempts.map((attempt, i) => {
       const next = batch.attempts[i + 1];
