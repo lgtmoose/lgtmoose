@@ -195,8 +195,10 @@ export const reviewRuns = pgTable(
     spendCap: text("spend_cap"),
     /**
      * Why a `turned_away` run never reviewed (NIC-1221): `trigger` (it waits for a trigger),
-     * `not_a_trigger` (its event doesn't start reviews), `checks` (it waits for CI) or
-     * `spend_cap`. Null for every other run, and for runs from before it was kept, which were
+     * `not_a_trigger` (its event doesn't start reviews), `checks` (it waits for CI),
+     * `spend_cap`, `credentials_required` (its author stored no personal credential: the access
+     * gate) or `bot_or_fork` (the access gate skips those). Plain text, so a new reason needs no
+     * migration. Null for every other run, and for runs from before it was kept, which were
      * recorded as superseded.
      */
     turnedAway: text("turned_away"),

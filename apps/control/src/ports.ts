@@ -1,3 +1,4 @@
+import type { AuthorCredentialLookup } from "./author-credentials.js";
 import type { Carried } from "./job.js";
 import type { Budgets } from "@lgtmoose/config";
 import type {
@@ -582,6 +583,17 @@ export interface ControlDeps {
    * slug, or the first alias when the slug can't be read, or no handle at all.
    */
   commandAliases?: readonly string[];
+  /**
+   * Which personal providers a PR's author has a credential stored for (the access gate), by
+   * describing their secrets, never reading them. Left out (tests, the CLI): the author counts as
+   * having every one, and the broker finds out, as before the gate.
+   */
+  authorCredentials?: AuthorCredentialLookup;
+  /**
+   * The dashboard's origin, when it's deployed: the credentials notice links its Contributors
+   * page. Left out, or undefined: no link.
+   */
+  dashboardUrl?: () => Promise<string | undefined>;
   /**
    * Shadow mode: nothing is written to GitHub. A recheck's fixes are logged with the reply each
    * would have had (NIC-1125), since shadow findings have no thread to write it in.

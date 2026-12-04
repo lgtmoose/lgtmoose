@@ -1,0 +1,167 @@
+import { stat } from "node:fs/promises";
+import {
+  DescribeSecretCommand,
+  type DescribeSecretCommandOutput,
+} from "@aws-sdk/client-secrets-manager";
+import {
+  LEGACY_PERSONAL_PROVIDER_ID,
+  PERSON_REMOVED_DESCRIPTION,
+  SECRET_NAMES,
+  type PullAuthor,
+} from "@lgtmoose/config";
+import type { PullRequest } from "@lgtmoose/pipeline";
+import { secretFile } from "./local/secrets.js";
+
+/**
+ * Which personal providers a PR's author has a credential stored for (the access gate): the
+ * control task asks before it clones, so a PR whose author stored none is turned away
+ * (`access.whenMissing`) and the batches of one who did name only what they have.
+ *
+ * It only ever describes a secret, never reads one: on AWS a `DescribeSecret` on the person's
+ * secret, under docker compose whether its file is there. A secret that doesn't exist, is
+ * scheduled for deletion, or carries the description a removal leaves
+ * (`PERSON_REMOVED_DESCRIPTION`) counts as not stored. What's in a stored one is the broker's to
+ * find out when it leases it, as before.
+ */
+export interface AuthorCredentialLookup {
+  /**
+   * Of `providerIds`, those `userId` has a credential stored for, in the order given. Throws when
+   * it can't tell (throttled, a network error, access denied): the caller then goes on as if it
+   * didn't know, never as if nothing were stored.
+   */
+  stored(userId: number, providerIds: readonly string[]): Promise<string[]>;
+}
+
+/**
+ * The secret names a person's credential for one personal provider may be under, in order: the
+ * per-provider name, then, for the deprecated `personalCredentials.claude`'s provider
+ * (`LEGACY_PERSONAL_PROVIDER_ID`), the old Claude-only name its tokens may still be at.
+ */
+export function personSecretNames(userId: number, providerId: string): string[] {
+  const names = [SECRET_NAMES.personProvider(userId, providerId)];
+  if (providerId === LEGACY_PERSONAL_PROVIDER_ID) names.push(SECRET_NAMES.person(userId));
+  return names;
+}
+
+/** `DescribeSecret`, as the lookup calls it. */
+export type DescribeSecret = (
+  command: DescribeSecretCommand,
+) => Promise<DescribeSecretCommandOutput>;
+
+function notFound(error: unknown): boolean {
+  return (error as { name?: unknown } | undefined)?.name === "ResourceNotFoundException";
+}
+
+/** Whether a described secret holds a credential: it isn't being deleted or a removal's tombstone. */
+export function describedAsStored(
+  described: Pick<DescribeSecretCommandOutput, "DeletedDate" | "Description">,
+): boolean {
+  if (described.DeletedDate !== undefined) return false;
+  return described.Description !== PERSON_REMOVED_DESCRIPTION;
+}
+
+/**
+ * The lookup on AWS: one `DescribeSecret` per name (`personSecretNames`), never `GetSecretValue`.
+ * The control task's role may describe `lgtmoose/person/*` and read none of it.
+ */
+export function awsAuthorCredentials(describe: DescribeSecret): AuthorCredentialLookup {
+  const has = async (name: string): Promise<boolean> => {
+    try {
+      return describedAsStored(await describe(new DescribeSecretCommand({ SecretId: name })));
+    } catch (error) {
+      if (notFound(error)) return false;
+      throw error;
+    }
+  };
+  return {
+    async stored(userId, providerIds) {
+      const found = await Promise.all(
+        providerIds.map(async (id) => {
+          for (const name of personSecretNames(userId, id)) {
+            if (await has(name)) return true;
+          }
+          return false;
+        }),
+      );
+      return providerIds.filter((_, i) => found[i] === true);
+    },
+  };
+}
+
+/**
+ * The lookup under docker compose: whether the person's secret file is in the person secrets
+ * directory (`lgtmoose__person__<user id>__<provider id>`, or `lgtmoose__person__<user id>` for
+ * the deprecated Claude-only name) and isn't empty. Removing deletes the file at once, so there is
+ * no tombstone to look for. A file the runner can't read still counts: the broker reports it
+ * (`personal credential problem`) when it leases it.
+ */
+export function composeAuthorCredentials(personDir: string): AuthorCredentialLookup {
+  const has = async (name: string): Promise<boolean> => {
+    try {
+      const info = await stat(secretFile(personDir, name));
+      return info.isFile() && info.size > 0;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  };
+  return {
+    async stored(userId, providerIds) {
+      const found = await Promise.all(
+        providerIds.map(async (id) => {
+          for (const name of personSecretNames(userId, id)) {
+            if (await has(name)) return true;
+          }
+          return false;
+        }),
+      );
+      return providerIds.filter((_, i) => found[i] === true);
+    },
+  };
+}
+
+/**
+ * Who opened the PR, as `chainFor` takes it, without what they stored: a person by numeric GitHub
+ * user ID when the PR comes from the base repository, else a bot or a fork. A PR whose head
+ * repository is gone, or GitHub didn't say, counts as a fork; an author GitHub gave no user ID or
+ * type for (a deleted account) as a bot. Nobody can store a credential for either.
+ */
+export function pullAuthorKind(
+  pr: Pick<PullRequest, "authorId" | "authorType" | "fromFork">,
+): { kind: "person"; userId: number } | { kind: "bot" } | { kind: "fork" } {
+  if (pr.authorType === "bot") return { kind: "bot" };
+  if (pr.fromFork !== false) return { kind: "fork" };
+  if (
+    pr.authorType !== "human" ||
+    pr.authorId === undefined ||
+    !Number.isSafeInteger(pr.authorId) ||
+    pr.authorId <= 0
+  ) {
+    return { kind: "bot" };
+  }
+  return { kind: "person", userId: pr.authorId };
+}
+
+/**
+ * The PR's author with what they have stored, for `chainFor`, or `unknown` when the lookup
+ * failed: the caller then goes on as before the gate (the broker finds out what's stored), and
+ * posts no notice it can't be sure of.
+ */
+export async function lookUpAuthor(
+  lookup: AuthorCredentialLookup,
+  pr: Pick<PullRequest, "authorId" | "authorType" | "fromFork">,
+  personalIds: readonly string[],
+  log: (message: string, fields?: Record<string, unknown>) => void,
+): Promise<PullAuthor | { kind: "unknown"; userId: number }> {
+  const author = pullAuthorKind(pr);
+  if (author.kind !== "person") return author;
+  try {
+    return { ...author, stored: await lookup.stored(author.userId, personalIds) };
+  } catch (error) {
+    log("author credentials not looked up: going on as if unknown", {
+      personalUserId: author.userId,
+      error: error instanceof Error ? error.name || error.message : String(error),
+    });
+    return { kind: "unknown", userId: author.userId };
+  }
+}

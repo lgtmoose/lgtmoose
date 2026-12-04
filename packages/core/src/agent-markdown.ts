@@ -98,9 +98,18 @@ export function outcomeLabel(decision: RunOutcome, shadow: boolean): string {
 
 /**
  * Why a run never reviewed because its gate said no (NIC-1221), with the status `turned_away`:
- * it waits for a trigger, its event doesn't start reviews, it waits for CI, or a spend cap.
+ * it waits for a trigger, its event doesn't start reviews, it waits for CI, a spend cap, its
+ * author hasn't stored a personal credential (the access gate), or it's a bot's or a fork's PR,
+ * which the access gate skips.
  */
-export const TURNED_AWAY_REASONS = ["trigger", "not_a_trigger", "checks", "spend_cap"] as const;
+export const TURNED_AWAY_REASONS = [
+  "trigger",
+  "not_a_trigger",
+  "checks",
+  "spend_cap",
+  "credentials_required",
+  "bot_or_fork",
+] as const;
 export type TurnedAwayReason = (typeof TURNED_AWAY_REASONS)[number];
 
 const TURNED_AWAY_WORDS: Record<TurnedAwayReason, string> = {
@@ -108,6 +117,8 @@ const TURNED_AWAY_WORDS: Record<TurnedAwayReason, string> = {
   not_a_trigger: "not a review trigger",
   checks: "waiting for CI",
   spend_cap: "spend cap",
+  credentials_required: "waiting on credentials",
+  bot_or_fork: "a bot's or a fork's PR",
 };
 
 const isTurnedAwayReason = (value: string | undefined): value is TurnedAwayReason =>

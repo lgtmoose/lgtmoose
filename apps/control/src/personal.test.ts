@@ -176,6 +176,13 @@ describe("personForBatch (NIC-1230)", () => {
     }
   });
 
+  it("runs anyone's reply judgement or explain on the author's chain with personal providers", () => {
+    for (const kind of ["judge", "explain"] as const) {
+      expect(personForBatch(person, "Dev", kind, "reviewer", true)).toEqual(person);
+      expect(personForBatch(person, "Dev", kind, undefined, true)).toEqual(person);
+    }
+  });
+
   it("names nobody without an eligible author", () => {
     expect(personForBatch(undefined, "Dev", "review")).toBeUndefined();
   });

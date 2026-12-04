@@ -72,6 +72,9 @@ async function main(): Promise<void> {
     tickets: readTicketSettings(process.env),
     budgets: readBudgets(process.env),
     commandAliases: readCommandAliases(process.env),
+    ...(process.env.LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER?.trim()
+      ? { dashboardOriginParameter: process.env.LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER.trim() }
+      : {}),
     ...maxPending(),
   });
   const ecs = new ECSClient({});

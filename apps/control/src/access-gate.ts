@@ -1,0 +1,218 @@
+import {
+  LEGACY_PERSONAL_PROVIDER_ID,
+  chainFor,
+  personalProviders,
+  type AccessConfig,
+  type ChainDecision,
+  type ProviderConfig,
+  type RepoConfig,
+} from "@lgtmoose/config";
+import type { CheckConclusion } from "@lgtmoose/core";
+import type { BatchAttempt, PullRequest } from "@lgtmoose/pipeline";
+import { lookUpAuthor, type AuthorCredentialLookup } from "./author-credentials.js";
+import type { ControlDeps } from "./ports.js";
+import type { RunManifest } from "./prepare.js";
+
+/**
+ * The access gate: with personal providers (`credentials: "personal"`), a PR whose author hasn't
+ * stored a credential for any of them isn't reviewed (`access.whenMissing: "block"`), and the PR
+ * says so, in a check run and one comment (`credentialsNotice`), edited in place. Bots and forks,
+ * which can't store one, are skipped quietly (`access.bots: "skip"`). The prepare step decides
+ * this before it clones or reserves any spend.
+ */
+
+/** What the control task knows of the deploy config for the gate (`LGTMOOSE_ACCESS`). */
+export interface AccessSettings {
+  /** `chainFor`'s input: the providers (personal and shared), the access block, the legacy flag. */
+  config: AccessConfig;
+}
+
+/** The hidden marker the one credentials comment on a PR carries, to find and edit it. */
+export const CREDENTIALS_NOTICE_MARKER = "lgtmoose:credentials-required";
+
+/** The check run on a PR whose author has no credential stored. */
+export const CREDENTIALS_CHECK_TITLE = "Add your credentials to get a review";
+
+/**
+ * Whether the deployment uses only the deprecated `personalCredentials: { claude: true }`, not
+ * providers marked personal: it keeps today's behaviour (no lookup, no gate, no notice).
+ */
+export function legacyOnly(config: AccessSettings["config"]): boolean {
+  const personal = personalProviders(config);
+  return personal.length === 1 && personal[0]?.id === LEGACY_PERSONAL_PROVIDER_ID;
+}
+
+/**
+ * The gate's decision for a PR, with whose credentials it runs on:
+ *
+ * - No personal provider: `chainFor`'s shared-only review, nothing looked up.
+ * - The deprecated `personalCredentials.claude`: today's behaviour. Nothing is looked up, the
+ *   author (a person, from the base repository) is named for their token, and no notice is
+ *   posted, so a deployment that hasn't moved to personal providers sees no change.
+ * - Personal providers: the author's stored credentials, by `DescribeSecret` (`lookup`). When
+ *   that fails, the run goes on as if everything were stored (the broker finds out what is), and
+ *   no notice is posted: a wrong "add your credentials" is worse than none.
+ */
+export async function accessDecision(
+  settings: AccessSettings | undefined,
+  lookup: AuthorCredentialLookup | undefined,
+  pr: Pick<PullRequest, "authorId" | "authorType" | "fromFork">,
+  log: (message: string, fields?: Record<string, unknown>) => void,
+): Promise<{ decision: ChainDecision; userId?: number; legacy: boolean; unknown?: true }> {
+  const config: AccessConfig = settings?.config ?? {
+    providers: [],
+    personalCredentials: { claude: false, concurrency: 2 },
+  };
+  const personal = personalProviders(config);
+  const ids = personal.map((provider) => provider.id);
+  const legacy = personal.length > 0 && legacyOnly(config);
+  if (personal.length === 0) {
+    return { decision: chainFor(config, { kind: "bot" }), legacy: false };
+  }
+  const known =
+    legacy || lookup === undefined
+      ? await lookUpAuthor({ stored: async () => ids }, pr, ids, log)
+      : await lookUpAuthor(lookup, pr, ids, log);
+  if (known.kind === "unknown") {
+    const decision = chainFor(config, { kind: "person", userId: known.userId, stored: ids });
+    return { decision, userId: known.userId, legacy, unknown: true };
+  }
+  const decision = chainFor(config, known);
+  const userId = known.kind === "person" ? known.userId : undefined;
+  // Legacy: no notice (see above).
+  const quiet = legacy && decision.kind === "review" ? { ...decision, notice: false } : decision;
+  return { decision: quiet, ...(userId === undefined ? {} : { userId }), legacy };
+}
+
+/** A person's name for what a personal provider accepts, by harness and auth method. */
+export function authMethodName(harness: string, method: string): string {
+  const anthropic = harness === "claude-code" || harness === "agent-sdk";
+  if (anthropic && method === "oauth-token") return "Claude plan token";
+  if (anthropic && method === "api-key") return "Anthropic API key";
+  if (harness === "codex" && method === "chatgpt-login") return "ChatGPT sign-in";
+  if (harness === "codex" && method === "access-token") return "ChatGPT access token";
+  if (harness === "codex" && method === "api-key") return "OpenAI API key";
+  if (harness === "grok-build" && method === "api-key") return "Grok Build API key";
+  if (harness === "cursor-agent" && method === "api-key") return "Cursor API key";
+  return `${harness} ${method}`;
+}
+
+function accepts(provider: ProviderConfig): string {
+  const names = provider.authMethods.map((method) => authMethodName(provider.harness, method));
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
+}
+
+/** How the notice names the review command: the App's handle, or the command alone. */
+function reviewCommand(handle: string | undefined): string {
+  return handle === undefined ? "the App's `review` command" : `\`@${handle} review\``;
+}
+
+/**
+ * The one comment a PR whose author has no credential gets (`whenMissing: "block"`), or, with
+ * `notify`, the same notice on a PR reviewed on the shared providers. Rendered from the config's
+ * personal providers. The marker is added by the poster.
+ */
+export function credentialsNotice(input: {
+  author: string;
+  personal: readonly ProviderConfig[];
+  handle: string | undefined;
+  /** The dashboard's origin, when it's deployed. */
+  dashboardUrl: string | undefined;
+  /** `notify`: this PR was reviewed on the shared providers all the same. */
+  reviewedOnShared: boolean;
+}): string {
+  const who = `@${input.author}`;
+  const lead = input.reviewedOnShared
+    ? `**LGTMoose reviewed this pull request on the deployment's shared credentials, for now.** This deployment is moving to review each person's PRs on their own credentials, and ${who} hasn't added any.`
+    : `**LGTMoose hasn't reviewed this pull request yet.** This deployment reviews each person's PRs on their own credentials, and ${who} hasn't added any.`;
+  const contributors =
+    input.dashboardUrl === undefined
+      ? undefined
+      : `[Contributors page](${input.dashboardUrl.replace(/\/+$/, "")}/#/contributors)`;
+  const rows = input.personal.map((provider) => {
+    const cli = `\`pnpm lgtmoose auth ${provider.harness} --mine --id ${provider.id}\``;
+    const add = contributors === undefined ? cli : `${contributors}, or ${cli}`;
+    return `| \`${provider.id}\` | ${accepts(provider)} | ${add} |`;
+  });
+  return [
+    lead,
+    "",
+    `Add one of these, then push or comment ${reviewCommand(input.handle)}:`,
+    "",
+    "| Provider | Accepts | Add it |",
+    "| --- | --- | --- |",
+    ...rows,
+    "",
+    "Your credential is used only for PRs you open, never for anyone else's.",
+  ].join("\n");
+}
+
+/** What the notice says once a run reviewed the PR on its author's own credential. */
+export function credentialsAddedNotice(author: string, providerIds: readonly string[]): string {
+  const on =
+    providerIds.length === 0
+      ? "own credentials"
+      : `own credentials (${providerIds.map((id) => `\`${id}\``).join(", ")})`;
+  return `**Credentials added.** LGTMoose reviewed this pull request on @${author}'s ${on}.`;
+}
+
+/** The check run a PR whose author has no credential gets, by the repo's `gate.check_run`. */
+export function credentialsCheckRun(
+  gate: RepoConfig["gate"],
+  author: string,
+  handle: string | undefined,
+): { conclusion: CheckConclusion; title: string; summary: string } | undefined {
+  if (gate.check_run === "off") return undefined;
+  return {
+    // As a waiting PR's: a required check mustn't pass on code nobody reviewed.
+    conclusion: gate.check_run === "required" ? "action_required" : "neutral",
+    title: CREDENTIALS_CHECK_TITLE,
+    summary: `This deployment reviews each person's pull requests on their own credentials, and @${author} hasn't added any. The comment on this pull request says how to add one. Then push, or comment ${reviewCommand(handle)}.`,
+  };
+}
+
+/**
+ * Once a run reviewed the PR on its author's own credentials, its credentials notice, if the PR
+ * has one, says so, and which provider (`credentialsAddedNotice`). Never creates one. Logged,
+ * never thrown: the review stands either way.
+ */
+export async function noteCredentialsAdded(
+  deps: Pick<ControlDeps, "github" | "log">,
+  runId: string,
+  manifest: Pick<RunManifest, "installationId" | "review" | "credentialsNotice">,
+  attempts: readonly BatchAttempt[],
+): Promise<void> {
+  const notice = manifest.credentialsNotice;
+  if (notice === undefined) return;
+  const reviewed = attempts.filter(
+    (attempt) => attempt.credential.kind === "person" && attempt.outcome === "reviewed",
+  );
+  if (reviewed.length === 0) return;
+  // Which personal provider each ran on, when the attempt says.
+  const providers = [
+    ...new Set(
+      reviewed.flatMap((attempt) => {
+        const id = (attempt.credential as { providerId?: unknown }).providerId;
+        return typeof id === "string" ? [id] : [];
+      }),
+    ),
+  ].sort();
+  const { target } = manifest.review;
+  const pull = { owner: target.owner, repo: target.repo, pull: target.number };
+  try {
+    const github = await deps.github(manifest.installationId);
+    const poster = github.poster(runId, pull);
+    const done = await poster.editMarkedComment(
+      pull,
+      CREDENTIALS_NOTICE_MARKER,
+      credentialsAddedNotice(notice.author, providers),
+    );
+    if (done === "edited") deps.log("credentials notice updated: reviewed on theirs", { runId });
+  } catch (error) {
+    deps.log("credentials notice not updated", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}

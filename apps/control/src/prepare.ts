@@ -3,7 +3,9 @@ import {
   effectiveCaps,
   parseRepoConfigYaml,
   personCooldownKey,
+  personalProviders,
   tierPrices,
+  type RepoConfig,
   type Tier,
 } from "@lgtmoose/config";
 import {
@@ -29,6 +31,13 @@ import {
   TICKET_CHECKER_TIER,
   buildReplyJudgePrompt,
 } from "@lgtmoose/roles";
+import {
+  CREDENTIALS_NOTICE_MARKER,
+  accessDecision,
+  credentialsCheckRun,
+  credentialsNotice,
+  type AccessSettings,
+} from "./access-gate.js";
 import { EXPLAIN_TIMEOUT_MS, explainJobs, type ExplainJob } from "./explain.js";
 import {
   RECHECK_TIMEOUT_MS,
@@ -74,9 +83,22 @@ export interface PrepareSettings {
   maxExplanations?: number;
   /**
    * PR authors' own Claude tokens are on (`personalCredentials.claude`, NIC-1230): the output
-   * names an eligible author (`personalCredentialFor`). Left out: off.
+   * names an eligible author (`personalCredentialFor`). Left out: off. `access` takes its place
+   * when the deployment has providers marked personal.
    */
   personalClaude?: boolean;
+  /**
+   * The providers and the access block (`LGTMOOSE_ACCESS`), when any provider is personal: the
+   * access gate (`accessDecision`). Left out: no gate, and `personalClaude` as before.
+   */
+  access?: AccessSettings;
+}
+
+/** The access settings in force: `access`, or the deprecated `personalClaude` as one. */
+function accessSettings(settings: PrepareSettings): AccessSettings | undefined {
+  if (settings.access !== undefined) return settings.access;
+  if (settings.personalClaude !== true) return undefined;
+  return { config: { providers: [], personalCredentials: { claude: true, concurrency: 2 } } };
 }
 
 /**
@@ -186,6 +208,12 @@ export interface RunManifest {
   /** Notes for the summary about how the run started, such as that it didn’t wait for CI. */
   notices?: string[];
   /**
+   * The run's batches run on its author's own credentials (the access gate): when one reviewed
+   * there, the post step edits the PR's credentials notice, if it has one, to say so. Left out
+   * with the deprecated `personalCredentials.claude`, which posts no notice.
+   */
+  credentialsNotice?: { author: string };
+  /**
    * A run for replies or `explain` while the PR's code waits for a review trigger (NIC-1077): it
    * has judge and explainer batches only, and its post step writes their replies and nothing
    * else. No review, check run, summary or label, and the PR's last reviewed head stays put.
@@ -245,19 +273,23 @@ export interface PrepareOutput {
 export type PersonalBatchKind = "review" | "recheck" | "ticket" | "judge" | "explain";
 
 /**
- * Whether a batch runs on the PR author's own token (NIC-1230): the review, the recheck and the
- * ticket checks do, as the author's own PR's work. A reply judgement or an explain does only when
- * the author asked for it (`triggeredBy`, a login), so someone else's request never spends the
- * author's plan; theirs use the provider chain.
+ * Whether a batch runs on the PR author's own credentials (NIC-1230): the review, the recheck
+ * and the ticket checks do, as the author's own PR's work. With providers marked personal
+ * (`everyone`), so does every reply judgement and explain on the PR, whoever asked: the PR is
+ * reviewed on its author's credentials or not at all, and there may be no shared provider to
+ * answer on. With the deprecated `personalCredentials.claude`, one does only when the author asked
+ * for it (`triggeredBy`, a login), so someone else's request never spends the author's plan;
+ * theirs use the provider chain.
  */
 export function personForBatch(
   person: { userId: number } | undefined,
   author: string,
   kind: PersonalBatchKind,
   triggeredBy?: string,
+  everyone = false,
 ): { userId: number } | undefined {
   if (person === undefined) return undefined;
-  if (kind === "judge" || kind === "explain") {
+  if (!everyone && (kind === "judge" || kind === "explain")) {
     return triggeredBy !== undefined && triggeredBy.toLowerCase() === author.toLowerCase()
       ? person
       : undefined;
@@ -576,6 +608,101 @@ export async function commandHandle(
 }
 
 /**
+ * The access gate (`accessDecision`), once the run's trigger let it through, before the spend
+ * caps and the clone:
+ *
+ * - `missing` (`access.whenMissing: "block"`): the run is turned away (`credentials_required`),
+ *   the head gets the check run `credentialsCheckRun` makes, and the PR the one credentials
+ *   comment, created once and edited in place after.
+ * - `skip` (a bot or a fork, `access.bots: "skip"`): turned away (`bot_or_fork`), nothing posted.
+ * - `review` with `notice` (`whenMissing: "notify"`): the same comment, and the run goes on.
+ *
+ * Returns whose credentials the batches run on: `person` names the author when their personal
+ * providers come first.
+ */
+async function gateOnCredentials(
+  deps: ControlDeps,
+  github: RunGitHub,
+  target: ReturnType<typeof jobTarget>,
+  pr: PullRequest,
+  runId: string,
+  settings: PrepareSettings,
+  repoGate: RepoConfig["gate"],
+): Promise<
+  | { turnedAway: true }
+  | { turnedAway: false; person: { userId: number } | undefined; legacy: boolean }
+> {
+  const access = accessSettings(settings);
+  const { decision, userId, legacy, unknown } = await accessDecision(
+    access,
+    deps.authorCredentials,
+    pr,
+    (message, fields) => deps.log(message, { runId, ...fields }),
+  );
+  const pull = { owner: target.owner, repo: target.repo, pull: target.number };
+  const notice = async (reviewedOnShared: boolean) => {
+    if (access === undefined) return;
+    const body = credentialsNotice({
+      author: pr.author,
+      personal: personalProviders(access.config),
+      handle: await commandHandle(deps, github),
+      dashboardUrl: await dashboardOrigin(deps, runId),
+      reviewedOnShared,
+    });
+    // Found by its marker and edited, so a PR has one, however many pushes it gets.
+    await github
+      .poster(runId, pull)
+      .upsertSummaryComment(pull, body, undefined, CREDENTIALS_NOTICE_MARKER);
+  };
+  if (decision.kind === "skip") {
+    await deps.runs.turnAwayRun(runId, "bot_or_fork");
+    deps.log("not reviewed: a bot's or a fork's PR", { runId });
+    return { turnedAway: true };
+  }
+  if (decision.kind === "missing") {
+    await deps.runs.turnAwayRun(runId, "credentials_required");
+    deps.log("not reviewed: the author has no credential stored", {
+      runId,
+      ...(userId === undefined ? {} : { personalUserId: userId }),
+    });
+    const check = credentialsCheckRun(repoGate, pr.author, await commandHandle(deps, github));
+    if (check !== undefined) {
+      await github.poster(runId, pull).completeCheckRun(pull, {
+        headSha: pr.headSha,
+        ...check,
+        annotations: [],
+        // A retry finds the run an earlier attempt created, instead of adding another.
+        externalId: runId,
+      });
+    }
+    await notice(false);
+    return { turnedAway: true };
+  }
+  if (decision.notice && unknown !== true) {
+    deps.log("the author has no credential stored: reviewed on the shared providers", {
+      runId,
+      ...(userId === undefined ? {} : { personalUserId: userId }),
+    });
+    await notice(true);
+  }
+  const person = decision.personal.length > 0 && userId !== undefined ? { userId } : undefined;
+  return { turnedAway: false, person, legacy };
+}
+
+/** The dashboard's origin, for the notice's link; undefined without one or when it can't be read. */
+async function dashboardOrigin(deps: ControlDeps, runId: string): Promise<string | undefined> {
+  try {
+    return await deps.dashboardUrl?.();
+  } catch (error) {
+    deps.log("dashboard URL not read: the notice has no link", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  }
+}
+
+/**
  * What this run does, by the repo's `review` config at the base (`reviewGate`, NIC-1077), read
  * before anything is cloned:
  *
@@ -597,12 +724,20 @@ async function triggered(
   pr: PullRequest,
   runId: string,
   reviewedBefore: boolean,
-): Promise<{ mode: "review" | "conversation" | "skip"; notices?: string[] }> {
+): Promise<{
+  mode: "review" | "conversation" | "skip";
+  notices?: string[];
+  /** The repo's `gate` at the base, for the access gate's check run. */
+  gate: RepoConfig["gate"];
+}> {
   let job = queued;
-  if (github.reader.fileAt === undefined) return { mode: "review" };
+  if (github.reader.fileAt === undefined) {
+    return { mode: "review", gate: parseRepoConfigYaml(undefined).gate };
+  }
   const config = parseRepoConfigYaml(
     await github.reader.fileAt(target, pr.baseSha, ".lgtmoose.yaml"),
   );
+  const { gate: repoGate } = config;
   const conversation = job.requested === "replies" || job.requested === "explain";
   const pull = { owner: target.owner, repo: target.repo, pull: target.number };
   // A finished check is about the head, not a PR event: on a PR that isn't open, is a draft or
@@ -614,7 +749,7 @@ async function triggered(
     // Turned away, not superseded: nothing newer stopped it (NIC-1221).
     await deps.runs.turnAwayRun(runId, "not_a_trigger");
     deps.log("not triggered", { runId, reason: "the PR isn't one to review" });
-    return { mode: "skip" };
+    return { mode: "skip", gate: repoGate };
   }
   // A review someone asked for starts the automatic-review count over, including when it then
   // waits for CI. The head is remembered so the run CI releases can be left out of the count
@@ -677,7 +812,9 @@ async function triggered(
         });
       }
     }
-    return ci?.notice === undefined ? { mode: "review" } : { mode: "review", notices: [ci.notice] };
+    return ci?.notice === undefined
+      ? { mode: "review", gate: repoGate }
+      : { mode: "review", notices: [ci.notice], gate: repoGate };
   }
   // A run that took over one for replies or `explain` (NIC-1204) answers in its place when it
   // can't review: as a conversation-only run, which reviews no code and moves nothing.
@@ -694,10 +831,10 @@ async function triggered(
   if (gate.review) {
     // Waits for CI: `waitForChecks` posted its check run when it had something new to say.
     deps.log("not triggered", { runId, reason: "waiting for CI", conversation });
-    return { mode: waitMode };
+    return { mode: waitMode, gate: repoGate };
   }
   deps.log("not triggered", { runId, reason: gate.reason, waiting: gate.waiting, conversation });
-  if (!gate.waiting) return { mode: waitMode };
+  if (!gate.waiting) return { mode: waitMode, gate: repoGate };
   const check = waitingCheckRun(
     config.review,
     config.gate,
@@ -714,7 +851,7 @@ async function triggered(
       externalId: runId,
     });
   }
-  return { mode: waitMode };
+  return { mode: waitMode, gate: repoGate };
 }
 
 /** Permissions that let a person's review command start a review without waiting for CI. */
@@ -851,17 +988,18 @@ export async function prepare(
   }
 
   const lastReviewed = run.lastReviewedSha;
-  const { mode, notices } = await triggered(
-    deps,
-    github,
-    job,
-    target,
-    pr,
-    run.runId,
-    lastReviewed !== undefined,
-  );
+  const {
+    mode,
+    notices,
+    gate: repoGate,
+  } = await triggered(deps, github, job, target, pr, run.runId, lastReviewed !== undefined);
   if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
   const conversationOnly = mode === "conversation";
+
+  // The access gate, for a run its trigger let through: before the spend caps and the clone, so
+  // a PR whose author stored no credential costs nothing.
+  const access = await gateOnCredentials(deps, github, target, pr, run.runId, settings, repoGate);
+  if (access.turnedAway) return { runId: run.runId, superseded: true, batches: [] };
 
   // Spend caps (NIC-1079), for a run the trigger gate let through: a run it skipped reserves
   // nothing. A person's review command lifts the PR's own caps, when GitHub says they have write
@@ -904,11 +1042,11 @@ export async function prepare(
   }
 
   const keys = runKeys(run.runId);
-  const person = await notCoolingDown(
-    deps,
-    run.runId,
-    personalCredentialFor(pr, settings.personalClaude === true),
-  );
+  // The deprecated personal Claude token sits out a cooldown on the provider chain; a personal
+  // provider's credential has no chain to sit out on, so its batches are named whatever it is.
+  const person = access.legacy
+    ? await notCoolingDown(deps, run.runId, access.person)
+    : access.person;
   // A full review someone asked for leaves earlier reviews out: every file is reviewed again,
   // as on a first review. Duplicates of what earlier reviews posted are still dropped. A
   // conversation-only run reviews nothing, so it picks up no earlier run's batches.
@@ -1252,7 +1390,7 @@ export async function prepare(
 
     const batches: PrepareOutput["batches"] = [];
     const withPerson = (index: number, kind: PersonalBatchKind, triggeredBy?: string) => {
-      const who = personForBatch(person, pr.author, kind, triggeredBy);
+      const who = personForBatch(person, pr.author, kind, triggeredBy, !access.legacy);
       return who === undefined ? { index } : { index, person: who };
     };
     for (const batch of prepared.jobs) {
@@ -1361,6 +1499,9 @@ export async function prepare(
           }),
       ...(conversationOnly ? { conversationOnly: true as const } : {}),
       ...(notices === undefined ? {} : { notices }),
+      ...(person === undefined || access.legacy
+        ? {}
+        : { credentialsNotice: { author: pr.author } }),
     };
     await deps.store.putText(keys.prepared, JSON.stringify(manifest));
     await deps.runs.setPlan(run.runId, {

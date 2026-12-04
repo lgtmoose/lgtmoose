@@ -1,0 +1,496 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { parseDeployConfig, type AccessConfig } from "@lgtmoose/config";
+import { cloneAtSha } from "@lgtmoose/git";
+import { runKeys, type PullReader, type PullRequest } from "@lgtmoose/pipeline";
+import type { CheckRunInput, Poster } from "@lgtmoose/poster";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  CREDENTIALS_CHECK_TITLE,
+  CREDENTIALS_NOTICE_MARKER,
+  noteCredentialsAdded,
+} from "./access-gate.js";
+import type { AuthorCredentialLookup } from "./author-credentials.js";
+import { tarArchive } from "./aws.js";
+import type { WorkflowJob } from "./job.js";
+import type { ControlDeps, FindingRecord, FindingStore, RunStore } from "./ports.js";
+import { prepare, type PrepareSettings } from "./prepare.js";
+import type { PendingReply, ReplyStore } from "./replies.js";
+import type { SpendStore } from "./spend.js";
+
+const exec = promisify(execFile);
+const HOOK_TIMEOUT = 30_000;
+const EXECUTION = "arn:aws:states:eu-west-1:123456789012:execution:review:abc";
+const AUTHOR_ID = 583231;
+/** The n-th run's ID, from 1. */
+const runId = (n: number) => `0b6f6d8e-3c1a-4c3e-9a51-${String(n).padStart(12, "0")}`;
+
+let root: string;
+let work: string;
+let remote: string;
+let baseSha: string;
+let headSha: string;
+
+async function git(cwd: string, ...args: string[]): Promise<string> {
+  const { stdout } = await exec("git", ["-C", cwd, ...args], { encoding: "utf8" });
+  return stdout.trim();
+}
+
+async function commit(files: Record<string, string>, message: string): Promise<string> {
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(work, path)), { recursive: true });
+    await writeFile(join(work, path), text);
+  }
+  await git(work, "add", "--all");
+  await git(work, "commit", "--quiet", "-m", message);
+  await git(work, "push", "--quiet", "--force", "--all", "origin");
+  return git(work, "rev-parse", "HEAD");
+}
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "lgtmoose-prepare-"));
+  work = join(root, "work");
+  remote = join(root, "remote.git");
+  await exec("git", ["init", "--quiet", "--bare", "--initial-branch=main", remote]);
+  for (const key of ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"]) {
+    await git(remote, "config", key, "true");
+  }
+  await exec("git", ["init", "--quiet", "--initial-branch=main", work]);
+  for (const [key, value] of [
+    ["user.name", "Fixture"],
+    ["user.email", "fixture@example.com"],
+    ["commit.gpgsign", "false"],
+  ] as const) {
+    await git(work, "config", key, value);
+  }
+  await git(work, "remote", "add", "origin", remote);
+  baseSha = await commit({ "src/total.ts": "export const total = 1;\n" }, "base");
+  await git(work, "checkout", "--quiet", "-b", "feature");
+  headSha = await commit({ "src/total.ts": "export const total = 2;\n" }, "head");
+}, HOOK_TIMEOUT);
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+const claude = {
+  id: "claude",
+  harness: "claude-code",
+  credentials: "personal",
+  auth: ["oauth-token", "api-key"],
+} as const;
+const codex = {
+  id: "codex",
+  harness: "codex",
+  credentials: "personal",
+  auth: ["chatgpt-login", "api-key"],
+} as const;
+const bedrock = { id: "bedrock", harness: "claude-code", auth: "bedrock" } as const;
+
+function accessConfig(input: object): AccessConfig {
+  return parseDeployConfig({ allowedOrgs: ["lgtmoose"], ...input });
+}
+
+const PERSONAL = accessConfig({ providers: [claude, codex, bedrock] });
+
+function job(overrides: Partial<WorkflowJob> = {}): WorkflowJob {
+  return {
+    installationId: 7,
+    repo: "acme/app",
+    prNumber: 12,
+    kind: "pr_updated",
+    ...overrides,
+  } as WorkflowJob;
+}
+
+interface Comment {
+  id: number;
+  body: string;
+}
+
+interface Setup {
+  /** The PR's author, as GitHub says. */
+  pr?: Partial<PullRequest>;
+  /** What the author has stored, or a lookup that fails. */
+  stored?: string[] | "fails";
+  /** Replies waiting for the reply judge. */
+  replies?: PendingReply[];
+  findings?: FindingRecord[];
+}
+
+function harness(setup: Setup = {}) {
+  const objects = new Map<string, string>();
+  const logs: { message: string; fields?: Record<string, unknown> }[] = [];
+  const turnedAway: string[] = [];
+  const checkRuns: CheckRunInput[] = [];
+  /** The PR's comments "on GitHub", by ID. */
+  const comments = new Map<number, Comment>();
+  const commentWrites: { id: number; created: boolean }[] = [];
+  const clones = { count: 0 };
+  const spendCalls: string[] = [];
+  const lookups: { userId: number; ids: readonly string[] }[] = [];
+  let nextComment = 100;
+  let runs = 0;
+
+  const pull: PullRequest = {
+    title: "Fix totals",
+    body: "",
+    author: "dev",
+    authorId: AUTHOR_ID,
+    authorType: "human",
+    fromFork: false,
+    headSha,
+    headRef: "feature",
+    baseSha,
+    baseRef: "main",
+    state: "open",
+    ...setup.pr,
+  };
+  const reader: PullReader = {
+    pull: async () => ({ ...pull, headSha }),
+    comments: async () => [],
+  };
+  const tag = `<!-- ${CREDENTIALS_NOTICE_MARKER} -->`;
+  const poster = {
+    async completeCheckRun(_pull: unknown, input: CheckRunInput) {
+      checkRuns.push(input);
+      return 1;
+    },
+    async upsertSummaryComment(_pull: unknown, body: string, id?: number, marker?: string) {
+      const full = marker === undefined ? body : `${body}\n\n<!-- ${marker} -->`;
+      const found =
+        id ?? [...comments.values()].find((c) => marker !== undefined && c.body.includes(tag))?.id;
+      if (found !== undefined) {
+        comments.set(found, { id: found, body: full });
+        commentWrites.push({ id: found, created: false });
+        return { id: found, created: false };
+      }
+      const created = nextComment++;
+      comments.set(created, { id: created, body: full });
+      commentWrites.push({ id: created, created: true });
+      return { id: created, created: true };
+    },
+    async editMarkedComment(_pull: unknown, _marker: string, body: string) {
+      const found = [...comments.values()].find((c) => c.body.includes(tag));
+      if (found === undefined) return "none" as const;
+      comments.set(found.id, { id: found.id, body: `${body}\n\n${tag}` });
+      return "edited" as const;
+    },
+  } as unknown as Poster;
+
+  const runStore = {
+    async startRun() {
+      runs += 1;
+      return {
+        runId: runId(runs),
+        pullRequestId: "pr-1",
+        summaryCommentId: undefined,
+        lastReviewedSha: undefined,
+        statusLabel: undefined,
+        lastReviewEvent: undefined,
+        lastReviewId: undefined,
+        headSha,
+        executionArn: EXECUTION,
+      };
+    },
+    async supersedeRun() {},
+    async turnAwayRun(_runId: string, reason: string) {
+      turnedAway.push(reason);
+    },
+    async unpostedRuns() {
+      return [];
+    },
+    async reviewedFiles() {
+      return [];
+    },
+    async setPlan() {},
+  } as unknown as RunStore;
+  const findingStore = {
+    async trackedFindings() {
+      return setup.findings ?? [];
+    },
+  } as unknown as FindingStore;
+  const replies: ReplyStore | undefined =
+    setup.replies === undefined
+      ? undefined
+      : {
+          add: async () => true,
+          take: async (_id, _limit, what) => (what === "explain" ? [] : (setup.replies ?? [])),
+          finish: async () => undefined,
+          failed: async () => undefined,
+        };
+  const lookup: AuthorCredentialLookup = {
+    async stored(userId, ids) {
+      lookups.push({ userId, ids });
+      if (setup.stored === "fails") {
+        throw Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException" });
+      }
+      const stored = setup.stored ?? [];
+      return ids.filter((id) => stored.includes(id));
+    },
+  };
+  // Every spend call is a reservation or a read: none may happen on a turned-away run.
+  const spendStore = new Proxy(
+    {},
+    {
+      get: (_target, name) => async () => {
+        spendCalls.push(String(name));
+        throw new Error("no spend in this test");
+      },
+    },
+  ) as SpendStore;
+
+  const deps: ControlDeps = {
+    store: {
+      putText: async (key, body) => void objects.set(key, body),
+      putFile: async () => undefined,
+      getText: async (key) => objects.get(key),
+      createText: async () => undefined,
+      replaceText: async () => undefined,
+      getTagged: async () => undefined,
+      deleteIfMatch: async () => undefined,
+    },
+    runs: runStore,
+    findings: findingStore,
+    tokens: { succeed: async () => undefined, fail: async () => undefined },
+    async github() {
+      return {
+        reader,
+        slug: async () => "moose-bot",
+        threads: { reviewThreads: async () => [] },
+        token: async () => "",
+        poster: () => poster,
+      };
+    },
+    async clone(options) {
+      clones.count += 1;
+      return cloneAtSha(options);
+    },
+    cloneUrl: () => pathToFileURL(remote).href,
+    async workDir() {
+      const dir = await mkdtemp(join(root, "task-"));
+      return { dir, remove: () => rm(dir, { recursive: true, force: true }) };
+    },
+    archive: tarArchive,
+    log: (message, fields) => {
+      logs.push({ message, ...(fields === undefined ? {} : { fields }) });
+    },
+    authorCredentials: lookup,
+    dashboardUrl: async () => "https://dash.example.com/",
+    ...(replies === undefined ? {} : { replies }),
+  };
+  return {
+    deps,
+    objects,
+    logs,
+    turnedAway,
+    checkRuns,
+    comments,
+    commentWrites,
+    clones,
+    spendCalls,
+    lookups,
+    /** With spend caps on, so a reservation would show. */
+    withSpend(): ControlDeps {
+      return { ...deps, spend: { store: spendStore, budgets: {} as never } };
+    },
+  };
+}
+
+const settings = (config: AccessConfig = PERSONAL, extra: Partial<PrepareSettings> = {}) => ({
+  model: "sonnet",
+  batchTimeoutMs: 60_000,
+  access: { config },
+  ...extra,
+});
+
+describe("the access gate in the prepare step", () => {
+  it("turns away an author with nothing stored: one check run and one comment, no clone, no spend", async () => {
+    const h = harness();
+    const output = await prepare(h.withSpend(), job(), EXECUTION, settings());
+    expect(output).toEqual({ runId: runId(1), superseded: true, batches: [] });
+    expect(h.turnedAway).toEqual(["credentials_required"]);
+    expect(h.clones.count).toBe(0);
+    expect(h.spendCalls).toEqual([]);
+    expect(h.lookups).toEqual([{ userId: AUTHOR_ID, ids: ["claude", "codex"] }]);
+    expect(h.checkRuns).toEqual([
+      expect.objectContaining({
+        headSha,
+        conclusion: "action_required",
+        title: CREDENTIALS_CHECK_TITLE,
+        externalId: runId(1),
+      }),
+    ]);
+    expect(h.comments.size).toBe(1);
+    const [comment] = [...h.comments.values()];
+    expect(comment?.body).toContain("**LGTMoose hasn't reviewed this pull request yet.**");
+    expect(comment?.body).toContain("@dev hasn't added any");
+    expect(comment?.body).toContain("then push or comment `@moose-bot review`:");
+    expect(comment?.body).toContain(
+      "| `claude` | Claude plan token or Anthropic API key | [Contributors page](https://dash.example.com/#/contributors), or `pnpm lgtmoose auth claude-code --mine --id claude` |",
+    );
+    expect(comment?.body).toContain("| `codex` | ChatGPT sign-in or OpenAI API key |");
+    expect(comment?.body).not.toContain("bedrock");
+    expect(comment?.body).toContain(
+      "Your credential is used only for PRs you open, never for anyone else's.",
+    );
+    expect(comment?.body).toContain(`<!-- ${CREDENTIALS_NOTICE_MARKER} -->`);
+  });
+
+  it("edits the same comment on the next push", async () => {
+    const h = harness();
+    await prepare(h.deps, job(), EXECUTION, settings());
+    await prepare(h.deps, job(), EXECUTION, settings());
+    expect(h.comments.size).toBe(1);
+    expect(h.commentWrites).toEqual([
+      { id: 100, created: true },
+      { id: 100, created: false },
+    ]);
+    expect(h.turnedAway).toEqual(["credentials_required", "credentials_required"]);
+  });
+
+  it("reviews on the shared providers with whenMissing notify, and posts the notice", async () => {
+    const h = harness();
+    const config = accessConfig({
+      providers: [claude, codex, bedrock],
+      access: { whenMissing: "notify" },
+    });
+    const output = await prepare(h.deps, job(), EXECUTION, settings(config));
+    expect(output.superseded).toBe(false);
+    expect(output.batches.length).toBeGreaterThan(0);
+    expect(output.batches.every((batch) => batch.person === undefined)).toBe(true);
+    expect(h.clones.count).toBe(1);
+    expect(h.turnedAway).toEqual([]);
+    expect(h.checkRuns).toEqual([]);
+    expect([...h.comments.values()].map((c) => c.body)).toEqual([
+      expect.stringContaining("reviewed this pull request on the deployment's shared credentials"),
+    ]);
+  });
+
+  it("skips a bot's or a fork's PR quietly", async () => {
+    for (const pr of [{ authorType: "bot" as const }, { fromFork: true }]) {
+      const h = harness({ pr });
+      const output = await prepare(h.withSpend(), job(), EXECUTION, settings());
+      expect(output.superseded).toBe(true);
+      expect(h.turnedAway).toEqual(["bot_or_fork"]);
+      expect(h.checkRuns).toEqual([]);
+      expect(h.comments.size).toBe(0);
+      expect(h.clones.count).toBe(0);
+      expect(h.spendCalls).toEqual([]);
+      expect(h.lookups).toEqual([]);
+    }
+  });
+
+  it("reviews on the author's credential when they stored one", async () => {
+    const h = harness({ stored: ["codex"] });
+    const output = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(output.superseded).toBe(false);
+    expect(output.batches.length).toBeGreaterThan(0);
+    expect(output.batches.every((batch) => batch.person?.userId === AUTHOR_ID)).toBe(true);
+    expect(h.comments.size).toBe(0);
+    expect(h.checkRuns).toEqual([]);
+  });
+
+  it("falls back to the broker's lookup, with no notice, when the lookup fails", async () => {
+    const h = harness({ stored: "fails" });
+    const output = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(output.superseded).toBe(false);
+    expect(output.batches.every((batch) => batch.person?.userId === AUTHOR_ID)).toBe(true);
+    expect(h.turnedAway).toEqual([]);
+    expect(h.comments.size).toBe(0);
+    expect(h.checkRuns).toEqual([]);
+    expect(h.logs.map((log) => log.message)).toContain(
+      "author credentials not looked up: going on as if unknown",
+    );
+  });
+
+  it("runs someone else's reply on the author's credentials", async () => {
+    const finding: FindingRecord = {
+      id: "f1",
+      fingerprint: "fp",
+      ruleCategory: "correctness",
+      severity: "should_fix",
+      path: "src/total.ts",
+      line: 1,
+      startLine: undefined,
+      side: "RIGHT",
+      title: "Total",
+      body: "It's wrong.",
+      raisedAtSha: headSha,
+      status: "open",
+      githubCommentId: 55,
+      basePath: undefined,
+    };
+    const reply: PendingReply = {
+      id: "r1",
+      findingId: "f1",
+      commentId: 56,
+      author: "reviewer",
+      body: "Fixed?",
+      attempts: 0,
+    };
+    const h = harness({ stored: ["claude"], replies: [reply], findings: [finding] });
+    const output = await prepare(
+      h.deps,
+      job(),
+      EXECUTION,
+      settings(PERSONAL, { maxReplyJudgements: 5 }),
+    );
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as {
+      judgements?: { index: number }[];
+    };
+    const judge = manifest.judgements?.[0]?.index;
+    expect(judge).toBeDefined();
+    expect(output.batches.find((batch) => batch.index === judge)).toEqual({
+      index: judge,
+      person: { userId: AUTHOR_ID },
+    });
+  });
+
+  it("keeps the deprecated personalCredentials.claude as it was: no lookup, no gate, no notice", async () => {
+    const legacy = accessConfig({ providers: [bedrock], personalCredentials: { claude: true } });
+    for (const s of [
+      settings(legacy),
+      { model: "sonnet", batchTimeoutMs: 60_000, personalClaude: true },
+    ]) {
+      const h = harness();
+      const output = await prepare(h.deps, job(), EXECUTION, s);
+      expect(output.superseded).toBe(false);
+      expect(output.batches.every((batch) => batch.person?.userId === AUTHOR_ID)).toBe(true);
+      expect(h.lookups).toEqual([]);
+      expect(h.comments.size).toBe(0);
+      expect(h.checkRuns).toEqual([]);
+    }
+    // A bot's PR is still reviewed, on the providers.
+    const bot = harness({ pr: { authorType: "bot" } });
+    const output = await prepare(bot.deps, job(), EXECUTION, settings(legacy));
+    expect(output.superseded).toBe(false);
+    expect(output.batches.every((batch) => batch.person === undefined)).toBe(true);
+  });
+
+  it("says in the notice once a later run reviewed on the author's credential", async () => {
+    const h = harness();
+    await prepare(h.deps, job(), EXECUTION, settings());
+    const later = harness({ stored: ["claude"] });
+    await prepare(later.deps, job(), EXECUTION, settings());
+    const manifest = JSON.parse(later.objects.get(runKeys(runId(1)).prepared) ?? "{}");
+    expect(manifest.credentialsNotice).toEqual({ author: "dev" });
+    // The post step: the first harness's PR has the notice.
+    await noteCredentialsAdded(h.deps, runId(2), manifest, [
+      {
+        position: 0,
+        credential: { kind: "person", userId: AUTHOR_ID },
+        outcome: "reviewed",
+        reason: "",
+        at: new Date().toISOString(),
+      },
+    ]);
+    expect([...h.comments.values()][0]?.body).toContain(
+      "**Credentials added.** LGTMoose reviewed this pull request on @dev's own credentials.",
+    );
+  });
+});

@@ -8,6 +8,9 @@ import {
   personalClaude,
   personalModelFor,
   planModelChecks,
+  ACCESS_ENV,
+  accessEnvironment,
+  readAccessEnvironment,
 } from "@lgtmoose/config";
 import {
   ensureDashboardRole,
@@ -21,6 +24,7 @@ import {
   STALE_RESERVATION_MS,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER, runMigrations } from "@lgtmoose/db/migrate";
+import { composeAuthorCredentials } from "../author-credentials.js";
 import { drizzleLearningStore, retireUnusedLearnings } from "@lgtmoose/learnings";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -143,21 +147,28 @@ async function main(): Promise<void> {
     secret,
   });
   const tickets = ticketSourceFor(settings.tickets, secret);
-  const control = controlDepsFor({
-    app,
-    db,
-    store,
-    // Prepare and post report back to Step Functions only on AWS.
-    tokens: { succeed: async () => undefined, fail: async () => undefined },
-    shadow: config.shadow,
-    embedder,
-    ...(tickets === undefined ? {} : { tickets }),
-    maxPendingLearnings: config.learnings.maxPendingPerAuthor,
-    bootstrapMaxCostUsd: config.learnings.bootstrapMaxCostUsd,
-    repeatThreshold: config.learnings.repeatThreshold,
-    budgets: config.budgets,
-    commandAliases: config.commandAliases,
-  });
+  // People's own tokens (NIC-1230) in a subdirectory of their own, which the dashboard shares for
+  // its token form (NIC-1231): `<secrets dir>/person` unless set.
+  const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
+  const control = {
+    ...controlDepsFor({
+      app,
+      db,
+      store,
+      // Prepare and post report back to Step Functions only on AWS.
+      tokens: { succeed: async () => undefined, fail: async () => undefined },
+      shadow: config.shadow,
+      embedder,
+      ...(tickets === undefined ? {} : { tickets }),
+      maxPendingLearnings: config.learnings.maxPendingPerAuthor,
+      bootstrapMaxCostUsd: config.learnings.bootstrapMaxCostUsd,
+      repeatThreshold: config.learnings.repeatThreshold,
+      budgets: config.budgets,
+      commandAliases: config.commandAliases,
+    }),
+    // The access gate: whether a person's secret file is there, never its value.
+    authorCredentials: composeAuthorCredentials(personDir),
+  };
 
   const docker = new Docker(
     socketTransport(process.env.DOCKER_SOCKET?.trim() || "/var/run/docker.sock"),
@@ -174,11 +185,9 @@ async function main(): Promise<void> {
   // Sandboxes runners that have stopped left behind; never a live runner's.
   await removeStrandedSandboxes(docker, owner, await runners.live(staleMs));
 
-  // People's own tokens (NIC-1230) in a subdirectory of their own, which the dashboard shares for
-  // its token form (NIC-1231): `<secrets dir>/person` unless set.
-  const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
   const secrets = fileCredentialSecrets(secretsDir, { personDir });
   const personal = personalClaude(config);
+  const access = readAccessEnvironment(accessEnvironment(config)[ACCESS_ENV]);
   const runBatch = dockerBatchRunner({
     docker,
     store,
@@ -245,6 +254,9 @@ async function main(): Promise<void> {
         maxReplyJudgements: config.maxReplyJudgements,
         maxExplanations: config.maxExplanations,
         personalClaude: config.personalCredentials.claude,
+        // The access gate, with providers marked personal. No dashboard link here: under
+        // compose the dashboard has no token form, so people use the CLI.
+        ...(access === undefined ? {} : { access: { config: access } }),
       },
       maxConcurrency: config.maxConcurrency,
       runnerAlive: async (id) => (await runners.live(staleMs)).has(id),

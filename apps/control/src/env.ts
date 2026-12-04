@@ -1,4 +1,9 @@
-import { GITHUB_LOGIN } from "@lgtmoose/config";
+import {
+  ACCESS_ENV,
+  GITHUB_LOGIN,
+  readAccessEnvironment,
+  type AccessConfig,
+} from "@lgtmoose/config";
 import { DEFAULT_ACCEPTANCE_THRESHOLD, DEFAULT_MIN_SAMPLES } from "@lgtmoose/core";
 import { DEFAULT_MAX_FEEDBACK_COMMENTS } from "./feedback.js";
 import { DEFAULT_MAX_EXPLANATIONS } from "./explain.js";
@@ -218,6 +223,11 @@ export interface ReviewSettings {
    * the base repository, names its author for the batches to try their own Claude token first.
    */
   personalClaude?: boolean;
+  /**
+   * `LGTMOOSE_ACCESS` (`ACCESS_ENV`): the providers and the access block, when any provider is
+   * `credentials: "personal"`, for the access gate. Left out: no gate.
+   */
+  access?: { config: AccessConfig };
 }
 
 export const DEFAULT_BATCH_TIMEOUT_MS = 20 * 60_000;
@@ -280,6 +290,7 @@ export function readReviewSettings(env: Env): ReviewSettings {
   if (!Number.isSafeInteger(maxReplyJudgements) || maxReplyJudgements < 0) {
     throw new Error("LGTMOOSE_MAX_REPLY_JUDGEMENTS must be a whole number.");
   }
+  const access = readAccessEnvironment(env[ACCESS_ENV]);
   return {
     model: env.LGTMOOSE_REVIEWER_MODEL?.trim() ?? "",
     batchTimeoutMs,
@@ -289,6 +300,7 @@ export function readReviewSettings(env: Env): ReviewSettings {
     shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
     // Off unless the stack turned it on: only an explicit "true".
     personalClaude: env.LGTMOOSE_PERSONAL_CLAUDE?.trim() === "true",
+    ...(access === undefined ? {} : { access: { config: access } }),
   };
 }
 

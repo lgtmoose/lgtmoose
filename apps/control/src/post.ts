@@ -43,6 +43,7 @@ import {
 } from "@lgtmoose/poster";
 import { syncStatusLabel } from "@lgtmoose/summary";
 import { z } from "zod";
+import { noteCredentialsAdded } from "./access-gate.js";
 import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
 import {
@@ -1172,6 +1173,13 @@ export async function settleSpend(
   // Which credential each batch ran on (NIC-1230): recorded whatever the spend ledger does.
   const attempted = await attemptedBatches(deps, runId, manifest);
   await recordCredentialUse(deps, runId, attempted);
+  // A PR turned away for its author's credentials, now reviewed on them: its notice says so.
+  await noteCredentialsAdded(
+    deps,
+    runId,
+    manifest,
+    attempted.flatMap((batch) => batch.attempts),
+  );
   const { spend } = deps;
   if (spend === undefined) return;
   try {

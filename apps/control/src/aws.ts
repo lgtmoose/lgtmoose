@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
 import { S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import { awsAuthorCredentials } from "./author-credentials.js";
 import { SendTaskFailureCommand, SendTaskSuccessCommand, SFNClient } from "@aws-sdk/client-sfn";
 import {
   SEVERITIES,
@@ -1117,6 +1119,11 @@ export async function awsControlDeps(
     budgets?: Budgets;
     /** `commandAliases` (`LGTMOOSE_COMMAND_ALIASES`), for check runs that name the handle. */
     commandAliases?: readonly string[];
+    /**
+     * The SSM parameter holding the dashboard's origin (`LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER`),
+     * when the dashboard is deployed: the credentials notice links its Contributors page.
+     */
+    dashboardOriginParameter?: string;
   },
 ): Promise<ControlDeps & { close(): Promise<void> }> {
   const secrets = new SecretsManagerClient({});
@@ -1189,7 +1196,27 @@ export async function awsControlDeps(
       ...(options.budgets === undefined ? {} : { budgets: options.budgets }),
       ...(options.commandAliases === undefined ? {} : { commandAliases: options.commandAliases }),
     }),
+    // The access gate describes people's secrets, never reads them.
+    authorCredentials: awsAuthorCredentials((command) => secrets.send(command)),
+    ...(options.dashboardOriginParameter === undefined
+      ? {}
+      : { dashboardUrl: dashboardOrigin(options.dashboardOriginParameter) }),
     close: () => pool.end(),
+  };
+}
+
+/** The dashboard's origin from its SSM parameter, read once (and again after a failure). */
+function dashboardOrigin(name: string): () => Promise<string | undefined> {
+  const ssm = new SSMClient({});
+  let once: Promise<string | undefined> | undefined;
+  return () => {
+    once ??= ssm
+      .send(new GetParameterCommand({ Name: name }))
+      .then((reply) => reply.Parameter?.Value?.trim() || undefined);
+    once.catch(() => {
+      once = undefined;
+    });
+    return once;
   };
 }
 
