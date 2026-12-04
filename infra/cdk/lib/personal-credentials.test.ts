@@ -217,7 +217,11 @@ describe("personal Claude tokens on", () => {
       [["States.ALL"], "PersonalWait?"],
     ]);
     expect(items["Busy-Person-claude-personal"]?.Next).toBe("MarkLimited-Person-claude-personal");
-    expect(items["MarkLimited-Person-claude-personal"]?.Next).toBe("PersonalWait?");
+    expect(items["MarkLimited-Person-claude-personal"]?.Next).toBe("Stay-Person-claude-personal?");
+    expect(items["Stay-Person-claude-personal?"]).toMatchObject({
+      Choices: [{ Next: "PersonalWait?" }],
+      Default: "PersonalWait?",
+    });
   });
 
   it("grants and expires exactly the prefixes the broker writes, as @lgtmoose/pipeline names them", () => {
@@ -421,7 +425,9 @@ describe("personal providers (NIC-1230)", () => {
         .split(".")
         .reduce<unknown>(
           (at, key) =>
-            at !== null && typeof at === "object" ? (at as Record<string, unknown>)[key] : undefined,
+            at !== null && typeof at === "object"
+              ? (at as Record<string, unknown>)[key]
+              : undefined,
           input,
         );
     const holds = (rule: Rule, input: Record<string, unknown>): boolean => {
@@ -438,8 +444,7 @@ describe("personal providers (NIC-1230)", () => {
     for (const id of ["codex", "claude"]) {
       const choice = items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Token-Person-${id}?`];
       const next = (personLease: Record<string, unknown>) =>
-        (choice?.Choices as Rule[]).find((r) => holds(r, { personLease }))?.Next ??
-        choice?.Default;
+        (choice?.Choices as Rule[]).find((r) => holds(r, { personLease }))?.Next ?? choice?.Default;
       expect(next({ none: "none stored", limited: false })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "none stored" })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "cooling down", limited: true })).toBe(`Limited-Person-${id}`);
@@ -490,6 +495,57 @@ describe("personal providers (NIC-1230)", () => {
     expect(dashboard).toContain('"LGTMOOSE_PERSONAL_CREDENTIALS":"true"');
     expect(dashboard).toContain("LGTMOOSE_PERSONAL_PROVIDERS");
     expect(dashboard).toContain('\\"id\\":\\"codex\\"');
+  });
+});
+
+describe("personal providers with whenLimited wait (NIC-1230)", () => {
+  let s: ReturnType<typeof synth>;
+  beforeAll(() => {
+    s = synth({
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+      access: { whenMissing: "notify", whenLimited: "wait", bots: "shared" },
+    });
+  }, 120_000);
+
+  it("has a task and an attempt for every personal provider, not just the first", () => {
+    const providers = Object.values(s.resources)
+      .filter(
+        (r) =>
+          r.Type === "AWS::ECS::TaskDefinition" &&
+          JSON.stringify(r.Properties.ContainerDefinitions).includes("LGTMOOSE_CREDENTIAL_SOURCE"),
+      )
+      .map((r) => {
+        const [container] = r.Properties.ContainerDefinitions as {
+          Environment: { Name: string; Value: unknown }[];
+        }[];
+        return container?.Environment.find((e) => e.Name === "LGTMOOSE_PROVIDER")?.Value;
+      });
+    expect(providers).toEqual(expect.arrayContaining(["codex", "claude"]));
+    expect(providers).toHaveLength(2);
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    expect(items["Attempt-Person-codex"]).toBeDefined();
+    expect(items["Attempt-Person-claude"]).toBeDefined();
+  });
+
+  it("waits on a limited one when prepare says to stay, else tries the next", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    expect(items["MarkLimited-Person-codex"]?.Next).toBe("Stay-Person-codex?");
+    expect(items["Stay-Person-codex?"]).toMatchObject({
+      Choices: [
+        {
+          And: [
+            { Variable: "$.item.person.stayWhenLimited", IsPresent: true },
+            { Variable: "$.item.person.stayWhenLimited", BooleanEquals: true },
+          ],
+          Next: "PersonalWait?",
+        },
+      ],
+      Default: "Listed-Person-claude",
+    });
   });
 });
 

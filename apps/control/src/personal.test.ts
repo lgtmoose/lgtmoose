@@ -268,6 +268,24 @@ describe("personalCredentialFor (NIC-1230)", () => {
     });
   });
 
+  it("lists every personal provider with whenLimited wait, and says to wait on a limited one", () => {
+    const waiting = config({
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+      access: { whenLimited: "wait" },
+    });
+    // Every one: the broker skips those the author didn't store, so the first they did runs.
+    expect(personalCredentialFor(author, waiting)).toEqual({
+      userId: 583231,
+      providers: ["codex", "claude"],
+      waitWhenLimited: true,
+      stayWhenLimited: true,
+    });
+  });
+
   it("names nobody with no personal provider", () => {
     expect(personalCredentialFor(author, undefined)).toBeUndefined();
     expect(personalCredentialFor(author, config({}))).toBeUndefined();

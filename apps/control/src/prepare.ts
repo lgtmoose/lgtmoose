@@ -92,6 +92,11 @@ export interface PersonBatch {
   userId: number;
   providers: string[];
   waitWhenLimited: boolean;
+  /**
+   * `whenLimited: "wait"`: a limit waits on the provider that hit it, the first the author
+   * stored, rather than trying the next. Left out otherwise.
+   */
+  stayWhenLimited?: true;
 }
 
 /**
@@ -147,7 +152,12 @@ export function personalCredentialFor(
   }
   if (pr.authorType !== "human") return undefined;
   if (pr.fromFork !== false) return undefined;
-  return { userId: pr.authorId, ...personal };
+  return {
+    userId: pr.authorId,
+    providers: personal.providers,
+    waitWhenLimited: personal.waitWhenLimited,
+    ...(personal.stayWhenLimited ? { stayWhenLimited: true as const } : {}),
+  };
 }
 
 /**

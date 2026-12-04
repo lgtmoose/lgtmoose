@@ -60,7 +60,12 @@ export type BatchRunner = (batch: {
    * The PR author whose own credentials the batch tries first, and on which personal providers
    * (`PrepareOutput.batches[].person`).
    */
-  person?: { userId: number; providers?: readonly string[]; waitWhenLimited?: boolean };
+  person?: {
+    userId: number;
+    providers?: readonly string[];
+    waitWhenLimited?: boolean;
+    stayWhenLimited?: boolean;
+  };
 }) => Promise<void>;
 
 export interface LocalWorkflowDeps {

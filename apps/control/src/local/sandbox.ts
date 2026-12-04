@@ -438,8 +438,9 @@ export const PERSON_LIMITED_ROUNDS = 12;
  * A batch's personal chain (NIC-1230), as the state machine's on AWS: each personal provider the
  * batch names, in order (`personAttempt`). When every one the author stored is limited and the
  * batch waits rather than move on (`waitWhenLimited`), it waits and tries them again, for at
- * most `limitedRounds` rounds. One they stored nothing for is skipped. No credential at all, or
- * the rounds spent: the shared providers.
+ * most `limitedRounds` rounds. With `stayWhenLimited`, the first limited one ends the round, so
+ * the batch waits on it. One they stored nothing for is skipped. No credential at all, or the
+ * rounds spent: the shared providers.
  */
 async function personalChain(
   deps: DockerBatchDeps,
@@ -449,7 +450,12 @@ async function personalChain(
     runId: string;
     index: number;
     executionArn: string;
-    person: { userId: number; providers?: readonly string[]; waitWhenLimited?: boolean };
+    person: {
+      userId: number;
+      providers?: readonly string[];
+      waitWhenLimited?: boolean;
+      stayWhenLimited?: boolean;
+    };
   },
 ): Promise<"done" | "fall back"> {
   // A batch from before personal providers names none: the personal Claude provider.
@@ -461,7 +467,11 @@ async function personalChain(
       if (!names.has(provider.id)) continue;
       const result = await personAttempt(deps, broker, personal, provider, position, batch);
       if (result === "done") return "done";
-      if (result === "limited") ran = true;
+      if (result === "limited") {
+        ran = true;
+        // `whenLimited: "wait"`: wait on this one, not the next.
+        if (batch.person.stayWhenLimited === true) break;
+      }
     }
     if (batch.person.waitWhenLimited !== true || !ran) return "fall back";
     if (!(await broker.executionRunning(batch.executionArn))) return "done";

@@ -760,7 +760,8 @@ export class ReviewWorkflow extends Construct {
    * `PERSON_LEASE_WAIT` is recorded as busy and goes on. When every one the author has was
    * limited or busy and prepare said to wait (`item.person.waitWhenLimited`), the batch waits
    * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times, then goes to
-   * the chain.
+   * the chain. With `item.person.stayWhenLimited` (`whenLimited: "wait"`), the first limited one
+   * ends the round, so the batch waits on the first credential the author has.
    */
   private personalAttempt(
     props: ReviewWorkflowProps,
@@ -784,7 +785,7 @@ export class ReviewWorkflow extends Construct {
       time: WaitTime.duration(PERSON_LIMITED_WAIT),
     });
     wait.next(waited);
-    let onward: IChainable = new Choice(this, "PersonalWait?")
+    const waitChoice = new Choice(this, "PersonalWait?")
       .when(
         Condition.and(
           Condition.booleanEquals("$.item.person.waitWhenLimited", true),
@@ -794,6 +795,7 @@ export class ReviewWorkflow extends Construct {
         wait,
       )
       .otherwise(chain);
+    let onward: IChainable = waitChoice;
     for (let j = personal.providers.length - 1; j >= 0; j -= 1) {
       onward = this.personalProviderAttempt(
         props,
@@ -801,6 +803,7 @@ export class ReviewWorkflow extends Construct {
         j,
         presignFunction,
         onward,
+        waitChoice,
       );
     }
     start.next(onward);
@@ -831,6 +834,7 @@ export class ReviewWorkflow extends Construct {
     position: number,
     presignFunction: NodejsFunction,
     onward: IChainable,
+    waitChoice: IChainable,
   ): IChainable {
     const fn = this.broker(props);
     // Upper case: no provider id can have it, so no fallback provider's state shares a name.
@@ -996,7 +1000,18 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ limited: true }),
       resultPath: "$.personLimited",
     });
-    markLimited.next(onward);
+    // `whenLimited: "wait"` (`item.person.stayWhenLimited`): wait on this one, not the next.
+    markLimited.next(
+      new Choice(this, `Stay${suffix}?`)
+        .when(
+          Condition.and(
+            Condition.isPresent("$.item.person.stayWhenLimited"),
+            Condition.booleanEquals("$.item.person.stayWhenLimited", true),
+          ),
+          waitChoice,
+        )
+        .otherwise(onward),
+    );
     // Every slot stayed busy: recorded, then on.
     const busy = invoke(
       `Busy${suffix}`,
