@@ -68,9 +68,11 @@ function fakeContributors(people: Record<string, Contributor[]> = PEOPLE): Contr
       return repos.flatMap((repo) => people[repo] ?? []).slice(0, limit);
     },
     // As the store does: with `repos`, only use in those repositories, and no cooldown.
-    async personUse(userIds, _now, repos) {
+    // The use is the personal Claude provider's, and the Codex one's on the providers' tests.
+    async personUse(userIds, _now, repos, providerId) {
       usage.push({ userIds: [...userIds], repos: repos === undefined ? undefined : [...repos] });
       const use = new Map<number, PersonUse>();
+      if (providerId === "claude") return use;
       for (const [userId, { repo, use: entry }] of USE) {
         if (!userIds.includes(userId)) continue;
         if (repos !== undefined && !repos.includes(repo)) continue;
@@ -304,7 +306,13 @@ function request(
   };
 }
 
-type Row = Record<string, unknown> & { login: string };
+type Row = Record<string, unknown> & {
+  login: string;
+  credentials?: (Record<string, unknown> & { providerId: string })[];
+};
+
+/** A row's status for its (only) personal provider: the personal Claude one by default. */
+const cred = (row: Row | undefined) => row?.credentials?.[0];
 
 async function rows(deps: DashboardDeps, who: keyof typeof SESSIONS) {
   const response = await handleDashboardRequest(deps, request(who, "GET", "/api/contributors"));
@@ -346,16 +354,24 @@ describe("the Contributors page (NIC-1231)", () => {
       lastReviewedAt: new Date(NOW.getTime() - DAY).toISOString(),
       token: "stored",
       runsOn: "own",
-      storedAt: storedAt.toISOString(),
-      expiresAt: new Date(storedAt.getTime() + 365 * DAY).toISOString(),
-      // Stored 340 days ago: past the 330-day warning.
-      expiry: "soon",
-      lastUsedAt: new Date(NOW.getTime() - 3600_000).toISOString(),
-      lastUse: { outcome: "limit", fellBackTo: "bedrock", reason: "plan_limit" },
-      // No cooldown on an owner's view of someone else: it may come from another org's review.
+      credentials: [
+        {
+          providerId: "claude-personal",
+          token: "stored",
+          runsOn: "own",
+          storedAt: storedAt.toISOString(),
+          expiresAt: new Date(storedAt.getTime() + 365 * DAY).toISOString(),
+          // Stored 340 days ago: past the 330-day warning.
+          expiry: "soon",
+          lastUsedAt: new Date(NOW.getTime() - 3600_000).toISOString(),
+          lastUse: { outcome: "limit", fellBackTo: "bedrock", reason: "plan_limit" },
+          // No cooldown on an owner's view of someone else: it may come from another org's
+          // review.
+        },
+      ],
     });
     // Bob's own view has his cooldown.
-    const own = (await rows(deps, "member")).rows[0];
+    const own = cred((await rows(deps, "member")).rows[0]);
     expect(own).toMatchObject({
       coolingDownUntil: new Date(NOW.getTime() + 3600_000).toISOString(),
       coolingDownReason: "plan_limit",
@@ -367,10 +383,10 @@ describe("the Contributors page (NIC-1231)", () => {
     const list = (await rows(deps, "owner")).rows;
     // Erin's token was last used in other/app, which alice doesn't own: none of it shows.
     const erin = list.find((row) => row.login === "erin");
-    expect(erin).toBeDefined();
-    expect(erin).not.toHaveProperty("lastUsedAt");
-    expect(erin).not.toHaveProperty("lastUse");
-    expect(erin).not.toHaveProperty("coolingDownUntil");
+    expect(cred(erin)).toBeDefined();
+    expect(cred(erin)).not.toHaveProperty("lastUsedAt");
+    expect(cred(erin)).not.toHaveProperty("lastUse");
+    expect(cred(erin)).not.toHaveProperty("coolingDownUntil");
     // Others are asked about in acme's repositories; alice herself everywhere.
     expect(contributors.usage).toEqual(
       expect.arrayContaining([
@@ -408,7 +424,7 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(alices).toHaveLength(2);
     expect(alices[0]).toMatchObject({ you: true, token: "unknown", runsOn: "unknown" });
     expect(alices[0]).not.toHaveProperty("userId");
-    expect(alices[0]).not.toHaveProperty("storedAt");
+    expect(cred(alices[0])).not.toHaveProperty("storedAt");
     expect(alices[0]).not.toHaveProperty("lastReviewedAt");
     expect(alices[1]).toMatchObject({ you: false, userId: ALICE });
     // Still no form until they sign in again.
@@ -428,15 +444,16 @@ describe("the Contributors page (NIC-1231)", () => {
     const [own, hers] = body.rows;
     expect(own).toMatchObject({ you: true, token: "unknown", runsOn: "unknown" });
     expect(own).not.toHaveProperty("userId");
-    expect(own).not.toHaveProperty("storedAt");
+    expect(cred(own)).not.toHaveProperty("storedAt");
     expect(own).not.toHaveProperty("lastReviewedAt");
-    expect(own).not.toHaveProperty("lastUsedAt");
-    expect(own).not.toHaveProperty("coolingDownUntil");
+    expect(cred(own)).not.toHaveProperty("lastUsedAt");
+    expect(cred(own)).not.toHaveProperty("coolingDownUntil");
     // As anyone else's row on an owner's view: her use only within acme's repositories (her
     // last use was in other/app, so none shows), and no cooldown.
     expect(hers).toMatchObject({ you: false, userId: ERIN, login: "alice", token: "stored" });
-    expect(hers).not.toHaveProperty("lastUsedAt");
-    expect(hers).not.toHaveProperty("coolingDownUntil");
+    expect(cred(hers)).toMatchObject({ token: "stored" });
+    expect(cred(hers)).not.toHaveProperty("lastUsedAt");
+    expect(cred(hers)).not.toHaveProperty("coolingDownUntil");
     expect(contributors.usage).toEqual([{ userIds: [ERIN], repos: ["acme/api"] }]);
     expect(credentials.calls).toContain(`describe:${ERIN}`);
   });
@@ -556,7 +573,13 @@ describe("the token form (NIC-1231)", () => {
     expect(JSON.stringify(logs)).not.toContain(TOKEN);
     expect(logs.at(-1)).toEqual({
       message: "dashboard claude token stored",
-      fields: { login: "bob", userId: BOB, outcome: "updated" },
+      fields: {
+        login: "bob",
+        userId: BOB,
+        providerId: "claude-personal",
+        auth: "oauth-token",
+        outcome: "updated",
+      },
     });
   });
 
@@ -1004,8 +1027,8 @@ describe("under docker compose (NIC-1231)", () => {
       cliCommand: "pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person",
     });
     expect(body.rows[0]).toMatchObject({ login: "bob", token: "unavailable", runsOn: "unknown" });
-    expect(body.rows[0]).not.toHaveProperty("storedAt");
-    expect(body.rows[0]).toHaveProperty("lastUsedAt");
+    expect(cred(body.rows[0])).not.toHaveProperty("storedAt");
+    expect(cred(body.rows[0])).toHaveProperty("lastUsedAt");
     expect(credentials.calls).toEqual([]);
   });
 
@@ -1025,7 +1048,8 @@ describe("an expired token (NIC-1231)", () => {
       storedAt: new Date(NOW.getTime() - 400 * DAY),
     });
     const own = (await rows(deps, "member")).rows[0];
-    expect(own).toMatchObject({ token: "stored", expiry: "expired", runsOn: "expired" });
+    expect(own).toMatchObject({ token: "stored", runsOn: "expired" });
+    expect(cred(own)).toMatchObject({ token: "stored", expiry: "expired", runsOn: "expired" });
   });
 
   it("doesn't say a token just replaced has expired while its old date still shows", async () => {
@@ -1162,5 +1186,140 @@ describe("token expiry and last use", () => {
   it("redacts anything shaped like a Claude token", () => {
     expect(redactToken(`bad ${TOKEN} here`)).toBe("bad [redacted] here");
     expect(redactToken("plain", "secret")).toBe("plain");
+  });
+});
+
+describe("personal providers on the Contributors page (NIC-1230)", () => {
+  const PROVIDERS = [
+    { providerId: "claude", harness: "claude-code", authMethods: ["oauth-token", "api-key"] },
+    { providerId: "codex", harness: "codex", authMethods: ["chatgpt-login", "api-key"] },
+  ] as const;
+  const KEY = "sk-proj-SECRET-abcdefghijklmnop";
+
+  /** A store keyed per person per provider, recording each call with its provider. */
+  function perProvider() {
+    const stored = new Map<string, { auth: string; storedAt: Date }>();
+    stored.set(`${BOB}/codex`, { auth: "api-key", storedAt: new Date(NOW.getTime() - 400 * DAY) });
+    const calls: string[] = [];
+    const store: PersonCredentialStore = {
+      async store(userId, login, credential, value) {
+        calls.push(`store:${userId}:${login}:${credential.providerId}:${credential.auth}`);
+        expect(value).not.toMatch(/\s/);
+        stored.set(`${userId}/${credential.providerId}`, {
+          auth: credential.auth,
+          storedAt: NOW,
+        });
+        return { outcome: "created" };
+      },
+      async remove(userId, providerId) {
+        calls.push(`remove:${userId}:${providerId}`);
+        return stored.delete(`${userId}/${providerId}`)
+          ? { status: "removed" }
+          : { status: "missing" };
+      },
+      async describe(userId, providerId) {
+        calls.push(`describe:${userId}:${providerId}`);
+        const entry = stored.get(`${userId}/${providerId}`);
+        return entry === undefined
+          ? undefined
+          : { storedAt: entry.storedAt, login: "bob", auth: entry.auth as never };
+      },
+    };
+    return { store, calls };
+  }
+
+  function withProviders() {
+    const { store, calls } = perProvider();
+    const { deps, contributors, logs } = setup({ credentials: store });
+    deps.contributors = { ...deps.contributors!, providers: PROVIDERS };
+    return { deps, contributors, calls, logs };
+  }
+
+  it("shows a status per provider, with an expiry only for a Claude token, and asks each provider's use", async () => {
+    const { deps, contributors } = withProviders();
+    const body = await rows(deps, "member");
+    const own = body.rows[0];
+    expect(own).toMatchObject({ token: "stored", runsOn: "own" });
+    expect(own?.credentials).toEqual([
+      { providerId: "claude", token: "none", runsOn: "shared" },
+      {
+        providerId: "codex",
+        token: "stored",
+        runsOn: "own",
+        auth: "api-key",
+        // An API key doesn't expire: no expiry, however old.
+        storedAt: new Date(NOW.getTime() - 400 * DAY).toISOString(),
+        // Its own use and cooldown.
+        lastUsedAt: new Date(NOW.getTime() - 3600_000).toISOString(),
+        lastUse: { outcome: "limit", fellBackTo: "bedrock", reason: "plan_limit" },
+        coolingDownUntil: new Date(NOW.getTime() + 3600_000).toISOString(),
+        coolingDownReason: "plan_limit",
+      },
+    ]);
+    expect(contributors.usage).toEqual(
+      expect.arrayContaining([{ userIds: [BOB], repos: undefined }]),
+    );
+  });
+
+  it("offers a form per auth method the dashboard takes, and the CLI for a ChatGPT sign-in", async () => {
+    const { deps } = withProviders();
+    const body = (await rows(deps, "member")) as unknown as {
+      providers: { providerId: string; forms: { auth: string; warning: string }[]; cli: unknown }[];
+    };
+    const [claude, codex] = body.providers;
+    expect(claude?.forms.map((form) => form.auth)).toEqual(["oauth-token", "api-key"]);
+    expect(claude?.forms[0]?.warning).toContain("your own Claude plan");
+    expect(claude?.forms[1]?.warning).toContain("your own Anthropic API key");
+    expect(codex?.forms.map((form) => form.auth)).toEqual(["api-key"]);
+    expect(codex?.cli).toEqual([
+      { auth: "chatgpt-login", command: "pnpm lgtmoose auth codex --mine --id codex" },
+    ]);
+  });
+
+  it("stores and removes only the session's own credential, for the provider in the path", async () => {
+    const { deps, calls, logs } = withProviders();
+    const codex = await handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/credentials/codex", {
+        body: JSON.stringify({ token: KEY, confirm: true, auth: "api-key" }),
+      }),
+    );
+    expect(codex.status).toBe(200);
+    expect(codex.body).not.toContain(KEY);
+    expect(JSON.stringify(logs)).not.toContain(KEY);
+    expect(calls).toContain(`store:${BOB}:bob:codex:api-key`);
+    const removed = await handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/credentials/codex/remove", { body: "{}" }),
+    );
+    expect(removed.status).toBe(200);
+    expect(calls).toContain(`remove:${BOB}:codex`);
+  });
+
+  it("refuses a ChatGPT sign-in, a method the provider doesn't take, an unknown provider and a wrong key", async () => {
+    const { deps, calls } = withProviders();
+    const post = (path: string, body: Record<string, unknown>) =>
+      handleDashboardRequest(
+        deps,
+        request("member", "POST", path, { body: JSON.stringify({ confirm: true, ...body }) }),
+      );
+    const signIn = await post("/api/me/credentials/codex", { token: "{}", auth: "chatgpt-login" });
+    expect(signIn.status).toBe(400);
+    expect(JSON.parse(signIn.body)).toMatchObject({ error: "use-the-cli" });
+    const notAllowed = await post("/api/me/credentials/codex", {
+      token: KEY,
+      auth: "access-token",
+    });
+    expect(JSON.parse(notAllowed.body)).toEqual({ error: "bad-auth" });
+    const unknown = await post("/api/me/credentials/grok", { token: KEY, auth: "api-key" });
+    expect(unknown.status).toBe(404);
+    const wrong = await post("/api/me/credentials/codex", {
+      token: "sk-ant-api03-SECRET-abcdef",
+      auth: "api-key",
+    });
+    expect(wrong.status).toBe(400);
+    expect(JSON.parse(wrong.body)).toMatchObject({ error: "not-a-credential" });
+    expect(wrong.body).not.toContain("SECRET");
+    expect(calls.filter((call) => call.startsWith("store"))).toEqual([]);
   });
 });

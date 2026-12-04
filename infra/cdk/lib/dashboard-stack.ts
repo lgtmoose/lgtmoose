@@ -104,11 +104,10 @@ export interface DashboardStackProps extends StackProps {
    */
   shadow?: boolean;
   /**
-   * The personal provider whose Claude token the Contributors page shows and stores
-   * (`dashboardTokenProvider`, NIC-1230): the page says whose credential each person's reviews
-   * run on. Left out: personal tokens off.
+   * The config's personal providers (`chainConfigEnv`, NIC-1230): the Contributors page shows a
+   * row and a form for each. Left out: personal credentials off.
    */
-  personalTokenProvider?: string;
+  personalProvidersEnv?: string;
 }
 
 /**
@@ -161,10 +160,10 @@ export class DashboardStack extends Stack {
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
         LGTMOOSE_SHADOW: String(props.shadow ?? true),
         // The Contributors page (NIC-1231): whether stored tokens are used.
-        LGTMOOSE_PERSONAL_CREDENTIALS: String(props.personalTokenProvider !== undefined),
-        ...(props.personalTokenProvider === undefined
+        LGTMOOSE_PERSONAL_CREDENTIALS: String(props.personalProvidersEnv !== undefined),
+        ...(props.personalProvidersEnv === undefined
           ? {}
-          : { LGTMOOSE_PERSONAL_TOKEN_PROVIDER: props.personalTokenProvider }),
+          : { LGTMOOSE_PERSONAL_PROVIDERS: props.personalProvidersEnv }),
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
       },
       bundling: { externalModules: ["pg-native"] },

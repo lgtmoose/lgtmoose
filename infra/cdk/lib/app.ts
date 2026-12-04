@@ -5,7 +5,7 @@ import { RetentionDays } from "aws-cdk-lib/aws-logs";
 import type { ITopic } from "aws-cdk-lib/aws-sns";
 import {
   CDK_CONTEXT,
-  dashboardTokenProvider,
+  chainConfigEnv,
   STACK_NAMES,
   egressAllowlist,
   modelFor,
@@ -60,8 +60,6 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
 
   // Any personal provider, the deprecated personal Claude one too (NIC-1230).
   const personal = personalProviders(config).length > 0;
-  // The personal provider whose Claude token the dashboard's form stores, if any.
-  const tokenProvider = dashboardTokenProvider(config);
   const meta = new MetaStack(app, STACK_NAMES.meta, {
     env,
     version: LGTMOOSE_VERSION,
@@ -163,7 +161,7 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
       allowedOrgs: config.allowedOrgs,
       budgets: config.budgets,
       shadow: config.shadow,
-      ...(tokenProvider === undefined ? {} : { personalTokenProvider: tokenProvider }),
+      ...(personal ? { personalProvidersEnv: chainConfigEnv(config) } : {}),
       logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
     });
     // It reads the database, so it deploys after the migrations.

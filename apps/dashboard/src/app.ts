@@ -14,6 +14,7 @@ import { el, replace, table } from "./dom.js";
 import {
   answerRefusal,
   answerState,
+  authLabel,
   count,
   DECLINE_REASON_LIMIT,
   expiryLabel,
@@ -1137,21 +1138,19 @@ async function renderAcceptance(): Promise<void> {
   );
 }
 
-/** One person on the Contributors page (NIC-1231). Never a token's value: the API has none. */
-interface ContributorRow {
-  login: string;
-  userId?: number;
-  you: boolean;
-  bot: boolean;
-  lastReviewedAt?: string;
+/** One person's credential for one personal provider. Never a value: the API has none. */
+interface CredentialStatus {
+  providerId: string;
   /**
-   * Whether they've stored a token: `unknown` when no user ID is recorded for them yet or it
-   * couldn't be checked, `unavailable` under docker compose, where the dashboard can't see tokens.
+   * Whether they've stored one: `unknown` when no user ID is recorded for them yet or it
+   * couldn't be checked, `unavailable` under docker compose, where the dashboard can't see them.
    */
   token: "stored" | "none" | "unknown" | "unavailable";
-  /** Whose credential their reviews run on now; `unknown` where tokens can't be seen. */
+  /** Whether their reviews run on it now; `unknown` where it can't be seen. */
   runsOn: "own" | "shared" | "unknown" | "expired";
+  auth?: string;
   storedAt?: string;
+  /** Only a Claude token from claude setup-token expires. */
   expiresAt?: string;
   expiry?: "ok" | "soon" | "expired";
   lastUsedAt?: string;
@@ -1160,48 +1159,88 @@ interface ContributorRow {
   coolingDownReason?: string;
 }
 
+/** One person on the Contributors page (NIC-1231), with a status per personal provider. */
+interface ContributorRow {
+  login: string;
+  userId?: number;
+  you: boolean;
+  bot: boolean;
+  lastReviewedAt?: string;
+  /** Over their providers: whether any is stored, and whether their reviews run on one. */
+  token: CredentialStatus["token"];
+  runsOn: CredentialStatus["runsOn"];
+  credentials: CredentialStatus[];
+}
+
+/** A personal provider, and what the page can take for it. */
+interface ProviderForms {
+  providerId: string;
+  harness: string;
+  authMethods: string[];
+  /** The auth methods the form takes, each with the warning the CLI shows for it. */
+  forms: { auth: string; warning: string }[];
+  /** The ones stored with the CLI instead, such as a ChatGPT sign-in, and the command. */
+  cli: { auth: string; command: string }[];
+  removeCommand: string;
+}
+
 interface Contributors {
   scope: "owner" | "self";
   ownerOrgs: string[];
   available: boolean;
   enabled: boolean;
   canChange: boolean;
-  /** `cli` under docker compose: people manage their token with the CLI on the host. */
+  /** `cli` under docker compose: people manage their credentials with the CLI on the host. */
   manage?: "dashboard" | "cli";
   cliCommand?: string;
   cliRemoveCommand?: string;
-  warning?: string;
   lifetimeDays: number;
   warningDays: number;
-  /** How long a removed token can be recovered (AWS). */
+  /** How long a removed credential can be recovered (AWS). */
   recoveryDays?: number;
+  providers?: ProviderForms[];
   rows: ContributorRow[];
 }
 
 /**
- * The form for your own Claude token (NIC-1231): add or replace it, after confirming the
- * vendor-terms warning, or remove it. The token is only ever in the masked token field, which is
- * cleared as soon as it's sent; the API never sends it back.
+ * The form for your own credential for one personal provider (NIC-1231): add or replace it, for
+ * each auth method the dashboard takes, after confirming that method's warning, or remove it.
+ * The value is only ever in the masked field, which is cleared as soon as it's sent; the API
+ * never sends it back. Methods the form doesn't take (a ChatGPT sign-in's auth.json) show the CLI
+ * command instead.
  */
-function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLElement {
+function credentialForm(
+  data: Contributors,
+  provider: ProviderForms,
+  own: CredentialStatus | undefined,
+): HTMLElement {
   const status = el("p", { role: "status", class: "muted" });
-  const section = el("section", { class: "token-form" }, el("h2", {}, "Your Claude token"));
+  const section = el(
+    "section",
+    { class: "token-form" },
+    el("h2", {}, `Your ${provider.providerId} credential (${provider.harness})`),
+  );
   const state = tokenFormState(data, own);
+  const cliLines = provider.cli.flatMap((entry) => [
+    el("p", {}, `${authLabel(entry.auth)}: store it with the CLI, on your own machine:`),
+    el("pre", { class: "body" }, entry.command),
+  ]);
   if (state.mode === "cli") {
-    // Docker compose: the dashboard never mounts people's tokens, so the CLI on the host does it.
+    // Docker compose: the dashboard never mounts people's credentials, so the CLI on the host
+    // does it.
     section.append(
       el(
         "p",
         {},
-        "Under docker compose, store your token with the CLI, on the host LGTMoose runs on, from its repository:",
+        "Under docker compose, store your credential with the CLI, on the host LGTMoose runs on, from its repository.",
       ),
-      el("pre", { class: "body" }, data.cliCommand ?? ""),
+      ...cliLines,
       el("p", {}, "To remove it:"),
-      el("pre", { class: "body" }, data.cliRemoveCommand ?? ""),
+      el("pre", { class: "body" }, provider.removeCommand),
       el(
         "p",
         { class: "muted" },
-        "The dashboard can't see stored tokens here, so it doesn't show when yours was stored or expires.",
+        "The dashboard can't see stored credentials here, so it doesn't show when yours was stored or expires.",
       ),
     );
     return section;
@@ -1211,7 +1250,7 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
       el(
         "p",
         { class: "muted" },
-        "Sign out and in again to add or change your token: this session doesn't know your GitHub user ID.",
+        "Sign out and in again to add or change your credential: this session doesn't know your GitHub user ID.",
       ),
     );
     return section;
@@ -1226,44 +1265,19 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
         : el(
             "p",
             { class: "muted" },
-            "This deployment doesn't use people's own tokens yet (personalCredentials is off), so a stored token isn't used.",
+            "This deployment doesn't use people's own credentials yet, so a stored one isn't used.",
           ),
-      el("p", { class: "warning" }, data.warning ?? ""),
     ),
+    ...cliLines,
   );
-  // A masked text field, not a password one, so browsers don't offer to save the token.
-  const input = el("input", tokenInputAttributes());
-  const confirm = el("input", { type: "checkbox", id: "confirm-terms" });
-  const save = el("button", { type: "submit" }, state.save);
-  const remove = el("button", { type: "button" }, "Remove token");
-  const form = el(
-    "form",
-    {},
-    el(
-      "p",
-      { class: "muted" },
-      "Run claude setup-token and paste the token it prints. It's stored under your GitHub user ID and used only for your own pull requests.",
-    ),
-    input,
-    el(
-      "label",
-      { for: "confirm-terms" },
-      confirm,
-      " I've read the warning, and my plan's terms allow this use.",
-    ),
-    el(
-      "div",
-      {},
-      save,
-      state.offerRemove ? " " : undefined,
-      state.offerRemove ? remove : undefined,
-    ),
-  );
-  const controls = [input, confirm, save, remove];
+  const remove = el("button", { type: "button" }, "Remove");
+  const removePath = `/api/me/credentials/${encodeURIComponent(provider.providerId)}/remove`;
   const send = async (
     action: "store" | "remove",
     path: string,
     payload: Record<string, unknown>,
+    controls: readonly { disabled: boolean }[],
+    input?: HTMLInputElement,
   ): Promise<void> => {
     for (const control of controls) control.disabled = true;
     try {
@@ -1276,15 +1290,17 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
         // What the API said it did, only if the person is still where they sent it from: no other
         // render ran meanwhile (a navigation away and back), and the page is the same.
         if (sameView(sent, { renders, hash: window.location.hash })) {
-          main().prepend(el("p", { role: "status" }, tokenChangeMessage(action, body)));
+          main().prepend(
+            el("p", { role: "status" }, tokenChangeMessage(action, body, provider.harness)),
+          );
         }
         return undefined;
       }
       // A refused paste goes back in the field, to fix rather than paste again.
       if (action === "store" && refillAfter(code) && typeof payload.token === "string") {
-        input.value = payload.token;
+        if (input !== undefined) input.value = payload.token;
       }
-      // The API's reason for a refused token never quotes it (NIC-1230's checkPersonToken).
+      // The API's reason for a refused credential never quotes it (NIC-1230's checks).
       const reason = typeof body.reason === "string" ? body.reason : undefined;
       replace(
         status,
@@ -1298,23 +1314,81 @@ function tokenForm(data: Contributors, own: ContributorRow | undefined): HTMLEle
     }
     return undefined;
   };
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const submission = tokenSubmission(input.value, confirm.checked);
-    if (!submission.send) {
-      // The paste stays in the field: ticking the box shouldn't mean pasting it again.
-      replace(status, submission.problem);
-      return;
+  if (provider.forms.length > 0) {
+    // One form, with a choice of method when the provider takes more than one here.
+    const choice = el("select", { "aria-label": "Kind of credential" });
+    for (const entry of provider.forms) {
+      choice.append(el("option", { value: entry.auth }, authLabel(entry.auth)));
     }
-    // Sent: out of the page at once, whatever the API says.
-    input.value = "";
-    void send("store", "/api/me/claude-token", { token: submission.token, confirm: true });
-  });
+    const warning = el("p", { class: "warning" }, provider.forms[0]?.warning ?? "");
+    // A masked text field, not a password one, so browsers don't offer to save it.
+    let input = el("input", tokenInputAttributes(provider.forms[0]?.auth));
+    const confirmId = `confirm-terms-${provider.providerId}`;
+    const confirm = el("input", { type: "checkbox", id: confirmId });
+    const save = el("button", { type: "submit" }, state.save);
+    choice.addEventListener("change", () => {
+      const picked = provider.forms.find((entry) => entry.auth === choice.value);
+      replace(warning, picked?.warning ?? "");
+      // A new field for the new method: what was typed for the other one doesn't carry over.
+      const next = el("input", tokenInputAttributes(choice.value));
+      input.replaceWith(next);
+      input = next;
+      confirm.checked = false;
+    });
+    const form = el(
+      "form",
+      {},
+      provider.forms.length > 1 ? choice : undefined,
+      warning,
+      el(
+        "p",
+        { class: "muted" },
+        "It's stored under your GitHub user ID and used only for your own pull requests.",
+      ),
+      input,
+      el(
+        "label",
+        { for: confirmId },
+        confirm,
+        " I've read the warning, and my plan's or account's terms allow this use.",
+      ),
+      el(
+        "div",
+        {},
+        save,
+        state.offerRemove ? " " : undefined,
+        state.offerRemove ? remove : undefined,
+      ),
+    );
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const submission = tokenSubmission(input.value, confirm.checked);
+      if (!submission.send) {
+        // The paste stays in the field: ticking the box shouldn't mean pasting it again.
+        replace(status, submission.problem);
+        return;
+      }
+      const field = input;
+      // Sent: out of the page at once, whatever the API says.
+      field.value = "";
+      void send(
+        "store",
+        `/api/me/credentials/${encodeURIComponent(provider.providerId)}`,
+        { token: submission.token, auth: choice.value, confirm: true },
+        [field, confirm, save, remove, choice],
+        field,
+      );
+    });
+    section.append(form);
+  } else if (state.offerRemove) {
+    section.append(el("div", {}, remove));
+  }
   remove.addEventListener("click", () => {
-    if (!window.confirm(removeConfirmText(data.recoveryDays))) return;
-    void send("remove", "/api/me/claude-token/remove", {});
+    const what = { name: `your ${provider.providerId} credential`, harness: provider.harness };
+    if (!window.confirm(removeConfirmText(data.recoveryDays, what))) return;
+    void send("remove", removePath, {}, [remove]);
   });
-  section.append(form, status);
+  section.append(status);
   return section;
 }
 
@@ -1324,11 +1398,12 @@ async function renderContributors(): Promise<void> {
     replace(
       main(),
       el("h1", {}, "Contributors"),
-      el("p", { class: "muted" }, "People's own Claude tokens aren't set up in this deployment."),
+      el("p", { class: "muted" }, "People's own credentials aren't set up in this deployment."),
     );
     return;
   }
   const own = data.rows.find((row) => row.you);
+  const providers = data.providers ?? [];
   replace(
     main(),
     el("h1", {}, "Contributors"),
@@ -1336,38 +1411,68 @@ async function renderContributors(): Promise<void> {
       "p",
       { class: "muted" },
       data.scope === "owner"
-        ? `Everyone who opened a pull request LGTMoose reviewed in ${data.ownerOrgs.join(", ")}'s repositories, and you. As an owner you see each person's status, never a token.`
-        : "Your own status. Owners of your organization see everyone's.",
-      ` A token from claude setup-token lasts ${data.lifetimeDays} days; it's flagged from day ${data.warningDays}.`,
+        ? `Everyone who opened a pull request LGTMoose reviewed in ${data.ownerOrgs.join(", ")}'s repositories, and you, with a row per personal provider. As an owner you see each person's status, never a credential.`
+        : "Your own status, per personal provider. Owners of your organization see everyone's.",
+      ` A token from claude setup-token lasts ${data.lifetimeDays} days; it's flagged from day ${data.warningDays}. API keys and access tokens show no expiry.`,
     ),
     table(
-      ["Person", "Reviews run on", "Stored", "Expires", "Last used", "Last use", "Cooling down"],
-      data.rows.map((row) => [
-        row.you ? `${row.login} (you)` : row.login,
-        runsOnLabel(row),
-        row.token === "unavailable" ? NOT_HERE : when(row.storedAt),
-        row.token === "unavailable"
-          ? NOT_HERE
-          : el(
+      [
+        "Person",
+        "Provider",
+        "Reviews run on",
+        "Stored",
+        "Expires",
+        "Last used",
+        "Last use",
+        "Cooling down",
+      ],
+      data.rows.flatMap((row) =>
+        row.credentials.map((credential) => {
+          const status = { ...row, ...credential };
+          return [
+            row.you ? `${row.login} (you)` : row.login,
+            credential.auth === undefined
+              ? credential.providerId
+              : `${credential.providerId} (${authLabel(credential.auth)})`,
+            runsOnLabel(status),
+            credential.token === "unavailable" ? NOT_HERE : when(credential.storedAt),
+            credential.token === "unavailable"
+              ? NOT_HERE
+              : el(
+                  "span",
+                  {
+                    class:
+                      credential.expiry === "ok" || credential.expiry === undefined
+                        ? ""
+                        : "sev-should_fix",
+                  },
+                  expiryLabel(credential.expiresAt, credential.expiry),
+                ),
+            when(credential.lastUsedAt),
+            el(
               "span",
-              { class: row.expiry === "ok" || row.expiry === undefined ? "" : "sev-should_fix" },
-              expiryLabel(row.expiresAt, row.expiry),
+              {
+                class:
+                  credential.lastUse === undefined || credential.lastUse.outcome === "ok"
+                    ? ""
+                    : "sev-should_fix",
+              },
+              lastUseLabel(credential.lastUse),
             ),
-        when(row.lastUsedAt),
-        el(
-          "span",
-          {
-            class:
-              row.lastUse === undefined || row.lastUse.outcome === "ok" ? "" : "sev-should_fix",
-          },
-          lastUseLabel(row.lastUse),
-        ),
-        row.coolingDownUntil === undefined
-          ? "—"
-          : `Until ${when(row.coolingDownUntil)} (${row.coolingDownReason ?? "limit"})`,
-      ]),
+            credential.coolingDownUntil === undefined
+              ? "—"
+              : `Until ${when(credential.coolingDownUntil)} (${credential.coolingDownReason ?? "limit"})`,
+          ];
+        }),
+      ),
     ),
-    tokenForm(data, own),
+    ...providers.map((provider) =>
+      credentialForm(
+        data,
+        provider,
+        own?.credentials.find((credential) => credential.providerId === provider.providerId),
+      ),
+    ),
   );
 }
 

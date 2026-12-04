@@ -135,18 +135,3 @@ export function personChainCooldownKey(userId: number, providerId: string): stri
     ? personCooldownKey(userId)
     : personProviderCooldownKey(userId, providerId);
 }
-
-/**
- * The personal provider whose Claude token the dashboard's Contributors page shows and stores:
- * the first personal claude-code provider that takes an OAuth token, in config order (the
- * deprecated config's `claude-personal` included). Other personal credentials are stored with
- * the CLI. Undefined when there's none.
- */
-export function dashboardTokenProvider(
-  config: Pick<DeployConfig, "providers" | "personalCredentials">,
-): string | undefined {
-  return personalProviders(config).find(
-    (provider) =>
-      provider.harness === "claude-code" && provider.authMethods.includes("oauth-token"),
-  )?.id;
-}

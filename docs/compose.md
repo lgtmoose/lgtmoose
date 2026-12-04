@@ -144,7 +144,7 @@ its API, on one origin, with the same sign-in, sessions and checks as on AWS. It
 
    The dashboard never mounts `secrets/person/`, where people's own credentials are
    (NIC-1230): it faces the internet, and a file it could write is one it could read. So under
-   docker compose its [Contributors page](dashboard.md#contributors-and-your-own-claude-token)
+   docker compose its [Contributors page](dashboard.md#contributors-and-your-own-credentials)
    (NIC-1231) shows each person's last use and fallbacks from the database, but not whether or
    when they stored a token, and it has no token form. People store and remove their own token
    with the CLI on this host, from the repository:
