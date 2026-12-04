@@ -138,6 +138,17 @@ export interface PersonCredentialInfo {
   legacy?: true;
 }
 
+/**
+ * The tags that set a person's secret's auth method alone. With the kind tag: the dashboard's role
+ * may tag a person's secret only with it (`aws:RequestTag/lgtmoose:kind`).
+ */
+export function authTags(auth: string): { Key: string; Value: string }[] {
+  return [
+    { Key: PERSON_CREDENTIAL_TAGS.kind, Value: PERSON_CREDENTIAL_KIND },
+    { Key: PERSON_CREDENTIAL_TAGS.auth, Value: auth },
+  ];
+}
+
 /** The tags on a person's credential's secret (`PERSON_CREDENTIAL_TAGS`). */
 export function personCredentialTags(
   userId: number,
@@ -578,7 +589,7 @@ export function secretsManagerPersonStore(
           await sender.send(
             new TagResourceCommand({
               SecretId: name,
-              Tags: [{ Key: PERSON_CREDENTIAL_TAGS.auth, Value: previousAuth }],
+              Tags: authTags(previousAuth),
             }),
           );
         } catch (error) {
@@ -612,7 +623,7 @@ export function secretsManagerPersonStore(
           await sender.send(
             new TagResourceCommand({
               SecretId: name,
-              Tags: [{ Key: PERSON_CREDENTIAL_TAGS.auth, Value: credential.auth }],
+              Tags: authTags(credential.auth),
             }),
           );
         } catch (error) {
