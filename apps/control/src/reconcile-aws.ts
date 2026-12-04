@@ -17,6 +17,7 @@ import { repoConfigAt } from "./repo-config.js";
 /** How long a recorded reply is left to the run its comment asked for before the reconciler asks again. */
 export const PENDING_REPLY_GRACE_MS = 30 * 60_000;
 import type {
+  CredentialsWaitRow,
   HumanComment,
   InstallationGitHub,
   OpenPull,
@@ -127,6 +128,35 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         .orderBy(asc(pendingReplies.createdAt))
         .limit(1);
       return row;
+    },
+    async waitingOnCredentials(repo) {
+      // Each PR's newest run, kept when it was turned away for its author's credentials.
+      const rows = await db
+        .selectDistinctOn([reviewRuns.pullRequestId], {
+          number: pullRequests.number,
+          runId: reviewRuns.id,
+          headSha: reviewRuns.headSha,
+          status: reviewRuns.status,
+          turnedAway: reviewRuns.turnedAway,
+          authorId: pullRequests.authorId,
+          finishedAt: reviewRuns.finishedAt,
+          createdAt: reviewRuns.createdAt,
+        })
+        .from(reviewRuns)
+        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+        .where(sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`)
+        .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+      const waiting = new Map<number, CredentialsWaitRow>();
+      for (const row of rows) {
+        if (row.status !== "turned_away" || row.turnedAway !== "credentials_required") continue;
+        waiting.set(row.number, {
+          runId: row.runId,
+          headSha: row.headSha,
+          authorId: row.authorId ?? undefined,
+          since: row.finishedAt ?? row.createdAt,
+        });
+      }
+      return waiting;
     },
     async checksWaits(repo) {
       const rows = await db

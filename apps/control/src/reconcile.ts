@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { RepoConfig } from "@lgtmoose/config";
 import { SKIP_LABEL, reviewJobGroupId, type ReviewJob } from "@lgtmoose/core";
+import type { AuthorCredentialLookup } from "./author-credentials.js";
 import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
 
 /**
@@ -25,6 +26,10 @@ import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
  *   label added) is synced back to the recorded one.
  * - A run started for its head but none posted (running, or failed): counted, nothing queued. A
  *   failed review isn't retried every interval; the next push or a reopen retries it.
+ * - Its head's newest run was turned away because its author had no personal credential stored
+ *   (`credentials_required`, the access gate), and they have one now: a review job is queued
+ *   for it, as a push, once per turned-away run. At most `MAX_CREDENTIAL_LOOKUPS` authors are
+ *   looked up per reconcile, by describing their secrets, never reading them.
  * - A human comment newer than the comments the PR's record has been through (`commentsThrough`)
  *   is queued as a comment job. Until comment handling arrives (M5) nothing records that time,
  *   so nothing is queued for comments.
@@ -138,7 +143,25 @@ export interface ReconcileStore {
    * and what its check run last said. Optional: without it, no wait is checked again.
    */
   checksWaits?(repo: string): Promise<Map<number, ChecksWaitRow>>;
+  /**
+   * The repository's PRs whose newest run was turned away because their author had no personal
+   * credential stored (`credentials_required`), by number: that run, its head, the author's
+   * user ID as recorded, and when. Optional: without it, none is queued again.
+   */
+  waitingOnCredentials?(repo: string): Promise<Map<number, CredentialsWaitRow>>;
 }
+
+/** A PR turned away for its author's credentials (the access gate). */
+export interface CredentialsWaitRow {
+  runId: string;
+  headSha: string;
+  /** The author's numeric GitHub user ID; undefined for a PR recorded before it was kept. */
+  authorId: number | undefined;
+  since: Date;
+}
+
+/** The most authors whose credentials one reconcile looks up, across installations. */
+export const MAX_CREDENTIAL_LOOKUPS = 25;
 
 /** A PR waiting for its CI (`pull_request_dispatches`). */
 export interface ChecksWaitRow {
@@ -169,6 +192,12 @@ export interface ReconcileDeps {
    * installation, which the reconcile loop finds. Left out, none are started.
    */
   bootstraps?: BootstrapStarter;
+  /**
+   * The access gate: which personal providers a PR's author has stored (described, never read),
+   * and the ids of the deployment's personal providers. Left out (no personal provider), no PR
+   * turned away for its credentials is queued again.
+   */
+  credentials?: { lookup: AuthorCredentialLookup; personalIds: readonly string[] };
 }
 
 /** What one reconcile found and did, reported as metrics. */
@@ -191,6 +220,11 @@ export interface ReconcileCounts {
   checksRechecked: number;
   /** Runs for replies queued: replies waiting for the reply judge that no run took. */
   pendingReplies: number;
+  /**
+   * Review jobs queued for PRs turned away for their author's credentials (the access gate),
+   * whose author has stored one since.
+   */
+  credentialsAdded: number;
   /** Status labels synced back to the recorded one. */
   labelsResynced: number;
   /** PRs whose record was put back to their head's posted run. */
@@ -219,6 +253,7 @@ function emptyCounts(): ReconcileCounts {
     missedComments: 0,
     checksRechecked: 0,
     pendingReplies: 0,
+    credentialsAdded: 0,
     labelsResynced: 0,
     statesResynced: 0,
     unreviewed: 0,
@@ -264,6 +299,7 @@ export async function reconcile(deps: ReconcileDeps): Promise<ReconcileCounts> {
   // Each checked repository's installation, for the bootstraps (NIC-1080).
   const installed = new Map<string, number>();
   const errorsBefore = counts.errors;
+  const lookups = { left: MAX_CREDENTIAL_LOOKUPS };
   for (const installation of installations) {
     if (!allowed(installation.account)) continue;
     try {
@@ -273,7 +309,7 @@ export async function reconcile(deps: ReconcileDeps): Promise<ReconcileCounts> {
         if (!allowed(owner)) continue;
         installed.set(repo.toLowerCase(), installation.id);
         try {
-          await reconcileRepo(deps, github, installation.id, repo, counts);
+          await reconcileRepo(deps, github, installation.id, repo, counts, lookups);
         } catch (error) {
           counts.errors += 1;
           deps.log("reconcile: repository not checked", { repo, error: reason(error) });
@@ -310,6 +346,7 @@ async function reconcileRepo(
   installationId: number,
   repo: string,
   counts: ReconcileCounts,
+  lookups: { left: number },
 ): Promise<void> {
   const pulls = (await github.openPulls(repo)).filter(
     (pull) => !pull.draft && !pull.authorIsBot && !pull.labels.includes(SKIP_LABEL),
@@ -317,6 +354,10 @@ async function reconcileRepo(
   if (pulls.length === 0) return;
   const recorded = await deps.store.pullRequests(repo);
   const waits = (await deps.store.checksWaits?.(repo)) ?? new Map<number, ChecksWaitRow>();
+  const credentials =
+    deps.credentials === undefined
+      ? new Map<number, CredentialsWaitRow>()
+      : ((await deps.store.waitingOnCredentials?.(repo)) ?? new Map<number, CredentialsWaitRow>());
   // One config read per base commit: most of a repository's PRs share one.
   const configs = new Map<string, Promise<readonly string[]>>();
   const statusLabels = (baseSha: string) => {
@@ -327,11 +368,17 @@ async function reconcileRepo(
     }
     return labels;
   };
-  const context = { deps, github, installationId, repo, counts, statusLabels };
+  const context = { deps, github, installationId, repo, counts, statusLabels, lookups };
   for (const pull of pulls) {
     counts.openPullRequests += 1;
     try {
-      await reconcilePull(context, pull, recorded.get(pull.number), waits.get(pull.number));
+      await reconcilePull(
+        context,
+        pull,
+        recorded.get(pull.number),
+        waits.get(pull.number),
+        credentials.get(pull.number),
+      );
     } catch (error) {
       counts.errors += 1;
       deps.log("reconcile: pull request not checked", {
@@ -350,6 +397,8 @@ interface RepoContext {
   repo: string;
   counts: ReconcileCounts;
   statusLabels(baseSha: string): Promise<readonly string[]>;
+  /** How many more authors' credentials this reconcile may look up. */
+  lookups: { left: number };
 }
 
 async function reconcilePull(
@@ -357,6 +406,7 @@ async function reconcilePull(
   pull: OpenPull,
   record: RecordedPull | undefined,
   checksWait?: ChecksWaitRow,
+  credentialsWait?: CredentialsWaitRow,
 ): Promise<void> {
   const { deps, counts, repo } = context;
   const fields = { repo, prNumber: pull.number, headSha: pull.headSha };
@@ -391,7 +441,15 @@ async function reconcilePull(
       // A run started for this head and hasn't posted: running, failed, waiting for its CI, or
       // waiting for its repo's review label, which the PR now carries (a missed `labeled`
       // webhook).
-      if (checksWait?.headSha === pull.headSha) {
+      if (
+        credentialsWait?.headSha === pull.headSha &&
+        (await queueCredentialsAdded(context, pull, credentialsWait))
+      ) {
+        deps.log("reconcile: queued a review for a PR whose author added credentials", {
+          ...fields,
+          runId: credentialsWait.runId,
+        });
+      } else if (checksWait?.headSha === pull.headSha) {
         if (await queueChecks(context, pull, checksWait)) {
           deps.log("reconcile: queued a check of a PR waiting for CI", fields);
         } else {
@@ -527,6 +585,46 @@ async function queueMissedLabel(context: RepoContext, pull: OpenPull): Promise<b
   return true;
 }
 
+/**
+ * A PR whose head's run was turned away for its author's credentials (the access gate): when the
+ * author has stored one since, a review job is queued, as a push, once per turned-away run (its
+ * delivery ID names the run). A lookup that fails is logged and counted, and the PR is left for
+ * the next reconcile; past `MAX_CREDENTIAL_LOOKUPS` in this reconcile, so is the rest.
+ */
+async function queueCredentialsAdded(
+  context: RepoContext,
+  pull: OpenPull,
+  waiting: CredentialsWaitRow,
+): Promise<boolean> {
+  const { deps, repo } = context;
+  const credentials = deps.credentials;
+  if (credentials === undefined || waiting.authorId === undefined) return false;
+  if (context.lookups.left <= 0) return false;
+  context.lookups.left -= 1;
+  let stored: string[];
+  try {
+    stored = await credentials.lookup.stored(waiting.authorId, credentials.personalIds);
+  } catch (error) {
+    context.counts.errors += 1;
+    deps.log("reconcile: author credentials not looked up", {
+      repo,
+      prNumber: pull.number,
+      error: reason(error),
+    });
+    return false;
+  }
+  if (stored.length === 0) return false;
+  const deliveryId = reconcileDeliveryId(
+    `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:credentials:${waiting.runId}`,
+  );
+  await deps.queue.send(
+    { ...jobBase(context, pull), kind: "pr_updated", deliveryId, actor: pull.author },
+    { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
+  );
+  context.counts.credentialsAdded += 1;
+  return true;
+}
+
 /** How often a wait for CI is checked again, at most: the reconcile interval is usually longer. */
 const CHECKS_RECHECK_MS = 5 * 60_000;
 
@@ -594,6 +692,7 @@ export function metricsLine(counts: ReconcileCounts, at: Date): string {
     missedComments: "MissedComments",
     checksRechecked: "ChecksRechecked",
     pendingReplies: "PendingReplies",
+    credentialsAdded: "CredentialsAdded",
     labelsResynced: "LabelsResynced",
     statesResynced: "StatesResynced",
     unreviewed: "Unreviewed",

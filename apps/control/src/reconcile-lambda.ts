@@ -8,7 +8,9 @@ import {
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { SQSClient } from "@aws-sdk/client-sqs";
-import { BOOTSTRAP_REQUEST_PREFIX } from "@lgtmoose/config";
+import { ACCESS_ENV, BOOTSTRAP_REQUEST_PREFIX, readAccessEnvironment } from "@lgtmoose/config";
+import { reconcileCredentials } from "./access-gate.js";
+import { awsAuthorCredentials } from "./author-credentials.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import {
   bootstrapRequestFileSchema,
@@ -126,6 +128,10 @@ function reconcileDeps(): Promise<LambdaDeps> {
     // An idle connection can drop while the container is frozen; the next query reconnects.
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     const db = drizzle({ client: pool });
+    const credentials = reconcileCredentials(
+      readAccessEnvironment(process.env[ACCESS_ENV]),
+      awsAuthorCredentials((command) => secrets.send(command)),
+    );
     const bucket = env.artifactBucket;
     const s3 = new S3Client({});
     const maxPending = readMaxPendingLearnings(process.env);
@@ -216,6 +222,8 @@ function reconcileDeps(): Promise<LambdaDeps> {
       shadow: env.shadow,
       lookbackMs: env.lookbackHours * 3_600_000,
       log,
+      // The access gate: PRs turned away for credentials, queued again once they're stored.
+      ...(credentials === undefined ? {} : { credentials }),
     };
   })().catch((error: unknown) => {
     // Try again on the next invocation rather than keep a failed setup.

@@ -2,10 +2,12 @@ import { parseRepoConfig, type RepoConfig } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
 import { describe, expect, it } from "vitest";
 import {
+  MAX_CREDENTIAL_LOOKUPS,
   labelDrifted,
   metricsLine,
   reconcile,
   reconcileDeliveryId,
+  type CredentialsWaitRow,
   type HumanComment,
   type InstallationGitHub,
   type OpenPull,
@@ -494,6 +496,92 @@ describe("labelDrifted", () => {
   });
 });
 
+describe("PRs turned away for their author's credentials", () => {
+  const waiting = (overrides: Partial<CredentialsWaitRow> = {}): CredentialsWaitRow => ({
+    runId: "run-1",
+    headSha: HEAD,
+    authorId: 583231,
+    since: new Date("2026-11-14T09:00:00Z"),
+    ...overrides,
+  });
+
+  function gated(
+    stored: string[] | "fails",
+    rows: Map<number, CredentialsWaitRow>,
+    pulls?: OpenPull[],
+  ) {
+    const context = setup({
+      records: new Map(
+        (pulls ?? [pull()]).map((p) => [
+          p.number,
+          recorded({ id: `pr-${p.number}`, headSha: p.headSha, lastReviewedSha: OLD }),
+        ]),
+      ),
+      ...(pulls === undefined ? {} : { pulls }),
+    });
+    const lookups: number[] = [];
+    context.deps.store.waitingOnCredentials = async () => rows;
+    context.deps.credentials = {
+      personalIds: ["claude", "codex"],
+      lookup: {
+        async stored(userId, ids) {
+          lookups.push(userId);
+          if (stored === "fails") throw new Error("Rate exceeded");
+          return ids.filter((id) => stored.includes(id));
+        },
+      },
+    };
+    return { ...context, lookups };
+  }
+
+  it("queues a review once the author has stored a credential, once per turned-away run", async () => {
+    const { deps, sent, lookups } = gated(["codex"], new Map([[7, waiting()]]));
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 1, unreviewed: 0, errors: 0 });
+    expect(lookups).toEqual([583231]);
+    const deliveryId = reconcileDeliveryId(`acme/shop#7@${HEAD}:credentials:run-1`);
+    expect(sent).toEqual([
+      {
+        job: expect.objectContaining({ kind: "pr_updated", headSha: HEAD, deliveryId }),
+        groupId: "acme/shop#7",
+        dedupeId: deliveryId,
+      },
+    ]);
+  });
+
+  it("queues nothing while the author has none, or for another head", async () => {
+    const none = gated([], new Map([[7, waiting()]]));
+    expect(await reconcile(none.deps)).toMatchObject({ credentialsAdded: 0, unreviewed: 1 });
+    expect(none.sent).toEqual([]);
+    const moved = gated(["claude"], new Map([[7, waiting({ headSha: OLD })]]));
+    expect(await reconcile(moved.deps)).toMatchObject({ credentialsAdded: 0 });
+    expect(moved.lookups).toEqual([]);
+  });
+
+  it("counts a lookup that fails and queues nothing", async () => {
+    const { deps, sent } = gated("fails", new Map([[7, waiting()]]));
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 0, errors: 1 });
+    expect(sent).toEqual([]);
+  });
+
+  it("looks up at most MAX_CREDENTIAL_LOOKUPS authors per reconcile", async () => {
+    const pulls = Array.from({ length: MAX_CREDENTIAL_LOOKUPS + 5 }, (_, i) =>
+      pull({ number: i + 1 }),
+    );
+    const rows = new Map(pulls.map((p) => [p.number, waiting({ runId: `run-${p.number}` })]));
+    const { deps, lookups } = gated(["claude"], rows, pulls);
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: MAX_CREDENTIAL_LOOKUPS });
+    expect(lookups).toHaveLength(MAX_CREDENTIAL_LOOKUPS);
+  });
+
+  it("looks nothing up without personal providers", async () => {
+    const context = setup({ records: new Map([[7, recorded({ lastReviewedSha: OLD })]]) });
+    context.deps.store.waitingOnCredentials = async () => {
+      throw new Error("not read without personal providers");
+    };
+    expect(await reconcile(context.deps)).toMatchObject({ credentialsAdded: 0, errors: 0 });
+  });
+});
+
 describe("metricsLine", () => {
   it("is one embedded-metric-format line with every count", () => {
     const line = JSON.parse(
@@ -505,6 +593,7 @@ describe("metricsLine", () => {
           missedComments: 0,
           checksRechecked: 0,
           pendingReplies: 0,
+          credentialsAdded: 2,
           labelsResynced: 2,
           statesResynced: 0,
           unreviewed: 1,
@@ -522,9 +611,10 @@ describe("metricsLine", () => {
     };
     expect(line._aws.Timestamp).toBe(1000);
     expect(line._aws.CloudWatchMetrics[0]?.Namespace).toBe("LGTMoose");
-    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(15);
+    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(16);
     expect(line).toMatchObject({
       BootstrapsStarted: 1,
+      CredentialsAdded: 2,
       MissedLabels: 6,
       LearningsRetired: 5,
       FeedbackCommentsRead: 7,

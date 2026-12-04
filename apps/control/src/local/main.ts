@@ -24,6 +24,7 @@ import {
   STALE_RESERVATION_MS,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER, runMigrations } from "@lgtmoose/db/migrate";
+import { reconcileCredentials } from "../access-gate.js";
 import { composeAuthorCredentials } from "../author-credentials.js";
 import { drizzleLearningStore, retireUnusedLearnings } from "@lgtmoose/learnings";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
@@ -314,6 +315,7 @@ async function main(): Promise<void> {
   };
 
   // The scheduled Lambdas.
+  const credentialsAgain = reconcileCredentials(access, composeAuthorCredentials(personDir));
   const reconcileDeps = {
     github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
     store: drizzleReconcileStore(db),
@@ -327,6 +329,8 @@ async function main(): Promise<void> {
     shadow: config.shadow,
     lookbackMs: config.reconcileLookbackHours * 3_600_000,
     log,
+    // The access gate: PRs turned away for credentials, queued again once they're stored.
+    ...(credentialsAgain === undefined ? {} : { credentials: credentialsAgain }),
     // Bootstraps from review history (NIC-1080), asked for on the dashboard, run as executions
     // of the runner's workflow like reviews.
     bootstraps: {

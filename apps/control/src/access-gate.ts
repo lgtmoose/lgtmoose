@@ -93,7 +93,6 @@ export function authMethodName(harness: string, method: string): string {
   if (harness === "codex" && method === "access-token") return "ChatGPT access token";
   if (harness === "codex" && method === "api-key") return "OpenAI API key";
   if (harness === "grok-build" && method === "api-key") return "Grok Build API key";
-  if (harness === "cursor-agent" && method === "api-key") return "Cursor API key";
   return `${harness} ${method}`;
 }
 
@@ -215,4 +214,18 @@ export async function noteCredentialsAdded(
       error: error instanceof Error ? error.message : String(error),
     });
   }
+}
+
+/**
+ * What the reconciler needs to queue a PR again once its author stored a credential: the lookup
+ * and the personal providers' ids. Undefined without providers marked personal (the deprecated
+ * `personalCredentials.claude` turns nothing away).
+ */
+export function reconcileCredentials(
+  config: AccessConfig | undefined,
+  lookup: AuthorCredentialLookup,
+): { lookup: AuthorCredentialLookup; personalIds: string[] } | undefined {
+  if (config === undefined || legacyOnly(config)) return undefined;
+  const personalIds = personalProviders(config).map((provider) => provider.id);
+  return personalIds.length === 0 ? undefined : { lookup, personalIds };
 }

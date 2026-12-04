@@ -113,6 +113,39 @@ describe("drizzleReconcileStore", () => {
   });
 });
 
+describe("drizzleReconcileStore.waitingOnCredentials", () => {
+  it("lists PRs whose newest run was turned away for their author's credentials", async () => {
+    const start = (number: number, head: string, arn: string, at: string) =>
+      runs.startRun({
+        installationId: 5,
+        repo: "Acme/Gate",
+        number,
+        author: "dev",
+        authorId: 583231,
+        headSha: head,
+        baseSha: "b".repeat(40),
+        executionArn: arn,
+        eventAt: new Date(at),
+      });
+    // PR 1: turned away for credentials, its newest run.
+    const one = await start(1, X, "arn:gate-1", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(one.runId, "credentials_required");
+    // PR 2: turned away, then a newer run for another reason.
+    const two = await start(2, X, "arn:gate-2a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(two.runId, "credentials_required");
+    const later = await start(2, Y, "arn:gate-2b", "2026-11-14T11:00:00Z");
+    await runs.turnAwayRun(later.runId, "trigger");
+    // PR 3: a bot's, skipped.
+    const three = await start(3, X, "arn:gate-3", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(three.runId, "bot_or_fork");
+
+    const waiting = await store.waitingOnCredentials?.("acme/gate");
+    expect([...(waiting ?? new Map()).keys()]).toEqual([1]);
+    expect(waiting?.get(1)).toMatchObject({ runId: one.runId, headSha: X, authorId: 583231 });
+    expect(waiting?.get(1)?.since).toBeInstanceOf(Date);
+  });
+});
+
 describe("sqsReconcileQueue", () => {
   it("sends a job the dispatcher accepts, in the PR's message group", async () => {
     const sent: { input: Record<string, unknown> }[] = [];

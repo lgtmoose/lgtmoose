@@ -1,6 +1,14 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CfnOutput, Duration, Fn, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import {
+  ArnFormat,
+  CfnOutput,
+  Duration,
+  Fn,
+  RemovalPolicy,
+  Stack,
+  type StackProps,
+} from "aws-cdk-lib";
 import { Alarm, ComparisonOperator, Metric, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
 import type { ISecurityGroup, IVpc, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import {
@@ -15,7 +23,7 @@ import {
   Secret as EcsSecret,
   type ContainerDefinition,
 } from "aws-cdk-lib/aws-ecs";
-import { Effect, PolicyStatement } from "aws-cdk-lib/aws-iam";
+import { Effect, PolicyStatement, type IGrantable } from "aws-cdk-lib/aws-iam";
 import { Key } from "aws-cdk-lib/aws-kms";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
@@ -27,8 +35,10 @@ import { Secret, type ISecret } from "aws-cdk-lib/aws-secretsmanager";
 import { Queue, QueueEncryption, type IQueue } from "aws-cdk-lib/aws-sqs";
 import type { Construct } from "constructs";
 import {
+  accessEnvironment,
   credentialConcurrency,
   BOOTSTRAP_REQUEST_PREFIX,
+  PERSON_SECRET_PREFIX,
   FEEDBACK_REPORT_KEY,
   CLI_COMMAND,
   modelFor,
@@ -41,6 +51,7 @@ import {
   type DeployConfig,
 } from "@lgtmoose/config";
 import { HANDOFF_PREFIX } from "@lgtmoose/pipeline";
+import { ORIGIN_PARAMETER_NAME } from "./dashboard-stack.js";
 import { lgtmooseFunction } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
 import { bedrockStatements, modelCheckStatements } from "./bedrock.js";
@@ -202,6 +213,17 @@ export interface WorkflowStackProps extends StackProps {
    * leases. Left out or off: none of it.
    */
   personalCredentials?: DeployConfig["personalCredentials"];
+  /**
+   * The access block (the access gate). With a provider marked personal, the control task and
+   * the reconciler get the providers and it (`LGTMOOSE_ACCESS`), and may describe, never read,
+   * people's secrets (`lgtmoose/person/*`).
+   */
+  access?: DeployConfig["access"];
+  /**
+   * The dashboard is deployed: the credentials notice links its Contributors page, by the origin
+   * in its SSM parameter (`ORIGIN_PARAMETER_NAME`), which the control task may read.
+   */
+  dashboard?: boolean;
 }
 
 /**
@@ -302,9 +324,31 @@ export class WorkflowStack extends Stack {
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
         // Name each eligible PR author for their own token (NIC-1230).
         ...(personal === undefined ? {} : { LGTMOOSE_PERSONAL_CLAUDE: "true" }),
+        // The access gate: the providers and the access block, with a provider marked personal.
+        ...accessEnvironment({ providers: props.providers, access: props.access }),
+        ...(props.dashboard === true
+          ? { LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER: ORIGIN_PARAMETER_NAME }
+          : {}),
       },
     });
     const controlRole = this.controlTaskDefinition.taskRole;
+    this.describePersonSecrets(controlRole, props);
+    if (props.dashboard === true) {
+      // The credentials notice's link: the dashboard's origin, nothing else in SSM.
+      controlRole.addToPrincipalPolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["ssm:GetParameter"],
+          resources: [
+            this.formatArn({
+              service: "ssm",
+              resource: "parameter",
+              resourceName: ORIGIN_PARAMETER_NAME.slice(1),
+            }),
+          ],
+        }),
+      );
+    }
     props.githubAppSecret.grantRead(controlRole);
     props.databaseSecret.grantRead(controlRole);
     props.artifactBucket.grantReadWrite(controlRole);
@@ -700,6 +744,35 @@ export class WorkflowStack extends Stack {
    * database and GitHub, and holds the GitHub App's credentials but no model credential. One
    * at a time: a slow run isn't overtaken by the next.
    */
+  /**
+   * The access gate (with a provider marked personal): `role` may describe people's secrets
+   * (`lgtmoose/person/*`), to tell whether a PR's author stored one, and is denied reading any,
+   * whatever else grants it. The broker alone reads them.
+   */
+  private describePersonSecrets(role: IGrantable, props: WorkflowStackProps): void {
+    if (!props.providers.some((provider) => provider.credentials === "personal")) return;
+    const personSecrets = this.formatArn({
+      service: "secretsmanager",
+      resource: "secret",
+      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+      resourceName: `${PERSON_SECRET_PREFIX}*`,
+    });
+    role.grantPrincipal.addToPrincipalPolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["secretsmanager:DescribeSecret"],
+        resources: [personSecrets],
+      }),
+    );
+    role.grantPrincipal.addToPrincipalPolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["secretsmanager:GetSecretValue"],
+        resources: [personSecrets],
+      }),
+    );
+  }
+
   private reconciler(props: WorkflowStackProps, retention: RetentionDays): NodejsFunction {
     const fn = lgtmooseFunction(this, "ReconcileFunction", {
       entry: RECONCILE_HANDLER,
@@ -737,6 +810,8 @@ export class WorkflowStack extends Stack {
         LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD: String(props.repeatThreshold ?? 2),
         // Lets Node verify the RDS server certificate.
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+        // PRs turned away for their author's credentials are queued again once they're stored.
+        ...accessEnvironment({ providers: props.providers, access: props.access }),
       },
       bundling: { externalModules: ["pg-native"] },
       logGroup: new LogGroup(this, "ReconcileLogs", {
@@ -747,6 +822,7 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
+    this.describePersonSecrets(fn, props);
     // The feedback report only: nothing else in the bucket.
     props.artifactBucket.grantPut(fn, FEEDBACK_REPORT_KEY);
     // The CLI's bootstrap requests (NIC-1080): listed, read and removed under their prefix only.

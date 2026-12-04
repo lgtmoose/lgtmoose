@@ -137,6 +137,8 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
       isTrue(app.node.tryGetContext(CDK_CONTEXT.allowUnverifiedGrokBuild)),
     images: config.images,
     personalCredentials: config.personalCredentials,
+    ...(config.access === undefined ? {} : { access: config.access }),
+    dashboard: config.dashboard,
   });
   workflow.addDependency(data);
   // Sandbox tasks can only reach model APIs once the proxy runs.
