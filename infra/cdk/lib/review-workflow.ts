@@ -960,7 +960,15 @@ export class ReviewWorkflow extends Construct {
     lease.next(
       new Choice(this, `Token${suffix}?`)
         .when(Condition.isPresent("$.personLease.holder"), presign)
-        .when(Condition.booleanEquals("$.personLease.limited", true), limited)
+        // The broker always says `limited`; checked first anyway, so a reply without it can't
+        // fail the execution.
+        .when(
+          Condition.and(
+            Condition.isPresent("$.personLease.limited"),
+            Condition.booleanEquals("$.personLease.limited", true),
+          ),
+          limited,
+        )
         .otherwise(noToken),
     );
     presign.next(sandbox).next(releaseAfterTask);

@@ -411,6 +411,42 @@ describe("personal providers (NIC-1230)", () => {
     expect(presign("claude")).not.toHaveProperty("credentialRefresh");
   });
 
+  it("goes on, not fails, when the broker's lease step says none was used", () => {
+    // Step Functions fails the execution when a Choice compares a path that isn't there, so
+    // each rule that reads `limited` must check it's present first.
+    type Rule = Record<string, unknown> & { Next?: string };
+    const read = (input: Record<string, unknown>, path: string) =>
+      path
+        .replace(/^\$\./, "")
+        .split(".")
+        .reduce<unknown>(
+          (at, key) =>
+            at !== null && typeof at === "object" ? (at as Record<string, unknown>)[key] : undefined,
+          input,
+        );
+    const holds = (rule: Rule, input: Record<string, unknown>): boolean => {
+      if (Array.isArray(rule.And)) return (rule.And as Rule[]).every((r) => holds(r, input));
+      const value = read(input, rule.Variable as string);
+      if ("IsPresent" in rule) return (value !== undefined) === rule.IsPresent;
+      if ("BooleanEquals" in rule) {
+        if (value === undefined) throw new Error(`States.Runtime: ${String(rule.Variable)}`);
+        return value === rule.BooleanEquals;
+      }
+      throw new Error(`unhandled rule ${JSON.stringify(rule)}`);
+    };
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    for (const id of ["codex", "claude"]) {
+      const choice = items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Token-Person-${id}?`];
+      const next = (personLease: Record<string, unknown>) =>
+        (choice?.Choices as Rule[]).find((r) => holds(r, { personLease }))?.Next ??
+        choice?.Default;
+      expect(next({ none: "none stored", limited: false })).toBe(`NoToken-Person-${id}`);
+      expect(next({ none: "none stored" })).toBe(`NoToken-Person-${id}`);
+      expect(next({ none: "cooling down", limited: true })).toBe(`Limited-Person-${id}`);
+      expect(next({ slot: 0, holder: "h" })).toBe(`Presign-Person-${id}`);
+    }
+  });
+
   it("waits for a slot, a bounded number of rounds, when prepare says to and one was limited", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     expect(items["PersonalWait?"]).toMatchObject({

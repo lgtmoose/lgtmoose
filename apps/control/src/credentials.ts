@@ -675,9 +675,9 @@ export type PersonLeaseResult =
   /**
    * No usable credential: the batch goes on at once, as for a PR without one. `limited`: there
    * is one, but it's cooling down after a limit or refusal, so a batch that waits when every
-   * personal credential is limited waits for it.
+   * personal credential is limited waits for it. Always set: the workflow's Choice reads it.
    */
-  | { none: string; limited?: true };
+  | { none: string; limited: boolean };
 
 function personalOf(deps: BrokerDeps): NonNullable<BrokerDeps["personal"]> {
   if (deps.personal === undefined) throw new Error("Personal credentials aren't on.");
@@ -799,7 +799,7 @@ export async function acquirePersonLease(
   const fields = { credential: "person", userId, providerId, runId, index };
   const notUsed = (reason: string, limited = false): PersonLeaseResult => {
     deps.audit("personal credential not used", { ...fields, reason });
-    return limited ? { none: reason, limited: true } : { none: reason };
+    return { none: reason, limited };
   };
   const cooling = await coolingDown(deps, userId, providerId);
   if (cooling !== undefined) return notUsed(`cooling down after ${cooling}`, true);

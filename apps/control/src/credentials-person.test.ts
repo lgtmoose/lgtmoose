@@ -254,7 +254,10 @@ describe("a PR author's own token (NIC-1230)", () => {
 
   it("gives the slot back when the handoff can't be sealed or written", async () => {
     const { deps, store, audit } = setup({ sealFails: true });
-    expect(await acquire(deps)).toEqual({ none: expect.stringContaining("handoff couldn't") });
+    expect(await acquire(deps)).toEqual({
+      none: expect.stringContaining("handoff couldn't"),
+      limited: false,
+    });
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
     expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
     expect(audit.at(-1)?.event).toBe("personal credential not used");
@@ -263,7 +266,10 @@ describe("a PR author's own token (NIC-1230)", () => {
     writing.deps.store.putText = async () => {
       throw Object.assign(new Error("denied"), { name: "AccessDenied" });
     };
-    expect(await acquire(writing.deps)).toEqual({ none: expect.stringContaining("AccessDenied") });
+    expect(await acquire(writing.deps)).toEqual({
+      none: expect.stringContaining("AccessDenied"),
+      limited: false,
+    });
     expect(writing.store.objects.has(personLeaseKey(USER, 0))).toBe(false);
   });
 
@@ -297,7 +303,7 @@ describe("a PR author's own token (NIC-1230)", () => {
   it("uses the provider chain when the author stored no token, or it's being deleted", async () => {
     for (const options of [{ exists: false }, { deleting: true }]) {
       const { deps, store, reads, audit } = setup(options);
-      expect(await acquire(deps)).toEqual({ none: expect.any(String) });
+      expect(await acquire(deps)).toEqual({ none: expect.any(String), limited: false });
       expect(reads).toEqual([]);
       expect([...store.objects.keys()].filter((key) => key.startsWith(HANDOFF_PREFIX))).toEqual([]);
       expect(audit[0]?.event).toBe("personal credential not used");
@@ -311,7 +317,10 @@ describe("a PR author's own token (NIC-1230)", () => {
     deps.secrets.describe = async () => {
       throw Object.assign(new Error(message), { name: "SecretUnreadable" });
     };
-    expect(await acquire(deps)).toEqual({ none: "its secret is stored but can't be read" });
+    expect(await acquire(deps)).toEqual({
+      none: "its secret is stored but can't be read",
+      limited: false,
+    });
     expect(reads).toEqual([]);
     expect(personProblems).toEqual([{ userId: USER, reason: message }]);
     expect(providerProblems).toEqual([]);
@@ -323,7 +332,10 @@ describe("a PR author's own token (NIC-1230)", () => {
     other.deps.secrets.describe = async () => {
       throw Object.assign(new Error("boom"), { name: "EIO" });
     };
-    expect(await acquire(other.deps)).toEqual({ none: "its secret couldn't be described (EIO)" });
+    expect(await acquire(other.deps)).toEqual({
+      none: "its secret couldn't be described (EIO)",
+      limited: false,
+    });
     expect(other.personProblems).toEqual([]);
   });
 
@@ -331,7 +343,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     const { deps, store, personProblems, providerProblems } = setup({
       value: "sk-ant-api03-not-a-plan-token",
     });
-    expect(await acquire(deps)).toEqual({ none: "not a oauth-token credential" });
+    expect(await acquire(deps)).toEqual({ none: "not a oauth-token credential", limited: false });
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
     expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
     expect(personProblems).toEqual([{ userId: USER, reason: expect.stringContaining("isn't") }]);
@@ -342,7 +354,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     const { deps, store, personProblems, providerProblems } = setup({
       value: PERSON_TOKEN_TOMBSTONE,
     });
-    expect(await acquire(deps)).toEqual({ none: "none stored (removed)" });
+    expect(await acquire(deps)).toEqual({ none: "none stored (removed)", limited: false });
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
     expect(store.objects.has(handoffKey(RUN, 0))).toBe(false);
     expect(personProblems).toEqual([]);
@@ -356,7 +368,7 @@ describe("a PR author's own token (NIC-1230)", () => {
       since: new Date(0),
     });
     clock.now = 340 * 24 * 3600 * 1000;
-    expect(await acquire(deps)).toEqual({ none: "none stored (removed)" });
+    expect(await acquire(deps)).toEqual({ none: "none stored (removed)", limited: false });
     expect(personProblems).toEqual([]);
   });
 

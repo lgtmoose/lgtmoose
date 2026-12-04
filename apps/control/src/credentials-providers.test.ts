@@ -132,7 +132,7 @@ describe("a person's credential per personal provider", () => {
     expect(s.opened(0)).toEqual({ auth: "api-key", value: "key_SECRET" });
     expect(s.objects.has(personLeaseKey(USER, 0, "grok"))).toBe(true);
     // Nothing stored for codex: none, and not limited.
-    expect(await acquire(s.deps, "codex", 1)).toEqual({ none: "none stored" });
+    expect(await acquire(s.deps, "codex", 1)).toEqual({ none: "none stored", limited: false });
   });
 
   it("reads the personal Claude provider's old secret until it's migrated", async () => {
@@ -140,7 +140,7 @@ describe("a person's credential per personal provider", () => {
     expect(await acquire(s.deps, "claude-personal")).toMatchObject({ slot: 0 });
     expect(s.opened(0)).toEqual({ auth: "oauth-token", value: "sk-ant-oat01-SECRET-abcdefgh" });
     // Another provider never reads it.
-    expect(await acquire(s.deps, "grok", 1)).toEqual({ none: "none stored" });
+    expect(await acquire(s.deps, "grok", 1)).toEqual({ none: "none stored", limited: false });
   });
 
   it("refuses an auth method the provider doesn't take, and flags it for that provider", async () => {
@@ -149,6 +149,7 @@ describe("a person's credential per personal provider", () => {
     });
     expect(await acquire(s.deps, "grok")).toEqual({
       none: "its auth method isn't one the provider takes",
+      limited: false,
     });
     expect(s.problems).toMatchObject([{ userId: USER, providerId: "grok" }]);
   });
