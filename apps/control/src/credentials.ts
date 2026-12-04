@@ -262,8 +262,44 @@ export const releasePersonEventSchema = personRefSchema
     lease: releaseEventSchema.shape.lease,
     /** The attempt failed after taking its lease (no output to judge): it's retried, or falls back. */
     failed: z.boolean().optional(),
+    /**
+     * What may follow this attempt, to judge a fallback by (`followsAttempt`): whether the
+     * shared chain does, the personal providers after this one in config order, the batch's
+     * person (which it lists, and whether it waits), and its wait round of how many. Left out:
+     * something follows.
+     */
+    follow: z
+      .object({
+        shared: z.boolean(),
+        later: z.array(z.string()),
+        person: z.looseObject({
+          providers: z.array(z.string()),
+          waitWhenLimited: z.boolean().optional(),
+          stayWhenLimited: z.boolean().optional(),
+        }),
+        round: z.number().int().nonnegative(),
+        rounds: z.number().int().positive(),
+      })
+      .optional(),
   })
   .strict();
+
+/**
+ * Whether anything follows a personal attempt that falls back for `reason`: the shared chain;
+ * else, unless the batch stays on its first credential, a later personal provider it lists;
+ * else, for a limit the batch waits on, another round. Nothing: the attempt failed there.
+ */
+export function followsAttempt(
+  follow: z.infer<typeof releasePersonEventSchema>["follow"],
+  reason: string,
+): boolean {
+  if (follow === undefined || follow.shared) return true;
+  const { person } = follow;
+  if (person.stayWhenLimited !== true && follow.later.some((id) => person.providers.includes(id))) {
+    return true;
+  }
+  return isLimit(reason) && person.waitWhenLimited === true && follow.round < follow.rounds - 1;
+}
 export const skipPersonEventSchema = personRefSchema
   .extend({
     action: z.literal("skip-person"),
@@ -758,15 +794,15 @@ function parseCooldown(text: string): z.infer<typeof cooldownSchema> | undefined
   }
 }
 
-/**
- * Whether the person's credential is cooling down now, and why. A missing or unreadable
- * cooldown object reads as no cooldown.
- */
 /** A rate or plan limit, which passes with time; a refusal for auth doesn't. */
 function isLimit(reason: string): boolean {
   return reason === "rate_limit" || reason === "plan_limit";
 }
 
+/**
+ * Whether the person's credential is cooling down now, and why. A missing or unreadable
+ * cooldown object reads as no cooldown.
+ */
 async function coolingDown(
   deps: BrokerDeps,
   userId: number,
@@ -1049,7 +1085,7 @@ export async function releasePersonLease(
   event: ReleasePersonEvent,
   output: string | undefined,
 ): Promise<{ fallback: boolean; reason: string; limited: boolean }> {
-  const { userId, providerId, position, runId, index, lease, failed } =
+  const { userId, providerId, position, runId, index, lease, failed, follow } =
     releasePersonEventSchema.parse(event);
   const personal = personalOf(deps);
   const key = personLeaseKey(userId, lease.slot, providerId);
@@ -1092,17 +1128,23 @@ export async function releasePersonLease(
     await dropRefresh(deps, runId, index, providerId, "the batch no longer holds its lease");
   }
   const versionId = ours ? held.versionId : undefined;
-  const result =
+  // Judged first as if something followed, for its reason; then by what does.
+  const judged =
     failed === true
       ? { fallback: true, outcome: "fell_back" as const, reason: "attempt failed" }
       : attemptOutcome(output, true);
+  const result =
+    judged.fallback && !followsAttempt(follow, judged.reason)
+      ? { fallback: false, outcome: "failed" as const, reason: judged.reason }
+      : judged;
   if (failed !== true && authFailed(output)) {
     personal.problem(userId, providerId, "a review run on their credential was refused for auth");
   }
   // A limit or a refusal: the credential sits out now, so the run's later batches skip it.
+  // Whatever follows: the credential is limited for the run's later batches all the same.
   const coolMs =
-    result.fallback && isCooldownReason(result.reason)
-      ? DEFAULT_COOLDOWN_MS[result.reason]
+    judged.fallback && isCooldownReason(judged.reason)
+      ? DEFAULT_COOLDOWN_MS[judged.reason]
       : undefined;
   if (coolMs !== undefined) {
     try {

@@ -941,10 +941,24 @@ export class ReviewWorkflow extends Construct {
       slot: JsonPath.numberAt("$.personLease.slot"),
       holder: JsonPath.stringAt("$.personLease.holder"),
     };
+    // What may follow this attempt, for the broker to judge a fallback by (`followsAttempt`).
+    const follow = {
+      shared: props.providers.length > 0,
+      later: (props.personal?.providers ?? []).slice(position + 1).map((later) => later.providerId),
+      person: JsonPath.objectAt("$.item.person"),
+      round: JsonPath.numberAt("$.personRound.n"),
+      rounds: PERSON_LIMITED_ROUNDS,
+    };
     const release = (id: string, failed: boolean) => {
       const step = invoke(
         id,
-        { action: "release-person", ...ref, lease: leaseRef, ...(failed ? { failed: true } : {}) },
+        {
+          action: "release-person",
+          ...ref,
+          lease: leaseRef,
+          follow,
+          ...(failed ? { failed: true } : {}),
+        },
         failed ? JsonPath.DISCARD : "$.personOutcome",
       );
       step.addRetry({

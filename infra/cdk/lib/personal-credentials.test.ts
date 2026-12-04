@@ -206,6 +206,14 @@ describe("personal Claude tokens on", () => {
     });
     expect(branch["Release-Person-claude-personal"]?.Parameters).toMatchObject({
       action: "release-person",
+      // What may follow, for the broker to judge a fallback by: here the shared chain.
+      follow: {
+        shared: true,
+        later: [],
+        "person.$": "$.item.person",
+        "round.$": "$.personRound.n",
+        rounds: 12,
+      },
     });
     // A failed task gives the lease back too.
     expect(branch["Review-Person-claude-personal"]?.Catch?.[0]?.Next).toBe(
@@ -489,6 +497,17 @@ describe("personal providers (NIC-1230)", () => {
       ]),
     );
     expect(pins).toHaveLength(2);
+  });
+
+  it("tells each personal provider's release which personal providers come after it", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    const follow = (id: string) =>
+      (
+        items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Release-Person-${id}`]?.Parameters as
+          { follow?: { later?: string[] } } | undefined
+      )?.follow?.later;
+    expect(follow("codex")).toEqual(["claude"]);
+    expect(follow("claude")).toEqual([]);
   });
 
   it("tries them in config order at positions 0 and 1, then the shared ones from 2", () => {

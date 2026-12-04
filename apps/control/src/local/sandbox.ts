@@ -18,6 +18,7 @@ import {
   type BrokerDeps,
   type CredentialSecrets,
   type HeldLease,
+  type ReleasePersonEvent,
 } from "../credentials.js";
 import { presignBatch } from "../presign.js";
 import type { Docker } from "./docker.js";
@@ -472,7 +473,23 @@ async function personalChain(
     let fellBack = false;
     for (const [position, provider] of personal.providers.entries()) {
       if (!names.has(provider.id)) continue;
-      const result = await personAttempt(deps, broker, personal, provider, position, batch);
+      // What may follow it, for the broker to judge a fallback by (`followsAttempt`).
+      const follow = {
+        shared: deps.providers.length > 0,
+        later: personal.providers.slice(position + 1).map((later) => later.id),
+        person: {
+          providers: [...names],
+          ...(batch.person.waitWhenLimited === undefined
+            ? {}
+            : { waitWhenLimited: batch.person.waitWhenLimited }),
+          ...(batch.person.stayWhenLimited === undefined
+            ? {}
+            : { stayWhenLimited: batch.person.stayWhenLimited }),
+        },
+        round,
+        rounds,
+      };
+      const result = await personAttempt(deps, broker, personal, provider, position, batch, follow);
       if (result === "done") return "done";
       // `whenLimited: "wait"`: only the first credential the author has is used. Any other
       // fallback from it goes to the shared providers, never the next personal one.
@@ -520,6 +537,7 @@ async function personAttempt(
     executionArn: string;
     person: { userId: number; stayWhenLimited?: boolean };
   },
+  follow: ReleasePersonEvent["follow"],
 ): Promise<"done" | "limited" | "fell back" | "none"> {
   const ref = {
     userId: batch.person.userId,
@@ -579,7 +597,13 @@ async function personAttempt(
     try {
       const { fallback, limited } = await releasePersonLease(
         broker,
-        { action: "release-person", ...ref, lease: held, ...(failed ? { failed: true } : {}) },
+        {
+          action: "release-person",
+          ...ref,
+          lease: held,
+          follow,
+          ...(failed ? { failed: true } : {}),
+        },
         output,
       );
       if (!fallback) return "done";
