@@ -362,12 +362,9 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
     lease,
     async (key, held, etag) => {
       if (held === undefined || credential.auth !== "chatgpt-login") return etag;
-      const stored = await storeRefresh(deps, providerId, credential, held);
-      if (stored === undefined) return etag;
-      // The task this lease is for starts after this, with the version just stored: the lease
-      // must record that one, or this task's own refresh would be refused at release.
-      lease.versionId = stored;
-      return deps.store.replaceText(key, JSON.stringify(lease), etag);
+      return refreshOnTakeOver(deps, key, held, etag, lease, { providerId }, () =>
+        storeRefresh(deps, providerId, credential, held),
+      );
     },
   );
   if (got === undefined) throw new CredentialBusyError(providerId, credential.limit);
@@ -427,6 +424,44 @@ async function takeSlot(
     return { slot, etag, ...(held === undefined ? {} : { previous: held }) };
   }
   return undefined;
+}
+
+/**
+ * A ChatGPT sign-in's slot just taken over from a stopped holder: its refresh is stored first
+ * (`store`), and `lease` records the version stored, which its task starts with, or that task's
+ * own refresh would be refused at release. When that throws (Secrets Manager or S3 didn't
+ * answer), the slot goes back to the stopped holder's lease, so the next taker tries the refresh
+ * again, and this acquire tries its next slot: undefined.
+ */
+async function refreshOnTakeOver(
+  deps: BrokerDeps,
+  key: string,
+  held: Lease,
+  etag: string,
+  lease: Lease,
+  fields: Record<string, unknown>,
+  store: () => Promise<string | undefined>,
+): Promise<string | undefined> {
+  try {
+    const stored = await store();
+    if (stored === undefined) return etag;
+    lease.versionId = stored;
+    return await deps.store.replaceText(key, JSON.stringify(lease), etag);
+  } catch (error) {
+    deps.audit("refreshed credential not stored: the slot taken over is given back", {
+      ...fields,
+      runId: held.runId,
+      index: held.index,
+      error: error instanceof Error ? error.name : "error",
+    });
+    try {
+      await deps.store.replaceText(key, JSON.stringify(held), etag);
+    } catch {
+      // Then free, at least: its refresh is the bucket's to drop.
+      await deps.store.deleteIfMatch(key, etag).catch(() => undefined);
+    }
+    return undefined;
+  }
 }
 
 /**
@@ -516,7 +551,8 @@ function signInOf(text: string): { account: string | undefined } | undefined {
  * Stores the refreshed `auth.json` a lease's batch left, and deletes it. It's stored only when
  * it's a sign-in's `auth.json`, the secret is still the version the batch started with (so a
  * newer refresh or a new `lgtmoose auth` isn't overwritten), and both it and the stored one
- * name the same, non-empty ChatGPT account ID. Returns the new version's ID, when stored.
+ * name the same, non-empty ChatGPT account ID. Returns the new version's ID, when stored. It's
+ * deleted once stored or found unusable: when a call throws, it's kept for a retry.
  */
 async function storeRefresh(
   deps: BrokerDeps,
@@ -531,49 +567,53 @@ async function storeRefresh(
   const object = await deps.store.getTagged(key);
   if (object === undefined) return undefined;
   const fields = { providerId, ...extra, runId: lease.runId, index: lease.index };
-  try {
-    const refreshed = object.text;
-    const signIn =
-      Buffer.byteLength(refreshed) <= MAX_REFRESH_BYTES ? signInOf(refreshed) : undefined;
-    if (signIn === undefined) {
-      deps.audit("refreshed credential not stored: not a sign-in's auth.json", fields);
-      flag("a task handed back a credential that isn't an auth.json");
-      return undefined;
-    }
-    const state = await deps.secrets.describe(credential.secretId);
-    if (state.currentVersion !== lease.versionId) {
-      deps.audit("refreshed credential not stored: the secret changed since the task started", {
-        ...fields,
-        versionId: lease.versionId,
-        currentVersionId: state.currentVersion,
-      });
-      return undefined;
-    }
-    // Only a refresh provably for the same ChatGPT account is stored: without an account ID on
-    // both sides, a file written in the sandbox could swap in another account's tokens.
-    const stored = signInOf(await deps.secrets.read(credential.secretId))?.account;
-    if (stored === undefined) {
-      deps.audit("refreshed credential not stored: the stored sign-in has no account ID", fields);
-      flag(
-        "the stored ChatGPT sign-in has no account ID, so refreshed tokens can't be stored; run lgtmoose auth codex again",
-      );
-      return undefined;
-    }
-    if (signIn.account !== stored) {
-      deps.audit("refreshed credential not stored: it's not for the same account", fields);
-      flag("a task handed back a credential that isn't for the same account");
-      return undefined;
-    }
-    const versionId = await deps.secrets.write(credential.secretId, refreshed, lease.holder);
-    deps.audit("refreshed credential stored", {
-      ...fields,
-      previousVersionId: lease.versionId,
-      versionId,
-    });
-    return versionId;
-  } finally {
-    await deps.store.deleteIfMatch(key, object.etag);
+  const drop = () => deps.store.deleteIfMatch(key, object.etag);
+  const refreshed = object.text;
+  const signIn =
+    Buffer.byteLength(refreshed) <= MAX_REFRESH_BYTES ? signInOf(refreshed) : undefined;
+  if (signIn === undefined) {
+    await drop();
+    deps.audit("refreshed credential not stored: not a sign-in's auth.json", fields);
+    flag("a task handed back a credential that isn't an auth.json");
+    return undefined;
   }
+  const state = await deps.secrets.describe(credential.secretId);
+  if (state.currentVersion !== lease.versionId) {
+    await drop();
+    deps.audit("refreshed credential not stored: the secret changed since the task started", {
+      ...fields,
+      versionId: lease.versionId,
+      currentVersionId: state.currentVersion,
+    });
+    return undefined;
+  }
+  // Only a refresh provably for the same ChatGPT account is stored: without an account ID on
+  // both sides, a file written in the sandbox could swap in another account's tokens.
+  const stored = signInOf(await deps.secrets.read(credential.secretId))?.account;
+  if (stored === undefined) {
+    await drop();
+    deps.audit("refreshed credential not stored: the stored sign-in has no account ID", fields);
+    flag(
+      "the stored ChatGPT sign-in has no account ID, so refreshed tokens can't be stored; run lgtmoose auth codex again",
+    );
+    return undefined;
+  }
+  if (signIn.account !== stored) {
+    await drop();
+    deps.audit("refreshed credential not stored: it's not for the same account", fields);
+    flag("a task handed back a credential that isn't for the same account");
+    return undefined;
+  }
+  // The batch's own holder is the request token: a retry after a write that landed anyway
+  // makes no second version.
+  const versionId = await deps.secrets.write(credential.secretId, refreshed, lease.holder);
+  await drop();
+  deps.audit("refreshed credential stored", {
+    ...fields,
+    previousVersionId: lease.versionId,
+    versionId,
+  });
+  return versionId;
 }
 
 async function dropRefresh(
@@ -870,17 +910,16 @@ export async function acquirePersonLease(
       // A stopped holder's ChatGPT sign-in may have left a refresh: stored first, as for a
       // provider, and this lease records the version it starts with.
       if (held?.auth !== "chatgpt-login") return etag;
-      const stored = await storeRefresh(
-        deps,
-        providerId,
-        { secretId },
-        held,
-        (reason) => personal.problem(userId, providerId, reason),
-        { userId },
+      return refreshOnTakeOver(deps, key, held, etag, lease, { userId, providerId }, () =>
+        storeRefresh(
+          deps,
+          providerId,
+          { secretId },
+          held,
+          (reason) => personal.problem(userId, providerId, reason),
+          { userId },
+        ),
       );
-      if (stored === undefined) return etag;
-      lease.versionId = stored;
-      return deps.store.replaceText(key, JSON.stringify(lease), etag);
     },
   );
   if (got === undefined) throw new CredentialBusyError(`person ${userId} on ${providerId}`, limit);
