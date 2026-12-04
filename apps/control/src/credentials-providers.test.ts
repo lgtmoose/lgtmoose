@@ -325,6 +325,10 @@ describe("a person's credential per personal provider", () => {
     expect(followsAttempt({ ...follow, later: ["c"] }, "no output")).toBe(false);
     const staying = { ...person, stayWhenLimited: true };
     expect(followsAttempt({ ...follow, person: staying }, "no output")).toBe(false);
+    // Nor when a limit moves on to the shared providers, which follow only when there are any.
+    const movingOn = { providers: ["a", "b"], moveOnWhenLimited: true };
+    expect(followsAttempt({ ...follow, person: movingOn }, "plan_limit")).toBe(false);
+    expect(followsAttempt({ ...follow, shared: true, person: movingOn }, "plan_limit")).toBe(true);
     // A limit the batch waits on, with a round left.
     const last = { ...follow, later: [] };
     expect(followsAttempt(last, "plan_limit")).toBe(true);

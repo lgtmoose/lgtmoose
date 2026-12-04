@@ -80,6 +80,7 @@ const read = (input: Record<string, unknown>, path: string) =>
     );
 const holds = (rule: Rule, input: Record<string, unknown>): boolean => {
   if (Array.isArray(rule.And)) return (rule.And as Rule[]).every((r) => holds(r, input));
+  if (Array.isArray(rule.Or)) return (rule.Or as Rule[]).some((r) => holds(r, input));
   const value = read(input, rule.Variable as string);
   if ("IsPresent" in rule) return (value !== undefined) === rule.IsPresent;
   if ("NumericLessThan" in rule) {
@@ -298,7 +299,7 @@ describe("personal Claude tokens on", () => {
     expect(items["Busy-Person-claude-personal"]?.Next).toBe("MarkLimited-Person-claude-personal");
     expect(items["MarkLimited-Person-claude-personal"]?.Next).toBe("Stay-Person-claude-personal?");
     expect(items["Stay-Person-claude-personal?"]).toMatchObject({
-      Choices: [{ Next: "PersonalWait?" }],
+      Choices: [{ Next: "Attempt" }, { Next: "PersonalWait?" }],
       Default: "PersonalWait?",
     });
   });
@@ -756,18 +757,25 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
   it("waits on a limited one when prepare says to stay, else tries the next", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     expect(items["MarkLimited-Person-codex"]?.Next).toBe("Stay-Person-codex?");
-    expect(items["Stay-Person-codex?"]).toMatchObject({
-      Choices: [
-        {
-          And: [
-            { Variable: "$.item.person.stayWhenLimited", IsPresent: true },
-            { Variable: "$.item.person.stayWhenLimited", BooleanEquals: true },
-          ],
-          Next: "PersonalWait?",
-        },
-      ],
-      Default: "Listed-Person-claude",
-    });
+    const limited = (person: object) => follow(items, "Stay-Person-codex?", { item: { person } });
+    expect(limited({ stayWhenLimited: true })).toBe("PersonalWait?");
+    expect(limited({})).toBe("Listed-Person-claude");
+  });
+
+  it("sends a limit or refusal straight to the shared chain under whenLimited shared", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    const movingOn = { item: { person: { moveOnWhenLimited: true } } };
+    // A limit (or every slot busy): never the next personal provider.
+    expect(follow(items, "Stay-Person-codex?", movingOn)).toBe("Attempt");
+    // A refusal, or any other fallback from the credential that was used.
+    const used = { personal: { fallback: true, limited: false, used: true } };
+    expect(follow(items, "FallBack-Person-codex?", { ...used, ...movingOn })).toBe("Attempt");
+    expect(follow(items, "FellBack-Person-codex", movingOn)).toBe("Attempt");
+    // None stored: still the next one, which the author may have.
+    const none = { personal: { fallback: true, limited: false, used: false } };
+    expect(follow(items, "FallBack-Person-codex?", { ...none, ...movingOn })).toBe(
+      "Listed-Person-claude",
+    );
   });
 });
 

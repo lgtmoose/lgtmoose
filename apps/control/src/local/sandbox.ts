@@ -454,7 +454,8 @@ export { PERSON_LIMITED_ROUNDS, PERSON_LIMITED_WAIT_MS };
  * batch names, in order (`personAttempt`). When every one the author stored is limited and the
  * batch waits rather than move on (`waitWhenLimited`), it waits and tries them again, for at
  * most `limitedRounds` rounds. With `stayWhenLimited`, the first limited one ends the round, so
- * the batch waits on it. One they stored nothing for is skipped. No credential at all, or the
+ * the batch waits on it. With `moveOnWhenLimited`, a limit or any other fallback from a credential
+ * goes to the shared providers. One they stored nothing for is skipped. No credential at all, or the
  * rounds spent: the shared providers.
  */
 async function personalChain(
@@ -470,6 +471,7 @@ async function personalChain(
       providers?: readonly string[];
       waitWhenLimited?: boolean;
       stayWhenLimited?: boolean;
+      moveOnWhenLimited?: boolean;
     };
   },
 ): Promise<"done" | "fall back"> {
@@ -493,6 +495,9 @@ async function personalChain(
           ...(batch.person.stayWhenLimited === undefined
             ? {}
             : { stayWhenLimited: batch.person.stayWhenLimited }),
+          ...(batch.person.moveOnWhenLimited === undefined
+            ? {}
+            : { moveOnWhenLimited: batch.person.moveOnWhenLimited }),
         },
         round,
         rounds,
@@ -502,6 +507,8 @@ async function personalChain(
       // `whenLimited: "wait"`: only the first credential the author has is used. Any other
       // fallback from it goes to the shared providers, never the next personal one.
       if (result === "fell back" && batch.person.stayWhenLimited === true) return "fall back";
+      // `whenLimited: "shared"`: a limit or refusal goes to the shared providers at once.
+      if (result !== "none" && batch.person.moveOnWhenLimited === true) return "fall back";
       // One that fell back for something other than a limit won't do better after a wait.
       if (result === "fell back") fellBack = true;
       if (result === "limited") {

@@ -248,6 +248,7 @@ describe("personalCredentialFor (NIC-1230)", () => {
       userId: 583231,
       providers: ["claude-personal"],
       waitWhenLimited: false,
+      moveOnWhenLimited: true,
     });
   });
 

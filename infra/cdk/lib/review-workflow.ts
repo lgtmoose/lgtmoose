@@ -803,7 +803,9 @@ export class ReviewWorkflow extends Construct {
    * limited or busy and prepare said to wait (`item.person.waitWhenLimited`), the batch waits
    * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times, then goes to
    * the chain. With `item.person.stayWhenLimited` (`whenLimited: "wait"`), the first limited one
-   * ends the round, so the batch waits on the first credential the author has.
+   * ends the round, so the batch waits on the first credential the author has. With
+   * `item.person.moveOnWhenLimited` (`whenLimited: "shared"`), a limit or any other fallback from
+   * a credential goes straight to the chain.
    */
   private personalAttempt(
     props: ReviewWorkflowProps,
@@ -1097,9 +1099,16 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ limited: true }),
       resultPath: "$.personLimited",
     });
+    // `whenLimited: "shared"` (`item.person.moveOnWhenLimited`): a limit or refusal goes to the
+    // shared chain, never the next personal provider.
+    const movingOn = Condition.and(
+      Condition.isPresent("$.item.person.moveOnWhenLimited"),
+      Condition.booleanEquals("$.item.person.moveOnWhenLimited", true),
+    );
     // `whenLimited: "wait"` (`item.person.stayWhenLimited`): wait on this one, not the next.
     markLimited.next(
       new Choice(this, `Stay${suffix}?`)
+        .when(movingOn, chain)
         .when(
           Condition.and(
             Condition.isPresent("$.item.person.stayWhenLimited"),
@@ -1130,7 +1139,11 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ fellBack: true }),
       resultPath: "$.personOther",
     });
-    fellBack.next(new Choice(this, `Stay${suffix}After?`).when(staying, chain).otherwise(onward));
+    fellBack.next(
+      new Choice(this, `Stay${suffix}After?`)
+        .when(Condition.or(staying, movingOn), chain)
+        .otherwise(onward),
+    );
     // The sandbox failed for good after the credential was handed over (its release recorded
     // why): as a fallback from it.
     attempt.addCatch(fellBack, { errors: [SANDBOX_FAILED], resultPath: "$.error" });

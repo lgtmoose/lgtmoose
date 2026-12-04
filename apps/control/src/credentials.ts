@@ -282,6 +282,7 @@ export const releasePersonEventSchema = personRefSchema
           providers: z.array(z.string()),
           waitWhenLimited: z.boolean().optional(),
           stayWhenLimited: z.boolean().optional(),
+          moveOnWhenLimited: z.boolean().optional(),
         }),
         round: z.number().int().nonnegative(),
         rounds: z.number().int().positive(),
@@ -292,7 +293,8 @@ export const releasePersonEventSchema = personRefSchema
 
 /**
  * Whether anything follows a personal attempt that falls back for `reason`: the shared chain;
- * else, unless the batch stays on its first credential, a later personal provider it lists;
+ * else, unless the batch stays on its first credential or moves on to the shared providers, a
+ * later personal provider it lists;
  * else, for a limit the batch waits on, another round. Nothing: the attempt failed there.
  */
 export function followsAttempt(
@@ -301,9 +303,8 @@ export function followsAttempt(
 ): boolean {
   if (follow === undefined || follow.shared) return true;
   const { person } = follow;
-  if (person.stayWhenLimited !== true && follow.later.some((id) => person.providers.includes(id))) {
-    return true;
-  }
+  const onlyFirst = person.stayWhenLimited === true || person.moveOnWhenLimited === true;
+  if (!onlyFirst && follow.later.some((id) => person.providers.includes(id))) return true;
   return isLimit(reason) && person.waitWhenLimited === true && follow.round < follow.rounds - 1;
 }
 export const skipPersonEventSchema = personRefSchema

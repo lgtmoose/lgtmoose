@@ -527,6 +527,30 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(none.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["codex"]);
   });
 
+  it("moves a limit or refusal straight to the shared providers, with whenLimited shared", async () => {
+    const person = { providers: ["claude-personal", "claude-two"], moveOnWhenLimited: true };
+    for (const error of ["plan_limit: usage limit reached", "auth: the token was refused"]) {
+      const slept: number[] = [];
+      const t = await personSetup(
+        true,
+        (_files, env) => ({
+          [name(keys.batchOutput(0))]:
+            env.LGTMOOSE_PROVIDER === "claude-personal"
+              ? output({ error })
+              : output({ findings: [] }),
+        }),
+        { second: true, person, slept },
+      );
+      await t.run();
+      // The first personal credential, then the shared provider: never the second, no wait.
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_PROVIDER)).toEqual([
+        "claude-personal",
+        "codex",
+      ]);
+      expect(slept).toEqual([]);
+    }
+  });
+
   it("waits on the first credential the author has when it's limited, with whenLimited wait", async () => {
     const limitedFirst = () => ({
       [name(keys.batchOutput(0))]: output({ error: "plan_limit: usage limit reached" }),

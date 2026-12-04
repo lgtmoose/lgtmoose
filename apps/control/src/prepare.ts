@@ -97,6 +97,11 @@ export interface PersonBatch {
    * stored, rather than trying the next. Left out otherwise.
    */
   stayWhenLimited?: true;
+  /**
+   * `whenLimited: "shared"`: a limit or refusal on any personal credential goes to the shared
+   * providers, never the next personal one. Left out otherwise.
+   */
+  moveOnWhenLimited?: true;
 }
 
 /**
@@ -177,6 +182,7 @@ export function personalCredentialFor(
     providers: personal.providers,
     waitWhenLimited: personal.waitWhenLimited,
     ...(personal.stayWhenLimited ? { stayWhenLimited: true as const } : {}),
+    ...(personal.moveOnWhenLimited ? { moveOnWhenLimited: true as const } : {}),
   };
 }
 
