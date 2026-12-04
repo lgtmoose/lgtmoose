@@ -1,5 +1,11 @@
 import { Template } from "aws-cdk-lib/assertions";
-import { PERSON_SECRET_PREFIX, parseDeployConfig, type DeployConfigInput } from "@lgtmoose/config";
+import {
+  DEFAULT_COOLDOWN_MS,
+  PERSON_LIMITED_ROUNDS,
+  PERSON_SECRET_PREFIX,
+  parseDeployConfig,
+  type DeployConfigInput,
+} from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX } from "@lgtmoose/pipeline";
@@ -212,7 +218,7 @@ describe("personal Claude tokens on", () => {
         later: [],
         "person.$": "$.item.person",
         "round.$": "$.personRound.n",
-        rounds: 12,
+        rounds: PERSON_LIMITED_ROUNDS,
       },
     });
     // A failed task gives the lease back too.
@@ -566,7 +572,7 @@ describe("personal providers (NIC-1230)", () => {
             { Variable: "$.personLimited.limited", BooleanEquals: true },
             // Not when one fell back for another reason: it won't do better after a wait.
             { Variable: "$.personOther.fellBack", BooleanEquals: false },
-            { Variable: "$.personRound.n", NumericLessThan: 11 },
+            { Variable: "$.personRound.n", NumericLessThan: PERSON_LIMITED_ROUNDS - 1 },
           ],
           Next: "PersonalWait",
         },
@@ -583,6 +589,9 @@ describe("personal providers (NIC-1230)", () => {
     // One limited, another fell back for another reason: no wait, the shared chain.
     expect(nextOf(items["PersonalWait?"], round(true))).toBe("Attempt");
     expect(items.PersonalWait).toMatchObject({ Seconds: 300, Next: "PersonalWaited" });
+    // The rounds' waits outlast the longest cooldown for a limit (a used-up plan's hour), so a
+    // credential still cooling when the batch first waits gets a try once it's over.
+    expect((PERSON_LIMITED_ROUNDS - 1) * 300_000).toBeGreaterThan(DEFAULT_COOLDOWN_MS.plan_limit);
     expect(items.PersonalWaited?.Next).toBe("PersonalRound");
   });
 

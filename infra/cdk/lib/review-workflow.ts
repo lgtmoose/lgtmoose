@@ -38,7 +38,11 @@ import {
 } from "aws-cdk-lib/aws-stepfunctions-tasks";
 import { Construct } from "constructs";
 import type { IKey } from "aws-cdk-lib/aws-kms";
-import { PERSON_SECRET_PREFIX } from "@lgtmoose/config";
+import {
+  PERSON_LIMITED_ROUNDS,
+  PERSON_LIMITED_WAIT_MS,
+  PERSON_SECRET_PREFIX,
+} from "@lgtmoose/config";
 import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX } from "@lgtmoose/pipeline";
 import { lgtmooseFunction } from "./lambda.js";
 import { secretArnPattern, secretId } from "./secret-ref.js";
@@ -105,13 +109,13 @@ export const PERSON_LEASE_WAIT = {
 };
 
 /**
- * When every personal credential a PR author has is limited and the deployment waits for them
- * (`access.whenLimited` of `next-personal` or `wait`), how long a batch waits before it tries them
- * again, and how many rounds it tries, the last one included, before it uses the provider chain:
- * about an hour, as under docker compose (`PERSON_LIMITED_WAIT_MS` in @lgtmoose/control).
+ * When every personal credential a PR author has is limited and the deployment waits for them,
+ * how long a batch waits before it tries them again, and how many rounds it tries: past the
+ * longest cooldown for a limit, as under docker compose (`PERSON_LIMITED_WAIT_MS` and
+ * `PERSON_LIMITED_ROUNDS` in @lgtmoose/config).
  */
-export const PERSON_LIMITED_WAIT = Duration.minutes(5);
-export const PERSON_LIMITED_ROUNDS = 12;
+export const PERSON_LIMITED_WAIT = Duration.millis(PERSON_LIMITED_WAIT_MS);
+export { PERSON_LIMITED_ROUNDS };
 
 /** Errors the broker throws on purpose (credentials.ts in @lgtmoose/control). */
 export const CREDENTIAL_BUSY = "Lgtmoose.CredentialBusy";

@@ -1,5 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
+import {
+  LEGACY_PERSONAL_PROVIDER_ID,
+  PERSON_LIMITED_ROUNDS,
+  PERSON_LIMITED_WAIT_MS,
+} from "@lgtmoose/config";
 import {
   attemptOutcome,
   firstSharedPosition,
@@ -437,9 +441,8 @@ const PERSON_LEASE_POLL_MS = 20_000;
  */
 const PERSON_RELEASE_ATTEMPTS = 4;
 const PERSON_RELEASE_RETRY_MS = 5_000;
-/** When every personal credential is limited: how long between rounds, as on AWS. */
-export const PERSON_LIMITED_WAIT_MS = 5 * 60_000;
-export const PERSON_LIMITED_ROUNDS = 12;
+/** When every personal credential is limited: how long between rounds, and how many, as on AWS. */
+export { PERSON_LIMITED_ROUNDS, PERSON_LIMITED_WAIT_MS };
 
 /**
  * A batch's personal chain (NIC-1230), as the state machine's on AWS: each personal provider the

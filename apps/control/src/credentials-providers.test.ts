@@ -303,7 +303,7 @@ describe("a person's credential per personal provider", () => {
         runId: RUN,
         index: 0,
         lease: { slot: lease.slot, holder: lease.holder },
-        follow: { shared: false, later: [], person: { providers: ["grok"] }, round: 0, rounds: 12 },
+        follow: { shared: false, later: [], person: { providers: ["grok"] }, round: 0, rounds: 14 },
       },
       limited,
     );
