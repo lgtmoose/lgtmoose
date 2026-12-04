@@ -912,9 +912,21 @@ export function secretsDirPersonStore(
         () => true,
         () => false,
       );
-      await replaceFile(file, value);
-      await replaceFile(`${file}.login`, name);
+      // The method first, as on AWS: the runner reads the value under it. A value that then
+      // can't be written puts the old method back.
+      const previousAuth = await readFile(`${file}.auth`, "utf8").catch(() => undefined);
       await replaceFile(`${file}.auth`, credential.auth);
+      try {
+        await replaceFile(file, value);
+      } catch (error) {
+        await (
+          previousAuth === undefined
+            ? rm(`${file}.auth`, { force: true })
+            : replaceFile(`${file}.auth`, previousAuth)
+        ).catch(() => undefined);
+        throw error;
+      }
+      await replaceFile(`${file}.login`, name);
       const blocked = await giveToRunner(
         [
           { path: dir, dir: true },

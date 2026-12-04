@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1132,6 +1132,31 @@ describe("secretsDirPersonStore", () => {
   });
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
+  });
+
+  it("writes the auth method before the value, and puts it back when the value can't be written", async () => {
+    const API_KEY = { providerId: "claude", harness: "claude-code", auth: "api-key" } as const;
+    const KEY = "sk-ant-api03-PERSONAL-KEY-abcdefghijklmnopqrstuvwxyz";
+    const store = secretsDirPersonStore(dir, { uid: COMPOSE_RUNNER_UID });
+    await store.store(42, "dev", CLAUDE, TOKEN);
+    const file = personSecretFile(dir, 42, "claude");
+    // The method can't be written: the value isn't either, so it's never read as another's.
+    await rm(`${file}.auth`);
+    await mkdir(join(`${file}.auth`, "blocked"), { recursive: true });
+    await expect(store.store(42, "dev", API_KEY, KEY)).rejects.toThrow();
+    expect(await readFile(file, "utf8")).toBe(TOKEN);
+    await rm(`${file}.auth`, { recursive: true });
+    await store.store(42, "dev", CLAUDE, TOKEN);
+    // The value's path can't take a file now: a directory with something in it.
+    await rm(file);
+    await mkdir(join(file, "blocked"), { recursive: true });
+    await expect(store.store(42, "dev", API_KEY, KEY)).rejects.toThrow();
+    expect(await readFile(`${file}.auth`, "utf8")).toBe("oauth-token");
+    // With no method before, none is left behind.
+    const fresh = personSecretFile(dir, 43, "claude");
+    await mkdir(join(fresh, "blocked"), { recursive: true });
+    await expect(store.store(43, "dev", API_KEY, KEY)).rejects.toThrow();
+    await expect(stat(`${fresh}.auth`)).rejects.toThrow();
   });
 
   it("keeps the token in lgtmoose__person__<id>, private, and describes it without reading it out", async () => {
