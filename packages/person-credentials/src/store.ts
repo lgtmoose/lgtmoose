@@ -666,11 +666,32 @@ export function secretsManagerPersonStore(
       return kept === undefined ? { outcome } : { outcome, firstStoredAt: kept };
     },
     async remove(userId, providerId, options = {}) {
-      const outcomes: RemoveOutcome[] = [];
-      for (const name of personCredentialNames(userId, providerId)) {
-        outcomes.push(await removeOne(name, options));
+      const names = personCredentialNames(userId, providerId);
+      // Time for every name's removal, or none is started.
+      if (!timeFor(options.deadline, names.length * REMOVE_CALLS)) {
+        throw new PersonStoreNoTimeError();
       }
-      return combineRemoves(outcomes);
+      // Each name on its own: one that fails doesn't stop the other. Reviews read the old
+      // Claude-only name only while the provider's own doesn't exist, so with that one removed
+      // the old one's failure is said, not thrown.
+      const outcomes: RemoveOutcome[] = [];
+      const failures: { name: string; error: unknown }[] = [];
+      for (const name of names) {
+        try {
+          outcomes.push(await removeOne(name, options));
+        } catch (error) {
+          failures.push({ name, error });
+        }
+      }
+      const combined = combineRemoves(outcomes);
+      if (failures.length > 0 && combined.status !== "removed") throw failures[0]!.error;
+      for (const { name, error } of failures) {
+        warn("Couldn't remove one of a person's secrets", {
+          secret: name,
+          error: errorName(error),
+        });
+      }
+      return combined;
     },
     removeSecret: (name) => removeOne(name, {}),
     async describe(userId, providerId) {

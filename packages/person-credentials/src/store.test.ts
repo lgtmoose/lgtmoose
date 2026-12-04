@@ -3,7 +3,11 @@ import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PERSON_REMOVED_DESCRIPTION, PERSON_TOKEN_TOMBSTONE } from "@lgtmoose/config";
+import {
+  LEGACY_PERSONAL_PROVIDER_ID,
+  PERSON_REMOVED_DESCRIPTION,
+  PERSON_TOKEN_TOMBSTONE,
+} from "@lgtmoose/config";
 import {
   COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
@@ -223,6 +227,56 @@ describe("secretsManagerPersonStore", () => {
     await expect(store.store(0, "dev", CLAUDE, TOKEN)).rejects.toThrow();
     await expect(store.store(42, "../dev", CLAUDE, TOKEN)).rejects.toThrow();
     expect(sent).toEqual([]);
+  });
+
+  it("removes the old Claude provider's two names apart, and fails only when neither went", async () => {
+    const OWN = `lgtmoose/person/42/${LEGACY_PERSONAL_PROVIDER_ID}`;
+    const OLD = "lgtmoose/person/42";
+    /** Every call on a name in `failing` is throttled; the rest answer. */
+    const client = (failing: string[]) => {
+      const sent: string[] = [];
+      const c: PersonSecretsSender = {
+        async send(command) {
+          const id = String((command.input as { SecretId?: string }).SecretId);
+          sent.push(`${command.constructor.name} ${id}`);
+          if (failing.includes(id)) throw named("ThrottlingException");
+          return {} as never;
+        },
+      };
+      return { c, sent };
+    };
+    const warned: Record<string, unknown>[] = [];
+    const warn = (_message: string, fields: Record<string, unknown>) => void warned.push(fields);
+    // The old name fails, the provider's own is removed: removed, and the failure said.
+    const oldFails = client([OLD]);
+    expect(
+      await secretsManagerPersonStore(oldFails.c, { warn }).remove(42, LEGACY_PERSONAL_PROVIDER_ID),
+    ).toMatchObject({ status: "removed" });
+    expect(oldFails.sent.some((call) => call.endsWith(` ${OLD}`))).toBe(true);
+    expect(warned).toContainEqual({ secret: OLD, error: "ThrottlingException" });
+    // The provider's own fails: the old name is still tried, and removing it is enough.
+    const ownFails = client([OWN]);
+    expect(
+      await secretsManagerPersonStore(ownFails.c, { warn }).remove(42, LEGACY_PERSONAL_PROVIDER_ID),
+    ).toMatchObject({ status: "removed" });
+    expect(ownFails.sent.some((call) => call.endsWith(` ${OLD}`))).toBe(true);
+    // Neither: thrown.
+    await expect(
+      secretsManagerPersonStore(client([OWN, OLD]).c, { warn }).remove(
+        42,
+        LEGACY_PERSONAL_PROVIDER_ID,
+      ),
+    ).rejects.toThrow("ThrottlingException");
+    // Time for one name's removal, not both: neither is started.
+    const short = client([]);
+    await expect(
+      secretsManagerPersonStore(short.c, { callTimeoutMs: 1000, warn }).remove(
+        42,
+        LEGACY_PERSONAL_PROVIDER_ID,
+        { deadline: Date.now() + 4000 },
+      ),
+    ).rejects.toBeInstanceOf(PersonStoreNoTimeError);
+    expect(short.sent).toEqual([]);
   });
 
   it("removes with a recovery window, and tells missing and already removed apart", async () => {
