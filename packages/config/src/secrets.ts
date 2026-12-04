@@ -85,6 +85,12 @@ export const PERSON_RECOVERY_DAYS = 7;
  */
 export const PERSON_TOKEN_TOMBSTONE = '{"removed":true}';
 
+/**
+ * The largest credential value a person may store, in bytes: a Codex `auth.json` is a few KB.
+ * The handoff that carries one to a task is sized from it.
+ */
+export const MAX_PERSON_CREDENTIAL_BYTES = 16 * 1024;
+
 /** The description a removed person token's secret carries, so it can be told apart unread. */
 export const PERSON_REMOVED_DESCRIPTION =
   "Removed: holds no token. Scheduled for deletion by lgtmoose auth remove --mine or the dashboard.";

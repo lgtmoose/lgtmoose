@@ -1,5 +1,17 @@
+import { MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
-import { HANDOFF_PREFIX, handoffKey, newHandoffKey, openHandoff, sealHandoff } from "./handoff.js";
+import {
+  HANDOFF_PREFIX,
+  handoffContext,
+  handoffKey,
+  handoffPayload,
+  kmsHandoffBody,
+  newHandoffKey,
+  openHandoff,
+  parseHandoffPayload,
+  parseKmsHandoff,
+  sealHandoff,
+} from "./handoff.js";
 
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-TOKEN";
@@ -45,6 +57,22 @@ describe("credential handoff (NIC-1230)", () => {
       expect(message).not.toBe("");
       expect(message).not.toContain(TOKEN);
       expect(message).not.toContain(key);
+    }
+  });
+
+  it("carries the largest value a person may store, however much JSON escapes it", () => {
+    const batch = { runId: RUN, index: 2, providerId: "codex" };
+    // Quotes take two characters each once escaped; a control character, six.
+    for (const value of [
+      '"'.repeat(MAX_PERSON_CREDENTIAL_BYTES),
+      "\u0001".repeat(MAX_PERSON_CREDENTIAL_BYTES),
+    ]) {
+      const key = newHandoffKey();
+      const sealed = sealHandoff(handoffPayload({ auth: "api-key", value }), key, batch);
+      expect(parseHandoffPayload(openHandoff(sealed, key, batch)).value).toBe(value);
+      // And in a KMS-sealed body.
+      const body = kmsHandoffBody(new Uint8Array(200), handoffContext(RUN, 2, 7, "codex"), sealed);
+      expect(parseKmsHandoff(body, { runId: RUN, index: 2 }).sealed).toBe(sealed);
     }
   });
 
