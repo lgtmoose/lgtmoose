@@ -184,6 +184,10 @@ async function runContainer(
   const refresh = personal
     ? provider.refresh === true
     : provider.auth === "chatgpt-login" && provider.credential !== undefined;
+  // A person's refresh has its own key, so a shared provider's release never reads it.
+  const refreshKey = personal
+    ? keys.batchPersonCredential(batch.index, provider.id)
+    : keys.batchCredential(batch.index);
   // The URL set, as on AWS, with local URLs: each names one object of this batch only.
   const presigned = await presignBatch(
     {
@@ -194,7 +198,7 @@ async function runContainer(
       runId: batch.runId,
       index: batch.index,
       ...(refresh ? { credentialRefresh: true } : {}),
-      ...(personal ? { handoff: true } : {}),
+      ...(personal ? { handoff: true, providerId: provider.id } : {}),
     },
     0,
   );
@@ -276,7 +280,7 @@ async function runContainer(
     const writable = [
       keys.batchOutput(batch.index),
       ...Object.keys(urls.transcripts ?? {}).map((key) => keys.batchTranscript(batch.index, key)),
-      ...(refresh ? [keys.batchCredential(batch.index)] : []),
+      ...(refresh ? [refreshKey] : []),
     ];
     const returned = await deps.docker.getArchive(id, BATCH_DIR);
     const files = returned === undefined ? new Map() : readTar(returned, MAX_OUTPUT_BYTES);

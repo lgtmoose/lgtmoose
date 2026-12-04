@@ -344,6 +344,18 @@ describe("releaseLease", () => {
     expect(store.objects.has(leaseKey("codex", 0))).toBe(false);
   });
 
+  it("never reads a person's refresh on the same batch, which has its own key", async () => {
+    const { deps, store, state, problems } = setup();
+    const lease = await acquire(deps);
+    // A personal attempt whose refresh wasn't stored yet left its auth.json behind.
+    const personal = runKeys(RUN).batchPersonCredential(0, "codex");
+    store.put(personal, authJson("acct-9", "theirs"));
+    await release(deps, lease);
+    expect(state.writes).toEqual([]);
+    expect(problems).toEqual([]);
+    expect(store.objects.has(personal)).toBe(true);
+  });
+
   it("stores nothing and leaves the slot when the lease was taken over meanwhile", async () => {
     const { deps, store, state, clock } = setup();
     const lease = await acquire(deps);

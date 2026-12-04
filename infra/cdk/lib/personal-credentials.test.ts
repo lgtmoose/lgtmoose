@@ -530,10 +530,15 @@ describe("personal providers (NIC-1230)", () => {
     });
     expect(items["Has-Person-codex?"]).toMatchObject({ Default: "Listed-Person-claude" });
     expect(items.CheckOutcome?.Parameters).toMatchObject({ providerId: "bedrock", position: 2 });
-    // A ChatGPT sign-in hands its refresh back; an OAuth token has none.
+    // A ChatGPT sign-in hands its refresh back, under its own provider's key (not the shared
+    // one a shared provider's release reads); an OAuth token has none.
     const presign = (id: string) =>
       items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Presign-Person-${id}`]?.Parameters;
-    expect(presign("codex")).toMatchObject({ handoff: true, credentialRefresh: true });
+    expect(presign("codex")).toMatchObject({
+      handoff: true,
+      credentialRefresh: true,
+      providerId: "codex",
+    });
     expect(presign("claude")).not.toHaveProperty("credentialRefresh");
   });
 

@@ -66,6 +66,17 @@ describe("presignBatch", () => {
     expect(urls.credential).toContain(`${keys.batchCredential(1)}?method=PUT`);
   });
 
+  it("keys a person's refresh by their provider, apart from a shared provider's", async () => {
+    const d = deps();
+    const keys = runKeys(RUN_ID);
+    const event = { runId: RUN_ID, index: 1, credentialRefresh: true, handoff: true };
+    await expect(presignBatch(d.deps, event, 900)).rejects.toThrow("provider ID");
+    await presignBatch(d.deps, { ...event, providerId: "codex" }, 900);
+    const urls = batchUrlsSchema.parse(JSON.parse(d.objects.get(keys.batchUrls(1)) ?? ""));
+    expect(urls.credential).toContain(`${keys.batchPersonCredential(1, "codex")}?method=PUT`);
+    expect(d.signed.map((s) => s.key)).not.toContain(keys.batchCredential(1));
+  });
+
   it("refuses anything but a run ID and a batch index", async () => {
     const d = deps();
     for (const event of [

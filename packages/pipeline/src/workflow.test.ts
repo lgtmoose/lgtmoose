@@ -22,6 +22,16 @@ describe("runKeys", () => {
     );
   });
 
+  it("keys a person's refresh by provider, apart from the shared one, in a short name", () => {
+    const keys = runKeys(RUN);
+    expect(keys.batchPersonCredential(3, "codex")).toBe(`runs/${RUN}/batches/3/p-codex`);
+    expect(keys.batchPersonCredential(3, "codex")).not.toBe(keys.batchCredential(3));
+    // As docker compose names it in the container: one tar header holds 100 bytes.
+    const longest = keys.batchPersonCredential(99, `c${"x".repeat(31)}`);
+    expect(`io/${encodeURIComponent(longest)}`.length).toBeLessThanOrEqual(100);
+    expect(() => keys.batchPersonCredential(3, "../x")).toThrow("Not a provider ID");
+  });
+
   it.each(["../other", "", "abc", `${RUN}/../x`])("refuses a run ID like %j", (id) => {
     expect(() => runKeys(id)).toThrow("Not a run ID");
   });
