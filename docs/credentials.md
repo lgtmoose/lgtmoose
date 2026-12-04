@@ -162,7 +162,7 @@ Bedrock, Vertex AI and Grok Build service accounts are shared only: a personal p
 
 ### The deprecated `personalCredentials`
 
-`personalCredentials: { claude: true }` still works, and behaves as before: it stands for a personal Claude provider with the id `claude-personal` (`LEGACY_PERSONAL_PROVIDER_ID`), `oauth-token` only, its `concurrency` and `models`, and an `access` policy that always falls back to the shared providers. It's ignored once any provider is marked personal. Move to a provider with `credentials: "personal"` when you can.
+`personalCredentials: { claude: true }` still works, and behaves as before: it stands for a personal Claude provider with the id `claude-personal` (`LEGACY_PERSONAL_PROVIDER_ID`), `oauth-token` only, its `concurrency` and `models`, and an `access` policy that always falls back to the shared providers. A config can't have both: remove it when you mark a provider personal. Move to a provider with `credentials: "personal"` when you can.
 
 Its tokens were stored as `lgtmoose/person/<user id>`. Reviews still read that name, but `lgtmoose migrate person-secrets` moves each one to `lgtmoose/person/<user id>/claude-personal`, keeping the login and the date it was first stored, then removes the old one the usual way. Someone who stored a new one since keeps theirs. Under docker compose, add `--secrets-dir deploy/compose/secrets/person`. It prints user IDs and counts, never a value, and can run at any time.
 
