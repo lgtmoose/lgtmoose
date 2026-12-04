@@ -1,5 +1,10 @@
 import { createHmac } from "node:crypto";
-import { isClaudeOauthToken, type AuthMethod, type Harness } from "@lgtmoose/config";
+import {
+  MAX_PERSON_CREDENTIAL_BYTES,
+  isClaudeOauthToken,
+  type AuthMethod,
+  type Harness,
+} from "@lgtmoose/config";
 
 /**
  * A short fingerprint of a token, for the secret `secretName`: the first 12 hex characters (48
@@ -70,7 +75,7 @@ export const PERSONAL_AUTH: Readonly<Record<Harness, readonly AuthMethod[]>> = {
 };
 
 /** The largest value a person may store; a Codex `auth.json` is a few KB. */
-const MAX_VALUE_BYTES = 16 * 1024;
+const MAX_VALUE_BYTES = MAX_PERSON_CREDENTIAL_BYTES;
 
 /** One value on one line, without spaces, or why not. */
 function oneValue(value: string, what: string): true | string {

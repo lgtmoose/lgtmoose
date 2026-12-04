@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   CredentialBusyError,
   acquirePersonLease,
+  followsAttempt,
   personLeaseKey,
   releasePersonLease,
   sealWithFreshKey,
@@ -228,6 +229,98 @@ describe("a person's credential per personal provider", () => {
       holder: next.holder,
       versionId: "v2",
     });
+  });
+
+  it("fails a release whose refresh can't be stored, keeping both, so a retry stores it", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const left = runKeys(RUN).batchCredential(0);
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder },
+    };
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow("no answer");
+    expect(s.objects.has(left)).toBe(true);
+    expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(true);
+    s.deps.secrets = real;
+    expect((await releasePersonLease(s.deps, event, REVIEWED)).fallback).toBe(false);
+    expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+    expect(s.objects.has(left)).toBe(false);
+    expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(false);
+  });
+
+  it("judges a fallback by what follows the attempt", () => {
+    const person = { providers: ["a", "b"], waitWhenLimited: true };
+    const follow = { shared: false, later: ["b"], person, round: 0, rounds: 3 };
+    // Left out, or a shared chain for a batch that doesn't wait on its author: something follows.
+    expect(followsAttempt(undefined, "no output")).toBe(true);
+    const loose = { providers: ["a", "b"] };
+    expect(followsAttempt({ ...follow, later: [], shared: true, person: loose }, "no output")).toBe(
+      true,
+    );
+    // A batch that waits on its author never goes to the shared chain: it doesn't follow.
+    expect(followsAttempt({ ...follow, later: [], shared: true }, "no output")).toBe(false);
+    // A later personal provider the batch lists, unless it stays on its first.
+    expect(followsAttempt(follow, "no output")).toBe(true);
+    expect(followsAttempt({ ...follow, later: ["c"] }, "no output")).toBe(false);
+    const staying = { ...person, stayWhenLimited: true };
+    expect(followsAttempt({ ...follow, person: staying }, "no output")).toBe(false);
+    // A limit the batch waits on, with a round left.
+    const last = { ...follow, later: [] };
+    expect(followsAttempt(last, "plan_limit")).toBe(true);
+    // Past the last round, the batch ends waiting on its author: a limit, not a failure.
+    expect(followsAttempt({ ...last, round: 2 }, "plan_limit")).toBe(true);
+    expect(followsAttempt({ ...last, round: 2, shared: true }, "rate_limit")).toBe(true);
+    expect(followsAttempt({ ...last, person: { providers: ["a"] } }, "rate_limit")).toBe(false);
+    expect(followsAttempt(last, "auth")).toBe(false);
+  });
+
+  it("records an attempt with nothing after it as failed, and still cools its credential", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const lease = await acquire(s.deps, "grok", 0, 2);
+    if ("none" in lease) throw new Error("no lease");
+    const limited = JSON.stringify({
+      version: 1,
+      index: 0,
+      error: "plan_limit: usage limit reached",
+      transcriptKeys: [],
+    });
+    const released = await releasePersonLease(
+      s.deps,
+      {
+        action: "release-person",
+        userId: USER,
+        providerId: "grok",
+        position: 2,
+        runId: RUN,
+        index: 0,
+        lease: { slot: lease.slot, holder: lease.holder },
+        follow: { shared: false, later: [], person: { providers: ["grok"] }, round: 0, rounds: 12 },
+      },
+      limited,
+    );
+    expect(released).toMatchObject({ fallback: false, reason: "plan_limit" });
+    expect(parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(0, 2))?.text)).toMatchObject({
+      outcome: "failed",
+      reason: "plan_limit",
+    });
+    // Cooling down: the next batch finds it limited.
+    expect(await acquire(s.deps, "grok", 1, 2)).toMatchObject({ limited: true });
   });
 
   it("never stores a refresh for another ChatGPT account", async () => {

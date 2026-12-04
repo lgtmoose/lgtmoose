@@ -840,6 +840,9 @@ export const deployConfigSchema = z
           'personalCredentials is replaced by providers with credentials: "personal": remove it',
       });
     }
+    // Only personal providers is allowed: the access gate turns away a bot's, a fork's or a PR
+    // whose author has nothing stored, and a batch that waits on its author never uses the shared
+    // providers. Only the access values that send a PR to the shared providers need one.
     if (config.access !== undefined && personal.length > 0 && shared.length === 0) {
       const access = config.access;
       for (const [key, value] of [
@@ -1054,7 +1057,8 @@ export function chainFor(
 /**
  * The provider each role uses, among the shared providers. Roles without an assignment, or
  * assigned a personal provider, use the first shared provider. Throws with no shared provider:
- * a deployment with only personal providers runs each PR on `chainFor`'s personal chain.
+ * a deployment with only personal providers runs each
+ * PR on `chainFor`'s personal chain.
  */
 export function resolveRoles(config: DeployConfig): Record<Role, ProviderConfig> {
   const shared = sharedProviders(config);

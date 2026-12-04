@@ -204,6 +204,14 @@ describe("personal Claude tokens on", () => {
     });
     expect(branch["Release-Person-claude-personal"]?.Parameters).toMatchObject({
       action: "release-person",
+      // What may follow, for the broker to judge a fallback by: here the shared chain.
+      follow: {
+        shared: true,
+        later: [],
+        "person.$": "$.item.person",
+        "round.$": "$.personRound.n",
+        rounds: 12,
+      },
     });
     // A failed task gives the lease back too.
     expect(branch["Review-Person-claude-personal"]?.Catch?.[0]?.Next).toBe(
@@ -507,6 +515,17 @@ describe("personal providers (NIC-1230)", () => {
     expect(pins).toHaveLength(2);
   });
 
+  it("tells each personal provider's release which personal providers come after it", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    const follow = (id: string) =>
+      (
+        items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Release-Person-${id}`]?.Parameters as
+          { follow?: { later?: string[] } } | undefined
+      )?.follow?.later;
+    expect(follow("codex")).toEqual(["claude"]);
+    expect(follow("claude")).toEqual([]);
+  });
+
   it("tries them in config order at positions 0 and 1, then the shared ones from 2", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     const lease = (id: string) =>
@@ -545,17 +564,19 @@ describe("personal providers (NIC-1230)", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     for (const id of ["codex", "claude"]) {
       const choice = items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Token-Person-${id}?`];
-      const next = (personLease: Record<string, unknown>) =>
-        ((choice?.Choices ?? []) as Rule[]).find((r) => holds(r, { personLease }))?.Next ??
-        choice?.Default;
+      const next = (personLease: Record<string, unknown>, person: Record<string, unknown> = {}) =>
+        ((choice?.Choices ?? []) as Rule[]).find((r) => holds(r, { personLease, item: { person } }))
+          ?.Next ?? choice?.Default;
       expect(next({ none: "none stored", limited: false })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "none stored" })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "cooling down", limited: true })).toBe(`Limited-Person-${id}`);
       expect(next({ slot: 0, holder: "h" })).toBe(`Used-Person-${id}`);
-      // Stored but not usable now: counts as used, then on as for none.
-      expect(next({ none: "cooling down after auth", limited: false, stored: true })).toBe(
-        `Unusable-Person-${id}`,
-      );
+      // Stored but not usable now: under "wait", counts as used, then on as for none.
+      const unusable = { none: "cooling down after auth", limited: false, stored: true };
+      expect(next(unusable, { stayWhenLimited: true })).toBe(`Unusable-Person-${id}`);
+      // Otherwise as for none: it didn't run, so it doesn't stop a wait for the others.
+      expect(next(unusable)).toBe(`NoToken-Person-${id}`);
+      expect(next(unusable, { waitWhenLimited: true })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "cooling down after plan_limit", limited: true, stored: true })).toBe(
         `Limited-Person-${id}`,
       );
@@ -886,7 +907,7 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
   });
 });
 
-describe("a deployment with only personal providers (NIC-1230)", () => {
+describe("a deployment with only personal providers, as the config takes (NIC-1230)", () => {
   let s: ReturnType<typeof synth>;
   beforeAll(() => {
     s = synth({

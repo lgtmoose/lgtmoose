@@ -19,6 +19,7 @@ import {
   type BrokerDeps,
   type CredentialSecrets,
   type HeldLease,
+  type ReleasePersonEvent,
 } from "../credentials.js";
 import { presignBatch } from "../presign.js";
 import type { Docker } from "./docker.js";
@@ -487,6 +488,12 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
 
 /** How long the compose runner waits between asks for a slot on a person's credential. */
 const PERSON_LEASE_POLL_MS = 20_000;
+/**
+ * A release that throws (a ChatGPT refresh that couldn't be stored, say) is tried this many
+ * times, this long apart, as the state machine's release step is, while the lease is still held.
+ */
+const PERSON_RELEASE_ATTEMPTS = 4;
+const PERSON_RELEASE_RETRY_MS = 5_000;
 /** When every personal credential is limited: how long between rounds, as on AWS. */
 export const PERSON_LIMITED_WAIT_MS = 5 * 60_000;
 export const PERSON_LIMITED_ROUNDS = 12;
@@ -539,7 +546,23 @@ async function personalChain(
     let leaseFailed = false;
     for (const [position, provider] of personal.providers.entries()) {
       if (!names.has(provider.id)) continue;
-      const result = await personAttempt(deps, broker, personal, provider, position, batch);
+      // What may follow it, for the broker to judge a fallback by (`followsAttempt`).
+      const follow = {
+        shared: deps.providers.length > 0,
+        later: personal.providers.slice(position + 1).map((later) => later.id),
+        person: {
+          providers: [...names],
+          ...(batch.person.waitWhenLimited === undefined
+            ? {}
+            : { waitWhenLimited: batch.person.waitWhenLimited }),
+          ...(batch.person.stayWhenLimited === undefined
+            ? {}
+            : { stayWhenLimited: batch.person.stayWhenLimited }),
+        },
+        round,
+        rounds,
+      };
+      const result = await personAttempt(deps, broker, personal, provider, position, batch, follow);
       if (result === "done") return "done";
       // `whenLimited: "wait"`: only the first credential the author has is used. Any other
       // outcome from it ends the round, never the next personal one.
@@ -589,7 +612,13 @@ async function personAttempt(
   personal: NonNullable<DockerBatchDeps["personal"]>,
   provider: SandboxProvider,
   position: number,
-  batch: { runId: string; index: number; executionArn: string; person: { userId: number } },
+  batch: {
+    runId: string;
+    index: number;
+    executionArn: string;
+    person: { userId: number; stayWhenLimited?: boolean };
+  },
+  follow: ReleasePersonEvent["follow"],
 ): Promise<"done" | "limited" | "unusable" | "fell back" | "none" | "lease failed"> {
   const ref = {
     userId: batch.person.userId,
@@ -644,20 +673,33 @@ async function personAttempt(
       error: error instanceof Error ? error.message : "unknown error",
     });
   }
-  try {
-    const { fallback, limited } = await releasePersonLease(
-      broker,
-      { action: "release-person", ...ref, lease: held, ...(failed ? { failed: true } : {}) },
-      output,
-    );
-    if (!fallback) return "done";
-    return limited ? "limited" : "fell back";
-  } catch (error) {
-    deps.log("personal credential lease not given back", {
-      ...ref,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    // Unknown: another credential reviews it rather than leave the batch without one.
-    return "fell back";
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const released = await releasePersonLease(
+        broker,
+        {
+          action: "release-person",
+          ...ref,
+          lease: held,
+          follow,
+          ...(failed ? { failed: true } : {}),
+        },
+        output,
+      );
+      const { fallback, limited } = released;
+      // Nothing followed its fallback (`followsAttempt`): it failed there, as a fallback that
+      // ends the chain does, never as a review.
+      if (!fallback) return released.failed === true ? "fell back" : "done";
+      return limited ? "limited" : "fell back";
+    } catch (error) {
+      deps.log("personal credential lease not given back", {
+        ...ref,
+        attempt,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // Unknown: another credential reviews it rather than leave the batch without one.
+      if (attempt >= PERSON_RELEASE_ATTEMPTS) return "fell back";
+      await deps.sleep(PERSON_RELEASE_RETRY_MS);
+    }
   }
 }

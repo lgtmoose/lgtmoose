@@ -373,18 +373,24 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         ...(options.second === true ? { [`lgtmoose/person/${USER}/claude-two`]: TOKEN } : {}),
       }),
       broker: {
-        store: {
-          ...store,
-          // Slots are taken with these two: failing them fails the lease step itself.
-          createText: async (key: string, body: string) => {
-            if (leaseFails(key)) throw new Error("S3 500");
-            return store.createText(key, body);
-          },
-          getTagged: async (key: string) => {
-            if (leaseFails(key)) throw new Error("S3 500");
-            return store.getTagged(key);
-          },
-        },
+        // Slots are taken with `createText` and `getTagged`: failing them fails the lease step.
+        // Read from `store` on each call, so a test may still replace its methods.
+        store:
+          options.leaseFails === undefined
+            ? store
+            : {
+                ...store,
+                delete: (key: string) => store.delete(key),
+                deleteIfMatch: (key: string, etag: string) => store.deleteIfMatch(key, etag),
+                createText: async (key: string, body: string) => {
+                  if (leaseFails(key)) throw new Error("S3 500");
+                  return store.createText(key, body);
+                },
+                getTagged: async (key: string) => {
+                  if (leaseFails(key)) throw new Error("S3 500");
+                  return store.getTagged(key);
+                },
+              },
         executionRunning: async () => true,
         leaseTtlMs: 60_000,
         now: Date.now,
@@ -793,6 +799,63 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     });
     await next.run();
     expect(next.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toContain("opus");
+  });
+
+  it("tries a release that throws again, while the lease is held, before falling back", async () => {
+    const slept: number[] = [];
+    const t = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      { slept },
+    );
+    // Giving the lease back fails once.
+    const deleteIfMatch = t.store.deleteIfMatch.bind(t.store);
+    let failures = 0;
+    t.store.deleteIfMatch = async (key, etag) => {
+      if (key.includes(`/${USER}`) && failures++ === 0) throw new Error("no answer");
+      return deleteIfMatch(key, etag);
+    };
+    await t.run(0);
+    // Reviewed on the author's credential: the shared provider never ran.
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["claude-code"]);
+    expect(slept).toEqual([5_000]);
+    expect(failures).toBeGreaterThan(1);
+  });
+
+  it("waits for a limited credential past one stored but not usable now, under next-personal", async () => {
+    // The first is refused for auth (batch 0), so it cools down; the second hits a limit each
+    // time. Batch 0 doesn't wait: the first ran and fell back. Batch 1 finds the first stored
+    // but not usable, which doesn't count as a run that fell back, so it waits for the second.
+    const slept: number[] = [];
+    const s = await personSetup(
+      true,
+      (_files, env) => {
+        if (env.LGTMOOSE_HARNESS === "codex") {
+          return { [name(keys.batchOutput(0))]: output({ findings: [] }) };
+        }
+        if (env.LGTMOOSE_MODEL === "opus") {
+          return { [name(keys.batchOutput(0))]: output({ error: "rate_limit: slow down" }) };
+        }
+        return { [name(keys.batchOutput(0))]: output({ error: "auth: token revoked" }) };
+      },
+      {
+        second: true,
+        person: { providers: ["claude-personal", "claude-two"], waitWhenLimited: true },
+        slept,
+      },
+    );
+    await s.run(0);
+    expect(slept).not.toContain(PERSON_LIMITED_WAIT_MS);
+    const before = s.fake.created.length;
+    await s.run(1);
+    expect(slept).toContain(PERSON_LIMITED_WAIT_MS);
+    // The first was never run again. The batch waits on its author, so once the rounds are
+    // spent it ends waiting on them, never on the shared provider.
+    const later = s.fake.created.slice(before).map((c) => c.spec.env.LGTMOOSE_MODEL);
+    expect(later).not.toContain("sonnet");
+    expect(s.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+    expect(s.logs).toContain("batch not reviewed: waiting on the author's credentials");
+    expect(await s.store.getText(keys.batchWaitedOnAuthor(1))).toContain('"waitedOnAuthor":true');
   });
 
   it("waits only when every credential tried was limited, and not after the last round", async () => {

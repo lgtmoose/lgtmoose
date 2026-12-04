@@ -150,8 +150,9 @@ export function personChainCooldownKey(userId: number, providerId: string): stri
  */
 export function mineCommand(provider: { id: string; harness: Harness }, auth: AuthMethod): string {
   const id = ` --id ${provider.id}`;
+  // Grok Build has one command for each way it signs in.
+  if (provider.harness === "grok-build") return `${CLI_COMMAND} auth grok-build --mine${id}`;
   if (auth === "api-key") {
-    if (provider.harness === "grok-build") return `${CLI_COMMAND} auth grok-build --mine${id}`;
     const vendor = provider.harness === "codex" ? "openai" : "anthropic";
     return `${CLI_COMMAND} auth api-key --provider ${vendor} --mine${id}`;
   }

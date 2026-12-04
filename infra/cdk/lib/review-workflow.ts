@@ -1053,10 +1053,24 @@ export class ReviewWorkflow extends Construct {
       slot: JsonPath.numberAt("$.personLease.slot"),
       holder: JsonPath.stringAt("$.personLease.holder"),
     };
+    // What may follow this attempt, for the broker to judge a fallback by (`followsAttempt`).
+    const follow = {
+      shared: props.providers.length > 0,
+      later: (props.personal?.providers ?? []).slice(position + 1).map((later) => later.providerId),
+      person: JsonPath.objectAt("$.item.person"),
+      round: JsonPath.numberAt("$.personRound.n"),
+      rounds: PERSON_LIMITED_ROUNDS,
+    };
     const release = (id: string, failed: boolean) => {
       const step = invoke(
         id,
-        { action: "release-person", ...ref, lease: leaseRef, ...(failed ? { failed: true } : {}) },
+        {
+          action: "release-person",
+          ...ref,
+          lease: leaseRef,
+          follow,
+          ...(failed ? { failed: true } : {}),
+        },
         failed ? JsonPath.DISCARD : "$.personOutcome",
       );
       step.addRetry({
@@ -1131,11 +1145,15 @@ export class ReviewWorkflow extends Construct {
           limited,
         )
         // Stored but not usable now (cooling down after an auth refusal, unreadable, a bad
-        // value): counts as used, so `whenLimited: "wait"` ends the batch (`PersonalExhausted`).
+        // value): under `whenLimited: "wait"` it counts as used, so the batch, which waits on its
+        // author, ends there (`PersonalExhausted`). Otherwise it's as if nothing were stored: it
+        // neither ran nor blocks a wait, and the batch waits on the author for it (`NotStored`).
         .when(
           Condition.and(
             Condition.isPresent("$.personLease.stored"),
             Condition.booleanEquals("$.personLease.stored", true),
+            Condition.isPresent("$.item.person.stayWhenLimited"),
+            Condition.booleanEquals("$.item.person.stayWhenLimited", true),
           ),
           unusable,
         )

@@ -139,22 +139,21 @@ describe("the runner's settings", () => {
   });
 
   it("runs a config with only personal providers: no shared chain, the reviewer's model from a personal one", () => {
-    const settings = localSettings(
-      parseDeployConfig({
-        ...base,
-        providers: [
-          { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
-          {
-            id: "claude",
-            harness: "claude-code",
-            credentials: "personal",
-            auth: "oauth-token",
-            models: { standard: "sonnet" },
-          },
-        ],
-        roles: { reviewer: "claude" },
-      }),
-    );
+    const parsed = parseDeployConfig({
+      ...base,
+      providers: [
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        {
+          id: "claude",
+          harness: "claude-code",
+          credentials: "personal",
+          auth: "oauth-token",
+          models: { standard: "sonnet" },
+        },
+      ],
+      roles: { reviewer: "claude" },
+    });
+    const settings = localSettings(parsed);
     expect(settings.providers).toEqual([]);
     expect(settings.verifierProviders).toEqual([]);
     expect(settings.personalProviders.map((provider) => provider.id)).toEqual(["claude", "codex"]);

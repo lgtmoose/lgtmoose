@@ -1,9 +1,13 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PERSON_REMOVED_DESCRIPTION, PERSON_TOKEN_TOMBSTONE } from "@lgtmoose/config";
+import {
+  LEGACY_PERSONAL_PROVIDER_ID,
+  PERSON_REMOVED_DESCRIPTION,
+  PERSON_TOKEN_TOMBSTONE,
+} from "@lgtmoose/config";
 import {
   COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
@@ -223,6 +227,56 @@ describe("secretsManagerPersonStore", () => {
     await expect(store.store(0, "dev", CLAUDE, TOKEN)).rejects.toThrow();
     await expect(store.store(42, "../dev", CLAUDE, TOKEN)).rejects.toThrow();
     expect(sent).toEqual([]);
+  });
+
+  it("removes the old Claude provider's two names apart, and fails only when neither went", async () => {
+    const OWN = `lgtmoose/person/42/${LEGACY_PERSONAL_PROVIDER_ID}`;
+    const OLD = "lgtmoose/person/42";
+    /** Every call on a name in `failing` is throttled; the rest answer. */
+    const client = (failing: string[]) => {
+      const sent: string[] = [];
+      const c: PersonSecretsSender = {
+        async send(command) {
+          const id = String((command.input as { SecretId?: string }).SecretId);
+          sent.push(`${command.constructor.name} ${id}`);
+          if (failing.includes(id)) throw named("ThrottlingException");
+          return {} as never;
+        },
+      };
+      return { c, sent };
+    };
+    const warned: Record<string, unknown>[] = [];
+    const warn = (_message: string, fields: Record<string, unknown>) => void warned.push(fields);
+    // The old name fails, the provider's own is removed: removed, and the failure said.
+    const oldFails = client([OLD]);
+    expect(
+      await secretsManagerPersonStore(oldFails.c, { warn }).remove(42, LEGACY_PERSONAL_PROVIDER_ID),
+    ).toMatchObject({ status: "removed" });
+    expect(oldFails.sent.some((call) => call.endsWith(` ${OLD}`))).toBe(true);
+    expect(warned).toContainEqual({ secret: OLD, error: "ThrottlingException" });
+    // The provider's own fails: the old name is still tried, and removing it is enough.
+    const ownFails = client([OWN]);
+    expect(
+      await secretsManagerPersonStore(ownFails.c, { warn }).remove(42, LEGACY_PERSONAL_PROVIDER_ID),
+    ).toMatchObject({ status: "removed" });
+    expect(ownFails.sent.some((call) => call.endsWith(` ${OLD}`))).toBe(true);
+    // Neither: thrown.
+    await expect(
+      secretsManagerPersonStore(client([OWN, OLD]).c, { warn }).remove(
+        42,
+        LEGACY_PERSONAL_PROVIDER_ID,
+      ),
+    ).rejects.toThrow("ThrottlingException");
+    // Time for one name's removal, not both: neither is started.
+    const short = client([]);
+    await expect(
+      secretsManagerPersonStore(short.c, { callTimeoutMs: 1000, warn }).remove(
+        42,
+        LEGACY_PERSONAL_PROVIDER_ID,
+        { deadline: Date.now() + 4000 },
+      ),
+    ).rejects.toBeInstanceOf(PersonStoreNoTimeError);
+    expect(short.sent).toEqual([]);
   });
 
   it("removes with a recovery window, and tells missing and already removed apart", async () => {
@@ -456,7 +510,7 @@ describe("when a token was first stored (NIC-1231)", () => {
     );
   });
 
-  it("leaves the first date alone when it can't read it before retagging", async () => {
+  it("refuses a store whose tags it can't read, changing nothing", async () => {
     const sm = modelSecretsManager();
     const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
     await store.store(42, "dev", CLAUDE, TOKEN);
@@ -472,13 +526,16 @@ describe("when a token was first stored (NIC-1231)", () => {
       },
       { warn: () => undefined },
     );
-    expect(await blind.store(42, "renamed", CLAUDE, TOKEN)).toEqual({
-      outcome: "updated",
-      dateTagged: false,
-    });
-    // Untouched, though the login was retagged.
+    // Without the method stored now, a new one tagged first couldn't be put back if the value
+    // didn't land: refused before anything changes.
+    const versions = sm.secret.versions.size;
+    await expect(blind.store(42, "renamed", CLAUDE, `${TOKEN}-new`)).rejects.toThrow(
+      "TimeoutError",
+    );
+    expect(sm.secret.versions.size).toBe(versions);
+    expect(sm.secret.value).toBe(TOKEN);
     expect(sm.secret.tags.get("lgtmoose:first-stored")).toBe(before);
-    expect(sm.secret.tags.get("lgtmoose:login")).toBe("renamed");
+    expect(sm.secret.tags.get("lgtmoose:login")).toBe("dev");
     // Storing it again, with its tags readable, keeps the first date.
     await store.store(42, "renamed", CLAUDE, TOKEN);
     expect(sm.secret.tags.get("lgtmoose:first-stored")?.split("/")[1]).toBe(before?.split("/")[1]);
@@ -912,9 +969,15 @@ describe("a restore that times out everywhere, against its deadline", () => {
         if (name === "CreateSecretCommand") {
           return Promise.reject(named("InvalidRequestException", "marked for deletion"));
         }
-        // Restoring and tagging work: what follows them is under test.
+        // Restoring, tagging and the first look at the tags work: what follows is under test.
         if (name === "RestoreSecretCommand" || name === "TagResourceCommand") {
           return Promise.resolve({});
+        }
+        if (
+          name === "DescribeSecretCommand" &&
+          !sent.slice(0, -1).some((s) => s.command === name)
+        ) {
+          return Promise.resolve({ Tags: [] });
         }
         return new Promise(() => undefined);
       },
@@ -1132,6 +1195,31 @@ describe("secretsDirPersonStore", () => {
   });
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
+  });
+
+  it("writes the auth method before the value, and puts it back when the value can't be written", async () => {
+    const API_KEY = { providerId: "claude", harness: "claude-code", auth: "api-key" } as const;
+    const KEY = "sk-ant-api03-PERSONAL-KEY-abcdefghijklmnopqrstuvwxyz";
+    const store = secretsDirPersonStore(dir, { uid: COMPOSE_RUNNER_UID });
+    await store.store(42, "dev", CLAUDE, TOKEN);
+    const file = personSecretFile(dir, 42, "claude");
+    // The method can't be written: the value isn't either, so it's never read as another's.
+    await rm(`${file}.auth`);
+    await mkdir(join(`${file}.auth`, "blocked"), { recursive: true });
+    await expect(store.store(42, "dev", API_KEY, KEY)).rejects.toThrow();
+    expect(await readFile(file, "utf8")).toBe(TOKEN);
+    await rm(`${file}.auth`, { recursive: true });
+    await store.store(42, "dev", CLAUDE, TOKEN);
+    // The value's path can't take a file now: a directory with something in it.
+    await rm(file);
+    await mkdir(join(file, "blocked"), { recursive: true });
+    await expect(store.store(42, "dev", API_KEY, KEY)).rejects.toThrow();
+    expect(await readFile(`${file}.auth`, "utf8")).toBe("oauth-token");
+    // With no method before, none is left behind.
+    const fresh = personSecretFile(dir, 43, "claude");
+    await mkdir(join(fresh, "blocked"), { recursive: true });
+    await expect(store.store(43, "dev", API_KEY, KEY)).rejects.toThrow();
+    await expect(stat(`${fresh}.auth`)).rejects.toThrow();
   });
 
   it("keeps the token in lgtmoose__person__<id>, private, and describes it without reading it out", async () => {

@@ -1,8 +1,9 @@
-import { readFile, readdir, rm } from "node:fs/promises";
+import { readFile, readdir, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import {
   DescribeSecretCommand,
   GetSecretValueCommand,
+  ListSecretVersionIdsCommand,
   ListSecretsCommand,
   TagResourceCommand,
 } from "@aws-sdk/client-secrets-manager";
@@ -19,6 +20,7 @@ import {
 import {
   personCredentialName,
   personCredentialTags,
+  personSecretFile,
   secretsDirPersonStore,
   type SecretsDirOptions,
   type SecretsManagerPersonStore,
@@ -56,8 +58,13 @@ const OLD_NAME = /^lgtmoose\/person\/(\d{1,16})$/;
 export interface MigrateSender {
   send(
     command:
-      ListSecretsCommand | DescribeSecretCommand | GetSecretValueCommand | TagResourceCommand,
+      | ListSecretsCommand
+      | DescribeSecretCommand
+      | GetSecretValueCommand
+      | TagResourceCommand
+      | ListSecretVersionIdsCommand,
   ): Promise<{
+    Versions?: { VersionId?: string | undefined; CreatedDate?: Date | undefined }[] | undefined;
     SecretList?: { Name?: string | undefined }[] | undefined;
     NextToken?: string | undefined;
     SecretString?: string | undefined;
@@ -118,14 +125,24 @@ export async function migratePersonSecrets(
     const oldCurrent = Object.entries(old.VersionIdsToStages ?? {}).find(([, stages]) =>
       stages.includes("AWSCURRENT"),
     )?.[0];
-    // When this token was first stored: its tag (if it's this token's), else its version's date.
+    // When this token was first stored: its tag (if it's this token's), else its version's date,
+    // as the broker reads it (`currentSince`). Unreadable, the copy's age counts from now.
+    let versionDate: Date | undefined;
+    try {
+      const { Versions } = await client.send(
+        new ListSecretVersionIdsCommand({ SecretId: oldName, IncludeDeprecated: false }),
+      );
+      versionDate = Versions?.find((v) => v.VersionId === oldCurrent)?.CreatedDate;
+    } catch {
+      versionDate = undefined;
+    }
     const tag = parsePersonFirstStored(
       old.Tags?.find((t) => t.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
     );
     const firstStored =
       tag !== undefined && tag.fingerprint === personTokenFingerprint(value.trim(), oldName)
-        ? personTokenFirstStored(old.Tags, oldCurrent, undefined)
-        : undefined;
+        ? personTokenFirstStored(old.Tags, oldCurrent, versionDate)
+        : versionDate;
     try {
       await store.store(userId, login, LEGACY, value);
     } catch (error) {
@@ -136,26 +153,36 @@ export async function migratePersonSecrets(
       continue;
     }
     if (firstStored !== undefined) {
-      const copied = await client.send(new DescribeSecretCommand({ SecretId: newName }));
-      const version = Object.entries(copied.VersionIdsToStages ?? {}).find(([, stages]) =>
-        stages.includes("AWSCURRENT"),
-      )?.[0];
-      if (version !== undefined) {
-        await client.send(
-          new TagResourceCommand({
-            SecretId: newName,
-            Tags: personCredentialTags(
-              userId,
-              login,
-              LEGACY,
-              personFirstStoredTag(
-                personTokenFingerprint(value.trim(), newName),
-                firstStored,
-                version,
+      // The copy stands without its date (it then counts from now): said, and on to the next.
+      try {
+        const copied = await client.send(new DescribeSecretCommand({ SecretId: newName }));
+        const version = Object.entries(copied.VersionIdsToStages ?? {}).find(([, stages]) =>
+          stages.includes("AWSCURRENT"),
+        )?.[0];
+        if (version !== undefined) {
+          await client.send(
+            new TagResourceCommand({
+              SecretId: newName,
+              Tags: personCredentialTags(
+                userId,
+                login,
+                LEGACY,
+                personFirstStoredTag(
+                  personTokenFingerprint(value.trim(), newName),
+                  firstStored,
+                  version,
+                ),
               ),
-            ),
-          }),
-        );
+            }),
+          );
+        }
+      } catch (error) {
+        report.skipped.push({
+          userId,
+          reason:
+            "copied, but the date it was first stored couldn't be carried over " +
+            `(${error instanceof Error ? error.name : "error"})`,
+        });
       }
     }
     const removed = await store.removeSecret(oldName);
@@ -215,6 +242,8 @@ export async function migratePersonSecretFiles(
         report.skipped.push({ userId, reason: "it has no login file" });
         continue;
       }
+      // Its age is the file's time: carried to the copy, or its expiry would count from now.
+      const { mtime } = await stat(old);
       try {
         const stored = await store.store(userId, login, LEGACY, value);
         report.runnerCannotRead.push(...(stored.runnerCannotRead ?? []));
@@ -224,6 +253,19 @@ export async function migratePersonSecretFiles(
           reason: `couldn't be copied (${error instanceof Error ? error.name : "error"})`,
         });
         continue;
+      }
+      const copy = personSecretFile(dir, userId, LEGACY_PERSONAL_PROVIDER_ID);
+      try {
+        for (const path of [copy, `${copy}.auth`, `${copy}.login`]) {
+          await utimes(path, mtime, mtime);
+        }
+      } catch (error) {
+        report.skipped.push({
+          userId,
+          reason:
+            "copied, but the date it was first stored couldn't be carried over " +
+            `(${error instanceof Error ? error.name : "error"})`,
+        });
       }
       report.migrated.push(userId);
     }

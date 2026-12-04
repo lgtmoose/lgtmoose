@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
 import { z } from "zod";
 import { assertRunId } from "./workflow.js";
 
@@ -39,13 +40,27 @@ export function handoffKey(runId: string, index: number): string {
   return `${HANDOFF_PREFIX}${assertRunId(runId)}/${index}.json`;
 }
 
+/**
+ * The largest payload a handoff seals, in bytes: the largest value a person may store with every
+ * byte JSON-escaped at worst (`\u00XX`, six for one), and the auth method and the braces around
+ * it.
+ */
+const MAX_PAYLOAD_BYTES = MAX_PERSON_CREDENTIAL_BYTES * 6 + 64;
+/** That payload sealed, as base64url. */
+const MAX_DATA_CHARS = Math.ceil(MAX_PAYLOAD_BYTES / 3) * 4;
+/** A sealed body around it: the version, the IV and the tag, as JSON. */
+const MAX_SEALED_CHARS = MAX_DATA_CHARS + 128;
+
 const sealedSchema = z
   .object({
     version: z.literal(1),
     iv: z.string().regex(/^[A-Za-z0-9_-]{16}$/),
     tag: z.string().regex(/^[A-Za-z0-9_-]{22}$/),
-    // A Codex sign-in's auth.json is a few KB; a person may store at most 16 KB.
-    data: z.string().regex(/^[A-Za-z0-9_-]{1,24000}$/),
+    data: z
+      .string()
+      .min(1)
+      .max(MAX_DATA_CHARS)
+      .regex(/^[A-Za-z0-9_-]+$/),
   })
   .strict();
 
@@ -156,7 +171,7 @@ const kmsSealedSchema = z
     /** The fresh AES key, encrypted with KMS under `context`. */
     ciphertext: z.string().regex(/^[A-Za-z0-9+/]{1,8192}={0,2}$/),
     /** The payload, sealed under that key (`sealHandoff`). */
-    sealed: z.string().max(32_000),
+    sealed: z.string().max(MAX_SEALED_CHARS),
   })
   .strict();
 
