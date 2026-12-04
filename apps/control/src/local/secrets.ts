@@ -50,6 +50,19 @@ function version(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 32);
 }
 
+/** A person's credential's auth method from its `.auth` file; undefined when there's none. */
+async function readAuthFile(file: string): Promise<string | undefined> {
+  try {
+    const auth = (await readFile(file, "utf8")).trim();
+    return auth === "" ? undefined : auth;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== undefined && UNREADABLE.has(code)) throw new SecretUnreadableError(file, code);
+    if (code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 /**
  * The credential broker's view of the secrets directory (`CredentialSecrets`). A secret's
  * version is a hash of its value, so the broker's "unchanged since the lease was taken" check
@@ -76,11 +89,17 @@ export function fileCredentialSecrets(
       const file = secretFile(dirFor(secretId), secretId);
       try {
         const [value, info] = await Promise.all([readFile(file, "utf8"), stat(file)]);
+        // A person's credential's auth method is beside it, in `<file>.auth` (the CLI and the
+        // dashboard write it), as a tag is on Secrets Manager.
+        const auth = secretId.startsWith(PERSON_SECRET_PREFIX)
+          ? await readAuthFile(`${file}.auth`)
+          : undefined;
         return {
           exists: true,
           deleting: false,
           currentVersion: version(value.trim()),
           currentSince: info.mtime,
+          ...(auth === undefined ? {} : { auth }),
         };
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;

@@ -41,3 +41,22 @@ describe("the compose secrets directory with a person subdirectory (NIC-1230)", 
     expect(await secrets.read(SECRET_NAMES.provider("claude"))).toBe("provider-value");
   });
 });
+
+describe("a personal provider's auth method under docker compose (NIC-1230)", () => {
+  it("reads the auth method the CLI stores beside the credential, so the broker can use it", async () => {
+    const person = join(root, "person");
+    await secretsDirPersonStore(person).store(
+      43,
+      "hubot",
+      { providerId: "codex", harness: "codex", auth: "api-key" },
+      "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789",
+    );
+    const secrets = fileCredentialSecrets(root, { personDir: person });
+    expect(await secrets.describe(SECRET_NAMES.personProvider(43, "codex"))).toMatchObject({
+      exists: true,
+      auth: "api-key",
+    });
+    // A provider's own secret has no auth file to read.
+    expect(await secrets.describe(SECRET_NAMES.provider("claude"))).not.toHaveProperty("auth");
+  });
+});
