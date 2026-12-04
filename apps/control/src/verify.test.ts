@@ -301,12 +301,18 @@ describe("planVerification", () => {
       monthUsd: 0,
       averageBatchUsd: undefined,
     };
-    const personalOnly = parseDeployConfig({
+    // The config refuses this until the access gate ships (`PERSONAL_ONLY_ALLOWED`).
+    const withShared = parseDeployConfig({
       allowedOrgs: ["acme"],
       providers: [
         { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
       ],
     });
+    const personalOnly = {
+      ...withShared,
+      providers: withShared.providers.filter((p) => p.credentials === "personal"),
+    };
     const settings = { model: "sonnet", batchTimeoutMs: 1000 };
     const d = () => deps(ledger(snapshot, undefined), {});
     expect(await planVerification(d(), RUN, { ...settings, chain: personalOnly })).toEqual({

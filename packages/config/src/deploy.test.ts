@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ConfigError } from "./errors.js";
 import {
   LEGACY_PERSONAL_PROVIDER_ID,
+  PERSONAL_ONLY_ALLOWED,
   chainFor,
   credentialConcurrency,
   personalChainForRole,
@@ -491,37 +492,54 @@ describe("personal providers", () => {
     expect(
       issuesOf({ ...base, providers: [{ ...bedrock, auth: ["bedrock", "api-key"] }] }),
     ).toEqual([expect.objectContaining({ path: "providers[0].auth" })]);
-    expect(issuesOf({ ...base, providers: [{ ...bedrock, credentials: "personal" }] })).toEqual([
-      expect.objectContaining({ path: "providers[0].auth" }),
-    ]);
+    const shared = { id: "shared", harness: "claude-code", auth: "bedrock" } as const;
     expect(
-      issuesOf({ ...base, providers: [{ ...claude, auth: ["oauth-token", "access-token"] }] }),
+      issuesOf({ ...base, providers: [{ ...bedrock, credentials: "personal" }, shared] }),
+    ).toEqual([expect.objectContaining({ path: "providers[0].auth" })]);
+    expect(
+      issuesOf({
+        ...base,
+        providers: [{ ...claude, auth: ["oauth-token", "access-token"] }, bedrock],
+      }),
     ).toEqual([expect.objectContaining({ path: "providers[0].auth" })]);
     expect(
       issuesOf({
         ...base,
         providers: [
           { id: "grok", harness: "grok-build", credentials: "personal", auth: "service-account" },
+          bedrock,
         ],
       }),
     ).toEqual([expect.objectContaining({ path: "providers[0].auth" })]);
   });
 
   it("caps a personal provider's concurrency per person", () => {
-    expect(issuesOf({ ...base, providers: [{ ...claude, concurrency: 5 }] })).toEqual([
+    expect(issuesOf({ ...base, providers: [{ ...claude, concurrency: 5 }, bedrock] })).toEqual([
       expect.objectContaining({ path: "providers[0].concurrency" }),
     ]);
   });
 
+  it("refuses only personal providers until the access gate ships", () => {
+    expect(PERSONAL_ONLY_ALLOWED).toBe(false);
+    const issues = issuesOf({ ...base, providers: [claude, codex] });
+    expect(issues).toEqual([expect.objectContaining({ path: "providers" })]);
+    expect(issues[0]?.message).toContain("need at least one shared provider");
+    // One shared provider is enough.
+    expect(parseDeployConfig({ ...base, providers: [claude, codex, bedrock] })).toBeDefined();
+  });
+
   it("refuses access values that need a shared provider when there is none", () => {
+    // Said beside the refusal above, and on their own once it's lifted.
     expect(
       issuesOf({
         ...base,
         providers: [claude],
         access: { whenMissing: "notify", whenLimited: "shared", bots: "shared" },
       }).map((issue) => issue.path),
-    ).toEqual(["access.whenMissing", "access.whenLimited", "access.bots"]);
-    expect(parseDeployConfig({ ...base, providers: [claude], access: {} })).toBeDefined();
+    ).toEqual(["providers", "access.whenMissing", "access.whenLimited", "access.bots"]);
+    expect(
+      issuesOf({ ...base, providers: [claude], access: {} }).map((issue) => issue.path),
+    ).toEqual(["providers"]);
   });
 
   it("refuses personalCredentials beside personal providers", () => {
@@ -540,11 +558,14 @@ describe("personal providers", () => {
   });
 
   it("gives a personal-only deployment no shared chain, and its roles a personal provider", () => {
-    const only = parseDeployConfig({
+    // Refused by the config until the access gate ships (`PERSONAL_ONLY_ALLOWED`); the chain
+    // already handles one.
+    const parsed = parseDeployConfig({
       ...base,
-      providers: [codex, claude],
+      providers: [codex, claude, bedrock],
       roles: { reviewer: "claude" },
     });
+    const only = { ...parsed, providers: parsed.providers.filter((p) => p.id !== "bedrock") };
     expect(providerChain(only, "reviewer")).toEqual([]);
     expect(providerChain(only, "verifier")).toEqual([]);
     expect(roleProvider(only, "reviewer")?.id).toBe("claude");

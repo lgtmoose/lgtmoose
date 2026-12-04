@@ -840,6 +840,14 @@ export const deployConfigSchema = z
           'personalCredentials is replaced by providers with credentials: "personal": remove it',
       });
     }
+    if (!PERSONAL_ONLY_ALLOWED && personal.length > 0 && shared.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["providers"],
+        message:
+          'personal providers need at least one shared provider (credentials: "shared") until the access gate ships: without one, PRs from bots, forks and people with nothing stored fail every batch',
+      });
+    }
     if (config.access !== undefined && personal.length > 0 && shared.length === 0) {
       const access = config.access;
       for (const [key, value] of [
@@ -865,6 +873,14 @@ export const deployConfigSchema = z
       }
     }
   });
+
+/**
+ * Whether a config may list only personal providers. Not yet: until the access gate decides what
+ * a PR with no usable credential of its author's gets, a bot's, a fork's or one from someone with
+ * nothing stored would fail every batch, with no shared provider to run on. The workflow and the
+ * compose runner already run a config without a shared chain; this is the one check to lift.
+ */
+export const PERSONAL_ONLY_ALLOWED: boolean = false;
 
 /** What a person writes in lgtmoose.config.ts. Optional keys get defaults. */
 export type DeployConfigInput = z.input<typeof deployConfigSchema>;
@@ -1054,7 +1070,8 @@ export function chainFor(
 /**
  * The provider each role uses, among the shared providers. Roles without an assignment, or
  * assigned a personal provider, use the first shared provider. Throws with no shared provider:
- * a deployment with only personal providers runs each PR on `chainFor`'s personal chain.
+ * a deployment with only personal providers (refused until `PERSONAL_ONLY_ALLOWED`) runs each
+ * PR on `chainFor`'s personal chain.
  */
 export function resolveRoles(config: DeployConfig): Record<Role, ProviderConfig> {
   const shared = sharedProviders(config);

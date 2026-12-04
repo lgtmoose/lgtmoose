@@ -29,12 +29,18 @@ interface State {
   ItemProcessor?: { States: Record<string, State> };
 }
 
-function synth(extra: Partial<DeployConfigInput> = {}) {
-  const config = parseDeployConfig({
+function synth(extra: Partial<DeployConfigInput> = {}, options: { personalOnly?: boolean } = {}) {
+  const parsed = parseDeployConfig({
     allowedOrgs: ["lgtmoose"],
     providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
     ...extra,
   });
+  // The config refuses only personal providers until the access gate ships
+  // (`PERSONAL_ONLY_ALLOWED`): the shared ones are taken out after it's read.
+  const config =
+    options.personalOnly === true
+      ? { ...parsed, providers: parsed.providers.filter((p) => p.credentials === "personal") }
+      : parsed;
   const stacks = buildApp(config, appWithoutBundling());
   const template = Template.fromStack(stacks.workflow);
   const resources = template.toJSON().Resources as Resources;
@@ -692,22 +698,26 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
   });
 });
 
-describe("a deployment with only personal providers (NIC-1230)", () => {
+describe("a deployment with only personal providers, once the access gate allows it (NIC-1230)", () => {
   let s: ReturnType<typeof synth>;
   beforeAll(() => {
-    s = synth({
-      providers: [
-        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
-        {
-          id: "claude",
-          harness: "claude-code",
-          credentials: "personal",
-          auth: "oauth-token",
-          models: { standard: "sonnet" },
-        },
-      ],
-      roles: { reviewer: "claude" },
-    });
+    s = synth(
+      {
+        providers: [
+          { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+          {
+            id: "claude",
+            harness: "claude-code",
+            credentials: "personal",
+            auth: "oauth-token",
+            models: { standard: "sonnet" },
+          },
+          { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        ],
+        roles: { reviewer: "claude" },
+      },
+      { personalOnly: true },
+    );
   }, 120_000);
 
   it("synthesizes, with no shared sandbox or provider secret, and a task per personal provider", () => {

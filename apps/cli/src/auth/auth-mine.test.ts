@@ -485,6 +485,7 @@ describe("--mine for personal providers", () => {
         credentials: "personal",
         auth: ["chatgpt-login", "access-token"],
       },
+      { id: "bedrock", harness: "claude-code", auth: "bedrock" },
     ];
     const h = harness({ providers: both, answers: ["SECRET-ACCESS"] });
     const result = await h.go(["codex", "--mine", "--access-token", "--accept-vendor-terms"]);
@@ -495,6 +496,7 @@ describe("--mine for personal providers", () => {
     // A provider that takes only a sign-in: refused, nothing stored.
     const signIn = [
       { id: "codex-login", harness: "codex", credentials: "personal", auth: "chatgpt-login" },
+      { id: "bedrock", harness: "claude-code", auth: "bedrock" },
     ];
     const refused = harness({ providers: signIn });
     const no = await refused.go(["codex", "--mine", "--access-token", "--id", "codex-login"]);

@@ -157,7 +157,7 @@ Bedrock, Vertex AI and Grok Build service accounts are shared only: a personal p
 - `concurrency` is how many sandbox tasks one person's credential runs at once, across reviews: 2 by default. A ChatGPT sign-in always runs one at a time, since each run may refresh it; the broker writes the refreshed `auth.json` back to the person's own secret.
 - `models` and `thinkingTokens` work as for a shared provider.
 - A batch tries its author's personal providers in config order, then the shared providers. What happens when an author has none stored, or theirs are limited, is the `access` policy: see [Configuration](configuration.md). This release keeps who gets reviewed as before: an author with nothing stored, a bot or a fork is reviewed on the shared providers, and a batch told to wait for a slot waits at most about an hour, then uses them.
-- A deployment can have only personal providers. Then the verifier doesn't run, and a batch with no usable credential of its author's (a reply judge or explain someone else asked for, or an author with nothing stored) has no provider to run on and fails. Add a shared provider for those.
+- A deployment needs at least one shared provider beside its personal ones: a config with only personal providers is refused. Without a shared one, a PR from a bot, a fork or an author with nothing stored, and a reply judge or explain someone else asked for, would have no provider to run on. A later release, with the access policy that decides what those get, will lift this.
 - Each personal provider adds a sandbox task definition of its own (no secret), and its hosts to the egress allowlist for every method in `auth`. Any personal provider adds the handoff KMS key and the KMS VPC endpoint.
 
 ### The deprecated `personalCredentials`
