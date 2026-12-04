@@ -209,14 +209,17 @@ describe("a person's credential per personal provider", () => {
     // That attempt refreshed its sign-in and stopped; the batch's next attempt takes over.
     const left = runKeys(RUN).batchCredential(0);
     s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
-    const write = s.deps.secrets.write;
-    s.deps.secrets.write = async () => {
-      throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
     };
     await expect(acquire(s.deps, "codex")).rejects.toBeInstanceOf(CredentialBusyError);
     expect(s.objects.get(slot)?.text).toBe(stale);
     expect(s.objects.has(left)).toBe(true);
-    s.deps.secrets.write = write;
+    s.deps.secrets = real;
     const next = await acquire(s.deps, "codex");
     if ("none" in next) throw new Error("no lease");
     expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);

@@ -327,14 +327,17 @@ describe("releaseLease", () => {
     const lease = await acquire(deps);
     const key = runKeys(RUN).batchCredential(0);
     store.put(key, authJson("acct-1", "r2"));
-    const write = deps.secrets.write;
-    deps.secrets.write = async () => {
-      throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+    const real = deps.secrets;
+    deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
     };
     await expect(release(deps, lease)).rejects.toThrow("no answer");
     expect(store.objects.has(key)).toBe(true);
     expect(store.objects.has(leaseKey("codex", 0))).toBe(true);
-    deps.secrets.write = write;
+    deps.secrets = real;
     await release(deps, lease);
     expect(state.writes.map((w) => w.value)).toEqual([authJson("acct-1", "r2")]);
     expect(store.objects.has(key)).toBe(false);

@@ -571,12 +571,17 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     const slept: number[] = [];
     const mixed = await personSetup(
       true,
-      (_files, env) =>
-        env.LGTMOOSE_MODEL === "opus"
-          ? { [name(keys.batchOutput(0))]: output({ error: "plan_limit: usage limit reached" }) }
-          : env.LGTMOOSE_HARNESS === "codex"
-            ? { [name(keys.batchOutput(0))]: output({ findings: [] }) }
-            : {},
+      (_files, env) => {
+        if (env.LGTMOOSE_MODEL === "opus") {
+          return {
+            [name(keys.batchOutput(0))]: output({ error: "plan_limit: usage limit reached" }),
+          };
+        }
+        if (env.LGTMOOSE_HARNESS === "codex") {
+          return { [name(keys.batchOutput(0))]: output({ findings: [] }) };
+        }
+        return {};
+      },
       { second: true, person, slept },
     );
     await mixed.run();
