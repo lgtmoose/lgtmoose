@@ -171,7 +171,10 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
       const waiting = new Map<number, CredentialsWaitRow>();
       for (const row of latest) {
         // Its replies wait on the author's credentials, though its code doesn't.
-        if (turnedAway(row, "conversation_credentials")) {
+        if (
+          turnedAway(row, "conversation_credentials") ||
+          turnedAway(row, "credentials_reviewed_head")
+        ) {
           waiting.set(row.number, rowOf(row, "replies"));
         }
       }

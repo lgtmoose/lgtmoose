@@ -1,4 +1,5 @@
 import {
+  accessPolicy,
   chainFor,
   mineAuthMethod,
   mineCommand,
@@ -28,7 +29,8 @@ export const CREDENTIALS_NOTICE_MARKER = "lgtmoose:credentials-required";
 /**
  * The object that says a PR has a credentials notice (the gate posted one: turned away, or
  * `notify`), so only its runs look for the notice to edit (`noteCredentialsAdded`): another PR's
- * post step doesn't list its comments for one it never got. Holds the comment's ID.
+ * post step doesn't list its comments for one it never got. Holds the comment's ID, or `done`
+ * once the notice says the PR was reviewed on the author's credentials.
  */
 export function credentialsNoticeKey(repo: string, prNumber: number): string {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(prNumber)) {
@@ -80,7 +82,8 @@ export function legacyOnly(
  *   what is), and no notice is posted: a wrong "add your credentials" is worse than none. The
  *   policy holds all the same: with `whenLimited` of `next-personal` or `wait`, the batches still
  *   never move to the shared providers, and the review says the lookup failed if it ends up
- *   waiting on the author (`UNCHECKED_CREDENTIALS_NOTICE`).
+ *   waiting on the author (`UNCHECKED_CREDENTIALS_NOTICE`). Under `wait`, the batches try every
+ *   personal provider rather than stay on a first one, which can't be known.
  */
 export async function accessDecision(
   chain: ChainConfig | undefined,
@@ -104,7 +107,14 @@ export async function accessDecision(
       ? await lookUpAuthor({ stored: async () => ids }, pr, ids, log)
       : await lookUpAuthor(lookup, pr, ids, log);
   if (known.kind === "unknown") {
-    const decision = chainFor(config, { kind: "person", userId: known.userId, stored: ids });
+    const assumed = chainFor(config, { kind: "person", userId: known.userId, stored: ids });
+    // `whenLimited: "wait"` waits on the author's first stored credential, but which is first
+    // isn't known: every personal provider is tried, in order, and none is stayed on (prepare
+    // sets no `stayWhenLimited`). The policy still keeps the batches off the shared providers.
+    const decision =
+      assumed.kind === "review" && accessPolicy(config).whenLimited === "wait"
+        ? { ...assumed, personal }
+        : assumed;
     return { decision, userId: known.userId, legacy, unknown: true };
   }
   const decision = chainFor(config, known);
@@ -208,7 +218,7 @@ export function credentialsCheckRun(
  * never thrown: the review stands either way.
  */
 export async function noteCredentialsAdded(
-  deps: Pick<ControlDeps, "github" | "log">,
+  deps: Pick<ControlDeps, "github" | "log" | "store">,
   runId: string,
   manifest: Pick<RunManifest, "installationId" | "review" | "credentialsNotice">,
   attempts: readonly BatchAttempt[],
@@ -239,6 +249,12 @@ export async function noteCredentialsAdded(
       credentialsAddedNotice(notice.author, providers),
     );
     if (done === "edited") deps.log("credentials notice updated: reviewed on theirs", { runId });
+    // Said (or gone): later runs needn't look for it. A run turned away again posts it anew,
+    // which records it again.
+    await deps.store.putText(
+      credentialsNoticeKey(`${target.owner}/${target.repo}`, target.number),
+      JSON.stringify({ done: true }),
+    );
   } catch (error) {
     deps.log("credentials notice not updated", {
       runId,

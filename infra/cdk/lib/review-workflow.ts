@@ -493,7 +493,14 @@ export class ReviewWorkflow extends Construct {
     const batch =
       props.personal === undefined
         ? reviewChain
-        : this.personalAttempt(props, props.personal.providers, presignFunction, reviewChain, "");
+        : this.personalAttempt(
+            props,
+            props.personal.providers,
+            presignFunction,
+            reviewChain,
+            "",
+            props.providers.length > 0,
+          );
 
     // Every batch starts on the reviewer's provider, so at most as many run at once as its
     // credential allows (`credentialConcurrency`); the broker's leases also cap it across
@@ -633,6 +640,7 @@ export class ReviewWorkflow extends Construct {
               presignFunction,
               verifyChain,
               "Verify",
+              verifyProviders.length > 0,
             ),
       );
       verifyBatches.next(post);
@@ -822,6 +830,8 @@ export class ReviewWorkflow extends Construct {
     chain: IChainable,
     /** "" for the review batches, whose state names stay as they were; "Verify" for the verifier. */
     label: string,
+    /** Whether `chain` has a shared provider to follow a fallback (`followsAttempt`). */
+    shared: boolean,
   ): IChainable {
     // The round's start: none limited yet, and none fell back for another reason.
     const start = new Pass(this, `PersonalRound${label}`, {
@@ -937,6 +947,7 @@ export class ReviewWorkflow extends Construct {
         onward,
         label,
         waitChoice,
+        { providers, shared },
       );
     }
     noLeaseFailed.next(onward);
@@ -969,6 +980,8 @@ export class ReviewWorkflow extends Construct {
     onward: IChainable,
     label: string,
     waitChoice: IChainable,
+    /** This chain's personal providers, in order, and whether a shared chain follows them. */
+    chainOf: { providers: readonly PersonalReviewProvider[]; shared: boolean },
   ): IChainable {
     const fn = this.broker(props);
     // Upper case: no provider id can have it, so no fallback provider's state shares a name.
@@ -1055,8 +1068,8 @@ export class ReviewWorkflow extends Construct {
     };
     // What may follow this attempt, for the broker to judge a fallback by (`followsAttempt`).
     const follow = {
-      shared: props.providers.length > 0,
-      later: (props.personal?.providers ?? []).slice(position + 1).map((later) => later.providerId),
+      shared: chainOf.shared,
+      later: chainOf.providers.slice(position + 1).map((later) => later.providerId),
       person: JsonPath.objectAt("$.item.person"),
       round: JsonPath.numberAt("$.personRound.n"),
       rounds: PERSON_LIMITED_ROUNDS,

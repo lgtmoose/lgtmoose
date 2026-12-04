@@ -580,6 +580,29 @@ describe("PRs turned away for their author's credentials", () => {
       ]);
       expect(stored.sent[0]?.job).not.toHaveProperty("credentialsAdded");
     }
+    // Nothing stored: a PR whose replies alone wait isn't counted unreviewed.
+    const quiet = gated([], replies, [pull({ number: 7 })], HEAD);
+    quiet.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+    expect(await reconcile(quiet.deps)).toMatchObject({ unreviewed: 0, pendingReplies: 0 });
+    // A review row on a head that has been reviewed (a review command turned away there, or
+    // reviewed since): its review isn't queued, so the replies wait on their own.
+    for (const stored of [[], ["claude"]]) {
+      const reviewed = gated(stored, new Map([[7, waiting()]]), [pull({ number: 7 })], HEAD);
+      reviewed.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+      await reconcile(reviewed.deps);
+      expect(reviewed.sent.map((sent) => sent.job.requested)).toEqual(
+        stored.length === 0 ? [] : ["replies"],
+      );
+    }
+    // No author ID to look them up by: asked for as before.
+    const unknown = gated(
+      ["claude"],
+      new Map([[7, waiting({ waitsFor: "replies", authorId: undefined })]]),
+      [pull({ number: 7 })],
+      HEAD,
+    );
+    unknown.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+    expect(await reconcile(unknown.deps)).toMatchObject({ pendingReplies: 1 });
     // Replies on a PR whose review waits: only the review, which answers them.
     const review = gated(["claude"], new Map([[7, waiting()]]));
     review.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });

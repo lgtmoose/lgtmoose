@@ -88,6 +88,10 @@ describe("waiting on credentials", () => {
     });
     await runs.supersedeRun(stale.runId);
     await turnedAway("Acme/App", 5, X, "2026-11-14T11:00:00Z", "not_a_trigger");
+    await turnedAway("Acme/App", 5, X, "2026-11-14T11:30:00Z", "credentials_reviewed_head");
+    // #7 was reviewed; a review command on its head then turned away isn't a wait.
+    await turnedAway("Acme/App", 7, X, "2026-11-14T10:00:00Z", "trigger");
+    await turnedAway("Acme/App", 7, X, "2026-11-14T11:00:00Z", "credentials_reviewed_head");
     // #6 waits for a trigger (a run that didn't wait on credentials); a reply then turned away
     // doesn't make it wait.
     await turnedAway("Acme/App", 6, X, "2026-11-14T10:00:00Z", "trigger");

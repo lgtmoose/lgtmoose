@@ -435,6 +435,8 @@ async function reconcilePull(
 ): Promise<void> {
   const { deps, counts, repo } = context;
   const fields = { repo, prNumber: pull.number, headSha: pull.headSha };
+  // A review is queued for this PR once its author stores a credential (`queueCredentialsAdded`).
+  let reviewWaits = false;
   if (record === undefined) {
     if (await queueReview(context, pull, "pr_opened")) {
       deps.log("reconcile: queued a review for a PR never recorded", fields);
@@ -473,6 +475,7 @@ async function reconcilePull(
         deps.credentials !== undefined
       ) {
         // Looked up after the walk, with the other waiting authors (`queueCredentialsAdded`).
+        reviewWaits = true;
         context.waiting.push({
           context,
           pull,
@@ -498,13 +501,21 @@ async function reconcilePull(
   }
   // A reply a run never judged (one was running when it came in, say): ask for a run again.
   const waiting = await deps.store.pendingReply?.(record.id);
-  if (waiting !== undefined && credentialsWait !== undefined && deps.credentials !== undefined) {
-    // The PR's newest run was turned away for its author's credentials: a run for the replies
-    // now would be turned away too, every reconcile. They're answered once the author stores
-    // one: by the review queued then, or, when only the replies wait, a run for them.
+  if (
+    waiting !== undefined &&
+    deps.credentials !== undefined &&
+    credentialsWait?.authorId !== undefined &&
+    credentialsWait.headSha === pull.headSha
+  ) {
+    // The PR's newest run on its head was turned away for its author's credentials: a run for
+    // the replies now would be turned away too, every reconcile. They're answered once the
+    // author stores one: by the review queued then, or else a run for them. That's also so when
+    // the run was a review the head no longer waits for (it was reviewed since, or the run was
+    // a review command on a reviewed head). With no author ID to look up, they're asked for as
+    // before.
     const requested =
       waiting.kind === "explain" || waiting.kind === "explain_pr" ? "explain" : "replies";
-    if (credentialsWait.waitsFor === "replies" && credentialsWait.authorId !== undefined) {
+    if (!reviewWaits) {
       context.waiting.push({
         context,
         pull,
@@ -672,7 +683,8 @@ async function queueCredentialsAdded(
     }
     for (const { context, pull, wait, requested } of pulls) {
       if (stored.length === 0) {
-        counts.unreviewed += 1;
+        // Only a review waiting is an unreviewed PR: replies alone aren't.
+        if (requested === undefined) counts.unreviewed += 1;
         continue;
       }
       const { repo } = context;

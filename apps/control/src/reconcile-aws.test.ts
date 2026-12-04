@@ -154,12 +154,17 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     await runs.turnAwayRun(six.runId, "credentials_required");
     const stale = await start(6, Y, "arn:gate-6b", "2026-11-14T11:00:00Z");
     await runs.supersedeRun(stale.runId);
+    // PR 8: a review command on its reviewed head, turned away with the comment only: its
+    // replies wait, not its review.
+    const eight = await start(8, X, "arn:gate-8", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(eight.runId, "credentials_reviewed_head");
     // PR 7: waiting, but not among the open PRs asked about.
     const seven = await start(7, X, "arn:gate-7", "2026-11-14T10:00:00Z");
     await runs.turnAwayRun(seven.runId, "credentials_required");
 
-    const waiting = await store.waitingOnCredentials?.("acme/gate", [1, 2, 3, 4, 5, 6]);
-    expect([...(waiting ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([1, 4, 5, 6]);
+    const waiting = await store.waitingOnCredentials?.("acme/gate", [1, 2, 3, 4, 5, 6, 8]);
+    expect([...(waiting ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([1, 4, 5, 6, 8]);
+    expect(waiting?.get(8)).toMatchObject({ runId: eight.runId, waitsFor: "replies" });
     expect(waiting?.get(4)).toMatchObject({ runId: four.runId, waitsFor: "review" });
     expect(waiting?.get(5)).toMatchObject({ runId: five.runId, waitsFor: "replies" });
     expect(waiting?.get(6)).toMatchObject({ runId: six.runId, waitsFor: "review" });

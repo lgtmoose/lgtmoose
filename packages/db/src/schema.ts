@@ -198,7 +198,9 @@ export const reviewRuns = pgTable(
      * `not_a_trigger` (its event doesn't start reviews), `checks` (it waits for CI),
      * `spend_cap`, `credentials_required` (its author stored no personal credential: the access
      * gate), `bot_or_fork` (the access gate skips those) or `conversation_credentials` (a run for
-     * replies or `explain` the access gate turned away, which leaves its PR as it was). Plain text, so a new reason needs no
+     * replies or `explain` the access gate turned away, which leaves its PR as it was) or
+     * `credentials_reviewed_head` (a review command on a reviewed head the gate turned away, which
+     * leaves it as it was too). Plain text, so a new reason needs no
      * migration. Null for every other run, and for runs from before it was kept, which were
      * recorded as superseded.
      */

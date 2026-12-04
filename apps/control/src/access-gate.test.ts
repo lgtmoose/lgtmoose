@@ -130,6 +130,40 @@ describe("accessDecision", () => {
     expect(decided).toMatchObject({ unknown: true, userId: 7, decision: { kind: "review" } });
   });
 
+  it("tries every personal provider under wait when the lookup fails: the first isn't known", async () => {
+    const codex = {
+      id: "codex",
+      harness: "codex",
+      credentials: "personal",
+      auth: "api-key",
+    } as const;
+    const waiting = parseDeployConfig({
+      allowedOrgs: ["lgtmoose"],
+      providers: [claude, codex, bedrock],
+      access: { whenLimited: "wait" },
+    });
+    const failing = {
+      stored: async () => {
+        throw new Error("throttled");
+      },
+    };
+    const decided = await accessDecision(waiting, failing, person, log);
+    expect(decided).toMatchObject({ unknown: true, decision: { kind: "review", shared: [] } });
+    const decision = decided.decision as { personal: { id: string }[]; waitWhenLimited: boolean };
+    expect(decision.personal.map((p) => p.id)).toEqual(["claude", "codex"]);
+    expect(decision.waitWhenLimited).toBe(true);
+    // Known: only the first they stored, as before.
+    const known = await accessDecision(
+      waiting,
+      { stored: async () => ["codex", "claude"] },
+      person,
+      log,
+    );
+    expect((known.decision as { personal: { id: string }[] }).personal.map((p) => p.id)).toEqual([
+      "claude",
+    ]);
+  });
+
   it("decides nothing for a deployment without personal providers", async () => {
     const plain = parseDeployConfig({ allowedOrgs: ["lgtmoose"], providers: [bedrock] });
     const decided = await accessDecision(plain, undefined, person, log);

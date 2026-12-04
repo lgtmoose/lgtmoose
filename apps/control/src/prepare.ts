@@ -667,7 +667,8 @@ export async function commandHandle(
  *   the head gets the check run `credentialsCheckRun` makes, and the PR the one credentials
  *   comment, created once and edited in place after.
  *   A requested review of a head that was reviewed gets the comment but no check run: its
- *   passing one stays, rather than one that blocks the merge.
+ *   passing one stays, rather than one that blocks the merge. It's turned away as
+ *   `credentials_reviewed_head`, which leaves the PR's wait as it was.
  *   A run that reviews no new code (`posts` none: it answers replies or `explain`, on a
  *   head that was reviewed or whose review waits for its trigger) is turned away
  *   (`conversation_credentials`) with nothing posted: no check run, which would block a reviewed
@@ -791,7 +792,12 @@ async function gateOnCredentials(
       );
     }
     await bestEffort("notice", () => notice(false));
-    await deps.runs.turnAwayRun(runId, "credentials_required");
+    // A review command on a reviewed head: the head's review doesn't wait on credentials, so it
+    // decides nothing for the PR's wait (`credentials_reviewed_head`).
+    await deps.runs.turnAwayRun(
+      runId,
+      posts === "comment" ? "credentials_reviewed_head" : "credentials_required",
+    );
     return { turnedAway: true };
   }
   if (decision.notice && unknown !== true) {
@@ -809,8 +815,11 @@ async function gateOnCredentials(
     userId,
     providers: personalChainForRole(chain, decision.personal, "reviewer").map((p) => p.id),
     waitWhenLimited: decision.waitWhenLimited,
-    // `whenLimited: "wait"`: a limit waits on the one provider, as `personalChainOf` says.
-    ...(accessPolicy(chain).whenLimited === "wait" ? { stayWhenLimited: true as const } : {}),
+    // `whenLimited: "wait"`: a limit waits on the one provider, as `personalChainOf` says. Not
+    // when the lookup failed: which of theirs is first isn't known, so every one is tried.
+    ...(accessPolicy(chain).whenLimited === "wait" && unknown !== true
+      ? { stayWhenLimited: true as const }
+      : {}),
   });
   return {
     turnedAway: false,
@@ -857,8 +866,9 @@ async function skipPendingReplies(
 }
 
 /**
- * Whether the gate posted the PR a credentials notice (`credentialsNoticeKey`). When that can't
- * be read, taken as yes: the post step then finds out, as it would without the record.
+ * Whether the gate posted the PR a credentials notice (`credentialsNoticeKey`) that doesn't say
+ * yet that it was reviewed on the author's credentials. When that can't be read, taken as yes:
+ * the post step then finds out, as it would without the record.
  */
 async function credentialsNoticePosted(
   deps: ControlDeps,
@@ -867,7 +877,11 @@ async function credentialsNoticePosted(
   prNumber: number,
 ): Promise<boolean> {
   try {
-    return (await deps.store.getText(credentialsNoticeKey(repo, prNumber))) !== undefined;
+    const text = await deps.store.getText(credentialsNoticeKey(repo, prNumber));
+    if (text === undefined) return false;
+    // Once it says the PR was reviewed on the author's credentials, there's nothing to edit.
+    const record: unknown = JSON.parse(text);
+    return !(typeof record === "object" && record !== null && "done" in record);
   } catch (error) {
     deps.log("credentials notice record not read", {
       runId,

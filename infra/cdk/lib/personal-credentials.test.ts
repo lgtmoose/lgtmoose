@@ -1045,6 +1045,29 @@ describe("a personal-only deployment whose verifier waits on the author (NIC-123
       ),
     ).toEqual([]);
   });
+
+  it("tells each release what follows it in its own chain: the verifier's order, no shared one", () => {
+    const release = (map: State | undefined, label: string, id: string) =>
+      (
+        map?.ItemProcessor?.States[`Attempt-${label}Person-${id}`]?.Branches?.[0]?.States[
+          `Release-${label}Person-${id}`
+        ]?.Parameters as { follow?: { later?: string[]; shared?: boolean } } | undefined
+      )?.follow;
+    // The verifier tries codex first; the reviewer, claude.
+    expect(release(s.States.Verify, "Verify", "codex")).toMatchObject({
+      later: ["claude"],
+      shared: false,
+    });
+    expect(release(s.States.Verify, "Verify", "claude")).toMatchObject({
+      later: [],
+      shared: false,
+    });
+    expect(release(s.States.Batches, "", "claude")).toMatchObject({
+      later: ["codex"],
+      shared: false,
+    });
+    expect(release(s.States.Batches, "", "codex")).toMatchObject({ later: [], shared: false });
+  });
 });
 
 describe("personal Claude tokens off (the default)", () => {

@@ -354,7 +354,7 @@ describe("the access gate in the prepare step", () => {
     for (const requested of ["review", "full_review"] as const) {
       const h = harness({ lastReviewedSha: headSha });
       await prepare(h.withSpend(), job({ requested, actor: "dev" }), EXECUTION, settings());
-      expect(h.turnedAway).toEqual(["credentials_required"]);
+      expect(h.turnedAway).toEqual(["credentials_reviewed_head"]);
       // No action_required check run to replace the passing one on the reviewed head.
       expect(h.checkRuns).toEqual([]);
       expect(h.commentWrites).toEqual([expect.objectContaining({ created: true })]);
@@ -510,6 +510,14 @@ describe("the access gate in the prepare step", () => {
       providers: ["claude"],
       waitWhenLimited: true,
       stayWhenLimited: true,
+    });
+    // A lookup that failed: which is first isn't known, so every one, none stayed on.
+    const unknown = harness({ stored: "fails" });
+    const tried = await prepare(unknown.deps, job(), EXECUTION, settings(wait));
+    expect(tried.batches[0]?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["claude", "codex"],
+      waitWhenLimited: true,
     });
   });
 
@@ -709,5 +717,13 @@ describe("the access gate in the prepare step", () => {
     expect([...h.comments.values()][0]?.body).toContain(
       "**Credentials added.** LGTMoose reviewed this pull request on @dev's own credentials.",
     );
+    // The record is marked done, so a later run skips the comment lookup.
+    expect(h.objects.get(credentialsNoticeKey("acme/app", 12))).toBe(
+      JSON.stringify({ done: true }),
+    );
+    const after = harness({ stored: ["claude"], objects: new Map(h.objects) });
+    await prepare(after.deps, job(), EXECUTION, settings());
+    const next = JSON.parse(after.objects.get(runKeys(runId(1)).prepared) ?? "{}");
+    expect(next.credentialsNotice).toBeUndefined();
   });
 });

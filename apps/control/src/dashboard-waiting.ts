@@ -17,9 +17,15 @@ import type { DashboardSession } from "./dashboard-store.js";
  * Runs that leave a PR as the run before them left it, so they never say whether it waits on
  * credentials: one superseded by a newer run, one whose event isn't a trigger at all
  * (`not_a_trigger`, a label that isn't the review label), and one for replies or `explain` the
- * access gate turned away (`conversation_credentials`), which reviews no new code.
+ * access gate turned away (`conversation_credentials`), which reviews no new code, and a review
+ * command on a head that was reviewed, turned away with the comment only
+ * (`credentials_reviewed_head`).
  */
-const DECIDE_NOTHING: readonly TurnedAwayReason[] = ["not_a_trigger", "conversation_credentials"];
+const DECIDE_NOTHING: readonly TurnedAwayReason[] = [
+  "not_a_trigger",
+  "conversation_credentials",
+  "credentials_reviewed_head",
+];
 
 /**
  * The runs that say whether a PR waits on credentials: all but those that decide nothing
