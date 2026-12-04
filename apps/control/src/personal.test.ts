@@ -326,9 +326,16 @@ describe("prepare with the author's credentials cooling down (NIC-1230)", () => 
   };
   const person = { userId: 42, providers: ["codex", "claude"], waitWhenLimited: true };
 
-  it("leaves out the ones cooling down while any is left", async () => {
+  it("leaves out the ones cooling down while any is left, when batches don't wait", async () => {
     const d = deps(["person:42:codex"]);
-    expect(await notCoolingDown(d.deps, RUN, person)).toEqual({ ...person, providers: ["claude"] });
+    const moving = { ...person, waitWhenLimited: false };
+    expect(await notCoolingDown(d.deps, RUN, moving)).toEqual({ ...moving, providers: ["claude"] });
+  });
+
+  it("leaves none out when batches wait: a short cooldown may end within the wait", async () => {
+    const d = deps(["person:42:codex"]);
+    expect(await notCoolingDown(d.deps, RUN, person)).toEqual(person);
+    expect(d.logs).toEqual(["personal credentials cooling down: the batches wait for them"]);
   });
 
   it("keeps the person, cooled providers and all, when every one is cooling down and batches wait", async () => {

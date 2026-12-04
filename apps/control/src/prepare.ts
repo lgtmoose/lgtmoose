@@ -101,12 +101,11 @@ export interface PersonBatch {
 
 /**
  * The author's personal chain without the providers whose credential sits out after a limit or
- * refusal (`personChainCooldownKey` in `provider_cooldowns`, which post sets). When every one
- * does and the batches wait when limited (`waitWhenLimited`), the chain is kept whole, so the
- * workflow's wait loop waits for them; without, the run uses the shared providers from the
- * start. With `stayWhenLimited` (`whenLimited: "wait"`) nothing is left out: the batches wait on
- * the first credential the author has, cooling down or not. A cooldown store that can't be read
- * doesn't hold a run up.
+ * refusal (`personChainCooldownKey` in `provider_cooldowns`, which post sets); when every one
+ * does, the run uses the shared providers from the start. When the batches wait when limited
+ * (`waitWhenLimited`), nothing is left out: a cooldown may end within the wait loop, and the
+ * broker answers `limited` for one still cooling down, so the loop waits for it. A cooldown store
+ * that can't be read doesn't hold a run up.
  */
 export async function notCoolingDown(
   deps: Pick<ControlDeps, "runs" | "log">,
@@ -115,21 +114,29 @@ export async function notCoolingDown(
 ): Promise<PersonBatch | undefined> {
   const cooldowns = deps.runs.personCooldowns;
   if (person === undefined || cooldowns === undefined) return person;
-  if (person.stayWhenLimited === true) return person;
+  if (person.waitWhenLimited || person.stayWhenLimited === true) {
+    // Logged, for a run that waits on them.
+    try {
+      const keys = person.providers.map((id) => personChainCooldownKey(person.userId, id));
+      const cooled = await cooldowns.cooledUntil(keys, new Date());
+      if (cooled.size > 0) {
+        deps.log("personal credentials cooling down: the batches wait for them", {
+          runId,
+          personalUserId: person.userId,
+          until: [...cooled.values()].map((at) => at.toISOString()),
+        });
+      }
+    } catch {
+      // Only a log line.
+    }
+    return person;
+  }
   try {
     const keys = person.providers.map((id) => personChainCooldownKey(person.userId, id));
     const cooled = await cooldowns.cooledUntil(keys, new Date());
     const providers = person.providers.filter((_, i) => !cooled.has(keys[i]!));
     if (providers.length > 0) return { ...person, providers };
     const until = [...cooled.values()].map((at) => at.toISOString());
-    if (person.waitWhenLimited) {
-      deps.log("personal credentials cooling down: the batches wait for them", {
-        runId,
-        personalUserId: person.userId,
-        until,
-      });
-      return person;
-    }
     deps.log("personal credentials cooling down: the shared providers review this run", {
       runId,
       personalUserId: person.userId,
