@@ -702,11 +702,14 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
   const { provider, auth, configured } = pickPersonalProvider(config, wanted, flags.id);
   const me = await whoAmI(config.allowedOrgs, deps);
   deps.out(`GitHub says you're ${me.login} (user ID ${me.id}).\n`);
+  // Hints name the provider, so they act on this credential alone: always, but for the old
+  // Claude one, which works without (and may not be configured to take `--id`).
+  const named = flags.id !== undefined || provider.id !== LEGACY_PERSONAL_PROVIDER_ID;
   deps.out(
     personalTokenWarning(CLI, {
       harness: provider.harness,
       auth,
-      ...(flags.id === undefined ? {} : { providerId: provider.id }),
+      ...(named ? { providerId: provider.id } : {}),
     }),
   );
   const plan = isPlanCredential({ harness: provider.harness, auth });
@@ -759,7 +762,7 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
     outcome
   ];
   const where = mineWhere(config, flags, me.id, provider.id);
-  const remove = `Remove it with ${CLI} auth remove --mine${flags.id === undefined ? "" : ` --id ${provider.id}`}.\n`;
+  const remove = `Remove it with ${CLI} auth remove --mine${named ? ` --id ${provider.id}` : ""}.\n`;
   const label = `your ${noun}`;
   if (runnerCannotRead !== undefined && runnerCannotRead.length > 0) {
     // Compose: written as this user, mode 0600, so the runner (uid 10001) can't read it yet.
@@ -833,9 +836,10 @@ async function authListMine(flags: Flags, deps: AuthDeps): Promise<string> {
     const info = await store.describe(me.id, provider.id);
     const head = `  ${provider.id.padEnd(width)}`;
     if (info === undefined) {
-      lines.push(
-        `${head}  nothing stored: ${CLI} auth ${mineCommand(provider)} --mine --id ${provider.id}`,
-      );
+      // The old Claude provider is stored without `--id`, which a config that doesn't list it
+      // would refuse.
+      const id = providers.includes(provider) ? ` --id ${provider.id}` : "";
+      lines.push(`${head}  nothing stored: ${CLI} auth ${mineCommand(provider)} --mine${id}`);
       continue;
     }
     const when =
