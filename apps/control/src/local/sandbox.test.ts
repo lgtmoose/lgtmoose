@@ -450,6 +450,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(t.fake.created).toHaveLength(1);
     const [container] = t.fake.created;
     expect(container?.spec.env).toMatchObject({
+      // The sandbox opens a handoff only for the provider it names.
+      LGTMOOSE_PROVIDER: "claude-personal",
       LGTMOOSE_HARNESS: "claude-code",
       LGTMOOSE_AUTH: "oauth-token",
       LGTMOOSE_CREDENTIAL_SOURCE: "handoff",

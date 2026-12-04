@@ -969,7 +969,7 @@ export async function acquirePersonLease(
  */
 export async function sealWithFreshKey(
   payload: string,
-  batch: { runId: string; index: number },
+  batch: { runId: string; index: number; providerId: string },
 ): Promise<{ body: string; key: string }> {
   const key = newHandoffKey();
   return { body: sealHandoff(payload, key, batch), key };

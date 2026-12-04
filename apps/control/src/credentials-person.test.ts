@@ -181,7 +181,9 @@ function fakeKms() {
       if (entry === undefined || JSON.stringify(entry.context) !== JSON.stringify(context)) {
         throw new Error("InvalidCiphertextException");
       }
-      return parseHandoffPayload(openHandoff(payload, entry.plaintext, batch)).value;
+      return parseHandoffPayload(
+        openHandoff(payload, entry.plaintext, { ...batch, providerId: context.provider }),
+      ).value;
     },
   };
 }

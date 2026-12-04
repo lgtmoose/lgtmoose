@@ -75,20 +75,14 @@ async function main(): Promise<void> {
   const personal = env.credentialSource === "handoff";
   // Which auth method a person's credential uses comes with it, in the handoff: the task only
   // names the harness and the personal provider (`LGTMOOSE_PROVIDER`).
+  // Either opener refuses to start without `LGTMOOSE_PROVIDER`.
   let handoff: ReturnType<typeof keyHandoffOpener> | undefined;
   if (personal) {
-    const opener =
+    const providerId = process.env.LGTMOOSE_PROVIDER;
+    handoff =
       handoffKey === undefined || handoffKey === ""
-        ? kmsHandoffOpener(new KMSClient({}))
-        : keyHandoffOpener(handoffKey);
-    const providerId = process.env.LGTMOOSE_PROVIDER?.trim();
-    handoff = {
-      open: (sealed, batch) =>
-        opener.open(sealed, {
-          ...batch,
-          ...(providerId === undefined || providerId === "" ? {} : { providerId }),
-        }),
-    };
+        ? kmsHandoffOpener(new KMSClient({}), providerId)
+        : keyHandoffOpener(handoffKey, providerId);
   }
   const providerVars = personal
     ? undefined

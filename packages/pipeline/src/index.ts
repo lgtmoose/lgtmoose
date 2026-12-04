@@ -94,6 +94,7 @@ export {
   parseKmsHandoff,
   sealHandoff,
   type HandoffContext,
+  type HandoffTarget,
 } from "./handoff.js";
 export { FileTranscriptStore } from "./transcripts.js";
 export {

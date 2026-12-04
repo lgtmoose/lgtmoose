@@ -20,7 +20,7 @@ import { assertRunId } from "./workflow.js";
  *   key travels in the clear: the object and its URL are useless without that task role, and a
  *   ciphertext moved to another batch or provider doesn't decrypt.
  * - **Under docker compose, with AES-256-GCM** (`sealHandoff`): a fresh key for the lease, which
- *   the runner gives the container. The run and batch are the associated data.
+ *   the runner gives the container. The run, batch and provider are the associated data.
  */
 
 /** Where handoffs live: outside `runs/`, so only the broker and the presigned URLs reach them. */
@@ -50,9 +50,18 @@ const sealedSchema = z
   .strict();
 
 const KEY = /^[A-Za-z0-9_-]{43}$/;
+const PROVIDER_ID = /^[a-z][a-z0-9-]{0,31}$/;
 
-function associated(runId: string, index: number): Buffer {
-  return Buffer.from(`lgtmoose-handoff:${assertRunId(runId)}:${index}`, "utf8");
+/** One batch's handoff, for one personal provider: the associated data names all three. */
+export interface HandoffTarget {
+  runId: string;
+  index: number;
+  providerId: string;
+}
+
+function associated({ runId, index, providerId }: HandoffTarget): Buffer {
+  if (!PROVIDER_ID.test(providerId)) throw new Error("Not a provider id.");
+  return Buffer.from(`lgtmoose-handoff:${assertRunId(runId)}:${index}:${providerId}`, "utf8");
 }
 
 /** A fresh key for one lease, as base64url (32 bytes). */
@@ -60,16 +69,12 @@ export function newHandoffKey(): string {
   return randomBytes(32).toString("base64url");
 }
 
-/** Seals `secret` for one batch with `key`: the handoff object's body. */
-export function sealHandoff(
-  secret: string,
-  key: string,
-  batch: { runId: string; index: number },
-): string {
+/** Seals `secret` for one batch and provider with `key`: the handoff object's body. */
+export function sealHandoff(secret: string, key: string, batch: HandoffTarget): string {
   if (!KEY.test(key)) throw new Error("Not a handoff key.");
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", Buffer.from(key, "base64url"), iv);
-  cipher.setAAD(associated(batch.runId, batch.index));
+  cipher.setAAD(associated(batch));
   const data = Buffer.concat([cipher.update(secret, "utf8"), cipher.final()]);
   return JSON.stringify({
     version: 1,
@@ -83,11 +88,7 @@ export function sealHandoff(
  * Opens a handoff object with its key, for the batch it was sealed for. Throws a message that
  * never quotes the object or the key when either is wrong.
  */
-export function openHandoff(
-  body: string,
-  key: string,
-  batch: { runId: string; index: number },
-): string {
+export function openHandoff(body: string, key: string, batch: HandoffTarget): string {
   if (!KEY.test(key)) throw new Error("The credential handoff key isn't usable.");
   let sealed: z.infer<typeof sealedSchema>;
   try {
@@ -101,7 +102,7 @@ export function openHandoff(
       Buffer.from(key, "base64url"),
       Buffer.from(sealed.iv, "base64url"),
     );
-    decipher.setAAD(associated(batch.runId, batch.index));
+    decipher.setAAD(associated(batch));
     decipher.setAuthTag(Buffer.from(sealed.tag, "base64url"));
     return Buffer.concat([
       decipher.update(Buffer.from(sealed.data, "base64url")),
@@ -122,8 +123,6 @@ export interface HandoffContext {
   person: string;
   provider: string;
 }
-
-const PROVIDER_ID = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** The encryption context for a batch's handoff, as both the broker and the sandbox build it. */
 export function handoffContext(

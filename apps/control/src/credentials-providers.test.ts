@@ -79,7 +79,7 @@ function setup(secrets: Record<string, { value: string; auth?: string; version?:
       return "v2";
     },
   };
-  const keys: string[] = [];
+  const keys: { key: string; providerId: string }[] = [];
   const deps: BrokerDeps = {
     store,
     secrets: credentialSecrets,
@@ -100,14 +100,18 @@ function setup(secrets: Record<string, { value: string; auth?: string; version?:
       problem: (userId, providerId, reason) => problems.push({ userId, providerId, reason }),
       seal: async (payload, batch) => {
         const sealed = await sealWithFreshKey(payload, batch);
-        keys.push(sealed.key);
+        keys.push({ key: sealed.key, providerId: batch.providerId });
         return sealed;
       },
     },
   };
   const opened = (index: number) =>
     parseHandoffPayload(
-      openHandoff(objects.get(handoffKey(RUN, index))!.text, keys.at(-1)!, { runId: RUN, index }),
+      openHandoff(objects.get(handoffKey(RUN, index))!.text, keys.at(-1)!.key, {
+        runId: RUN,
+        index,
+        providerId: keys.at(-1)!.providerId,
+      }),
     );
   return { deps, objects, written, problems, opened };
 }

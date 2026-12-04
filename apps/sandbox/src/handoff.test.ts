@@ -34,7 +34,7 @@ function fakeKms(options: { refuse?: boolean } = {}) {
     body: kmsHandoffBody(
       Buffer.from("opaque-blob"),
       context,
-      sealHandoff(handoffPayload(PAYLOAD), key, { runId: RUN_ID, index: 1 }),
+      sealHandoff(handoffPayload(PAYLOAD), key, { runId: RUN_ID, index: 1, providerId: PROVIDER }),
     ),
     async send(command: DecryptCommand) {
       calls.push(command.input.EncryptionContext ?? {});
@@ -58,7 +58,7 @@ function setup(
   const key = newHandoffKey();
   let sealed: string | undefined =
     options.compose === true
-      ? sealHandoff(handoffPayload(PAYLOAD), key, { runId: RUN_ID, index: 1 })
+      ? sealHandoff(handoffPayload(PAYLOAD), key, { runId: RUN_ID, index: 1, providerId: PROVIDER })
       : kms.body;
   if (options.gone === true) sealed = undefined;
   const calls: string[] = [];
@@ -123,7 +123,8 @@ function setup(
     harness,
     workDir: "/work",
     log: (message, fields) => logs.push(`${message} ${JSON.stringify(fields ?? {})}`),
-    handoff: options.compose === true ? keyHandoffOpener(key) : kmsHandoffOpener(kms),
+    handoff:
+      options.compose === true ? keyHandoffOpener(key, PROVIDER) : kmsHandoffOpener(kms, PROVIDER),
   };
   return { deps, calls, logs, handed, isGone: () => sealed === undefined };
 }
@@ -166,9 +167,9 @@ describe("a PR author's own token in the sandbox (NIC-1230)", () => {
 
   it("refuses a handoff sealed for another batch before asking KMS", async () => {
     const kms = fakeKms();
-    await expect(kmsHandoffOpener(kms).open(kms.body, { runId: RUN_ID, index: 2 })).rejects.toThrow(
-      "another batch",
-    );
+    await expect(
+      kmsHandoffOpener(kms, PROVIDER).open(kms.body, { runId: RUN_ID, index: 2 }),
+    ).rejects.toThrow("another batch");
     expect(kms.calls).toEqual([]);
   });
 
@@ -244,15 +245,27 @@ describe("a PR author's own token in the sandbox (NIC-1230)", () => {
 });
 
 describe("a handoff for one personal provider", () => {
-  it("opens only in a task for that provider", async () => {
+  it("opens only in a task for that provider, on AWS and under docker compose", async () => {
     const kms = fakeKms();
-    const opener = kmsHandoffOpener(kms);
     const batch = { runId: RUN_ID, index: 1 };
-    expect(await opener.open(kms.body, { ...batch, providerId: PROVIDER })).toBe(
+    expect(await kmsHandoffOpener(kms, PROVIDER).open(kms.body, batch)).toBe(
       handoffPayload(PAYLOAD),
     );
-    await expect(opener.open(kms.body, { ...batch, providerId: "codex" })).rejects.toThrow(
+    await expect(kmsHandoffOpener(kms, "codex").open(kms.body, batch)).rejects.toThrow(
       "another provider",
     );
+    const key = newHandoffKey();
+    const sealed = sealHandoff(handoffPayload(PAYLOAD), key, { ...batch, providerId: PROVIDER });
+    expect(await keyHandoffOpener(key, PROVIDER).open(sealed, batch)).toBe(handoffPayload(PAYLOAD));
+    await expect(keyHandoffOpener(key, "codex").open(sealed, batch)).rejects.toThrow(
+      "doesn't open",
+    );
+  });
+
+  it("won't take a handoff in a task that doesn't name its provider", () => {
+    for (const provider of [undefined, "", "  "]) {
+      expect(() => kmsHandoffOpener(fakeKms(), provider)).toThrow("LGTMOOSE_PROVIDER");
+      expect(() => keyHandoffOpener(newHandoffKey(), provider)).toThrow("LGTMOOSE_PROVIDER");
+    }
   });
 });
