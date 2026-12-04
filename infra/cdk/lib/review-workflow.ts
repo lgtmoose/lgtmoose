@@ -831,10 +831,35 @@ export class ReviewWorkflow extends Construct {
     // The policy keeps the author's PRs off the shared providers (`waitWhenLimited`, which only
     // `access.whenLimited` of `next-personal` or `wait` sets): the batch ends with no output, and
     // the post step says it waits on the author's credentials (`authorOnly`).
-    const waitsOnAuthor = new Pass(this, `PersonalExhausted${label}`, {
+    // Recorded (`batchWaitedOnAuthor`), so the post step says this batch waits on its author and
+    // any other with no output failed. A record that can't be written leaves the batch's own
+    // error.
+    const waitsOnAuthor = new LambdaInvoke(this, `PersonalExhausted${label}`, {
       comment:
         "Every credential the author stored was limited or unusable, and their PRs never use the shared providers: no output.",
+      lambdaFunction: presignFunction,
+      payload: TaskInput.fromObject({
+        action: "waited-on-author",
+        runId: JsonPath.stringAt("$.runId"),
+        index: JsonPath.numberAt("$.index"),
+      }),
+      payloadResponseOnly: true,
+      resultPath: JsonPath.DISCARD,
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
     });
+    waitsOnAuthor.addRetry({
+      errors: [Errors.ALL],
+      maxAttempts: 3,
+      interval: Duration.seconds(5),
+      backoffRate: 2,
+      jitterStrategy: JitterType.FULL,
+    });
+    waitsOnAuthor.addCatch(
+      new Pass(this, `PersonalExhaustedUnrecorded${label}`, {
+        comment: "The record couldn't be written: the batch reports its own error.",
+      }),
+      { errors: [Errors.ALL], resultPath: JsonPath.DISCARD },
+    );
     const authorOnly = Condition.and(
       Condition.isPresent("$.item.person.waitWhenLimited"),
       Condition.booleanEquals("$.item.person.waitWhenLimited", true),

@@ -28,8 +28,9 @@ import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
  *   failed review isn't retried every interval; the next push or a reopen retries it.
  * - Its head's newest run was turned away because its author had no personal credential stored
  *   (`credentials_required`, the access gate), and they have one now: a review job is queued
- *   for it, as a push, once per turned-away run. At most `MAX_CREDENTIAL_LOOKUPS` authors are
- *   looked up per reconcile, by describing their secrets, never reading them.
+ *   for it, as a push, once per turned-away run. Each author is looked up once, by describing
+ *   their secrets, never reading them, and at most `MAX_CREDENTIAL_LOOKUPS` per reconcile,
+ *   starting from a random author each time, so none waits behind the same first ones forever.
  * - A human comment newer than the comments the PR's record has been through (`commentsThrough`)
  *   is queued as a comment job. Until comment handling arrives (M5) nothing records that time,
  *   so nothing is queued for comments.
@@ -198,6 +199,8 @@ export interface ReconcileDeps {
    * turned away for its credentials is queued again.
    */
   credentials?: { lookup: AuthorCredentialLookup; personalIds: readonly string[] };
+  /** In [0, 1): where this reconcile starts among the waiting authors. Defaults to Math.random. */
+  random?: () => number;
 }
 
 /** What one reconcile found and did, reported as metrics. */
@@ -299,7 +302,8 @@ export async function reconcile(deps: ReconcileDeps): Promise<ReconcileCounts> {
   // Each checked repository's installation, for the bootstraps (NIC-1080).
   const installed = new Map<string, number>();
   const errorsBefore = counts.errors;
-  const lookups = { left: MAX_CREDENTIAL_LOOKUPS };
+  // PRs turned away for their author's credentials, looked up once every repo is walked.
+  const waiting: CredentialsCandidate[] = [];
   for (const installation of installations) {
     if (!allowed(installation.account)) continue;
     try {
@@ -309,7 +313,7 @@ export async function reconcile(deps: ReconcileDeps): Promise<ReconcileCounts> {
         if (!allowed(owner)) continue;
         installed.set(repo.toLowerCase(), installation.id);
         try {
-          await reconcileRepo(deps, github, installation.id, repo, counts, lookups);
+          await reconcileRepo(deps, github, installation.id, repo, counts, waiting);
         } catch (error) {
           counts.errors += 1;
           deps.log("reconcile: repository not checked", { repo, error: reason(error) });
@@ -323,6 +327,7 @@ export async function reconcile(deps: ReconcileDeps): Promise<ReconcileCounts> {
       });
     }
   }
+  await queueCredentialsAdded(deps, counts, waiting);
   if (deps.bootstraps !== undefined) {
     try {
       counts.bootstrapsStarted = await startBootstraps(
@@ -346,7 +351,7 @@ async function reconcileRepo(
   installationId: number,
   repo: string,
   counts: ReconcileCounts,
-  lookups: { left: number },
+  waiting: CredentialsCandidate[],
 ): Promise<void> {
   const pulls = (await github.openPulls(repo)).filter(
     (pull) => !pull.draft && !pull.authorIsBot && !pull.labels.includes(SKIP_LABEL),
@@ -368,7 +373,7 @@ async function reconcileRepo(
     }
     return labels;
   };
-  const context = { deps, github, installationId, repo, counts, statusLabels, lookups };
+  const context = { deps, github, installationId, repo, counts, statusLabels, waiting };
   for (const pull of pulls) {
     counts.openPullRequests += 1;
     try {
@@ -397,8 +402,15 @@ interface RepoContext {
   repo: string;
   counts: ReconcileCounts;
   statusLabels(baseSha: string): Promise<readonly string[]>;
-  /** How many more authors' credentials this reconcile may look up. */
-  lookups: { left: number };
+  /** PRs waiting on their author's credentials, for `queueCredentialsAdded` after the walk. */
+  waiting: CredentialsCandidate[];
+}
+
+/** A PR whose head's run was turned away for its author's credentials. */
+interface CredentialsCandidate {
+  context: RepoContext;
+  pull: OpenPull;
+  wait: CredentialsWaitRow & { authorId: number };
 }
 
 async function reconcilePull(
@@ -443,11 +455,14 @@ async function reconcilePull(
       // webhook).
       if (
         credentialsWait?.headSha === pull.headSha &&
-        (await queueCredentialsAdded(context, pull, credentialsWait))
+        credentialsWait.authorId !== undefined &&
+        deps.credentials !== undefined
       ) {
-        deps.log("reconcile: queued a review for a PR whose author added credentials", {
-          ...fields,
-          runId: credentialsWait.runId,
+        // Looked up after the walk, with the other waiting authors (`queueCredentialsAdded`).
+        context.waiting.push({
+          context,
+          pull,
+          wait: { ...credentialsWait, authorId: credentialsWait.authorId },
         });
       } else if (checksWait?.headSha === pull.headSha) {
         if (await queueChecks(context, pull, checksWait)) {
@@ -586,43 +601,79 @@ async function queueMissedLabel(context: RepoContext, pull: OpenPull): Promise<b
 }
 
 /**
- * A PR whose head's run was turned away for its author's credentials (the access gate): when the
- * author has stored one since, a review job is queued, as a push, once per turned-away run (its
- * delivery ID names the run). A lookup that fails is logged and counted, and the PR is left for
- * the next reconcile; past `MAX_CREDENTIAL_LOOKUPS` in this reconcile, so is the rest.
+ * PRs whose head's run was turned away for their author's credentials (the access gate): when
+ * the author has stored one since, a review job is queued, as a push, once per turned-away run
+ * (its delivery ID names the run). Each author is looked up once, however many PRs they have
+ * waiting, and at most `MAX_CREDENTIAL_LOOKUPS` of them per reconcile. The authors are taken in
+ * turn from a random place (`random`), so with more than that waiting, each is reached in a few
+ * reconciles rather than the same first ones every time. A lookup that fails is logged and
+ * counted; its PRs, and those past the budget, are left for the next reconcile.
  */
 async function queueCredentialsAdded(
-  context: RepoContext,
-  pull: OpenPull,
-  waiting: CredentialsWaitRow,
-): Promise<boolean> {
-  const { deps, repo } = context;
+  deps: ReconcileDeps,
+  counts: ReconcileCounts,
+  waiting: readonly CredentialsCandidate[],
+): Promise<void> {
   const credentials = deps.credentials;
-  if (credentials === undefined || waiting.authorId === undefined) return false;
-  if (context.lookups.left <= 0) return false;
-  context.lookups.left -= 1;
-  let stored: string[];
-  try {
-    stored = await credentials.lookup.stored(waiting.authorId, credentials.personalIds);
-  } catch (error) {
-    context.counts.errors += 1;
-    deps.log("reconcile: author credentials not looked up", {
-      repo,
-      prNumber: pull.number,
-      error: reason(error),
-    });
-    return false;
+  if (credentials === undefined || waiting.length === 0) return;
+  const byAuthor = new Map<number, CredentialsCandidate[]>();
+  for (const candidate of waiting) {
+    const pulls = byAuthor.get(candidate.wait.authorId) ?? [];
+    pulls.push(candidate);
+    byAuthor.set(candidate.wait.authorId, pulls);
   }
-  if (stored.length === 0) return false;
-  const deliveryId = reconcileDeliveryId(
-    `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:credentials:${waiting.runId}`,
+  const authors = [...byAuthor.keys()];
+  const first = Math.min(
+    authors.length - 1,
+    Math.max(0, Math.floor((deps.random ?? Math.random)() * authors.length)),
   );
-  await deps.queue.send(
-    { ...jobBase(context, pull), kind: "pr_updated", deliveryId, actor: pull.author },
-    { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
-  );
-  context.counts.credentialsAdded += 1;
-  return true;
+  const order = [...authors.slice(first), ...authors.slice(0, first)];
+  for (const [n, authorId] of order.entries()) {
+    const pulls = byAuthor.get(authorId) ?? [];
+    let stored: string[] = [];
+    if (n < MAX_CREDENTIAL_LOOKUPS) {
+      try {
+        stored = await credentials.lookup.stored(authorId, credentials.personalIds);
+      } catch (error) {
+        counts.errors += 1;
+        deps.log("reconcile: author credentials not looked up", {
+          prNumbers: pulls.map(({ pull }) => pull.number),
+          error: reason(error),
+        });
+      }
+    }
+    for (const { context, pull, wait } of pulls) {
+      if (stored.length === 0) {
+        counts.unreviewed += 1;
+        continue;
+      }
+      const { repo } = context;
+      const deliveryId = reconcileDeliveryId(
+        `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:credentials:${wait.runId}`,
+      );
+      try {
+        await deps.queue.send(
+          { ...jobBase(context, pull), kind: "pr_updated", deliveryId, actor: pull.author },
+          { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
+        );
+      } catch (error) {
+        counts.errors += 1;
+        deps.log("reconcile: pull request not checked", {
+          repo,
+          prNumber: pull.number,
+          error: reason(error),
+        });
+        continue;
+      }
+      counts.credentialsAdded += 1;
+      deps.log("reconcile: queued a review for a PR whose author added credentials", {
+        repo,
+        prNumber: pull.number,
+        headSha: pull.headSha,
+        runId: wait.runId,
+      });
+    }
+  }
 }
 
 /** How often a wait for CI is checked again, at most: the reconcile interval is usually longer. */

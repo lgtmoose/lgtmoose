@@ -18,7 +18,7 @@ import type { AuthorCredentialLookup } from "./author-credentials.js";
 import { tarArchive } from "./aws.js";
 import type { WorkflowJob } from "./job.js";
 import type { ControlDeps, FindingRecord, FindingStore, RunStore } from "./ports.js";
-import { prepare, type PrepareSettings } from "./prepare.js";
+import { prepare, type PrepareSettings, type RunManifest } from "./prepare.js";
 import type { PendingReply, ReplyStore } from "./replies.js";
 import type { SpendStore } from "./spend.js";
 
@@ -122,6 +122,8 @@ interface Setup {
   /** Personal credentials cooling down, by `provider_cooldowns` key. */
   cooling?: string[];
   findings?: FindingRecord[];
+  /** Every post to GitHub fails, as in an outage. */
+  postsFail?: boolean;
 }
 
 function harness(setup: Setup = {}) {
@@ -159,10 +161,12 @@ function harness(setup: Setup = {}) {
   const tag = `<!-- ${CREDENTIALS_NOTICE_MARKER} -->`;
   const poster = {
     async completeCheckRun(_pull: unknown, input: CheckRunInput) {
+      if (setup.postsFail === true) throw new Error("GitHub 502");
       checkRuns.push(input);
       return 1;
     },
     async upsertSummaryComment(_pull: unknown, body: string, id?: number, marker?: string) {
+      if (setup.postsFail === true) throw new Error("GitHub 502");
       const full = marker === undefined ? body : `${body}\n\n<!-- ${marker} -->`;
       const found =
         id ?? [...comments.values()].find((c) => marker !== undefined && c.body.includes(tag))?.id;
@@ -341,7 +345,7 @@ describe("the access gate in the prepare step", () => {
     expect(comment?.body).toContain("@dev hasn't added any");
     expect(comment?.body).toContain("then push or comment `@moose-bot review`:");
     expect(comment?.body).toContain(
-      "| `claude` | Claude plan token or Anthropic API key | [Contributors page](https://dash.example.com/#/contributors), or `pnpm lgtmoose auth claude-code --mine --id claude` |",
+      "| `claude` | Claude plan token or Anthropic API key | [Contributors page](https://dash.example.com/#/contributors), or `pnpm lgtmoose auth claude --mine --id claude` |",
     );
     expect(comment?.body).toContain("| `codex` | ChatGPT sign-in or OpenAI API key |");
     expect(comment?.body).not.toContain("bedrock");
@@ -494,6 +498,41 @@ describe("the access gate in the prepare step", () => {
     expect(h.logs.map((log) => log.message)).toContain(
       "author credentials not looked up: going on as if unknown",
     );
+    // Still never the shared providers (next-personal), and the manifest says the lookup failed,
+    // for the post step to explain a wait on the author.
+    expect(output.batches.every((batch) => batch.person?.waitWhenLimited === true)).toBe(true);
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    expect(manifest.authorOnly).toMatchObject({ author: "dev", unchecked: true });
+    // A lookup that worked records nothing of the kind.
+    const known = harness({ stored: ["claude"] });
+    await prepare(known.deps, job(), EXECUTION, settings());
+    const knownManifest = JSON.parse(
+      known.objects.get(runKeys(runId(1)).prepared) ?? "{}",
+    ) as RunManifest;
+    expect(knownManifest.authorOnly).toBeDefined();
+    expect(knownManifest.authorOnly).not.toHaveProperty("unchecked");
+  });
+
+  it("turns away all the same when GitHub refuses the check run and the notice", async () => {
+    const h = harness({ postsFail: true });
+    const output = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(output).toEqual({ runId: runId(1), superseded: true, batches: [] });
+    expect(h.turnedAway).toEqual(["credentials_required"]);
+    expect(h.logs.map((log) => log.message)).toEqual(
+      expect.arrayContaining(["credentials check run not posted", "credentials notice not posted"]),
+    );
+  });
+
+  it("reviews all the same with whenMissing notify when GitHub refuses the notice", async () => {
+    const h = harness({ postsFail: true });
+    const config = accessConfig({
+      providers: [claude, codex, bedrock],
+      access: { whenMissing: "notify" },
+    });
+    const output = await prepare(h.deps, job(), EXECUTION, settings(config));
+    expect(output.superseded).toBe(false);
+    expect(output.batches.length).toBeGreaterThan(0);
+    expect(h.logs.map((log) => log.message)).toContain("credentials notice not posted");
   });
 
   it("runs someone else's reply on the author's credentials", async () => {

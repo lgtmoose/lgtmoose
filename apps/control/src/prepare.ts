@@ -252,7 +252,17 @@ export interface RunManifest {
    * moved to the shared providers, so the review says it waits on the author's credentials.
    * `person` is theirs: the verifier runs on it too, never on the shared providers.
    */
-  authorOnly?: { author: string; batches: number[]; person?: PersonBatch };
+  authorOnly?: {
+    author: string;
+    batches: number[];
+    person?: PersonBatch;
+    /**
+     * The lookup of what the author stored failed (`accessDecision`'s `unknown`): the batches try
+     * every personal provider, still never the shared ones, and a review that waits on the author
+     * says the lookup failed, since they may have stored nothing.
+     */
+    unchecked?: true;
+  };
   /**
    * A run for replies or `explain` while the PR's code waits for a review trigger (NIC-1077): it
    * has judge and explainer batches only, and its post step writes their replies and nothing
@@ -662,6 +672,14 @@ export async function commandHandle(
  * a limit on all of them waits rather than move on to the shared providers. Their cooldowns are
  * applied here too (`notCoolingDown`). The deprecated `personalCredentials.claude` (`legacy`)
  * keeps its chain as before: every personal provider, the broker finding out which is stored.
+ *
+ * When the lookup fails (`unknown`), no notice is posted, and the batches try every personal
+ * provider (the broker finds out what's stored). The policy still holds: a run that waits on its
+ * author never moves to the shared providers. `unchecked` says so, and a review that ends up
+ * waiting on the author says the lookup failed rather than leave the wait unexplained.
+ *
+ * Posting the notice or the check run is best effort: a GitHub error is logged, and the run
+ * goes on (`notify`) or is turned away all the same (`missing`), after the posts.
  */
 async function gateOnCredentials(
   deps: ControlDeps,
@@ -672,7 +690,8 @@ async function gateOnCredentials(
   settings: PrepareSettings,
   repoGate: RepoConfig["gate"],
 ): Promise<
-  { turnedAway: true } | { turnedAway: false; person: PersonBatch | undefined; legacy: boolean }
+  | { turnedAway: true }
+  | { turnedAway: false; person: PersonBatch | undefined; legacy: boolean; unchecked?: true }
 > {
   const chain = settings.chain;
   if (chain === undefined || legacyOnly(chain)) {
@@ -700,28 +719,42 @@ async function gateOnCredentials(
       .poster(runId, pull)
       .upsertSummaryComment(pull, body, undefined, CREDENTIALS_NOTICE_MARKER);
   };
+  // A post that fails doesn't fail the run: the gate's decision stands either way.
+  const bestEffort = async (what: string, post: () => Promise<unknown>) => {
+    try {
+      await post();
+    } catch (error) {
+      deps.log(`credentials ${what} not posted`, {
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
   if (decision.kind === "skip") {
     await deps.runs.turnAwayRun(runId, "bot_or_fork");
     deps.log("not reviewed: a bot's or a fork's PR", { runId });
     return { turnedAway: true };
   }
   if (decision.kind === "missing") {
-    await deps.runs.turnAwayRun(runId, "credentials_required");
     deps.log("not reviewed: the author has no credential stored", {
       runId,
       ...(userId === undefined ? {} : { personalUserId: userId }),
     });
+    // Posted first, so a run turned away has said why, as far as GitHub let it.
     const check = credentialsCheckRun(repoGate, pr.author, await commandHandle(deps, github));
     if (check !== undefined) {
-      await github.poster(runId, pull).completeCheckRun(pull, {
-        headSha: pr.headSha,
-        ...check,
-        annotations: [],
-        // A retry finds the run an earlier attempt created, instead of adding another.
-        externalId: runId,
-      });
+      await bestEffort("check run", () =>
+        github.poster(runId, pull).completeCheckRun(pull, {
+          headSha: pr.headSha,
+          ...check,
+          annotations: [],
+          // A retry finds the run an earlier attempt created, instead of adding another.
+          externalId: runId,
+        }),
+      );
     }
-    await notice(false);
+    await bestEffort("notice", () => notice(false));
+    await deps.runs.turnAwayRun(runId, "credentials_required");
     return { turnedAway: true };
   }
   if (decision.notice && unknown !== true) {
@@ -729,7 +762,7 @@ async function gateOnCredentials(
       runId,
       ...(userId === undefined ? {} : { personalUserId: userId }),
     });
-    await notice(true);
+    await bestEffort("notice", () => notice(true));
   }
   if (decision.personal.length === 0 || userId === undefined) {
     return { turnedAway: false, person: undefined, legacy: false };
@@ -742,7 +775,12 @@ async function gateOnCredentials(
     // `whenLimited: "wait"`: a limit waits on the one provider, as `personalChainOf` says.
     ...(accessPolicy(chain).whenLimited === "wait" ? { stayWhenLimited: true as const } : {}),
   });
-  return { turnedAway: false, person, legacy: false };
+  return {
+    turnedAway: false,
+    person,
+    legacy: false,
+    ...(unknown === true && decision.waitWhenLimited ? { unchecked: true as const } : {}),
+  };
 }
 
 /** The dashboard's origin, for the notice's link; undefined without one or when it can't be read. */
@@ -1563,7 +1601,12 @@ export async function prepare(
         ? {}
         : {
             // The verifier runs on the same person's credentials only (`planVerification`).
-            authorOnly: { author: pr.author, batches: authorOnly, person },
+            authorOnly: {
+              author: pr.author,
+              batches: authorOnly,
+              person,
+              ...(access.unchecked === true ? { unchecked: true as const } : {}),
+            },
           }),
     };
     await deps.store.putText(keys.prepared, JSON.stringify(manifest));

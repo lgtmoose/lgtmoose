@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { LEGACY_PERSONAL_PROVIDER_ID, parseDeployConfig } from "./deploy.js";
 import {
   chainConfigEnv,
+  mineAuthMethod,
+  mineCommand,
   personalChainOf,
   personalConcurrency,
   readChainConfig,
@@ -75,5 +77,31 @@ describe("the personal providers' environment variable", () => {
     expect(personalConcurrency({ concurrency: 3 }, "chatgpt-login")).toBe(1);
     expect(personalConcurrency({}, "api-key")).toBe(2);
     expect(personalConcurrency({ concurrency: 4 }, "oauth-token")).toBe(4);
+  });
+});
+
+describe("mineCommand", () => {
+  it("names the CLI's subcommand for each harness and auth method, never the harness", () => {
+    const cases = [
+      [{ id: "c", harness: "claude-code" }, "oauth-token", "auth claude --mine --id c"],
+      [
+        { id: "s", harness: "agent-sdk" },
+        "api-key",
+        "auth api-key --provider anthropic --mine --id s",
+      ],
+      [{ id: "x", harness: "codex" }, "chatgpt-login", "auth codex --mine --id x"],
+      [{ id: "x", harness: "codex" }, "access-token", "auth codex --access-token --mine --id x"],
+      [{ id: "o", harness: "codex" }, "api-key", "auth api-key --provider openai --mine --id o"],
+      [{ id: "g", harness: "grok-build" }, "api-key", "auth grok-build --mine --id g"],
+    ] as const;
+    for (const [provider, auth, command] of cases) {
+      expect(mineCommand(provider, auth)).toBe(`pnpm lgtmoose ${command}`);
+    }
+  });
+
+  it("names a plan's sign-in before a key when a provider takes both", () => {
+    expect(mineAuthMethod({ authMethods: ["api-key", "oauth-token"] })).toBe("oauth-token");
+    expect(mineAuthMethod({ authMethods: ["api-key", "chatgpt-login"] })).toBe("chatgpt-login");
+    expect(mineAuthMethod({ authMethods: ["api-key"] })).toBe("api-key");
   });
 });

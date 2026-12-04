@@ -567,10 +567,52 @@ describe("PRs turned away for their author's credentials", () => {
     const pulls = Array.from({ length: MAX_CREDENTIAL_LOOKUPS + 5 }, (_, i) =>
       pull({ number: i + 1 }),
     );
-    const rows = new Map(pulls.map((p) => [p.number, waiting({ runId: `run-${p.number}` })]));
+    const rows = new Map(
+      pulls.map((p) => [
+        p.number,
+        waiting({ runId: `run-${p.number}`, authorId: 1000 + p.number }),
+      ]),
+    );
     const { deps, lookups } = gated(["claude"], rows, pulls);
-    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: MAX_CREDENTIAL_LOOKUPS });
+    deps.random = () => 0;
+    expect(await reconcile(deps)).toMatchObject({
+      credentialsAdded: MAX_CREDENTIAL_LOOKUPS,
+      unreviewed: 5,
+    });
     expect(lookups).toHaveLength(MAX_CREDENTIAL_LOOKUPS);
+  });
+
+  it("starts from another author each reconcile, so those past the budget are reached", async () => {
+    const total = MAX_CREDENTIAL_LOOKUPS + 5;
+    const pulls = Array.from({ length: total }, (_, i) => pull({ number: i + 1 }));
+    const rows = new Map(
+      pulls.map((p) => [
+        p.number,
+        waiting({ runId: `run-${p.number}`, authorId: 1000 + p.number }),
+      ]),
+    );
+    // Nothing stored yet: each reconcile looks its authors up again.
+    const { deps, lookups } = gated([], rows, pulls);
+    deps.random = () => 0;
+    await reconcile(deps);
+    expect(lookups).not.toContain(1000 + total);
+    lookups.length = 0;
+    // Started past the first ones: the last authors are looked up, wrapping round to the first.
+    deps.random = () => 0.9;
+    await reconcile(deps);
+    expect(lookups).toHaveLength(MAX_CREDENTIAL_LOOKUPS);
+    expect(lookups[0]).toBe(1000 + Math.floor(0.9 * total) + 1);
+    expect(lookups).toContain(1000 + total);
+    expect(lookups).toContain(1001);
+  });
+
+  it("looks an author up once however many of their PRs wait", async () => {
+    const pulls = [pull({ number: 7 }), pull({ number: 8 })];
+    const rows = new Map(pulls.map((p) => [p.number, waiting({ runId: `run-${p.number}` })]));
+    const { deps, lookups, sent } = gated(["claude"], rows, pulls);
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 2 });
+    expect(lookups).toEqual([583231]);
+    expect(sent).toHaveLength(2);
   });
 
   it("looks nothing up without personal providers", async () => {

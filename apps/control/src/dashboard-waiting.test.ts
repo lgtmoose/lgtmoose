@@ -80,8 +80,15 @@ describe("waiting on credentials", () => {
 
   it("lists open PRs whose newest run waits on credentials, with since when", async () => {
     const pulls = await store.waitingOnCredentials(["acme/app"], 10);
+    // Since its first turned-away run's event, as the runs are ordered, not when it was written.
     expect(pulls).toEqual([
-      { repo: "Acme/App", number: 1, author: "dev1", authorId: 1001, since: expect.any(Date) },
+      {
+        repo: "Acme/App",
+        number: 1,
+        author: "dev1",
+        authorId: 1001,
+        since: new Date("2026-11-14T10:00:00Z"),
+      },
     ]);
   });
 

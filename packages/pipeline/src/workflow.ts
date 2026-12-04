@@ -26,6 +26,8 @@ import { z } from "zod";
  * - `runs/<id>/batches/<n>/credential.json`: a ChatGPT sign-in's refreshed `auth.json`, briefly
  * - `runs/<id>/batches/<n>/attempts/<position>.json`: which credential an attempt used
  *   (`BatchAttempt`)
+ * - `runs/<id>/batches/<n>/waited-on-author.json`: the batch ended on its author's credentials,
+ *   every one limited or unusable, without a review (`recordWaitedOnAuthor`)
  */
 export const RUN_PREFIX = "runs/";
 
@@ -96,6 +98,13 @@ export function runKeys(runId: string) {
       }
       return `${batch(index)}attempts/${position}.json`;
     },
+    /**
+     * Written when a batch that runs on its PR author's credentials only (`access.whenLimited` of
+     * `next-personal` or `wait`) ended with every one limited or unusable: by trusted code (the
+     * workflow's `PersonalExhausted` step, the compose runner), never the sandbox. The post step
+     * says such a batch waits on the author, and any other batch with no output failed.
+     */
+    batchWaitedOnAuthor: (index: number) => `${batch(index)}waited-on-author.json`,
     /** Where a transcript key from the harness is stored for this batch. */
     batchTranscript: (index: number, key: string) => `${batch(index)}${key}`,
   };
@@ -322,6 +331,38 @@ export async function recordAttempt(
         : {}),
       error: error instanceof Error ? error.name : "error",
     });
+  }
+}
+
+/**
+ * Records that a batch ended on its author's credentials without a review
+ * (`runKeys().batchWaitedOnAuthor`). Thrown errors are the caller's: without the record, the
+ * post step reports the batch's own error, so the caller retries or logs it.
+ */
+export async function recordWaitedOnAuthor(
+  putText: (key: string, body: string) => Promise<void>,
+  runId: string,
+  index: number,
+  now: Date,
+): Promise<void> {
+  await putText(
+    runKeys(runId).batchWaitedOnAuthor(index),
+    JSON.stringify({ waitedOnAuthor: true, at: now.toISOString() }),
+  );
+}
+
+/** Whether a batch ended waiting on its author's credentials (`recordWaitedOnAuthor`). */
+export async function waitedOnAuthor(
+  getText: (key: string) => Promise<string | undefined>,
+  runId: string,
+  index: number,
+): Promise<boolean> {
+  const text = await getText(runKeys(runId).batchWaitedOnAuthor(index));
+  if (text === undefined) return false;
+  try {
+    return (JSON.parse(text) as { waitedOnAuthor?: unknown }).waitedOnAuthor === true;
+  } catch {
+    return false;
   }
 }
 

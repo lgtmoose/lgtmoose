@@ -11,6 +11,7 @@ import {
   checkOutcome,
   outcomeEventSchema,
   presignBatch,
+  waitedOnAuthor,
 } from "./presign.js";
 
 const RUN_ID = "0b6f6d8e-3c1a-4c3e-9a51-6f1f0e0c2a11";
@@ -211,5 +212,31 @@ describe("presignBatch for a PR author's own token (NIC-1230)", () => {
     // A provider's batch gets none.
     await presignBatch(d.deps, { runId: RUN_ID, index: 4 }, 2700);
     expect(JSON.parse(d.objects.get(keys.batchUrls(4)) ?? "").handoff).toBeUndefined();
+  });
+});
+
+describe("waitedOnAuthor", () => {
+  it("records only this run's batch as waiting on its author, and takes nothing else", async () => {
+    const objects = new Map<string, string>();
+    const deps = {
+      putText: async (key: string, body: string) => void objects.set(key, body),
+      log: () => undefined,
+      now: () => new Date("2026-12-01T00:00:00Z"),
+    };
+    await expect(
+      waitedOnAuthor(deps, { action: "waited-on-author", runId: RUN_ID, index: 4 }),
+    ).resolves.toEqual({ recorded: true });
+    expect([...objects.keys()]).toEqual([runKeys(RUN_ID).batchWaitedOnAuthor(4)]);
+    expect(JSON.parse(objects.get(runKeys(RUN_ID).batchWaitedOnAuthor(4)) ?? "")).toEqual({
+      waitedOnAuthor: true,
+      at: "2026-12-01T00:00:00.000Z",
+    });
+    await expect(
+      waitedOnAuthor(deps, {
+        action: "waited-on-author",
+        runId: "../other",
+        index: 4,
+      }),
+    ).rejects.toThrow();
   });
 });

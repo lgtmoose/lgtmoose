@@ -5,6 +5,7 @@ import {
   firstSharedPosition,
   handoffKey as handoffKeyOf,
   recordAttempt,
+  recordWaitedOnAuthor,
   runKeys,
   type BatchAttempt,
 } from "@lgtmoose/pipeline";
@@ -379,6 +380,22 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
             userId: batch.person.userId,
           },
         );
+        // What the post step reads to say so (`batchWaitedOnAuthor`), as `PersonalExhausted`
+        // writes it on AWS. Not written: the batch reports its own error instead.
+        try {
+          await recordWaitedOnAuthor(
+            (key, body) => deps.store.putText(key, body),
+            batch.runId,
+            batch.index,
+            new Date(),
+          );
+        } catch (error) {
+          deps.log("waiting on the author not recorded", {
+            runId: batch.runId,
+            index: batch.index,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         return;
       }
       if (done !== "fall back") return;

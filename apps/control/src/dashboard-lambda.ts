@@ -146,9 +146,9 @@ function dashboardDeps(): Promise<DashboardDeps> {
       store: drizzleDashboardStore(db, { live: !env.shadow }),
       learnings: drizzleLearningStore(db),
       bootstraps: { store: drizzleBootstrapStore(db), maxPrs: BOOTSTRAP_DEFAULTS.maxPrs },
+      waiting: drizzleWaitingStore(db),
       // People's own Claude tokens (NIC-1231): this role may write and describe
       // `lgtmoose/person/*`, never read one; whose is decided from the session.
-      waiting: drizzleWaitingStore(db),
       contributors: {
         store: drizzleContributorStore(db),
         ...(env.personalProviders === undefined ? {} : { providers: env.personalProviders }),

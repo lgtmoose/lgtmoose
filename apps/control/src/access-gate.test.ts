@@ -58,9 +58,39 @@ describe("credentialsNotice", () => {
       reviewedOnShared: false,
     });
     expect(body).toContain(
-      "| `claude` | Claude plan token or Anthropic API key | `pnpm lgtmoose auth claude-code --mine --id claude` |",
+      "| `claude` | Claude plan token or Anthropic API key | `pnpm lgtmoose auth claude --mine --id claude` |",
     );
     expect(body).toContain("then push or comment the App's `review` command:");
+  });
+
+  it("gives the CLI's own command for each harness and auth method, as the dashboard does", () => {
+    const mixed = parseDeployConfig({
+      allowedOrgs: ["lgtmoose"],
+      providers: [
+        { id: "sdk", harness: "agent-sdk", credentials: "personal", auth: "api-key" },
+        { id: "codex", harness: "codex", credentials: "personal", auth: "chatgpt-login" },
+        { id: "openai", harness: "codex", credentials: "personal", auth: "api-key" },
+        { id: "token", harness: "codex", credentials: "personal", auth: "access-token" },
+        bedrock,
+      ],
+    });
+    const body = credentialsNotice({
+      author: "dev",
+      personal: mixed.providers.filter((p) => p.credentials === "personal"),
+      handle: "moose",
+      dashboardUrl: undefined,
+      reviewedOnShared: false,
+    });
+    for (const command of [
+      "pnpm lgtmoose auth api-key --provider anthropic --mine --id sdk",
+      "pnpm lgtmoose auth codex --mine --id codex",
+      "pnpm lgtmoose auth api-key --provider openai --mine --id openai",
+      "pnpm lgtmoose auth codex --access-token --mine --id token",
+    ]) {
+      expect(body).toContain(`\`${command}\``);
+    }
+    expect(body).not.toContain("auth agent-sdk");
+    expect(body).not.toContain("auth claude-code");
   });
 
   it("has a human name for each personal auth method", () => {

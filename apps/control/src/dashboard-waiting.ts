@@ -78,7 +78,8 @@ export function drizzleWaitingStore(db: Db): WaitingStore {
           pullRequestId: reviewRuns.pullRequestId,
           status: reviewRuns.status,
           turnedAway: reviewRuns.turnedAway,
-          at: reviewRuns.createdAt,
+          eventAt: reviewRuns.eventAt,
+          createdAt: reviewRuns.createdAt,
         })
         .from(reviewRuns)
         .where(
@@ -96,7 +97,8 @@ export function drizzleWaitingStore(db: Db): WaitingStore {
           done.add(run.pullRequestId);
           continue;
         }
-        since.set(run.pullRequestId, run.at);
+        // The run's own time, as the runs are ordered (`runOrder`).
+        since.set(run.pullRequestId, run.eventAt ?? run.createdAt);
       }
       return waiting
         .map((row) => ({

@@ -142,7 +142,8 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     const waiting = await store.waitingOnCredentials?.("acme/gate");
     expect([...(waiting ?? new Map()).keys()]).toEqual([1]);
     expect(waiting?.get(1)).toMatchObject({ runId: one.runId, headSha: X, authorId: 583231 });
-    expect(waiting?.get(1)?.since).toBeInstanceOf(Date);
+    // The run's event time, as the runs are ordered.
+    expect(waiting?.get(1)?.since).toEqual(new Date("2026-11-14T10:00:00Z"));
   });
 });
 

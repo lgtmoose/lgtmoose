@@ -514,13 +514,43 @@ describe("personal providers (NIC-1230)", () => {
       Choices: [{ Next: "PersonalWaitVerify" }, { Next: "PersonalExhaustedVerify" }],
       Default: "AttemptVerify",
     });
-    expect(items.PersonalExhaustedVerify).toMatchObject({ Type: "Pass", End: true });
+    expect(items.PersonalExhaustedVerify).toMatchObject({
+      Type: "Task",
+      End: true,
+      Parameters: { action: "waited-on-author", "runId.$": "$.runId", "index.$": "$.index" },
+    });
   });
 
-  it("ends a batch that waits on its author with no output, not on the shared providers", () => {
+  it("ends a batch that waits on its author with no output, recorded, not on the shared providers", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
-    expect(items.PersonalExhausted).toMatchObject({ Type: "Pass", End: true });
+    expect(items.PersonalExhausted).toMatchObject({
+      Type: "Task",
+      End: true,
+      Parameters: { action: "waited-on-author", "runId.$": "$.runId", "index.$": "$.index" },
+    });
     expect(items.PersonalExhausted).not.toHaveProperty("Next");
+    // A record that can't be written still ends the batch, never on the shared providers.
+    expect(items.PersonalExhausted?.Catch).toEqual([
+      expect.objectContaining({ Next: "PersonalExhaustedUnrecorded" }),
+    ]);
+    expect(items.PersonalExhaustedUnrecorded).toMatchObject({ Type: "Pass", End: true });
+  });
+
+  it("sends a fallback that isn't a limit on to the author's next credential, then the wait choice, never the chain", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    const notLimited = (id: string) => {
+      const choice = items[`FallBack-Person-${id}?`];
+      const rules = (choice?.Choices ?? []) as { Next?: string; And?: unknown }[];
+      // The rule without `And` is `fallback` alone: a fallback that isn't a limit.
+      return rules.find((rule) => rule.And === undefined)?.Next;
+    };
+    expect(notLimited("codex")).toBe("Listed-Person-claude");
+    expect(notLimited("claude")).toBe("PersonalWait?");
+    // A failure that isn't busy goes the same way.
+    const catches = (id: string) =>
+      (items[`Attempt-Person-${id}`]?.Catch ?? []).map((entry) => entry.Next);
+    expect(catches("claude")).toContain("PersonalWait?");
+    expect(catches("claude")).not.toContain("Attempt");
   });
 
   it("lets the broker write a person's secret back, and reaches each provider's hosts", () => {
@@ -720,7 +750,11 @@ describe("a personal-only deployment whose verifier waits on the author (NIC-123
       Choices: [{ Next: "PersonalWaitVerify" }, { Next: "PersonalExhaustedVerify" }],
       Default: "BatchFailedVerify",
     });
-    expect(items.PersonalExhaustedVerify).toMatchObject({ Type: "Pass", End: true });
+    expect(items.PersonalExhaustedVerify).toMatchObject({
+      Type: "Task",
+      End: true,
+      Parameters: { action: "waited-on-author", "runId.$": "$.runId", "index.$": "$.index" },
+    });
     expect(
       Object.keys(items).filter((id) =>
         /^Attempt(Verify)?-(?!VerifyPerson)|^AttemptVerify$/.test(id),

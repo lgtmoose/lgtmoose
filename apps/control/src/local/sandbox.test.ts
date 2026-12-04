@@ -553,8 +553,29 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         ),
       ).toHaveLength(2);
       expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
+      // Recorded for the post step, which says the batch waits on its author.
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toContain('"waitedOnAuthor":true');
       // Nothing recorded at the providers' positions.
       expect(await t.store.getText(keys.batchAttempt(0, 1))).toBeUndefined();
+    });
+
+    it("ends unreviewed, not on the providers, when their credential falls back for another reason", async () => {
+      // No usable output is a fallback that isn't a limit: still never the shared providers,
+      // with whenLimited wait (`stayWhenLimited`) as with next-personal.
+      for (const person of [strict.person, { ...strict.person, stayWhenLimited: true }]) {
+        const t = await personSetup(
+          true,
+          (_files, env) => ({
+            [name(keys.batchOutput(0))]:
+              env.LGTMOOSE_HARNESS === "claude-code" ? "not json" : output({ findings: [] }),
+          }),
+          { ...strict, person },
+        );
+        await t.run();
+        expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["claude-code"]);
+        expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
+        expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toBeDefined();
+      }
     });
 
     it("ends unreviewed when the author's credential can't be used, rather than use the providers", async () => {
@@ -585,6 +606,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         "codex",
       ]);
       expect(t.logs).not.toContain("batch not reviewed: waiting on the author's credentials");
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
     });
 
     it("verifies on the author's credential, on its deep-tier model, never on the providers", async () => {
@@ -618,6 +640,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       await t.run(3);
       expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
       expect(t.logs).toContain("verification skipped: waiting on the author's credentials");
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(3))).toBeDefined();
       expect(await t.store.getText(keys.batchAttempt(3, 1))).toBeUndefined();
     });
 

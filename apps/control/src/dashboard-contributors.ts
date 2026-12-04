@@ -1,6 +1,7 @@
 import {
   CLI_COMMAND,
   LEGACY_PERSONAL_PROVIDER_ID,
+  mineCommand as mineCommandFor,
   personalProviders,
   type AuthMethod,
   type DeployConfig,
@@ -405,18 +406,9 @@ function expires(harness: Harness, auth: AuthMethod | undefined): boolean {
   return harness === "claude-code" && (auth === undefined || auth === "oauth-token");
 }
 
-/** The CLI's command for a provider's credential, by auth method (`lgtmoose auth --mine`). */
+/** The CLI's command for a provider's credential, by auth method (`mineCommand` in @lgtmoose/config). */
 export function mineCommand(provider: PersonalProviderView, auth: AuthMethod): string {
-  const id = ` --id ${provider.providerId}`;
-  if (auth === "api-key") {
-    const vendor = provider.harness === "codex" ? "openai" : "anthropic";
-    return provider.harness === "grok-build"
-      ? `${CLI_COMMAND} auth grok-build --mine${id}`
-      : `${CLI_COMMAND} auth api-key --provider ${vendor} --mine${id}`;
-  }
-  if (auth === "access-token") return `${CLI_COMMAND} auth codex --access-token --mine${id}`;
-  if (provider.harness === "codex") return `${CLI_COMMAND} auth codex --mine${id}`;
-  return `${CLI_COMMAND} auth claude --mine${id}`;
+  return mineCommandFor({ id: provider.providerId, harness: provider.harness }, auth);
 }
 
 /** How long one Contributors page may spend describing tokens: well inside the Lambda's 20 s. */

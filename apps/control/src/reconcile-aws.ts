@@ -139,7 +139,7 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
           status: reviewRuns.status,
           turnedAway: reviewRuns.turnedAway,
           authorId: pullRequests.authorId,
-          finishedAt: reviewRuns.finishedAt,
+          eventAt: reviewRuns.eventAt,
           createdAt: reviewRuns.createdAt,
         })
         .from(reviewRuns)
@@ -153,7 +153,8 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
           runId: row.runId,
           headSha: row.headSha,
           authorId: row.authorId ?? undefined,
-          since: row.finishedAt ?? row.createdAt,
+          // The run's own time, as the runs are ordered (`runOrder`).
+          since: row.eventAt ?? row.createdAt,
         });
       }
       return waiting;

@@ -94,8 +94,11 @@ export function applyVerification(
   carried: PreparedReview["carried"],
   verification: NonNullable<RunManifest["verification"]>,
   verdictsByRun: ReadonlyMap<number, readonly Verdict[] | undefined>,
-  /** The run waits on its author's credentials (`authorOnly`): a run with no verdicts ran out of them. */
-  waitsOnAuthor = false,
+  /**
+   * The verifier runs recorded as having run out of their author's credentials
+   * (`recordWaitedOnAuthor`). Any other run with no verdicts failed, and isn't counted here.
+   */
+  waitedOnAuthor: ReadonlySet<number> = new Set(),
 ): { outcomes: BatchOutcome[]; carried: PreparedReview["carried"]; notice: string } | undefined {
   const findings: Finding[] = [];
   for (const slot of verification.slots) {
@@ -131,9 +134,9 @@ export function applyVerification(
       ? ""
       : ` A spend cap kept ${verification.skipped === 1 ? "1 verifier run" : `${verification.skipped} verifier runs`} from starting.`;
   // Verifier runs that waited on the author's credentials and got none (never the shared ones).
-  const waited = waitsOnAuthor
-    ? verification.runs.filter((run) => verdictsByRun.get(run.index) === undefined).length
-    : 0;
+  const waited = verification.runs.filter(
+    (run) => verdictsByRun.get(run.index) === undefined && waitedOnAuthor.has(run.index),
+  ).length;
   const skipped =
     waited === 0
       ? ""

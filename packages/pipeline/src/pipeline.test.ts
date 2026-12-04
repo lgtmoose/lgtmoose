@@ -527,9 +527,19 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(prepared.jobs[0]?.prompt).toBeDefined();
     const failed = await finishReview(repo, prepared, [], headSha);
     expect(failed.summary).toContain("1 batch failed");
+    // Another batch's error stands: only one recorded as waiting on its author says so.
+    const crashed = await finishReview(
+      repo,
+      prepared,
+      [{ index, error: "the sandbox crashed", transcriptKeys: [] }],
+      headSha,
+      { waitedOnAuthor: { batches: [] } },
+    );
+    expect(crashed.batches).toMatchObject([{ index, error: "the sandbox crashed" }]);
+    expect(crashed.summary).not.toContain("waiting on the author");
 
     const report = await finishReview(repo, prepared, [], headSha, {
-      authorOnly: { batches: [index] },
+      waitedOnAuthor: { batches: [index] },
     });
     expect(report.complete).toBe(false);
     expect(report.batches).toMatchObject([{ index, error: AUTHOR_CREDENTIALS_ERROR }]);
@@ -543,7 +553,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
       [{ index, findings: [], transcriptKeys: [] }],
       headSha,
       {
-        authorOnly: { batches: [index] },
+        waitedOnAuthor: { batches: [index] },
       },
     );
     expect(reviewed.complete).toBe(true);

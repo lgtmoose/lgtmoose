@@ -72,13 +72,19 @@ describe("applyVerification", () => {
     const findings = [finding()];
     const slots = [{ id: "F1", findingIndex: 0, batchIndex: 0 }];
     const none = new Map<number, readonly Verdict[] | undefined>([[3, undefined]]);
-    const waited = applyVerification([outcome(findings)], [], verification(slots), none, true);
+    const waited = applyVerification(
+      [outcome(findings)],
+      [],
+      verification(slots),
+      none,
+      new Set([3]),
+    );
     expect(waited?.notice).toBe(
       "Verifier checked 1 finding: dropped 0, changed 0, and kept 1 unverified. 1 verifier run was skipped: the author's own credentials were limited or unavailable.",
     );
     expect(waited?.outcomes[0]?.findings?.[0]?.body).toContain("was not verified");
-    // A run that doesn't wait on its author: a failed verifier run, as before.
-    const failed = applyVerification([outcome(findings)], [], verification(slots), none);
+    // One not recorded as waiting on its author (it crashed, say): a failed verifier run.
+    const failed = applyVerification([outcome(findings)], [], verification(slots), none, new Set());
     expect(failed?.notice).toBe(
       "Verifier checked 1 finding: dropped 0, changed 0, and kept 1 unverified.",
     );

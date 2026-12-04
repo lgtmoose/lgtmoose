@@ -17,6 +17,8 @@ export { ConfigError, type ConfigIssue } from "./errors.js";
 export {
   PERSONAL_PROVIDERS_ENV,
   chainConfigEnv,
+  mineAuthMethod,
+  mineCommand,
   personChainCooldownKey,
   personalChainOf,
   personalConcurrency,

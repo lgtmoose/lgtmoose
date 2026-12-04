@@ -68,6 +68,8 @@ export {
   parseAttempt,
   readAttempts,
   recordAttempt,
+  recordWaitedOnAuthor,
+  waitedOnAuthor,
   type BatchAttempt,
   batchInputSchema,
   batchOutputSchema,

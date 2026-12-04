@@ -9,7 +9,9 @@ import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import {
   checkOutcome,
   presignBatch,
+  waitedOnAuthor,
   type OutcomeEvent,
+  type WaitedOnAuthorEvent,
   type PresignEvent,
   type PresignResult,
 } from "./presign.js";
@@ -100,12 +102,13 @@ function isMissing(error: unknown): boolean {
 
 /**
  * Two calls per batch attempt from the map: presign its URLs (`presignBatch`), and after the
- * attempt, check its output for whether to try the next provider (`checkOutcome`). Both use the
+ * attempt, check its output for whether to try the next provider (`checkOutcome`). A third once
+ * a batch on its author's credentials only ran out of them (`waitedOnAuthor`). All use the
  * presigner role, which may read `runs/*`.
  */
 export async function handler(
-  event: PresignEvent | OutcomeEvent,
-): Promise<PresignResult | { fallback: boolean }> {
+  event: PresignEvent | OutcomeEvent | WaitedOnAuthorEvent,
+): Promise<PresignResult | { fallback: boolean } | { recorded: true }> {
   const bucket = process.env.ARTIFACT_BUCKET;
   const roleArn = process.env.LGTMOOSE_PRESIGNER_ROLE_ARN;
   if (!bucket) throw new Error("ARTIFACT_BUCKET is not set.");
@@ -124,6 +127,12 @@ export async function handler(
       }),
     );
   };
+  const log = (message: string, fields: Record<string, unknown>) => {
+    process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
+  };
+  if ("action" in event && event.action === "waited-on-author") {
+    return waitedOnAuthor({ putText, log }, event);
+  }
   if ("action" in event) {
     return checkOutcome(
       {
@@ -140,9 +149,7 @@ export async function handler(
         },
         // The attempt's record (NIC-1230), under runs/ like everything it writes.
         putText,
-        log: (message, fields) => {
-          process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
-        },
+        log,
       },
       event,
     );

@@ -10,6 +10,8 @@ import {
   LEGACY_PERSONAL_PROVIDER_ID,
   claudeOauthTermsAdvice,
   isPlanCredential,
+  mineAuthMethod,
+  mineCommand,
   personalProviders,
   sharedProviders,
   modelFor,
@@ -787,15 +789,9 @@ function minePersonalIds(config: DeployConfig): string[] {
   return ids.length === 0 ? [LEGACY_PERSONAL_PROVIDER_ID] : ids;
 }
 
-/** The command that stores a personal provider's credential, for hints. */
-function mineCommand(provider: Pick<ProviderConfig, "harness" | "authMethods">): string {
-  if (provider.harness === "codex") {
-    return provider.authMethods.includes("api-key") && provider.authMethods.length === 1
-      ? "api-key --provider openai"
-      : "codex";
-  }
-  if (provider.harness === "grok-build") return "grok-build";
-  return provider.authMethods.includes("oauth-token") ? "claude" : "api-key --provider anthropic";
+/** The command that stores a personal provider's credential, for hints (`mineCommand`). */
+function mineCommandFor(provider: Pick<ProviderConfig, "id" | "harness" | "authMethods">): string {
+  return mineCommand(provider, mineAuthMethod(provider) ?? "oauth-token");
 }
 
 /** `auth list --mine`: which personal providers the caller has stored a credential for. */
@@ -811,9 +807,7 @@ async function authListMine(flags: Flags, deps: AuthDeps): Promise<string> {
     const info = await store.describe(me.id, provider.id);
     const head = `  ${provider.id.padEnd(width)}`;
     if (info === undefined) {
-      lines.push(
-        `${head}  nothing stored: ${CLI} auth ${mineCommand(provider)} --mine --id ${provider.id}`,
-      );
+      lines.push(`${head}  nothing stored: ${mineCommandFor(provider)}`);
       continue;
     }
     const when =

@@ -28,6 +28,7 @@ import {
   paidByPerson,
   readAttempts,
   runKeys,
+  waitedOnAuthor,
   type BatchAttempt,
   type BatchOutcome,
   type EarlierFinding,
@@ -45,7 +46,11 @@ import {
 } from "@lgtmoose/poster";
 import { syncStatusLabel } from "@lgtmoose/summary";
 import { z } from "zod";
-import { WAITING_ON_AUTHOR_TITLE, noteCredentialsAdded } from "./access-gate.js";
+import {
+  UNCHECKED_CREDENTIALS_NOTICE,
+  WAITING_ON_AUTHOR_TITLE,
+  noteCredentialsAdded,
+} from "./access-gate.js";
 import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
 import {
@@ -1179,17 +1184,21 @@ export async function settleSpend(
   runId: string,
   manifest: RunManifest,
   repo: string,
-): Promise<void> {
+): Promise<AttemptedBatch[]> {
   // Which credential each batch ran on (NIC-1230): recorded whatever the spend ledger does.
   const attempted = await attemptedBatches(deps, runId, manifest);
   await recordCredentialUse(deps, runId, attempted);
-  // A PR turned away for its author's credentials, now reviewed on them: its notice says so.
-  await noteCredentialsAdded(
-    deps,
-    runId,
-    manifest,
-    attempted.flatMap((batch) => batch.attempts),
-  );
+  await settleAttempted(deps, runId, manifest, repo, attempted);
+  return attempted;
+}
+
+async function settleAttempted(
+  deps: ControlDeps,
+  runId: string,
+  manifest: RunManifest,
+  repo: string,
+  attempted: readonly AttemptedBatch[],
+): Promise<void> {
   const { spend } = deps;
   if (spend === undefined) return;
   try {
@@ -1780,6 +1789,24 @@ export async function post(
     )
   ).filter((outcome): outcome is BatchOutcome => outcome !== undefined);
   let outcomes = readOutcomes;
+  // The batches, verifier runs included, that ended on their author's credentials as the
+  // workflow recorded (`recordWaitedOnAuthor`): only these say they wait on the author.
+  const waited = async (indexes: readonly number[]) =>
+    (
+      await Promise.all(
+        indexes.map(async (index) =>
+          (await waitedOnAuthor((key) => deps.store.getText(key), runId, index)) ? [index] : [],
+        ),
+      )
+    ).flat();
+  const waitedBatches =
+    manifest.authorOnly === undefined ? [] : await waited(manifest.authorOnly.batches);
+  // The lookup of the author's credentials failed (`authorOnly.unchecked`): a review that waits
+  // on them says so, since they may have stored none.
+  const uncheckedNotice =
+    manifest.authorOnly?.unchecked === true && waitedBatches.length > 0
+      ? UNCHECKED_CREDENTIALS_NOTICE
+      : undefined;
   let verifiedCarried = prepared.carried;
   let verificationNotice: string | undefined;
   if (manifest.verification !== undefined) {
@@ -1795,7 +1822,11 @@ export async function post(
       prepared.carried,
       manifest.verification,
       verdicts,
-      manifest.authorOnly?.person !== undefined,
+      new Set(
+        manifest.authorOnly?.person === undefined
+          ? []
+          : await waited(manifest.verification.runs.map((run) => run.index)),
+      ),
     );
     if (applied === undefined) {
       deps.log("verifier not applied: findings moved", { runId });
@@ -2048,16 +2079,18 @@ export async function post(
           : {
               spendCap: { batches: manifest.spendCap.batches, reason: manifest.spendCap.reason },
             }),
-        // Batches that never use the shared providers: one with no output waited on its author.
-        ...(manifest.authorOnly === undefined
-          ? {}
-          : { authorOnly: { batches: manifest.authorOnly.batches } }),
-        ...(manifest.notices === undefined && verificationNotice === undefined
+        // Batches recorded as having run out of their author's credentials; any other batch
+        // with no output keeps its own error.
+        ...(waitedBatches.length === 0 ? {} : { waitedOnAuthor: { batches: waitedBatches } }),
+        ...(manifest.notices === undefined &&
+        verificationNotice === undefined &&
+        uncheckedNotice === undefined
           ? {}
           : {
               notices: [
                 ...(manifest.notices ?? []),
                 ...(verificationNotice === undefined ? [] : [verificationNotice]),
+                ...(uncheckedNotice === undefined ? [] : [uncheckedNotice]),
               ],
             }),
         ...(shadowRetired.length > 0 ? { shadowRetired } : {}),
@@ -2288,7 +2321,7 @@ export async function post(
   }
 
   // What the run's batches cost, settled in the spend ledger whether it posts or not: they ran.
-  await settleSpend(deps, runId, manifest, `${target.owner}/${target.repo}`);
+  const attempted = await settleSpend(deps, runId, manifest, `${target.owner}/${target.repo}`);
 
   // Why the run no longer counts, if it doesn't. Marked superseded here, since the dispatcher
   // may never stop this execution (it may not have seen the event that made it stale).
@@ -2947,6 +2980,15 @@ export async function post(
 
   await record();
   await releaseLogged(headClaim, head.etag);
+  // A PR turned away for its author's credentials, now reviewed on them: its notice says so.
+  // Only once the review is posted (not for a conversation-only or superseded run), and only
+  // for the code review's own batches.
+  await noteCredentialsAdded(
+    deps,
+    runId,
+    manifest,
+    attempted.filter((batch) => batch.role === "reviewer").flatMap((batch) => batch.attempts),
+  );
   deps.log("posted", {
     runId,
     event: decision.event,

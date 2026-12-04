@@ -9,6 +9,8 @@ import { blockerText, severityRank, type Finding } from "@lgtmoose/core";
 import { cloneAtSha } from "@lgtmoose/git";
 import {
   headKeys,
+  recordAttempt,
+  recordWaitedOnAuthor,
   runKeys,
   type BatchOutput,
   type HeadChecks,
@@ -4602,13 +4604,77 @@ describe("spend caps (NIC-1079)", () => {
       key,
       JSON.stringify({ ...manifest, authorOnly: { author: "dev", batches: [0] } }),
     );
-    // The batch ran out of their credentials: no output.
+    // The batch ran out of their credentials: no output, and the workflow recorded why.
+    await recordWaitedOnAuthor(
+      async (k, body) => void h.objects.set(k, body),
+      RUN_ID,
+      0,
+      new Date(),
+    );
     expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true, complete: false });
     const [check] = shadowRecords(h.objects, "check-run");
     expect(check).toMatchObject({ title: "Waiting on the author's credentials" });
     const [summary] = shadowRecords(h.objects, "summary-comment");
     expect(String(summary?.body)).toContain("1 batch waiting on the author");
     expect(String(summary?.body)).not.toContain("1 batch failed");
+  });
+
+  it("says the author's credentials were added only once a review on them is posted", async () => {
+    const personAttempt = (h: ReturnType<typeof harness>, index: number) =>
+      recordAttempt(
+        async (k, body) => void h.objects.set(k, body),
+        RUN_ID,
+        index,
+        {
+          position: 0,
+          credential: { kind: "person", userId: 583231, providerId: "claude" },
+          outcome: "reviewed",
+          reason: "reviewed",
+        },
+        new Date(),
+        () => undefined,
+      );
+    const withNotice = (h: ReturnType<typeof harness>, extra: Partial<RunManifest> = {}) => {
+      const key = runKeys(RUN_ID).prepared;
+      const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+      h.objects.set(
+        key,
+        JSON.stringify({ ...manifest, credentialsNotice: { author: "dev" }, ...extra }),
+      );
+    };
+
+    const reviewed = harness();
+    await prepare(reviewed.deps, JOB, EXECUTION, SETTINGS);
+    withNotice(reviewed);
+    await personAttempt(reviewed, 0);
+    expect(await post(reviewed.deps, RUN_ID)).toMatchObject({ posted: true });
+    expect(shadowRecords(reviewed.objects, "marked-comment-edit")).toHaveLength(1);
+
+    // A run for replies only reviews no code: the notice stays as it is.
+    const conversation = harness();
+    await prepare(conversation.deps, JOB, EXECUTION, SETTINGS);
+    withNotice(conversation, { conversationOnly: true });
+    await personAttempt(conversation, 0);
+    await post(conversation.deps, RUN_ID);
+    expect(shadowRecords(conversation.objects, "marked-comment-edit")).toEqual([]);
+  });
+
+  it("keeps a failed batch failed when it didn't run out of its author's credentials", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    const key = runKeys(RUN_ID).prepared;
+    const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+    h.objects.set(
+      key,
+      JSON.stringify({ ...manifest, authorOnly: { author: "dev", batches: [0] } }),
+    );
+    // On the author's credentials only, but it crashed: no record that it waited on them.
+    expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true, complete: false });
+    const [check] = shadowRecords(h.objects, "check-run");
+    expect(check).not.toMatchObject({ title: "Waiting on the author's credentials" });
+    const [summary] = shadowRecords(h.objects, "summary-comment");
+    expect(String(summary?.body)).toContain("1 batch failed");
+    expect(String(summary?.body)).not.toContain("waiting on the author");
   });
 
   it("posts nothing when the head's last posted run was stopped by the same cap", async () => {

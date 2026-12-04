@@ -792,13 +792,6 @@ export class WorkflowStack extends Stack {
   }
 
   /**
-   * The reconciler: on a schedule, compares open PRs with the database, queues reviews and
-   * comments a missed webhook lost, and syncs drifted status labels (`reconcile` in
-   * @lgtmoose/control). It runs in the app subnets with the control security group, for the
-   * database and GitHub, and holds the GitHub App's credentials but no model credential. One
-   * at a time: a slow run isn't overtaken by the next.
-   */
-  /**
    * The access gate (with a provider marked personal): `role` may describe people's secrets
    * (`lgtmoose/person/*`), to tell whether a PR's author stored one, and is denied reading any,
    * whatever else grants it. The broker alone reads them.
@@ -830,6 +823,13 @@ export class WorkflowStack extends Stack {
     );
   }
 
+  /**
+   * The reconciler: on a schedule, compares open PRs with the database, queues reviews and
+   * comments a missed webhook lost, and syncs drifted status labels (`reconcile` in
+   * @lgtmoose/control). It runs in the app subnets with the control security group, for the
+   * database and GitHub, and holds the GitHub App's credentials but no model credential. One
+   * at a time: a slow run isn't overtaken by the next.
+   */
   private reconciler(props: WorkflowStackProps, retention: RetentionDays): NodejsFunction {
     const fn = lgtmooseFunction(this, "ReconcileFunction", {
       entry: RECONCILE_HANDLER,

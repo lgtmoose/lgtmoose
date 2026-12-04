@@ -1,5 +1,7 @@
 import {
   chainFor,
+  mineAuthMethod,
+  mineCommand,
   personalProviders,
   type ChainConfig,
   type ChainDecision,
@@ -33,6 +35,14 @@ export const CREDENTIALS_CHECK_TITLE = "Add your credentials to get a review";
 export const WAITING_ON_AUTHOR_TITLE = "Waiting on the author's credentials";
 
 /**
+ * What a review that waits on its author says when the lookup of their credentials failed
+ * (`RunManifest.authorOnly.unchecked`): every personal provider was tried, and they may have
+ * stored none.
+ */
+export const UNCHECKED_CREDENTIALS_NOTICE =
+  "LGTMoose couldn't check which credentials the author has stored, so it tried each one. If they've added none, they can add one, then push or ask for a review.";
+
+/**
  * Whether the deployment uses only the deprecated `personalCredentials: { claude: true }`, not
  * providers marked personal: it keeps today's behaviour (no lookup, no gate, no notice, and the
  * shared providers when the author's token is limited). A config can't have both.
@@ -54,8 +64,11 @@ export function legacyOnly(
  *   author (a person, from the base repository) is named for their token, and no notice is
  *   posted, so a deployment that hasn't moved to personal providers sees no change.
  * - Personal providers: the author's stored credentials, by `DescribeSecret` (`lookup`). When
- *   that fails, the run goes on as if everything were stored (the broker finds out what is), and
- *   no notice is posted: a wrong "add your credentials" is worse than none.
+ *   that fails (`unknown`), the run goes on as if everything were stored (the broker finds out
+ *   what is), and no notice is posted: a wrong "add your credentials" is worse than none. The
+ *   policy holds all the same: with `whenLimited` of `next-personal` or `wait`, the batches still
+ *   never move to the shared providers, and the review says the lookup failed if it ends up
+ *   waiting on the author (`UNCHECKED_CREDENTIALS_NOTICE`).
  */
 export async function accessDecision(
   chain: ChainConfig | undefined,
@@ -135,7 +148,8 @@ export function credentialsNotice(input: {
       ? undefined
       : `[Contributors page](${input.dashboardUrl.replace(/\/+$/, "")}/#/contributors)`;
   const rows = input.personal.map((provider) => {
-    const cli = `\`pnpm lgtmoose auth ${provider.harness} --mine --id ${provider.id}\``;
+    // The same command the CLI and the Contributors page give (`mineCommand`).
+    const cli = `\`${mineCommand(provider, mineAuthMethod(provider) ?? "oauth-token")}\``;
     const add = contributors === undefined ? cli : `${contributors}, or ${cli}`;
     return `| \`${provider.id}\` | ${accepts(provider)} | ${add} |`;
   });

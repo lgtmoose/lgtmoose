@@ -291,12 +291,12 @@ export interface FinishOptions {
    */
   spendCap?: { batches: readonly number[]; reason: string };
   /**
-   * Batches that run on the PR author's own credentials and never move on to the shared
-   * providers (`access.whenLimited` of `next-personal` or `wait`). One of them with no usable
-   * output waited on the author's credentials (every one limited, busy or unusable): the summary
-   * says so, and the review is incomplete.
+   * Batches that ran on the PR author's own credentials only (`access.whenLimited` of
+   * `next-personal` or `wait`) and ended with every one limited, busy or unusable, as the
+   * workflow recorded (`runKeys().batchWaitedOnAuthor`): the summary says they wait on the
+   * author, and the review is incomplete. Any other batch with no output keeps its own error.
    */
-  authorOnly?: { batches: readonly number[] };
+  waitedOnAuthor?: { batches: readonly number[] };
   /** Notes for the summary about how the run started (`SummaryInput.notices`), such as CI. */
   notices?: readonly string[];
   /**
@@ -321,7 +321,7 @@ export interface FinishOptions {
 /** What a batch a spend cap kept from running reports as its error. */
 export const SPEND_CAP_ERROR = "not run: a spend cap was reached";
 
-/** What a batch that ran out of its author's own credentials reports as its error (`authorOnly`). */
+/** What a batch that ran out of its author's own credentials reports as its error (`waitedOnAuthor`). */
 export const AUTHOR_CREDENTIALS_ERROR = "not reviewed: waiting on the author's credentials";
 
 /**
@@ -1457,7 +1457,7 @@ export async function finishReview(
   const { pr, plan, config } = prepared;
   const byIndex = new Map(outcomes.map((outcome) => [outcome.index, outcome]));
   const capped = new Set(options.spendCap?.batches ?? []);
-  const authorOnly = new Set(options.authorOnly?.batches ?? []);
+  const waitedOnAuthor = new Set(options.waitedOnAuthor?.batches ?? []);
   const batches: BatchReport[] = [];
   const inline: Finding[] = [];
   const body: Finding[] = [];
@@ -1512,7 +1512,7 @@ export async function finishReview(
     };
     const batch = plan.batches.find((candidate) => candidate.index === job.index);
     if (outcome?.findings === undefined || batch === undefined) {
-      const error = authorOnly.has(job.index)
+      const error = waitedOnAuthor.has(job.index)
         ? AUTHOR_CREDENTIALS_ERROR
         : (outcome?.error ?? "the batch produced no result");
       batches.push({ ...report, error });

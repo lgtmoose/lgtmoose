@@ -96,10 +96,10 @@ async function main(): Promise<void> {
     store: drizzleDashboardStore(db, { live: !shadow }),
     learnings: drizzleLearningStore(db),
     bootstraps: { store: drizzleBootstrapStore(db), maxPrs: BOOTSTRAP_DEFAULTS.maxPrs },
+    waiting: drizzleWaitingStore(db),
     // The Contributors page (NIC-1231), from the database only. The dashboard never mounts
     // people's tokens under compose: a file it could write is one it could read, which the
     // internet-facing service mustn't. People store theirs with the CLI on the host instead.
-    waiting: drizzleWaitingStore(db),
     contributors: {
       store: drizzleContributorStore(db),
       credentials: undefined,
