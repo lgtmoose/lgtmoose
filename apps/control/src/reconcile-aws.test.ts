@@ -145,14 +145,31 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     await runs.turnAwayRun(four.runId, "credentials_required");
     const reply = await start(4, X, "arn:gate-4b", "2026-11-14T11:00:00Z");
     await runs.turnAwayRun(reply.runId, "conversation_credentials");
-    // PR 5: only a run for replies, turned away: not waiting.
+    // PR 5: only a run for replies, turned away: its replies wait, not its review.
     const five = await start(5, X, "arn:gate-5", "2026-11-14T10:00:00Z");
     await runs.turnAwayRun(five.runId, "conversation_credentials");
+    // PR 6: turned away, then a run superseded by a newer one that isn't recorded yet: still
+    // waiting, on the turned-away run.
+    const six = await start(6, X, "arn:gate-6a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(six.runId, "credentials_required");
+    const stale = await start(6, Y, "arn:gate-6b", "2026-11-14T11:00:00Z");
+    await runs.supersedeRun(stale.runId);
+    // PR 7: waiting, but not among the open PRs asked about.
+    const seven = await start(7, X, "arn:gate-7", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(seven.runId, "credentials_required");
 
-    const waiting = await store.waitingOnCredentials?.("acme/gate");
-    expect([...(waiting ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([1, 4]);
-    expect(waiting?.get(4)).toMatchObject({ runId: four.runId });
-    expect(waiting?.get(1)).toMatchObject({ runId: one.runId, headSha: X, authorId: 583231 });
+    const waiting = await store.waitingOnCredentials?.("acme/gate", [1, 2, 3, 4, 5, 6]);
+    expect([...(waiting ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([1, 4, 5, 6]);
+    expect(waiting?.get(4)).toMatchObject({ runId: four.runId, waitsFor: "review" });
+    expect(waiting?.get(5)).toMatchObject({ runId: five.runId, waitsFor: "replies" });
+    expect(waiting?.get(6)).toMatchObject({ runId: six.runId, waitsFor: "review" });
+    expect(waiting?.get(1)).toMatchObject({
+      runId: one.runId,
+      headSha: X,
+      authorId: 583231,
+      waitsFor: "review",
+    });
+    expect(await store.waitingOnCredentials?.("acme/gate", [])).toEqual(new Map());
     // The run's event time, as the runs are ordered.
     expect(waiting?.get(1)?.since).toEqual(new Date("2026-11-14T10:00:00Z"));
   });

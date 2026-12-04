@@ -9,7 +9,7 @@ import {
   repoPath,
 } from "@lgtmoose/poster";
 import { syncStatusLabel } from "@lgtmoose/summary";
-import { and, asc, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { decidesCredentialsWait } from "./dashboard-waiting.js";
 import type { Db } from "./database.js";
@@ -130,36 +130,53 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         .limit(1);
       return row;
     },
-    async waitingOnCredentials(repo) {
-      // Each PR's newest run, kept when it was turned away for its author's credentials. A run
-      // for replies the gate turned away leaves the PR as it was: the run before it says.
-      const rows = await db
-        .selectDistinctOn([reviewRuns.pullRequestId], {
-          number: pullRequests.number,
-          runId: reviewRuns.id,
-          headSha: reviewRuns.headSha,
-          status: reviewRuns.status,
-          turnedAway: reviewRuns.turnedAway,
-          authorId: pullRequests.authorId,
-          eventAt: reviewRuns.eventAt,
-          createdAt: reviewRuns.createdAt,
-        })
-        .from(reviewRuns)
-        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-        .where(
-          and(sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`, decidesCredentialsWait),
-        )
-        .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+    async waitingOnCredentials(repo, numbers) {
+      if (numbers.length === 0) return new Map();
+      // Each of these PRs' newest run, and its newest run that says whether it waits on
+      // credentials (`decidesCredentialsWait`): a superseded run, or one for replies the gate
+      // turned away, leaves the PR as the run before it left it.
+      const newest = (deciding: boolean) =>
+        db
+          .selectDistinctOn([reviewRuns.pullRequestId], {
+            number: pullRequests.number,
+            runId: reviewRuns.id,
+            headSha: reviewRuns.headSha,
+            status: reviewRuns.status,
+            turnedAway: reviewRuns.turnedAway,
+            authorId: pullRequests.authorId,
+            eventAt: reviewRuns.eventAt,
+            createdAt: reviewRuns.createdAt,
+          })
+          .from(reviewRuns)
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+              inArray(pullRequests.number, [...numbers]),
+              ...(deciding ? [decidesCredentialsWait] : []),
+            ),
+          )
+          .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+      const [decided, latest] = await Promise.all([newest(true), newest(false)]);
+      const turnedAway = (row: { status: string; turnedAway: string | null }, reason: string) =>
+        row.status === "turned_away" && row.turnedAway === reason;
+      const rowOf = (row: (typeof decided)[number], waitsFor: "review" | "replies") => ({
+        runId: row.runId,
+        headSha: row.headSha,
+        authorId: row.authorId ?? undefined,
+        // The run's own time, as the runs are ordered (`runOrder`).
+        since: row.eventAt ?? row.createdAt,
+        waitsFor,
+      });
       const waiting = new Map<number, CredentialsWaitRow>();
-      for (const row of rows) {
-        if (row.status !== "turned_away" || row.turnedAway !== "credentials_required") continue;
-        waiting.set(row.number, {
-          runId: row.runId,
-          headSha: row.headSha,
-          authorId: row.authorId ?? undefined,
-          // The run's own time, as the runs are ordered (`runOrder`).
-          since: row.eventAt ?? row.createdAt,
-        });
+      for (const row of latest) {
+        // Its replies wait on the author's credentials, though its code doesn't.
+        if (turnedAway(row, "conversation_credentials")) {
+          waiting.set(row.number, rowOf(row, "replies"));
+        }
+      }
+      for (const row of decided) {
+        if (turnedAway(row, "credentials_required")) waiting.set(row.number, rowOf(row, "review"));
       }
       return waiting;
     },

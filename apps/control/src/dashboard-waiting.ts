@@ -14,11 +14,21 @@ import type { DashboardSession } from "./dashboard-store.js";
  */
 
 /**
- * The runs that say whether a PR waits on credentials: all but those for replies or `explain`
- * the access gate turned away (`conversation_credentials`), which review no new code and leave
- * the PR as the run before them left it. Also what the reconciler reads (`waitingOnCredentials`).
+ * Runs that leave a PR as the run before them left it, so they never say whether it waits on
+ * credentials: one superseded by a newer run, one whose event isn't a trigger at all
+ * (`not_a_trigger`, a label that isn't the review label), and one for replies or `explain` the
+ * access gate turned away (`conversation_credentials`), which reviews no new code.
  */
-export const decidesCredentialsWait = sql`${reviewRuns.turnedAway} is distinct from ${"conversation_credentials" satisfies TurnedAwayReason}`;
+const DECIDE_NOTHING: readonly TurnedAwayReason[] = ["not_a_trigger", "conversation_credentials"];
+
+/**
+ * The runs that say whether a PR waits on credentials: all but those that decide nothing
+ * (`DECIDE_NOTHING`, and superseded runs). Also what the reconciler reads (`waitingOnCredentials`).
+ */
+export const decidesCredentialsWait = sql`(${reviewRuns.status} <> 'superseded' and (${reviewRuns.turnedAway} is null or ${reviewRuns.turnedAway} not in (${sql.join(
+  DECIDE_NOTHING.map((reason) => sql`${reason}`),
+  sql`, `,
+)})))`;
 
 /** The most pull requests the list shows, longest waiting first. */
 export const WAITING_LIMIT = 200;

@@ -666,13 +666,16 @@ export async function commandHandle(
  * - `missing` (`access.whenMissing: "block"`): the run is turned away (`credentials_required`),
  *   the head gets the check run `credentialsCheckRun` makes, and the PR the one credentials
  *   comment, created once and edited in place after.
- *   A run that reviews no new code (`reviewsNewCode` false: it answers replies or `explain`, on a
+ *   A requested review of a head that was reviewed gets the comment but no check run: its
+ *   passing one stays, rather than one that blocks the merge.
+ *   A run that reviews no new code (`posts` none: it answers replies or `explain`, on a
  *   head that was reviewed or whose review waits for its trigger) is turned away
  *   (`conversation_credentials`) with nothing posted: no check run, which would block a reviewed
  *   head from merging, and no comment, which says the PR wasn't reviewed. Its replies stay
- *   pending, and the reconciler asks for a run for them again, which answers them once the
- *   author has stored a credential.
- * - `skip` (a bot or a fork, `access.bots: "skip"`): turned away (`bot_or_fork`), nothing posted.
+ *   pending, and the reconciler asks for a run for them once the author has stored a
+ *   credential (not before: it would be turned away again).
+ * - `skip` (a bot or a fork, `access.bots: "skip"`): turned away (`bot_or_fork`), nothing posted,
+ *   and the PR's pending replies and explains skipped, as no run will answer them.
  * - `review` with `notice` (`whenMissing: "notify"`): the same comment, and the run goes on.
  *
  * Returns whose credentials the batches run on: `person` names the author and the personal
@@ -697,7 +700,13 @@ async function gateOnCredentials(
   runId: string,
   settings: PrepareSettings,
   repoGate: RepoConfig["gate"],
-  reviewsNewCode: boolean,
+  /**
+   * What a turned-away run posts: `all`, the check run and the comment; `comment`, the comment
+   * only (a requested review of a head that was reviewed, whose passing check run stays);
+   * `none`, nothing (a run that reviews no new code: `conversation_credentials`).
+   */
+  posts: "all" | "comment" | "none",
+  pullRequestId: string,
 ): Promise<
   | { turnedAway: true }
   | { turnedAway: false; person: PersonBatch | undefined; legacy: boolean; unchecked?: true }
@@ -745,11 +754,14 @@ async function gateOnCredentials(
     }
   };
   if (decision.kind === "skip") {
+    // No run will ever answer its replies or explains: skipped, so the reconciler doesn't ask
+    // for a run for them again every sweep.
+    await skipPendingReplies(deps, runId, pullRequestId);
     await deps.runs.turnAwayRun(runId, "bot_or_fork");
     deps.log("not reviewed: a bot's or a fork's PR", { runId });
     return { turnedAway: true };
   }
-  if (decision.kind === "missing" && !reviewsNewCode) {
+  if (decision.kind === "missing" && posts === "none") {
     deps.log("replies not answered: the author has no credential stored", {
       runId,
       ...(userId === undefined ? {} : { personalUserId: userId }),
@@ -763,7 +775,10 @@ async function gateOnCredentials(
       ...(userId === undefined ? {} : { personalUserId: userId }),
     });
     // Posted first, so a run turned away has said why, as far as GitHub let it.
-    const check = credentialsCheckRun(repoGate, pr.author, await commandHandle(deps, github));
+    const check =
+      posts === "all"
+        ? credentialsCheckRun(repoGate, pr.author, await commandHandle(deps, github))
+        : undefined;
     if (check !== undefined) {
       await bestEffort("check run", () =>
         github.poster(runId, pull).completeCheckRun(pull, {
@@ -803,6 +818,42 @@ async function gateOnCredentials(
     legacy: false,
     ...(unknown === true && decision.waitWhenLimited ? { unchecked: true as const } : {}),
   };
+}
+
+/** Replies and explains taken at most per pass, when a skipped PR's are marked skipped. */
+const SKIP_BATCH = 100;
+
+/**
+ * Marks every pending reply and explain on the PR skipped (a bot's or a fork's, which the gate
+ * never reviews). Best effort: one left pending is asked for again, and skipped then.
+ */
+async function skipPendingReplies(
+  deps: ControlDeps,
+  runId: string,
+  pullRequestId: string,
+): Promise<void> {
+  const { replies } = deps;
+  if (replies === undefined) return;
+  try {
+    for (const what of ["reply", "explain"] as const) {
+      // `take` marks older replies on a finding skipped, and gives each finding's latest.
+      for (let pass = 0; pass < 10; pass += 1) {
+        const pending = await replies.take(pullRequestId, SKIP_BATCH, what);
+        if (pending.length === 0) break;
+        await replies.finish(
+          pending.map((reply) => reply.id),
+          "skipped",
+        );
+        deps.log("replies skipped: a bot's or a fork's PR", { runId, count: pending.length, what });
+        if (pending.length < SKIP_BATCH) break;
+      }
+    }
+  } catch (error) {
+    deps.log("replies not skipped", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /**
@@ -1135,10 +1186,18 @@ export async function prepare(
 
   // The access gate, for a run its trigger let through: before the spend caps and the clone, so
   // a PR whose author stored no credential costs nothing.
-  // A run for replies or `explain` on a head that was reviewed reviews no new code either.
+  // A run for replies or `explain` on a head that was reviewed reviews no new code either. A
+  // requested review of a reviewed head would replace its passing check run with one that
+  // blocks the merge: turned away with the comment only.
+  const reviewedHead = lastReviewed === pr.headSha;
   const answersOnly =
     conversationOnly ||
-    ((job.requested === "replies" || job.requested === "explain") && lastReviewed === pr.headSha);
+    ((job.requested === "replies" || job.requested === "explain") && reviewedHead);
+  const askedAgain =
+    (job.requested === "review" || job.requested === "full_review") && reviewedHead;
+  let posts: "all" | "comment" | "none" = "all";
+  if (answersOnly) posts = "none";
+  else if (askedAgain) posts = "comment";
   const access = await gateOnCredentials(
     deps,
     github,
@@ -1147,7 +1206,8 @@ export async function prepare(
     run.runId,
     settings,
     repoGate,
-    !answersOnly,
+    posts,
+    run.pullRequestId,
   );
   if (access.turnedAway) return { runId: run.runId, superseded: true, batches: [] };
 

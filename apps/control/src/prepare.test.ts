@@ -233,13 +233,20 @@ function harness(setup: Setup = {}) {
       return setup.findings ?? [];
     },
   } as unknown as FindingStore;
+  /** Replies marked judged or skipped, by status. */
+  const finished = new Map<string, string>();
   const replies: ReplyStore | undefined =
     setup.replies === undefined
       ? undefined
       : {
           add: async () => true,
-          take: async (_id, _limit, what) => (what === "explain" ? [] : (setup.replies ?? [])),
-          finish: async () => undefined,
+          take: async (_id, _limit, what) =>
+            what === "explain"
+              ? []
+              : (setup.replies ?? []).filter((reply) => !finished.has(reply.id)),
+          finish: async (ids, status) => {
+            for (const id of ids) finished.set(id, status);
+          },
           failed: async () => undefined,
         };
   const lookup: AuthorCredentialLookup = {
@@ -307,6 +314,7 @@ function harness(setup: Setup = {}) {
     objects,
     logs,
     turnedAway,
+    finished,
     checkRuns,
     comments,
     commentWrites,
@@ -340,6 +348,27 @@ describe("the access gate in the prepare step", () => {
       expect(h.clones.count).toBe(0);
       expect(h.spendCalls).toEqual([]);
     }
+  });
+
+  it("turns away a requested review of a reviewed head with the comment, keeping its check run", async () => {
+    for (const requested of ["review", "full_review"] as const) {
+      const h = harness({ lastReviewedSha: headSha });
+      await prepare(h.withSpend(), job({ requested, actor: "dev" }), EXECUTION, settings());
+      expect(h.turnedAway).toEqual(["credentials_required"]);
+      // No action_required check run to replace the passing one on the reviewed head.
+      expect(h.checkRuns).toEqual([]);
+      expect(h.commentWrites).toEqual([expect.objectContaining({ created: true })]);
+      expect(h.clones.count).toBe(0);
+    }
+    // On a head not yet reviewed: the check run too.
+    const fresh = harness({ lastReviewedSha: "c".repeat(40) });
+    await prepare(
+      fresh.withSpend(),
+      job({ requested: "review", actor: "dev" }),
+      EXECUTION,
+      settings(),
+    );
+    expect(fresh.checkRuns).toHaveLength(1);
   });
 
   it("gates a run for replies on a head not yet reviewed as a review: it reviews the new code", async () => {
@@ -414,12 +443,21 @@ describe("the access gate in the prepare step", () => {
     ]);
   });
 
-  it("skips a bot's or a fork's PR quietly", async () => {
+  it("skips a bot's or a fork's PR quietly, and its replies, so none is asked for again", async () => {
+    const reply: PendingReply = {
+      id: "r1",
+      findingId: "f1",
+      commentId: 56,
+      author: "reviewer",
+      body: "Fixed?",
+      attempts: 0,
+    };
     for (const pr of [{ authorType: "bot" as const }, { fromFork: true }]) {
-      const h = harness({ pr });
+      const h = harness({ pr, replies: [reply] });
       const output = await prepare(h.withSpend(), job(), EXECUTION, settings());
       expect(output.superseded).toBe(true);
       expect(h.turnedAway).toEqual(["bot_or_fork"]);
+      expect(h.finished).toEqual(new Map([["r1", "skipped"]]));
       expect(h.checkRuns).toEqual([]);
       expect(h.comments.size).toBe(0);
       expect(h.clones.count).toBe(0);

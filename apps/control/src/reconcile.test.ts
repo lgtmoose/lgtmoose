@@ -502,6 +502,7 @@ describe("PRs turned away for their author's credentials", () => {
     headSha: HEAD,
     authorId: 583231,
     since: new Date("2026-11-14T09:00:00Z"),
+    waitsFor: "review",
     ...overrides,
   });
 
@@ -509,18 +510,23 @@ describe("PRs turned away for their author's credentials", () => {
     stored: string[] | "fails",
     rows: Map<number, CredentialsWaitRow>,
     pulls?: OpenPull[],
+    lastReviewedSha = OLD,
   ) {
     const context = setup({
       records: new Map(
         (pulls ?? [pull()]).map((p) => [
           p.number,
-          recorded({ id: `pr-${p.number}`, headSha: p.headSha, lastReviewedSha: OLD }),
+          recorded({ id: `pr-${p.number}`, headSha: p.headSha, lastReviewedSha }),
         ]),
       ),
       ...(pulls === undefined ? {} : { pulls }),
     });
     const lookups: number[] = [];
-    context.deps.store.waitingOnCredentials = async () => rows;
+    const asked: number[][] = [];
+    context.deps.store.waitingOnCredentials = async (_repo, numbers) => {
+      asked.push([...numbers]);
+      return rows;
+    };
     context.deps.credentials = {
       personalIds: ["claude", "codex"],
       lookup: {
@@ -531,8 +537,57 @@ describe("PRs turned away for their author's credentials", () => {
         },
       },
     };
-    return { ...context, lookups };
+    return { ...context, lookups, asked };
   }
+
+  it("asks only about the open PRs it checks", async () => {
+    const pulls = [pull({ number: 7 }), pull({ number: 8 })];
+    const { deps, asked } = gated([], new Map(), pulls);
+    await reconcile(deps);
+    expect(asked).toEqual([[7, 8]]);
+  });
+
+  it("doesn't ask again for replies a credential-less author's run was turned away for", async () => {
+    // A reviewed PR whose run for replies the gate turned away (`conversation_credentials`).
+    const replies = new Map([[7, waiting({ waitsFor: "replies" })]]);
+    for (const kind of [undefined, "explain_pr"]) {
+      const none = gated([], replies, [pull({ number: 7 })], HEAD);
+      none.deps.store.pendingReply = async () => ({
+        id: "r-1",
+        attempts: 0,
+        ...(kind === undefined ? {} : { kind }),
+      });
+      // Sweep after sweep: no run that the gate would turn away again.
+      for (let sweep = 0; sweep < 3; sweep += 1) {
+        expect(await reconcile(none.deps)).toMatchObject({
+          pendingReplies: 0,
+          credentialsAdded: 0,
+        });
+      }
+      expect(none.sent).toEqual([]);
+      // Once the author stores one: a run for them, once per turned-away run.
+      const stored = gated(["claude"], replies, [pull({ number: 7 })], HEAD);
+      stored.deps.store.pendingReply = async () => ({
+        id: "r-1",
+        attempts: 0,
+        ...(kind === undefined ? {} : { kind }),
+      });
+      expect(await reconcile(stored.deps)).toMatchObject({ credentialsAdded: 1 });
+      const requested = kind === undefined ? "replies" : "explain";
+      const deliveryId = reconcileDeliveryId(`acme/shop#7@${HEAD}:credentials:run-1:${requested}`);
+      expect(stored.sent).toEqual([
+        expect.objectContaining({ job: expect.objectContaining({ requested, deliveryId }) }),
+      ]);
+      expect(stored.sent[0]?.job).not.toHaveProperty("credentialsAdded");
+    }
+    // Replies on a PR whose review waits: only the review, which answers them.
+    const review = gated(["claude"], new Map([[7, waiting()]]));
+    review.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+    expect(await reconcile(review.deps)).toMatchObject({ pendingReplies: 0, credentialsAdded: 1 });
+    expect(review.sent).toEqual([
+      expect.objectContaining({ job: expect.objectContaining({ credentialsAdded: true }) }),
+    ]);
+  });
 
   it("queues a review once the author has stored a credential, once per turned-away run", async () => {
     const { deps, sent, lookups } = gated(["codex"], new Map([[7, waiting()]]));

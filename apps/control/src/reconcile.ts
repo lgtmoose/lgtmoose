@@ -145,11 +145,17 @@ export interface ReconcileStore {
    */
   checksWaits?(repo: string): Promise<Map<number, ChecksWaitRow>>;
   /**
-   * The repository's PRs whose newest run was turned away because their author had no personal
-   * credential stored (`credentials_required`), by number: that run, its head, the author's
-   * user ID as recorded, and when. Optional: without it, none is queued again.
+   * Of the repository's PRs `numbers`, those waiting on their author's personal credentials, by
+   * number: the run turned away, its head, the author's user ID as recorded, and when. A PR's
+   * review waits (`review`) when its newest run that decides it was turned away
+   * (`credentials_required`); only its replies wait (`replies`) when its newest run is one for
+   * replies or `explain` the gate turned away (`conversation_credentials`). Optional: without
+   * it, none is queued again.
    */
-  waitingOnCredentials?(repo: string): Promise<Map<number, CredentialsWaitRow>>;
+  waitingOnCredentials?(
+    repo: string,
+    numbers: readonly number[],
+  ): Promise<Map<number, CredentialsWaitRow>>;
 }
 
 /** A PR turned away for its author's credentials (the access gate). */
@@ -159,6 +165,8 @@ export interface CredentialsWaitRow {
   /** The author's numeric GitHub user ID; undefined for a PR recorded before it was kept. */
   authorId: number | undefined;
   since: Date;
+  /** What waits: a review of the head, or only replies and explains (see `waitingOnCredentials`). */
+  waitsFor: "review" | "replies";
 }
 
 /** The most authors whose credentials one reconcile looks up, across installations. */
@@ -362,7 +370,10 @@ async function reconcileRepo(
   const credentials =
     deps.credentials === undefined
       ? new Map<number, CredentialsWaitRow>()
-      : ((await deps.store.waitingOnCredentials?.(repo)) ?? new Map<number, CredentialsWaitRow>());
+      : ((await deps.store.waitingOnCredentials?.(
+          repo,
+          pulls.map((pull) => pull.number),
+        )) ?? new Map<number, CredentialsWaitRow>());
   // One config read per base commit: most of a repository's PRs share one.
   const configs = new Map<string, Promise<readonly string[]>>();
   const statusLabels = (baseSha: string) => {
@@ -411,6 +422,8 @@ interface CredentialsCandidate {
   context: RepoContext;
   pull: OpenPull;
   wait: CredentialsWaitRow & { authorId: number };
+  /** Only its replies or explains wait: a run for them is queued, not a review. */
+  requested?: "replies" | "explain";
 }
 
 async function reconcilePull(
@@ -454,7 +467,8 @@ async function reconcilePull(
       // waiting for its repo's review label, which the PR now carries (a missed `labeled`
       // webhook).
       if (
-        credentialsWait?.headSha === pull.headSha &&
+        credentialsWait?.waitsFor === "review" &&
+        credentialsWait.headSha === pull.headSha &&
         credentialsWait.authorId !== undefined &&
         deps.credentials !== undefined
       ) {
@@ -484,7 +498,21 @@ async function reconcilePull(
   }
   // A reply a run never judged (one was running when it came in, say): ask for a run again.
   const waiting = await deps.store.pendingReply?.(record.id);
-  if (waiting !== undefined) {
+  if (waiting !== undefined && credentialsWait !== undefined && deps.credentials !== undefined) {
+    // The PR's newest run was turned away for its author's credentials: a run for the replies
+    // now would be turned away too, every reconcile. They're answered once the author stores
+    // one: by the review queued then, or, when only the replies wait, a run for them.
+    const requested =
+      waiting.kind === "explain" || waiting.kind === "explain_pr" ? "explain" : "replies";
+    if (credentialsWait.waitsFor === "replies" && credentialsWait.authorId !== undefined) {
+      context.waiting.push({
+        context,
+        pull,
+        wait: { ...credentialsWait, authorId: credentialsWait.authorId },
+        requested,
+      });
+    }
+  } else if (waiting !== undefined) {
     const requested =
       waiting.kind === "explain" || waiting.kind === "explain_pr" ? "explain" : "replies";
     const deliveryId = reconcileDeliveryId(
@@ -642,21 +670,24 @@ async function queueCredentialsAdded(
         });
       }
     }
-    for (const { context, pull, wait } of pulls) {
+    for (const { context, pull, wait, requested } of pulls) {
       if (stored.length === 0) {
         counts.unreviewed += 1;
         continue;
       }
       const { repo } = context;
       const deliveryId = reconcileDeliveryId(
-        `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:credentials:${wait.runId}`,
+        `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:credentials:${wait.runId}${
+          requested === undefined ? "" : `:${requested}`
+        }`,
       );
       try {
         await deps.queue.send(
           {
             ...jobBase(context, pull),
             kind: "pr_updated",
-            credentialsAdded: true,
+            // Only replies or explains waited: a run for them, gated as any. Else a review.
+            ...(requested === undefined ? { credentialsAdded: true as const } : { requested }),
             deliveryId,
             actor: pull.author,
           },
@@ -677,6 +708,7 @@ async function queueCredentialsAdded(
         prNumber: pull.number,
         headSha: pull.headSha,
         runId: wait.runId,
+        ...(requested === undefined ? {} : { requested }),
       });
     }
   }

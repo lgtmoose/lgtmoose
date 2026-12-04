@@ -74,8 +74,23 @@ describe("waiting on credentials", () => {
     await turnedAway("Acme/App", 5, X, "2026-11-14T09:30:00Z", "conversation_credentials");
     await turnedAway("Acme/App", 5, X, "2026-11-14T12:00:00Z");
     await turnedAway("Acme/App", 5, X, "2026-11-14T13:00:00Z", "conversation_credentials");
-    // #6 was reviewed (a run that didn't wait); a reply then turned away doesn't make it wait.
-    await turnedAway("Acme/App", 6, X, "2026-11-14T10:00:00Z", "not_a_trigger");
+    // A superseded run and a label that isn't a trigger decide nothing either: still since 09:00.
+    const stale = await runs.startRun({
+      installationId: 5,
+      repo: "Acme/App",
+      number: 5,
+      author: "dev5",
+      authorId: 1005,
+      headSha: Y,
+      baseSha: "b".repeat(40),
+      executionArn: "arn:waiting-stale",
+      eventAt: new Date("2026-11-14T10:00:00Z"),
+    });
+    await runs.supersedeRun(stale.runId);
+    await turnedAway("Acme/App", 5, X, "2026-11-14T11:00:00Z", "not_a_trigger");
+    // #6 waits for a trigger (a run that didn't wait on credentials); a reply then turned away
+    // doesn't make it wait.
+    await turnedAway("Acme/App", 6, X, "2026-11-14T10:00:00Z", "trigger");
     await turnedAway("Acme/App", 6, X, "2026-11-14T11:00:00Z", "conversation_credentials");
     // #3 waits, but it's closed.
     await turnedAway("Acme/App", 3, X, "2026-11-14T10:00:00Z");
