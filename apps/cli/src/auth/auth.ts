@@ -1465,6 +1465,12 @@ async function authList(deps: AuthDeps): Promise<string> {
   const lines = [`Providers in lgtmoose.config.ts (${config.region}):`];
   for (const provider of config.providers) {
     const head = `  ${provider.id.padEnd(width)}  ${provider.harness}/${provider.auth}`;
+    if (provider.credentials === "personal") {
+      lines.push(
+        `${head}  personal: each person stores their own (${CLI} auth ${provider.harness} --mine)`,
+      );
+      continue;
+    }
     if (!providerNeedsSecret(provider)) {
       lines.push(`${head}  no secret needed: uses the task's IAM role`);
       continue;
@@ -1484,7 +1490,7 @@ async function authList(deps: AuthDeps): Promise<string> {
       lines.push(`${head}  stored${date(secret.lastChanged)}`);
     }
   }
-  const configured = new Set(config.providers.map((p) => SECRET_NAMES.provider(p.id)));
+  const configured = new Set(sharedProviders(config).map((p) => SECRET_NAMES.provider(p.id)));
   const orphans = stored.filter((secret) => !configured.has(secret.name));
   if (orphans.length > 0) {
     lines.push("", "Stored, but no provider in lgtmoose.config.ts uses them:");
@@ -1501,7 +1507,7 @@ async function authRemove(flags: Flags, deps: AuthDeps): Promise<string> {
   const id = flags.positionals[1] ?? "";
   const config = await loadConfig(deps);
   const name = SECRET_NAMES.provider(id);
-  const inUse = config.providers.some((p) => p.id === id && providerNeedsSecret(p));
+  const inUse = sharedProviders(config).some((p) => p.id === id && providerNeedsSecret(p));
   if (inUse) {
     deps.out(
       `Provider "${id}" is still in lgtmoose.config.ts. Its reviews fail until you store a new ` +
