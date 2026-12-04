@@ -641,8 +641,9 @@ export function secretsManagerPersonStore(
         // a restored secret goes back up for deletion: it holds no token (the tombstone), or,
         // removed before tombstones, possibly the old one. An existing one gets its method back.
         // Time is kept back for `undoRestore`, or for putting the method back.
-        const reserve =
-          outcome === "restored" ? UNDO_CALLS : retag && previousAuth !== undefined ? 1 : 0;
+        let reserve = 0;
+        if (outcome === "restored") reserve = UNDO_CALLS;
+        else if (retag && previousAuth !== undefined) reserve = 1;
         const landed = await versionLanded(sender, name, versionId, sleep, deadline, call, reserve);
         if (landed !== true) {
           if (outcome === "restored") await undoRestore(sender, name, error);
