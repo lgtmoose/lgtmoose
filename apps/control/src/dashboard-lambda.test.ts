@@ -79,7 +79,7 @@ describe("the handler's deadline", () => {
   it("takes the invocation's remaining time before a slow cold setup, not after it", async () => {
     const seen: (number | undefined)[] = [];
     const credentials: PersonCredentialStore = {
-      async store(_userId, _login, _token, options) {
+      async store(_userId, _login, _credential, _token, options) {
         seen.push(options?.deadline);
         return { outcome: "created" };
       },

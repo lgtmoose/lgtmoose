@@ -15,6 +15,14 @@ export {
 } from "./budgets.js";
 export { ConfigError, type ConfigIssue } from "./errors.js";
 export {
+  PERSONAL_PROVIDERS_ENV,
+  chainConfigEnv,
+  personalChainOf,
+  personalConcurrency,
+  readChainConfig,
+  type ChainConfig,
+} from "./personal-env.js";
+export {
   COOLDOWN_REASONS,
   DEFAULT_COOLDOWN_MS,
   isCooldownReason,

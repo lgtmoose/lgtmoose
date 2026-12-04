@@ -480,6 +480,14 @@ describe("personal providers", () => {
     expect(
       issuesOf({ ...base, providers: [{ ...claude, auth: ["oauth-token", "access-token"] }] }),
     ).toEqual([expect.objectContaining({ path: "providers[0].auth" })]);
+    expect(
+      issuesOf({
+        ...base,
+        providers: [
+          { id: "grok", harness: "grok-build", credentials: "personal", auth: "service-account" },
+        ],
+      }),
+    ).toEqual([expect.objectContaining({ path: "providers[0].auth" })]);
   });
 
   it("caps a personal provider's concurrency per person", () => {

@@ -23,8 +23,10 @@ import {
   PersonStoreNoTimeError,
   PersonTokenStateUnknownError,
   secretsManagerPersonStore,
+  type PersonCredential,
   type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
+import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
 
 const ORIGIN = "https://d123.cloudfront.net";
 const NOW = new Date("2026-12-01T10:00:00Z");
@@ -150,7 +152,7 @@ function fakeCredentials(): PersonCredentialStore & {
     calls,
     fail: undefined as Error | undefined,
     describeFails: false,
-    async store(userId: number, login: string, token: string) {
+    async store(userId: number, login: string, _credential: PersonCredential, token: string) {
       calls.push(`store:${userId}:${login}`);
       if (self.fail !== undefined) throw self.fail;
       const outcome = tokens.has(userId) ? ("updated" as const) : ("created" as const);
@@ -158,13 +160,13 @@ function fakeCredentials(): PersonCredentialStore & {
       tokens.set(userId, { login, token, storedAt: new Date() });
       return { outcome };
     },
-    async remove(userId: number) {
+    async remove(userId: number, _providerId: string) {
       calls.push(`remove:${userId}`);
       if (self.fail !== undefined) throw self.fail;
       if (!tokens.delete(userId)) return { status: "missing" as const };
       return { status: "removed" as const, deletionDate: new Date(NOW.getTime() + 7 * DAY) };
     },
-    async describe(userId: number) {
+    async describe(userId: number, _providerId: string) {
       calls.push(`describe:${userId}`);
       if (self.describeFails) throw new Error("ThrottlingException");
       const entry = tokens.get(userId);
@@ -514,7 +516,9 @@ describe("the Contributors page (NIC-1231)", () => {
       request("owner", "GET", "/api/contributors"),
     );
     // The fake's `describe` returns the value too; only what the page needs is passed on.
-    expect((await credentials.describe(ALICE)) as unknown).toHaveProperty("value", TOKEN);
+    expect(
+      (await credentials.describe(ALICE, LEGACY_PERSONAL_PROVIDER_ID)) as unknown,
+    ).toHaveProperty("value", TOKEN);
     expect(response.body).not.toContain(TOKEN);
     expect(response.body).not.toContain("bob-token");
     expect(response.body).toContain("Warning:");
@@ -631,13 +635,13 @@ describe("the token form (NIC-1231)", () => {
     const seen: unknown[] = [];
     const watching: PersonCredentialStore = {
       ...credentials,
-      store: (userId, login, token, options) => {
+      store: (userId, login, credential, token, options) => {
         seen.push(options);
-        return credentials.store(userId, login, token);
+        return credentials.store(userId, login, credential, token);
       },
-      remove: (userId, options) => {
+      remove: (userId, providerId, options) => {
         seen.push(options);
-        return credentials.remove(userId);
+        return credentials.remove(userId, providerId);
       },
     };
     const { deps } = setup({ credentials: watching });
@@ -719,8 +723,8 @@ describe("the token form (NIC-1231)", () => {
     const credentials = fakeCredentials();
     const untagged: PersonCredentialStore = {
       ...credentials,
-      store: async (userId, login, token) => ({
-        ...(await credentials.store(userId, login, token)),
+      store: async (userId, login, credential, token) => ({
+        ...(await credentials.store(userId, login, credential, token)),
         tagged: false as const,
       }),
     };
@@ -883,7 +887,7 @@ describe("the token form (NIC-1231)", () => {
     expect(sent[0]).toMatchObject({
       command: "CreateSecretCommand",
       input: {
-        Name: "lgtmoose/person/909",
+        Name: `lgtmoose/person/909/${LEGACY_PERSONAL_PROVIDER_ID}`,
         Tags: expect.arrayContaining([{ Key: "lgtmoose:login", Value: "jdoe_acme" }]),
       },
     });
@@ -911,9 +915,9 @@ describe("a slow store (NIC-1231)", () => {
     // The store takes 15 s (a restore, then retries); the lookup after it never answers.
     const slow: PersonCredentialStore = {
       ...credentials,
-      async store(userId, login, token) {
+      async store(userId, login, credential, token) {
         await new Promise((resolve) => setTimeout(resolve, 15_000));
-        return credentials.store(userId, login, token);
+        return credentials.store(userId, login, credential, token);
       },
       describe: () => new Promise(() => undefined),
     };
@@ -943,13 +947,13 @@ describe("a slow store (NIC-1231)", () => {
     let looked = 0;
     const slow: PersonCredentialStore = {
       ...credentials,
-      async store(userId, login, token) {
+      async store(userId, login, credential, token) {
         await new Promise((resolve) => setTimeout(resolve, REQUEST_BUDGET_MS - REQUEST_MARGIN_MS));
-        return credentials.store(userId, login, token);
+        return credentials.store(userId, login, credential, token);
       },
-      async describe(userId) {
+      async describe(userId, providerId) {
         looked += 1;
-        return credentials.describe(userId);
+        return credentials.describe(userId, providerId);
       },
     };
     const { deps } = setup({ credentials: slow });
@@ -1109,8 +1113,8 @@ describe("describing many tokens (NIC-1231)", () => {
     // Bob's describe hangs (a throttled Secrets Manager); the others answer at once.
     const slow: PersonCredentialStore = {
       ...credentials,
-      describe: (userId) =>
-        userId === BOB ? new Promise(() => undefined) : credentials.describe(userId),
+      describe: (userId, providerId) =>
+        userId === BOB ? new Promise(() => undefined) : credentials.describe(userId, providerId),
     };
     const { deps, logs } = setup({ credentials: slow, describeBudgetMs: 50 });
     const started = Date.now();

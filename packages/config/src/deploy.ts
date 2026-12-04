@@ -19,8 +19,8 @@ export type AuthMethod = (typeof HARNESS_AUTH)[Harness][number];
  */
 export const GITHUB_LOGIN = /^(?!-)(?!.*--)(?!.*-$)[A-Za-z0-9-]{1,39}$/;
 
-const HARNESSES = Object.keys(HARNESS_AUTH) as [Harness, ...Harness[]];
-const AUTH_METHODS = [...new Set(Object.values(HARNESS_AUTH).flat())] as [
+export const HARNESSES = Object.keys(HARNESS_AUTH) as [Harness, ...Harness[]];
+export const AUTH_METHODS = [...new Set(Object.values(HARNESS_AUTH).flat())] as [
   AuthMethod,
   ...AuthMethod[],
 ];
@@ -96,8 +96,11 @@ export const MAX_CREDENTIAL_CONCURRENCY = 64;
 export const CREDENTIAL_SCOPES = ["shared", "personal"] as const;
 export type CredentialScope = (typeof CREDENTIAL_SCOPES)[number];
 
-/** Auth methods that are the deployment's own account, so never a person's credential. */
-export const SHARED_ONLY_AUTH: readonly AuthMethod[] = ["bedrock", "vertex"];
+/**
+ * Auth methods that are the deployment's own account, so never a person's credential: Bedrock,
+ * Vertex, and a Grok Build service account (a team's key for automation).
+ */
+export const SHARED_ONLY_AUTH: readonly AuthMethod[] = ["bedrock", "vertex", "service-account"];
 
 /** The most sandbox tasks one person's credential for one provider may run at once. */
 export const MAX_PERSONAL_CONCURRENCY = 4;

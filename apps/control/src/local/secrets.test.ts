@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SECRET_NAMES } from "@lgtmoose/config";
+import { LEGACY_PERSONAL_PROVIDER_ID, SECRET_NAMES } from "@lgtmoose/config";
 import { secretsDirPersonStore } from "@lgtmoose/person-credentials";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { fileCredentialSecrets } from "./secrets.js";
@@ -22,10 +22,16 @@ afterAll(async () => {
 describe("the compose secrets directory with a person subdirectory (NIC-1230)", () => {
   it("reads people's tokens from the subdirectory `auth claude --mine --secrets-dir` writes, everything else from the root", async () => {
     // What `lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person` writes.
-    await secretsDirPersonStore(join(root, "person")).store(42, "octocat", TOKEN);
+    await secretsDirPersonStore(join(root, "person")).store(
+      42,
+      "octocat",
+      { providerId: LEGACY_PERSONAL_PROVIDER_ID, harness: "claude-code", auth: "oauth-token" },
+      TOKEN,
+    );
     const secrets = fileCredentialSecrets(root, { personDir: join(root, "person") });
-    expect(await secrets.read(SECRET_NAMES.person(42))).toBe(TOKEN);
-    expect((await secrets.describe(SECRET_NAMES.person(42))).exists).toBe(true);
+    const name = SECRET_NAMES.personProvider(42, LEGACY_PERSONAL_PROVIDER_ID);
+    expect(await secrets.read(name)).toBe(TOKEN);
+    expect((await secrets.describe(name)).exists).toBe(true);
     expect(await secrets.read(SECRET_NAMES.provider("claude"))).toBe("provider-value");
   });
 
