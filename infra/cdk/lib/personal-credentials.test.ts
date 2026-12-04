@@ -1,5 +1,11 @@
 import { Template } from "aws-cdk-lib/assertions";
-import { PERSON_SECRET_PREFIX, parseDeployConfig, type DeployConfigInput } from "@lgtmoose/config";
+import {
+  DEFAULT_COOLDOWN_MS,
+  PERSON_LIMITED_ROUNDS,
+  PERSON_SECRET_PREFIX,
+  parseDeployConfig,
+  type DeployConfigInput,
+} from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX } from "@lgtmoose/pipeline";
@@ -210,7 +216,7 @@ describe("personal Claude tokens on", () => {
         later: [],
         "person.$": "$.item.person",
         "round.$": "$.personRound.n",
-        rounds: 12,
+        rounds: PERSON_LIMITED_ROUNDS,
       },
     });
     // A failed task gives the lease back too.
@@ -551,10 +557,15 @@ describe("personal providers (NIC-1230)", () => {
     });
     expect(items["Has-Person-codex?"]).toMatchObject({ Default: "Listed-Person-claude" });
     expect(items.CheckOutcome?.Parameters).toMatchObject({ providerId: "bedrock", position: 2 });
-    // A ChatGPT sign-in hands its refresh back; an OAuth token has none.
+    // A ChatGPT sign-in hands its refresh back, under its own provider's key (not the shared
+    // one a shared provider's release reads); an OAuth token has none.
     const presign = (id: string) =>
       items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Presign-Person-${id}`]?.Parameters;
-    expect(presign("codex")).toMatchObject({ handoff: true, credentialRefresh: true });
+    expect(presign("codex")).toMatchObject({
+      handoff: true,
+      credentialRefresh: true,
+      providerId: "codex",
+    });
     expect(presign("claude")).not.toHaveProperty("credentialRefresh");
   });
 
@@ -599,7 +610,7 @@ describe("personal providers (NIC-1230)", () => {
             { Variable: "$.personLimited.limited", BooleanEquals: true },
             // Not when one fell back for another reason: it won't do better after a wait.
             { Variable: "$.personOther.fellBack", BooleanEquals: false },
-            { Variable: "$.personRound.n", NumericLessThan: 11 },
+            { Variable: "$.personRound.n", NumericLessThan: PERSON_LIMITED_ROUNDS - 1 },
           ],
           Next: "PersonalWait",
         },
@@ -639,7 +650,9 @@ describe("personal providers (NIC-1230)", () => {
     expect(nextOf(items["PersonalWait?"], round(true))).toBe("PersonalFailed");
     expect(items.PersonalFailed).toMatchObject({ Type: "Pass", End: true });
     // The rounds spent with only limits: waiting on the author.
-    expect(nextOf(items["PersonalWait?"], round(false, true, 11))).toBe("PersonalExhausted");
+    expect(nextOf(items["PersonalWait?"], round(false, true, PERSON_LIMITED_ROUNDS - 1))).toBe(
+      "PersonalExhausted",
+    );
     // A batch that doesn't wait (`whenLimited: "shared"`): the shared chain.
     expect(nextOf(items["PersonalWait?"], round(true, false))).toBe("Attempt");
     // Every lease step failed (the broker's Lambda), nothing limited, busy, unusable or not
@@ -658,6 +671,9 @@ describe("personal providers (NIC-1230)", () => {
     // Not waiting on the author: the shared chain, as before.
     expect(nextOf(items["PersonalWait?"], leaseFailed(false, false, false))).toBe("Attempt");
     expect(items.PersonalWait).toMatchObject({ Seconds: 300, Next: "PersonalWaited" });
+    // The rounds' waits outlast the longest cooldown for a limit (a used-up plan's hour), so a
+    // credential still cooling when the batch first waits gets a try once it's over.
+    expect((PERSON_LIMITED_ROUNDS - 1) * 300_000).toBeGreaterThan(DEFAULT_COOLDOWN_MS.plan_limit);
     expect(items.PersonalWaited?.Next).toBe("PersonalRound");
   });
 

@@ -342,6 +342,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       waitMs?: number;
       /** The broker's lease step fails for these personal providers (its store, say). */
       leaseFails?: readonly string[];
+      refresh?: boolean;
     } = {},
   ) {
     const logs: string[] = [];
@@ -420,6 +421,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
             auth: "oauth-token",
             model: "sonnet",
             fastModel: "haiku",
+            ...(options.refresh === true ? { refresh: true } : {}),
           },
           ...(options.second === true
             ? [
@@ -521,6 +523,28 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(t.audit.some((line) => line.startsWith("personal credential lease taken"))).toBe(true);
     expect(t.audit.join("\n")).not.toContain(TOKEN);
     expect(await t.store.getText(keys.batchAttempt(0, 0))).toContain('"outcome":"reviewed"');
+  });
+
+  it("takes a person's refresh under their provider's own key, never the shared one", async () => {
+    const personKey = keys.batchPersonCredential(0, "claude-personal");
+    const t = await personSetup(
+      true,
+      () => ({
+        [name(keys.batchOutput(0))]: output({ findings: [] }),
+        [name(personKey)]: "handed back",
+        // The shared providers' key: not one this attempt may write.
+        [name(keys.batchCredential(0))]: "tampered",
+      }),
+      { refresh: true },
+    );
+    await t.run();
+    const urls = JSON.parse((await t.store.getText(keys.batchUrls(0))) ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    expect(urls.credential).toBe(`${LOCAL_BATCH_ORIGIN}/${name(personKey)}`);
+    expect(await t.store.getText(personKey)).toBe("handed back");
+    expect(await t.store.getText(keys.batchCredential(0))).toBeUndefined();
   });
 
   it("falls back to the providers after a plan limit, and when the author stored no token", async () => {

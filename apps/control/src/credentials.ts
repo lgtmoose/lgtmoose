@@ -602,12 +602,18 @@ async function storeRefresh(
   lease: Lease,
   /** Flags a problem: the provider's `CredentialProblem`, or the person's. */
   flag: (reason: string) => void = (reason) => deps.problem(providerId, 1, reason),
-  extra: Record<string, unknown> = {},
+  /** A PR author's own credential: their refresh is under their provider's own key. */
+  userId?: number,
 ): Promise<string | undefined> {
-  const key = runKeys(lease.runId).batchCredential(lease.index);
+  const key = refreshKey(lease.runId, lease.index, providerId, userId);
   const object = await deps.store.getTagged(key);
   if (object === undefined) return undefined;
-  const fields = { providerId, ...extra, runId: lease.runId, index: lease.index };
+  const fields = {
+    providerId,
+    ...(userId === undefined ? {} : { userId }),
+    runId: lease.runId,
+    index: lease.index,
+  };
   const drop = () => deps.store.deleteIfMatch(key, object.etag);
   const refreshed = object.text;
   const signIn =
@@ -657,18 +663,35 @@ async function storeRefresh(
   return versionId;
 }
 
+/**
+ * Where a batch's task hands a refreshed `auth.json` back: a person's under their provider
+ * (`batchPersonCredential`), so a shared provider's release on the same batch never reads it.
+ */
+function refreshKey(runId: string, index: number, providerId: string, userId?: number): string {
+  const keys = runKeys(runId);
+  return userId === undefined
+    ? keys.batchCredential(index)
+    : keys.batchPersonCredential(index, providerId);
+}
+
 async function dropRefresh(
   deps: BrokerDeps,
   runId: string,
   index: number,
   providerId: string,
   reason: string,
+  userId?: number,
 ): Promise<void> {
-  const key = runKeys(runId).batchCredential(index);
+  const key = refreshKey(runId, index, providerId, userId);
   const object = await deps.store.getTagged(key);
   if (object === undefined) return;
   await deps.store.deleteIfMatch(key, object.etag);
-  deps.audit(`refreshed credential not stored: ${reason}`, { providerId, runId, index });
+  deps.audit(`refreshed credential not stored: ${reason}`, {
+    providerId,
+    ...(userId === undefined ? {} : { userId }),
+    runId,
+    index,
+  });
 }
 
 /** `claude setup-token` tokens last a year; this long after storing one, it's flagged. */
@@ -958,7 +981,7 @@ export async function acquirePersonLease(
           { secretId },
           held,
           (reason) => personal.problem(userId, providerId, reason),
-          { userId },
+          userId,
         ),
       );
     },
@@ -1114,7 +1137,7 @@ export async function releasePersonLease(
         { secretId },
         held,
         (reason) => personal.problem(userId, providerId, reason),
-        { userId },
+        userId,
       );
     } catch (error) {
       // Thrown, as `releaseLease` does: the release step's retries store it while the batch
@@ -1130,7 +1153,14 @@ export async function releasePersonLease(
       throw error;
     }
   } else if (!ours) {
-    await dropRefresh(deps, runId, index, providerId, "the batch no longer holds its lease");
+    await dropRefresh(
+      deps,
+      runId,
+      index,
+      providerId,
+      "the batch no longer holds its lease",
+      userId,
+    );
   }
   const versionId = ours ? held.versionId : undefined;
   // Judged first as if something followed, for its reason; then by what does.

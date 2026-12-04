@@ -23,7 +23,7 @@ The gate runs after the review's trigger: a pull request that waits for a trigge
 
 ### When their credentials are limited
 
-With `whenLimited: "next-personal"` or `"wait"`, a batch runs on its author's credentials or not at all. It waits only for credentials that hit a rate or plan limit, or whose slots were all busy: when every one it tried was, the batch waits 5 minutes and tries them again, up to 12 rounds (about an hour). It doesn't wait for one that was refused, or that is cooling down after a refusal: waiting won't fix a revoked key.
+With `whenLimited: "next-personal"` or `"wait"`, a batch runs on its author's credentials or not at all. It waits only for credentials that hit a rate or plan limit, or whose slots were all busy: when every one it tried was, the batch waits 5 minutes and tries them again, up to 14 rounds (a little over an hour, past the hour a used-up plan's credential sits out, so it gets a try once that's over). It doesn't wait for one that was refused, or that is cooling down after a refusal: waiting won't fix a revoked key.
 
 A batch ends unreviewed, waiting on its author, when none of their credentials came free in time, or none could be used now (not stored, cooling down after a refusal, or unreadable). The review is posted incomplete, its summary says how many batches are "waiting on the author's own credentials", and its check run is titled "Waiting on the author's credentials". The files those batches had are reviewed on the next run, after a push or a `review` command.
 

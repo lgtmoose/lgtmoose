@@ -28,6 +28,8 @@ export {
 export {
   COOLDOWN_REASONS,
   DEFAULT_COOLDOWN_MS,
+  PERSON_LIMITED_ROUNDS,
+  PERSON_LIMITED_WAIT_MS,
   isCooldownReason,
   type CooldownReason,
 } from "./cooldowns.js";

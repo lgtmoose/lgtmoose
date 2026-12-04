@@ -42,6 +42,10 @@ describe("the personal providers' environment variable", () => {
     });
     expect(readChainConfig(undefined)).toBeUndefined();
     expect(() => readChainConfig('{"providers": 1}')).toThrow("LGTMOOSE_PERSONAL_PROVIDERS");
+    // Text that isn't JSON gets the same error, naming the variable, not a bare SyntaxError.
+    expect(() => readChainConfig("{providers")).toThrow(
+      "LGTMOOSE_PERSONAL_PROVIDERS isn't valid: it isn't JSON",
+    );
   });
 
   it("keeps the deprecated personal Claude token's chain: its provider, then the shared ones", () => {

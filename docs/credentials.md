@@ -114,7 +114,7 @@ The broker controls how review runs use the stored credentials. It runs as two L
   { id: "claude", harness: "claude-code", auth: "oauth-token", concurrency: 1 }
   ```
 
-- **Refreshed tokens.** Codex refreshes a ChatGPT sign-in's tokens during a run, and the refresh retires the old refresh token. That is why a sign-in has one slot. The sandbox hands the new `auth.json` to a presigned URL for its batch. When the batch gives its lease back, the broker stores the new `auth.json` as a new version of the secret, but only if all of these hold:
+- **Refreshed tokens.** Codex refreshes a ChatGPT sign-in's tokens during a run, and the refresh retires the old refresh token. That is why a sign-in has one slot. The sandbox hands the new `auth.json` to a presigned URL for its batch. A PR author's own sign-in gets its own URL for each personal provider, so a shared provider's release on the same batch never reads it. When the batch gives its lease back, the broker stores the new `auth.json` as a new version of the secret, but only if all of these hold:
   - the batch still holds its lease;
   - the secret hasn't changed since the task started, so a newer `lgtmoose auth codex` isn't overwritten;
   - the new file is an `auth.json`, and it and the stored one have the same non-empty `tokens.account_id`.

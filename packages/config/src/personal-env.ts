@@ -85,7 +85,13 @@ export function chainConfigEnv(config: ChainConfig): string {
 /** `PERSONAL_PROVIDERS_ENV`'s value, or undefined when it's unset (no personal provider). */
 export function readChainConfig(value: string | undefined): ChainConfig | undefined {
   if (value === undefined || value.trim() === "") return undefined;
-  const parsed = chainConfigSchema.safeParse(JSON.parse(value));
+  let json: unknown;
+  try {
+    json = JSON.parse(value);
+  } catch {
+    throw new Error(`${PERSONAL_PROVIDERS_ENV} isn't valid: it isn't JSON`);
+  }
+  const parsed = chainConfigSchema.safeParse(json);
   if (!parsed.success) {
     throw new Error(`${PERSONAL_PROVIDERS_ENV} isn't valid: ${parsed.error.issues[0]?.message}`);
   }

@@ -951,6 +951,49 @@ describe("removing leaves a tombstone, so a restore never brings a token back", 
   });
 });
 
+describe("tags the dashboard's role may write", () => {
+  it("sends the kind tag with every tag a changed-method store writes, putting one back too", async () => {
+    // The dashboard's role tags a person's secret only with this tag in the request
+    // (dashboard-stack.ts: `aws:RequestTag/lgtmoose:kind` = "person-credential").
+    const KIND = { Key: "lgtmoose:kind", Value: "person-credential" };
+    const API_KEY = { providerId: "claude", harness: "claude-code", auth: "api-key" } as const;
+    const KEY = "sk-ant-api03-PERSONAL-KEY-abcdefghijklmnopqrstuvwxyz";
+    const sm = modelSecretsManager();
+    await secretsManagerPersonStore(sm.client, { warn: () => undefined }).store(
+      42,
+      "dev",
+      CLAUDE,
+      TOKEN,
+    );
+    const tags: { Key: string; Value: string }[][] = [];
+    let refuseUpdate = false;
+    const recording = secretsManagerPersonStore(
+      {
+        send: (command) => {
+          const name = command.constructor.name;
+          if (name === "TagResourceCommand") {
+            tags.push((command.input as { Tags: { Key: string; Value: string }[] }).Tags);
+          }
+          if (name === "UpdateSecretCommand" && refuseUpdate) {
+            return Promise.reject(named("ValidationException"));
+          }
+          return sm.client.send(command);
+        },
+      },
+      { warn: () => undefined, sleep: async () => undefined },
+    );
+    // The method changes: tagged before the value, then the rest.
+    await recording.store(42, "dev", API_KEY, KEY);
+    expect(tags[0]).toEqual([KIND, { Key: "lgtmoose:auth", Value: "api-key" }]);
+    // It changes back, and the value is refused: the old method is put back.
+    refuseUpdate = true;
+    await expect(recording.store(42, "dev", CLAUDE, TOKEN)).rejects.toThrow();
+    expect(tags.at(-1)).toEqual([KIND, { Key: "lgtmoose:auth", Value: "api-key" }]);
+    expect(tags.length).toBeGreaterThanOrEqual(4);
+    for (const call of tags) expect(call).toContainEqual(KIND);
+  });
+});
+
 describe("a restore that times out everywhere, against its deadline", () => {
   beforeEach(() => {
     vi.useFakeTimers();
