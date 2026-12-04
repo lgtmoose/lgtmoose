@@ -52,6 +52,38 @@ function synth(extra: Partial<DeployConfigInput> = {}) {
   return { stacks, template, resources, States, roleStatements, proxy: stacks.proxy };
 }
 
+/**
+ * A Choice state as Step Functions runs it: the first rule that holds, else the default. A
+ * BooleanEquals on a path that isn't there fails the execution (States.Runtime), so it throws.
+ */
+type Rule = Record<string, unknown> & { Next?: string };
+const read = (input: Record<string, unknown>, path: string) =>
+  path
+    .replace(/^\$\./, "")
+    .split(".")
+    .reduce<unknown>(
+      (at, key) =>
+        at !== null && typeof at === "object" ? (at as Record<string, unknown>)[key] : undefined,
+      input,
+    );
+const holds = (rule: Rule, input: Record<string, unknown>): boolean => {
+  if (Array.isArray(rule.And)) return (rule.And as Rule[]).every((r) => holds(r, input));
+  const value = read(input, rule.Variable as string);
+  if ("IsPresent" in rule) return (value !== undefined) === rule.IsPresent;
+  if ("BooleanEquals" in rule) {
+    if (value === undefined) throw new Error(`States.Runtime: ${String(rule.Variable)}`);
+    return value === rule.BooleanEquals;
+  }
+  if ("NumericLessThan" in rule) {
+    if (value === undefined) throw new Error(`States.Runtime: ${String(rule.Variable)}`);
+    return Number(value) < Number(rule.NumericLessThan);
+  }
+  throw new Error(`unhandled rule ${JSON.stringify(rule)}`);
+};
+function nextOf(choice: State | undefined, input: Record<string, unknown>): string | undefined {
+  return ((choice?.Choices ?? []) as Rule[]).find((r) => holds(r, input))?.Next ?? choice?.Default;
+}
+
 const actions = (list: Statement[]) =>
   list.flatMap((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]));
 
@@ -199,6 +231,9 @@ describe("personal Claude tokens on", () => {
     expect(items["FallBack-Person-claude-personal?"]).toMatchObject({
       Choices: [
         { Next: "MarkLimited-Person-claude-personal" },
+        // `whenLimited: "wait"`: the credential that was used goes to the wait choice, which
+        // ends a batch that waits on its author (`PersonalExhausted`), never the chain.
+        { Next: "PersonalWait?" },
         { Variable: "$.personal.fallback", BooleanEquals: true, Next: "PersonalWait?" },
       ],
       Default: "BatchDone-Person-claude-personal",
@@ -214,8 +249,12 @@ describe("personal Claude tokens on", () => {
       items["Attempt-Person-claude-personal"]?.Catch?.map((c) => [c.ErrorEquals, c.Next]),
     ).toEqual([
       [["Lgtmoose.CredentialBusy"], "Busy-Person-claude-personal"],
-      [["States.ALL"], "PersonalWait?"],
+      [["States.ALL"], "Failed-Person-claude-personal?"],
     ]);
+    expect(items["Failed-Person-claude-personal?"]).toMatchObject({
+      Choices: [{ Next: "PersonalWait?" }],
+      Default: "PersonalWait?",
+    });
     expect(items["Busy-Person-claude-personal"]?.Next).toBe("MarkLimited-Person-claude-personal");
     expect(items["MarkLimited-Person-claude-personal"]?.Next).toBe("Stay-Person-claude-personal?");
     expect(items["Stay-Person-claude-personal?"]).toMatchObject({
@@ -418,28 +457,6 @@ describe("personal providers (NIC-1230)", () => {
   it("goes on, not fails, when the broker's lease step says none was used", () => {
     // Step Functions fails the execution when a Choice compares a path that isn't there, so
     // each rule that reads `limited` must check it's present first.
-    type Rule = Record<string, unknown> & { Next?: string };
-    const read = (input: Record<string, unknown>, path: string) =>
-      path
-        .replace(/^\$\./, "")
-        .split(".")
-        .reduce<unknown>(
-          (at, key) =>
-            at !== null && typeof at === "object"
-              ? (at as Record<string, unknown>)[key]
-              : undefined,
-          input,
-        );
-    const holds = (rule: Rule, input: Record<string, unknown>): boolean => {
-      if (Array.isArray(rule.And)) return (rule.And as Rule[]).every((r) => holds(r, input));
-      const value = read(input, rule.Variable as string);
-      if ("IsPresent" in rule) return (value !== undefined) === rule.IsPresent;
-      if ("BooleanEquals" in rule) {
-        if (value === undefined) throw new Error(`States.Runtime: ${String(rule.Variable)}`);
-        return value === rule.BooleanEquals;
-      }
-      throw new Error(`unhandled rule ${JSON.stringify(rule)}`);
-    };
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     for (const id of ["codex", "claude"]) {
       const choice = items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Token-Person-${id}?`];
@@ -449,7 +466,14 @@ describe("personal providers (NIC-1230)", () => {
       expect(next({ none: "none stored", limited: false })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "none stored" })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "cooling down", limited: true })).toBe(`Limited-Person-${id}`);
-      expect(next({ slot: 0, holder: "h" })).toBe(`Presign-Person-${id}`);
+      expect(next({ slot: 0, holder: "h" })).toBe(`Used-Person-${id}`);
+      // Stored but not usable now: counts as used, then on as for none.
+      expect(next({ none: "cooling down after auth", limited: false, stored: true })).toBe(
+        `Unusable-Person-${id}`,
+      );
+      expect(next({ none: "cooling down after plan_limit", limited: true, stored: true })).toBe(
+        `Limited-Person-${id}`,
+      );
     }
   });
 
@@ -546,11 +570,15 @@ describe("personal providers (NIC-1230)", () => {
     };
     expect(notLimited("codex")).toBe("Listed-Person-claude");
     expect(notLimited("claude")).toBe("PersonalWait?");
-    // A failure that isn't busy goes the same way.
+    // A failure that isn't busy goes the same way, staying or not.
     const catches = (id: string) =>
       (items[`Attempt-Person-${id}`]?.Catch ?? []).map((entry) => entry.Next);
-    expect(catches("claude")).toContain("PersonalWait?");
-    expect(catches("claude")).not.toContain("Attempt");
+    expect(catches("claude")).toContain("Failed-Person-claude?");
+    expect(items["Failed-Person-claude?"]).toMatchObject({
+      Choices: [{ Next: "PersonalWait?" }],
+      Default: "PersonalWait?",
+    });
+    expect(JSON.stringify(items["Failed-Person-codex?"])).not.toContain('"Attempt"');
   });
 
   it("lets the broker write a person's secret back, and reaches each provider's hosts", () => {
@@ -611,6 +639,73 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     expect(items["Attempt-Person-codex"]).toBeDefined();
     expect(items["Attempt-Person-claude"]).toBeDefined();
+  });
+
+  it("ends the batch on any other fallback of the credential that was used, never the next or the chain", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    const branch = items["Attempt-Person-codex"]?.Branches?.[0]?.States ?? {};
+    // Every branch says whether the credential was handed over.
+    expect(items["Attempt-Person-codex"]?.Branches?.[0]?.StartAt).toBe("Unused-Person-codex");
+    expect(branch["Used-Person-codex"]?.Next).toBe("Presign-Person-codex");
+    expect(items["Attempt-Person-codex"]?.ResultSelector).toMatchObject({
+      "used.$": "$[0].personUsed.used",
+    });
+    const fallBack = items["FallBack-Person-codex?"]?.Choices as Record<string, unknown>[];
+    expect(fallBack[1]).toEqual({
+      And: [
+        { Variable: "$.personal.fallback", BooleanEquals: true },
+        { Variable: "$.personal.used", BooleanEquals: true },
+        {
+          And: [
+            { Variable: "$.item.person.stayWhenLimited", IsPresent: true },
+            { Variable: "$.item.person.stayWhenLimited", BooleanEquals: true },
+          ],
+        },
+      ],
+      Next: "PersonalWait?",
+    });
+    // With whenLimited wait the batch waits on its author: not limited, so it ends there with no
+    // output, never on the shared chain.
+    expect(
+      nextOf(items["PersonalWait?"], {
+        item: { person: { waitWhenLimited: true, stayWhenLimited: true } },
+        personLimited: { limited: false },
+        personRound: { n: 0 },
+      }),
+    ).toBe("PersonalExhausted");
+    // Not used (none stored): on to the next personal provider.
+    expect(items["FallBack-Person-codex?"]).toMatchObject({
+      Choices: [{}, {}, { Next: "Listed-Person-claude" }],
+    });
+    expect(items["Failed-Person-codex?"]).toMatchObject({
+      Choices: [{ Next: "PersonalWait?" }],
+      Default: "Listed-Person-claude",
+    });
+  });
+
+  it("ends the personal chain at a stored credential that can't be used now, when staying", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    const branch = items["Attempt-Person-codex"]?.Branches?.[0]?.States ?? {};
+    expect(branch["Unusable-Person-codex"]).toMatchObject({
+      Type: "Pass",
+      Result: { used: true },
+      ResultPath: "$.personUsed",
+      Next: "NoToken-Person-codex",
+    });
+    // NoToken says fallback, not limited; the branch said used.
+    const personal = { fallback: true, limited: false, used: true };
+    const fallBack = items["FallBack-Person-codex?"];
+    expect(nextOf(fallBack, { personal, item: { person: { stayWhenLimited: true } } })).toBe(
+      "PersonalWait?",
+    );
+    expect(nextOf(fallBack, { personal, item: { person: {} } })).toBe("Listed-Person-claude");
+    // Nothing stored at all: on to the next personal provider, even when staying.
+    expect(
+      nextOf(fallBack, {
+        personal: { ...personal, used: false },
+        item: { person: { stayWhenLimited: true } },
+      }),
+    ).toBe("Listed-Person-claude");
   });
 
   it("waits on a limited one when prepare says to stay, else tries the next", () => {

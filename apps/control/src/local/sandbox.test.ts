@@ -687,6 +687,36 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(slept).toContain(PERSON_LIMITED_WAIT_MS);
     expect(stay.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
 
+    // Both stored, the first gives no usable output (not a limit): never the second personal
+    // one, nor the shared providers (the batch waits on its author): it ends unreviewed.
+    const unusable = await personSetup(true, () => ({}), { second: true, person });
+    await unusable.run();
+    const models = unusable.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL);
+    expect(models).toEqual(["sonnet"]);
+    expect(unusable.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+    expect(unusable.logs).toContain("batch not reviewed: waiting on the author's credentials");
+
+    // Both stored, the first refused for auth: it cools down, and the next batch finds it
+    // stored but not usable. That ends the personal chain too, unreviewed: neither the second
+    // personal one nor the shared providers.
+    const refused = await personSetup(
+      true,
+      (_files, env) => ({
+        [name(keys.batchOutput(0))]:
+          env.LGTMOOSE_HARNESS === "codex"
+            ? output({ findings: [] })
+            : output({ error: "auth: token revoked" }),
+      }),
+      { second: true, person },
+    );
+    await refused.run(0);
+    const before = refused.fake.created.length;
+    await refused.run(1);
+    expect(refused.fake.created.slice(before)).toEqual([]);
+    expect(refused.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+    expect(refused.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).not.toContain("opus");
+    expect(await refused.store.getText(keys.batchWaitedOnAuthor(1))).toBeDefined();
+
     // next-personal: the second is tried after the first's limit.
     const next = await personSetup(true, limitedFirst, {
       second: true,

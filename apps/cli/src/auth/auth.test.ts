@@ -979,6 +979,20 @@ describe("auth", () => {
     expect(result.stdout).toContain("lgtmoose/provider/old (codex/api-key)");
   });
 
+  it("list: shows a personal provider as people's own, not as a missing secret", async () => {
+    const config = {
+      ...baseConfig,
+      providers: [
+        ...baseConfig.providers,
+        { id: "mine", harness: "codex", credentials: "personal", auth: "api-key" },
+      ],
+    };
+    const result = await harness({ config }).go(["list"]);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toMatch(/mine .*personal: each person stores their own/);
+    expect(result.stdout).not.toMatch(/mine .*missing/);
+  });
+
   it("remove: confirms, warns when the provider is still configured, and schedules deletion", async () => {
     const h = harness();
     const result = await h.go(["remove", "claude"]);

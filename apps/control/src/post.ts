@@ -1184,6 +1184,16 @@ export async function settleSpend(
   runId: string,
   manifest: RunManifest,
   repo: string,
+): Promise<void> {
+  await settleRun(deps, runId, manifest, repo);
+}
+
+/** `settleSpend`, returning which credential each batch ran on, for the post step. */
+async function settleRun(
+  deps: ControlDeps,
+  runId: string,
+  manifest: RunManifest,
+  repo: string,
 ): Promise<AttemptedBatch[]> {
   // Which credential each batch ran on (NIC-1230): recorded whatever the spend ledger does.
   const attempted = await attemptedBatches(deps, runId, manifest);
@@ -2321,7 +2331,7 @@ export async function post(
   }
 
   // What the run's batches cost, settled in the spend ledger whether it posts or not: they ran.
-  const attempted = await settleSpend(deps, runId, manifest, `${target.owner}/${target.repo}`);
+  const attempted = await settleRun(deps, runId, manifest, `${target.owner}/${target.repo}`);
 
   // Why the run no longer counts, if it doesn't. Marked superseded here, since the dispatcher
   // may never stop this execution (it may not have seen the event that made it stale).

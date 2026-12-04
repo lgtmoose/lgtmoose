@@ -1043,13 +1043,30 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ fallback: true, limited: false }),
       resultPath: "$.personOutcome",
     });
+    const unusable = new Pass(this, `Unusable${suffix}`, {
+      result: Result.fromObject({ used: true }),
+      resultPath: "$.personUsed",
+    });
+    unusable.next(noToken);
     const limited = new Pass(this, `Limited${suffix}`, {
       result: Result.fromObject({ fallback: true, limited: true }),
       resultPath: "$.personOutcome",
     });
+    // Whether the author's credential was handed to a task this attempt (`whenLimited: "wait"`
+    // uses only the first they have).
+    const unused = new Pass(this, `Unused${suffix}`, {
+      result: Result.fromObject({ used: false }),
+      resultPath: "$.personUsed",
+    });
+    unused.next(lease);
+    const used = new Pass(this, `Used${suffix}`, {
+      result: Result.fromObject({ used: true }),
+      resultPath: "$.personUsed",
+    });
+    used.next(presign);
     lease.next(
       new Choice(this, `Token${suffix}?`)
-        .when(Condition.isPresent("$.personLease.holder"), presign)
+        .when(Condition.isPresent("$.personLease.holder"), used)
         // The broker always says `limited`; checked first anyway, so a reply without it can't
         // fail the execution.
         .when(
@@ -1059,19 +1076,30 @@ export class ReviewWorkflow extends Construct {
           ),
           limited,
         )
+        // Stored but not usable now (cooling down after an auth refusal, unreadable, a bad
+        // value): counts as used, so `whenLimited: "wait"` ends the batch (`PersonalExhausted`).
+        .when(
+          Condition.and(
+            Condition.isPresent("$.personLease.stored"),
+            Condition.booleanEquals("$.personLease.stored", true),
+          ),
+          unusable,
+        )
         .otherwise(noToken),
     );
     presign.next(sandbox).next(releaseAfterTask);
 
     const attempt = new Parallel(this, `Attempt${suffix}`, {
-      // Every outcome says both (`releasePersonLease`, and the passes above).
+      // Every outcome says both (`releasePersonLease`, and the passes above), and every branch
+      // sets `personUsed`.
       resultSelector: {
         "fallback.$": "$[0].personOutcome.fallback",
         "limited.$": "$[0].personOutcome.limited",
+        "used.$": "$[0].personUsed.used",
       },
       resultPath: "$.personal",
     });
-    attempt.branch(lease);
+    attempt.branch(unused);
     // No retry for a busy credential: it waited in its lease step already.
     attempt.addRetry({ errors: [CREDENTIAL_BUSY], maxAttempts: 0 });
     attempt.addRetry({
@@ -1107,8 +1135,21 @@ export class ReviewWorkflow extends Construct {
     busy.addCatch(markLimited, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
     busy.next(markLimited);
     attempt.addCatch(busy, { errors: [CREDENTIAL_BUSY], resultPath: "$.error" });
+    // `whenLimited: "wait"`: a fallback from the credential that was used, other than a limit,
+    // never goes to the next personal provider. It goes to the wait choice, which ends the batch
+    // with no output (`PersonalExhausted`): such a run never uses the shared providers.
+    const staying = Condition.and(
+      Condition.isPresent("$.item.person.stayWhenLimited"),
+      Condition.booleanEquals("$.item.person.stayWhenLimited", true),
+    );
     // Anything else that failed for good: on (its release recorded why).
-    attempt.addCatch(onward, { errors: [Errors.ALL], resultPath: "$.error" });
+    attempt.addCatch(
+      new Choice(this, `Failed${suffix}?`).when(staying, waitChoice).otherwise(onward),
+      {
+        errors: [Errors.ALL],
+        resultPath: "$.error",
+      },
+    );
     attempt.next(
       new Choice(this, `FallBack${suffix}?`)
         .when(
@@ -1117,6 +1158,14 @@ export class ReviewWorkflow extends Construct {
             Condition.booleanEquals("$.personal.limited", true),
           ),
           markLimited,
+        )
+        .when(
+          Condition.and(
+            Condition.booleanEquals("$.personal.fallback", true),
+            Condition.booleanEquals("$.personal.used", true),
+            staying,
+          ),
+          waitChoice,
         )
         .when(Condition.booleanEquals("$.personal.fallback", true), onward)
         .otherwise(new Succeed(this, `BatchDone${suffix}`)),

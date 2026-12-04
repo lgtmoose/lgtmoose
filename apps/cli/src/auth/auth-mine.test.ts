@@ -477,6 +477,35 @@ describe("--mine for personal providers", () => {
     expect(claude.providers).toEqual(["claude-mine/claude-code/oauth-token"]);
   });
 
+  it("stores an access token with --access-token, even where a ChatGPT sign-in comes first", async () => {
+    const both = [
+      {
+        id: "codex-both",
+        harness: "codex",
+        credentials: "personal",
+        auth: ["chatgpt-login", "access-token"],
+      },
+    ];
+    const h = harness({ providers: both, answers: ["SECRET-ACCESS"] });
+    const result = await h.go(["codex", "--mine", "--access-token", "--accept-vendor-terms"]);
+    expect(result.exitCode).toBe(0);
+    expect(h.providers).toEqual(["codex-both/codex/access-token"]);
+    expect(h.stored[0]?.token).toBe("SECRET-ACCESS");
+
+    // A provider that takes only a sign-in: refused, nothing stored.
+    const signIn = [
+      { id: "codex-login", harness: "codex", credentials: "personal", auth: "chatgpt-login" },
+    ];
+    const refused = harness({ providers: signIn });
+    const no = await refused.go(["codex", "--mine", "--access-token", "--id", "codex-login"]);
+    expect(no.exitCode).toBe(1);
+    expect(no.stderr).toContain("doesn't store");
+    expect(refused.stored).toEqual([]);
+    const none = await refused.go(["codex", "--mine", "--access-token"]);
+    expect(none.exitCode).toBe(1);
+    expect(none.stderr).toContain("No personal provider");
+  });
+
   it("refuses a shared or unknown provider, and a method the provider doesn't take", async () => {
     const h = harness({ providers });
     const shared = await h.go(["claude", "--mine", "--id", "bedrock"]);
@@ -502,7 +531,8 @@ describe("--mine for personal providers", () => {
     const list = await h.go(["list", "--mine"]);
     expect(list.exitCode).toBe(0);
     expect(list.stdout).toContain("grok-build/api-key, stored 2026-11-01");
-    expect(list.stdout).toContain("auth codex --mine --id codex-mine");
+    // It takes an access token only: the hint is the command that stores one.
+    expect(list.stdout).toContain("auth codex --access-token --mine --id codex-mine");
     expect(list.stdout).toContain("auth claude --mine --id claude-mine");
 
     expect((await h.go(["remove", "--mine", "--yes", "--id", "grok"])).exitCode).toBe(0);
@@ -511,5 +541,10 @@ describe("--mine for personal providers", () => {
     expect(h.providers).toEqual(["grok", "codex-mine", "grok", "claude-mine"]);
     // Nothing stored for an id that isn't a personal provider.
     expect((await h.go(["remove", "--mine", "--yes", "--id", "other"])).exitCode).toBe(1);
+    // One that can't be a provider id at all is refused as the flags are read, not as a raw error.
+    const bad = await h.go(["remove", "--mine", "--yes", "--id", "Not_An_Id"]);
+    expect(bad.exitCode).not.toBe(0);
+    expect(bad.stderr).toContain('"Not_An_Id" isn\'t a provider id: lowercase letters');
+    expect(bad.stderr).not.toContain("not a provider id");
   });
 });

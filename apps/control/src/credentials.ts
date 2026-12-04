@@ -677,7 +677,17 @@ export type PersonLeaseResult =
    * is one, but it's cooling down after a limit or refusal, so a batch that waits when every
    * personal credential is limited waits for it. Always set: the workflow's Choice reads it.
    */
-  | { none: string; limited: boolean };
+  | {
+      none: string;
+      limited: boolean;
+      /**
+       * The author has a credential stored for the provider, but it can't be used now (cooling
+       * down, unreadable, the wrong auth method, a bad value). `whenLimited: "wait"` uses only
+       * the first one the author stored, so this ends the personal chain rather than tries the
+       * next. Always set, like `limited`: the workflow's Choice reads it.
+       */
+      stored: boolean;
+    };
 
 function personalOf(deps: BrokerDeps): NonNullable<BrokerDeps["personal"]> {
   if (deps.personal === undefined) throw new Error("Personal credentials aren't on.");
@@ -712,6 +722,11 @@ function parseCooldown(text: string): z.infer<typeof cooldownSchema> | undefined
  * Whether the person's credential is cooling down now, and why. A missing or unreadable
  * cooldown object reads as no cooldown.
  */
+/** A rate or plan limit, which passes with time; a refusal for auth doesn't. */
+function isLimit(reason: string): boolean {
+  return reason === "rate_limit" || reason === "plan_limit";
+}
+
 async function coolingDown(
   deps: BrokerDeps,
   userId: number,
@@ -797,12 +812,16 @@ export async function acquirePersonLease(
   const provider = personalProviderOf(deps, providerId);
   const blind = blindOf(deps);
   const fields = { credential: "person", userId, providerId, runId, index };
-  const notUsed = (reason: string, limited = false): PersonLeaseResult => {
+  const notUsed = (
+    reason: string,
+    { limited = false, stored = false }: { limited?: boolean; stored?: boolean } = {},
+  ): PersonLeaseResult => {
     deps.audit("personal credential not used", { ...fields, reason });
-    return { none: reason, limited };
+    return { none: reason, limited, stored };
   };
   const cooling = await coolingDown(deps, userId, providerId);
-  if (cooling !== undefined) return notUsed(`cooling down after ${cooling}`, true);
+  if (cooling !== undefined)
+    return notUsed(`cooling down after ${cooling}`, { limited: isLimit(cooling), stored: true });
   let secretId: string;
   let state: Awaited<ReturnType<CredentialSecrets["describe"]>>;
   try {
@@ -812,7 +831,7 @@ export async function acquirePersonLease(
       // Stored, but this process can't read it (compose: a file not yet `chown 10001`). Said
       // for this person, so a review moving on isn't silent. Never the value.
       personal.problem(userId, providerId, error.message);
-      return notUsed("its secret is stored but can't be read");
+      return notUsed("its secret is stored but can't be read", { stored: true });
     }
     return notUsed(
       `its secret couldn't be described (${error instanceof Error ? error.name : "error"})`,
@@ -827,7 +846,7 @@ export async function acquirePersonLease(
       providerId,
       `their stored credential's auth method isn't one ${providerId} takes`,
     );
-    return notUsed("its auth method isn't one the provider takes");
+    return notUsed("its auth method isn't one the provider takes", { stored: true });
   }
 
   const now = deps.now();
@@ -866,9 +885,10 @@ export async function acquirePersonLease(
   );
   if (got === undefined) throw new CredentialBusyError(`person ${userId} on ${providerId}`, limit);
   const { slot, etag, previous } = got;
-  const giveBack = async (reason: string): Promise<PersonLeaseResult> => {
+  // Past here the author has one stored, unless it's a removal's tombstone.
+  const giveBack = async (reason: string, stored = true): Promise<PersonLeaseResult> => {
     await deps.store.deleteIfMatch(personLeaseKey(userId, slot, providerId), etag);
-    return notUsed(reason);
+    return notUsed(reason, { stored });
   };
   // A stale holder's handoff goes with its lease (if its task never read it). Its own batch's is
   // replaced just below. A failed delete doesn't stop this lease: the old handoff is sealed to
@@ -901,7 +921,7 @@ export async function acquirePersonLease(
     );
   }
   // A removal's tombstone (restored by a store that then failed): none, and nothing wrong.
-  if (isPersonTokenTombstone(value)) return giveBack("none stored (removed)");
+  if (isPersonTokenTombstone(value)) return giveBack("none stored (removed)", false);
   if (checkPersonCredential(provider.harness, auth as AuthMethod, value) !== true) {
     personal.problem(
       userId,
@@ -1099,8 +1119,13 @@ export async function releasePersonLease(
     new Date(deps.now()),
     (event, fields) => deps.audit(event, fields),
   );
-  // `limited`: it hit a limit or was refused, so a batch told to wait for a slot does.
-  return { fallback: result.fallback, reason: result.reason, limited: coolMs !== undefined };
+  // `limited`: it hit a rate or plan limit, so a batch told to wait for a slot does. A refusal
+  // for auth cools down too, but waiting won't fix a revoked key: the batch moves on.
+  return {
+    fallback: result.fallback,
+    reason: result.reason,
+    limited: coolMs !== undefined && isLimit(result.reason),
+  };
 }
 
 /**

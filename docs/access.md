@@ -23,7 +23,9 @@ The gate runs after the review's trigger: a pull request that waits for a trigge
 
 ### When their credentials are limited
 
-With `whenLimited: "next-personal"` or `"wait"`, a batch runs on its author's credentials or not at all. When every one they stored is limited, refused, busy or cooling down, the batch waits 5 minutes and tries them again, up to 12 rounds (about an hour). If none comes free, the batch ends unreviewed: the review is posted incomplete, its summary says how many batches are "waiting on the author's own credentials", and its check run is titled "Waiting on the author's credentials". The files those batches had are reviewed on the next run, after a push or a `review` command. A batch for a provider the author's credential can't be used on (a stored one that turns out invalid, say) ends the same way.
+With `whenLimited: "next-personal"` or `"wait"`, a batch runs on its author's credentials or not at all. When every one they stored is limited, refused, busy or cooling down, the batch waits 5 minutes and tries them again, up to 12 rounds (about an hour). If none comes free, the batch ends unreviewed: the review is posted incomplete, its summary says how many batches are "waiting on the author's own credentials", and its check run is titled "Waiting on the author's credentials". The files those batches had are reviewed on the next run, after a push or a `review` command. A batch for a provider the author's credential can't be used on (a stored one that turns out invalid, say) ends the same way. With `"wait"`, a batch uses only the first credential the author stored: if that one leaves no usable output or its task keeps failing, the batch ends unreviewed too, rather than try another. A batch that fails for any other reason, such as a crash, is reported as failed, not as waiting on the author.
+
+When LGTMoose can't check which credentials the author stored (Secrets Manager refused the lookup, say), it doesn't post the notice. The batches try each personal provider and still never use the shared providers. If the review ends up waiting on the author, its summary says the lookup failed, since they may have stored none.
 
 A credential cooling down after a limit is still tried: the prepare step names it rather than send the run to the shared providers, and the batch waits for it.
 
@@ -51,10 +53,10 @@ A pull request gets one comment, with the hidden marker `<!-- lgtmoose:credentia
 >
 > Add one of these, then push or comment `@your-app review`:
 >
-> | Provider | Accepts                                | Add it                                                                    |
-> | -------- | -------------------------------------- | ------------------------------------------------------------------------- |
-> | `claude` | Claude plan token or Anthropic API key | Contributors page, or `pnpm lgtmoose auth claude-code --mine --id claude` |
-> | `codex`  | ChatGPT sign-in or OpenAI API key      | Contributors page, or `pnpm lgtmoose auth codex --mine --id codex`        |
+> | Provider | Accepts                                | Add it                                                               |
+> | -------- | -------------------------------------- | -------------------------------------------------------------------- |
+> | `claude` | Claude plan token or Anthropic API key | Contributors page, or `pnpm lgtmoose auth claude --mine --id claude` |
+> | `codex`  | ChatGPT sign-in or OpenAI API key      | Contributors page, or `pnpm lgtmoose auth codex --mine --id codex`   |
 >
 > Your credential is used only for PRs you open, never for anyone else's.
 
@@ -66,7 +68,7 @@ Once a later run reviews the pull request on the author's own credential, the co
 
 ### After they add one
 
-The author's next push, or a `review` command, reviews the pull request. They don't have to do either: the [reconciler](architecture.md) looks at open pull requests whose latest run was turned away for credentials, and queues a review of the current commit once the author has one stored. It does that once per turned-away run, and looks up at most 25 authors per sweep (every 30 minutes by default), so a large backlog is worked through over a few sweeps. The `CredentialsAdded` metric counts the reviews it queued.
+The author's next push, or a `review` command, reviews the pull request. They don't have to do either: the [reconciler](architecture.md) looks at open pull requests whose latest run was turned away for credentials, and queues a review of the current commit once the author has one stored. It does that once per turned-away run. It looks each author up once per sweep (every 30 minutes by default), at most 25 authors, starting from a different author each sweep, so a large backlog is worked through over a few sweeps. The `CredentialsAdded` metric counts the reviews it queued.
 
 ## Waiting on credentials
 
