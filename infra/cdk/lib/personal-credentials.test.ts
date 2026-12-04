@@ -70,6 +70,10 @@ const holds = (rule: Rule, input: Record<string, unknown>): boolean => {
   if (Array.isArray(rule.And)) return (rule.And as Rule[]).every((r) => holds(r, input));
   const value = read(input, rule.Variable as string);
   if ("IsPresent" in rule) return (value !== undefined) === rule.IsPresent;
+  if ("NumericLessThan" in rule) {
+    if (typeof value !== "number") throw new Error(`States.Runtime: ${String(rule.Variable)}`);
+    return value < (rule.NumericLessThan as number);
+  }
   if ("BooleanEquals" in rule) {
     if (value === undefined) throw new Error(`States.Runtime: ${String(rule.Variable)}`);
     return value === rule.BooleanEquals;
@@ -78,6 +82,26 @@ const holds = (rule: Rule, input: Record<string, unknown>): boolean => {
 };
 function nextOf(choice: State | undefined, input: Record<string, unknown>): string | undefined {
   return ((choice?.Choices ?? []) as Rule[]).find((r) => holds(r, input))?.Next ?? choice?.Default;
+}
+
+/**
+ * Where a batch goes from `start`, through Choices and Passes (whose results it doesn't apply),
+ * until the shared chain (`Attempt`), a personal provider (`Listed-…`) or the wait (`PersonalWait?`).
+ */
+function follow(
+  states: Record<string, State>,
+  start: string,
+  input: Record<string, unknown>,
+): string | undefined {
+  let name: string | undefined = start;
+  for (let step = 0; step < 10 && name !== undefined; step += 1) {
+    if (name === "Attempt" || name === "PersonalWait?" || name.startsWith("Listed-")) return name;
+    const state: State | undefined = states[name];
+    if (state?.Type === "Choice") name = nextOf(state, input);
+    else if (state?.Type === "Pass") name = state.Next;
+    else return name;
+  }
+  return name;
 }
 
 const actions = (list: Statement[]) =>
@@ -227,8 +251,8 @@ describe("personal Claude tokens on", () => {
     expect(items["FallBack-Person-claude-personal?"]).toMatchObject({
       Choices: [
         { Next: "MarkLimited-Person-claude-personal" },
-        // `whenLimited: "wait"`: the credential that was used falls back to the chain.
-        { Next: "Attempt" },
+        // The credential that was used fell back for another reason.
+        { Next: "FellBack-Person-claude-personal" },
         { Variable: "$.personal.fallback", BooleanEquals: true, Next: "PersonalWait?" },
       ],
       Default: "BatchDone-Person-claude-personal",
@@ -244,11 +268,12 @@ describe("personal Claude tokens on", () => {
       items["Attempt-Person-claude-personal"]?.Catch?.map((c) => [c.ErrorEquals, c.Next]),
     ).toEqual([
       [["Lgtmoose.CredentialBusy"], "Busy-Person-claude-personal"],
-      [["States.ALL"], "Failed-Person-claude-personal?"],
+      [["Lgtmoose.SandboxFailed"], "FellBack-Person-claude-personal"],
+      [["States.ALL"], "PersonalWait?"],
     ]);
-    expect(items["Failed-Person-claude-personal?"]).toMatchObject({
-      Choices: [{ Next: "Attempt" }],
-      Default: "PersonalWait?",
+    expect(items["FellBack-Person-claude-personal"]).toMatchObject({
+      Result: { fellBack: true },
+      ResultPath: "$.personOther",
     });
     expect(items["Busy-Person-claude-personal"]?.Next).toBe("MarkLimited-Person-claude-personal");
     expect(items["MarkLimited-Person-claude-personal"]?.Next).toBe("Stay-Person-claude-personal?");
@@ -439,7 +464,12 @@ describe("personal providers (NIC-1230)", () => {
       items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Lease-Person-${id}`]?.Parameters;
     expect(lease("codex")).toMatchObject({ providerId: "codex", position: 0 });
     expect(lease("claude")).toMatchObject({ providerId: "claude", position: 1 });
-    expect(items["PersonalRound"]?.Next).toBe("Listed-Person-codex");
+    expect(items["PersonalRound"]?.Next).toBe("PersonalRoundOther");
+    expect(items["PersonalRoundOther"]).toMatchObject({
+      Result: { fellBack: false },
+      ResultPath: "$.personOther",
+      Next: "Listed-Person-codex",
+    });
     expect(items["Has-Person-codex?"]).toMatchObject({ Default: "Listed-Person-claude" });
     expect(items.CheckOutcome?.Parameters).toMatchObject({ providerId: "bedrock", position: 2 });
     // A ChatGPT sign-in hands its refresh back; an OAuth token has none.
@@ -480,6 +510,8 @@ describe("personal providers (NIC-1230)", () => {
           And: [
             { Variable: "$.item.person.waitWhenLimited", BooleanEquals: true },
             { Variable: "$.personLimited.limited", BooleanEquals: true },
+            // Not when one fell back for another reason: it won't do better after a wait.
+            { Variable: "$.personOther.fellBack", BooleanEquals: false },
             { Variable: "$.personRound.n", NumericLessThan: 11 },
           ],
           Next: "PersonalWait",
@@ -487,6 +519,15 @@ describe("personal providers (NIC-1230)", () => {
       ],
       Default: "Attempt",
     });
+    const round = (fellBack: boolean) => ({
+      item: { person: { waitWhenLimited: true } },
+      personLimited: { limited: true },
+      personOther: { fellBack },
+      personRound: { n: 0 },
+    });
+    expect(nextOf(items["PersonalWait?"], round(false))).toBe("PersonalWait");
+    // One limited, another fell back for another reason: no wait, the shared chain.
+    expect(nextOf(items["PersonalWait?"], round(true))).toBe("Attempt");
     expect(items.PersonalWait).toMatchObject({ Seconds: 300, Next: "PersonalWaited" });
     expect(items.PersonalWaited?.Next).toBe("PersonalRound");
   });
@@ -560,28 +601,28 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
     expect(items["Attempt-Person-codex"]?.ResultSelector).toMatchObject({
       "used.$": "$[0].personUsed.used",
     });
-    const fallBack = items["FallBack-Person-codex?"]?.Choices as Record<string, unknown>[];
-    expect(fallBack[1]).toEqual({
-      And: [
-        { Variable: "$.personal.fallback", BooleanEquals: true },
-        { Variable: "$.personal.used", BooleanEquals: true },
-        {
-          And: [
-            { Variable: "$.item.person.stayWhenLimited", IsPresent: true },
-            { Variable: "$.item.person.stayWhenLimited", BooleanEquals: true },
-          ],
-        },
-      ],
-      Next: "Attempt",
-    });
-    // Not used (none stored): on to the next personal provider.
-    expect(items["FallBack-Person-codex?"]).toMatchObject({
-      Choices: [{}, {}, { Next: "Listed-Person-claude" }],
-    });
-    expect(items["Failed-Person-codex?"]).toMatchObject({
-      Choices: [{ Next: "Attempt" }],
-      Default: "Listed-Person-claude",
-    });
+    const used = { personal: { fallback: true, limited: false, used: true } };
+    const staying = { item: { person: { stayWhenLimited: true } } };
+    // Used and fell back for another reason: the shared chain when staying, else the next.
+    expect(follow(items, "FallBack-Person-codex?", { ...used, ...staying })).toBe("Attempt");
+    expect(follow(items, "FallBack-Person-codex?", { ...used, item: { person: {} } })).toBe(
+      "Listed-Person-claude",
+    );
+    // Not used (none stored): on to the next personal provider, even when staying.
+    expect(
+      follow(items, "FallBack-Person-codex?", {
+        personal: { fallback: true, limited: false, used: false },
+        ...staying,
+      }),
+    ).toBe("Listed-Person-claude");
+    // A sandbox that failed after the handover is a fallback from it; a lease step that failed
+    // used nothing, so the next provider, as under docker compose.
+    expect(items["Attempt-Person-codex"]?.Catch?.map((c) => [c.ErrorEquals, c.Next])).toEqual([
+      [["Lgtmoose.CredentialBusy"], "Busy-Person-codex"],
+      [["Lgtmoose.SandboxFailed"], "FellBack-Person-codex"],
+      [["States.ALL"], "Listed-Person-claude"],
+    ]);
+    expect(follow(items, "FellBack-Person-codex", staying)).toBe("Attempt");
   });
 
   it("ends the personal chain at a stored credential that can't be used now, when staying", () => {
@@ -595,18 +636,13 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
     });
     // NoToken says fallback, not limited; the branch said used.
     const personal = { fallback: true, limited: false, used: true };
-    const fallBack = items["FallBack-Person-codex?"];
-    expect(nextOf(fallBack, { personal, item: { person: { stayWhenLimited: true } } })).toBe(
+    const fallBack = "FallBack-Person-codex?";
+    expect(follow(items, fallBack, { personal, item: { person: { stayWhenLimited: true } } })).toBe(
       "Attempt",
     );
-    expect(nextOf(fallBack, { personal, item: { person: {} } })).toBe("Listed-Person-claude");
-    // Nothing stored at all: on to the next personal provider, even when staying.
-    expect(
-      nextOf(fallBack, {
-        personal: { ...personal, used: false },
-        item: { person: { stayWhenLimited: true } },
-      }),
-    ).toBe("Listed-Person-claude");
+    expect(follow(items, fallBack, { personal, item: { person: {} } })).toBe(
+      "Listed-Person-claude",
+    );
   });
 
   it("waits on a limited one when prepare says to stay, else tries the next", () => {

@@ -563,4 +563,41 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     await next.run();
     expect(next.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toContain("opus");
   });
+
+  it("waits only when every credential tried was limited, and not after the last round", async () => {
+    const person = { providers: ["claude-personal", "claude-two"], waitWhenLimited: true };
+    // The first gives no usable output, the second hits a limit: no wait, and the first isn't
+    // run again; the shared providers review it.
+    const slept: number[] = [];
+    const mixed = await personSetup(
+      true,
+      (_files, env) =>
+        env.LGTMOOSE_MODEL === "opus"
+          ? { [name(keys.batchOutput(0))]: output({ error: "plan_limit: usage limit reached" }) }
+          : env.LGTMOOSE_HARNESS === "codex"
+            ? { [name(keys.batchOutput(0))]: output({ findings: [] }) }
+            : {},
+      { second: true, person, slept },
+    );
+    await mixed.run();
+    expect(mixed.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toEqual([
+      "sonnet",
+      "opus",
+      "default",
+    ]);
+    expect(slept).not.toContain(PERSON_LIMITED_WAIT_MS);
+
+    // Both limited, two rounds: one wait between them, none after the last.
+    const both: number[] = [];
+    const limited = await personSetup(
+      true,
+      (_files, env) =>
+        env.LGTMOOSE_HARNESS === "codex"
+          ? { [name(keys.batchOutput(0))]: output({ findings: [] }) }
+          : { [name(keys.batchOutput(0))]: output({ error: "rate_limit: slow down" }) },
+      { second: true, person, slept: both },
+    );
+    await limited.run();
+    expect(both.filter((ms) => ms === PERSON_LIMITED_WAIT_MS)).toHaveLength(1);
+  });
 });

@@ -778,11 +778,16 @@ export class ReviewWorkflow extends Construct {
     presignFunction: NodejsFunction,
     chain: IChainable,
   ): IChainable {
-    // The round's start: none limited yet.
+    // The round's start: none limited yet, and none fell back for another reason.
     const start = new Pass(this, "PersonalRound", {
       result: Result.fromObject({ limited: false }),
       resultPath: "$.personLimited",
     });
+    const noneFellBack = new Pass(this, "PersonalRoundOther", {
+      result: Result.fromObject({ fellBack: false }),
+      resultPath: "$.personOther",
+    });
+    start.next(noneFellBack);
     // After the last provider: wait for a slot, or the chain.
     const waited = new Pass(this, "PersonalWaited", {
       parameters: { "n.$": "States.MathAdd($.personRound.n, 1)" },
@@ -799,6 +804,8 @@ export class ReviewWorkflow extends Construct {
         Condition.and(
           Condition.booleanEquals("$.item.person.waitWhenLimited", true),
           Condition.booleanEquals("$.personLimited.limited", true),
+          // A credential that fell back for another reason won't do better after a wait.
+          Condition.booleanEquals("$.personOther.fellBack", false),
           Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1),
         ),
         wait,
@@ -816,7 +823,7 @@ export class ReviewWorkflow extends Construct {
         chain,
       );
     }
-    start.next(onward);
+    noneFellBack.next(onward);
     const first = new Pass(this, "PersonalStart", {
       result: Result.fromObject({ n: 0 }),
       resultPath: "$.personRound",
@@ -1066,11 +1073,18 @@ export class ReviewWorkflow extends Construct {
       Condition.isPresent("$.item.person.stayWhenLimited"),
       Condition.booleanEquals("$.item.person.stayWhenLimited", true),
     );
-    // Anything else that failed for good: on (its release recorded why).
-    attempt.addCatch(new Choice(this, `Failed${suffix}?`).when(staying, chain).otherwise(onward), {
-      errors: [Errors.ALL],
-      resultPath: "$.error",
+    // A credential that was used and fell back for something other than a limit: the round
+    // doesn't wait for it (`PersonalWait?`), and under "wait" the shared chain takes the batch.
+    const fellBack = new Pass(this, `FellBack${suffix}`, {
+      result: Result.fromObject({ fellBack: true }),
+      resultPath: "$.personOther",
     });
+    fellBack.next(new Choice(this, `Stay${suffix}After?`).when(staying, chain).otherwise(onward));
+    // The sandbox failed for good after the credential was handed over (its release recorded
+    // why): as a fallback from it.
+    attempt.addCatch(fellBack, { errors: [SANDBOX_FAILED], resultPath: "$.error" });
+    // Anything else (the lease step itself failed): nothing was used, so the next provider.
+    attempt.addCatch(onward, { errors: [Errors.ALL], resultPath: "$.error" });
     attempt.next(
       new Choice(this, `FallBack${suffix}?`)
         .when(
@@ -1084,9 +1098,8 @@ export class ReviewWorkflow extends Construct {
           Condition.and(
             Condition.booleanEquals("$.personal.fallback", true),
             Condition.booleanEquals("$.personal.used", true),
-            staying,
           ),
-          chain,
+          fellBack,
         )
         .when(Condition.booleanEquals("$.personal.fallback", true), onward)
         .otherwise(new Succeed(this, `BatchDone${suffix}`)),

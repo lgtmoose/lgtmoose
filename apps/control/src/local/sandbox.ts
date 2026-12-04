@@ -463,6 +463,7 @@ async function personalChain(
   const rounds = personal.limitedRounds ?? PERSON_LIMITED_ROUNDS;
   for (let round = 0; round < rounds; round += 1) {
     let ran = false;
+    let fellBack = false;
     for (const [position, provider] of personal.providers.entries()) {
       if (!names.has(provider.id)) continue;
       const result = await personAttempt(deps, broker, personal, provider, position, batch);
@@ -470,13 +471,17 @@ async function personalChain(
       // `whenLimited: "wait"`: only the first credential the author has is used. Any other
       // fallback from it goes to the shared providers, never the next personal one.
       if (result === "fell back" && batch.person.stayWhenLimited === true) return "fall back";
+      // One that fell back for something other than a limit won't do better after a wait.
+      if (result === "fell back") fellBack = true;
       if (result === "limited") {
         ran = true;
         // Wait on this one, not the next.
         if (batch.person.stayWhenLimited === true) break;
       }
     }
-    if (batch.person.waitWhenLimited !== true || !ran) return "fall back";
+    if (batch.person.waitWhenLimited !== true || !ran || fellBack) return "fall back";
+    // No wait after the last round: the shared providers come next.
+    if (round === rounds - 1) return "fall back";
     if (!(await broker.executionRunning(batch.executionArn))) return "done";
     deps.log("every personal credential is limited; waiting for a slot", {
       runId: batch.runId,
