@@ -27,7 +27,7 @@ With `whenLimited: "next-personal"` or `"wait"`, a batch runs on its author's cr
 
 A batch ends unreviewed, waiting on its author, when none of their credentials came free in time, or none could be used now (not stored, cooling down after a refusal, or unreadable). The review is posted incomplete, its summary says how many batches are "waiting on the author's own credentials", and its check run is titled "Waiting on the author's credentials". The files those batches had are reviewed on the next run, after a push or a `review` command.
 
-A batch whose author's credential was used and failed for any other reason (its task crashed, it left no usable output, or the credential was refused there and then) is reported as failed, not as waiting on the author. So is a batch where the credential broker's lease step itself failed for every credential it tried, and none of the author's was limited, busy, unusable or not stored: nothing waits on the author there either. It never moves to the shared providers. With `"wait"`, a batch uses only the first credential the author stored: a limit waits on that one, and any other outcome ends the batch, rather than try another.
+A batch whose author's credential was used and failed for any other reason (its task crashed, it left no usable output, or the credential was refused there and then) is reported as failed, not as waiting on the author. So is a batch where the credential broker's lease step itself failed for every credential it tried, and none of the author's was limited, busy, unusable or not stored: nothing waits on the author there either. It never moves to the shared providers. With `"wait"`, a batch uses only one of the author's credentials, the `roles.reviewer` provider's when they stored it, else the first they stored in config order: a limit waits on that one, and any other outcome ends the batch, rather than try another.
 
 When LGTMoose can't check which credentials the author stored (Secrets Manager refused the lookup, say), it doesn't post the notice. The batches try each personal provider, even with `"wait"`, since the first one may not be stored, and still never use the shared providers. If the review ends up waiting on the author, its summary says the lookup failed, since they may have stored none.
 
@@ -57,14 +57,16 @@ A pull request gets one comment, with the hidden marker `<!-- lgtmoose:credentia
 >
 > Add one of these, then push or comment `@your-app review`:
 >
-> | Provider | Accepts                                | Add it                                                               |
-> | -------- | -------------------------------------- | -------------------------------------------------------------------- |
-> | `claude` | Claude plan token or Anthropic API key | Contributors page, or `pnpm lgtmoose auth claude --mine --id claude` |
-> | `codex`  | ChatGPT sign-in or OpenAI API key      | Contributors page, or `pnpm lgtmoose auth codex --mine --id codex`   |
+> | Provider | Accepts                                | Add it                                                                                                                                                                             |
+> | -------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+> | `claude` | Claude plan token or Anthropic API key | Contributors page, or `pnpm lgtmoose auth claude --mine --id claude` (Claude plan token), `pnpm lgtmoose auth api-key --provider anthropic --mine --id claude` (Anthropic API key) |
+> | `codex`  | ChatGPT sign-in or OpenAI API key      | Contributors page, or `pnpm lgtmoose auth codex --mine --id codex` (ChatGPT sign-in), `pnpm lgtmoose auth api-key --provider openai --mine --id codex` (OpenAI API key)            |
 >
 > Your credential is used only for PRs you open, never for anyone else's.
 
-The table lists the config's personal providers, each with what a person may store for it (its `auth` list). "Contributors page" links the dashboard's Contributors page when the dashboard is deployed; under docker compose, where the dashboard has no token form, only the command is shown. The handle is the App's, or the first of `commandAliases` when the App's name can't be read.
+The table lists the config's personal providers, each with what a person may store for it (its `auth` list) and the command for each. "Contributors page" links the dashboard's Contributors page when the dashboard is deployed; under docker compose, where the dashboard has no token form, only the command is shown. The handle is the App's, or the first of `commandAliases` when the App's name can't be read.
+
+After a `review` or `full review` command on a commit that was already reviewed, the comment starts "**This commit was reviewed; a new review needs @octocat's own credentials.**" instead. If the comment already says "Credentials added" (below), it's left as it is.
 
 The check run on the commit is titled "Add your credentials to get a review". Its conclusion follows the repository's `gate.check_run`: `action_required` when it's `required` (the default), so a branch protection rule on the check keeps the pull request from merging unreviewed; `neutral` when it's `optional`; none when it's `off`.
 
@@ -72,7 +74,7 @@ Once a later run reviews the pull request on the author's own credential, the co
 
 ### After they add one
 
-The author's next push, or a `review` command, reviews the pull request. They don't have to do either: the [reconciler](architecture.md) looks at open pull requests whose latest run was turned away for credentials, and queues a review of the current commit once the author has one stored. It does that once per turned-away run. The run it queues isn't held back by the repository's `review` trigger (a review label, `on_push: manual`, a `review` command or `auto_pause_after`): the turned-away run had already passed it. It isn't a requested review either, so it doesn't lift the pull request's spend caps or restart its automatic-review count. It looks each author up once per sweep (every 30 minutes by default), at most 25 authors, starting from a different author each sweep, so a large backlog is worked through over a few sweeps. The `CredentialsAdded` metric counts the reviews it queued.
+The author's next push, or a `review` command, reviews the pull request. They don't have to do either: the [reconciler](architecture.md) looks at open pull requests whose latest run was turned away for credentials, and queues a review of the current commit once the author has one stored. It does that once per turned-away run, whatever becomes of the run it queued. The run it queues is the turned-away run's job again: a `review` command stays one and a `full review` stays full, so each runs on a paused pull request, lifts its spend caps and restarts its automatic-review count, as the command does; a review label stays a label, which also runs on a paused pull request; anything else is queued as a push, which doesn't run while the pull request is paused. It isn't held back by the repository's `review` trigger (a review label, `on_push: manual`, a `review` command or `auto_pause_after`): the turned-away run had already passed it. It looks each author up once per sweep (every 30 minutes by default), at most 25 authors, starting from a different author each sweep, so a large backlog is worked through over a few sweeps. The `CredentialsAdded` metric counts the reviews it queued.
 
 ## Waiting on credentials
 

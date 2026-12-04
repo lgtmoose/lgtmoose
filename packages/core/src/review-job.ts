@@ -81,8 +81,10 @@ export interface ReviewJob {
   /**
    * Queued by the reconciler for a run the access gate turned away (`credentials_required`)
    * once the author stored a credential. That run had already passed its trigger, so this one
-   * isn't gated again by `review.trigger`, `on_push` or `auto_pause_after`. It's not a requested
-   * review: it doesn't lift the PR's caps or restart the automatic-review count.
+   * isn't gated again by `review.trigger`, `on_push` or `auto_pause_after`. It carries that run's
+   * `requested` (`review` or `full_review`) and, for a label, its kind, so it behaves as the
+   * original job: without them it's not a requested review, and doesn't lift the PR's caps or
+   * restart the automatic-review count.
    */
   credentialsAdded?: true;
   /** ISO 8601 time the gateway received the delivery. */

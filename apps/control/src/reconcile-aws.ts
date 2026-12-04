@@ -143,6 +143,9 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
             headSha: reviewRuns.headSha,
             status: reviewRuns.status,
             turnedAway: reviewRuns.turnedAway,
+            kind: reviewRuns.turnedAwayKind,
+            requested: reviewRuns.turnedAwayRequested,
+            requeuedAt: reviewRuns.credentialsRequeuedAt,
             authorId: pullRequests.authorId,
             eventAt: reviewRuns.eventAt,
             createdAt: reviewRuns.createdAt,
@@ -167,9 +170,15 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         // The run's own time, as the runs are ordered (`runOrder`).
         since: row.eventAt ?? row.createdAt,
         waitsFor,
+        ...(row.kind === null ? {} : { kind: row.kind }),
+        ...(row.requested === null ? {} : { requested: row.requested }),
       });
       const waiting = new Map<number, CredentialsWaitRow>();
+      // A run the reconciler queued a run for already waits no more: that one was queued once,
+      // and whatever became of it (dropped on a paused PR, say), it isn't queued again.
+      const queued = (row: { requeuedAt: Date | null }) => row.requeuedAt !== null;
       for (const row of latest) {
+        if (queued(row)) continue;
         // Its replies wait on the author's credentials, though its code doesn't.
         if (
           turnedAway(row, "conversation_credentials") ||
@@ -179,9 +188,17 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         }
       }
       for (const row of decided) {
+        // Its review was queued: a newer run for replies turned away still waits.
+        if (queued(row)) continue;
         if (turnedAway(row, "credentials_required")) waiting.set(row.number, rowOf(row, "review"));
       }
       return waiting;
+    },
+    async credentialsRequeued(runId) {
+      await db
+        .update(reviewRuns)
+        .set({ credentialsRequeuedAt: new Date() })
+        .where(eq(reviewRuns.id, runId));
     },
     async checksWaits(repo) {
       const rows = await db

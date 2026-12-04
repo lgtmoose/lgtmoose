@@ -649,6 +649,20 @@ describe("personal providers", () => {
       });
     });
 
+    it("waits on the reviewer's provider under whenLimited wait when the author stored it", () => {
+      const withRoles = parseDeployConfig({
+        ...base,
+        providers: [claude, codex, bedrock],
+        access: { whenLimited: "wait" },
+        roles: { reviewer: "codex" },
+      });
+      const ids = (decision: ReturnType<typeof chainFor>) =>
+        decision.kind === "review" ? decision.personal.map((p) => p.id) : [];
+      expect(ids(chainFor(withRoles, person(["claude", "codex"])))).toEqual(["codex"]);
+      // Not stored: their first in config order.
+      expect(ids(chainFor(withRoles, person(["claude"])))).toEqual(["claude"]);
+    });
+
     it("keeps the deprecated personalCredentials behaviour: notify, shared, shared", () => {
       const legacy = parseDeployConfig({
         ...base,

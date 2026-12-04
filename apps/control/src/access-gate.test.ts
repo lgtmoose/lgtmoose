@@ -58,9 +58,53 @@ describe("credentialsNotice", () => {
       reviewedOnShared: false,
     });
     expect(body).toContain(
-      "| `claude` | Claude plan token or Anthropic API key | `pnpm lgtmoose auth claude --mine --id claude` |",
+      "| `claude` | Claude plan token or Anthropic API key | `pnpm lgtmoose auth claude --mine --id claude` (Claude plan token), `pnpm lgtmoose auth api-key --provider anthropic --mine --id claude` (Anthropic API key) |",
     );
     expect(body).toContain("then push or comment the App's `review` command:");
+  });
+
+  it("gives one command for each method a provider accepts, and one for a single method", () => {
+    const grok = parseDeployConfig({
+      allowedOrgs: ["lgtmoose"],
+      providers: [
+        {
+          id: "codex",
+          harness: "codex",
+          credentials: "personal",
+          auth: ["chatgpt-login", "access-token", "api-key"],
+        },
+        { id: "grok", harness: "grok-build", credentials: "personal", auth: "api-key" },
+        bedrock,
+      ],
+    });
+    const body = credentialsNotice({
+      author: "dev",
+      personal: grok.providers.filter((p) => p.credentials === "personal"),
+      handle: "moose",
+      dashboardUrl: undefined,
+      reviewedOnShared: false,
+    });
+    expect(body).toContain(
+      "| `codex` | ChatGPT sign-in, ChatGPT access token or OpenAI API key | `pnpm lgtmoose auth codex --mine --id codex` (ChatGPT sign-in), `pnpm lgtmoose auth codex --access-token --mine --id codex` (ChatGPT access token), `pnpm lgtmoose auth api-key --provider openai --mine --id codex` (OpenAI API key) |",
+    );
+    expect(body).toContain(
+      "| `grok` | Grok Build API key | `pnpm lgtmoose auth grok-build --mine --id grok` |",
+    );
+  });
+
+  it("says a reviewed commit was reviewed, and that a new review needs their credentials", () => {
+    const body = credentialsNotice({
+      author: "dev",
+      personal: config.providers.filter((p) => p.credentials === "personal"),
+      handle: "moose",
+      dashboardUrl: undefined,
+      reviewedOnShared: false,
+      reviewedHead: true,
+    });
+    expect(body).toContain(
+      "**This commit was reviewed; a new review needs @dev's own credentials.**",
+    );
+    expect(body).not.toContain("hasn't reviewed this pull request yet");
   });
 
   it("gives the CLI's own command for each harness and auth method, as the dashboard does", () => {

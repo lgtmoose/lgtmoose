@@ -1,7 +1,6 @@
 import {
   accessPolicy,
   chainFor,
-  mineAuthMethod,
   mineCommand,
   personalProviders,
   type ChainConfig,
@@ -142,6 +141,26 @@ function accepts(provider: ProviderConfig): string {
   return `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
 }
 
+/**
+ * The commands that store a provider's credential, one for each method it accepts (the same the
+ * CLI and the Contributors page give, `mineCommand`), each with what it stores when there are
+ * several. Methods one command covers (Grok Build's) are named once.
+ */
+function addCommands(provider: ProviderConfig): string {
+  const byCommand = new Map<string, string[]>();
+  for (const method of provider.authMethods) {
+    const command = mineCommand(provider, method);
+    byCommand.set(command, [
+      ...(byCommand.get(command) ?? []),
+      authMethodName(provider.harness, method),
+    ]);
+  }
+  const commands = [...byCommand];
+  if (commands.length === 0) return `\`${mineCommand(provider, "oauth-token")}\``;
+  if (commands.length === 1) return `\`${commands[0]?.[0]}\``;
+  return commands.map(([command, names]) => `\`${command}\` (${names.join(" or ")})`).join(", ");
+}
+
 /** How the notice names the review command: the App's handle, or the command alone. */
 function reviewCommand(handle: string | undefined): string {
   return handle === undefined ? "the App's `review` command" : `\`@${handle} review\``;
@@ -160,18 +179,23 @@ export function credentialsNotice(input: {
   dashboardUrl: string | undefined;
   /** `notify`: this PR is reviewed on the shared providers all the same (posted as it starts). */
   reviewedOnShared: boolean;
+  /** A `review` or `full review` command on a commit that was reviewed, turned away. */
+  reviewedHead?: boolean;
 }): string {
   const who = `@${input.author}`;
-  const lead = input.reviewedOnShared
-    ? `**LGTMoose will review this pull request on the deployment's shared credentials, for now.** This deployment is moving to review each person's PRs on their own credentials, and ${who} hasn't added any.`
-    : `**LGTMoose hasn't reviewed this pull request yet.** This deployment reviews each person's PRs on their own credentials, and ${who} hasn't added any.`;
+  const own = `This deployment reviews each person's PRs on their own credentials, and ${who} hasn't added any.`;
+  let lead = `**LGTMoose hasn't reviewed this pull request yet.** ${own}`;
+  if (input.reviewedOnShared) {
+    lead = `**LGTMoose will review this pull request on the deployment's shared credentials, for now.** This deployment is moving to review each person's PRs on their own credentials, and ${who} hasn't added any.`;
+  } else if (input.reviewedHead === true) {
+    lead = `**This commit was reviewed; a new review needs ${who}'s own credentials.** ${own}`;
+  }
   const contributors =
     input.dashboardUrl === undefined
       ? undefined
       : `[Contributors page](${input.dashboardUrl.replace(/\/+$/, "")}/#/contributors)`;
   const rows = input.personal.map((provider) => {
-    // The same command the CLI and the Contributors page give (`mineCommand`).
-    const cli = `\`${mineCommand(provider, mineAuthMethod(provider) ?? "oauth-token")}\``;
+    const cli = addCommands(provider);
     const add = contributors === undefined ? cli : `${contributors}, or ${cli}`;
     return `| \`${provider.id}\` | ${accepts(provider)} | ${add} |`;
   });

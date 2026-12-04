@@ -715,6 +715,8 @@ async function gateOnCredentials(
    */
   posts: "all" | "comment" | "none",
   pullRequestId: string,
+  /** The run's job: what a run turned away for credentials records, to be queued again as. */
+  job: Pick<WorkflowJob, "kind" | "requested">,
 ): Promise<
   | { turnedAway: true }
   | { turnedAway: false; person: PersonBatch | undefined; legacy: boolean; unchecked?: true }
@@ -733,12 +735,17 @@ async function gateOnCredentials(
   );
   const pull = { owner: target.owner, repo: target.repo, pull: target.number };
   const notice = async (reviewedOnShared: boolean) => {
+    const reviewedHead = posts === "comment";
+    // A review command on a reviewed commit: a notice that already says the PR was reviewed on
+    // the author's credentials is truer than this one, so it stays.
+    if (reviewedHead && (await credentialsNoticeDone(deps, target))) return;
     const body = credentialsNotice({
       author: pr.author,
       personal: personalProviders(chain),
       handle: await commandHandle(deps, github),
       dashboardUrl: await dashboardOrigin(deps, runId),
       reviewedOnShared,
+      ...(reviewedHead ? { reviewedHead: true } : {}),
     });
     // Found by its marker and edited, so a PR has one, however many pushes it gets.
     const { id } = await github
@@ -801,10 +808,16 @@ async function gateOnCredentials(
     await bestEffort("notice", () => notice(false));
     // A review command on a reviewed head: the head's review doesn't wait on credentials, so it
     // decides nothing for the PR's wait (`credentials_reviewed_head`).
-    await deps.runs.turnAwayRun(
-      runId,
-      posts === "comment" ? "credentials_reviewed_head" : "credentials_required",
-    );
+    if (posts === "comment") {
+      await deps.runs.turnAwayRun(runId, "credentials_reviewed_head");
+    } else {
+      // Kept so the run queued once the author stores a credential is this one again: a `full
+      // review` stays full, and a command or label still runs on a paused PR.
+      await deps.runs.turnAwayRun(runId, "credentials_required", {
+        ...(job.kind === undefined ? {} : { kind: job.kind }),
+        ...(job.requested === undefined ? {} : { requested: job.requested }),
+      });
+    }
     return { turnedAway: true };
   }
   if (decision.notice && unknown !== true) {
@@ -896,6 +909,23 @@ async function credentialsNoticePosted(
     });
     return true;
   }
+}
+
+/**
+ * Whether the PR's credentials notice says it was reviewed on its author's credentials (its
+ * record is `done`, `noteCredentialsAdded`). Throws when the record can't be read: the notice is
+ * then not posted, as any post that fails.
+ */
+async function credentialsNoticeDone(
+  deps: ControlDeps,
+  target: { owner: string; repo: string; number: number },
+): Promise<boolean> {
+  const text = await deps.store.getText(
+    credentialsNoticeKey(`${target.owner}/${target.repo}`, target.number),
+  );
+  if (text === undefined) return false;
+  const record: unknown = JSON.parse(text);
+  return typeof record === "object" && record !== null && "done" in record;
 }
 
 /** The dashboard's origin, for the notice's link; undefined without one or when it can't be read. */
@@ -1229,6 +1259,7 @@ export async function prepare(
     repoGate,
     posts,
     run.pullRequestId,
+    job,
   );
   if (access.turnedAway) return { runId: run.runId, superseded: true, batches: [] };
 

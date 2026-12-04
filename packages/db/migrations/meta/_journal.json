@@ -253,6 +253,13 @@
       "when": 1796153830767,
       "tag": "0036_dashboard-session-user-id",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796417651810,
+      "tag": "0037_turned-away-job",
+      "breakpoints": true
     }
   ]
 }

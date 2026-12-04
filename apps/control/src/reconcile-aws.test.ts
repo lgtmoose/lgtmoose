@@ -178,6 +178,52 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     // The run's event time, as the runs are ordered.
     expect(waiting?.get(1)?.since).toEqual(new Date("2026-11-14T10:00:00Z"));
   });
+
+  it("keeps the turned-away run's job, and lists a run queued again no more", async () => {
+    const start = (number: number, arn: string, at: string) =>
+      runs.startRun({
+        installationId: 5,
+        repo: "Acme/Requeue",
+        number,
+        author: "dev",
+        authorId: 583231,
+        headSha: X,
+        baseSha: "b".repeat(40),
+        executionArn: arn,
+        eventAt: new Date(at),
+      });
+    const one = await start(1, "arn:rq-1", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(one.runId, "credentials_required", {
+      kind: "pr_updated",
+      requested: "full_review",
+    });
+    // PR 2: its review queued again, then a run for replies turned away: the replies still wait.
+    const two = await start(2, "arn:rq-2a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(two.runId, "credentials_required", { kind: "pr_labeled" });
+    const reply = await start(2, "arn:rq-2b", "2026-11-14T11:00:00Z");
+    await runs.turnAwayRun(reply.runId, "conversation_credentials");
+    // PR 3: queued again, and nothing since.
+    const three = await start(3, "arn:rq-3", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(three.runId, "credentials_required");
+
+    const before = await store.waitingOnCredentials?.("acme/requeue", [1, 2, 3]);
+    expect(before?.get(1)).toMatchObject({ kind: "pr_updated", requested: "full_review" });
+    expect(before?.get(2)).toMatchObject({
+      runId: two.runId,
+      waitsFor: "review",
+      kind: "pr_labeled",
+    });
+    expect(before?.get(3)).not.toHaveProperty("kind");
+
+    await store.credentialsRequeued?.(two.runId);
+    await store.credentialsRequeued?.(three.runId);
+    const after = await store.waitingOnCredentials?.("acme/requeue", [1, 2, 3]);
+    expect([...(after ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([1, 2]);
+    expect(after?.get(2)).toMatchObject({ runId: reply.runId, waitsFor: "replies" });
+    await store.credentialsRequeued?.(reply.runId);
+    const done = await store.waitingOnCredentials?.("acme/requeue", [1, 2, 3]);
+    expect([...(done ?? new Map()).keys()]).toEqual([1]);
+  });
 });
 
 describe("sqsReconcileQueue", () => {

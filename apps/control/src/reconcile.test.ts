@@ -631,6 +631,46 @@ describe("PRs turned away for their author's credentials", () => {
     ]);
   });
 
+  it("queues the review as the turned-away run's job was: a full review stays full", async () => {
+    const cases: [Partial<CredentialsWaitRow>, Record<string, unknown>][] = [
+      [
+        { kind: "pr_updated", requested: "full_review" },
+        { kind: "pr_updated", requested: "full_review" },
+      ],
+      [
+        { kind: "pr_updated", requested: "review" },
+        { kind: "pr_updated", requested: "review" },
+      ],
+      // A label still runs on a paused PR.
+      [{ kind: "pr_labeled" }, { kind: "pr_labeled" }],
+      // A run for replies gated as a review: the review, which answers them.
+      [{ kind: "pr_updated", requested: "replies" }, { kind: "pr_updated" }],
+      [{ kind: "pr_opened" }, { kind: "pr_updated" }],
+    ];
+    for (const [row, job] of cases) {
+      const { deps, sent } = gated(["codex"], new Map([[7, waiting(row)]]));
+      expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 1 });
+      expect(sent[0]?.job).toMatchObject({ ...job, credentialsAdded: true });
+      if (job.requested === undefined) expect(sent[0]?.job).not.toHaveProperty("requested");
+    }
+  });
+
+  it("records the turned-away run as queued, so a dropped job isn't queued every reconcile", async () => {
+    const rows = new Map([[7, waiting({ kind: "pr_updated" })]]);
+    const { deps, sent } = gated(["codex"], rows);
+    const queued: string[] = [];
+    // As the store does: a run queued for waits no more.
+    deps.store.credentialsRequeued = async (runId) => {
+      queued.push(runId);
+      for (const [n, row] of rows) if (row.runId === runId) rows.delete(n);
+    };
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 1 });
+    expect(queued).toEqual(["run-1"]);
+    // The dispatcher dropped it (a paused PR): the next reconcile doesn't queue it again.
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 0 });
+    expect(sent).toHaveLength(1);
+  });
+
   it("queues nothing while the author has none, or for another head", async () => {
     const none = gated([], new Map([[7, waiting()]]));
     expect(await reconcile(none.deps)).toMatchObject({ credentialsAdded: 0, unreviewed: 1 });

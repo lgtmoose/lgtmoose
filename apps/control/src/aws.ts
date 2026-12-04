@@ -477,11 +477,17 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
         .set({ status: "superseded", finishedAt: now() })
         .where(and(eq(reviewRuns.id, runId), inArray(reviewRuns.status, ["queued", "running"])));
     },
-    async turnAwayRun(runId, reason) {
+    async turnAwayRun(runId, reason, job) {
       // As `supersedeRun` (NIC-1221): a run that already finished keeps its status.
       await db
         .update(reviewRuns)
-        .set({ status: "turned_away", turnedAway: reason, finishedAt: now() })
+        .set({
+          status: "turned_away",
+          turnedAway: reason,
+          finishedAt: now(),
+          ...(job?.kind === undefined ? {} : { turnedAwayKind: job.kind }),
+          ...(job?.requested === undefined ? {} : { turnedAwayRequested: job.requested }),
+        })
         .where(and(eq(reviewRuns.id, runId), inArray(reviewRuns.status, ["queued", "running"])));
     },
     async automaticReviews(repo, number) {

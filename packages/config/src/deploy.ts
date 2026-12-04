@@ -797,7 +797,7 @@ export const deployConfigSchema = z
           .enum(["next-personal", "wait", "shared"])
           .default("next-personal")
           .describe(
-            "An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot (a little over an hour), then leave the batch unreviewed. wait: the same, on the first one only. shared: move to the shared providers.",
+            "An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot (a little over an hour), then leave the batch unreviewed. wait: the same, on one only (roles.reviewer's when they stored it, else their first). shared: move to the shared providers.",
           ),
         bots: z
           .enum(["skip", "shared"])
@@ -1005,8 +1005,8 @@ export type PullAuthor =
 
 /**
  * What a PR's batches run on (`chainFor`).
- * - `review`: `personal` first (the author's stored personal providers, in config order), then
- *   `shared`. `notice`: also post the add-a-credential notice (`whenMissing: "notify"`).
+ * - `review`: `personal` first (the author's stored personal providers, in config order; under
+ *   `whenLimited: "wait"` only one, the reviewer's when they stored it), then `shared`. `notice`: also post the add-a-credential notice (`whenMissing: "notify"`).
  *   `waitWhenLimited`: when every personal credential is limited, wait for a slot rather than
  *   move on (shared is then empty).
  * - `missing`: no review; post the check run and the notice (`whenMissing: "block"`).
@@ -1028,7 +1028,8 @@ export type ChainDecision =
  * provider, everything runs on the shared providers, as before personal credentials existed.
  */
 export function chainFor(
-  config: Pick<DeployConfig, "providers" | "personalCredentials" | "access">,
+  config: Pick<DeployConfig, "providers" | "personalCredentials" | "access"> &
+    Partial<Pick<DeployConfig, "roles">>,
   author: PullAuthor,
 ): ChainDecision {
   const shared = sharedProviders(config);
@@ -1053,9 +1054,11 @@ export function chainFor(
     case "shared":
       return { kind: "review", personal: mine, shared, notice: false, waitWhenLimited: false };
     case "wait":
+      // The one provider a limit waits on: the reviewer's (`roles.reviewer`) when the author
+      // stored it, else their first in config order, as `personalChainForRole` orders them.
       return {
         kind: "review",
-        personal: mine.slice(0, 1),
+        personal: personalChainForRole({ roles: config.roles ?? {} }, mine, "reviewer").slice(0, 1),
         shared: [],
         notice: false,
         waitWhenLimited: true,

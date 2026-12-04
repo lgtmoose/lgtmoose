@@ -206,6 +206,20 @@ export const reviewRuns = pgTable(
      */
     turnedAway: text("turned_away"),
     /**
+     * For a run the access gate turned away for its author's credentials (`credentials_required`):
+     * what its job was, so the review the reconciler queues once they store one is the same: the
+     * job's kind (`pr_updated`, `pr_labeled`, ...) and what a person asked for (`review`,
+     * `full_review`, ...). Null for every other run, and for runs from before they were kept.
+     */
+    turnedAwayKind: text("turned_away_kind"),
+    turnedAwayRequested: text("turned_away_requested"),
+    /**
+     * When the reconciler queued a run for this turned-away run, once its author stored a
+     * credential: one per turned-away run, so a job that was dropped (on a paused PR, say) isn't
+     * queued again every reconcile.
+     */
+    credentialsRequeuedAt: timestamp("credentials_requeued_at", { withTimezone: true }),
+    /**
      * Whether the run's post was in shadow mode, so wrote nothing to GitHub (NIC-1141). The post
      * step sets it, holding its claims, before it writes its review and saves findings. Shadow by
      * default: runs from before it was kept, and runs of older control code still finishing during

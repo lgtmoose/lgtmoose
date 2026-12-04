@@ -135,6 +135,7 @@ function harness(setup: Setup = {}) {
   const objects = setup.objects ?? new Map<string, string>();
   const logs: { message: string; fields?: Record<string, unknown> }[] = [];
   const turnedAway: string[] = [];
+  const turnedAwayJobs: object[] = [];
   const checkRuns: CheckRunInput[] = [];
   /** The PR's comments "on GitHub", by ID. */
   const comments = new Map<number, Comment>();
@@ -209,8 +210,9 @@ function harness(setup: Setup = {}) {
       };
     },
     async supersedeRun() {},
-    async turnAwayRun(_runId: string, reason: string) {
+    async turnAwayRun(_runId: string, reason: string, job?: object) {
       turnedAway.push(reason);
+      if (job !== undefined) turnedAwayJobs.push(job);
     },
     async unpostedRuns() {
       return [];
@@ -314,6 +316,7 @@ function harness(setup: Setup = {}) {
     objects,
     logs,
     turnedAway,
+    turnedAwayJobs,
     finished,
     checkRuns,
     comments,
@@ -358,8 +361,24 @@ describe("the access gate in the prepare step", () => {
       // No action_required check run to replace the passing one on the reviewed head.
       expect(h.checkRuns).toEqual([]);
       expect(h.commentWrites).toEqual([expect.objectContaining({ created: true })]);
+      expect([...h.comments.values()][0]?.body).toContain(
+        "**This commit was reviewed; a new review needs @dev's own credentials.**",
+      );
       expect(h.clones.count).toBe(0);
     }
+    // A notice that says the PR was reviewed on their credentials stays as it is.
+    const said = harness({
+      lastReviewedSha: headSha,
+      objects: new Map([[credentialsNoticeKey("acme/app", 12), JSON.stringify({ done: true })]]),
+    });
+    await prepare(
+      said.withSpend(),
+      job({ requested: "review", actor: "dev" }),
+      EXECUTION,
+      settings(),
+    );
+    expect(said.turnedAway).toEqual(["credentials_reviewed_head"]);
+    expect(said.commentWrites).toEqual([]);
     // On a head not yet reviewed: the check run too.
     const fresh = harness({ lastReviewedSha: "c".repeat(40) });
     await prepare(
@@ -401,7 +420,7 @@ describe("the access gate in the prepare step", () => {
     expect(comment?.body).toContain("@dev hasn't added any");
     expect(comment?.body).toContain("then push or comment `@moose-bot review`:");
     expect(comment?.body).toContain(
-      "| `claude` | Claude plan token or Anthropic API key | [Contributors page](https://dash.example.com/#/contributors), or `pnpm lgtmoose auth claude --mine --id claude` |",
+      "| `claude` | Claude plan token or Anthropic API key | [Contributors page](https://dash.example.com/#/contributors), or `pnpm lgtmoose auth claude --mine --id claude` (Claude plan token), `pnpm lgtmoose auth api-key --provider anthropic --mine --id claude` (Anthropic API key) |",
     );
     expect(comment?.body).toContain("| `codex` | ChatGPT sign-in or OpenAI API key |");
     expect(comment?.body).not.toContain("bedrock");
@@ -409,6 +428,16 @@ describe("the access gate in the prepare step", () => {
       "Your credential is used only for PRs you open, never for anyone else's.",
     );
     expect(comment?.body).toContain(`<!-- ${CREDENTIALS_NOTICE_MARKER} -->`);
+  });
+
+  it("keeps a turned-away run's job, so the review queued once they store one is the same", async () => {
+    const full = harness();
+    await prepare(full.withSpend(), job({ requested: "full_review" }), EXECUTION, settings());
+    expect(full.turnedAway).toEqual(["credentials_required"]);
+    expect(full.turnedAwayJobs).toEqual([{ kind: "pr_updated", requested: "full_review" }]);
+    const push = harness();
+    await prepare(push.withSpend(), job(), EXECUTION, settings());
+    expect(push.turnedAwayJobs).toEqual([{ kind: "pr_updated" }]);
   });
 
   it("edits the same comment on the next push", async () => {
@@ -508,6 +537,20 @@ describe("the access gate in the prepare step", () => {
     expect(waited.batches[0]?.person).toEqual({
       userId: AUTHOR_ID,
       providers: ["claude"],
+      waitWhenLimited: true,
+      stayWhenLimited: true,
+    });
+    // `roles.reviewer` names the one waited on, when the author stored it.
+    const reviewerFirst = accessConfig({
+      providers: [claude, codex, bedrock],
+      access: { whenLimited: "wait" },
+      roles: { reviewer: "codex" },
+    });
+    const theirs = harness({ stored: ["codex", "claude"] });
+    const chosen = await prepare(theirs.deps, job(), EXECUTION, settings(reviewerFirst));
+    expect(chosen.batches[0]?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["codex"],
       waitWhenLimited: true,
       stayWhenLimited: true,
     });

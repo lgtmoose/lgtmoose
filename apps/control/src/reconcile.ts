@@ -149,13 +149,19 @@ export interface ReconcileStore {
    * number: the run turned away, its head, the author's user ID as recorded, and when. A PR's
    * review waits (`review`) when its newest run that decides it was turned away
    * (`credentials_required`); only its replies wait (`replies`) when its newest run is one for
-   * replies or `explain` the gate turned away (`conversation_credentials`). Optional: without
-   * it, none is queued again.
+   * replies or `explain` the gate turned away (`conversation_credentials`). A run the
+   * reconciler queued a run for (`credentialsRequeued`) waits no more. Optional: without it,
+   * none is queued again.
    */
   waitingOnCredentials?(
     repo: string,
     numbers: readonly number[],
   ): Promise<Map<number, CredentialsWaitRow>>;
+  /**
+   * Records that a run was queued for the turned-away run `runId` once its author stored a
+   * credential: one per turned-away run, whatever becomes of it.
+   */
+  credentialsRequeued?(runId: string): Promise<void>;
 }
 
 /** A PR turned away for its author's credentials (the access gate). */
@@ -167,6 +173,9 @@ export interface CredentialsWaitRow {
   since: Date;
   /** What waits: a review of the head, or only replies and explains (see `waitingOnCredentials`). */
   waitsFor: "review" | "replies";
+  /** The turned-away run's job kind and request, when kept: the review is queued as that job. */
+  kind?: string;
+  requested?: string;
 }
 
 /** The most authors whose credentials one reconcile looks up, across installations. */
@@ -697,14 +706,18 @@ async function queueCredentialsAdded(
         await deps.queue.send(
           {
             ...jobBase(context, pull),
-            kind: "pr_updated",
-            // Only replies or explains waited: a run for them, gated as any. Else a review.
-            ...(requested === undefined ? { credentialsAdded: true as const } : { requested }),
+            // Only replies or explains waited: a run for them, gated as any. Else the review the
+            // turned-away run was (`asTurnedAway`).
+            ...(requested === undefined
+              ? asTurnedAway(wait)
+              : { kind: "pr_updated" as const, requested }),
             deliveryId,
             actor: pull.author,
           },
           { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
         );
+        // Once per turned-away run: a job the dispatcher drops isn't queued every reconcile.
+        await deps.store.credentialsRequeued?.(wait.runId);
       } catch (error) {
         counts.errors += 1;
         deps.log("reconcile: pull request not checked", {
@@ -724,6 +737,27 @@ async function queueCredentialsAdded(
       });
     }
   }
+}
+
+/**
+ * The review queued for a run turned away for its author's credentials, once they stored one: as
+ * that run's job was, so it behaves as the original would have. A `review` or `full review`
+ * command stays one (a full review stays full, and runs on a paused PR), and a label stays a
+ * label (which also runs on a paused PR). Anything else is a push. `credentialsAdded` passes the
+ * trigger gate, which the turned-away run already passed.
+ */
+function asTurnedAway(wait: Pick<CredentialsWaitRow, "kind" | "requested">): {
+  kind: "pr_updated" | "pr_labeled";
+  credentialsAdded: true;
+  requested?: "review" | "full_review";
+} {
+  const requested =
+    wait.requested === "review" || wait.requested === "full_review" ? wait.requested : undefined;
+  return {
+    kind: wait.kind === "pr_labeled" && requested === undefined ? "pr_labeled" : "pr_updated",
+    credentialsAdded: true,
+    ...(requested === undefined ? {} : { requested }),
+  };
 }
 
 /** How often a wait for CI is checked again, at most: the reconcile interval is usually longer. */
