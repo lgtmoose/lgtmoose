@@ -231,6 +231,49 @@ describe("acquireLease", () => {
     expect(store.objects.has(leaseKey("codex", 0))).toBe(false);
   });
 
+  it("keeps a stopped holder's refresh and gives its slot back when storing it throws", async () => {
+    const { deps, store, state, running, audit } = setup();
+    await acquire(deps, OTHER_RUN, 2, OTHER_EXEC);
+    const left = runKeys(OTHER_RUN).batchCredential(2);
+    store.put(left, authJson("acct-1", "r2"));
+    running.delete(OTHER_EXEC);
+    const stale = store.objects.get(leaseKey("codex", 0))!.text;
+    const real = deps.secrets;
+    const timeout = () => Object.assign(new Error("no answer"), { name: "TimeoutError" });
+    for (const failing of ["describe", "read", "write"]) {
+      // The acquire's own look at the secret answers; the refresh's call doesn't.
+      let described = 0;
+      deps.secrets = {
+        describe: async (id) => {
+          if (failing === "describe" && ++described > 1) throw timeout();
+          return real.describe(id);
+        },
+        read: async (id) => {
+          if (failing === "read") throw timeout();
+          return real.read(id);
+        },
+        write: async (id, value, token) => {
+          if (failing === "write") throw timeout();
+          return real.write(id, value, token);
+        },
+      };
+      // Busy, not failed: the one slot went back to the stopped holder's lease.
+      await expect(acquire(deps)).rejects.toBeInstanceOf(CredentialBusyError);
+      expect(store.objects.get(leaseKey("codex", 0))?.text).toBe(stale);
+      expect(store.objects.has(left)).toBe(true);
+      expect(audit.at(-1)).toMatchObject({
+        event: "refreshed credential not stored: the slot taken over is given back",
+        fields: { providerId: "codex", runId: OTHER_RUN, index: 2, error: "TimeoutError" },
+      });
+    }
+    deps.secrets = real;
+    expect(state.writes).toEqual([]);
+    // The next acquire stores it, then deletes it.
+    expect((await acquire(deps)).slot).toBe(0);
+    expect(state.writes.map((w) => w.value)).toEqual([authJson("acct-1", "r2")]);
+    expect(store.objects.has(left)).toBe(false);
+  });
+
   it("records the stored version on the slot it ends up with, when the first one is lost after the refresh", async () => {
     const { deps, store, state, running } = setup({ limit: 2 });
     // Both slots are held by a stopped execution's batches; batch 0 left a refreshed auth.json.
@@ -277,6 +320,28 @@ describe("releaseLease", () => {
       fields: { held: true, versionId: "v1", storedVersionId: "v2" },
     });
     expect(JSON.stringify(audit)).not.toContain("r2");
+  });
+
+  it("keeps the refreshed auth.json, and the slot, when storing it throws, so a retry stores it", async () => {
+    const { deps, store, state } = setup();
+    const lease = await acquire(deps);
+    const key = runKeys(RUN).batchCredential(0);
+    store.put(key, authJson("acct-1", "r2"));
+    const real = deps.secrets;
+    deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    await expect(release(deps, lease)).rejects.toThrow("no answer");
+    expect(store.objects.has(key)).toBe(true);
+    expect(store.objects.has(leaseKey("codex", 0))).toBe(true);
+    deps.secrets = real;
+    await release(deps, lease);
+    expect(state.writes.map((w) => w.value)).toEqual([authJson("acct-1", "r2")]);
+    expect(store.objects.has(key)).toBe(false);
+    expect(store.objects.has(leaseKey("codex", 0))).toBe(false);
   });
 
   it("stores nothing and leaves the slot when the lease was taken over meanwhile", async () => {

@@ -348,10 +348,13 @@ async function tombstoned(
  */
 const UNDO_CALLS = 2;
 /**
- * The most calls a store makes from restoring on: restore, update, at least one check whether a
- * failed update landed, and `undoRestore`'s. A store doesn't restore without time for them all.
+ * The most calls a store makes from restoring on: restore, the auth tag, update, at least one
+ * check whether a failed update landed, and `undoRestore`'s. A store doesn't restore without time
+ * for them all.
  */
-const RESTORE_PATH_CALLS = 1 + 1 + 1 + UNDO_CALLS;
+const RESTORE_PATH_CALLS = 1 + 1 + 1 + 1 + UNDO_CALLS;
+/** An existing secret, not restored: the auth tag, then the update. */
+const UPDATE_PATH_CALLS = 2;
 /** Before anything: create, then at least the restore and update. */
 const STORE_FIRST_CALLS = 3;
 /**
@@ -539,6 +542,57 @@ export function secretsManagerPersonStore(
         if (errorName(error) !== "ResourceExistsException" && !scheduled) throw error;
         outcome = scheduled ? "restored" : "updated";
       }
+      // Its tags first: the broker takes the auth method from its tag, so a store that changes
+      // the method tags it before the value, and a failed or skipped tag changes nothing. They
+      // also hold the same token's first date (`firstStored`). Describing works on a secret
+      // scheduled for deletion.
+      if (
+        !timeFor(deadline, 1 + (outcome === "restored" ? RESTORE_PATH_CALLS : UPDATE_PATH_CALLS))
+      ) {
+        throw new PersonStoreNoTimeError();
+      }
+      let existing: { Key?: string | undefined; Value?: string | undefined }[] | undefined;
+      try {
+        existing = (await sender.send(new DescribeSecretCommand({ SecretId: name }))).Tags ?? [];
+      } catch {
+        // Unread: the method is tagged before the value all the same.
+        existing = undefined;
+      }
+      const previousAuth = existing?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value;
+      const retag = previousAuth !== credential.auth;
+      // Undefined when the existing tags couldn't be read: then `firstStored` isn't written, since
+      // a date written now could overwrite the same token's first one.
+      let firstStoredAt: Date | undefined = existing === undefined ? undefined : new Date();
+      // The same token's earlier first date, when one was found and kept.
+      let kept: Date | undefined;
+      // A tag with another fingerprint is another token's (or, written before fingerprints were
+      // keyed per secret, unreadable as this one's): this token starts its date now.
+      const earlier = parsePersonFirstStored(
+        existing?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
+      );
+      if (earlier?.fingerprint === fingerprint) {
+        firstStoredAt = earlier.at;
+        kept = earlier.at;
+      }
+      // After a new method was tagged but its value didn't land: the old method's tag back, so the
+      // old value still reads. A restored secret goes back up for deletion instead.
+      const putBackAuth = async () => {
+        if (outcome !== "updated" || !retag || previousAuth === undefined) return;
+        if (!timeFor(deadline, 1)) return;
+        try {
+          await sender.send(
+            new TagResourceCommand({
+              SecretId: name,
+              Tags: [{ Key: PERSON_CREDENTIAL_TAGS.auth, Value: previousAuth }],
+            }),
+          );
+        } catch (error) {
+          warn("Couldn't put back the auth method's tag after a failed store", {
+            secret: name,
+            error: errorName(error),
+          });
+        }
+      };
       // A secret scheduled for deletion can't take a new value (Secrets Manager refuses any change
       // to it but a restore), so it's restored first, then updated. Removing a token overwrote it
       // with the tombstone first, so what a restore brings back is no token: a store killed or
@@ -555,6 +609,24 @@ export function secretsManagerPersonStore(
           throw error;
         }
       }
+      if (retag) {
+        if (outcome === "updated" && !timeFor(deadline, UPDATE_PATH_CALLS)) {
+          throw new PersonStoreNoTimeError();
+        }
+        try {
+          await sender.send(
+            new TagResourceCommand({
+              SecretId: name,
+              Tags: [{ Key: PERSON_CREDENTIAL_TAGS.auth, Value: credential.auth }],
+            }),
+          );
+        } catch (error) {
+          // It may have landed anyway (a timeout).
+          if (outcome === "restored") await undoRestore(sender, name, error);
+          else await putBackAuth();
+          throw error;
+        }
+      }
       try {
         await sender.send(
           new UpdateSecretCommand({
@@ -567,39 +639,24 @@ export function secretsManagerPersonStore(
       } catch (error) {
         // It may have landed anyway (a timeout, a dropped connection): then all is well. If not,
         // a restored secret goes back up for deletion: it holds no token (the tombstone), or,
-        // removed before tombstones, possibly the old one.
-        // Only a restore keeps back time for `undoRestore` after the checks.
-        const reserve = outcome === "restored" ? UNDO_CALLS : 0;
+        // removed before tombstones, possibly the old one. An existing one gets its method back.
+        // Time is kept back for `undoRestore`, or for putting the method back.
+        let reserve = 0;
+        if (outcome === "restored") reserve = UNDO_CALLS;
+        else if (retag && previousAuth !== undefined) reserve = 1;
         const landed = await versionLanded(sender, name, versionId, sleep, deadline, call, reserve);
         if (landed !== true) {
           if (outcome === "restored") await undoRestore(sender, name, error);
+          else await putBackAuth();
           throw error;
         }
       }
-      // The token is stored. Then its tags: the login may have changed since it was first stored,
-      // and `firstStored` keeps the date the same token was first stored (its expiry counts from
-      // then), or starts it now for a new token. Either way a failed or skipped tag is said in
-      // `tagged`: the login on it may be old, and the date falls back to this version's.
-      if (!timeFor(deadline, 2)) return { outcome, tagged: false };
-      // Undefined when the existing tag couldn't be read: then `firstStored` isn't written, since
-      // a date written now could overwrite the same token's first one.
-      let firstStoredAt: Date | undefined = new Date();
-      // The same token's earlier first date, when one was found and kept.
-      let kept: Date | undefined;
-      try {
-        const { Tags } = await sender.send(new DescribeSecretCommand({ SecretId: name }));
-        // A tag with another fingerprint is another token's (or, written before fingerprints
-        // were keyed per secret, unreadable as this one's): this token starts its date now.
-        const earlier = parsePersonFirstStored(
-          Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
-        );
-        if (earlier?.fingerprint === fingerprint) {
-          firstStoredAt = earlier.at;
-          kept = earlier.at;
-        }
-      } catch {
-        firstStoredAt = undefined;
-      }
+      // The token is stored, under its method. Then the rest of its tags: the login may have
+      // changed since it was first stored, and `firstStored` keeps the date the same token was
+      // first stored (its expiry counts from then), or starts it now for a new token. Either way a
+      // failed or skipped tag is said in `tagged`: the login on it may be old, and the date falls
+      // back to this version's.
+      if (!timeFor(deadline, 1)) return { outcome, tagged: false };
       try {
         await sender.send(
           new TagResourceCommand({

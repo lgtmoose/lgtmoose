@@ -70,6 +70,10 @@ const holds = (rule: Rule, input: Record<string, unknown>): boolean => {
   if (Array.isArray(rule.And)) return (rule.And as Rule[]).every((r) => holds(r, input));
   const value = read(input, rule.Variable as string);
   if ("IsPresent" in rule) return (value !== undefined) === rule.IsPresent;
+  if ("NumericLessThan" in rule) {
+    if (typeof value !== "number") throw new Error(`States.Runtime: ${String(rule.Variable)}`);
+    return value < (rule.NumericLessThan as number);
+  }
   if ("BooleanEquals" in rule) {
     if (value === undefined) throw new Error(`States.Runtime: ${String(rule.Variable)}`);
     return value === rule.BooleanEquals;
@@ -82,6 +86,26 @@ const holds = (rule: Rule, input: Record<string, unknown>): boolean => {
 };
 function nextOf(choice: State | undefined, input: Record<string, unknown>): string | undefined {
   return ((choice?.Choices ?? []) as Rule[]).find((r) => holds(r, input))?.Next ?? choice?.Default;
+}
+
+/**
+ * Where a batch goes from `start`, through Choices and Passes (whose results it doesn't apply),
+ * until the shared chain (`Attempt`), a personal provider (`Listed-…`) or the wait (`PersonalWait?`).
+ */
+function follow(
+  states: Record<string, State>,
+  start: string,
+  input: Record<string, unknown>,
+): string | undefined {
+  let name: string | undefined = start;
+  for (let step = 0; step < 10 && name !== undefined; step += 1) {
+    if (name === "Attempt" || name === "PersonalWait?" || name.startsWith("Listed-")) return name;
+    const state: State | undefined = states[name];
+    if (state?.Type === "Choice") name = nextOf(state, input);
+    else if (state?.Type === "Pass") name = state.Next;
+    else return name;
+  }
+  return name;
 }
 
 const actions = (list: Statement[]) =>
@@ -231,9 +255,10 @@ describe("personal Claude tokens on", () => {
     expect(items["FallBack-Person-claude-personal?"]).toMatchObject({
       Choices: [
         { Next: "MarkLimited-Person-claude-personal" },
-        // `whenLimited: "wait"`: the credential that was used goes to the wait choice, which
-        // ends a batch that waits on its author (`PersonalExhausted`), never the chain.
-        { Next: "PersonalWait?" },
+        // Stored but not usable now: as a limit for the wait, but it ends a "wait" round.
+        { Next: "StayUnusable-Person-claude-personal?" },
+        // The credential that was used fell back for another reason.
+        { Next: "FellBack-Person-claude-personal" },
         { Variable: "$.personal.fallback", BooleanEquals: true, Next: "PersonalWait?" },
       ],
       Default: "BatchDone-Person-claude-personal",
@@ -249,11 +274,12 @@ describe("personal Claude tokens on", () => {
       items["Attempt-Person-claude-personal"]?.Catch?.map((c) => [c.ErrorEquals, c.Next]),
     ).toEqual([
       [["Lgtmoose.CredentialBusy"], "Busy-Person-claude-personal"],
-      [["States.ALL"], "Failed-Person-claude-personal?"],
+      [["Lgtmoose.SandboxFailed"], "FellBack-Person-claude-personal"],
+      [["States.ALL"], "PersonalWait?"],
     ]);
-    expect(items["Failed-Person-claude-personal?"]).toMatchObject({
-      Choices: [{ Next: "PersonalWait?" }],
-      Default: "PersonalWait?",
+    expect(items["FellBack-Person-claude-personal"]).toMatchObject({
+      Result: { fellBack: true },
+      ResultPath: "$.personOther",
     });
     expect(items["Busy-Person-claude-personal"]?.Next).toBe("MarkLimited-Person-claude-personal");
     expect(items["MarkLimited-Person-claude-personal"]?.Next).toBe("Stay-Person-claude-personal?");
@@ -356,20 +382,24 @@ describe("personal Claude tokens on", () => {
     const encrypters = kmsGrants.filter((g) => g.actions.includes("kms:Encrypt"));
     expect(encrypters.map((g) => g.id)).toHaveLength(1);
     expect(encrypters[0]?.id).toMatch(/BrokerFunction/);
-    // Both only with exactly the handoff context's keys, each present.
-    for (const grant of [...decrypters, ...encrypters]) {
-      expect(grant.condition).toEqual({
-        "ForAllValues:StringEquals": {
-          "kms:EncryptionContextKeys": ["run", "batch", "person", "provider"],
-        },
-        Null: {
-          "kms:EncryptionContext:run": "false",
-          "kms:EncryptionContext:batch": "false",
-          "kms:EncryptionContext:person": "false",
-          "kms:EncryptionContext:provider": "false",
-        },
-      });
-    }
+    // Both only with exactly the handoff context's keys, each present; the sandbox only for its
+    // own provider's handoffs.
+    const context = {
+      "ForAllValues:StringEquals": {
+        "kms:EncryptionContextKeys": ["run", "batch", "person", "provider"],
+      },
+      Null: {
+        "kms:EncryptionContext:run": "false",
+        "kms:EncryptionContext:batch": "false",
+        "kms:EncryptionContext:person": "false",
+        "kms:EncryptionContext:provider": "false",
+      },
+    };
+    expect(encrypters[0]?.condition).toEqual(context);
+    expect(decrypters[0]?.condition).toEqual({
+      ...context,
+      StringEquals: { "kms:EncryptionContext:provider": "claude-personal" },
+    });
     // The sandbox reaches KMS through its VPC endpoint.
     expect(JSON.stringify(Template.fromStack(s.stacks.network).toJSON())).toContain(".kms");
   });
@@ -438,13 +468,41 @@ describe("personal providers (NIC-1230)", () => {
     expect(JSON.stringify(s.resources)).not.toContain("Sandbox-codexTask");
   });
 
+  it("lets each personal provider's task role open only that provider's handoffs", () => {
+    const pins = Object.entries(s.resources)
+      .filter(([, r]) => r.Type === "AWS::IAM::Role")
+      .flatMap(([id]) =>
+        s
+          .roleStatements(id)
+          .filter((st) => st.Effect === "Allow" && actions([st]).includes("kms:Decrypt"))
+          .map((st) => [
+            id.match(/^PersonalSandbox(\w+?)TaskTaskRole/)?.[1],
+            (st.Condition as { StringEquals?: Record<string, string> } | undefined)?.StringEquals?.[
+              "kms:EncryptionContext:provider"
+            ],
+          ]),
+      );
+    expect(pins).toEqual(
+      expect.arrayContaining([
+        ["claude", "claude"],
+        ["codex", "codex"],
+      ]),
+    );
+    expect(pins).toHaveLength(2);
+  });
+
   it("tries them in config order at positions 0 and 1, then the shared ones from 2", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     const lease = (id: string) =>
       items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Lease-Person-${id}`]?.Parameters;
     expect(lease("codex")).toMatchObject({ providerId: "codex", position: 0 });
     expect(lease("claude")).toMatchObject({ providerId: "claude", position: 1 });
-    expect(items["PersonalRound"]?.Next).toBe("Listed-Person-codex");
+    expect(items["PersonalRound"]?.Next).toBe("PersonalRoundOther");
+    expect(items["PersonalRoundOther"]).toMatchObject({
+      Result: { fellBack: false },
+      ResultPath: "$.personOther",
+      Next: "Listed-Person-codex",
+    });
     expect(items["Has-Person-codex?"]).toMatchObject({ Default: "Listed-Person-claude" });
     expect(items.CheckOutcome?.Parameters).toMatchObject({ providerId: "bedrock", position: 2 });
     // A ChatGPT sign-in hands its refresh back; an OAuth token has none.
@@ -491,16 +549,38 @@ describe("personal providers (NIC-1230)", () => {
           And: [
             authorOnly,
             { Variable: "$.personLimited.limited", BooleanEquals: true },
+            // Not when one fell back for another reason: it won't do better after a wait.
+            { Variable: "$.personOther.fellBack", BooleanEquals: false },
             { Variable: "$.personRound.n", NumericLessThan: 11 },
           ],
           Next: "PersonalWait",
         },
-        // The rounds spent, or nothing of theirs usable: never the shared providers.
+        // One of theirs was used and failed for another reason: failed, never the shared ones.
+        {
+          And: [authorOnly, { Variable: "$.personOther.fellBack", BooleanEquals: true }],
+          Next: "PersonalFailed",
+        },
+        // The rounds spent, or nothing of theirs usable now: waits on them, never the shared ones.
         { ...authorOnly, Next: "PersonalExhausted" },
       ],
       // Only a batch that doesn't wait (`whenLimited: "shared"`, the deprecated config) goes on.
       Default: "Attempt",
     });
+    const round = (fellBack: boolean, waitWhenLimited = true, n = 0) => ({
+      item: { person: { waitWhenLimited } },
+      personLimited: { limited: true },
+      personOther: { fellBack },
+      personRound: { n },
+    });
+    expect(nextOf(items["PersonalWait?"], round(false))).toBe("PersonalWait");
+    // One limited, another fell back for another reason: no wait. Failed, not waiting on the
+    // author, and never the shared chain.
+    expect(nextOf(items["PersonalWait?"], round(true))).toBe("PersonalFailed");
+    expect(items.PersonalFailed).toMatchObject({ Type: "Pass", End: true });
+    // The rounds spent with only limits: waiting on the author.
+    expect(nextOf(items["PersonalWait?"], round(false, true, 11))).toBe("PersonalExhausted");
+    // A batch that doesn't wait (`whenLimited: "shared"`): the shared chain.
+    expect(nextOf(items["PersonalWait?"], round(true, false))).toBe("Attempt");
     expect(items.PersonalWait).toMatchObject({ Seconds: 300, Next: "PersonalWaited" });
     expect(items.PersonalWaited?.Next).toBe("PersonalRound");
   });
@@ -514,7 +594,8 @@ describe("personal providers (NIC-1230)", () => {
       Choices: [{ Next: "PersonalStartVerify" }],
       Default: "AttemptVerify",
     });
-    expect(items["PersonalRoundVerify"]?.Next).toBe("Listed-VerifyPerson-codex");
+    expect(items["PersonalRoundVerify"]?.Next).toBe("PersonalRoundOtherVerify");
+    expect(items["PersonalRoundOtherVerify"]?.Next).toBe("Listed-VerifyPerson-codex");
     const branch = (id: string) => items[`Attempt-VerifyPerson-${id}`]?.Branches?.[0]?.States ?? {};
     for (const id of ["codex", "claude"]) {
       expect(branch(id)[`Lease-VerifyPerson-${id}`]?.Parameters).toMatchObject({
@@ -535,7 +616,11 @@ describe("personal providers (NIC-1230)", () => {
     );
     // Out of the author's credentials: skipped, no output, never the shared chain.
     expect(items["PersonalWaitVerify?"]).toMatchObject({
-      Choices: [{ Next: "PersonalWaitVerify" }, { Next: "PersonalExhaustedVerify" }],
+      Choices: [
+        { Next: "PersonalWaitVerify" },
+        { Next: "PersonalFailedVerify" },
+        { Next: "PersonalExhaustedVerify" },
+      ],
       Default: "AttemptVerify",
     });
     expect(items.PersonalExhaustedVerify).toMatchObject({
@@ -570,15 +655,19 @@ describe("personal providers (NIC-1230)", () => {
     };
     expect(notLimited("codex")).toBe("Listed-Person-claude");
     expect(notLimited("claude")).toBe("PersonalWait?");
-    // A failure that isn't busy goes the same way, staying or not.
-    const catches = (id: string) =>
-      (items[`Attempt-Person-${id}`]?.Catch ?? []).map((entry) => entry.Next);
-    expect(catches("claude")).toContain("Failed-Person-claude?");
-    expect(items["Failed-Person-claude?"]).toMatchObject({
-      Choices: [{ Next: "PersonalWait?" }],
-      Default: "PersonalWait?",
-    });
-    expect(JSON.stringify(items["Failed-Person-codex?"])).not.toContain('"Attempt"');
+    // A task that failed after the hand-over: the next of theirs, or the wait choice, staying
+    // or not; never the chain. There, a batch that waits on its author ends failed.
+    for (const person of [{}, { stayWhenLimited: true }]) {
+      expect(follow(items, "FellBack-Person-claude", { item: { person } })).toBe("PersonalWait?");
+    }
+    expect(
+      nextOf(items["PersonalWait?"], {
+        item: { person: { waitWhenLimited: true } },
+        personLimited: { limited: false },
+        personOther: { fellBack: true },
+        personRound: { n: 0 },
+      }),
+    ).toBe("PersonalFailed");
   });
 
   it("lets the broker write a person's secret back, and reaches each provider's hosts", () => {
@@ -650,37 +739,37 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
     expect(items["Attempt-Person-codex"]?.ResultSelector).toMatchObject({
       "used.$": "$[0].personUsed.used",
     });
-    const fallBack = items["FallBack-Person-codex?"]?.Choices as Record<string, unknown>[];
-    expect(fallBack[1]).toEqual({
-      And: [
-        { Variable: "$.personal.fallback", BooleanEquals: true },
-        { Variable: "$.personal.used", BooleanEquals: true },
-        {
-          And: [
-            { Variable: "$.item.person.stayWhenLimited", IsPresent: true },
-            { Variable: "$.item.person.stayWhenLimited", BooleanEquals: true },
-          ],
-        },
-      ],
-      Next: "PersonalWait?",
-    });
-    // With whenLimited wait the batch waits on its author: not limited, so it ends there with no
-    // output, never on the shared chain.
+    const used = { personal: { fallback: true, limited: false, used: true } };
+    const staying = { item: { person: { stayWhenLimited: true } } };
+    // Used and fell back for another reason: the wait choice when staying, else the next. A
+    // staying batch always waits on its author, so it ends there, failed, never on the chain.
+    expect(follow(items, "FallBack-Person-codex?", { ...used, ...staying })).toBe("PersonalWait?");
     expect(
       nextOf(items["PersonalWait?"], {
         item: { person: { waitWhenLimited: true, stayWhenLimited: true } },
         personLimited: { limited: false },
+        personOther: { fellBack: true },
         personRound: { n: 0 },
       }),
-    ).toBe("PersonalExhausted");
-    // Not used (none stored): on to the next personal provider.
-    expect(items["FallBack-Person-codex?"]).toMatchObject({
-      Choices: [{}, {}, { Next: "Listed-Person-claude" }],
-    });
-    expect(items["Failed-Person-codex?"]).toMatchObject({
-      Choices: [{ Next: "PersonalWait?" }],
-      Default: "Listed-Person-claude",
-    });
+    ).toBe("PersonalFailed");
+    expect(follow(items, "FallBack-Person-codex?", { ...used, item: { person: {} } })).toBe(
+      "Listed-Person-claude",
+    );
+    // Not used (none stored): on to the next personal provider, even when staying.
+    expect(
+      follow(items, "FallBack-Person-codex?", {
+        personal: { fallback: true, limited: false, used: false },
+        ...staying,
+      }),
+    ).toBe("Listed-Person-claude");
+    // A sandbox that failed after the handover is a fallback from it; a lease step that failed
+    // used nothing, so the next provider, as under docker compose.
+    expect(items["Attempt-Person-codex"]?.Catch?.map((c) => [c.ErrorEquals, c.Next])).toEqual([
+      [["Lgtmoose.CredentialBusy"], "Busy-Person-codex"],
+      [["Lgtmoose.SandboxFailed"], "FellBack-Person-codex"],
+      [["States.ALL"], "Listed-Person-claude"],
+    ]);
+    expect(follow(items, "FellBack-Person-codex", staying)).toBe("PersonalWait?");
   });
 
   it("ends the personal chain at a stored credential that can't be used now, when staying", () => {
@@ -688,24 +777,28 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
     const branch = items["Attempt-Person-codex"]?.Branches?.[0]?.States ?? {};
     expect(branch["Unusable-Person-codex"]).toMatchObject({
       Type: "Pass",
-      Result: { used: true },
+      Result: { used: true, unusable: true },
       ResultPath: "$.personUsed",
       Next: "NoToken-Person-codex",
     });
-    // NoToken says fallback, not limited; the branch said used.
-    const personal = { fallback: true, limited: false, used: true };
-    const fallBack = items["FallBack-Person-codex?"];
-    expect(nextOf(fallBack, { personal, item: { person: { stayWhenLimited: true } } })).toBe(
+    // NoToken says fallback, not limited; the branch said used, and unusable.
+    const personal = { fallback: true, limited: false, used: true, unusable: true };
+    const fallBack = "FallBack-Person-codex?";
+    expect(follow(items, fallBack, { personal, item: { person: { stayWhenLimited: true } } })).toBe(
       "PersonalWait?",
     );
-    expect(nextOf(fallBack, { personal, item: { person: {} } })).toBe("Listed-Person-claude");
-    // Nothing stored at all: on to the next personal provider, even when staying.
+    // Not a failure: the batch waits on its author (recorded), never the shared chain.
     expect(
-      nextOf(fallBack, {
-        personal: { ...personal, used: false },
-        item: { person: { stayWhenLimited: true } },
+      nextOf(items["PersonalWait?"], {
+        item: { person: { waitWhenLimited: true, stayWhenLimited: true } },
+        personLimited: { limited: false },
+        personOther: { fellBack: false },
+        personRound: { n: 0 },
       }),
-    ).toBe("Listed-Person-claude");
+    ).toBe("PersonalExhausted");
+    expect(follow(items, fallBack, { personal, item: { person: {} } })).toBe(
+      "Listed-Person-claude",
+    );
   });
 
   it("waits on a limited one when prepare says to stay, else tries the next", () => {
@@ -825,7 +918,8 @@ describe("a personal-only deployment whose verifier waits on the author (NIC-123
       Default: "BatchFailedVerify",
     });
     expect(items.BatchFailedVerify).toMatchObject({ Type: "Pass", End: true });
-    expect(items["PersonalRoundVerify"]?.Next).toBe("Listed-VerifyPerson-codex");
+    expect(items["PersonalRoundVerify"]?.Next).toBe("PersonalRoundOtherVerify");
+    expect(items["PersonalRoundOtherVerify"]?.Next).toBe("Listed-VerifyPerson-codex");
     const branch = (id: string) => items[`Attempt-VerifyPerson-${id}`]?.Branches?.[0]?.States ?? {};
     for (const [id, model] of [
       ["codex", "codex-deep"],
@@ -842,7 +936,11 @@ describe("a personal-only deployment whose verifier waits on the author (NIC-123
       Default: "Listed-VerifyPerson-claude",
     });
     expect(items["PersonalWaitVerify?"]).toMatchObject({
-      Choices: [{ Next: "PersonalWaitVerify" }, { Next: "PersonalExhaustedVerify" }],
+      Choices: [
+        { Next: "PersonalWaitVerify" },
+        { Next: "PersonalFailedVerify" },
+        { Next: "PersonalExhaustedVerify" },
+      ],
       Default: "BatchFailedVerify",
     });
     expect(items.PersonalExhaustedVerify).toMatchObject({

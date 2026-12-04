@@ -59,13 +59,21 @@ const LEASE_PREFIX = "credentials/leases/";
  */
 export const HANDOFF_CONTEXT_KEYS = ["run", "batch", "person", "provider"] as const;
 
-/** The IAM condition that limits the handoff key's use to the handoff encryption context. */
-export function handoffContextCondition(): Record<string, Record<string, unknown>> {
+/**
+ * The IAM condition that limits the handoff key's use to the handoff encryption context. With
+ * `provider`, only to that provider's handoffs: a personal provider's task role opens no other's.
+ */
+export function handoffContextCondition(
+  provider?: string,
+): Record<string, Record<string, unknown>> {
   return {
     "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": [...HANDOFF_CONTEXT_KEYS] },
     Null: Object.fromEntries(
       HANDOFF_CONTEXT_KEYS.map((key) => [`kms:EncryptionContext:${key}`, "false"]),
     ),
+    ...(provider === undefined
+      ? {}
+      : { StringEquals: { "kms:EncryptionContext:provider": provider } }),
   };
 }
 
@@ -800,9 +808,11 @@ export class ReviewWorkflow extends Construct {
    * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times. With
    * `item.person.stayWhenLimited` (`whenLimited: "wait"`), the first limited one ends the round,
    * so the batch waits on the first credential the author has. Such a batch never goes to the
-   * chain: once the rounds are spent, or none of the author's credentials could be used, it ends
-   * with no output (`PersonalExhausted`). Without the wait (the deprecated
-   * `personalCredentials.claude`, or `access.whenLimited: "shared"`) it goes to the chain.
+   * chain. Once the rounds are spent, or none of the author's credentials could be used now, it
+   * ends with no output, recorded as waiting on its author (`PersonalExhausted`); when one of
+   * theirs was used and failed for another reason, it ends failed (`PersonalFailed`). Without
+   * the wait (the deprecated `personalCredentials.claude`, or `access.whenLimited: "shared"`) it
+   * goes to the chain.
    */
   private personalAttempt(
     props: ReviewWorkflowProps,
@@ -812,11 +822,16 @@ export class ReviewWorkflow extends Construct {
     /** "" for the review batches, whose state names stay as they were; "Verify" for the verifier. */
     label: string,
   ): IChainable {
-    // The round's start: none limited yet.
+    // The round's start: none limited yet, and none fell back for another reason.
     const start = new Pass(this, `PersonalRound${label}`, {
       result: Result.fromObject({ limited: false }),
       resultPath: "$.personLimited",
     });
+    const noneFellBack = new Pass(this, `PersonalRoundOther${label}`, {
+      result: Result.fromObject({ fellBack: false }),
+      resultPath: "$.personOther",
+    });
+    start.next(noneFellBack);
     // After the last provider: wait for a slot, or the chain.
     const waited = new Pass(this, `PersonalWaited${label}`, {
       parameters: { "n.$": "States.MathAdd($.personRound.n, 1)" },
@@ -829,11 +844,10 @@ export class ReviewWorkflow extends Construct {
     });
     wait.next(waited);
     // The policy keeps the author's PRs off the shared providers (`waitWhenLimited`, which only
-    // `access.whenLimited` of `next-personal` or `wait` sets): the batch ends with no output, and
-    // the post step says it waits on the author's credentials (`authorOnly`).
-    // Recorded (`batchWaitedOnAuthor`), so the post step says this batch waits on its author and
-    // any other with no output failed. A record that can't be written leaves the batch's own
-    // error.
+    // `access.whenLimited` of `next-personal` or `wait` sets): the batch ends with no output.
+    // When every credential of theirs was limited, busy, unusable now or not stored, it's
+    // recorded (`batchWaitedOnAuthor`), so the post step says the batch waits on its author. A
+    // record that can't be written leaves the batch's own error.
     const waitsOnAuthor = new LambdaInvoke(this, `PersonalExhausted${label}`, {
       comment:
         "Every credential the author stored was limited or unusable, and their PRs never use the shared providers: no output.",
@@ -869,9 +883,20 @@ export class ReviewWorkflow extends Construct {
         Condition.and(
           authorOnly,
           Condition.booleanEquals("$.personLimited.limited", true),
+          // A credential that fell back for another reason won't do better after a wait.
+          Condition.booleanEquals("$.personOther.fellBack", false),
           Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1),
         ),
         wait,
+      )
+      // One of theirs was handed over and failed for something other than a limit (a crash, no
+      // usable output, an auth refusal): the batch failed, and says so, with no record.
+      .when(
+        Condition.and(authorOnly, Condition.booleanEquals("$.personOther.fellBack", true)),
+        new Pass(this, `PersonalFailed${label}`, {
+          comment:
+            "The author's credential was used and failed for something other than a limit: no output, reported as failed.",
+        }),
       )
       .when(authorOnly, waitsOnAuthor)
       .otherwise(chain);
@@ -887,7 +912,7 @@ export class ReviewWorkflow extends Construct {
         waitChoice,
       );
     }
-    start.next(onward);
+    noneFellBack.next(onward);
     const first = new Pass(this, `PersonalStart${label}`, {
       result: Result.fromObject({ n: 0 }),
       resultPath: "$.personRound",
@@ -1043,8 +1068,10 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ fallback: true, limited: false }),
       resultPath: "$.personOutcome",
     });
+    // `unusable`: stored, but not usable now. Under the access gate's policy that waits on the
+    // author, as a limit does, where a credential that failed after the hand-over doesn't.
     const unusable = new Pass(this, `Unusable${suffix}`, {
-      result: Result.fromObject({ used: true }),
+      result: Result.fromObject({ used: true, unusable: true }),
       resultPath: "$.personUsed",
     });
     unusable.next(noToken);
@@ -1055,12 +1082,12 @@ export class ReviewWorkflow extends Construct {
     // Whether the author's credential was handed to a task this attempt (`whenLimited: "wait"`
     // uses only the first they have).
     const unused = new Pass(this, `Unused${suffix}`, {
-      result: Result.fromObject({ used: false }),
+      result: Result.fromObject({ used: false, unusable: false }),
       resultPath: "$.personUsed",
     });
     unused.next(lease);
     const used = new Pass(this, `Used${suffix}`, {
-      result: Result.fromObject({ used: true }),
+      result: Result.fromObject({ used: true, unusable: false }),
       resultPath: "$.personUsed",
     });
     used.next(presign);
@@ -1096,6 +1123,7 @@ export class ReviewWorkflow extends Construct {
         "fallback.$": "$[0].personOutcome.fallback",
         "limited.$": "$[0].personOutcome.limited",
         "used.$": "$[0].personUsed.used",
+        "unusable.$": "$[0].personUsed.unusable",
       },
       resultPath: "$.personal",
     });
@@ -1142,14 +1170,27 @@ export class ReviewWorkflow extends Construct {
       Condition.isPresent("$.item.person.stayWhenLimited"),
       Condition.booleanEquals("$.item.person.stayWhenLimited", true),
     );
-    // Anything else that failed for good: on (its release recorded why).
-    attempt.addCatch(
-      new Choice(this, `Failed${suffix}?`).when(staying, waitChoice).otherwise(onward),
-      {
-        errors: [Errors.ALL],
-        resultPath: "$.error",
-      },
+    // A credential that was used and fell back for something other than a limit (no usable
+    // output, an auth refusal, a task that failed for good after the hand-over): the round
+    // doesn't wait for it (`PersonalWait?`). Under "wait" it ends the round; a run that waits on
+    // its author then ends failed, never on the shared chain (`PersonalWait?`).
+    const fellBack = new Pass(this, `FellBack${suffix}`, {
+      result: Result.fromObject({ fellBack: true }),
+      resultPath: "$.personOther",
+    });
+    fellBack.next(
+      new Choice(this, `Stay${suffix}After?`).when(staying, waitChoice).otherwise(onward),
     );
+    // Stored but not usable now (`Unusable`): as a limit, it waits on the author, but under
+    // "wait" it ends the round rather than try the next.
+    const unusableAfter = new Choice(this, `StayUnusable${suffix}?`)
+      .when(staying, waitChoice)
+      .otherwise(onward);
+    // The sandbox failed for good after the credential was handed over (its release recorded
+    // why): as a fallback from it.
+    attempt.addCatch(fellBack, { errors: [SANDBOX_FAILED], resultPath: "$.error" });
+    // Anything else (the lease step itself failed): nothing was used, so the next provider.
+    attempt.addCatch(onward, { errors: [Errors.ALL], resultPath: "$.error" });
     attempt.next(
       new Choice(this, `FallBack${suffix}?`)
         .when(
@@ -1162,10 +1203,19 @@ export class ReviewWorkflow extends Construct {
         .when(
           Condition.and(
             Condition.booleanEquals("$.personal.fallback", true),
-            Condition.booleanEquals("$.personal.used", true),
-            staying,
+            // Every branch sets it (`Unused`); checked anyway, so a reply without it can't fail
+            // the execution.
+            Condition.isPresent("$.personal.unusable"),
+            Condition.booleanEquals("$.personal.unusable", true),
           ),
-          waitChoice,
+          unusableAfter,
+        )
+        .when(
+          Condition.and(
+            Condition.booleanEquals("$.personal.fallback", true),
+            Condition.booleanEquals("$.personal.used", true),
+          ),
+          fellBack,
         )
         .when(Condition.booleanEquals("$.personal.fallback", true), onward)
         .otherwise(new Succeed(this, `BatchDone${suffix}`)),

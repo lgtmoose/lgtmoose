@@ -398,6 +398,17 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
         }
         return;
       }
+      if (done === "failed on the author") {
+        // Used, and failed for something other than a limit: no output and no record, so the
+        // post step reports the batch failed. Never the shared providers.
+        deps.log(
+          verifier
+            ? "verification failed on the author's credentials"
+            : "batch failed on the author's credentials",
+          { runId: batch.runId, index: batch.index, userId: batch.person.userId },
+        );
+        return;
+      }
       if (done !== "fall back") return;
     }
     // After the personal providers' positions, as on AWS (`firstSharedPosition`).
@@ -484,11 +495,15 @@ export const PERSON_LIMITED_ROUNDS = 12;
  * A batch's personal chain (NIC-1230), as the state machine's on AWS: each personal provider the
  * batch names, in order (`personAttempt`). When every one the author stored is limited and the
  * batch waits rather than move on (`waitWhenLimited`), it waits and tries them again, for at
- * most `limitedRounds` rounds. With `stayWhenLimited`, the first limited one ends the round, so
- * the batch waits on it. One they stored nothing for is skipped. No credential at all, or the
- * rounds spent: the shared providers, unless the batch waits (`waitWhenLimited`, set only by
- * `access.whenLimited` of `next-personal` or `wait`), which never uses them: then it ends
- * unreviewed (`waits on the author`).
+ * most `limitedRounds` rounds; not when one of them was used and fell back for another reason,
+ * which a wait won't fix. With `stayWhenLimited` (`whenLimited: "wait"`), only the first
+ * credential the author has is used: a limit waits on it, and any other fallback ends the
+ * round. One they stored nothing for is skipped. Without the wait, what's left goes to the shared
+ * providers (`fall back`). A batch that waits (`waitWhenLimited`, set only by
+ * `access.whenLimited` of `next-personal` or `wait`) never uses them: it ends unreviewed, as
+ * waiting on its author (`waits on the author`) when theirs were only limited, busy, unusable
+ * now or not stored, and as failed (`failed on the author`) when one was used and failed for
+ * another reason (a crash, no usable output, an auth refusal).
  */
 async function personalChain(
   deps: DockerBatchDeps,
@@ -505,28 +520,38 @@ async function personalChain(
       stayWhenLimited?: boolean;
     };
   },
-): Promise<"done" | "fall back" | "waits on the author"> {
+): Promise<"done" | "fall back" | "waits on the author" | "failed on the author"> {
   // A batch from before personal providers names none: the personal Claude provider.
   const names = new Set(batch.person.providers ?? [LEGACY_PERSONAL_PROVIDER_ID]);
   const rounds = personal.limitedRounds ?? PERSON_LIMITED_ROUNDS;
-  const exhausted = batch.person.waitWhenLimited === true ? "waits on the author" : "fall back";
+  const strict = batch.person.waitWhenLimited === true;
+  const stay = batch.person.stayWhenLimited === true;
+  const end = (fellBack: boolean) => {
+    if (!strict) return "fall back" as const;
+    return fellBack ? ("failed on the author" as const) : ("waits on the author" as const);
+  };
   for (let round = 0; round < rounds; round += 1) {
     let ran = false;
+    let fellBack = false;
     for (const [position, provider] of personal.providers.entries()) {
       if (!names.has(provider.id)) continue;
       const result = await personAttempt(deps, broker, personal, provider, position, batch);
       if (result === "done") return "done";
       // `whenLimited: "wait"`: only the first credential the author has is used. Any other
-      // fallback from it never goes to the next personal one, nor to the shared providers: the
-      // batch waits on its author (`waitWhenLimited`, which "wait" always sets).
-      if (result === "fell back" && batch.person.stayWhenLimited === true) return exhausted;
+      // outcome from it ends the round, never the next personal one.
+      if (result === "fell back") {
+        fellBack = true;
+        if (stay) return end(true);
+      }
+      if (result === "unusable" && stay) return end(false);
       if (result === "limited") {
         ran = true;
         // Wait on this one, not the next.
-        if (batch.person.stayWhenLimited === true) break;
+        if (stay) break;
       }
     }
-    if (batch.person.waitWhenLimited !== true || !ran) return exhausted;
+    // One that fell back for something other than a limit won't do better after a wait.
+    if (!strict || !ran || fellBack) return end(fellBack);
     if (round === rounds - 1) break;
     if (!(await broker.executionRunning(batch.executionArn))) return "done";
     deps.log("every personal credential is limited; waiting for a slot", {
@@ -536,7 +561,7 @@ async function personalChain(
     });
     await deps.sleep(personal.limitedWaitMs ?? PERSON_LIMITED_WAIT_MS);
   }
-  return exhausted;
+  return end(false);
 }
 
 /**
@@ -545,7 +570,8 @@ async function personalChain(
  * into the batch's handoff (or says there's none), the container reads and deletes it, and
  * release says whether to move on. A slot that stays busy past `leaseWaitMs` is recorded and
  * counts as limited. A container that fails moves on too (its lease is given back first).
- * `none`: the author stored nothing usable for it; `limited`: it hit a limit or stayed busy;
+ * `none`: the author stored nothing for it; `limited`: it hit a limit or stayed busy;
+ * `unusable`: stored, but not usable now (cooling down after an auth refusal, unreadable);
  * `fell back`: it was used and moved on for another reason (no usable output, a failed task).
  */
 async function personAttempt(
@@ -555,7 +581,7 @@ async function personAttempt(
   provider: SandboxProvider,
   position: number,
   batch: { runId: string; index: number; executionArn: string; person: { userId: number } },
-): Promise<"done" | "limited" | "fell back" | "none"> {
+): Promise<"done" | "limited" | "unusable" | "fell back" | "none"> {
   const ref = {
     userId: batch.person.userId,
     providerId: provider.id,
@@ -591,8 +617,8 @@ async function personAttempt(
   }
   if ("none" in lease) {
     if (lease.limited) return "limited";
-    // Stored but not usable now: as a fallback from it, so "wait" doesn't try the next.
-    return lease.stored ? "fell back" : "none";
+    // Stored but not usable now: "wait" doesn't try the next, and a strict batch waits on it.
+    return lease.stored ? "unusable" : "none";
   }
   const held = { slot: lease.slot, holder: lease.holder };
   let output: string | undefined;

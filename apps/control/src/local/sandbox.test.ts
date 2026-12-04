@@ -559,9 +559,10 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       expect(await t.store.getText(keys.batchAttempt(0, 1))).toBeUndefined();
     });
 
-    it("ends unreviewed, not on the providers, when their credential falls back for another reason", async () => {
-      // No usable output is a fallback that isn't a limit: still never the shared providers,
-      // with whenLimited wait (`stayWhenLimited`) as with next-personal.
+    it("ends failed, not on the providers nor waiting, when their credential falls back for another reason", async () => {
+      // No usable output is a fallback that isn't a limit: never the shared providers, with
+      // whenLimited wait (`stayWhenLimited`) as with next-personal, and the batch is reported
+      // failed, not as waiting on the author (no record).
       for (const person of [strict.person, { ...strict.person, stayWhenLimited: true }]) {
         const t = await personSetup(
           true,
@@ -573,8 +574,9 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         );
         await t.run();
         expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["claude-code"]);
-        expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
-        expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toBeDefined();
+        expect(t.logs).toContain("batch failed on the author's credentials");
+        expect(t.logs).not.toContain("batch not reviewed: waiting on the author's credentials");
+        expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
       }
     });
 
@@ -688,13 +690,13 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(stay.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
 
     // Both stored, the first gives no usable output (not a limit): never the second personal
-    // one, nor the shared providers (the batch waits on its author): it ends unreviewed.
+    // one, nor the shared providers (the batch waits on its author): it ends failed.
     const unusable = await personSetup(true, () => ({}), { second: true, person });
     await unusable.run();
     const models = unusable.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL);
     expect(models).toEqual(["sonnet"]);
     expect(unusable.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
-    expect(unusable.logs).toContain("batch not reviewed: waiting on the author's credentials");
+    expect(unusable.logs).toContain("batch failed on the author's credentials");
 
     // Both stored, the first refused for auth: it cools down, and the next batch finds it
     // stored but not usable. That ends the personal chain too, unreviewed: neither the second
@@ -715,6 +717,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(refused.fake.created.slice(before)).toEqual([]);
     expect(refused.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
     expect(refused.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).not.toContain("opus");
+    // Refused on this batch: it failed there. The next found it unusable: it waits on them.
+    expect(await refused.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
     expect(await refused.store.getText(keys.batchWaitedOnAuthor(1))).toBeDefined();
 
     // next-personal: the second is tried after the first's limit.
@@ -724,5 +728,46 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     });
     await next.run();
     expect(next.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toContain("opus");
+  });
+
+  it("waits only when every credential tried was limited, and not after the last round", async () => {
+    const person = { providers: ["claude-personal", "claude-two"], waitWhenLimited: true };
+    // The first gives no usable output, the second hits a limit: no wait, and the first isn't
+    // run again. The batch waits on its author, so it never goes to the shared providers: it
+    // ends failed, since one of theirs failed for something other than a limit.
+    const slept: number[] = [];
+    const mixed = await personSetup(
+      true,
+      (_files, env) => {
+        if (env.LGTMOOSE_MODEL === "opus") {
+          return {
+            [name(keys.batchOutput(0))]: output({ error: "plan_limit: usage limit reached" }),
+          };
+        }
+        if (env.LGTMOOSE_HARNESS === "codex") {
+          return { [name(keys.batchOutput(0))]: output({ findings: [] }) };
+        }
+        return {};
+      },
+      { second: true, person, slept },
+    );
+    await mixed.run();
+    expect(mixed.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toEqual(["sonnet", "opus"]);
+    expect(slept).not.toContain(PERSON_LIMITED_WAIT_MS);
+    expect(mixed.logs).toContain("batch failed on the author's credentials");
+    expect(await mixed.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
+
+    // Both limited, two rounds: one wait between them, none after the last.
+    const both: number[] = [];
+    const limited = await personSetup(
+      true,
+      (_files, env) =>
+        env.LGTMOOSE_HARNESS === "codex"
+          ? { [name(keys.batchOutput(0))]: output({ findings: [] }) }
+          : { [name(keys.batchOutput(0))]: output({ error: "rate_limit: slow down" }) },
+      { second: true, person, slept: both },
+    );
+    await limited.run();
+    expect(both.filter((ms) => ms === PERSON_LIMITED_WAIT_MS)).toHaveLength(1);
   });
 });
