@@ -276,6 +276,41 @@ describe("failed attempts (NIC-1231)", () => {
   });
 });
 
+describe("personal providers (NIC-1230)", () => {
+  it("reads each provider's own use and cooldown; the personal Claude one's include `person` rows", async () => {
+    const [run] = await pull("multi/app", "kit", 911, [{ status: "succeeded", at: at(3) }]);
+    if (run === undefined) throw new Error("no run");
+    const attempt = (providerId: string, details: Record<string, unknown>) => ({
+      runId: run,
+      providerId,
+      role: "reviewer",
+      personId: 911,
+      createdAt: at(2),
+      limitHit: false,
+      details: { batchIndex: 0, ...details },
+    });
+    await db.insert(providerUsage).values([
+      attempt("codex", {
+        outcome: "fell_back",
+        reason: "plan_limit",
+        personFallback: "plan_limit",
+      }),
+      attempt("person", { outcome: "reviewed" }),
+    ]);
+    await db.insert(providerCooldowns).values({
+      providerId: "person:911:codex",
+      until: at(-1),
+      reason: "plan_limit",
+    });
+    const codex = await store.personUse([911], NOW, undefined, "codex");
+    expect(codex.get(911)).toMatchObject({ reason: "plan_limit", coolingDownReason: "plan_limit" });
+    const legacy = await store.personUse([911], NOW);
+    expect(legacy.get(911)).toMatchObject({ coolingDownUntil: undefined });
+    expect(legacy.get(911)?.reason).toBeUndefined();
+    expect((await store.personUse([911], NOW, undefined, "grok")).has(911)).toBe(false);
+  });
+});
+
 describe("worstUse", () => {
   const row = (overrides: Partial<Parameters<typeof worstUse>[0][number]>) => ({
     createdAt: at(1),

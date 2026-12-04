@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chainConfigEnv, parseDeployConfig } from "@lgtmoose/config";
 import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DashboardDeps } from "./dashboard.js";
@@ -31,15 +32,32 @@ describe("the dashboard's environment", () => {
     ALLOWED_ORGS: "acme",
   };
 
-  it("reads the personal provider whose token the page stores, when there is one", () => {
-    expect(readDashboardEnv(env)).not.toHaveProperty("personalTokenProvider");
+  it("reads the personal providers the page shows, when there are any", () => {
+    expect(readDashboardEnv(env)).not.toHaveProperty("personalProviders");
+    const config = parseDeployConfig({
+      allowedOrgs: ["acme"],
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        {
+          id: "codex",
+          harness: "codex",
+          credentials: "personal",
+          auth: ["chatgpt-login", "api-key"],
+        },
+      ],
+    });
     expect(
       readDashboardEnv({
         ...env,
         LGTMOOSE_PERSONAL_CREDENTIALS: "true",
-        LGTMOOSE_PERSONAL_TOKEN_PROVIDER: " claude ",
+        LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(config),
       }),
-    ).toMatchObject({ personalCredentials: true, personalTokenProvider: "claude" });
+    ).toMatchObject({
+      personalCredentials: true,
+      personalProviders: [
+        { providerId: "codex", harness: "codex", authMethods: ["chatgpt-login", "api-key"] },
+      ],
+    });
   });
 });
 

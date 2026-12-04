@@ -1,17 +1,27 @@
 import {
   CLI_COMMAND,
   LEGACY_PERSONAL_PROVIDER_ID,
+  personalProviders,
+  type AuthMethod,
+  type DeployConfig,
+  type Harness,
   isClaudeOauthToken,
   personChainCooldownKey,
 } from "@lgtmoose/config";
-import { providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
+import {
+  PERSON_USAGE_PROVIDER,
+  providerCooldowns,
+  providerUsage,
+  pullRequests,
+  reviewRuns,
+} from "@lgtmoose/db";
 import {
   PERSON_RECOVERY_DAYS,
   OldTokenMayBeLiveError,
   PersonStoreNoTimeError,
   PersonTokenStateUnknownError,
   PersonTokenError,
-  checkPersonToken,
+  checkPersonCredential,
   personalTokenWarning,
   type PersonCredential,
   type PersonCredentialInfo,
@@ -96,6 +106,8 @@ export interface ContributorStore {
     userIds: readonly number[],
     now: Date,
     repos?: readonly string[],
+    /** The personal provider whose use and cooldown it is: the personal Claude one by default. */
+    providerId?: string,
   ): Promise<Map<number, PersonUse>>;
 }
 
@@ -174,15 +186,8 @@ function reasonCode(value: unknown): string | undefined {
   return typeof value === "string" && /^[a-z][a-z_-]{0,39}$/.test(value) ? value : undefined;
 }
 
-/**
- * The Contributors page's database reads. `providerId` is the personal provider whose cooldown
- * a person's row shows (`personChainCooldownKey`): the personal Claude provider by default.
- */
-export function drizzleContributorStore(
-  db: Db,
-  providerId: string = LEGACY_PERSONAL_PROVIDER_ID,
-): ContributorStore {
-  const cooldownKey = (userId: number) => personChainCooldownKey(userId, providerId);
+/** The Contributors page's database reads. */
+export function drizzleContributorStore(db: Db): ContributorStore {
   return {
     async contributors(repos, limit) {
       if (repos.length === 0) return [];
@@ -238,14 +243,22 @@ export function drizzleContributorStore(
         .sort((a, b) => b.lastReviewedAt.getTime() - a.lastReviewedAt.getTime())
         .slice(0, limit);
     },
-    async personUse(userIds, now, repos) {
+    async personUse(userIds, now, repos, providerId = LEGACY_PERSONAL_PROVIDER_ID) {
       const use = new Map<number, PersonUse>();
       if (userIds.length === 0 || repos?.length === 0) return use;
+      const cooldownKey = (userId: number) => personChainCooldownKey(userId, providerId);
+      // This provider's rows. The personal Claude one's include those recorded before personal
+      // providers, as `person` (`PERSON_USAGE_PROVIDER`).
+      const ids =
+        providerId === LEGACY_PERSONAL_PROVIDER_ID
+          ? [providerId, PERSON_USAGE_PROVIDER]
+          : [providerId];
       // Attempts that used the token: not a batch the broker skipped because the token's slots
       // stayed busy (`skipPerson`, reason `busy`), which never sent it. A run whose attempts on
       // it were all busy isn't a use.
       const people = and(
         isNotNull(providerUsage.personId),
+        inArray(providerUsage.providerId, ids),
         inArray(providerUsage.personId, [...userIds]),
         sql`coalesce(${providerUsage.details} ->> 'reason', '') <> ${PERSON_NOT_USED_REASON}`,
       );
@@ -338,10 +351,10 @@ export interface ContributorsDeps {
   /** Whether the deployment uses people's own tokens (`personalCredentials`). */
   enabled: boolean;
   /**
-   * The personal provider whose token the page shows and the form stores: the personal Claude
-   * provider (`LEGACY_PERSONAL_PROVIDER_ID` by default).
+   * The deployment's personal providers (NIC-1230), in config order: a row and a form each.
+   * Left out, the personal Claude provider of the deprecated `personalCredentials`.
    */
-  provider?: PersonCredential;
+  providers?: readonly PersonalProviderView[];
   /**
    * How long one page may spend describing tokens, in all (`DESCRIBE_BUDGET_MS` by default).
    * Rows not described in time say "Couldn't check" rather than failing the page.
@@ -349,12 +362,62 @@ export interface ContributorsDeps {
   describeBudgetMs?: number;
 }
 
+/** A personal provider, as the Contributors page shows it: never a credential. */
+export interface PersonalProviderView {
+  providerId: string;
+  harness: Harness;
+  /** Every auth method a person may store for it (`authMethods`). */
+  authMethods: readonly AuthMethod[];
+}
+
+/**
+ * The auth methods the dashboard's form takes: a single line to paste. A ChatGPT sign-in
+ * (`chatgpt-login`) is Codex's whole `auth.json`, refresh token and all, which `codex login`
+ * writes: the CLI uploads it (`lgtmoose auth codex --mine`), and the page says so.
+ */
+export const DASHBOARD_AUTHS: readonly AuthMethod[] = ["oauth-token", "api-key", "access-token"];
+
 /** The personal Claude provider the deprecated `personalCredentials.claude` stands for. */
-const LEGACY_CLAUDE: PersonCredential = {
+const LEGACY_CLAUDE: PersonalProviderView = {
   providerId: LEGACY_PERSONAL_PROVIDER_ID,
   harness: "claude-code",
-  auth: "oauth-token",
+  authMethods: ["oauth-token"],
 };
+
+/** The config's personal providers, as the page shows them (`personalProviders`). */
+export function providerViews(
+  config: Pick<DeployConfig, "providers" | "personalCredentials">,
+): PersonalProviderView[] {
+  return personalProviders(config).map((provider) => ({
+    providerId: provider.id,
+    harness: provider.harness,
+    authMethods: provider.authMethods,
+  }));
+}
+
+/** The providers the page shows: the deployment's, or the personal Claude one. */
+function providersOf(contributors: ContributorsDeps): readonly PersonalProviderView[] {
+  return contributors.providers ?? [LEGACY_CLAUDE];
+}
+
+/** Whether a stored credential expires a year after it was stored: a `claude setup-token` one. */
+function expires(harness: Harness, auth: AuthMethod | undefined): boolean {
+  return harness === "claude-code" && (auth === undefined || auth === "oauth-token");
+}
+
+/** The CLI's command for a provider's credential, by auth method (`lgtmoose auth --mine`). */
+export function mineCommand(provider: PersonalProviderView, auth: AuthMethod): string {
+  const id = ` --id ${provider.providerId}`;
+  if (auth === "api-key") {
+    const vendor = provider.harness === "codex" ? "openai" : "anthropic";
+    return provider.harness === "grok-build"
+      ? `${CLI_COMMAND} auth grok-build --mine${id}`
+      : `${CLI_COMMAND} auth api-key --provider ${vendor} --mine${id}`;
+  }
+  if (auth === "access-token") return `${CLI_COMMAND} auth codex --access-token --mine${id}`;
+  if (provider.harness === "codex") return `${CLI_COMMAND} auth codex --mine${id}`;
+  return `${CLI_COMMAND} auth claude --mine${id}`;
+}
 
 /** How long one Contributors page may spend describing tokens: well inside the Lambda's 20 s. */
 export const DESCRIBE_BUDGET_MS = 8000;
@@ -500,12 +563,25 @@ export async function listContributors(
   const othersIds = people
     .slice(1)
     .flatMap((person) => (person.userId === undefined ? [] : [person.userId]));
-  const use = new Map([
-    ...(othersIds.length === 0
-      ? []
-      : await contributors.store.personUse(othersIds, now, ownedRepos(session))),
-    ...(selfId === undefined ? [] : await contributors.store.personUse([selfId], now)),
-  ]);
+  const providers = providersOf(contributors);
+  const useByProvider = await Promise.all(
+    providers.map(
+      async (provider) =>
+        new Map([
+          ...(othersIds.length === 0
+            ? []
+            : await contributors.store.personUse(
+                othersIds,
+                now,
+                ownedRepos(session),
+                provider.providerId,
+              )),
+          ...(selfId === undefined
+            ? []
+            : await contributors.store.personUse([selfId], now, undefined, provider.providerId)),
+        ]),
+    ),
+  );
   const credentials = contributors.credentials;
   // One deadline for the page: lookups go through this instance's describer (at most 8 calls at
   // once, shared calls, a short cache; `token-describer.ts`). Rows not answered by the deadline
@@ -519,48 +595,92 @@ export async function listContributors(
   const tooLate = deadline <= Date.now();
   const describer = credentials === undefined ? undefined : describerFor(credentials);
   let late = 0;
+  // One lookup per person per provider: the viewer's first, so their own row is answered first.
+  const describe = async (
+    person: { login: string; userId?: number | undefined },
+    providerId: string,
+  ): Promise<PersonCredentialInfo | "unavailable" | "unknown" | "none"> => {
+    // Under docker compose the dashboard can't see credentials, a bot's included.
+    if (describer === undefined) return "unavailable";
+    if (isBot(person.login)) return "none";
+    if (person.userId === undefined) return "none";
+    const userId = person.userId;
+    // No time left for lookups: "Couldn't check", without a call.
+    if (tooLate) {
+      late += 1;
+      return "unknown";
+    }
+    try {
+      const answer = await untilDeadline(
+        describer.describe(userId, providerId, deadline),
+        deadline,
+      );
+      if (answer !== LATE) return answer ?? "none";
+      late += 1;
+      return "unknown";
+    } catch (error) {
+      deps.log("dashboard person credential undescribed", {
+        userId: person.userId,
+        providerId,
+        error: error instanceof Error ? error.name : "error",
+      });
+      return "unknown";
+    }
+  };
   const described = await Promise.all(
-    people.map(async (person) => {
-      // Under docker compose the dashboard can't see tokens, a bot's included.
-      if (describer === undefined) return "unavailable" as const;
-      if (isBot(person.login)) return "none" as const;
-      if (person.userId === undefined) return "none" as const;
-      const userId = person.userId;
-      // No time left for lookups: "Couldn't check", without a call.
-      if (tooLate) {
-        late += 1;
-        return "unknown" as const;
-      }
-      try {
-        const answer = await untilDeadline(
-          describer.describe(userId, (contributors.provider ?? LEGACY_CLAUDE).providerId, deadline),
-          deadline,
-        );
-        if (answer !== LATE) return answer ?? ("none" as const);
-        late += 1;
-        return "unknown" as const;
-      } catch (error) {
-        deps.log("dashboard person credential undescribed", {
-          userId: person.userId,
-          error: error instanceof Error ? error.name : "error",
-        });
-        return "unknown" as const;
-      }
-    }),
+    people.map((person) =>
+      Promise.all(providers.map((provider) => describe(person, provider.providerId))),
+    ),
   );
   if (late > 0) {
-    deps.log("dashboard person credentials not described in time", { late, of: people.length });
+    deps.log("dashboard person credentials not described in time", {
+      late,
+      of: people.length * providers.length,
+    });
   }
   const rows = people.map((person, index) => {
-    const stored = described[index];
-    // A row without an ID (the viewer's own, from an old session) has no use to show.
-    const personUse = person.userId === undefined ? undefined : use.get(person.userId);
-    const token = typeof stored === "string" ? undefined : stored;
-    // A stored token whose version date the store couldn't give has no expiry to show.
-    const age =
-      token?.storedAt === undefined
-        ? undefined
-        : { storedAt: token.storedAt, ...tokenExpiry(token.storedAt, now) };
+    const statuses = providers.map((provider, at) => {
+      const stored = described[index]?.[at];
+      // A row without an ID (the viewer's own, from an old session) has no use to show.
+      const personUse =
+        person.userId === undefined ? undefined : useByProvider[at]?.get(person.userId);
+      const info = typeof stored === "string" ? undefined : stored;
+      // Only a `claude setup-token` token expires; one whose version date the store couldn't
+      // give has no expiry to show.
+      const age =
+        info?.storedAt === undefined || !expires(provider.harness, info.auth)
+          ? undefined
+          : tokenExpiry(info.storedAt, now);
+      return {
+        providerId: provider.providerId,
+        token: tokenState(person.userId, stored, info),
+        // Whether their reviews run on this credential now: `unknown` where it can't be seen.
+        // Without a user ID (an old session's own row, or PRs from before IDs were recorded)
+        // it's unknown, unless the deployment doesn't use people's credentials at all.
+        runsOn: runsOn(person.login, person.userId, stored, contributors.enabled, age?.expiry),
+        ...(info?.auth === undefined ? {} : { auth: info.auth }),
+        ...(info?.storedAt === undefined ? {} : { storedAt: info.storedAt.toISOString() }),
+        ...(age === undefined
+          ? {}
+          : { expiresAt: age.expiresAt.toISOString(), expiry: age.expiry }),
+        ...(personUse?.lastUsedAt === undefined
+          ? {}
+          : {
+              lastUsedAt: personUse.lastUsedAt.toISOString(),
+              lastUse: {
+                outcome: lastUseOutcome(personUse),
+                ...(personUse.fellBackTo === undefined ? {} : { fellBackTo: personUse.fellBackTo }),
+                ...(personUse.reason === undefined ? {} : { reason: personUse.reason }),
+              },
+            }),
+        ...(personUse?.coolingDownUntil === undefined
+          ? {}
+          : {
+              coolingDownUntil: personUse.coolingDownUntil.toISOString(),
+              coolingDownReason: personUse.coolingDownReason,
+            }),
+      };
+    });
     return {
       login: person.login,
       ...(person.userId === undefined ? {} : { userId: person.userId }),
@@ -569,56 +689,88 @@ export async function listContributors(
       ...(person.lastReviewedAt === undefined
         ? {}
         : { lastReviewedAt: person.lastReviewedAt.toISOString() }),
-      token: tokenState(person.userId, stored, token),
-      // Whose credential their reviews run on now: `unknown` where tokens can't be seen.
-      // Without a user ID (an old session's own row, or PRs from before IDs were recorded) it's
-      // unknown, unless the deployment doesn't use people's tokens at all.
-      runsOn: runsOn(person.login, person.userId, stored, contributors.enabled, age?.expiry),
-      ...(age === undefined
-        ? {}
-        : {
-            storedAt: age.storedAt.toISOString(),
-            expiresAt: age.expiresAt.toISOString(),
-            expiry: age.expiry,
-          }),
-      ...(personUse?.lastUsedAt === undefined
-        ? {}
-        : {
-            lastUsedAt: personUse.lastUsedAt.toISOString(),
-            lastUse: {
-              outcome: lastUseOutcome(personUse),
-              ...(personUse.fellBackTo === undefined ? {} : { fellBackTo: personUse.fellBackTo }),
-              ...(personUse.reason === undefined ? {} : { reason: personUse.reason }),
-            },
-          }),
-      ...(personUse?.coolingDownUntil === undefined
-        ? {}
-        : {
-            coolingDownUntil: personUse.coolingDownUntil.toISOString(),
-            coolingDownReason: personUse.coolingDownReason,
-          }),
+      // The person's summary over their providers: any credential stored, and whether any of
+      // their reviews run on one of theirs.
+      token: summaryToken(statuses.map((status) => status.token)),
+      runsOn: summaryRunsOn(statuses.map((status) => status.runsOn)),
+      credentials: statuses,
     };
   });
   return json(200, {
     ...base,
     available: true,
     enabled: contributors.enabled,
-    // Where people manage their token: here, or under docker compose with the CLI on the host.
+    // Where people manage their credentials: here, or under docker compose with the CLI on the
+    // host.
     ...(credentials === undefined
       ? { manage: "cli", cliCommand: CLI_TOKEN_COMMAND, cliRemoveCommand: CLI_REMOVE_COMMAND }
       : { manage: "dashboard" }),
     // The form needs the user ID GitHub gave at sign-in: an older session signs in again first.
     canChange: credentials !== undefined && session.userId !== undefined,
-    // The same words `lgtmoose auth claude --mine` shows (NIC-1230's `personalTokenWarning`).
-    warning: personalTokenWarning(CLI_COMMAND).trim(),
+    providers: providers.map((provider) => providerForm(provider, credentials === undefined)),
     rows,
   });
+}
+
+/**
+ * What the page offers for one personal provider: a form per auth method the dashboard takes,
+ * each with the warning `lgtmoose auth --mine` shows for it (NIC-1230's `personalTokenWarning`),
+ * and the CLI's command for the rest (all of them under docker compose).
+ */
+function providerForm(provider: PersonalProviderView, cliOnly: boolean) {
+  const here = cliOnly ? [] : provider.authMethods.filter((auth) => DASHBOARD_AUTHS.includes(auth));
+  const elsewhere = provider.authMethods.filter((auth) => !here.includes(auth));
+  return {
+    providerId: provider.providerId,
+    harness: provider.harness,
+    authMethods: provider.authMethods,
+    forms: here.map((auth) => ({
+      auth,
+      warning: personalTokenWarning(CLI_COMMAND, {
+        harness: provider.harness,
+        auth,
+        providerId: provider.providerId,
+      }).trim(),
+    })),
+    cli: elsewhere.map((auth) => ({
+      auth,
+      command: `${mineCommand(provider, auth)}${cliOnly ? " --secrets-dir deploy/compose/secrets/person" : ""}`,
+    })),
+    removeCommand: `${CLI_COMMAND} auth remove --mine --id ${provider.providerId}${cliOnly ? " --secrets-dir deploy/compose/secrets/person" : ""}`,
+  };
+}
+
+/** A person's credential state over their providers: stored if any is. */
+function summaryToken(
+  states: readonly ("unavailable" | "unknown" | "stored" | "none")[],
+): "unavailable" | "unknown" | "stored" | "none" {
+  for (const state of ["stored", "unavailable", "unknown"] as const) {
+    if (states.includes(state)) return state;
+  }
+  return "none";
+}
+
+/** Whose credential a person's reviews run on, over their providers: their own if any is. */
+function summaryRunsOn(
+  states: readonly ("own" | "shared" | "unknown" | "expired")[],
+): "own" | "shared" | "unknown" | "expired" {
+  for (const state of ["own", "unknown", "expired"] as const) {
+    if (states.includes(state)) return state;
+  }
+  return "shared";
 }
 
 /** The longest body the token form sends, in characters: a token is about 110. */
 const MAX_TOKEN_BODY = 4096;
 
-const storeBody = z.object({ token: z.string(), confirm: z.literal(true) }).strict();
+const storeBody = z
+  .object({
+    token: z.string(),
+    confirm: z.literal(true),
+    /** Which of the provider's auth methods it is; left out, its OAuth token if it takes one. */
+    auth: z.string().max(32).optional(),
+  })
+  .strict();
 
 /** Why a pasted value isn't a token the form takes, in the page's words. Never quotes it. */
 export function tokenProblem(token: string): string {
@@ -695,17 +847,36 @@ function changeFailed(
 }
 
 /**
- * `POST /api/me/claude-token` (store or replace) and `POST /api/me/claude-token/remove`: the
- * signed-in person's own token, under the user ID from their session. The caller has checked the
- * request came from the dashboard's own origin. Nothing in a reply, a log line or an error holds
- * the token.
+ * The provider a change is for: the one named, or for the old Claude token routes the first
+ * personal claude-code provider that takes an OAuth token.
+ */
+function providerFor(
+  contributors: ContributorsDeps,
+  providerId: string | undefined,
+): PersonalProviderView | undefined {
+  const providers = providersOf(contributors);
+  return providerId === undefined
+    ? providers.find(
+        (provider) =>
+          provider.harness === "claude-code" && provider.authMethods.includes("oauth-token"),
+      )
+    : providers.find((provider) => provider.providerId === providerId);
+}
+
+/**
+ * `POST /api/me/credentials/<provider>` (store or replace) and
+ * `POST /api/me/credentials/<provider>/remove`, and the personal Claude token's own
+ * `POST /api/me/claude-token` and `/remove`: the signed-in person's own credential for one
+ * personal provider, under the user ID from their session. The caller has checked the request
+ * came from the dashboard's own origin. Nothing in a reply, a log line or an error holds the
+ * credential.
  */
 export async function changeOwnToken(
   deps: Deps,
   session: DashboardSession,
   action: "store" | "remove",
   body: string | undefined,
-  request: { deadline?: number | undefined } = {},
+  request: { deadline?: number | undefined; providerId?: string | undefined } = {},
 ): Promise<DashboardResponse> {
   // When this request must have answered: the Lambda's remaining time, less a margin (set by the
   // handler), or else our own budget from now.
@@ -717,11 +888,13 @@ export async function changeOwnToken(
   if (credentials === undefined) return json(409, { error: "use-the-cli", reason: USE_THE_CLI });
   const userId = session.userId;
   if (userId === undefined) return json(409, { error: "sign-in-again" });
-  const provider = contributors.provider ?? LEGACY_CLAUDE;
+  const view = providerFor(contributors, request.providerId);
+  if (view === undefined) return json(404, { error: "unknown-provider" });
+  const providerId = view.providerId;
   if (action === "remove") {
     let removed;
     try {
-      removed = await describerFor(credentials).remove(userId, provider.providerId, { deadline });
+      removed = await describerFor(credentials).remove(userId, providerId, { deadline });
     } catch (error) {
       return changeFailed(deps, userId, "removed", error);
     }
@@ -730,6 +903,7 @@ export async function changeOwnToken(
     deps.log("dashboard claude token removed", {
       login: session.login,
       userId,
+      providerId,
       status: removed.status,
       ...(unscheduled ? { scheduled: false } : {}),
     });
@@ -747,6 +921,7 @@ export async function changeOwnToken(
     });
   }
   let token: string;
+  let auth: AuthMethod;
   try {
     if (body === undefined || body.length > MAX_TOKEN_BODY) return json(400, { error: "bad-body" });
     // A parse error's message can quote the body: never passed on.
@@ -756,14 +931,31 @@ export async function changeOwnToken(
       return json(400, { error: confirmMissing ? "confirm-terms" : "bad-body" });
     }
     token = parsed.data.token.trim();
+    const asked = parsed.data.auth;
+    const chosen =
+      asked ?? (view.authMethods.includes("oauth-token") ? "oauth-token" : view.authMethods[0]);
+    // Only a method the provider allows, and one the form takes: the rest go through the CLI.
+    const allowed = view.authMethods.find((method) => method === chosen);
+    if (allowed === undefined) return json(400, { error: "bad-auth" });
+    if (!DASHBOARD_AUTHS.includes(allowed)) {
+      return json(400, {
+        error: "use-the-cli",
+        reason: `Store this one with the CLI: ${mineCommand(view, allowed)}.`,
+      });
+    }
+    auth = allowed;
   } catch {
     return json(400, { error: "bad-body" });
   }
-  // NIC-1230's check, as the CLI's; the store checks again. Its words are the terminal's, so the
-  // page gets its own (`tokenProblem`), which never quote the value either.
-  if (checkPersonToken(token) !== true) {
-    return json(400, { error: "not-a-claude-token", reason: tokenProblem(token) });
+  // NIC-1230's check, as the CLI's; the store checks again. A Claude token's words are the
+  // terminal's, so the page gets its own (`tokenProblem`); neither ever quotes the value.
+  const check = checkPersonCredential(view.harness, auth, token);
+  if (check !== true) {
+    return view.harness === "claude-code" && auth === "oauth-token"
+      ? json(400, { error: "not-a-claude-token", reason: tokenProblem(token) })
+      : json(400, { error: "not-a-credential", reason: redactToken(check, token) });
   }
+  const provider: PersonCredential = { providerId, harness: view.harness, auth };
   let outcome;
   let tagged = true;
   let dateTagged = true;
@@ -794,7 +986,13 @@ export async function changeOwnToken(
     }
     return changeFailed(deps, userId, "stored", error, token);
   }
-  deps.log("dashboard claude token stored", { login: session.login, userId, outcome });
+  deps.log("dashboard claude token stored", {
+    login: session.login,
+    userId,
+    providerId,
+    auth,
+    outcome,
+  });
   // When it was stored, through the same permits as the page, but only in the time this request
   // has left: a slow store may have used most of it. Too little left: skipped, and the page's
   // re-render shows it.
@@ -803,7 +1001,7 @@ export async function changeOwnToken(
   if (describeMs >= MIN_AFTER_STORE_DESCRIBE_MS) {
     const deadline = Date.now() + describeMs;
     const answer = await untilDeadline(
-      describerFor(credentials).describe(userId, provider.providerId, deadline),
+      describerFor(credentials).describe(userId, providerId, deadline),
       deadline,
     ).catch(() => undefined);
     described = answer === LATE ? undefined : answer;
