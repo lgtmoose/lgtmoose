@@ -990,6 +990,8 @@ describe("auth", () => {
     const result = await harness({ config }).go(["list"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toMatch(/mine .*personal: each person stores their own/);
+    // The command that stores this provider's credential, by its id.
+    expect(result.stdout).toContain("auth api-key --provider openai --mine --id mine)");
     expect(result.stdout).not.toMatch(/mine .*missing/);
   });
 

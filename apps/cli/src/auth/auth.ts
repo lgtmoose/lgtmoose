@@ -792,6 +792,20 @@ function minePersonalIds(config: DeployConfig): string[] {
   return ids.length === 0 ? [LEGACY_PERSONAL_PROVIDER_ID] : ids;
 }
 
+/**
+ * Whether the person still has a credential under the deprecated personal Claude provider
+ * (`lgtmoose/person/<id>`, or its own name) while the config doesn't list it: then `--mine`
+ * lists and removes it too, so it's never left behind.
+ */
+async function strayLegacy(
+  config: DeployConfig,
+  store: PersonCredentialStore,
+  userId: number,
+): Promise<boolean> {
+  if (minePersonalIds(config).includes(LEGACY_PERSONAL_PROVIDER_ID)) return false;
+  return (await store.describe(userId, LEGACY_PERSONAL_PROVIDER_ID)) !== undefined;
+}
+
 /** The command that stores a personal provider's credential, for hints. */
 function mineCommand(provider: Pick<ProviderConfig, "harness" | "authMethods">): string {
   if (provider.harness === "codex") {
@@ -809,7 +823,10 @@ async function authListMine(flags: Flags, deps: AuthDeps): Promise<string> {
   const me = await whoAmI(undefined, deps);
   const store = personStore(config, flags, deps);
   const providers = personalProviders(config);
-  const list = providers.length === 0 ? [legacyClaude(config)] : providers;
+  const list =
+    providers.length === 0 || (await strayLegacy(config, store, me.id))
+      ? [...providers, legacyClaude(config)]
+      : providers;
   const width = Math.max(...list.map((p) => p.id.length));
   const lines = [`Your credentials (GitHub user ${me.login}, ${me.id}):`];
   for (const provider of list) {
@@ -859,9 +876,12 @@ function revokeAdvice(ids: readonly string[]): string {
 async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
   const config = await loadConfig(deps);
   const me = await whoAmI(undefined, deps);
-  const ids = flags.id === undefined ? minePersonalIds(config) : [flags.id];
-  const names = ids.map((id) => personCredentialName(me.id, id));
   const store = personStore(config, flags, deps);
+  let ids = flags.id === undefined ? minePersonalIds(config) : [flags.id];
+  if (flags.id === undefined && (await strayLegacy(config, store, me.id))) {
+    ids = [...ids, LEGACY_PERSONAL_PROVIDER_ID];
+  }
+  const names = ids.map((id) => personCredentialName(me.id, id));
   if (
     flags.id !== undefined &&
     flags.id !== LEGACY_PERSONAL_PROVIDER_ID &&
@@ -1472,7 +1492,8 @@ async function authList(deps: AuthDeps): Promise<string> {
     const head = `  ${provider.id.padEnd(width)}  ${provider.harness}/${provider.auth}`;
     if (provider.credentials === "personal") {
       lines.push(
-        `${head}  personal: each person stores their own (${CLI} auth ${provider.harness} --mine)`,
+        `${head}  personal: each person stores their own ` +
+          `(${CLI} auth ${mineCommand(provider)} --mine --id ${provider.id})`,
       );
       continue;
     }

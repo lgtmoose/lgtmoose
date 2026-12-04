@@ -521,6 +521,25 @@ describe("--mine for personal providers", () => {
     expect(h.stored).toEqual([]);
   });
 
+  it("lists and removes a credential still under the deprecated Claude provider", async () => {
+    // Stored before personal providers, under lgtmoose/person/<id>: the config no longer names
+    // that provider, but --mine still shows it and takes it back.
+    const h = harness({
+      providers,
+      described: { [LEGACY]: { login: "dev", auth: "oauth-token" } },
+    });
+    const list = await h.go(["list", "--mine"]);
+    expect(list.stdout).toContain(`${LEGACY}`);
+    expect(list.stdout).toContain("claude-code/oauth-token");
+    expect((await h.go(["remove", "--mine", "--yes"])).exitCode).toBe(0);
+    expect(h.providers).toEqual(["codex-mine", "grok", "claude-mine", LEGACY]);
+    // Nothing stored under it: neither listed nor removed.
+    const none = harness({ providers });
+    expect((await none.go(["list", "--mine"])).stdout).not.toContain(LEGACY);
+    expect((await none.go(["remove", "--mine", "--yes"])).exitCode).toBe(0);
+    expect(none.providers).not.toContain(LEGACY);
+  });
+
   it("lists which personal providers have a credential, and removes one or all", async () => {
     const h = harness({
       providers,
