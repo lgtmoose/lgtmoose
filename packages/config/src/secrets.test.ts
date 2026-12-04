@@ -7,6 +7,7 @@ import {
   isClaudeOauthToken,
   parsePersonFirstStored,
   personCooldownKey,
+  personProviderCooldownKey,
   personFirstStoredTag,
   personTokenFirstStored,
   providerNeedsSecret,
@@ -44,6 +45,7 @@ describe("secrets", () => {
       "lgtmoose:login",
       "lgtmoose:harness",
       "lgtmoose:auth",
+      "lgtmoose:provider",
       "lgtmoose:first-stored",
     ]);
   });
@@ -72,5 +74,13 @@ describe("secrets", () => {
     for (const bad of ["sk-ant-api03-abcdefghijklmnop", "sk-ant-oat01-abc def ghi jkl", "", "x"]) {
       expect(isClaudeOauthToken(bad)).toBe(false);
     }
+  });
+});
+
+describe("personal provider secrets", () => {
+  it("names a person's credential per provider, and its cooldown", () => {
+    expect(SECRET_NAMES.personProvider(7, "codex")).toBe("lgtmoose/person/7/codex");
+    expect(personProviderCooldownKey(7, "codex")).toBe("person:7:codex");
+    expect(() => SECRET_NAMES.personProvider(7, "../x")).toThrow();
   });
 });

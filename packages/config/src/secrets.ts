@@ -47,7 +47,23 @@ export const SECRET_NAMES = {
    * credential broker reads it; no task definition or task role can.
    */
   person: (githubUserId: number) => `${PERSON_SECRET_PREFIX}${assertGitHubUserId(githubUserId)}`,
+  /**
+   * One person's own credential for one personal provider (`credentials: "personal"`), keyed by
+   * their numeric GitHub user ID and the provider's id. The value is what that provider's auth
+   * method stores (a token, an API key, a Codex `auth.json`), tagged with the method
+   * (`PERSON_CREDENTIAL_TAGS.auth`). `person(id)` is the deprecated Claude-only name, read for
+   * `LEGACY_PERSONAL_PROVIDER_ID` until it's migrated.
+   */
+  personProvider: (githubUserId: number, providerId: string) =>
+    `${PERSON_SECRET_PREFIX}${assertGitHubUserId(githubUserId)}/${assertProviderId(providerId)}`,
 } as const;
+
+function assertProviderId(providerId: string): string {
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(providerId)) {
+    throw new Error(`not a provider id: ${JSON.stringify(providerId)}`);
+  }
+  return providerId;
+}
 
 /** Every person's token's name starts with this; the broker may read only these. */
 export const PERSON_SECRET_PREFIX = "lgtmoose/person/";
@@ -93,6 +109,8 @@ export const PERSON_CREDENTIAL_TAGS = {
   login: "lgtmoose:login",
   harness: "lgtmoose:harness",
   auth: "lgtmoose:auth",
+  /** The personal provider's id, on `personProvider` secrets. */
+  provider: "lgtmoose:provider",
   firstStored: "lgtmoose:first-stored",
 } as const;
 
@@ -141,6 +159,11 @@ export const PERSON_COOLDOWN_PREFIX = "person:";
 /** The cooldown key of a person's token in `provider_cooldowns` (NIC-1230). */
 export function personCooldownKey(githubUserId: number): string {
   return `${PERSON_COOLDOWN_PREFIX}${assertGitHubUserId(githubUserId)}`;
+}
+
+/** The cooldown key of one person's credential for one personal provider: `person:<id>:<provider>`. */
+export function personProviderCooldownKey(githubUserId: number, providerId: string): string {
+  return `${personCooldownKey(githubUserId)}:${assertProviderId(providerId)}`;
 }
 
 /** A GitHub user ID: a positive whole number. Anything else never names a secret. */

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError } from "./errors.js";
 import {
+  LEGACY_PERSONAL_PROVIDER_ID,
+  chainFor,
   credentialConcurrency,
+  personalChainForRole,
+  personalProviders,
   defineConfig,
   isPlanCredential,
   modelFor,
@@ -68,7 +72,15 @@ describe("parseDeployConfig", () => {
       region: "us-east-1",
       profile: "lean",
       allowedOrgs: ["lgtmoose"],
-      providers: [{ id: "claude", harness: "claude-code", auth: "bedrock" }],
+      providers: [
+        {
+          id: "claude",
+          harness: "claude-code",
+          credentials: "shared",
+          auth: "bedrock",
+          authMethods: ["bedrock"],
+        },
+      ],
       roles: {},
       maxConcurrency: 4,
       batchStaggerSeconds: 30,
@@ -413,5 +425,165 @@ describe("providerChain", () => {
     const ids = (role: "verifier" | "reviewer") => providerChain(config, role).map((p) => p.id);
     expect(ids("verifier")).toEqual(["chatgpt", "claude", "bedrock2"]);
     expect(ids("reviewer")).toEqual(["claude", "chatgpt", "bedrock2"]);
+  });
+});
+
+describe("personal providers", () => {
+  const base = { allowedOrgs: ["lgtmoose"] };
+  const claude = {
+    id: "claude",
+    harness: "claude-code",
+    credentials: "personal",
+    auth: ["oauth-token", "api-key"],
+  } as const;
+  const codex = {
+    id: "codex",
+    harness: "codex",
+    credentials: "personal",
+    auth: ["chatgpt-login", "api-key"],
+  } as const;
+  const bedrock = { id: "bedrock", harness: "claude-code", auth: "bedrock" } as const;
+  const person = (stored: string[]) => ({ kind: "person" as const, userId: 7, stored });
+
+  it("defaults to shared and gives auth as one method plus the full list", () => {
+    const config = parseDeployConfig({ ...base, providers: [bedrock, claude] });
+    expect(config.providers[0]).toMatchObject({
+      credentials: "shared",
+      auth: "bedrock",
+      authMethods: ["bedrock"],
+    });
+    expect(config.providers[1]).toMatchObject({
+      credentials: "personal",
+      auth: "oauth-token",
+      authMethods: ["oauth-token", "api-key"],
+    });
+  });
+
+  it("refuses several methods on a shared provider, and the deployment's accounts as personal", () => {
+    expect(
+      issuesOf({ ...base, providers: [{ ...bedrock, auth: ["bedrock", "api-key"] }] }),
+    ).toEqual([expect.objectContaining({ path: "providers[0].auth" })]);
+    expect(issuesOf({ ...base, providers: [{ ...bedrock, credentials: "personal" }] })).toEqual([
+      expect.objectContaining({ path: "providers[0].auth" }),
+    ]);
+    expect(
+      issuesOf({ ...base, providers: [{ ...claude, auth: ["oauth-token", "access-token"] }] }),
+    ).toEqual([expect.objectContaining({ path: "providers[0].auth" })]);
+  });
+
+  it("caps a personal provider's concurrency per person", () => {
+    expect(issuesOf({ ...base, providers: [{ ...claude, concurrency: 5 }] })).toEqual([
+      expect.objectContaining({ path: "providers[0].concurrency" }),
+    ]);
+  });
+
+  it("refuses access values that need a shared provider when there is none", () => {
+    expect(
+      issuesOf({
+        ...base,
+        providers: [claude],
+        access: { whenMissing: "notify", whenLimited: "shared", bots: "shared" },
+      }).map((issue) => issue.path),
+    ).toEqual(["access.whenMissing", "access.whenLimited", "access.bots"]);
+    expect(parseDeployConfig({ ...base, providers: [claude], access: {} })).toBeDefined();
+  });
+
+  it("refuses personalCredentials beside personal providers", () => {
+    expect(
+      issuesOf({ ...base, providers: [claude, bedrock], personalCredentials: { claude: true } }),
+    ).toEqual([expect.objectContaining({ path: "personalCredentials.claude" })]);
+  });
+
+  it("keeps roles and providerChain to shared providers", () => {
+    const config = parseDeployConfig({ ...base, providers: [claude, bedrock] });
+    expect(resolveRoles(config).reviewer.id).toBe("bedrock");
+    expect(providerChain(config, "reviewer").map((p) => p.id)).toEqual(["bedrock"]);
+    expect(() => resolveRoles(parseDeployConfig({ ...base, providers: [claude] }))).toThrow(
+      /shared/,
+    );
+  });
+
+  describe("chainFor", () => {
+    const config = parseDeployConfig({ ...base, providers: [claude, codex, bedrock] });
+
+    it("reviews everything on shared providers when none is personal", () => {
+      const plain = parseDeployConfig({ ...base, providers: [bedrock] });
+      expect(chainFor(plain, { kind: "bot" })).toMatchObject({ kind: "review", personal: [] });
+      expect(chainFor(plain, person([]))).toMatchObject({ kind: "review", notice: false });
+    });
+
+    it("blocks an author with nothing stored, and skips bots and forks, by default", () => {
+      expect(chainFor(config, person([]))).toEqual({ kind: "missing" });
+      expect(chainFor(config, { kind: "bot" })).toEqual({ kind: "skip" });
+      expect(chainFor(config, { kind: "fork" })).toEqual({ kind: "skip" });
+    });
+
+    it("runs on the author's stored providers in config order, then waits", () => {
+      const decision = chainFor(config, person(["codex", "claude"]));
+      expect(decision).toMatchObject({ kind: "review", shared: [], waitWhenLimited: true });
+      if (decision.kind !== "review") throw new Error("expected a review");
+      expect(decision.personal.map((p) => p.id)).toEqual(["claude", "codex"]);
+    });
+
+    it("follows whenMissing notify, whenLimited wait and shared, and bots shared", () => {
+      const withAccess = (access: object) =>
+        parseDeployConfig({ ...base, providers: [claude, codex, bedrock], access });
+      expect(chainFor(withAccess({ whenMissing: "notify" }), person([]))).toMatchObject({
+        kind: "review",
+        notice: true,
+        shared: [expect.objectContaining({ id: "bedrock" })],
+      });
+      const waiting = chainFor(withAccess({ whenLimited: "wait" }), person(["claude", "codex"]));
+      if (waiting.kind !== "review") throw new Error("expected a review");
+      expect(waiting.personal.map((p) => p.id)).toEqual(["claude"]);
+      expect(chainFor(withAccess({ whenLimited: "shared" }), person(["codex"]))).toMatchObject({
+        waitWhenLimited: false,
+        shared: [expect.objectContaining({ id: "bedrock" })],
+      });
+      expect(chainFor(withAccess({ bots: "shared" }), { kind: "fork" })).toMatchObject({
+        kind: "review",
+        personal: [],
+      });
+    });
+
+    it("keeps the deprecated personalCredentials behaviour: notify, shared, shared", () => {
+      const legacy = parseDeployConfig({
+        ...base,
+        providers: [bedrock],
+        personalCredentials: { claude: true, concurrency: 3 },
+      });
+      expect(personalProviders(legacy)).toEqual([
+        expect.objectContaining({
+          id: LEGACY_PERSONAL_PROVIDER_ID,
+          harness: "claude-code",
+          auth: "oauth-token",
+          concurrency: 3,
+        }),
+      ]);
+      expect(chainFor(legacy, person([]))).toMatchObject({ kind: "review", notice: true });
+      expect(chainFor(legacy, { kind: "bot" })).toMatchObject({ kind: "review" });
+      expect(chainFor(legacy, person([LEGACY_PERSONAL_PROVIDER_ID]))).toMatchObject({
+        kind: "review",
+        waitWhenLimited: false,
+        shared: [expect.objectContaining({ id: "bedrock" })],
+      });
+    });
+  });
+
+  it("orders a personal chain by the role's provider", () => {
+    const config = parseDeployConfig({
+      ...base,
+      providers: [claude, codex, bedrock],
+      roles: { verifier: "codex" },
+    });
+    const mine = personalProviders(config);
+    expect(personalChainForRole(config, mine, "verifier").map((p) => p.id)).toEqual([
+      "codex",
+      "claude",
+    ]);
+    expect(personalChainForRole(config, mine, "reviewer").map((p) => p.id)).toEqual([
+      "claude",
+      "codex",
+    ]);
   });
 });

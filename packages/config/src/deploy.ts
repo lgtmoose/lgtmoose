@@ -87,6 +87,21 @@ export const DEFAULT_TIER_MODELS: Readonly<
 /** The most sandbox tasks one credential can be configured for at once. */
 export const MAX_CREDENTIAL_CONCURRENCY = 64;
 
+/**
+ * Whose credential a provider runs on. `shared`: one credential for the deployment (an API key,
+ * Bedrock, Vertex, a service account), stored as `lgtmoose/provider/<id>`. `personal`: each PR
+ * author stores their own (`lgtmoose auth <harness> --mine`), as `lgtmoose/person/<user id>/<id>`,
+ * and it reviews only the PRs they open.
+ */
+export const CREDENTIAL_SCOPES = ["shared", "personal"] as const;
+export type CredentialScope = (typeof CREDENTIAL_SCOPES)[number];
+
+/** Auth methods that are the deployment's own account, so never a person's credential. */
+export const SHARED_ONLY_AUTH: readonly AuthMethod[] = ["bedrock", "vertex"];
+
+/** The most sandbox tasks one person's credential for one provider may run at once. */
+export const MAX_PERSONAL_CONCURRENCY = 4;
+
 const providerSchema = z
   .object({
     id: z
@@ -98,9 +113,17 @@ const providerSchema = z
     harness: z
       .enum(HARNESSES)
       .describe("The agent that runs the review: claude-code, codex, cursor-agent or agent-sdk."),
+    credentials: z
+      .enum(CREDENTIAL_SCOPES)
+      .default("shared")
+      .describe(
+        "shared: one credential for the deployment, reviewing everyone's PRs. personal: each PR author stores their own (lgtmoose auth <harness> --mine), used only for the PRs they open.",
+      ),
     auth: z
-      .enum(AUTH_METHODS)
-      .describe("How the harness signs in. Each harness accepts only some methods."),
+      .union([z.enum(AUTH_METHODS), z.array(z.enum(AUTH_METHODS)).min(1)])
+      .describe(
+        'How the harness signs in. Each harness accepts only some methods. A personal provider may list several: what a person may store for it, such as ["oauth-token", "api-key"].',
+      ),
     /** Models per tier, overriding `DEFAULT_TIER_MODELS` for this provider's harness. */
     models: z
       .partialRecord(z.enum(TIERS), modelName)
@@ -159,7 +182,35 @@ const providerSchema = z
   })
   .strict()
   .superRefine((provider, ctx) => {
-    if (provider.auth === "chatgpt-login" && (provider.concurrency ?? 1) !== 1) {
+    const methods = Array.isArray(provider.auth) ? provider.auth : [provider.auth];
+    const personal = provider.credentials === "personal";
+    if (!personal && Array.isArray(provider.auth) && provider.auth.length !== 1) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["auth"],
+        message:
+          'a shared provider has one auth method; list several only with credentials: "personal"',
+      });
+    }
+    if (personal) {
+      for (const method of methods) {
+        if (SHARED_ONLY_AUTH.includes(method)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["auth"],
+            message: `"${method}" is the deployment's own account, so it can't be personal: use credentials: "shared"`,
+          });
+        }
+      }
+      if (provider.concurrency !== undefined && provider.concurrency > MAX_PERSONAL_CONCURRENCY) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["concurrency"],
+          message: `a personal provider's concurrency is per person, at most ${MAX_PERSONAL_CONCURRENCY}`,
+        });
+      }
+    }
+    if (!personal && methods.includes("chatgpt-login") && (provider.concurrency ?? 1) !== 1) {
       ctx.addIssue({
         code: "custom",
         path: ["concurrency"],
@@ -168,20 +219,31 @@ const providerSchema = z
       });
     }
     const allowed: readonly string[] = HARNESS_AUTH[provider.harness];
-    if (!allowed.includes(provider.auth)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["auth"],
-        message: `${provider.harness} doesn't support "${provider.auth}". Use one of: ${allowed.join(", ")}`,
-      });
+    for (const method of methods) {
+      if (!allowed.includes(method)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["auth"],
+          message: `${provider.harness} doesn't support "${method}". Use one of: ${allowed.join(", ")}`,
+        });
+      }
     }
-    if (provider.vertex !== undefined && provider.auth !== "vertex") {
+    if (provider.vertex !== undefined && !methods.includes("vertex")) {
       ctx.addIssue({
         code: "custom",
         path: ["vertex"],
         message: 'vertex settings apply only to auth: "vertex"',
       });
     }
+  })
+  // `auth` comes out as one method, the first listed, so code that runs one credential reads it
+  // as before; `authMethods` has every method a person may store for a personal provider.
+  .transform(({ auth, ...provider }) => {
+    const authMethods = [...new Set(Array.isArray(auth) ? auth : [auth])] as [
+      AuthMethod,
+      ...AuthMethod[],
+    ];
+    return { ...provider, auth: authMethods[0], authMethods };
   });
 
 const hostname = z
@@ -689,7 +751,38 @@ export const deployConfigSchema = z
       .strict()
       .default({ claude: false, concurrency: 2 })
       .describe(
-        "Personal credentials: review each PR on its author's own stored Claude token. Off by default; see docs/credentials.md.",
+        'Deprecated: use a provider with credentials: "personal" and the access block. claude: true still works for one release, as a personal Claude provider with access notify, shared, shared.',
+      ),
+    /**
+     * Who may use LGTMoose, when any provider is `credentials: "personal"`: what happens to a PR
+     * whose author stored nothing, to a batch whose author's credential hits a limit, and to PRs
+     * from bots and forks, which have no person to store one. Ignored with no personal provider.
+     */
+    access: z
+      .object({
+        whenMissing: z
+          .enum(["block", "notify"])
+          .default("block")
+          .describe(
+            "An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers.",
+          ),
+        whenLimited: z
+          .enum(["next-personal", "wait", "shared"])
+          .default("next-personal")
+          .describe(
+            "An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot. wait: wait on the same one. shared: move to the shared providers.",
+          ),
+        bots: z
+          .enum(["skip", "shared"])
+          .default("skip")
+          .describe(
+            "PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers.",
+          ),
+      })
+      .strict()
+      .optional()
+      .describe(
+        "Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/credentials.md.",
       ),
     dashboard: z
       .boolean()
@@ -728,6 +821,31 @@ export const deployConfigSchema = z
         });
       }
     });
+    const personal = config.providers.filter((provider) => provider.credentials === "personal");
+    const shared = config.providers.filter((provider) => provider.credentials !== "personal");
+    if (personal.length > 0 && config.personalCredentials.claude) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["personalCredentials", "claude"],
+        message:
+          'personalCredentials is replaced by providers with credentials: "personal": remove it',
+      });
+    }
+    if (config.access !== undefined && personal.length > 0 && shared.length === 0) {
+      const access = config.access;
+      for (const [key, value] of [
+        ["whenMissing", access.whenMissing === "notify" ? "notify" : undefined],
+        ["whenLimited", access.whenLimited === "shared" ? "shared" : undefined],
+        ["bots", access.bots === "shared" ? "shared" : undefined],
+      ] as const) {
+        if (value === undefined) continue;
+        ctx.addIssue({
+          code: "custom",
+          path: ["access", key],
+          message: `"${value}" reviews on the shared providers, and there's no provider with credentials: "shared"`,
+        });
+      }
+    }
     for (const [role, providerId] of Object.entries(config.roles)) {
       if (providerId !== undefined && !seen.has(providerId)) {
         ctx.addIssue({
@@ -795,11 +913,145 @@ export function parseDeployConfig(input: unknown, source = "lgtmoose.config.ts")
   return result.data;
 }
 
-/** The provider each role uses. Roles without an assignment use the first provider. */
+/** Providers on the deployment's own credentials (`credentials: "shared"`), in config order. */
+export function sharedProviders(config: Pick<DeployConfig, "providers">): ProviderConfig[] {
+  return config.providers.filter((provider) => provider.credentials !== "personal");
+}
+
+/**
+ * The id of the personal Claude provider the deprecated `personalCredentials: { claude: true }`
+ * stands for. Its people's tokens are still read from the old `lgtmoose/person/<user id>` until
+ * `lgtmoose migrate person-secrets` copies them to `lgtmoose/person/<user id>/<this id>`.
+ */
+export const LEGACY_PERSONAL_PROVIDER_ID = "claude-personal";
+
+/**
+ * Providers each PR author brings their own credential for (`credentials: "personal"`), in config
+ * order. The deprecated `personalCredentials: { claude: true }` is one personal Claude provider
+ * (`LEGACY_PERSONAL_PROVIDER_ID`, `claude-code`, `oauth-token`), with its concurrency and models.
+ */
+export function personalProviders(
+  config: Pick<DeployConfig, "providers" | "personalCredentials">,
+): ProviderConfig[] {
+  const listed = config.providers.filter((provider) => provider.credentials === "personal");
+  if (listed.length > 0 || !config.personalCredentials.claude) return listed;
+  const legacy = config.personalCredentials;
+  return [
+    {
+      id: LEGACY_PERSONAL_PROVIDER_ID,
+      harness: "claude-code",
+      credentials: "personal",
+      auth: "oauth-token",
+      authMethods: ["oauth-token"],
+      concurrency: legacy.concurrency,
+      ...(legacy.models === undefined ? {} : { models: legacy.models }),
+    },
+  ];
+}
+
+export type AccessPolicy = Required<NonNullable<DeployConfig["access"]>>;
+
+/**
+ * The access policy in force. With providers marked personal: `access`, or block, next-personal,
+ * skip. The deprecated `personalCredentials: { claude: true }` keeps today's behaviour: notify,
+ * shared, shared (no token stored, a limit, a bot or a fork: the shared providers review it).
+ */
+export function accessPolicy(
+  config: Pick<DeployConfig, "providers" | "personalCredentials" | "access">,
+): AccessPolicy {
+  const listed = config.providers.some((provider) => provider.credentials === "personal");
+  if (!listed && config.personalCredentials.claude) {
+    return { whenMissing: "notify", whenLimited: "shared", bots: "shared" };
+  }
+  return {
+    whenMissing: config.access?.whenMissing ?? "block",
+    whenLimited: config.access?.whenLimited ?? "next-personal",
+    bots: config.access?.bots ?? "skip",
+  };
+}
+
+/** Who opened a PR, as far as credentials go: a person in the base repository, a bot, a fork. */
+export type PullAuthor =
+  | {
+      kind: "person";
+      userId: number;
+      /** Personal provider ids they have a credential for. */ stored: readonly string[];
+    }
+  | { kind: "bot" }
+  | { kind: "fork" };
+
+/**
+ * What a PR's batches run on (`chainFor`).
+ * - `review`: `personal` first (the author's stored personal providers, in config order), then
+ *   `shared`. `notice`: also post the add-a-credential notice (`whenMissing: "notify"`).
+ *   `waitWhenLimited`: when every personal credential is limited, wait for a slot rather than
+ *   move on (shared is then empty).
+ * - `missing`: no review; post the check run and the notice (`whenMissing: "block"`).
+ * - `skip`: no review and no notice (a bot or a fork with `bots: "skip"`).
+ */
+export type ChainDecision =
+  | {
+      kind: "review";
+      personal: ProviderConfig[];
+      shared: ProviderConfig[];
+      notice: boolean;
+      waitWhenLimited: boolean;
+    }
+  | { kind: "missing" }
+  | { kind: "skip" };
+
+/**
+ * The providers a PR's batches use, from its author and the access policy. With no personal
+ * provider, everything runs on the shared providers, as before personal credentials existed.
+ */
+export function chainFor(
+  config: Pick<DeployConfig, "providers" | "personalCredentials" | "access">,
+  author: PullAuthor,
+): ChainDecision {
+  const shared = sharedProviders(config);
+  const personal = personalProviders(config);
+  const sharedOnly = (notice: boolean): ChainDecision => ({
+    kind: "review",
+    personal: [],
+    shared,
+    notice,
+    waitWhenLimited: false,
+  });
+  if (personal.length === 0) return sharedOnly(false);
+  const policy = accessPolicy(config);
+  if (author.kind !== "person")
+    return policy.bots === "shared" ? sharedOnly(false) : { kind: "skip" };
+  const stored = new Set(author.stored);
+  const mine = personal.filter((provider) => stored.has(provider.id));
+  if (mine.length === 0) {
+    return policy.whenMissing === "notify" ? sharedOnly(true) : { kind: "missing" };
+  }
+  switch (policy.whenLimited) {
+    case "shared":
+      return { kind: "review", personal: mine, shared, notice: false, waitWhenLimited: false };
+    case "wait":
+      return {
+        kind: "review",
+        personal: mine.slice(0, 1),
+        shared: [],
+        notice: false,
+        waitWhenLimited: true,
+      };
+    case "next-personal":
+      return { kind: "review", personal: mine, shared: [], notice: false, waitWhenLimited: true };
+  }
+}
+
+/**
+ * The provider each role uses, among the shared providers. Roles without an assignment, or
+ * assigned a personal provider, use the first shared provider. Throws with no shared provider:
+ * a deployment with only personal providers runs each PR on `chainFor`'s personal chain.
+ */
 export function resolveRoles(config: DeployConfig): Record<Role, ProviderConfig> {
-  const byId = new Map(config.providers.map((provider) => [provider.id, provider]));
-  const [first] = config.providers;
-  if (first === undefined) throw new Error("config has no providers");
+  const shared = sharedProviders(config);
+  const byId = new Map(shared.map((provider) => [provider.id, provider]));
+  const [first] = shared;
+  if (first === undefined) throw new Error('config has no provider with credentials: "shared"');
   return Object.fromEntries(
     ROLES.map((role) => {
       const id = config.roles[role];
@@ -814,10 +1066,25 @@ export function modelFor(provider: ProviderConfig, tier: Tier): string | undefin
 }
 
 /**
- * The providers a role tries, in order: the one `roles` assigns (or the first provider), then
- * every other provider in config order, as fallbacks for rate and plan limits.
+ * The shared providers a role tries, in order: the one `roles` assigns (or the first shared
+ * provider), then every other shared provider in config order, as fallbacks for rate and plan
+ * limits. Personal providers are never in it: see `chainFor`.
  */
 export function providerChain(config: DeployConfig, role: Role): ProviderConfig[] {
   const first = resolveRoles(config)[role];
-  return [first, ...config.providers.filter((provider) => provider.id !== first.id)];
+  return [first, ...sharedProviders(config).filter((provider) => provider.id !== first.id)];
+}
+
+/**
+ * A personal chain ordered for a role: the provider `roles` assigns first when the author has
+ * it, then the rest in config order.
+ */
+export function personalChainForRole(
+  config: Pick<DeployConfig, "roles">,
+  personal: readonly ProviderConfig[],
+  role: Role,
+): ProviderConfig[] {
+  const id = config.roles[role];
+  const first = personal.find((provider) => provider.id === id);
+  return first === undefined ? [...personal] : [first, ...personal.filter((p) => p !== first)];
 }
