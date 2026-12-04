@@ -8,6 +8,7 @@ import {
   personalProviders,
   providerChain,
   providerNeedsSecret,
+  roleProvider,
   SECRET_NAMES,
   type DeployConfig,
 } from "@lgtmoose/config";
@@ -106,7 +107,8 @@ export function localSettings(config: DeployConfig): LocalSettings {
       },
     ];
   });
-  const reviewer = providerChain(config, "reviewer")[0];
+  // With only personal providers, the reviewer's model is its first personal provider's.
+  const reviewer = roleProvider(config, "reviewer");
   // The same values the Workflow stack sets on the control task (embeddingsEnvironment and
   // ticketsEnvironment in infra/cdk/lib/workflow-stack.ts), read the same way.
   const embeddings = config.learnings.embeddings;

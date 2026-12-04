@@ -1,4 +1,4 @@
-import { effectiveCaps, tierPrices } from "@lgtmoose/config";
+import { effectiveCaps, sharedProviders, tierPrices } from "@lgtmoose/config";
 import type { Finding, Verdict } from "@lgtmoose/core";
 import {
   batchInputSchema,
@@ -155,7 +155,7 @@ function outputOf(verification: NonNullable<RunManifest["verification"]>): Verif
 export async function planVerification(
   deps: ControlDeps,
   runId: string,
-  settings: Pick<PrepareSettings, "model" | "batchTimeoutMs">,
+  settings: Pick<PrepareSettings, "model" | "batchTimeoutMs" | "chain">,
 ): Promise<VerifyOutput> {
   const keys = runKeys(runId);
   const text = await deps.store.getText(keys.prepared);
@@ -163,6 +163,10 @@ export async function planVerification(
   const manifest = readManifest(text);
   if (manifest.verification !== undefined) return outputOf(manifest.verification);
   if (manifest.conversationOnly === true) return { run: false, batches: [] };
+  // The verifier runs on the shared providers: a deployment with only personal ones has none.
+  if (settings.chain !== undefined && sharedProviders(settings.chain).length === 0) {
+    return { run: false, batches: [] };
+  }
 
   const prepared = manifest.review;
   const read = await Promise.all(

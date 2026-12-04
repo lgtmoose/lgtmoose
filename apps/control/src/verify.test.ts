@@ -1,4 +1,4 @@
-import { budgetsSchema } from "@lgtmoose/config";
+import { budgetsSchema, parseDeployConfig } from "@lgtmoose/config";
 import type { Finding, Verdict } from "@lgtmoose/core";
 import { runKeys, type BatchOutcome } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
@@ -291,5 +291,35 @@ describe("planVerification", () => {
       { model: "sonnet", batchTimeoutMs: 1000 },
     );
     expect(planned).toEqual({ run: false, batches: [] });
+  });
+
+  it("plans no verifier with only personal providers: there's no shared one to run it", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 0,
+      prDayUsd: 0,
+      repoMonthUsd: 0,
+      monthUsd: 0,
+      averageBatchUsd: undefined,
+    };
+    const personalOnly = parseDeployConfig({
+      allowedOrgs: ["acme"],
+      providers: [
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+    });
+    const settings = { model: "sonnet", batchTimeoutMs: 1000 };
+    const d = () => deps(ledger(snapshot, undefined), {});
+    expect(await planVerification(d(), RUN, { ...settings, chain: personalOnly })).toEqual({
+      run: false,
+      batches: [],
+    });
+    const mixed = parseDeployConfig({
+      allowedOrgs: ["acme"],
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+    });
+    expect((await planVerification(d(), RUN, { ...settings, chain: mixed })).run).toBe(true);
   });
 });

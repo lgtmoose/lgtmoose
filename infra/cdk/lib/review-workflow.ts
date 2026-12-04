@@ -390,8 +390,11 @@ export class ReviewWorkflow extends Construct {
       String(PRESIGNER_SESSION.toSeconds()),
     );
 
+    // With only personal providers there's no shared chain: a batch runs on its author's own.
     const [first] = props.providers;
-    if (first === undefined) throw new Error("The review workflow needs at least one provider.");
+    if (first === undefined && props.personal === undefined) {
+      throw new Error("The review workflow needs at least one provider.");
+    }
     // Each provider in turn: an attempt, then (unless it's the last) a look at the batch's
     // output, and the next provider when this one hit a limit or an auth failure, couldn't take
     // the prompt, or left no usable output (`checkOutcome`). The last provider's outcome stands.
@@ -475,7 +478,7 @@ export class ReviewWorkflow extends Construct {
     // Every batch starts on the reviewer's provider, so at most as many run at once as its
     // credential allows (`credentialConcurrency`); the broker's leases also cap it across
     // reviews, and a batch waiting for a slot waits in its lease step, not in a sandbox task.
-    const concurrency = Math.min(props.maxConcurrency, first.credential?.limit ?? Infinity);
+    const concurrency = Math.min(props.maxConcurrency, first?.credential?.limit ?? Infinity);
     const batches = new MapState(this, "Batches", {
       itemsPath: "$.prepared.batches",
       maxConcurrency: concurrency,
@@ -578,26 +581,32 @@ export class ReviewWorkflow extends Construct {
     });
     const verifyProviders = props.verifierProviders ?? props.providers;
     const [verifyFirst] = verifyProviders;
-    if (verifyFirst === undefined) throw new Error("The verifier needs at least one provider.");
-    const verifyBatches = new MapState(this, "Verify", {
-      itemsPath: "$.verification.batches",
-      maxConcurrency: Math.min(props.maxConcurrency, verifyFirst.credential?.limit ?? Infinity),
-      itemSelector: {
-        runId: JsonPath.stringAt("$.prepared.runId"),
-        index: JsonPath.numberAt("$$.Map.Item.Value.index"),
-      },
-      resultPath: JsonPath.DISCARD,
-    });
-    // No stagger: each verifier prompt is its own findings, not a shared prefix.
-    verifyBatches.itemProcessor(providerChain(verifyProviders, "Verify"));
-    verifyBatches.next(post);
-    const verifyOrPost = new Choice(this, "Verify?")
-      .when(Condition.booleanEquals("$.verification.run", true), verifyBatches)
-      .otherwise(post);
-    planVerification.next(verifyOrPost);
+    // No shared provider: the control task plans no verifier runs (`planVerification`), so there's
+    // nothing to run them on and no Verify state.
+    let verifyBatches: MapState | undefined;
+    if (verifyFirst === undefined) {
+      planVerification.next(post);
+    } else {
+      verifyBatches = new MapState(this, "Verify", {
+        itemsPath: "$.verification.batches",
+        maxConcurrency: Math.min(props.maxConcurrency, verifyFirst.credential?.limit ?? Infinity),
+        itemSelector: {
+          runId: JsonPath.stringAt("$.prepared.runId"),
+          index: JsonPath.numberAt("$$.Map.Item.Value.index"),
+        },
+        resultPath: JsonPath.DISCARD,
+      });
+      // No stagger: each verifier prompt is its own findings, not a shared prefix.
+      verifyBatches.itemProcessor(providerChain(verifyProviders, "Verify"));
+      verifyBatches.next(post);
+      const verifyOrPost = new Choice(this, "Verify?")
+        .when(Condition.booleanEquals("$.verification.run", true), verifyBatches)
+        .otherwise(post);
+      planVerification.next(verifyOrPost);
+    }
 
     for (const step of [prepare, batches, planVerification, verifyBatches, post]) {
-      step.addCatch(onFailure, { errors: [Errors.ALL], resultPath: "$.error" });
+      step?.addCatch(onFailure, { errors: [Errors.ALL], resultPath: "$.error" });
     }
 
     /** The cross-file pass still goes here, between the verifier and post. */

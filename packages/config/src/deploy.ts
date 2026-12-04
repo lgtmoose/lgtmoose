@@ -1077,11 +1077,23 @@ export function modelFor(provider: ProviderConfig, tier: Tier): string | undefin
 /**
  * The shared providers a role tries, in order: the one `roles` assigns (or the first shared
  * provider), then every other shared provider in config order, as fallbacks for rate and plan
- * limits. Personal providers are never in it: see `chainFor`.
+ * limits. Personal providers are never in it: see `chainFor`. Empty with no shared provider.
  */
 export function providerChain(config: DeployConfig, role: Role): ProviderConfig[] {
+  if (sharedProviders(config).length === 0) return [];
   const first = resolveRoles(config)[role];
   return [first, ...sharedProviders(config).filter((provider) => provider.id !== first.id)];
+}
+
+/**
+ * The provider whose models a role is described by: the first of its shared chain, else, in a
+ * deployment with only personal providers, the first personal provider it tries.
+ */
+export function roleProvider(config: DeployConfig, role: Role): ProviderConfig | undefined {
+  return (
+    providerChain(config, role)[0] ??
+    personalChainForRole(config, personalProviders(config), role)[0]
+  );
 }
 
 /**

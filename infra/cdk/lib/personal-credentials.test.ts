@@ -444,7 +444,8 @@ describe("personal providers (NIC-1230)", () => {
     for (const id of ["codex", "claude"]) {
       const choice = items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Token-Person-${id}?`];
       const next = (personLease: Record<string, unknown>) =>
-        (choice?.Choices as Rule[]).find((r) => holds(r, { personLease }))?.Next ?? choice?.Default;
+        ((choice?.Choices ?? []) as Rule[]).find((r) => holds(r, { personLease }))?.Next ??
+        choice?.Default;
       expect(next({ none: "none stored", limited: false })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "none stored" })).toBe(`NoToken-Person-${id}`);
       expect(next({ none: "cooling down", limited: true })).toBe(`Limited-Person-${id}`);
@@ -546,6 +547,55 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
       ],
       Default: "Listed-Person-claude",
     });
+  });
+});
+
+describe("a deployment with only personal providers (NIC-1230)", () => {
+  let s: ReturnType<typeof synth>;
+  beforeAll(() => {
+    s = synth({
+      providers: [
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        {
+          id: "claude",
+          harness: "claude-code",
+          credentials: "personal",
+          auth: "oauth-token",
+          models: { standard: "sonnet" },
+        },
+      ],
+      roles: { reviewer: "claude" },
+    });
+  }, 120_000);
+
+  it("synthesizes, with no shared sandbox or provider secret, and a task per personal provider", () => {
+    const definitions = Object.values(s.resources).filter(
+      (r) => r.Type === "AWS::ECS::TaskDefinition",
+    );
+    const sandboxes = definitions.filter((r) =>
+      JSON.stringify(r.Properties.ContainerDefinitions).includes("LGTMOOSE_HARNESS"),
+    );
+    expect(
+      sandboxes.map((r) =>
+        JSON.stringify(r.Properties.ContainerDefinitions).includes("LGTMOOSE_CREDENTIAL_SOURCE"),
+      ),
+    ).toEqual([true, true]);
+    const data = JSON.stringify(Template.fromStack(s.stacks.data).toJSON());
+    expect(data).not.toContain("lgtmoose/provider/");
+    // The control task describes the reviewer by its personal provider's model.
+    expect(JSON.stringify(s.resources)).toContain(
+      '"Name":"LGTMOOSE_REVIEWER_MODEL","Value":"sonnet"',
+    );
+  });
+
+  it("runs batches on the author's own credentials only, and plans no verifier", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    expect(items["Attempt-Person-claude"]).toBeDefined();
+    expect(items["Attempt-Person-codex"]).toBeDefined();
+    // Nothing usable of theirs: no shared provider to try, so the batch has no output.
+    expect(items["PersonalWait?"]?.Default).toBe("BatchFailed");
+    expect(s.States).not.toHaveProperty("Verify");
+    expect(s.States).not.toHaveProperty("Verify?");
   });
 });
 
