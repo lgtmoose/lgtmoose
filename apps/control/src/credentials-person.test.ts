@@ -475,8 +475,12 @@ describe("a PR author's own token (NIC-1230)", () => {
         { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(lease) },
         output(`${kind}: Claude said no`),
       );
-      // Each is one a credential cools down for: a batch told to wait does.
-      expect(result).toEqual({ fallback: true, reason: kind, limited: true });
+      // A limit passes with time, so a batch told to wait does. A refused credential won't get
+      // better by waiting: it moves on, as with none stored.
+      expect(result).toEqual({ fallback: true, reason: kind, limited: kind !== "auth" });
+      // Each cools down, so the run's next batches skip it; an auth one isn't limited either.
+      const next = await acquire(deps, RUN, 1);
+      expect(next).toEqual({ none: `cooling down after ${kind}`, limited: kind !== "auth" });
       expect(parseAttempt(store.objects.get(runKeys(RUN).batchAttempt(0, 0))?.text)).toMatchObject({
         outcome: "fell_back",
         reason: kind,

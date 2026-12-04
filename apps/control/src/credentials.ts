@@ -712,6 +712,11 @@ function parseCooldown(text: string): z.infer<typeof cooldownSchema> | undefined
  * Whether the person's credential is cooling down now, and why. A missing or unreadable
  * cooldown object reads as no cooldown.
  */
+/** A rate or plan limit, which passes with time; a refusal for auth doesn't. */
+function isLimit(reason: string): boolean {
+  return reason === "rate_limit" || reason === "plan_limit";
+}
+
 async function coolingDown(
   deps: BrokerDeps,
   userId: number,
@@ -802,7 +807,7 @@ export async function acquirePersonLease(
     return { none: reason, limited };
   };
   const cooling = await coolingDown(deps, userId, providerId);
-  if (cooling !== undefined) return notUsed(`cooling down after ${cooling}`, true);
+  if (cooling !== undefined) return notUsed(`cooling down after ${cooling}`, isLimit(cooling));
   let secretId: string;
   let state: Awaited<ReturnType<CredentialSecrets["describe"]>>;
   try {
@@ -1099,8 +1104,13 @@ export async function releasePersonLease(
     new Date(deps.now()),
     (event, fields) => deps.audit(event, fields),
   );
-  // `limited`: it hit a limit or was refused, so a batch told to wait for a slot does.
-  return { fallback: result.fallback, reason: result.reason, limited: coolMs !== undefined };
+  // `limited`: it hit a rate or plan limit, so a batch told to wait for a slot does. A refusal
+  // for auth cools down too, but waiting won't fix a revoked key: the batch moves on.
+  return {
+    fallback: result.fallback,
+    reason: result.reason,
+    limited: coolMs !== undefined && isLimit(result.reason),
+  };
 }
 
 /**
