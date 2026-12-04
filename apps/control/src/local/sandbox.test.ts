@@ -1,6 +1,6 @@
 import { runKeys, type BatchOutput } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
-import { sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
+import { personLeaseKey, sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
 import {
   PERSON_LIMITED_WAIT_MS,
@@ -340,6 +340,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       /** Rounds a waiting batch tries, and the wait between them. */
       rounds?: number;
       waitMs?: number;
+      /** The broker's lease step fails for these personal providers (its store, say). */
+      leaseFails?: readonly string[];
     } = {},
   ) {
     const logs: string[] = [];
@@ -355,6 +357,13 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     await store.putText(keys.checkout, "tarball");
     const fake = fakeDocker(behave);
     const audit: string[] = [];
+    // A lease slot of one of `leaseFails`: `<prefix><slot>.json`, as `personLeaseKey` names it.
+    const leaseFails = (key: string) =>
+      (options.leaseFails ?? []).some((id) => {
+        const slot = personLeaseKey(USER, 0, id);
+        const prefix = slot.slice(0, slot.lastIndexOf("/") + 1);
+        return key.startsWith(prefix) && /^\d+\.json$/.test(key.slice(prefix.length));
+      });
     const runner = dockerBatchRunner({
       docker: fake.docker,
       store,
@@ -364,7 +373,18 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         ...(options.second === true ? { [`lgtmoose/person/${USER}/claude-two`]: TOKEN } : {}),
       }),
       broker: {
-        store,
+        store: {
+          ...store,
+          // Slots are taken with these two: failing them fails the lease step itself.
+          createText: async (key: string, body: string) => {
+            if (leaseFails(key)) throw new Error("S3 500");
+            return store.createText(key, body);
+          },
+          getTagged: async (key: string) => {
+            if (leaseFails(key)) throw new Error("S3 500");
+            return store.getTagged(key);
+          },
+        },
         executionRunning: async () => true,
         leaseTtlMs: 60_000,
         now: Date.now,
@@ -578,6 +598,51 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         expect(t.logs).not.toContain("batch not reviewed: waiting on the author's credentials");
         expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
       }
+    });
+
+    it("ends failed, not waiting, when every lease step of theirs fails, and never on the providers", async () => {
+      const behave = (_files: Map<string, Buffer>, env: Record<string, string>) => ({
+        [name(keys.batchOutput(0))]:
+          env.LGTMOOSE_MODEL === "opus"
+            ? output({ error: "plan_limit: usage limit reached" })
+            : output({ findings: [] }),
+      });
+      const person = { providers: ["claude-personal", "claude-two"], waitWhenLimited: true };
+      for (const stay of [{}, { stayWhenLimited: true }]) {
+        const t = await personSetup(true, behave, {
+          ...strict,
+          second: true,
+          person: { ...person, ...stay },
+          leaseFails: ["claude-personal", "claude-two"],
+        });
+        await t.run();
+        expect(t.fake.created).toEqual([]);
+        expect(t.logs).toContain("batch failed on the author's credentials");
+        expect(t.logs).not.toContain("batch not reviewed: waiting on the author's credentials");
+        expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
+      }
+      // One lease step fails and the other credential is limited: the wait, as for a limit,
+      // then waiting on the author once the rounds are spent.
+      const limited = await personSetup(true, behave, {
+        ...strict,
+        second: true,
+        person,
+        leaseFails: ["claude-personal"],
+      });
+      await limited.run();
+      expect(limited.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+      expect(limited.logs).toContain("every personal credential is limited; waiting for a slot");
+      expect(limited.logs).toContain("batch not reviewed: waiting on the author's credentials");
+      // The author stored nothing for one, and the other's lease step fails: waiting on them.
+      const unstored = await personSetup(false, behave, {
+        ...strict,
+        second: true,
+        person,
+        leaseFails: ["claude-two"],
+      });
+      await unstored.run();
+      expect(unstored.fake.created).toEqual([]);
+      expect(unstored.logs).toContain("batch not reviewed: waiting on the author's credentials");
     });
 
     it("ends unreviewed when the author's credential can't be used, rather than use the providers", async () => {

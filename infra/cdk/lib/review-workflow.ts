@@ -810,7 +810,8 @@ export class ReviewWorkflow extends Construct {
    * so the batch waits on the first credential the author has. Such a batch never goes to the
    * chain. Once the rounds are spent, or none of the author's credentials could be used now, it
    * ends with no output, recorded as waiting on its author (`PersonalExhausted`); when one of
-   * theirs was used and failed for another reason, it ends failed (`PersonalFailed`). Without
+   * theirs was used and failed for another reason, or every lease step that ran failed and
+   * nothing else waits on the author, it ends failed (`PersonalFailed`). Without
    * the wait (the deprecated `personalCredentials.claude`, or `access.whenLimited: "shared"`) it
    * goes to the chain.
    */
@@ -831,7 +832,17 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ fellBack: false }),
       resultPath: "$.personOther",
     });
-    start.next(noneFellBack);
+    // Whether one of the round's credentials waits on the author for something other than a
+    // limit (not stored, or stored and not usable now), and whether a lease step itself failed.
+    const noneWaits = new Pass(this, `PersonalRoundWaits${label}`, {
+      result: Result.fromObject({ waits: false }),
+      resultPath: "$.personWaits",
+    });
+    const noLeaseFailed = new Pass(this, `PersonalRoundLease${label}`, {
+      result: Result.fromObject({ failed: false }),
+      resultPath: "$.personLeaseFailed",
+    });
+    start.next(noneFellBack).next(noneWaits).next(noLeaseFailed);
     // After the last provider: wait for a slot, or the chain.
     const waited = new Pass(this, `PersonalWaited${label}`, {
       parameters: { "n.$": "States.MathAdd($.personRound.n, 1)" },
@@ -878,6 +889,10 @@ export class ReviewWorkflow extends Construct {
       Condition.isPresent("$.item.person.waitWhenLimited"),
       Condition.booleanEquals("$.item.person.waitWhenLimited", true),
     );
+    const failed = new Pass(this, `PersonalFailed${label}`, {
+      comment:
+        "The author's credentials failed for something other than a limit (after the hand-over, or in the lease step): no output, reported as failed.",
+    });
     const waitChoice = new Choice(this, `PersonalWait${label}?`)
       .when(
         Condition.and(
@@ -893,10 +908,22 @@ export class ReviewWorkflow extends Construct {
       // usable output, an auth refusal): the batch failed, and says so, with no record.
       .when(
         Condition.and(authorOnly, Condition.booleanEquals("$.personOther.fellBack", true)),
-        new Pass(this, `PersonalFailed${label}`, {
-          comment:
-            "The author's credential was used and failed for something other than a limit: no output, reported as failed.",
-        }),
+        failed,
+      )
+      // Every one of theirs that was tried failed in its lease step (the broker's Lambda), and
+      // none was limited, busy, unusable or not stored: nothing waits on the author, so the
+      // batch failed, as a crash does.
+      .when(
+        Condition.and(
+          authorOnly,
+          // Every round sets it (`PersonalRoundLease`); checked anyway, so a batch without it
+          // can't fail the execution.
+          Condition.isPresent("$.personLeaseFailed.failed"),
+          Condition.booleanEquals("$.personLeaseFailed.failed", true),
+          Condition.booleanEquals("$.personLimited.limited", false),
+          Condition.booleanEquals("$.personWaits.waits", false),
+        ),
+        failed,
       )
       .when(authorOnly, waitsOnAuthor)
       .otherwise(chain);
@@ -912,7 +939,7 @@ export class ReviewWorkflow extends Construct {
         waitChoice,
       );
     }
-    noneFellBack.next(onward);
+    noLeaseFailed.next(onward);
     const first = new Pass(this, `PersonalStart${label}`, {
       result: Result.fromObject({ n: 0 }),
       resultPath: "$.personRound",
@@ -1183,14 +1210,27 @@ export class ReviewWorkflow extends Construct {
     );
     // Stored but not usable now (`Unusable`): as a limit, it waits on the author, but under
     // "wait" it ends the round rather than try the next.
-    const unusableAfter = new Choice(this, `StayUnusable${suffix}?`)
-      .when(staying, waitChoice)
-      .otherwise(onward);
+    const waits = (id: string) =>
+      new Pass(this, id, {
+        result: Result.fromObject({ waits: true }),
+        resultPath: "$.personWaits",
+      });
+    const unusableAfter = waits(`UnusableWaits${suffix}`).next(
+      new Choice(this, `StayUnusable${suffix}?`).when(staying, waitChoice).otherwise(onward),
+    );
+    // Nothing stored: on to the next, and the batch waits on the author to store one.
+    const notStored = waits(`NotStored${suffix}`).next(onward);
+    // The lease step itself failed for good (the broker's Lambda): nothing was handed over, so
+    // on to the next; a batch where that's all that happened failed (`PersonalWait?`).
+    const leaseFailed = new Pass(this, `LeaseFailed${suffix}`, {
+      result: Result.fromObject({ failed: true }),
+      resultPath: "$.personLeaseFailed",
+    }).next(onward);
     // The sandbox failed for good after the credential was handed over (its release recorded
     // why): as a fallback from it.
     attempt.addCatch(fellBack, { errors: [SANDBOX_FAILED], resultPath: "$.error" });
     // Anything else (the lease step itself failed): nothing was used, so the next provider.
-    attempt.addCatch(onward, { errors: [Errors.ALL], resultPath: "$.error" });
+    attempt.addCatch(leaseFailed, { errors: [Errors.ALL], resultPath: "$.error" });
     attempt.next(
       new Choice(this, `FallBack${suffix}?`)
         .when(
@@ -1217,7 +1257,7 @@ export class ReviewWorkflow extends Construct {
           ),
           fellBack,
         )
-        .when(Condition.booleanEquals("$.personal.fallback", true), onward)
+        .when(Condition.booleanEquals("$.personal.fallback", true), notStored)
         .otherwise(new Succeed(this, `BatchDone${suffix}`)),
     );
     const listed = new Pass(this, `Listed${suffix}`, {

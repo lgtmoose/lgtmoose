@@ -503,7 +503,8 @@ export const PERSON_LIMITED_ROUNDS = 12;
  * `access.whenLimited` of `next-personal` or `wait`) never uses them: it ends unreviewed, as
  * waiting on its author (`waits on the author`) when theirs were only limited, busy, unusable
  * now or not stored, and as failed (`failed on the author`) when one was used and failed for
- * another reason (a crash, no usable output, an auth refusal).
+ * another reason (a crash, no usable output, an auth refusal), or when every lease step that
+ * ran failed and nothing else waits on the author.
  */
 async function personalChain(
   deps: DockerBatchDeps,
@@ -533,6 +534,9 @@ async function personalChain(
   for (let round = 0; round < rounds; round += 1) {
     let ran = false;
     let fellBack = false;
+    // Not stored, or stored and not usable now: the batch waits on the author for it.
+    let waits = false;
+    let leaseFailed = false;
     for (const [position, provider] of personal.providers.entries()) {
       if (!names.has(provider.id)) continue;
       const result = await personAttempt(deps, broker, personal, provider, position, batch);
@@ -544,14 +548,18 @@ async function personalChain(
         if (stay) return end(true);
       }
       if (result === "unusable" && stay) return end(false);
+      if (result === "unusable" || result === "none") waits = true;
+      // The lease step failed: on to the next, as on AWS (`LeaseFailed`).
+      if (result === "lease failed") leaseFailed = true;
       if (result === "limited") {
         ran = true;
         // Wait on this one, not the next.
         if (stay) break;
       }
     }
-    // One that fell back for something other than a limit won't do better after a wait.
-    if (!strict || !ran || fellBack) return end(fellBack);
+    // One that fell back for something other than a limit won't do better after a wait. When
+    // every lease step that ran failed and nothing else waits on the author, the batch failed.
+    if (!strict || !ran || fellBack) return end(fellBack || (leaseFailed && !ran && !waits));
     if (round === rounds - 1) break;
     if (!(await broker.executionRunning(batch.executionArn))) return "done";
     deps.log("every personal credential is limited; waiting for a slot", {
@@ -572,7 +580,8 @@ async function personalChain(
  * counts as limited. A container that fails moves on too (its lease is given back first).
  * `none`: the author stored nothing for it; `limited`: it hit a limit or stayed busy;
  * `unusable`: stored, but not usable now (cooling down after an auth refusal, unreadable);
- * `fell back`: it was used and moved on for another reason (no usable output, a failed task).
+ * `fell back`: it was used and moved on for another reason (no usable output, a failed task);
+ * `lease failed`: the broker's lease step itself failed, so nothing was used.
  */
 async function personAttempt(
   deps: DockerBatchDeps,
@@ -581,7 +590,7 @@ async function personAttempt(
   provider: SandboxProvider,
   position: number,
   batch: { runId: string; index: number; executionArn: string; person: { userId: number } },
-): Promise<"done" | "limited" | "unusable" | "fell back" | "none"> {
+): Promise<"done" | "limited" | "unusable" | "fell back" | "none" | "lease failed"> {
   const ref = {
     userId: batch.person.userId,
     providerId: provider.id,
@@ -605,7 +614,7 @@ async function personAttempt(
           ...ref,
           error: error instanceof Error ? error.message : "unknown error",
         });
-        return "none";
+        return "lease failed";
       }
     }
     if (!(await broker.executionRunning(batch.executionArn))) return "done";
