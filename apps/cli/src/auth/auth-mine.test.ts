@@ -477,6 +477,35 @@ describe("--mine for personal providers", () => {
     expect(claude.providers).toEqual(["claude-mine/claude-code/oauth-token"]);
   });
 
+  it("stores an access token with --access-token, even where a ChatGPT sign-in comes first", async () => {
+    const both = [
+      {
+        id: "codex-both",
+        harness: "codex",
+        credentials: "personal",
+        auth: ["chatgpt-login", "access-token"],
+      },
+    ];
+    const h = harness({ providers: both, answers: ["SECRET-ACCESS"] });
+    const result = await h.go(["codex", "--mine", "--access-token", "--accept-vendor-terms"]);
+    expect(result.exitCode).toBe(0);
+    expect(h.providers).toEqual(["codex-both/codex/access-token"]);
+    expect(h.stored[0]?.token).toBe("SECRET-ACCESS");
+
+    // A provider that takes only a sign-in: refused, nothing stored.
+    const signIn = [
+      { id: "codex-login", harness: "codex", credentials: "personal", auth: "chatgpt-login" },
+    ];
+    const refused = harness({ providers: signIn });
+    const no = await refused.go(["codex", "--mine", "--access-token", "--id", "codex-login"]);
+    expect(no.exitCode).toBe(1);
+    expect(no.stderr).toContain("doesn't store");
+    expect(refused.stored).toEqual([]);
+    const none = await refused.go(["codex", "--mine", "--access-token"]);
+    expect(none.exitCode).toBe(1);
+    expect(none.stderr).toContain("No personal provider");
+  });
+
   it("refuses a shared or unknown provider, and a method the provider doesn't take", async () => {
     const h = harness({ providers });
     const shared = await h.go(["claude", "--mine", "--id", "bedrock"]);

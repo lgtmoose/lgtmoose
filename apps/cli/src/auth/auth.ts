@@ -694,7 +694,12 @@ function mineWhere(config: DeployConfig, flags: Flags, userId: number, providerI
  */
 async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<string> {
   const config = await loadConfig(deps);
-  const { provider, auth, configured } = pickPersonalProvider(config, kind, flags.id);
+  // `--access-token` stores that and nothing else, even where a sign-in comes first.
+  const wanted: MineKind =
+    flags.accessToken && kind === MINE_KINDS.codex
+      ? { ...kind, targets: kind.targets.filter((target) => target.auth === "access-token") }
+      : kind;
+  const { provider, auth, configured } = pickPersonalProvider(config, wanted, flags.id);
   const me = await whoAmI(config.allowedOrgs, deps);
   deps.out(`GitHub says you're ${me.login} (user ID ${me.id}).\n`);
   deps.out(
