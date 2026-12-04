@@ -5,6 +5,7 @@ import {
   handoffPayload,
   kmsHandoffBody,
   newHandoffKey,
+  parseHandoffPayload,
   sealHandoff,
   type HandoffPayload,
 } from "@lgtmoose/pipeline";
@@ -260,6 +261,35 @@ describe("a handoff for one personal provider", () => {
     await expect(keyHandoffOpener(key, "codex").open(sealed, batch)).rejects.toThrow(
       "doesn't open",
     );
+  });
+
+  it("opens a version 2 handoff, sealed before personal providers, in the personal Claude task only", async () => {
+    // The token itself, encrypted with KMS under { run, batch, person }.
+    const context = { run: RUN_ID, batch: "1", person: String(USER) };
+    const body = JSON.stringify({
+      version: 2,
+      context,
+      ciphertext: Buffer.from("old-blob").toString("base64"),
+    });
+    const asked: Record<string, string>[] = [];
+    const kms = {
+      async send(command: DecryptCommand) {
+        asked.push(command.input.EncryptionContext ?? {});
+        return { Plaintext: Buffer.from(TOKEN) };
+      },
+    };
+    const batch = { runId: RUN_ID, index: 1 };
+    const opened = await kmsHandoffOpener(kms, PROVIDER).open(body, batch);
+    expect(parseHandoffPayload(opened)).toEqual({ auth: "oauth-token", value: TOKEN });
+    expect(asked).toEqual([context]);
+    // Another provider's task never reads one, nor one for another batch.
+    await expect(kmsHandoffOpener(kms, "codex").open(body, batch)).rejects.toThrow(
+      "isn't a KMS-sealed handoff",
+    );
+    await expect(
+      kmsHandoffOpener(kms, PROVIDER).open(body, { runId: RUN_ID, index: 2 }),
+    ).rejects.toThrow("another batch");
+    expect(asked).toHaveLength(1);
   });
 
   it("won't take a handoff in a task that doesn't name its provider", () => {

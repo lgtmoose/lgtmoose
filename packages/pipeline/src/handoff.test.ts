@@ -1,4 +1,4 @@
-import { MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
+import { LEGACY_PERSONAL_PROVIDER_ID, MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import {
   HANDOFF_PREFIX,
@@ -62,6 +62,24 @@ describe("credential handoff (NIC-1230)", () => {
     }
   });
 
+  it("reads a version 2 body only for the personal Claude provider", () => {
+    const body = JSON.stringify({
+      version: 2,
+      context: { run: RUN, batch: "2", person: "7" },
+      ciphertext: Buffer.from("blob").toString("base64"),
+    });
+    const batch = { runId: RUN, index: 2 };
+    expect(parseKmsHandoff(body, batch, LEGACY_PERSONAL_PROVIDER_ID)).toMatchObject({
+      version: 2,
+      context: { run: RUN, batch: "2", person: "7" },
+    });
+    expect(() => parseKmsHandoff(body, batch, "codex")).toThrow("isn't a KMS-sealed handoff");
+    expect(() => parseKmsHandoff(body, batch)).toThrow("isn't a KMS-sealed handoff");
+    expect(() =>
+      parseKmsHandoff(body, { runId: RUN, index: 3 }, LEGACY_PERSONAL_PROVIDER_ID),
+    ).toThrow("another batch");
+  });
+
   it("carries the largest value a person may store, however much JSON escapes it", () => {
     const batch = { runId: RUN, index: 2, providerId: "codex" };
     // Quotes take two characters each once escaped; a control character, six.
@@ -74,7 +92,8 @@ describe("credential handoff (NIC-1230)", () => {
       expect(parseHandoffPayload(openHandoff(sealed, key, batch)).value).toBe(value);
       // And in a KMS-sealed body.
       const body = kmsHandoffBody(new Uint8Array(200), handoffContext(RUN, 2, 7, "codex"), sealed);
-      expect(parseKmsHandoff(body, { runId: RUN, index: 2 }).sealed).toBe(sealed);
+      const opened = parseKmsHandoff(body, { runId: RUN, index: 2 });
+      expect(opened.version === 3 && opened.sealed).toBe(sealed);
     }
   });
 

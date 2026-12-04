@@ -420,9 +420,19 @@ describe("personal Claude tokens on", () => {
       g.actions.some((a) => a === "kms:Decrypt" || a === "kms:*"),
     );
     // Exactly one role may decrypt: the personal sandbox's task role. Not the control task,
-    // the state machine, the presigner, the broker, or any other sandbox.
-    expect(decrypters.map((g) => g.id)).toHaveLength(1);
+    // the state machine, the presigner, the broker, or any other sandbox. Its second grant is
+    // for a version 2 handoff, sealed before personal providers under `{ run, batch, person }`.
+    expect(new Set(decrypters.map((g) => g.id)).size).toBe(1);
+    expect(decrypters).toHaveLength(2);
     expect(decrypters[0]?.id).toMatch(/^PersonalSandboxclaudepersonalTaskTaskRole/);
+    expect(decrypters[1]?.condition).toEqual({
+      "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": ["run", "batch", "person"] },
+      Null: {
+        "kms:EncryptionContext:run": "false",
+        "kms:EncryptionContext:batch": "false",
+        "kms:EncryptionContext:person": "false",
+      },
+    });
     const encrypters = kmsGrants.filter((g) => g.actions.includes("kms:Encrypt"));
     expect(encrypters.map((g) => g.id)).toHaveLength(1);
     expect(encrypters[0]?.id).toMatch(/BrokerFunction/);

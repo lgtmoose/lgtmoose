@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
+import { LEGACY_PERSONAL_PROVIDER_ID, MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
 import { z } from "zod";
 import { assertRunId } from "./workflow.js";
 
@@ -213,27 +213,73 @@ export function kmsHandoffBody(
 }
 
 /**
+ * A handoff a broker sealed before personal providers (version 2): the personal Claude token
+ * itself, encrypted with KMS under `{ run, batch, person }`. Read so batches in flight across the
+ * deploy that brought version 3 still open theirs; handoffs last a day at most.
+ */
+const kmsSealedV2Schema = z
+  .object({
+    version: z.literal(2),
+    context: z
+      .object({
+        run: z.string(),
+        batch: z.string().regex(/^\d{1,6}$/),
+        person: z.string().regex(/^\d{1,16}$/),
+      })
+      .strict(),
+    ciphertext: z.string().regex(/^[A-Za-z0-9+/]{1,8192}={0,2}$/),
+  })
+  .strict();
+
+/** A KMS-sealed handoff, read: version 3's key and sealed payload, or version 2's token. */
+export type KmsHandoff =
+  | { version: 3; ciphertext: Uint8Array; context: HandoffContext; sealed: string }
+  | {
+      version: 2;
+      /** The token itself, encrypted with KMS: its plaintext is an `oauth-token`. */
+      ciphertext: Uint8Array;
+      context: Omit<HandoffContext, "provider">;
+    };
+
+/**
  * Reads a KMS-sealed handoff for one batch: the encrypted key, its context, which must name this
- * run and batch (the sandbox never decrypts another batch's), and the sealed payload. Throws
- * without quoting the body.
+ * run and batch (the sandbox never decrypts another batch's), and the sealed payload. A version 2
+ * body is read only for the personal Claude provider's task (`providerId`), the only one a broker
+ * sealed one for. Throws without quoting the body.
  */
 export function parseKmsHandoff(
   body: string,
   batch: { runId: string; index: number },
-): { ciphertext: Uint8Array; context: HandoffContext; sealed: string } {
-  let sealed: z.infer<typeof kmsSealedSchema>;
+  providerId?: string,
+): KmsHandoff {
+  let parsed: unknown;
   try {
-    sealed = kmsSealedSchema.parse(JSON.parse(body));
+    parsed = JSON.parse(body);
   } catch {
     throw new Error("The credential handoff isn't a KMS-sealed handoff.");
   }
-  if (sealed.context.run !== batch.runId || sealed.context.batch !== String(batch.index)) {
+  const current = kmsSealedSchema.safeParse(parsed);
+  const old =
+    current.success || providerId !== LEGACY_PERSONAL_PROVIDER_ID
+      ? undefined
+      : kmsSealedV2Schema.safeParse(parsed);
+  const context = current.success ? current.data.context : old?.data?.context;
+  if (context === undefined) throw new Error("The credential handoff isn't a KMS-sealed handoff.");
+  if (context.run !== batch.runId || context.batch !== String(batch.index)) {
     throw new Error("The credential handoff is for another batch.");
   }
+  if (current.success) {
+    return {
+      version: 3,
+      ciphertext: Buffer.from(current.data.ciphertext, "base64"),
+      context: current.data.context,
+      sealed: current.data.sealed,
+    };
+  }
   return {
-    ciphertext: Buffer.from(sealed.ciphertext, "base64"),
-    context: sealed.context,
-    sealed: sealed.sealed,
+    version: 2,
+    ciphertext: Buffer.from(old!.data!.ciphertext, "base64"),
+    context: old!.data!.context,
   };
 }
 
