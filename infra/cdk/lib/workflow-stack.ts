@@ -42,6 +42,7 @@ import {
   CLI_COMMAND,
   modelFor,
   chainConfigEnv,
+  personalChainForRole,
   personalChainOf,
   personalProviders,
   planModelChecks,
@@ -518,6 +519,19 @@ export class WorkflowStack extends Stack {
       });
     }
     this.personalSandboxTaskDefinitions = personalDefinitions;
+    // The verifier's personal chain (NIC-1239): `roles.verifier` first, each on its deep-tier
+    // model, for runs that wait on their author's credentials and never use the shared ones.
+    const sandboxOf = new Map(personalSandboxes.map((sandbox) => [sandbox.providerId, sandbox]));
+    const personalVerifiers: PersonalReviewProvider[] =
+      chainConfig === undefined
+        ? []
+        : personalChainForRole(chainConfig, personal, "verifier").flatMap((provider) => {
+            const sandbox = sandboxOf.get(provider.id);
+            const model = modelFor(provider, "deep");
+            return sandbox === undefined
+              ? []
+              : [{ ...sandbox, ...(model === undefined ? {} : { model }) }];
+          });
 
     // A batch is reviewed on the reviewer's provider, then on the others in config order when it
     // hits a limit there (`providerChain` in @lgtmoose/config).
@@ -574,7 +588,14 @@ export class WorkflowStack extends Stack {
       auditRetention: lean ? RetentionDays.THREE_MONTHS : RetentionDays.ONE_YEAR,
       ...(chainEnv === undefined || handoffKey === undefined
         ? {}
-        : { personal: { providers: personalSandboxes, handoffKey, chainEnv } }),
+        : {
+            personal: {
+              providers: personalSandboxes,
+              verifierProviders: personalVerifiers,
+              handoffKey,
+              chainEnv,
+            },
+          }),
     });
 
     const health = this.credentialHealth(props, retention);

@@ -68,6 +68,22 @@ describe("applyVerification", () => {
     );
   });
 
+  it("says verification was skipped when the run waited on its author's credentials", () => {
+    const findings = [finding()];
+    const slots = [{ id: "F1", findingIndex: 0, batchIndex: 0 }];
+    const none = new Map<number, readonly Verdict[] | undefined>([[3, undefined]]);
+    const waited = applyVerification([outcome(findings)], [], verification(slots), none, true);
+    expect(waited?.notice).toBe(
+      "Verifier checked 1 finding: dropped 0, changed 0, and kept 1 unverified. 1 verifier run was skipped: the author's own credentials were limited or unavailable.",
+    );
+    expect(waited?.outcomes[0]?.findings?.[0]?.body).toContain("was not verified");
+    // A run that doesn't wait on its author: a failed verifier run, as before.
+    const failed = applyVerification([outcome(findings)], [], verification(slots), none);
+    expect(failed?.notice).toBe(
+      "Verifier checked 1 finding: dropped 0, changed 0, and kept 1 unverified.",
+    );
+  });
+
   it("never drops or lowers a protected finding, and never raises a severity", () => {
     const findings = [
       finding({ rule_category: "authz", severity: "blocking", title: "No role check" }),
@@ -235,9 +251,9 @@ describe("planVerification", () => {
     },
   });
 
-  function deps(extend: SpendStore["extend"], budgets: unknown): ControlDeps {
+  function deps(extend: SpendStore["extend"], budgets: unknown, extra: object = {}): ControlDeps {
     const objects = new Map<string, string>([
-      [runKeys(RUN).prepared, prepared],
+      [runKeys(RUN).prepared, JSON.stringify({ ...JSON.parse(prepared), ...extra })],
       [runKeys(RUN).batchOutput(0), findingOutput],
     ]);
     return {
@@ -291,5 +307,36 @@ describe("planVerification", () => {
       { model: "sonnet", batchTimeoutMs: 1000 },
     );
     expect(planned).toEqual({ run: false, batches: [] });
+  });
+
+  it("names the author on each verifier batch when the run waits on their credentials", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    const person = { userId: 583231, providers: ["claude"], waitWhenLimited: true };
+    const strict = deps(
+      ledger(snapshot, row),
+      {},
+      {
+        authorOnly: { author: "ada", batches: [0], person },
+      },
+    );
+    const planned = await planVerification(strict, RUN, { model: "sonnet", batchTimeoutMs: 1000 });
+    expect(planned.run).toBe(true);
+    expect(planned.batches).toEqual([{ index: 1, person }]);
+    // A retried step returns the same plan, person included.
+    expect(await planVerification(strict, RUN, { model: "sonnet", batchTimeoutMs: 1000 })).toEqual(
+      planned,
+    );
+    // Otherwise (legacy, notify, bots or whenLimited shared) the verifier names nobody.
+    const plain = await planVerification(deps(ledger(snapshot, row), {}), RUN, {
+      model: "sonnet",
+      batchTimeoutMs: 1000,
+    });
+    expect(plain.batches).toEqual([{ index: 1 }]);
   });
 });

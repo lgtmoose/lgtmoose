@@ -340,6 +340,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       },
     });
     for (const index of [0, 1, 2]) await store.putText(keys.batchInput(index), '{"input":true}');
+    // A verifier batch (NIC-1239).
+    await store.putText(keys.batchInput(3), JSON.stringify({ role: "verifier" }));
     await store.putText(keys.checkout, "tarball");
     const fake = fakeDocker(behave);
     const audit: string[] = [];
@@ -379,6 +381,16 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
             harness: "claude-code",
             auth: "oauth-token",
             model: "sonnet",
+            fastModel: "haiku",
+          },
+        ],
+        // The verifier's personal chain: the same provider, on its deep-tier model.
+        verifierProviders: [
+          {
+            id: "claude-personal",
+            harness: "claude-code",
+            auth: "oauth-token",
+            model: "opus",
             fastModel: "haiku",
           },
         ],
@@ -536,6 +548,53 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         "codex",
       ]);
       expect(t.logs).not.toContain("batch not reviewed: waiting on the author's credentials");
+    });
+
+    it("verifies on the author's credential, on its deep-tier model, never on the providers", async () => {
+      const t = await personSetup(
+        true,
+        () => ({ [name(keys.batchOutput(3))]: output({ findings: [] }) }),
+        strict,
+      );
+      await t.run(3);
+      expect(t.fake.created.map((c) => c.spec.env)).toEqual([
+        expect.objectContaining({
+          LGTMOOSE_HARNESS: "claude-code",
+          LGTMOOSE_CREDENTIAL_SOURCE: "handoff",
+          LGTMOOSE_MODEL: "opus",
+        }),
+      ]);
+      expect(await t.store.getText(keys.batchAttempt(3, 0))).toContain('"outcome":"reviewed"');
+    });
+
+    it("skips verification when none of the author's credentials comes free, without the providers", async () => {
+      const t = await personSetup(
+        true,
+        (_files, env) => ({
+          [name(keys.batchOutput(3))]:
+            env.LGTMOOSE_HARNESS === "claude-code"
+              ? output({ error: "rate_limit: too many requests" })
+              : output({ findings: [] }),
+        }),
+        strict,
+      );
+      await t.run(3);
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+      expect(t.logs).toContain("verification skipped: waiting on the author's credentials");
+      expect(await t.store.getText(keys.batchAttempt(3, 1))).toBeUndefined();
+    });
+
+    it("keeps a verifier batch that doesn't wait on its author off their credentials, as before", async () => {
+      const t = await personSetup(
+        true,
+        () => ({ [name(keys.batchOutput(3))]: output({ findings: [] }) }),
+        { providers: ["claude-personal"], waitWhenLimited: false },
+      );
+      await t.run(3);
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["codex"]);
+      expect(t.audit.some((line) => line.startsWith("personal credential lease taken"))).toBe(
+        false,
+      );
     });
   });
 });

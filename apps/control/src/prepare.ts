@@ -237,8 +237,9 @@ export interface RunManifest {
    * The batches that run on the PR author's credentials only (`PersonBatch.waitWhenLimited`:
    * `access.whenLimited` of `next-personal` or `wait`): one that ends with no output was never
    * moved to the shared providers, so the review says it waits on the author's credentials.
+   * `person` is theirs: the verifier runs on it too, never on the shared providers.
    */
-  authorOnly?: { author: string; batches: number[] };
+  authorOnly?: { author: string; batches: number[]; person?: PersonBatch };
   /**
    * A run for replies or `explain` while the PR's code waits for a review trigger (NIC-1077): it
    * has judge and explainer batches only, and its post step writes their replies and nothing
@@ -1541,9 +1542,14 @@ export async function prepare(
       ...(person === undefined || access.legacy
         ? {}
         : { credentialsNotice: { author: pr.author } }),
-      ...(authorOnly.length === 0
+      // Whenever the run waits on its author, even with no batch of its own to dispatch: the
+      // verifier may still check carried findings, and must use their credentials too.
+      ...(person?.waitWhenLimited !== true
         ? {}
-        : { authorOnly: { author: pr.author, batches: authorOnly } }),
+        : {
+            // The verifier runs on the same person's credentials only (`planVerification`).
+            authorOnly: { author: pr.author, batches: authorOnly, person },
+          }),
     };
     await deps.store.putText(keys.prepared, JSON.stringify(manifest));
     await deps.runs.setPlan(run.runId, {

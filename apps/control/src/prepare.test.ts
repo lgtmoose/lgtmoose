@@ -414,6 +414,8 @@ describe("the access gate in the prepare step", () => {
     expect(manifest.authorOnly).toEqual({
       author: "dev",
       batches: output.batches.map((batch) => batch.index),
+      // The verifier runs on the same person's credentials (`planVerification`).
+      person: { userId: AUTHOR_ID, providers: ["codex"], waitWhenLimited: true },
     });
   });
 

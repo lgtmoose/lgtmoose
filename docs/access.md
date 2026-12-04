@@ -27,6 +27,8 @@ With `whenLimited: "next-personal"` or `"wait"`, a batch runs on its author's cr
 
 A credential cooling down after a limit is still tried: the prepare step names it rather than send the run to the shared providers, and the batch waits for it.
 
+The verifier checks such a run's findings on the author's credentials too: each verifier batch tries their stored personal providers, `roles.verifier` first if it names one, on each provider's deep-tier model, and waits for a slot as a review batch does. If none comes free, verification is skipped: the findings are posted unverified, and the summary's verifier line says how many verifier runs were skipped because the author's own credentials were limited or unavailable. It never moves to the shared providers. Without the wait (`whenLimited: "shared"`, `notify`, `bots: "shared"` or the deprecated `personalCredentials`), the verifier runs on the shared providers, as before.
+
 With `whenLimited: "shared"`, and with the deprecated `personalCredentials`, a batch moves on to the shared providers instead, as before.
 
 ### Replies and `explain`

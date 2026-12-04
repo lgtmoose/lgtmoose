@@ -127,6 +127,12 @@ export interface DockerBatchDeps {
    */
   personal?: {
     providers: readonly SandboxProvider[];
+    /**
+     * The verifier's personal chain, deep-tier models (NIC-1239): a verifier batch whose run
+     * waits on its author (`person.waitWhenLimited`) runs on it, never on the shared providers.
+     * Unset: `providers`.
+     */
+    verifierProviders?: readonly SandboxProvider[];
     leaseWaitMs: number;
     /** Between rounds when every personal credential is limited, and how many rounds at most. */
     limitedWaitMs?: number;
@@ -338,28 +344,41 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
     );
   return async (batch) => {
     const input = await deps.store.getText(runKeys(batch.runId).batchInput(batch.index));
-    const providers =
-      batchRole(input) === "verifier" ? (deps.verifierProviders ?? deps.providers) : deps.providers;
+    const verifier = batchRole(input) === "verifier";
+    const providers = verifier ? (deps.verifierProviders ?? deps.providers) : deps.providers;
     // A PR author's own credentials first (NIC-1230), when the run names them and they're on.
+    // The verifier spends them only for a run that waits on its author (`waitWhenLimited`,
+    // `planVerification`), which never uses the shared providers; otherwise it uses its chain.
     if (
       batch.person !== undefined &&
       deps.personal !== undefined &&
       broker.personal !== undefined &&
-      // The verifier chain never spends the author's credentials (NIC-1239).
-      batchRole(input) !== "verifier"
+      (!verifier || batch.person.waitWhenLimited === true)
     ) {
-      const done = await personalChain(deps, broker, deps.personal, {
+      const personal = verifier
+        ? {
+            ...deps.personal,
+            providers: deps.personal.verifierProviders ?? deps.personal.providers,
+          }
+        : deps.personal;
+      const done = await personalChain(deps, broker, personal, {
         ...batch,
         person: batch.person,
       });
       if (done === "waits on the author") {
         // The policy keeps the author's PRs off the shared providers: no output, and the post
-        // step says the batch waits on their credentials (`authorOnly`), as on AWS.
-        deps.log("batch not reviewed: waiting on the author's credentials", {
-          runId: batch.runId,
-          index: batch.index,
-          userId: batch.person.userId,
-        });
+        // step says the batch waits on their credentials (`authorOnly`), as on AWS. A verifier
+        // batch leaves its findings unverified.
+        deps.log(
+          verifier
+            ? "verification skipped: waiting on the author's credentials"
+            : "batch not reviewed: waiting on the author's credentials",
+          {
+            runId: batch.runId,
+            index: batch.index,
+            userId: batch.person.userId,
+          },
+        );
         return;
       }
       if (done !== "fall back") return;

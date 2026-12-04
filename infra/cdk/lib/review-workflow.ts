@@ -205,6 +205,12 @@ export interface ReviewWorkflowProps {
    */
   personal?: {
     providers: readonly PersonalReviewProvider[];
+    /**
+     * The verifier's personal chain (`roles.verifier` first, each with its deep-tier model):
+     * a verifier batch whose run waits on its author (`access.whenLimited` of `next-personal`
+     * or `wait`) runs on it, never on the shared providers. Unset: `providers`.
+     */
+    verifierProviders?: readonly PersonalReviewProvider[];
     handoffKey: IKey;
     chainEnv: string;
   };
@@ -216,6 +222,11 @@ export interface PersonalReviewProvider {
   sandbox: { taskDefinition: TaskDefinition; container: ContainerDefinition };
   /** A ChatGPT sign-in may be stored: its task hands the refreshed auth.json back. */
   refresh: boolean;
+  /**
+   * Overrides the task's `LGTMOOSE_MODEL`: the verifier's personal chain sets the provider's
+   * deep-tier model (NIC-1239). Unset: the task definition's model.
+   */
+  model?: string;
 }
 
 /** One provider a batch can be reviewed on: its sandbox task, and its credential if stored. */
@@ -471,7 +482,7 @@ export class ReviewWorkflow extends Construct {
     const batch =
       props.personal === undefined
         ? reviewChain
-        : this.personalAttempt(props, props.personal, presignFunction, reviewChain);
+        : this.personalAttempt(props, props.personal.providers, presignFunction, reviewChain, "");
 
     // Every batch starts on the reviewer's provider, so at most as many run at once as its
     // credential allows (`credentialConcurrency`); the broker's leases also cap it across
@@ -586,11 +597,25 @@ export class ReviewWorkflow extends Construct {
       itemSelector: {
         runId: JsonPath.stringAt("$.prepared.runId"),
         index: JsonPath.numberAt("$$.Map.Item.Value.index"),
+        // With `person` when the run waits on its author's credentials (`planVerification`):
+        // then it runs on their personal chain only, never on the shared providers.
+        ...(props.personal === undefined ? {} : { item: JsonPath.objectAt("$$.Map.Item.Value") }),
       },
       resultPath: JsonPath.DISCARD,
     });
     // No stagger: each verifier prompt is its own findings, not a shared prefix.
-    verifyBatches.itemProcessor(providerChain(verifyProviders, "Verify"));
+    const verifyChain = providerChain(verifyProviders, "Verify");
+    verifyBatches.itemProcessor(
+      props.personal === undefined
+        ? verifyChain
+        : this.personalAttempt(
+            props,
+            props.personal.verifierProviders ?? props.personal.providers,
+            presignFunction,
+            verifyChain,
+            "Verify",
+          ),
+    );
     verifyBatches.next(post);
     const verifyOrPost = new Choice(this, "Verify?")
       .when(Condition.booleanEquals("$.verification.run", true), verifyBatches)
@@ -767,22 +792,24 @@ export class ReviewWorkflow extends Construct {
    */
   private personalAttempt(
     props: ReviewWorkflowProps,
-    personal: NonNullable<ReviewWorkflowProps["personal"]>,
+    providers: readonly PersonalReviewProvider[],
     presignFunction: NodejsFunction,
     chain: IChainable,
+    /** "" for the review batches, whose state names stay as they were; "Verify" for the verifier. */
+    label: string,
   ): IChainable {
     // The round's start: none limited yet.
-    const start = new Pass(this, "PersonalRound", {
+    const start = new Pass(this, `PersonalRound${label}`, {
       result: Result.fromObject({ limited: false }),
       resultPath: "$.personLimited",
     });
     // After the last provider: wait for a slot, or the chain.
-    const waited = new Pass(this, "PersonalWaited", {
+    const waited = new Pass(this, `PersonalWaited${label}`, {
       parameters: { "n.$": "States.MathAdd($.personRound.n, 1)" },
       resultPath: "$.personRound",
     });
     waited.next(start);
-    const wait = new Wait(this, "PersonalWait", {
+    const wait = new Wait(this, `PersonalWait${label}`, {
       comment: "Every personal credential the author has is limited: wait for a slot.",
       time: WaitTime.duration(PERSON_LIMITED_WAIT),
     });
@@ -790,7 +817,7 @@ export class ReviewWorkflow extends Construct {
     // The policy keeps the author's PRs off the shared providers (`waitWhenLimited`, which only
     // `access.whenLimited` of `next-personal` or `wait` sets): the batch ends with no output, and
     // the post step says it waits on the author's credentials (`authorOnly`).
-    const waitsOnAuthor = new Pass(this, "PersonalExhausted", {
+    const waitsOnAuthor = new Pass(this, `PersonalExhausted${label}`, {
       comment:
         "Every credential the author stored was limited or unusable, and their PRs never use the shared providers: no output.",
     });
@@ -798,7 +825,7 @@ export class ReviewWorkflow extends Construct {
       Condition.isPresent("$.item.person.waitWhenLimited"),
       Condition.booleanEquals("$.item.person.waitWhenLimited", true),
     );
-    let onward: IChainable = new Choice(this, "PersonalWait?")
+    let onward: IChainable = new Choice(this, `PersonalWait${label}?`)
       .when(
         Condition.and(
           authorOnly,
@@ -809,22 +836,23 @@ export class ReviewWorkflow extends Construct {
       )
       .when(authorOnly, waitsOnAuthor)
       .otherwise(chain);
-    for (let j = personal.providers.length - 1; j >= 0; j -= 1) {
+    for (let j = providers.length - 1; j >= 0; j -= 1) {
       onward = this.personalProviderAttempt(
         props,
-        personal.providers[j]!,
+        providers[j]!,
         j,
         presignFunction,
         onward,
+        label,
       );
     }
     start.next(onward);
-    const first = new Pass(this, "PersonalStart", {
+    const first = new Pass(this, `PersonalStart${label}`, {
       result: Result.fromObject({ n: 0 }),
       resultPath: "$.personRound",
     });
     first.next(start);
-    return new Choice(this, "Personal?")
+    return new Choice(this, `Personal${label}?`)
       .when(
         Condition.and(
           Condition.isPresent("$.item.person.userId"),
@@ -846,10 +874,11 @@ export class ReviewWorkflow extends Construct {
     position: number,
     presignFunction: NodejsFunction,
     onward: IChainable,
+    label: string,
   ): IChainable {
     const fn = this.broker(props);
     // Upper case: no provider id can have it, so no fallback provider's state shares a name.
-    const suffix = `-Person-${provider.providerId}`;
+    const suffix = `-${label}Person-${provider.providerId}`;
     const ref = {
       userId: JsonPath.numberAt("$.item.person.userId"),
       runId: JsonPath.stringAt("$.runId"),
@@ -915,6 +944,10 @@ export class ReviewWorkflow extends Construct {
           // The task's own role decrypts that with KMS.
           environment: [
             { name: "LGTMOOSE_BATCH_URLS", value: JsonPath.stringAt("$.presigned.urls") },
+            // The verifier's personal chain runs the provider's deep-tier model (NIC-1239).
+            ...(provider.model === undefined
+              ? []
+              : [{ name: "LGTMOOSE_MODEL", value: provider.model }]),
           ],
         },
       ],

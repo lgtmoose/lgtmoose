@@ -439,6 +439,42 @@ describe("personal providers (NIC-1230)", () => {
     expect(items.PersonalWaited?.Next).toBe("PersonalRound");
   });
 
+  it("verifies a run that waits on its author on their credentials, deep tier, never on shared ones", () => {
+    const verify = s.States.Verify;
+    expect(verify?.ItemSelector).toMatchObject({ "item.$": "$$.Map.Item.Value" });
+    const items = verify?.ItemProcessor?.States ?? {};
+    // Only a batch planVerification named a person for (the run's authorOnly) goes personal.
+    expect(items["PersonalVerify?"]).toMatchObject({
+      Choices: [{ Next: "PersonalStartVerify" }],
+      Default: "AttemptVerify",
+    });
+    expect(items["PersonalRoundVerify"]?.Next).toBe("Listed-VerifyPerson-codex");
+    const branch = (id: string) => items[`Attempt-VerifyPerson-${id}`]?.Branches?.[0]?.States ?? {};
+    for (const id of ["codex", "claude"]) {
+      expect(branch(id)[`Lease-VerifyPerson-${id}`]?.Parameters).toMatchObject({
+        action: "acquire-person",
+        providerId: id,
+      });
+    }
+    // The provider's deep-tier model, as the shared verifier chain runs; Codex has no default.
+    const environment = (id: string) =>
+      JSON.stringify(branch(id)[`Review-VerifyPerson-${id}`]?.Parameters);
+    expect(environment("claude")).toContain('{"Name":"LGTMOOSE_MODEL","Value":"opus"}');
+    expect(environment("codex")).not.toContain("LGTMOOSE_MODEL");
+    // The review batches keep the task definition's model.
+    const reviewBranch =
+      s.States.Batches?.ItemProcessor?.States["Attempt-Person-claude"]?.Branches?.[0];
+    expect(JSON.stringify(reviewBranch?.States["Review-Person-claude"]?.Parameters)).not.toContain(
+      "LGTMOOSE_MODEL",
+    );
+    // Out of the author's credentials: skipped, no output, never the shared chain.
+    expect(items["PersonalWaitVerify?"]).toMatchObject({
+      Choices: [{ Next: "PersonalWaitVerify" }, { Next: "PersonalExhaustedVerify" }],
+      Default: "AttemptVerify",
+    });
+    expect(items.PersonalExhaustedVerify).toMatchObject({ Type: "Pass", End: true });
+  });
+
   it("ends a batch that waits on its author with no output, not on the shared providers", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     expect(items.PersonalExhausted).toMatchObject({ Type: "Pass", End: true });
@@ -481,6 +517,8 @@ describe("personal Claude tokens off (the default)", () => {
     expect(text).not.toContain(PERSON_SECRET_PREFIX);
     expect(text).not.toContain("Attempt-Person-claude-personal");
     expect(s.States.Batches?.ItemSelector).not.toHaveProperty("item.$");
+    expect(s.States.Verify?.ItemSelector).not.toHaveProperty("item.$");
+    expect(JSON.stringify(s.States.Verify)).not.toContain("Person");
     s.template.resourceCountIs("AWS::KMS::Key", 0);
     expect(JSON.stringify(Template.fromStack(s.proxy).toJSON())).not.toContain("api.anthropic.com");
     expect(JSON.stringify(Template.fromStack(s.stacks.network).toJSON())).not.toContain(".kms");

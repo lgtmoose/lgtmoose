@@ -115,6 +115,29 @@ describe("the runner's settings", () => {
     expect(settings.tickets).toEqual({ provider: "none" });
   });
 
+  it("gives the verifier a personal chain of its own: roles.verifier first, deep-tier models", () => {
+    const settings = localSettings(
+      parseDeployConfig({
+        ...base,
+        providers: [
+          ...base.providers,
+          { id: "mine", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+          { id: "my-codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        ],
+        roles: { verifier: "my-codex" },
+      }),
+    );
+    expect(settings.personalProviders.map((provider) => provider.id)).toEqual(["mine", "my-codex"]);
+    expect(settings.personalVerifierProviders.map((provider) => provider.id)).toEqual([
+      "my-codex",
+      "mine",
+    ]);
+    expect(settings.personalVerifierProviders[1]?.model).toBe("opus");
+    // A person's credential comes from the broker, never a provider's secret.
+    expect(settings.personalVerifierProviders.every((p) => p.credential === undefined)).toBe(true);
+    expect(localSettings(parseDeployConfig(base)).personalVerifierProviders).toEqual([]);
+  });
+
   it("checks the proxy's allowlist against the config", () => {
     const config = parseDeployConfig(base);
     const want = egressAllowlist(config);

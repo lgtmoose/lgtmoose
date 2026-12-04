@@ -197,7 +197,13 @@ async function main(): Promise<void> {
     // PR authors' own tokens (NIC-1230), from the secrets directory, as on AWS.
     ...(personal === undefined
       ? {}
-      : { personal: { providers: settings.personalProviders, leaseWaitMs: 5 * 60_000 } }),
+      : {
+          personal: {
+            providers: settings.personalProviders,
+            verifierProviders: settings.personalVerifierProviders,
+            leaseWaitMs: 5 * 60_000,
+          },
+        }),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     log,
     broker: {

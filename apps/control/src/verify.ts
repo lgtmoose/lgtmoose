@@ -19,7 +19,12 @@ import {
 } from "@lgtmoose/roles";
 import { readOutcome } from "./outcomes.js";
 import type { ControlDeps } from "./ports.js";
-import { readManifest, type PrepareSettings, type RunManifest } from "./prepare.js";
+import {
+  readManifest,
+  type PersonBatch,
+  type PrepareSettings,
+  type RunManifest,
+} from "./prepare.js";
 import { planSpend, type PlannedBatch } from "./spend.js";
 
 /**
@@ -30,10 +35,15 @@ import { planSpend, type PlannedBatch } from "./spend.js";
  * is never dropped or lowered.
  */
 
-/** What the state machine maps over. `run` is false when there is nothing to dispatch. */
+/**
+ * What the state machine maps over. `run` is false when there is nothing to dispatch. A batch
+ * names `person` when the run waits on its author's credentials (`RunManifest.authorOnly`): it
+ * runs on their personal chain only, and is skipped, its findings left unverified, when none of
+ * their credentials comes free. Never on the shared providers.
+ */
 export interface VerifyOutput {
   run: boolean;
-  batches: { index: number }[];
+  batches: { index: number; person?: PersonBatch }[];
 }
 
 type Slot = NonNullable<RunManifest["verification"]>["slots"][number];
@@ -84,6 +94,8 @@ export function applyVerification(
   carried: PreparedReview["carried"],
   verification: NonNullable<RunManifest["verification"]>,
   verdictsByRun: ReadonlyMap<number, readonly Verdict[] | undefined>,
+  /** The run waits on its author's credentials (`authorOnly`): a run with no verdicts ran out of them. */
+  waitsOnAuthor = false,
 ): { outcomes: BatchOutcome[]; carried: PreparedReview["carried"]; notice: string } | undefined {
   const findings: Finding[] = [];
   for (const slot of verification.slots) {
@@ -118,10 +130,18 @@ export function applyVerification(
     verification.skipped === 0
       ? ""
       : ` A spend cap kept ${verification.skipped === 1 ? "1 verifier run" : `${verification.skipped} verifier runs`} from starting.`;
+  // Verifier runs that waited on the author's credentials and got none (never the shared ones).
+  const waited = waitsOnAuthor
+    ? verification.runs.filter((run) => verdictsByRun.get(run.index) === undefined).length
+    : 0;
+  const skipped =
+    waited === 0
+      ? ""
+      : ` ${waited === 1 ? "1 verifier run was" : `${waited} verifier runs were`} skipped: the author's own credentials were limited or unavailable.`;
   return {
     outcomes: nextOutcomes,
     carried: nextCarried,
-    notice: `${verificationNotice(settled.stats)}${cap}`,
+    notice: `${verificationNotice(settled.stats)}${cap}${skipped}`,
   };
 }
 
@@ -141,10 +161,16 @@ function nextIndex(manifest: RunManifest): number {
   return Math.max(-1, ...used) + 1;
 }
 
-function outputOf(verification: NonNullable<RunManifest["verification"]>): VerifyOutput {
+function outputOf(
+  verification: NonNullable<RunManifest["verification"]>,
+  manifest: Pick<RunManifest, "authorOnly">,
+): VerifyOutput {
+  const person = manifest.authorOnly?.person;
   return {
     run: verification.runs.length > 0,
-    batches: verification.runs.map((run) => ({ index: run.index })),
+    batches: verification.runs.map((run) =>
+      person === undefined ? { index: run.index } : { index: run.index, person },
+    ),
   };
 }
 
@@ -161,7 +187,7 @@ export async function planVerification(
   const text = await deps.store.getText(keys.prepared);
   if (text === undefined) throw new Error(`Run ${runId} has no prepared review.`);
   const manifest = readManifest(text);
-  if (manifest.verification !== undefined) return outputOf(manifest.verification);
+  if (manifest.verification !== undefined) return outputOf(manifest.verification, manifest);
   if (manifest.conversationOnly === true) return { run: false, batches: [] };
 
   const prepared = manifest.review;
@@ -293,6 +319,7 @@ export async function planVerification(
     findings: findings.length,
     runs: verification.runs.length,
     skipped: verification.skipped,
+    ...(written.authorOnly?.person === undefined ? {} : { onTheAuthors: true }),
   });
-  return outputOf(verification);
+  return outputOf(verification, written);
 }

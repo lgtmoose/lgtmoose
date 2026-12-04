@@ -1790,7 +1790,13 @@ export async function post(
         ),
       ),
     );
-    const applied = applyVerification(outcomes, prepared.carried, manifest.verification, verdicts);
+    const applied = applyVerification(
+      outcomes,
+      prepared.carried,
+      manifest.verification,
+      verdicts,
+      manifest.authorOnly?.person !== undefined,
+    );
     if (applied === undefined) {
       deps.log("verifier not applied: findings moved", { runId });
     } else {
