@@ -7,6 +7,7 @@ import { handleDashboardRequest, type DashboardDeps } from "../dashboard.js";
 import { githubDashboard } from "../dashboard-github.js";
 import { json } from "../dashboard-http.js";
 import { drizzleDashboardStore } from "../dashboard-store.js";
+import { drizzleWaitingStore } from "../dashboard-waiting.js";
 import { drizzleContributorStore } from "../dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "../bootstrap.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
@@ -94,6 +95,7 @@ async function main(): Promise<void> {
     // The Contributors page (NIC-1231), from the database only. The dashboard never mounts
     // people's tokens under compose: a file it could write is one it could read, which the
     // internet-facing service mustn't. People store theirs with the CLI on the host instead.
+    waiting: drizzleWaitingStore(db),
     contributors: {
       store: drizzleContributorStore(db),
       credentials: undefined,

@@ -1,0 +1,100 @@
+import { PGlite } from "@electric-sql/pglite";
+import { vector } from "@electric-sql/pglite-pgvector";
+import { pullRequestDispatches } from "@lgtmoose/db";
+import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { drizzleRunStore } from "./aws.js";
+import type { DashboardSession } from "./dashboard-store.js";
+import { drizzleWaitingStore, listWaiting } from "./dashboard-waiting.js";
+
+const client = new PGlite({ extensions: { vector } });
+const db = drizzle(client);
+const runs = drizzleRunStore(db);
+const store = drizzleWaitingStore(db);
+
+beforeAll(async () => {
+  await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+}, 60_000);
+
+afterAll(async () => {
+  await client.close();
+});
+
+const X = "1".repeat(40);
+const Y = "2".repeat(40);
+
+let executions = 0;
+async function turnedAway(
+  repo: string,
+  number: number,
+  head: string,
+  at: string,
+  reason: Parameters<typeof runs.turnAwayRun>[1] = "credentials_required",
+) {
+  executions += 1;
+  const run = await runs.startRun({
+    installationId: 5,
+    repo,
+    number,
+    author: `dev${number}`,
+    authorId: 1000 + number,
+    headSha: head,
+    baseSha: "b".repeat(40),
+    executionArn: `arn:waiting-${executions}`,
+    eventAt: new Date(at),
+  });
+  await runs.turnAwayRun(run.runId, reason);
+  return run;
+}
+
+function session(overrides: Partial<DashboardSession> = {}): DashboardSession {
+  return {
+    login: "lead",
+    orgs: ["acme"],
+    repos: ["acme/app", "other/lib"],
+    writeRepos: [],
+    ownerOrgs: ["acme"],
+    expiresAt: new Date("2026-12-31T00:00:00Z"),
+    ...overrides,
+  };
+}
+
+describe("waiting on credentials", () => {
+  beforeAll(async () => {
+    // #1 waits since its first turned-away run.
+    await turnedAway("Acme/App", 1, X, "2026-11-14T10:00:00Z");
+    await turnedAway("Acme/App", 1, Y, "2026-11-14T11:00:00Z");
+    // #2 waited, then waits for a trigger instead: not listed.
+    await turnedAway("Acme/App", 2, X, "2026-11-14T10:00:00Z");
+    await turnedAway("Acme/App", 2, Y, "2026-11-14T11:00:00Z", "trigger");
+    // #3 waits, but it's closed.
+    await turnedAway("Acme/App", 3, X, "2026-11-14T10:00:00Z");
+    await db
+      .insert(pullRequestDispatches)
+      .values({ repo: "acme/app", number: 3, lastEventAt: new Date(), closedAt: new Date() });
+    // In a repository of an org the viewer doesn't own.
+    await turnedAway("other/lib", 4, X, "2026-11-14T10:00:00Z");
+  });
+
+  it("lists open PRs whose newest run waits on credentials, with since when", async () => {
+    const pulls = await store.waitingOnCredentials(["acme/app"], 10);
+    expect(pulls).toEqual([
+      { repo: "Acme/App", number: 1, author: "dev1", authorId: 1001, since: expect.any(Date) },
+    ]);
+  });
+
+  it("shows owners their orgs' repositories only, and nobody else anything", async () => {
+    const owner = JSON.parse((await listWaiting({ waiting: store }, session())).body) as {
+      scope: string;
+      pulls: { number: number; since: string }[];
+    };
+    expect(owner.scope).toBe("owner");
+    expect(owner.pulls.map((pull) => pull.number)).toEqual([1]);
+    const member = JSON.parse(
+      (await listWaiting({ waiting: store }, session({ ownerOrgs: [] }))).body,
+    ) as { scope: string; pulls: unknown[] };
+    expect(member).toEqual({ scope: "self", available: true, pulls: [] });
+  });
+});

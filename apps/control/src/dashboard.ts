@@ -43,6 +43,7 @@ import {
   listContributors,
   type ContributorsDeps,
 } from "./dashboard-contributors.js";
+import { listWaiting, type WaitingStore } from "./dashboard-waiting.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
 
@@ -100,6 +101,11 @@ export interface DashboardDeps {
    * one and the token form isn't offered.
    */
   contributors?: ContributorsDeps;
+  /**
+   * PRs turned away for their author's credentials (the access gate), for owners' "Waiting on
+   * credentials" list. Left out, the list is empty.
+   */
+  waiting?: WaitingStore;
   now(): Date;
   log(message: string, fields?: Record<string, unknown>): void;
 }
@@ -634,6 +640,8 @@ export async function handleDashboardRequest(
       return requestBootstrap(deps, session, request.query);
     case "GET /api/contributors":
       return listContributors(deps, session, request);
+    case "GET /api/contributors/waiting":
+      return listWaiting(deps, session);
     // The person's own Claude token (NIC-1231): stored under the session's user ID, never one
     // the request names. A POST from the dashboard's own origin, checked above.
     case "POST /api/me/claude-token":

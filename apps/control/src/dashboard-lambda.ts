@@ -10,6 +10,7 @@ import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import { githubDashboard } from "./dashboard-github.js";
 import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./dashboard-http.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
+import { drizzleWaitingStore } from "./dashboard-waiting.js";
 import { drizzleContributorStore } from "./dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
@@ -129,6 +130,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
       bootstraps: { store: drizzleBootstrapStore(db), maxPrs: BOOTSTRAP_DEFAULTS.maxPrs },
       // People's own Claude tokens (NIC-1231): this role may write and describe
       // `lgtmoose/person/*`, never read one; whose is decided from the session.
+      waiting: drizzleWaitingStore(db),
       contributors: {
         store: drizzleContributorStore(db),
         // Created once per instance, so its describer (`describerFor`: 8 calls at once, shared

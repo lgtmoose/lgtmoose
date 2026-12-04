@@ -11,6 +11,7 @@ import {
   type RunOutcome,
 } from "@lgtmoose/core/agent-markdown";
 import { el, replace, table } from "./dom.js";
+import { waitingSection, type Waiting } from "./waiting.js";
 import {
   answerRefusal,
   answerState,
@@ -1329,6 +1330,11 @@ async function renderContributors(): Promise<void> {
     return;
   }
   const own = data.rows.find((row) => row.you);
+  // A list that can't be read leaves the rest of the page as it is.
+  const waiting =
+    data.scope === "owner"
+      ? await api<Waiting>("/api/contributors/waiting").catch(() => undefined)
+      : undefined;
   replace(
     main(),
     el("h1", {}, "Contributors"),
@@ -1368,6 +1374,8 @@ async function renderContributors(): Promise<void> {
       ]),
     ),
     tokenForm(data, own),
+    // Owners: PRs turned away for their author's credentials (the access gate).
+    waiting === undefined ? undefined : waitingSection(waiting),
   );
 }
 

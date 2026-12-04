@@ -1,0 +1,144 @@
+import { pullRequestDispatches, pullRequests, reviewRuns } from "@lgtmoose/db";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import type { Db } from "./database.js";
+import { ownedRepos } from "./dashboard-contributors.js";
+import { json, type DashboardResponse } from "./dashboard-http.js";
+import type { DashboardSession } from "./dashboard-store.js";
+
+/**
+ * "Waiting on credentials" (the access gate), on the Contributors page, for org owners: the open
+ * pull requests in their orgs' repositories whose newest run was turned away because the author
+ * hasn't stored a personal credential (`credentials_required`), who opened each, and since when.
+ * It's what to watch while rolling out `access.whenMissing: "block"`: see docs/access.md.
+ */
+
+/** The most pull requests the list shows, longest waiting first. */
+export const WAITING_LIMIT = 200;
+
+/** A pull request turned away for its author's credentials. */
+export interface WaitingPull {
+  /** owner/name */
+  repo: string;
+  number: number;
+  author: string;
+  /** The author's numeric GitHub user ID, when recorded. */
+  authorId: number | undefined;
+  /** When its first run in a row was turned away for credentials. */
+  since: Date;
+}
+
+export interface WaitingStore {
+  /**
+   * Open pull requests in `repos` (lowercased owner/name) whose newest run was turned away for
+   * credentials, longest waiting first, at most `limit`.
+   */
+  waitingOnCredentials(repos: readonly string[], limit: number): Promise<WaitingPull[]>;
+}
+
+/** The store on the database: each PR's newest run, and when its wait began. */
+export function drizzleWaitingStore(db: Db): WaitingStore {
+  const runOrder = sql`coalesce(${reviewRuns.eventAt}, ${reviewRuns.createdAt})`;
+  return {
+    async waitingOnCredentials(repos, limit) {
+      if (repos.length === 0) return [];
+      const newest = await db
+        .selectDistinctOn([reviewRuns.pullRequestId], {
+          pullRequestId: reviewRuns.pullRequestId,
+          repo: pullRequests.repo,
+          number: pullRequests.number,
+          author: pullRequests.author,
+          authorId: pullRequests.authorId,
+          status: reviewRuns.status,
+          turnedAway: reviewRuns.turnedAway,
+        })
+        .from(reviewRuns)
+        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+        // Closed PRs aren't waiting on anything.
+        .leftJoin(
+          pullRequestDispatches,
+          and(
+            eq(pullRequestDispatches.repo, sql`lower(${pullRequests.repo})`),
+            eq(pullRequestDispatches.number, pullRequests.number),
+          ),
+        )
+        .where(
+          and(
+            inArray(sql`lower(${pullRequests.repo})`, [...repos]),
+            isNull(pullRequestDispatches.closedAt),
+          ),
+        )
+        .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+      const waiting = newest.filter(
+        (row) => row.status === "turned_away" && row.turnedAway === "credentials_required",
+      );
+      if (waiting.length === 0) return [];
+      // Since the first of the PR's turned-away runs after its last run that wasn't one.
+      const runs = await db
+        .select({
+          pullRequestId: reviewRuns.pullRequestId,
+          status: reviewRuns.status,
+          turnedAway: reviewRuns.turnedAway,
+          at: reviewRuns.createdAt,
+        })
+        .from(reviewRuns)
+        .where(
+          inArray(
+            reviewRuns.pullRequestId,
+            waiting.map((row) => row.pullRequestId),
+          ),
+        )
+        .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+      const since = new Map<string, Date>();
+      const done = new Set<string>();
+      for (const run of runs) {
+        if (done.has(run.pullRequestId)) continue;
+        if (run.status !== "turned_away" || run.turnedAway !== "credentials_required") {
+          done.add(run.pullRequestId);
+          continue;
+        }
+        since.set(run.pullRequestId, run.at);
+      }
+      return waiting
+        .map((row) => ({
+          repo: row.repo,
+          number: row.number,
+          author: row.author,
+          authorId: row.authorId ?? undefined,
+          since: since.get(row.pullRequestId) ?? new Date(0),
+        }))
+        .sort((a, b) => a.since.getTime() - b.since.getTime())
+        .slice(0, limit);
+    },
+  };
+}
+
+/**
+ * `GET /api/contributors/waiting`: owners of an allowed org see their orgs' repositories' PRs
+ * waiting on credentials. Anyone else gets an empty list (`scope: "self"`): another person's
+ * PRs are no business of theirs, and their own say so on GitHub.
+ */
+export async function listWaiting(
+  deps: { waiting?: WaitingStore | undefined },
+  session: DashboardSession,
+): Promise<DashboardResponse> {
+  const repos = ownedRepos(session).map((repo) => repo.toLowerCase());
+  if (session.ownerOrgs.length === 0 || deps.waiting === undefined) {
+    return json(200, {
+      scope: session.ownerOrgs.length === 0 ? "self" : "owner",
+      available: deps.waiting !== undefined,
+      pulls: [],
+    });
+  }
+  const pulls = await deps.waiting.waitingOnCredentials(repos, WAITING_LIMIT);
+  return json(200, {
+    scope: "owner",
+    available: true,
+    pulls: pulls.map((pull) => ({
+      repo: pull.repo,
+      number: pull.number,
+      author: pull.author,
+      ...(pull.authorId === undefined ? {} : { authorId: pull.authorId }),
+      since: pull.since.toISOString(),
+    })),
+  });
+}
