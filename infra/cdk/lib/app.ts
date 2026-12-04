@@ -8,7 +8,9 @@ import {
   STACK_NAMES,
   egressAllowlist,
   modelFor,
+  personalProviders,
   resolveRoles,
+  sharedProviders,
   type DeployConfig,
   type ProviderConfig,
 } from "@lgtmoose/config";
@@ -55,6 +57,8 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     ...(process.env.CDK_DEFAULT_ACCOUNT ? { account: process.env.CDK_DEFAULT_ACCOUNT } : {}),
   };
 
+  // Any personal provider, the deprecated personal Claude one too (NIC-1230).
+  const personal = personalProviders(config).length > 0;
   const meta = new MetaStack(app, STACK_NAMES.meta, {
     env,
     version: LGTMOOSE_VERSION,
@@ -63,12 +67,13 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
   const network = new NetworkStack(app, STACK_NAMES.network, {
     env,
     profile: config.profile,
-    kmsEndpoint: config.personalCredentials.claude,
+    kmsEndpoint: personal,
   });
   const data = new DataStack(app, STACK_NAMES.data, {
     env,
     profile: config.profile,
-    providers: config.providers,
+    // Personal providers have no deployment secret: each person stores their own.
+    providers: sharedProviders(config),
     vpc: network.vpc,
     controlSecurityGroup: network.controlSecurityGroup,
     allowDatabaseDeletion: isTrue(app.node.tryGetContext(ALLOW_DATABASE_DELETION)),
@@ -97,7 +102,7 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
   const workflow = new WorkflowStack(app, STACK_NAMES.workflow, {
     env,
     profile: config.profile,
-    providers: config.providers,
+    providers: sharedProviders(config),
     reviewerProviderId: reviewer.id,
     verifierProviderId: roles.verifier.id,
     reviewerModel: reviewerModel(reviewer),
@@ -136,7 +141,7 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
       process.env[ALLOW_UNVERIFIED_GROK_BUILD_ENV] === "1" ||
       isTrue(app.node.tryGetContext(CDK_CONTEXT.allowUnverifiedGrokBuild)),
     images: config.images,
-    personalCredentials: config.personalCredentials,
+    chain: config,
   });
   workflow.addDependency(data);
   // Sandbox tasks can only reach model APIs once the proxy runs.
@@ -155,7 +160,7 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
       allowedOrgs: config.allowedOrgs,
       budgets: config.budgets,
       shadow: config.shadow,
-      personalCredentials: config.personalCredentials.claude,
+      personalCredentials: personal,
       logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
     });
     // It reads the database, so it deploys after the migrations.

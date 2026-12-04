@@ -1,4 +1,4 @@
-import type { DeployConfig, ProviderConfig } from "./deploy.js";
+import { personalProviders, type DeployConfig, type ProviderConfig } from "./deploy.js";
 import { vertexHost } from "./models.js";
 
 /**
@@ -45,16 +45,21 @@ const PROVIDER_HOSTS: Record<
   },
 };
 
-/** The hosts one provider needs, with the region filled in. */
+/**
+ * The hosts one provider needs, with the region filled in. A personal provider needs those of
+ * every auth method its people may store (`authMethods`).
+ */
 export function providerEgressHosts(provider: ProviderConfig, region: string): string[] {
-  const hosts = PROVIDER_HOSTS[provider.harness][provider.auth] ?? [];
+  const auths = provider.credentials === "personal" ? provider.authMethods : [provider.auth];
+  const hosts = auths.flatMap((auth) => PROVIDER_HOSTS[provider.harness][auth] ?? []);
   const vertex = vertexHost(provider.vertex?.region ?? "global");
   return hosts.map((host) => host.replace("{region}", region).replace("{vertex}", vertex));
 }
 
 /**
  * Every host sandbox tasks may reach through the egress proxy: the model APIs of the enabled
- * providers, Claude's API when PR authors' own Claude tokens are on (`personalCredentials`), and
+ * providers, those of the personal providers (`credentials: "personal"`, or the deprecated
+ * `personalCredentials`) for every auth method they allow, and
  * the config's `extraEgressHosts`, deduplicated and sorted. GitHub and everything else is refused.
  */
 export function egressAllowlist(
@@ -62,11 +67,16 @@ export function egressAllowlist(
     Partial<Pick<DeployConfig, "personalCredentials">>,
 ): string[] {
   const hosts = new Set<string>();
-  for (const provider of config.providers) {
+  // The deployment's providers and its personal ones, the deprecated personal Claude one too.
+  const providers =
+    config.personalCredentials === undefined
+      ? config.providers
+      : [
+          ...config.providers,
+          ...personalProviders({ ...config, personalCredentials: config.personalCredentials }),
+        ];
+  for (const provider of providers) {
     for (const host of providerEgressHosts(provider, config.region)) hosts.add(host);
-  }
-  if (config.personalCredentials?.claude === true) {
-    for (const host of PROVIDER_HOSTS["claude-code"]["oauth-token"] ?? []) hosts.add(host);
   }
   for (const host of config.extraEgressHosts) hosts.add(host);
   return [...hosts].sort();

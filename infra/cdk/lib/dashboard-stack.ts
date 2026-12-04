@@ -104,7 +104,7 @@ export interface DashboardStackProps extends StackProps {
    */
   shadow?: boolean;
   /**
-   * Whether reviews use people's own Claude tokens (NIC-1230's `personalCredentials`). The
+   * Whether reviews use people's own credentials (any personal provider, NIC-1230). The
    * Contributors page says whose credential each person's reviews run on. Defaults to off.
    */
   personalCredentials?: boolean;

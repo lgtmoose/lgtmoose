@@ -57,7 +57,7 @@ const LEASE_PREFIX = "credentials/leases/";
  * The encryption context every handoff is sealed under (`handoffContext` in @lgtmoose/pipeline):
  * KMS Encrypt and Decrypt on the handoff key are allowed only with exactly these keys.
  */
-export const HANDOFF_CONTEXT_KEYS = ["run", "batch", "person"] as const;
+export const HANDOFF_CONTEXT_KEYS = ["run", "batch", "person", "provider"] as const;
 
 /** The IAM condition that limits the handoff key's use to the handoff encryption context. */
 export function handoffContextCondition(): Record<string, Record<string, unknown>> {
@@ -95,6 +95,15 @@ export const PERSON_LEASE_WAIT = {
   interval: Duration.seconds(30),
   attempts: 10,
 };
+
+/**
+ * When every personal credential a PR author has is limited and the deployment waits for them
+ * (`access.whenLimited` of `next-personal` or `wait`), how long a batch waits before it tries them
+ * again, and how many rounds it tries, the last one included, before it uses the provider chain:
+ * about an hour, as under docker compose (`PERSON_LIMITED_WAIT_MS` in @lgtmoose/control).
+ */
+export const PERSON_LIMITED_WAIT = Duration.minutes(5);
+export const PERSON_LIMITED_ROUNDS = 12;
 
 /** Errors the broker throws on purpose (credentials.ts in @lgtmoose/control). */
 export const CREDENTIAL_BUSY = "Lgtmoose.CredentialBusy";
@@ -186,17 +195,26 @@ export interface ReviewWorkflowProps {
   /** How long the broker's audit log is kept. */
   auditRetention: RetentionDays;
   /**
-   * PR authors' own Claude tokens (`personalCredentials.claude`, NIC-1230): the sandbox task they
-   * run in (no secret, `LGTMOOSE_CREDENTIAL_SOURCE=handoff`), how many tasks one person's token
-   * may run at once, and the KMS key handoffs are sealed with: the broker may encrypt with it and
-   * that task's role decrypt, both only under the handoff context. Each batch whose prepare step
-   * named its author tries their token first, then the provider chain. Left out: off.
+   * PR authors' own credentials (personal providers, NIC-1230): each personal provider's sandbox
+   * task (no secret, `LGTMOOSE_CREDENTIAL_SOURCE=handoff`), in the order a batch tries them, the
+   * KMS key handoffs are sealed with (the broker may encrypt with it and those tasks' roles
+   * decrypt, both only under the handoff context), and the broker's
+   * `LGTMOOSE_PERSONAL_PROVIDERS` (`chainConfigEnv`). Each batch whose prepare step named its
+   * author tries their credentials first, then the provider chain. Left out: off.
    */
   personal?: {
-    sandbox: { taskDefinition: TaskDefinition; container: ContainerDefinition };
-    limit: number;
+    providers: readonly PersonalReviewProvider[];
     handoffKey: IKey;
+    chainEnv: string;
   };
+}
+
+/** A personal provider a batch can try its PR author's own credential on. */
+export interface PersonalReviewProvider {
+  providerId: string;
+  sandbox: { taskDefinition: TaskDefinition; container: ContainerDefinition };
+  /** A ChatGPT sign-in may be stored: its task hands the refreshed auth.json back. */
+  refresh: boolean;
 }
 
 /** One provider a batch can be reviewed on: its sandbox task, and its credential if stored. */
@@ -379,6 +397,8 @@ export class ReviewWorkflow extends Construct {
     // the prompt, or left no usable output (`checkOutcome`). The last provider's outcome stands.
     // Built from the last provider back. `label` is "" for the reviewer, whose state names stay
     // as they were, and "Verify" for the verifier chain (NIC-1239).
+    // One position per personal provider, then the shared ones (`firstSharedPosition`).
+    const firstShared = Math.max(props.personal?.providers.length ?? 0, 1);
     const providerChain = (providers: readonly ReviewProvider[], label: string): IChainable => {
       const failed = new Pass(this, label === "" ? "BatchFailed" : `BatchFailed${label}`, {
         comment: "No output: the post step counts the batch as failed.",
@@ -402,8 +422,8 @@ export class ReviewWorkflow extends Construct {
                 runId: JsonPath.stringAt("$.runId"),
                 index: JsonPath.numberAt("$.index"),
                 providerId: provider.providerId,
-                // Its place in the batch's chain: 0 is the PR author's own token.
-                position: i + 1,
+                // Its place in the batch's attempts: after the PR author's personal providers.
+                position: firstShared + i,
                 ...(i === last ? { last: true } : {}),
                 ...extra,
               }),
@@ -727,16 +747,20 @@ export class ReviewWorkflow extends Construct {
   }
 
   /**
-   * A batch that prepare marked with its PR author (`item.person`) tries their own Claude token
-   * first (NIC-1230), then the provider chain (`chain`). The broker takes a lease on the person's
-   * token and seals it with KMS into the batch's one-time handoff (`{ none }` when they stored
-   * none, or it's cooling down: straight to the chain). The batch's URLs add a GET and a DELETE
-   * for the handoff; the task reads it, deletes it, and decrypts it with its own role. Nothing in
-   * the state or the task's overrides opens it. Release gives the lease back, deletes any
-   * handoff left, records the attempt, and says whether to fall back: a plan limit, a rate limit,
-   * an auth refusal or no usable output does. A task that fails is retried like any attempt, its
-   * lease given back each time; one that never gets a slot within `PERSON_LEASE_WAIT` is recorded
-   * as busy and goes to the chain.
+   * A batch that prepare marked with its PR author (`item.person`) tries their own credentials
+   * first (NIC-1230): each personal provider prepare listed (`item.person.providers`), in the
+   * deployment's order, then the provider chain (`chain`). For each, the broker takes a lease on
+   * the person's credential and seals it with KMS into the batch's one-time handoff (`{ none }`
+   * when they stored none, or it's cooling down: on to the next). The batch's URLs add a GET and a
+   * DELETE for the handoff; the task reads it, deletes it, and decrypts it with its own role.
+   * Nothing in the state or the task's overrides opens it. Release gives the lease back, deletes
+   * any handoff left, records the attempt, and says whether to fall back: a plan limit, a rate
+   * limit, an auth refusal or no usable output does. A task that fails is retried like any
+   * attempt, its lease given back each time; one that never gets a slot within
+   * `PERSON_LEASE_WAIT` is recorded as busy and goes on. When every one the author has was
+   * limited or busy and prepare said to wait (`item.person.waitWhenLimited`), the batch waits
+   * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times, then goes to
+   * the chain.
    */
   private personalAttempt(
     props: ReviewWorkflowProps,
@@ -744,13 +768,79 @@ export class ReviewWorkflow extends Construct {
     presignFunction: NodejsFunction,
     chain: IChainable,
   ): IChainable {
+    // The round's start: none limited yet.
+    const start = new Pass(this, "PersonalRound", {
+      result: Result.fromObject({ limited: false }),
+      resultPath: "$.personLimited",
+    });
+    // After the last provider: wait for a slot, or the chain.
+    const waited = new Pass(this, "PersonalWaited", {
+      parameters: { "n.$": "States.MathAdd($.personRound.n, 1)" },
+      resultPath: "$.personRound",
+    });
+    waited.next(start);
+    const wait = new Wait(this, "PersonalWait", {
+      comment: "Every personal credential the author has is limited: wait for a slot.",
+      time: WaitTime.duration(PERSON_LIMITED_WAIT),
+    });
+    wait.next(waited);
+    let onward: IChainable = new Choice(this, "PersonalWait?")
+      .when(
+        Condition.and(
+          Condition.booleanEquals("$.item.person.waitWhenLimited", true),
+          Condition.booleanEquals("$.personLimited.limited", true),
+          Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1),
+        ),
+        wait,
+      )
+      .otherwise(chain);
+    for (let j = personal.providers.length - 1; j >= 0; j -= 1) {
+      onward = this.personalProviderAttempt(
+        props,
+        personal.providers[j]!,
+        j,
+        presignFunction,
+        onward,
+      );
+    }
+    start.next(onward);
+    const first = new Pass(this, "PersonalStart", {
+      result: Result.fromObject({ n: 0 }),
+      resultPath: "$.personRound",
+    });
+    first.next(start);
+    return new Choice(this, "Personal?")
+      .when(
+        Condition.and(
+          Condition.isPresent("$.item.person.userId"),
+          Condition.isPresent("$.item.person.providers"),
+        ),
+        first,
+      )
+      .otherwise(chain);
+  }
+
+  /**
+   * One personal provider's attempt for a batch (`personalAttempt`): skipped when the author's
+   * batch doesn't list it, else lease, presign, sandbox and release, then on to `onward` when it
+   * falls back. `position` is its place in the batch's attempts.
+   */
+  private personalProviderAttempt(
+    props: ReviewWorkflowProps,
+    provider: PersonalReviewProvider,
+    position: number,
+    presignFunction: NodejsFunction,
+    onward: IChainable,
+  ): IChainable {
     const fn = this.broker(props);
     // Upper case: no provider id can have it, so no fallback provider's state shares a name.
-    const suffix = "-Person";
+    const suffix = `-Person-${provider.providerId}`;
     const ref = {
       userId: JsonPath.numberAt("$.item.person.userId"),
       runId: JsonPath.stringAt("$.runId"),
       index: JsonPath.numberAt("$.index"),
+      providerId: provider.providerId,
+      position,
     };
     const invoke = (id: string, payload: Record<string, unknown>, resultPath: string) =>
       new LambdaInvoke(this, id, {
@@ -780,6 +870,8 @@ export class ReviewWorkflow extends Construct {
         runId: JsonPath.stringAt("$.runId"),
         index: JsonPath.numberAt("$.index"),
         handoff: true,
+        // A ChatGPT sign-in hands its refreshed auth.json back, as a provider's does.
+        ...(provider.refresh ? { credentialRefresh: true } : {}),
       }),
       payloadResponseOnly: true,
       resultPath: "$.presigned",
@@ -795,7 +887,7 @@ export class ReviewWorkflow extends Construct {
 
     const sandbox = new EcsRunTask(this, `Review${suffix}`, {
       cluster: props.cluster,
-      taskDefinition: personal.sandbox.taskDefinition,
+      taskDefinition: provider.sandbox.taskDefinition,
       launchTarget: new EcsFargateLaunchTarget(),
       subnets: props.sandboxSubnets,
       securityGroups: [props.sandboxSecurityGroup],
@@ -803,9 +895,9 @@ export class ReviewWorkflow extends Construct {
       integrationPattern: IntegrationPattern.RUN_JOB,
       containerOverrides: [
         {
-          containerDefinition: personal.sandbox.container,
-          // The batch's URLs only: never the token, nor anything that opens its handoff. The
-          // task's own role decrypts that with KMS.
+          containerDefinition: provider.sandbox.container,
+          // The batch's URLs only: never the credential, nor anything that opens its handoff.
+          // The task's own role decrypts that with KMS.
           environment: [
             { name: "LGTMOOSE_BATCH_URLS", value: JsonPath.stringAt("$.presigned.urls") },
           ],
@@ -834,11 +926,10 @@ export class ReviewWorkflow extends Construct {
       });
       return step;
     };
-    // A release that keeps failing: the outcome is unknown, so the batch goes on to the chain
-    // rather than end without a review. The lease expires (`LEASE_TTL`), and the bucket expires
-    // any handoff left.
+    // A release that keeps failing: the outcome is unknown, so the batch goes on rather than end
+    // without a review. The lease expires (`LEASE_TTL`), and the bucket expires any handoff left.
     const unknown = new Pass(this, `OutcomeUnknown${suffix}`, {
-      result: Result.fromObject({ fallback: true }),
+      result: Result.fromObject({ fallback: true, limited: false }),
       resultPath: "$.personOutcome",
     });
     const releaseAfterTask = release(`Release${suffix}`, false);
@@ -857,24 +948,33 @@ export class ReviewWorkflow extends Construct {
       step.addCatch(failedAfterLease, { errors: [Errors.ALL], resultPath: "$.attemptError" });
     }
 
-    // No token stored (or one that can't be used): the chain, as for a PR without one.
+    // Nothing stored (or one that can't be used): on to the next. One cooling down is limited.
     const noToken = new Pass(this, `NoToken${suffix}`, {
-      result: Result.fromObject({ fallback: true }),
+      result: Result.fromObject({ fallback: true, limited: false }),
+      resultPath: "$.personOutcome",
+    });
+    const limited = new Pass(this, `Limited${suffix}`, {
+      result: Result.fromObject({ fallback: true, limited: true }),
       resultPath: "$.personOutcome",
     });
     lease.next(
       new Choice(this, `Token${suffix}?`)
         .when(Condition.isPresent("$.personLease.holder"), presign)
+        .when(Condition.booleanEquals("$.personLease.limited", true), limited)
         .otherwise(noToken),
     );
     presign.next(sandbox).next(releaseAfterTask);
 
     const attempt = new Parallel(this, `Attempt${suffix}`, {
-      resultSelector: { "fallback.$": "$[0].personOutcome.fallback" },
+      // Every outcome says both (`releasePersonLease`, and the passes above).
+      resultSelector: {
+        "fallback.$": "$[0].personOutcome.fallback",
+        "limited.$": "$[0].personOutcome.limited",
+      },
       resultPath: "$.personal",
     });
     attempt.branch(lease);
-    // No retry for a busy token: it waited in its lease step already.
+    // No retry for a busy credential: it waited in its lease step already.
     attempt.addRetry({ errors: [CREDENTIAL_BUSY], maxAttempts: 0 });
     attempt.addRetry({
       errors: [Errors.ALL],
@@ -883,25 +983,47 @@ export class ReviewWorkflow extends Construct {
       backoffRate: 2,
       jitterStrategy: JitterType.FULL,
     });
-    // Every slot stayed busy: recorded, then the chain. Anything else that failed for good: the
-    // chain (its release recorded why).
+    // A limit, a cooldown or every slot busy counts for the wait (`personalAttempt`).
+    const markLimited = new Pass(this, `MarkLimited${suffix}`, {
+      result: Result.fromObject({ limited: true }),
+      resultPath: "$.personLimited",
+    });
+    markLimited.next(onward);
+    // Every slot stayed busy: recorded, then on.
     const busy = invoke(
       `Busy${suffix}`,
       { action: "skip-person", ...ref, reason: "busy" },
       JsonPath.DISCARD,
     );
-    busy.addCatch(chain, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
-    busy.next(chain);
+    busy.addCatch(markLimited, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
+    busy.next(markLimited);
     attempt.addCatch(busy, { errors: [CREDENTIAL_BUSY], resultPath: "$.error" });
-    attempt.addCatch(chain, { errors: [Errors.ALL], resultPath: "$.error" });
+    // Anything else that failed for good: on (its release recorded why).
+    attempt.addCatch(onward, { errors: [Errors.ALL], resultPath: "$.error" });
     attempt.next(
       new Choice(this, `FallBack${suffix}?`)
-        .when(Condition.booleanEquals("$.personal.fallback", true), chain)
+        .when(
+          Condition.and(
+            Condition.booleanEquals("$.personal.fallback", true),
+            Condition.booleanEquals("$.personal.limited", true),
+          ),
+          markLimited,
+        )
+        .when(Condition.booleanEquals("$.personal.fallback", true), onward)
         .otherwise(new Succeed(this, `BatchDone${suffix}`)),
     );
-    return new Choice(this, "Personal?")
-      .when(Condition.isPresent("$.item.person.userId"), attempt)
-      .otherwise(chain);
+    const listed = new Pass(this, `Listed${suffix}`, {
+      parameters: {
+        "has.$": `States.ArrayContains($.item.person.providers, '${provider.providerId}')`,
+      },
+      resultPath: "$.personListed",
+    });
+    listed.next(
+      new Choice(this, `Has${suffix}?`)
+        .when(Condition.booleanEquals("$.personListed.has", true), attempt)
+        .otherwise(onward),
+    );
+    return listed;
   }
 
   /**
@@ -927,7 +1049,7 @@ export class ReviewWorkflow extends Construct {
         ...(props.personal === undefined
           ? {}
           : {
-              LGTMOOSE_PERSONAL_LIMIT: String(props.personal.limit),
+              LGTMOOSE_PERSONAL_PROVIDERS: props.personal.chainEnv,
               LGTMOOSE_HANDOFF_KMS_KEY: props.personal.handoffKey.keyArn,
             }),
         LGTMOOSE_CREDENTIALS: JSON.stringify(
@@ -987,8 +1109,9 @@ export class ReviewWorkflow extends Construct {
       );
     }
     if (props.personal !== undefined) {
-      // PR authors' own tokens (NIC-1230): the broker alone reads them, to seal each one into
-      // the one-time handoff for the task that runs it. No task definition, task role or
+      // PR authors' own credentials (NIC-1230): the broker alone reads them, to seal each one
+      // into the one-time handoff for the task that runs it, and writes a ChatGPT sign-in's
+      // refreshed auth.json back to its owner's secret. No task definition, task role or
       // execution role can read them.
       fn.addToRolePolicy(
         new PolicyStatement({
@@ -997,6 +1120,7 @@ export class ReviewWorkflow extends Construct {
             "secretsmanager:DescribeSecret",
             "secretsmanager:ListSecretVersionIds",
             "secretsmanager:GetSecretValue",
+            "secretsmanager:PutSecretValue",
           ],
           resources: [
             Stack.of(this).formatArn({

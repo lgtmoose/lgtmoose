@@ -32,12 +32,14 @@ import {
   FEEDBACK_REPORT_KEY,
   CLI_COMMAND,
   modelFor,
-  personalClaude,
-  personalModelFor,
+  chainConfigEnv,
+  personalChainOf,
+  personalProviders,
   planModelChecks,
   providerModelEnv,
   SECRET_NAMES,
   STACK_OUTPUTS,
+  type ChainConfig,
   type DeployConfig,
 } from "@lgtmoose/config";
 import { HANDOFF_PREFIX } from "@lgtmoose/pipeline";
@@ -49,6 +51,7 @@ import {
   handoffContextCondition,
   RUN_PREFIX,
   ReviewWorkflow,
+  type PersonalReviewProvider,
   type ReviewProvider,
 } from "./review-workflow.js";
 import { partialArnHidesName, secretArnPattern, secretId } from "./secret-ref.js";
@@ -197,11 +200,12 @@ export interface WorkflowStackProps extends StackProps {
   /** Where the control and sandbox images come from (`images` in the deploy config). */
   images?: DeployConfig["images"];
   /**
-   * PR authors' own Claude tokens (`personalCredentials`, NIC-1230). With `claude` on, a sandbox
-   * task definition of their own (claude-code, oauth-token, no secret) and the broker's personal
-   * leases. Left out or off: none of it.
+   * The config's providers, `personalCredentials`, `access` and `roles`, for PR authors' own
+   * credentials (personal providers, NIC-1230). With any personal provider, a sandbox task
+   * definition for each (no secret), and the broker's personal leases. Left out, or with no
+   * personal provider: none of it. `providers` above are the shared ones only.
    */
-  personalCredentials?: DeployConfig["personalCredentials"];
+  chain?: ChainConfig;
 }
 
 /**
@@ -230,8 +234,8 @@ export class WorkflowStack extends Stack {
   readonly controlTaskDefinition: FargateTaskDefinition;
   /** Provider id → its sandbox task definition. */
   readonly sandboxTaskDefinitions: ReadonlyMap<string, FargateTaskDefinition>;
-  /** PR authors' own tokens' sandbox task definition (NIC-1230), when they're on. */
-  readonly personalSandboxTaskDefinition: FargateTaskDefinition | undefined;
+  /** Personal provider id → its sandbox task definition (NIC-1230). */
+  readonly personalSandboxTaskDefinitions: ReadonlyMap<string, FargateTaskDefinition>;
   readonly reviewWorkflow: ReviewWorkflow;
   readonly dispatchFunction: NodejsFunction;
   /** Provider id → the alarm on its credential's `CredentialProblem`. */
@@ -251,10 +255,23 @@ export class WorkflowStack extends Stack {
     const lean = props.profile === "lean";
     const retention = lean ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH;
     const embeddings = props.embeddings ?? { provider: "none" };
+    // The personal providers, in the order a batch tries them (`personalChainOf`).
+    const chainConfig = props.chain;
+    const personalById = new Map(
+      (chainConfig === undefined ? [] : personalProviders(chainConfig)).map((provider) => [
+        provider.id,
+        provider,
+      ]),
+    );
     const personal =
-      props.personalCredentials === undefined
-        ? undefined
-        : personalClaude({ personalCredentials: props.personalCredentials });
+      chainConfig === undefined
+        ? []
+        : (personalChainOf(chainConfig)?.providers ?? []).flatMap((id) => {
+            const provider = personalById.get(id);
+            return provider === undefined ? [] : [provider];
+          });
+    const chainEnv =
+      chainConfig === undefined || personal.length === 0 ? undefined : chainConfigEnv(chainConfig);
 
     this.cluster = new Cluster(this, "Cluster", { vpc: props.vpc });
 
@@ -268,7 +285,10 @@ export class WorkflowStack extends Stack {
       file: "infra/sandbox/Dockerfile",
       buildArgs:
         images.source === "build"
-          ? sandboxBuildArgs(props.providers, props.allowUnverifiedGrokBuild ?? false)
+          ? sandboxBuildArgs(
+              [...props.providers, ...personal],
+              props.allowUnverifiedGrokBuild ?? false,
+            )
           : {},
     });
 
@@ -300,8 +320,8 @@ export class WorkflowStack extends Stack {
         LGTMOOSE_BOOTSTRAP_MAX_COST_USD: String(props.bootstrapMaxCostUsd ?? 5),
         LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD: String(props.repeatThreshold ?? 2),
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
-        // Name each eligible PR author for their own token (NIC-1230).
-        ...(personal === undefined ? {} : { LGTMOOSE_PERSONAL_CLAUDE: "true" }),
+        // Name each eligible PR author for their own credentials (NIC-1230).
+        ...(chainEnv === undefined ? {} : { LGTMOOSE_PERSONAL_PROVIDERS: chainEnv }),
       },
     });
     const controlRole = this.controlTaskDefinition.taskRole;
@@ -398,23 +418,27 @@ export class WorkflowStack extends Stack {
     }
     this.sandboxTaskDefinitions = sandboxes;
 
-    // PR authors' own Claude tokens (NIC-1230): one task definition for all of them, with no
-    // secret. Each task gets its author's token from the batch's sealed, one-time handoff, and
-    // only the CLI's environment ever holds it. Its role, like every sandbox's, reads no secret.
-    let personalSandbox:
-      { taskDefinition: FargateTaskDefinition; container: ContainerDefinition } | undefined;
+    // PR authors' own credentials (NIC-1230): one task definition per personal provider, with no
+    // secret. Each task gets its author's credential from the batch's sealed, one-time handoff,
+    // and only the CLI's environment ever holds it. Its role, like every sandbox's, reads no
+    // secret.
+    const personalSandboxes: PersonalReviewProvider[] = [];
+    const personalDefinitions = new Map<string, FargateTaskDefinition>();
     let handoffKey: Key | undefined;
-    if (personal !== undefined) {
-      // The key handoffs are sealed with: the broker may only encrypt with it, and this task's
-      // role may only decrypt, both only under the handoff context `{ run, batch, person }`.
-      // Nothing that opens a handoff travels in the state machine or the task's overrides.
+    if (personal.length > 0) {
+      // The key handoffs are sealed with: the broker may only encrypt with it, and these tasks'
+      // roles may only decrypt, both only under the handoff context
+      // `{ run, batch, person, provider }`. Nothing that opens a handoff travels in the state
+      // machine or the task's overrides.
       handoffKey = new Key(this, "PersonalHandoffKey", {
-        description: "Seals PR authors' own Claude tokens for the one sandbox task that runs each.",
+        description: "Seals PR authors' own credentials for the one sandbox task that runs each.",
         enableKeyRotation: true,
         removalPolicy: RemovalPolicy.DESTROY,
         pendingWindow: Duration.days(7),
       });
-      const definition = this.taskDefinition("PersonalSandbox", {
+    }
+    for (const provider of personal) {
+      const definition = this.taskDefinition(`PersonalSandbox-${provider.id}`, {
         cpu: 2048,
         memoryLimitMiB: 4096,
         ephemeralStorageGiB: 30,
@@ -423,30 +447,42 @@ export class WorkflowStack extends Stack {
         image: sandboxImage,
         retention,
         environment: {
-          LGTMOOSE_PROVIDER: "person",
-          // The agent-sdk harness refuses OAuth tokens: a person's runs on claude-code only.
-          LGTMOOSE_HARNESS: "claude-code",
-          LGTMOOSE_AUTH: "oauth-token",
+          // The handoff's context names it: a task opens only its own provider's handoffs.
+          LGTMOOSE_PROVIDER: provider.id,
+          LGTMOOSE_HARNESS: provider.harness,
+          // The handoff says which of `authMethods` the person stored.
+          LGTMOOSE_AUTH: provider.auth,
           LGTMOOSE_CREDENTIAL_SOURCE: "handoff",
           HTTPS_PROXY: props.proxyUrl,
           // KMS through its VPC endpoint, to open the handoff.
           NO_PROXY: `${noProxy(this.region)},kms.${this.region}.amazonaws.com`,
           AWS_REGION: this.region,
-          LGTMOOSE_MODEL: personalModelFor(personal, "standard"),
-          LGTMOOSE_FAST_MODEL: personalModelFor(personal, "fast"),
+          LGTMOOSE_MODEL: modelFor(provider, "standard") ?? "default",
+          LGTMOOSE_FAST_MODEL: modelFor(provider, "fast") ?? "default",
+          ...(provider.thinkingTokens?.standard === undefined
+            ? {}
+            : { LGTMOOSE_THINKING_TOKENS: String(provider.thinkingTokens.standard) }),
+          ...(provider.thinkingTokens?.fast === undefined
+            ? {}
+            : { LGTMOOSE_FAST_THINKING_TOKENS: String(provider.thinkingTokens.fast) }),
         },
       });
       definition.taskRole.addToPrincipalPolicy(
         new PolicyStatement({
           effect: Effect.ALLOW,
           actions: ["kms:Decrypt"],
-          resources: [handoffKey.keyArn],
+          resources: [handoffKey!.keyArn],
           conditions: handoffContextCondition(),
         }),
       );
-      personalSandbox = { taskDefinition: definition, container };
+      personalDefinitions.set(provider.id, definition);
+      personalSandboxes.push({
+        providerId: provider.id,
+        sandbox: { taskDefinition: definition, container },
+        refresh: provider.authMethods.includes("chatgpt-login"),
+      });
     }
-    this.personalSandboxTaskDefinition = personalSandbox?.taskDefinition;
+    this.personalSandboxTaskDefinitions = personalDefinitions;
 
     // A batch is reviewed on the reviewer's provider, then on the others in config order when it
     // hits a limit there (`providerChain` in @lgtmoose/config).
@@ -501,9 +537,9 @@ export class WorkflowStack extends Stack {
       maxConcurrency: props.maxConcurrency,
       batchStaggerSeconds: props.batchStaggerSeconds,
       auditRetention: lean ? RetentionDays.THREE_MONTHS : RetentionDays.ONE_YEAR,
-      ...(personal === undefined || personalSandbox === undefined || handoffKey === undefined
+      ...(chainEnv === undefined || handoffKey === undefined
         ? {}
-        : { personal: { sandbox: personalSandbox, limit: personal.limit, handoffKey } }),
+        : { personal: { providers: personalSandboxes, handoffKey, chainEnv } }),
     });
 
     const health = this.credentialHealth(props, retention);
@@ -720,6 +756,10 @@ export class WorkflowStack extends Stack {
         RECONCILE_LOOKBACK_HOURS: String(props.reconcileLookbackHours),
         // Spend caps' prices, to settle runs post never reached (NIC-1079).
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
+        // Where a batch's shared attempts start, after its personal providers' (NIC-1230).
+        ...(props.chain === undefined || personalProviders(props.chain).length === 0
+          ? {}
+          : { LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(props.chain) }),
         // Feedback signals: the acceptance report goes to the artifact bucket.
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         // Bootstraps from review history (NIC-1080) run on the review workflow.

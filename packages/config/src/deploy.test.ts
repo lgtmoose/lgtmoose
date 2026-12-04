@@ -129,6 +129,22 @@ describe("parseDeployConfig", () => {
     // Its API is reachable only when it's on.
     expect(egressAllowlist({ ...parseDeployConfig(base) })).not.toContain("api.anthropic.com");
     expect(egressAllowlist(on)).toContain("api.anthropic.com");
+    // A personal provider's hosts are those of every auth method its people may store.
+    const codex = parseDeployConfig({
+      ...base,
+      providers: [
+        ...base.providers,
+        {
+          id: "codex",
+          harness: "codex",
+          credentials: "personal",
+          auth: ["api-key", "chatgpt-login"],
+        },
+      ],
+    });
+    expect(egressAllowlist(codex)).toEqual(
+      expect.arrayContaining(["api.openai.com", "chatgpt.com", "auth.openai.com"]),
+    );
   });
 
   it("builds the images by default, or takes a release's images pinned by digest", () => {

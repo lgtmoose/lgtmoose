@@ -124,8 +124,8 @@ describe("personal Claude tokens on", () => {
 
   it("starts the person's sandbox with only the batch's URLs in its overrides, and no key anywhere in the state", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
-    const branch = items["Attempt-Person"]?.Branches?.[0]?.States ?? {};
-    const review = branch["Review-Person"];
+    const branch = items["Attempt-Person-claude-personal"]?.Branches?.[0]?.States ?? {};
+    const review = branch["Review-Person-claude-personal"];
     const overrides =
       (
         review?.Parameters?.Overrides as
@@ -141,16 +141,18 @@ describe("personal Claude tokens on", () => {
     expect(machine).not.toContain("handoffKey");
     expect(machine).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
     // The presign step asks for the handoff's URLs; the lease and release name the person.
-    expect(branch["Presign-Person"]?.Parameters).toMatchObject({ handoff: true });
-    expect(branch["Lease-Person"]?.Parameters).toMatchObject({
+    expect(branch["Presign-Person-claude-personal"]?.Parameters).toMatchObject({ handoff: true });
+    expect(branch["Lease-Person-claude-personal"]?.Parameters).toMatchObject({
       action: "acquire-person",
       "userId.$": "$.item.person.userId",
     });
-    expect(branch["Release-Person"]?.Parameters).toMatchObject({
+    expect(branch["Release-Person-claude-personal"]?.Parameters).toMatchObject({
       action: "release-person",
     });
     // A failed task gives the lease back too.
-    expect(branch["Review-Person"]?.Catch?.[0]?.Next).toBe("ReleaseAfterFailure-Person");
+    expect(branch["Review-Person-claude-personal"]?.Catch?.[0]?.Next).toBe(
+      "ReleaseAfterFailure-Person-claude-personal",
+    );
   });
 
   it("tries the author's token first, and falls back to the provider chain", () => {
@@ -161,33 +163,61 @@ describe("personal Claude tokens on", () => {
     expect(States["Superseded?"]?.Default).toBe("Batches");
     const items = States.Batches?.ItemProcessor?.States ?? {};
     expect(items["Personal?"]).toMatchObject({
-      Choices: [{ Variable: "$.item.person.userId", IsPresent: true, Next: "Attempt-Person" }],
+      Choices: [
+        {
+          And: [
+            { Variable: "$.item.person.userId", IsPresent: true },
+            { Variable: "$.item.person.providers", IsPresent: true },
+          ],
+          Next: "PersonalStart",
+        },
+      ],
       Default: "Attempt",
+    });
+    // Only when prepare listed the provider for the author.
+    expect(items["Listed-Person-claude-personal"]?.Parameters).toEqual({
+      "has.$": "States.ArrayContains($.item.person.providers, 'claude-personal')",
+    });
+    expect(items["Has-Person-claude-personal?"]).toMatchObject({
+      Default: "PersonalWait?",
     });
     // A busy token is waited for 5 minutes: every 30 s, 10 times, with no jitter or backoff to
     // shorten or stretch it (as under docker compose).
-    const lease = items["Attempt-Person"]?.Branches?.[0]?.States["Lease-Person"];
+    const lease =
+      items["Attempt-Person-claude-personal"]?.Branches?.[0]?.States[
+        "Lease-Person-claude-personal"
+      ];
     const busy = lease?.Retry?.find((r) => r.ErrorEquals.includes("Lgtmoose.CredentialBusy")) as
       Record<string, unknown> | undefined;
     expect(busy).toMatchObject({ MaxAttempts: 10, IntervalSeconds: 30, BackoffRate: 1 });
     expect(busy?.JitterStrategy ?? "NONE").toBe("NONE");
     expect(busy).not.toHaveProperty("MaxDelaySeconds");
     expect(Number(busy?.IntervalSeconds) * Number(busy?.MaxAttempts)).toBe(300);
-    // A limit, a refusal or no usable output: the provider chain (Bedrock here).
-    expect(items["Attempt-Person"]?.Next).toBe("FallBack-Person?");
-    expect(items["FallBack-Person?"]).toMatchObject({
-      Choices: [{ Variable: "$.personal.fallback", BooleanEquals: true, Next: "Attempt" }],
-      Default: "BatchDone-Person",
+    // A limit, a refusal or no usable output: on, then the provider chain (Bedrock here) unless
+    // prepare said to wait. The deprecated config never waits (`access.whenLimited` is shared).
+    expect(items["Attempt-Person-claude-personal"]?.Next).toBe("FallBack-Person-claude-personal?");
+    expect(items["FallBack-Person-claude-personal?"]).toMatchObject({
+      Choices: [
+        { Next: "MarkLimited-Person-claude-personal" },
+        { Variable: "$.personal.fallback", BooleanEquals: true, Next: "PersonalWait?" },
+      ],
+      Default: "BatchDone-Person-claude-personal",
     });
+    expect(items["PersonalWait?"]).toMatchObject({ Default: "Attempt" });
     // No token stored: straight on.
-    const branch = items["Attempt-Person"]?.Branches?.[0]?.States ?? {};
-    expect(branch["Token-Person?"]).toMatchObject({ Default: "NoToken-Person" });
+    const branch = items["Attempt-Person-claude-personal"]?.Branches?.[0]?.States ?? {};
+    expect(branch["Token-Person-claude-personal?"]).toMatchObject({
+      Default: "NoToken-Person-claude-personal",
+    });
     // A slot that never came free is recorded, then the chain; any other failure, the chain.
-    expect(items["Attempt-Person"]?.Catch?.map((c) => [c.ErrorEquals, c.Next])).toEqual([
-      [["Lgtmoose.CredentialBusy"], "Busy-Person"],
-      [["States.ALL"], "Attempt"],
+    expect(
+      items["Attempt-Person-claude-personal"]?.Catch?.map((c) => [c.ErrorEquals, c.Next]),
+    ).toEqual([
+      [["Lgtmoose.CredentialBusy"], "Busy-Person-claude-personal"],
+      [["States.ALL"], "PersonalWait?"],
     ]);
-    expect(items["Busy-Person"]?.Next).toBe("Attempt");
+    expect(items["Busy-Person-claude-personal"]?.Next).toBe("MarkLimited-Person-claude-personal");
+    expect(items["MarkLimited-Person-claude-personal"]?.Next).toBe("PersonalWait?");
   });
 
   it("grants and expires exactly the prefixes the broker writes, as @lgtmoose/pipeline names them", () => {
@@ -243,7 +273,7 @@ describe("personal Claude tokens on", () => {
   });
 
   it("names eligible authors in the control task, gives the broker two slots per person, and reaches Claude's API", () => {
-    expect(JSON.stringify(s.resources)).toContain("LGTMOOSE_PERSONAL_CLAUDE");
+    expect(JSON.stringify(s.resources)).toContain("LGTMOOSE_PERSONAL_PROVIDERS");
     const broker = Object.values(s.resources).find(
       (r) =>
         r.Type === "AWS::Lambda::Function" &&
@@ -251,10 +281,13 @@ describe("personal Claude tokens on", () => {
     );
     const env = broker?.Properties.Environment as
       { Variables: Record<string, unknown> } | undefined;
-    expect(env?.Variables).toMatchObject({
-      LGTMOOSE_PERSONAL_LIMIT: "2",
-      LGTMOOSE_CREDENTIALS: "{}",
-    });
+    expect(env?.Variables).toMatchObject({ LGTMOOSE_CREDENTIALS: "{}" });
+    // The deprecated config's personal Claude provider, at its default two slots.
+    const chain = JSON.parse(String(env?.Variables.LGTMOOSE_PERSONAL_PROVIDERS)) as {
+      providers: { id: string; credentials?: string; concurrency?: number }[];
+      personalCredentials: { claude: boolean; concurrency: number };
+    };
+    expect(chain.personalCredentials).toMatchObject({ claude: true, concurrency: 2 });
     expect(env?.Variables).toHaveProperty("LGTMOOSE_HANDOFF_KMS_KEY");
     expect(JSON.stringify(Template.fromStack(s.proxy).toJSON())).toContain("api.anthropic.com");
   });
@@ -276,18 +309,21 @@ describe("personal Claude tokens on", () => {
     // Exactly one role may decrypt: the personal sandbox's task role. Not the control task,
     // the state machine, the presigner, the broker, or any other sandbox.
     expect(decrypters.map((g) => g.id)).toHaveLength(1);
-    expect(decrypters[0]?.id).toMatch(/^PersonalSandboxTaskTaskRole/);
+    expect(decrypters[0]?.id).toMatch(/^PersonalSandboxclaudepersonalTaskTaskRole/);
     const encrypters = kmsGrants.filter((g) => g.actions.includes("kms:Encrypt"));
     expect(encrypters.map((g) => g.id)).toHaveLength(1);
     expect(encrypters[0]?.id).toMatch(/BrokerFunction/);
     // Both only with exactly the handoff context's keys, each present.
     for (const grant of [...decrypters, ...encrypters]) {
       expect(grant.condition).toEqual({
-        "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": ["run", "batch", "person"] },
+        "ForAllValues:StringEquals": {
+          "kms:EncryptionContextKeys": ["run", "batch", "person", "provider"],
+        },
         Null: {
           "kms:EncryptionContext:run": "false",
           "kms:EncryptionContext:batch": "false",
           "kms:EncryptionContext:person": "false",
+          "kms:EncryptionContext:provider": "false",
         },
       });
     }
@@ -315,6 +351,105 @@ describe("personal Claude tokens on", () => {
   });
 });
 
+describe("personal providers (NIC-1230)", () => {
+  let s: ReturnType<typeof synth>;
+  beforeAll(() => {
+    s = synth({
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        {
+          id: "codex",
+          harness: "codex",
+          credentials: "personal",
+          auth: ["chatgpt-login", "api-key"],
+        },
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+      access: { whenMissing: "notify", whenLimited: "next-personal", bots: "shared" },
+    });
+  }, 120_000);
+
+  it("runs each personal provider in a task definition of its own, named by its provider", () => {
+    const envs = Object.values(s.resources)
+      .filter(
+        (r) =>
+          r.Type === "AWS::ECS::TaskDefinition" &&
+          JSON.stringify(r.Properties.ContainerDefinitions).includes("LGTMOOSE_CREDENTIAL_SOURCE"),
+      )
+      .map((r) => {
+        const [container] = r.Properties.ContainerDefinitions as {
+          Environment: { Name: string; Value: unknown }[];
+          Secrets?: unknown;
+        }[];
+        expect(container?.Secrets).toBeUndefined();
+        return Object.fromEntries((container?.Environment ?? []).map((e) => [e.Name, e.Value]));
+      });
+    expect(envs.map((env) => [env.LGTMOOSE_PROVIDER, env.LGTMOOSE_HARNESS])).toEqual(
+      expect.arrayContaining([
+        ["claude", "claude-code"],
+        ["codex", "codex"],
+      ]),
+    );
+    expect(envs).toHaveLength(2);
+    // Neither is a shared sandbox: those hold a provider's secret.
+    expect(JSON.stringify(s.resources)).not.toContain("Sandbox-codexTask");
+  });
+
+  it("tries them in config order at positions 0 and 1, then the shared ones from 2", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    const lease = (id: string) =>
+      items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Lease-Person-${id}`]?.Parameters;
+    expect(lease("codex")).toMatchObject({ providerId: "codex", position: 0 });
+    expect(lease("claude")).toMatchObject({ providerId: "claude", position: 1 });
+    expect(items["PersonalRound"]?.Next).toBe("Listed-Person-codex");
+    expect(items["Has-Person-codex?"]).toMatchObject({ Default: "Listed-Person-claude" });
+    expect(items.CheckOutcome?.Parameters).toMatchObject({ providerId: "bedrock", position: 2 });
+    // A ChatGPT sign-in hands its refresh back; an OAuth token has none.
+    const presign = (id: string) =>
+      items[`Attempt-Person-${id}`]?.Branches?.[0]?.States[`Presign-Person-${id}`]?.Parameters;
+    expect(presign("codex")).toMatchObject({ handoff: true, credentialRefresh: true });
+    expect(presign("claude")).not.toHaveProperty("credentialRefresh");
+  });
+
+  it("waits for a slot, a bounded number of rounds, when prepare says to and one was limited", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    expect(items["PersonalWait?"]).toMatchObject({
+      Choices: [
+        {
+          And: [
+            { Variable: "$.item.person.waitWhenLimited", BooleanEquals: true },
+            { Variable: "$.personLimited.limited", BooleanEquals: true },
+            { Variable: "$.personRound.n", NumericLessThan: 11 },
+          ],
+          Next: "PersonalWait",
+        },
+      ],
+      Default: "Attempt",
+    });
+    expect(items.PersonalWait).toMatchObject({ Seconds: 300, Next: "PersonalWaited" });
+    expect(items.PersonalWaited?.Next).toBe("PersonalRound");
+  });
+
+  it("lets the broker write a person's secret back, and reaches each provider's hosts", () => {
+    const broker = Object.keys(s.resources).find(
+      (id) => /BrokerFunction.*Role/.test(id) && s.resources[id]?.Type === "AWS::IAM::Role",
+    )!;
+    const people = s
+      .roleStatements(broker)
+      .filter((st) => JSON.stringify(st.Resource).includes(PERSON_SECRET_PREFIX));
+    expect(actions(people)).toEqual(
+      expect.arrayContaining(["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]),
+    );
+    const proxy = JSON.stringify(Template.fromStack(s.proxy).toJSON());
+    for (const host of ["chatgpt.com", "auth.openai.com", "api.openai.com", "api.anthropic.com"]) {
+      expect(proxy).toContain(host);
+    }
+    // Personal providers have no deployment secret.
+    const data = JSON.stringify(Template.fromStack(s.stacks.data).toJSON());
+    expect(data).not.toContain("lgtmoose/provider/codex");
+  });
+});
+
 describe("personal Claude tokens off (the default)", () => {
   it("adds nothing: no task definition, no broker, no person states, no Claude API", () => {
     const s = synth();
@@ -322,7 +457,7 @@ describe("personal Claude tokens off (the default)", () => {
     expect(text).not.toContain("LGTMOOSE_CREDENTIAL_SOURCE");
     expect(text).not.toContain("LGTMOOSE_PERSONAL");
     expect(text).not.toContain(PERSON_SECRET_PREFIX);
-    expect(text).not.toContain("Attempt-Person");
+    expect(text).not.toContain("Attempt-Person-claude-personal");
     expect(s.States.Batches?.ItemSelector).not.toHaveProperty("item.$");
     s.template.resourceCountIs("AWS::KMS::Key", 0);
     expect(JSON.stringify(Template.fromStack(s.proxy).toJSON())).not.toContain("api.anthropic.com");
