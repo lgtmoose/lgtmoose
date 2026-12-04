@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ConfigError } from "./errors.js";
 import {
+  accessPolicy,
   LEGACY_PERSONAL_PROVIDER_ID,
   PERSONAL_ONLY_ALLOWED,
   chainFor,
@@ -67,6 +69,39 @@ describe("parseDeployConfig", () => {
         ],
       }),
     ).toEqual([expect.objectContaining({ path: "providers[0].thinkingTokens.fast" })]);
+  });
+
+  it("says, where people upgrade, that moving off personalCredentials waits on a limit", () => {
+    const bedrock = { id: "bedrock", harness: "claude-code", auth: "bedrock" } as const;
+    const legacy = parseDeployConfig({
+      ...minimal,
+      providers: [bedrock],
+      personalCredentials: { claude: true },
+    });
+    const listed = parseDeployConfig({
+      ...minimal,
+      providers: [
+        bedrock,
+        {
+          id: "claude-personal",
+          harness: "claude-code",
+          auth: "oauth-token",
+          credentials: "personal",
+        },
+      ],
+    });
+    // The default changes from falling back at once to waiting...
+    expect(accessPolicy(legacy).whenLimited).toBe("shared");
+    expect(accessPolicy(listed).whenLimited).toBe("next-personal");
+    // ...and the changeset and the upgrade notes say so, with the setting that keeps the old way.
+    for (const path of [
+      "../../../.changeset/personal-providers.md",
+      "../../../docs/upgrading.md",
+    ]) {
+      const text = readFileSync(new URL(path, import.meta.url), "utf8");
+      expect(text).toContain('access: { whenLimited: "shared" }');
+      expect(text).toContain("65 minutes");
+    }
   });
 
   it("keeps the legacy personal provider id for a Claude token provider", () => {
