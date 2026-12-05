@@ -1284,16 +1284,6 @@ export async function acquirePersonLease(
       `its secret couldn't be read (${error instanceof Error ? error.name : "error"})`,
     );
   }
-  // Described before the slot was taken: a store since then changed what's handed over. The lease
-  // records the version read, or its release would refuse the batch's refresh as stale.
-  if (readVersion !== undefined && readVersion !== lease.versionId) {
-    lease.versionId = readVersion;
-    const rewritten = await deps.store
-      .replaceText(personLeaseKey(userId, slot, providerId), JSON.stringify(lease), etag)
-      .catch(() => undefined);
-    if (rewritten === undefined) return giveBack("its lease couldn't record the version read");
-    etag = rewritten;
-  }
   // A removal's tombstone (restored by a store that then failed): none, and nothing wrong.
   if (isPersonTokenTombstone(value)) return giveBack("none stored (removed)", false);
   if (checkPersonCredential(provider.harness, auth as AuthMethod, value) !== true) {
@@ -1336,6 +1326,33 @@ export async function acquirePersonLease(
       providerId,
       "their Claude token was stored nearly a year ago and expires soon",
     );
+  }
+  // Described before the slot was taken: a store since then changed what's handed over. The lease
+  // records the version read, or its release would refuse the batch's refresh as stale.
+  if (readVersion !== undefined && readVersion !== lease.versionId) {
+    const leaseKey = personLeaseKey(userId, slot, providerId);
+    lease.versionId = readVersion;
+    let rewritten: string | undefined;
+    try {
+      rewritten = await deps.store.replaceText(leaseKey, JSON.stringify(lease), etag);
+    } catch {
+      // It may have landed: given back by what's read back, as `refreshOnTakeOver` does.
+      const now = await deps.store.getTagged(leaseKey).then(
+        (object) => ({ object }),
+        () => undefined,
+      );
+      if (now === undefined) {
+        // Unread: left expired, so the slot is taken over at once rather than held.
+        await blind
+          .putText(leaseKey, JSON.stringify({ ...lease, expiresAt: deps.now() }))
+          .catch(() => undefined);
+      } else if (now.object !== undefined && parseLease(now.object.text)?.holder === lease.holder) {
+        await deps.store.deleteIfMatch(leaseKey, now.object.etag).catch(() => undefined);
+      }
+      return notUsed("its lease couldn't record the version read", { stored: true });
+    }
+    if (rewritten === undefined) return giveBack("its lease couldn't record the version read");
+    etag = rewritten;
   }
   let sealed: { body: string; key?: string };
   try {
@@ -1419,7 +1436,6 @@ export async function releasePersonLease(
     lease_.holder === lease.holder &&
     lease_.runId === runId &&
     lease_.index === index;
-  let reclaimedNow = false;
   // A retry after this release handed its lease over: reclaimed first, with a conditional write,
   // so a take-over racing it fails its own write. Not reclaimed: lost, and left to the take-over.
   if (current !== undefined && isOurs(held) && held.handedOver === true) {
@@ -1433,7 +1449,6 @@ export async function releasePersonLease(
     if (etag !== undefined) {
       current = { text: JSON.stringify(reclaimed), etag };
       held = reclaimed;
-      reclaimedNow = true;
     } else {
       current = await deps.store.getTagged(key);
       held = current === undefined ? undefined : parseLease(current.text);
@@ -1442,8 +1457,9 @@ export async function releasePersonLease(
         throw new Error("its handed-over lease couldn't be reclaimed");
     }
   }
-  // Reclaimed, and then failing before it's handed over again: handed over again, so the slot
-  // is taken over at once rather than held.
+  // Failing while the lease is still ours and not handed over (reclaimed, whether or not that
+  // write answered, or never handed over): handed over now, so the slot is taken over at once
+  // rather than held. The batch's task is done either way.
   const release = async () => {
     const ours = isOurs(held);
     const blind = blindOf(deps);
@@ -1634,18 +1650,16 @@ export async function releasePersonLease(
   try {
     return await release();
   } catch (error) {
-    if (reclaimedNow) {
-      const now = await deps.store.getTagged(key).catch(() => undefined);
-      const lease_ = now === undefined ? undefined : parseLease(now.text);
-      if (now !== undefined && isOurs(lease_) && lease_.handedOver !== true)
-        await deps.store
-          .replaceText(
-            key,
-            JSON.stringify({ ...lease_, expiresAt: deps.now(), handedOver: true }),
-            now.etag,
-          )
-          .catch(() => undefined);
-    }
+    const now = await deps.store.getTagged(key).catch(() => undefined);
+    const lease_ = now === undefined ? undefined : parseLease(now.text);
+    if (now !== undefined && isOurs(lease_) && lease_.handedOver !== true)
+      await deps.store
+        .replaceText(
+          key,
+          JSON.stringify({ ...lease_, expiresAt: deps.now(), handedOver: true }),
+          now.etag,
+        )
+        .catch(() => undefined);
     throw error;
   }
 }

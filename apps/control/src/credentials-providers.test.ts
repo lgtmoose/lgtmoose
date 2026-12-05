@@ -1,4 +1,4 @@
-import { DEFAULT_COOLDOWN_MS, SECRET_NAMES } from "@lgtmoose/config";
+import { DEFAULT_COOLDOWN_MS, PERSON_TOKEN_TOMBSTONE, SECRET_NAMES } from "@lgtmoose/config";
 import {
   handoffKey,
   personRefreshKey,
@@ -376,6 +376,72 @@ describe("a person's credential per personal provider", () => {
       none: "its lease couldn't record the version read",
     });
     expect([...t.objects.keys()].some((key) => key.includes("person-leases/"))).toBe(false);
+  });
+
+  it("gives a slot back by what it reads when recording the version read throws", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const versioned = (t: ReturnType<typeof setup>) => {
+      t.deps.secrets = {
+        ...t.deps.secrets,
+        readCurrent: async () => ({ value: AUTH_JSON("SECRET-NEW"), versionId: "v2" }),
+      };
+      const replace = t.deps.store.replaceText.bind(t.deps.store);
+      // The rewrite lands, but its answer is lost.
+      t.deps.store.replaceText = async (key, body, etag) => {
+        const done = await replace(key, body, etag);
+        if (body.includes('"versionId":"v2"'))
+          throw Object.assign(new Error("x"), { name: "TimeoutError" });
+        return done;
+      };
+    };
+    const leases = (t: ReturnType<typeof setup>) =>
+      [...t.objects.entries()].filter(([key]) => key.startsWith("credentials/person-leases/"));
+    // Read back as ours: deleted with what was read.
+    const landed = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    versioned(landed);
+    expect(await acquire(landed.deps, "codex")).toMatchObject({
+      none: "its lease couldn't record the version read",
+    });
+    expect(leases(landed)).toEqual([]);
+    // Not read back: left expired, so the next batch takes it at once.
+    const unread = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    versioned(unread);
+    const read = unread.deps.store.getTagged.bind(unread.deps.store);
+    let failReads = false;
+    unread.deps.store.getTagged = async (key) => {
+      if (failReads && key.startsWith("credentials/person-leases/"))
+        throw Object.assign(new Error("x"), { name: "TimeoutError" });
+      return read(key);
+    };
+    const replace = unread.deps.store.replaceText;
+    unread.deps.store.replaceText = async (key, body, etag) => {
+      if (body.includes('"versionId":"v2"')) failReads = true;
+      return replace(key, body, etag);
+    };
+    expect(await acquire(unread.deps, "codex")).toMatchObject({
+      none: "its lease couldn't record the version read",
+    });
+    failReads = false;
+    expect(leases(unread).map(([, object]) => JSON.parse(object.text).expiresAt)).toEqual([
+      2_000_000,
+    ]);
+  });
+
+  it("reports a tombstone read after the slot as before, without recording its version", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    s.deps.secrets = {
+      ...s.deps.secrets,
+      readCurrent: async () => ({ value: PERSON_TOKEN_TOMBSTONE, versionId: "v2" }),
+    };
+    const writes: string[] = [];
+    const replace = s.deps.store.replaceText.bind(s.deps.store);
+    s.deps.store.replaceText = async (key, body, etag) => {
+      writes.push(body);
+      return replace(key, body, etag);
+    };
+    expect(await acquire(s.deps, "codex")).toMatchObject({ none: "none stored (removed)" });
+    expect(writes).toEqual([]);
   });
 
   it("keeps a stopped holder's ChatGPT refresh and gives the slot back when storing it throws", async () => {
@@ -835,6 +901,47 @@ describe("a person's credential per personal provider", () => {
     s.deps.store.delete = remove;
     expect(await acquire(s.deps, "codex", 1)).toMatchObject({ slot: lease.slot });
     expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+  });
+
+  it("hands a lease over when a release fails while it's still ours, reclaimed or not", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const leaseKey = personLeaseKey(USER, lease.slot, "codex");
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    const remove = s.deps.store.delete!.bind(s.deps.store);
+    s.deps.store.delete = async (key) => {
+      if (key.startsWith("credentials/handoffs/"))
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return remove(key);
+    };
+    // Never handed over: handed over now.
+    await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow("throttled");
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
+      expiresAt: 2_000_000,
+      handedOver: true,
+    });
+    // A reclaim that landed but whose answer was lost: handed over again.
+    const replace = s.deps.store.replaceText.bind(s.deps.store);
+    s.deps.store.replaceText = async (key, body, etag) => {
+      const done = await replace(key, body, etag);
+      if (key === leaseKey && !body.includes("handedOver"))
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      return done;
+    };
+    await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow();
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
+      expiresAt: 2_000_000,
+      handedOver: true,
+    });
   });
 
   it("finishes a reviewed batch whose refresh can't be stored, and leaves the refresh to the next taker", async () => {
