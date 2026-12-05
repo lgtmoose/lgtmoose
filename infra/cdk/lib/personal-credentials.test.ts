@@ -326,10 +326,17 @@ describe("personal Claude tokens on", () => {
       .filter((r) => r.Type === "AWS::S3::Bucket")
       .flatMap(
         (r) =>
-          (r.Properties.LifecycleConfiguration as { Rules?: { Prefix?: string }[] } | undefined)
-            ?.Rules ?? [],
+          (
+            r.Properties.LifecycleConfiguration as
+              { Rules?: { Prefix?: string; ExpirationInDays?: number }[] } | undefined
+          )?.Rules ?? [],
       );
-    expect(rules.map((rule) => rule.Prefix)).toContain(HANDOFF_PREFIX);
+    // Handoffs and refreshed sign-ins both expire after a day, whoever forgot to delete them.
+    for (const prefix of [HANDOFF_PREFIX, PERSON_REFRESH_PREFIX]) {
+      expect(rules).toContainEqual(
+        expect.objectContaining({ Prefix: prefix, ExpirationInDays: 1 }),
+      );
+    }
   });
 
   it("lets the presigner sign only a GET and a DELETE for handoffs, and denies them to the control task", () => {
