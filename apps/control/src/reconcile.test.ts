@@ -926,57 +926,55 @@ describe("PRs turned away for their author's credentials", () => {
 });
 
 describe("PRs out of review", () => {
-  it("reads no records for a repository with no open PR, unless it records closed ones", async () => {
+  it("reads only the open PRs' records, and none for a repository with no open PR", async () => {
     const context = setup({ pulls: [] });
-    let reads = 0;
-    context.deps.store.pullRequests = async () => {
-      reads += 1;
-      return new Map();
+    const reads: (readonly number[] | undefined)[] = [];
+    const read = async (_repo: string, numbers?: readonly number[]) => {
+      reads.push(numbers);
+      return new Map<number, RecordedPull>();
     };
-    await reconcile(context.deps);
-    expect(reads).toBe(0);
+    context.deps.store.pullRequests = read;
     context.deps.store.markOutOfReview = async () => undefined;
     await reconcile(context.deps);
-    expect(reads).toBe(1);
+    expect(reads).toEqual([]);
+    const some = setup({ pulls: [pull({ number: 3 }), pull({ number: 5, draft: true })] });
+    some.deps.store.pullRequests = read;
+    some.deps.store.markOutOfReview = async () => undefined;
+    await reconcile(some.deps);
+    expect(reads).toEqual([[3, 5]]);
   });
 
-  it("records a PR GitHub no longer lists as open as out of review, and back when it reopens", async () => {
-    // A lost close webhook, or a PR with no dispatch row: the sweep's open list is what counts.
-    const records = new Map([
-      [1, recorded({ id: "pr-1" })],
-      [2, recorded({ id: "pr-2", outOfReview: true })],
-      [3, recorded({ id: "pr-3" })],
-    ]);
-    const context = setup({ pulls: [pull({ number: 3 })], records });
-    const marked: [string, boolean][] = [];
-    context.deps.store.markOutOfReview = async (id, out) => {
-      marked.push([id, out]);
+  it("records closed PRs in one write per repository, with the open numbers", async () => {
+    const calls: [string, readonly number[]][] = [];
+    const markClosed = async (repo: string, open: readonly number[]) => {
+      calls.push([repo, open]);
+      return 0;
     };
+    const context = setup({ pulls: [pull({ number: 3 }), pull({ number: 4 })] });
+    context.deps.store.markClosedOutOfReview = markClosed;
     await reconcile(context.deps);
-    expect(marked).toEqual([["pr-1", true]]);
     // With no PR open at all, still.
-    const none = setup({ pulls: [], records });
-    const closed: [string, boolean][] = [];
-    none.deps.store.markOutOfReview = async (id, out) => {
-      closed.push([id, out]);
-    };
+    const none = setup({ pulls: [] });
+    none.deps.store.markClosedOutOfReview = markClosed;
     expect(await reconcile(none.deps)).toMatchObject({ openPullRequests: 0, errors: 0 });
-    expect(closed).toEqual([
-      ["pr-1", true],
-      ["pr-3", true],
-    ]);
-    // Reopened: back in review.
+    expect(calls.map(([, open]) => open)).toEqual([[3, 4], []]);
+    // A failed write is counted, and the sweep goes on.
+    const failing = setup({ pulls: [pull({ number: 3 })] });
+    failing.deps.store.markClosedOutOfReview = async () => {
+      throw new Error("db down");
+    };
+    expect(await reconcile(failing.deps)).toMatchObject({ openPullRequests: 1, errors: 1 });
+  });
+
+  it("puts a reopened PR back in review", async () => {
+    const records = new Map([[2, recorded({ id: "pr-2", outOfReview: true })]]);
     const reopened = setup({ pulls: [pull({ number: 2 })], records });
     const back: [string, boolean][] = [];
     reopened.deps.store.markOutOfReview = async (id, out) => {
       back.push([id, out]);
     };
     await reconcile(reopened.deps);
-    expect(back).toEqual([
-      ["pr-1", true],
-      ["pr-2", false],
-      ["pr-3", true],
-    ]);
+    expect(back).toEqual([["pr-2", false]]);
   });
 
   it("records a draft or skip-labelled PR as out of review, and back, only when it changed", async () => {

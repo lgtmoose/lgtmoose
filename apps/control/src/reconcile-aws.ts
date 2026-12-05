@@ -9,7 +9,7 @@ import {
   repoPath,
 } from "@lgtmoose/poster";
 import { syncStatusLabel } from "@lgtmoose/summary";
-import { and, asc, desc, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, lt, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { decidesCredentialsWait, reviewWaitsOnCredentials } from "./dashboard-waiting.js";
 import type { Db } from "./database.js";
@@ -32,7 +32,8 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
   // A run's place among its PR's runs: its event time, else when its row was made.
   const runOrder = sql`coalesce(${reviewRuns.eventAt}, ${reviewRuns.createdAt})`;
   return {
-    async pullRequests(repo) {
+    async pullRequests(repo, numbers) {
+      if (numbers !== undefined && numbers.length === 0) return new Map();
       const rows = await db
         .select({
           id: pullRequests.id,
@@ -46,7 +47,12 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         })
         .from(pullRequests)
         // GitHub names are case-insensitive; rows keep the spelling a job had.
-        .where(sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`);
+        .where(
+          and(
+            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+            numbers === undefined ? undefined : inArray(pullRequests.number, [...numbers]),
+          ),
+        );
       return new Map(
         rows.map((row) => [
           row.number,
@@ -239,6 +245,22 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
     },
     async markOutOfReview(pullRequestId, outOfReview) {
       await db.update(pullRequests).set({ outOfReview }).where(eq(pullRequests.id, pullRequestId));
+    },
+    async markClosedOutOfReview(repo, openNumbers) {
+      const marked = await db
+        .update(pullRequests)
+        .set({ outOfReview: true })
+        .where(
+          and(
+            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+            eq(pullRequests.outOfReview, false),
+            openNumbers.length === 0
+              ? undefined
+              : notInArray(pullRequests.number, [...openNumbers]),
+          ),
+        )
+        .returning({ id: pullRequests.id });
+      return marked.length;
     },
     async credentialsRequeued(runId) {
       await db
