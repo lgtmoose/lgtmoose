@@ -227,6 +227,12 @@ describe("personal Claude tokens on", () => {
     });
     expect(branch["Release-Person-claude-personal"]?.Parameters).toMatchObject({
       action: "release-person",
+      // With the version the batch started with, so a refresh stored over isn't flagged lost.
+      lease: {
+        "slot.$": "$.personLease.slot",
+        "holder.$": "$.personLease.holder",
+        "versionId.$": "$.personLease.versionId",
+      },
       // What may follow, for the broker to judge a fallback by: here the shared chain.
       follow: {
         shared: true,

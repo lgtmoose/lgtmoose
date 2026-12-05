@@ -228,6 +228,8 @@ export type Lease = z.infer<typeof leaseSchema>;
 export interface HeldLease {
   slot: number;
   holder: string;
+  /** The secret's version the batch starts with: a refresh left after a later store isn't lost. */
+  versionId?: string;
 }
 
 const batchRefSchema = z
@@ -251,7 +253,13 @@ export const acquireEventSchema = batchRefSchema
 export const releaseEventSchema = batchRefSchema
   .extend({
     action: z.literal("release"),
-    lease: z.object({ slot: z.number().int().min(0), holder: z.string().min(16) }).strict(),
+    lease: z
+      .object({
+        slot: z.number().int().min(0),
+        holder: z.string().min(16),
+        versionId: z.string().optional(),
+      })
+      .strict(),
   })
   .strict();
 /**
@@ -444,7 +452,7 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
         ? {}
         : { previousRunId: previous.runId, previousIndex: previous.index }),
     });
-    return { slot, holder: lease.holder };
+    return { slot, holder: lease.holder, versionId: lease.versionId };
   };
 
   const got = await takeSlot(
@@ -669,9 +677,12 @@ export async function releaseLease(
         providerId,
         "the batch no longer holds its lease",
       );
-      // Flagged as on a take-over that gives up, unless the secret already holds it.
+      // Flagged as on a take-over that gives up, unless it was stored or superseded since.
       const secretId = async () => credential.secretId;
-      if (dropped !== undefined && !(await holdsAlready(deps, secretId, dropped)))
+      if (
+        dropped !== undefined &&
+        !(await refreshSuperseded(deps, secretId, dropped, lease.versionId))
+      )
         deps.problem(
           providerId,
           1,
@@ -830,14 +841,22 @@ function refreshKey(runId: string, index: number, providerId: string, userId?: n
     : personRefreshKey(runId, index, providerId);
 }
 
-/** Whether a secret already holds `value`. Unread: no. */
-async function holdsAlready(
+/**
+ * Whether a dropped refresh needn't be flagged: the secret already holds it (stored, only its
+ * object left), or it was stored again after the batch's lease began (`versionId`, when known),
+ * so the batch's sign-in isn't the one in use. Unread: flagged.
+ */
+async function refreshSuperseded(
   deps: BrokerDeps,
   secretId: () => Promise<string>,
   value: string,
+  versionId: string | undefined,
 ): Promise<boolean> {
   try {
-    return (await deps.secrets.read(await secretId())) === value;
+    const id = await secretId();
+    if (versionId !== undefined && (await deps.secrets.describe(id)).currentVersion !== versionId)
+      return true;
+    return (await deps.secrets.read(id)) === value;
   } catch {
     return false;
   }
@@ -1309,6 +1328,7 @@ export async function acquirePersonLease(
   return {
     slot,
     holder: lease.holder,
+    versionId: lease.versionId,
     ...(sealed.key === undefined ? {} : { handoffKey: sealed.key }),
   };
 }
@@ -1346,17 +1366,37 @@ export async function releasePersonLease(
     releasePersonEventSchema.parse(event);
   const personal = personalOf(deps);
   const key = personLeaseKey(userId, lease.slot, providerId);
-  const current = await deps.store.getTagged(key);
-  const held = current === undefined ? undefined : parseLease(current.text);
-  const ours =
-    held !== undefined &&
-    held.holder === lease.holder &&
-    held.runId === runId &&
-    held.index === index;
+  let current = await deps.store.getTagged(key);
+  let held = current === undefined ? undefined : parseLease(current.text);
+  const isOurs = (lease_: Lease | undefined): lease_ is Lease =>
+    lease_ !== undefined &&
+    lease_.holder === lease.holder &&
+    lease_.runId === runId &&
+    lease_.index === index;
+  // A retry after this release handed its lease over: reclaimed first, with a conditional write,
+  // so a take-over racing it fails its own write. Not reclaimed: lost, and left to the take-over.
+  if (current !== undefined && isOurs(held) && held.handedOver === true) {
+    const reclaimed: Lease = { ...held, expiresAt: deps.now() + deps.leaseTtlMs };
+    delete reclaimed.handedOver;
+    const etag = await deps.store
+      .replaceText(key, JSON.stringify(reclaimed), current.etag)
+      .catch(() => undefined);
+    if (etag !== undefined) {
+      current = { text: JSON.stringify(reclaimed), etag };
+      held = reclaimed;
+    } else {
+      current = await deps.store.getTagged(key);
+      held = current === undefined ? undefined : parseLease(current.text);
+      // Still handed over (the write threw and nobody took it): retried later.
+      if (isOurs(held) && held.handedOver === true)
+        throw new Error("its handed-over lease couldn't be reclaimed");
+    }
+  }
+  const ours = isOurs(held);
   const blind = blindOf(deps);
   // Gone already when the task read it; deleted here whatever happened.
   await blind.delete(handoffKey(runId, index, providerId));
-  const versionId = ours ? held.versionId : undefined;
+  const versionId = ours ? held?.versionId : undefined;
   // Judged first as if something followed, for its reason; then by what does.
   const judged =
     failed === true
@@ -1473,9 +1513,13 @@ export async function releasePersonLease(
       userId,
     );
     // Flagged as on a take-over that gives up: the refresh token they have may be spent. Not
-    // when it's what the secret holds: stored, and only its object left (`storeRefresh`).
+    // when it's what the secret holds (stored, only its object left), or the secret was stored
+    // again after this lease began.
     const secretId = async () => (await describePersonSecret(deps, userId, providerId)).secretId;
-    if (dropped !== undefined && !(await holdsAlready(deps, secretId, dropped)))
+    if (
+      dropped !== undefined &&
+      !(await refreshSuperseded(deps, secretId, dropped, lease.versionId))
+    )
       personal.problem(
         userId,
         providerId,

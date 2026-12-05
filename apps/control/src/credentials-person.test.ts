@@ -244,7 +244,8 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(kms.decrypt(sealed, { runId: RUN, index: 2 })).toBe(TOKEN);
     // Nothing that opens it goes back to the state machine: no key at all.
     expect(lease).not.toHaveProperty("handoffKey");
-    expect(Object.keys(lease).sort()).toEqual(["holder", "slot"]);
+    // The secret's version id is no secret: it tells a refresh stored over from one lost.
+    expect(Object.keys(lease).sort()).toEqual(["holder", "slot", "versionId"]);
     // A handoff moved to another batch doesn't open there.
     expect(() => kms.decrypt(sealed, { runId: RUN, index: 3 })).toThrow();
     // The broker log names the person and the version: never the token or the key.

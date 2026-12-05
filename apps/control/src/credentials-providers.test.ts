@@ -659,6 +659,97 @@ describe("a person's credential per personal provider", () => {
     expect(s.problems).toHaveLength(1);
   });
 
+  it("reclaims a handed-over lease before storing on a retry, so a racing take-over can't keep an old version", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const left = personRefreshKey(RUN, 0, "codex");
+    const leaseKey = personLeaseKey(USER, lease.slot, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("no answer");
+    s.deps.secrets = real;
+    s.objects.delete(personCooldownObject(USER, "codex"));
+    // The retry reads its handed-over lease; then a take-over's write lands, and it pauses
+    // before reading the refresh; then the retry goes on.
+    const read = s.deps.store.getTagged.bind(s.deps.store);
+    let phase: "retry" | "taking" | "paused" | "done" = "retry";
+    let reachedPause!: () => void;
+    const reached = new Promise<void>((resolve) => (reachedPause = resolve));
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => (resume = resolve));
+    let takeOver: Promise<unknown> | undefined;
+    s.deps.store.getTagged = async (key) => {
+      if (phase === "retry" && key === leaseKey) {
+        const stale = await read(key);
+        phase = "taking";
+        takeOver = acquire(s.deps, "codex", 1);
+        await reached;
+        return stale;
+      }
+      if (phase === "taking" && key === left) {
+        phase = "paused";
+        reachedPause();
+        await gate;
+      }
+      return read(key);
+    };
+    await releasePersonLease(s.deps, event, LIMITED);
+    phase = "done";
+    resume();
+    // The take-over stores the refresh, once, and starts its task with the version it stored.
+    expect(await takeOver).toMatchObject({ slot: lease.slot, versionId: "v2" });
+    expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+    expect(s.objects.has(left)).toBe(false);
+    expect(s.problems).toHaveLength(1);
+  });
+
+  it("doesn't flag a lost lease's refresh when the secret was stored again since the lease began", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const secrets: Record<string, { value: string; auth: string; version?: string }> = {
+      [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" },
+    };
+    const s = setup(secrets);
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    s.objects.delete(personLeaseKey(USER, lease.slot, "codex"));
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    // A later batch stored its own refresh, newer than this one.
+    secrets[name] = { ...secrets[name]!, value: AUTH_JSON("SECRET-C"), version: "v3" };
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    await releasePersonLease(s.deps, event, REVIEWED);
+    expect(s.objects.has(left)).toBe(false);
+    expect(s.problems).toEqual([]);
+    // Still the version it began with: flagged.
+    secrets[name] = { ...secrets[name]!, version: "v1" };
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r2"' });
+    await releasePersonLease(s.deps, event, REVIEWED);
+    expect(s.problems).toHaveLength(1);
+  });
+
   it("finishes a reviewed batch whose refresh can't be stored, and leaves the refresh to the next taker", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });

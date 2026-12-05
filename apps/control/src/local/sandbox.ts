@@ -708,7 +708,11 @@ async function personAttempt(
     // under "shared" it goes to the shared providers (`personalChain`).
     return lease.stored ? "unusable" : "none";
   }
-  const held = { slot: lease.slot, holder: lease.holder };
+  const held = {
+    slot: lease.slot,
+    holder: lease.holder,
+    ...(lease.versionId === undefined ? {} : { versionId: lease.versionId }),
+  };
   let output: string | undefined;
   let failed = false;
   try {
