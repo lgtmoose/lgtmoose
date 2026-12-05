@@ -1342,10 +1342,12 @@ export async function acquirePersonLease(
         () => undefined,
       );
       if (now === undefined) {
-        // Unread: left expired, so the slot is taken over at once rather than held.
-        await blind
-          .putText(leaseKey, JSON.stringify({ ...lease, expiresAt: deps.now() }))
-          .catch(() => undefined);
+        // Unread: left alone, as a take-over leaves a slot it can't read back. Another acquire of
+        // this batch may hold it; if it's this lease, it's held until it runs out.
+        deps.audit("lease not read back after recording its version failed: left to expire", {
+          ...fields,
+          slot,
+        });
       } else if (now.object !== undefined && parseLease(now.object.text)?.holder === lease.holder) {
         await deps.store.deleteIfMatch(leaseKey, now.object.etag).catch(() => undefined);
       }
@@ -1436,36 +1438,37 @@ export async function releasePersonLease(
     lease_.holder === lease.holder &&
     lease_.runId === runId &&
     lease_.index === index;
-  // A retry after this release handed its lease over: reclaimed first, with a conditional write,
-  // so a take-over racing it fails its own write. Not reclaimed: lost, and left to the take-over.
-  if (current !== undefined && isOurs(held) && held.handedOver === true) {
-    // Only for as long as a release can run: a release killed before handing it over again
-    // frees the slot soon, not after a whole lease.
-    const reclaimed: Lease = { ...held, expiresAt: deps.now() + RECLAIM_MS };
-    delete reclaimed.handedOver;
-    const etag = await deps.store
-      .replaceText(key, JSON.stringify(reclaimed), current.etag)
-      .catch(() => undefined);
-    if (etag !== undefined) {
-      current = { text: JSON.stringify(reclaimed), etag };
-      held = reclaimed;
-    } else {
-      current = await deps.store.getTagged(key);
-      held = current === undefined ? undefined : parseLease(current.text);
-      // Still handed over (the write threw and nobody took it): retried later.
-      if (isOurs(held) && held.handedOver === true)
-        throw new Error("its handed-over lease couldn't be reclaimed");
-    }
-  }
-  // Failing while the lease is still ours and not handed over (reclaimed, whether or not that
-  // write answered, or never handed over): handed over now, so the slot is taken over at once
-  // rather than held. The batch's task is done either way.
+  // Failing while a ChatGPT sign-in's lease is still ours and not handed over (reclaimed,
+  // whether or not that write answered, or never handed over): handed over now, so the slot is
+  // taken over at once, and its refresh stored, rather than held. The batch's task is done.
   const release = async () => {
+    // A retry after this release handed its lease over: reclaimed first, with a conditional write,
+    // so a take-over racing it fails its own write. Not reclaimed: lost, and left to the take-over.
+    if (current !== undefined && isOurs(held) && held.handedOver === true) {
+      // Only for as long as a release can run: a release killed before handing it over again
+      // frees the slot soon, not after a whole lease.
+      const reclaimed: Lease = { ...held, expiresAt: deps.now() + RECLAIM_MS };
+      delete reclaimed.handedOver;
+      const etag = await deps.store
+        .replaceText(key, JSON.stringify(reclaimed), current.etag)
+        .catch(() => undefined);
+      if (etag !== undefined) {
+        current = { text: JSON.stringify(reclaimed), etag };
+        held = reclaimed;
+      } else {
+        current = await deps.store.getTagged(key);
+        held = current === undefined ? undefined : parseLease(current.text);
+        // Still handed over (the write threw and nobody took it): retried later.
+        if (isOurs(held) && held.handedOver === true)
+          throw new Error("its handed-over lease couldn't be reclaimed");
+      }
+    }
     const ours = isOurs(held);
     const blind = blindOf(deps);
     // Gone already when the task read it; deleted here whatever happened.
     await blind.delete(handoffKey(runId, index, providerId));
-    const versionId = ours ? held?.versionId : undefined;
+    // Not ours: the version the batch was handed, as its lease said.
+    const versionId = ours ? held?.versionId : lease.versionId;
     // Judged first as if something followed, for its reason; then by what does.
     const judged =
       failed === true
@@ -1652,7 +1655,12 @@ export async function releasePersonLease(
   } catch (error) {
     const now = await deps.store.getTagged(key).catch(() => undefined);
     const lease_ = now === undefined ? undefined : parseLease(now.text);
-    if (now !== undefined && isOurs(lease_) && lease_.handedOver !== true)
+    if (
+      now !== undefined &&
+      isOurs(lease_) &&
+      lease_.auth === "chatgpt-login" &&
+      lease_.handedOver !== true
+    )
       await deps.store
         .replaceText(
           key,

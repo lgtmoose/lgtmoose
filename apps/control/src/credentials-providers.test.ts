@@ -403,7 +403,8 @@ describe("a person's credential per personal provider", () => {
       none: "its lease couldn't record the version read",
     });
     expect(leases(landed)).toEqual([]);
-    // Not read back: left expired, so the next batch takes it at once.
+    // Not read back: left alone (another acquire of this batch may hold it), held until it runs
+    // out.
     const unread = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
     versioned(unread);
     const read = unread.deps.store.getTagged.bind(unread.deps.store);
@@ -423,7 +424,7 @@ describe("a person's credential per personal provider", () => {
     });
     failReads = false;
     expect(leases(unread).map(([, object]) => JSON.parse(object.text).expiresAt)).toEqual([
-      2_000_000,
+      2_060_000,
     ]);
   });
 
@@ -941,6 +942,90 @@ describe("a person's credential per personal provider", () => {
     expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
       expiresAt: 2_000_000,
       handedOver: true,
+    });
+  });
+
+  it("hands a reclaimed lease over even when reading it back after the reclaim throws", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const leaseKey = personLeaseKey(USER, lease.slot, "codex");
+    s.objects.set(personRefreshKey(RUN, 0, "codex"), { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("no answer");
+    s.deps.secrets = real;
+    // The reclaim lands but loses its answer, and the read after it fails too.
+    const replace = s.deps.store.replaceText.bind(s.deps.store);
+    let failNextRead = false;
+    s.deps.store.replaceText = async (key, body, etag) => {
+      const done = await replace(key, body, etag);
+      if (key === leaseKey && !body.includes("handedOver")) {
+        failNextRead = true;
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      }
+      return done;
+    };
+    const read = s.deps.store.getTagged.bind(s.deps.store);
+    s.deps.store.getTagged = async (key) => {
+      if (key === leaseKey && failNextRead) {
+        failNextRead = false;
+        throw Object.assign(new Error("read failed"), { name: "TimeoutError" });
+      }
+      return read(key);
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("read failed");
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
+      holder: lease.holder,
+      expiresAt: 2_000_000,
+      handedOver: true,
+    });
+  });
+
+  it("hands over only a ChatGPT sign-in's lease when a release fails, and records a lost lease's version", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const lease = await acquire(s.deps, "grok");
+    if ("none" in lease) throw new Error("no lease");
+    const leaseKey = personLeaseKey(USER, lease.slot, "grok");
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "grok",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    const remove = s.deps.store.delete!.bind(s.deps.store);
+    s.deps.store.delete = async (key) => {
+      if (key.startsWith("credentials/handoffs/"))
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return remove(key);
+    };
+    await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow("throttled");
+    // No refresh to hand over: kept as it was.
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).not.toHaveProperty("handedOver");
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({ expiresAt: 2_060_000 });
+    // Lost since: the attempt still records the version it was handed.
+    s.deps.store.delete = remove;
+    s.objects.delete(leaseKey);
+    await releasePersonLease(s.deps, event, REVIEWED);
+    expect(parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(0, 0))?.text)).toMatchObject({
+      credential: { kind: "person", userId: USER, providerId: "grok", versionId: "v1" },
     });
   });
 
