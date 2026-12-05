@@ -457,6 +457,42 @@ describe("a person's credential per personal provider", () => {
     expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(false);
   });
 
+  it("marks a falling-back batch's lease expired when its refresh can't be stored, so it's taken over if every retry fails", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder },
+    };
+    // Every release retry fails.
+    for (let i = 0; i < 3; i += 1)
+      await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("no answer");
+    s.deps.secrets = real;
+    const kept = s.objects.get(personLeaseKey(USER, lease.slot, "codex"));
+    expect(JSON.parse(kept!.text)).toMatchObject({ holder: lease.holder, expiresAt: 2_000_000 });
+    // Once the limit's cooldown is over, the next batch doesn't wait out the lease: it takes it
+    // over at once and stores the refresh.
+    s.objects.delete(personCooldownObject(USER, "codex"));
+    expect(await acquire(s.deps, "codex", 1)).toMatchObject({ slot: lease.slot });
+    expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+    expect(s.objects.has(left)).toBe(false);
+  });
+
   it("finishes a reviewed batch whose refresh can't be stored, and leaves the refresh to the next taker", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });

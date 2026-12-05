@@ -1314,6 +1314,12 @@ export async function releasePersonLease(
   let stored: string | undefined;
   // Its refresh couldn't be stored, but the batch is done: left for a take-over.
   let handOver = false;
+  const expireLease = async (): Promise<void> => {
+    if (held === undefined || current === undefined) return;
+    await deps.store
+      .replaceText(key, JSON.stringify({ ...held, expiresAt: deps.now() }), current.etag)
+      .catch(() => undefined);
+  };
   if (ours && held?.auth === "chatgpt-login") {
     try {
       const { secretId } = await describePersonSecret(deps, userId, providerId);
@@ -1346,9 +1352,13 @@ export async function releasePersonLease(
       // A batch that falls back goes on either way: thrown, so the release step's retries can
       // still store it. One that reviewed or failed here is done: a throw would be read as an
       // unknown outcome, and the batch reviewed again. The lease is kept but marked expired, so
-      // the next batch on this credential takes it over and stores the refresh first.
-      if (result.fallback) throw error;
+      // the next batch on this credential takes it over and stores the refresh first. A batch
+      // that falls back marks it expired too, so if every retry fails it's still taken over.
       handOver = true;
+      if (result.fallback) {
+        await expireLease();
+        throw error;
+      }
     }
   } else if (!ours) {
     await dropRefresh(
@@ -1360,10 +1370,8 @@ export async function releasePersonLease(
       userId,
     );
   }
-  if (handOver && held !== undefined && current !== undefined) {
-    await deps.store
-      .replaceText(key, JSON.stringify({ ...held, expiresAt: deps.now() }), current.etag)
-      .catch(() => undefined);
+  if (handOver) {
+    await expireLease();
   } else if (ours && current !== undefined) {
     await deps.store.deleteIfMatch(key, current.etag);
   }
