@@ -754,7 +754,7 @@ async function gateOnCredentials(
   posts: "all" | "comment" | "none",
   pullRequestId: string,
   /** The run's job: what a run turned away for credentials records, to be queued again as. */
-  job: Pick<WorkflowJob, "kind" | "requested">,
+  job: Pick<WorkflowJob, "kind" | "requested" | "actor">,
 ): Promise<
   | { turnedAway: true }
   | { turnedAway: false; person: PersonBatch | undefined; legacy: boolean; unchecked?: true }
@@ -773,10 +773,9 @@ async function gateOnCredentials(
   );
   const pull = { owner: target.owner, repo: target.repo, pull: target.number };
   const notice = async (reviewedOnShared: boolean) => {
+    // A review command on a reviewed commit says so, also over a notice that said the PR was
+    // reviewed on the author's credentials: they have none stored now.
     const reviewedHead = posts === "comment";
-    // A review command on a reviewed commit: a notice that already says the PR was reviewed on
-    // the author's credentials is truer than this one, so it stays.
-    if (reviewedHead && (await credentialsNoticeDone(deps, target))) return;
     const body = credentialsNotice({
       author: pr.author,
       personal: personalProviders(chain),
@@ -854,6 +853,7 @@ async function gateOnCredentials(
       await deps.runs.turnAwayRun(runId, "credentials_required", {
         ...(job.kind === undefined ? {} : { kind: job.kind }),
         ...(job.requested === undefined ? {} : { requested: job.requested }),
+        ...(job.actor === undefined ? {} : { actor: job.actor }),
       });
     }
     return { turnedAway: true };
@@ -947,23 +947,6 @@ async function credentialsNoticePosted(
     });
     return true;
   }
-}
-
-/**
- * Whether the PR's credentials notice says it was reviewed on its author's credentials (its
- * record is `done`, `noteCredentialsAdded`). Throws when the record can't be read: the notice is
- * then not posted, as any post that fails.
- */
-async function credentialsNoticeDone(
-  deps: ControlDeps,
-  target: { owner: string; repo: string; number: number },
-): Promise<boolean> {
-  const text = await deps.store.getText(
-    credentialsNoticeKey(`${target.owner}/${target.repo}`, target.number),
-  );
-  if (text === undefined) return false;
-  const record: unknown = JSON.parse(text);
-  return typeof record === "object" && record !== null && "done" in record;
 }
 
 /** The dashboard's origin, for the notice's link; undefined without one or when it can't be read. */

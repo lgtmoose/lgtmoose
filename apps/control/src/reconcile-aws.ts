@@ -147,6 +147,7 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
             turnedAway: reviewRuns.turnedAway,
             kind: reviewRuns.turnedAwayKind,
             requested: reviewRuns.turnedAwayRequested,
+            actor: reviewRuns.turnedAwayActor,
             requeuedAt: reviewRuns.credentialsRequeuedAt,
             authorId: pullRequests.authorId,
             eventAt: reviewRuns.eventAt,
@@ -174,6 +175,7 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         waitsFor,
         ...(row.kind === null ? {} : { kind: row.kind }),
         ...(row.requested === null ? {} : { requested: row.requested }),
+        ...(row.actor === null ? {} : { actor: row.actor }),
       });
       const waiting = new Map<number, CredentialsWaitRow>();
       // A run the reconciler queued a run for already waits no more: that one was queued once,

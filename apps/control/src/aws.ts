@@ -487,6 +487,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           finishedAt: now(),
           ...(job?.kind === undefined ? {} : { turnedAwayKind: job.kind }),
           ...(job?.requested === undefined ? {} : { turnedAwayRequested: job.requested }),
+          ...(job?.actor === undefined ? {} : { turnedAwayActor: job.actor }),
         })
         .where(and(eq(reviewRuns.id, runId), inArray(reviewRuns.status, ["queued", "running"])));
     },
@@ -1214,13 +1215,24 @@ export async function awsControlDeps(
   };
 }
 
-/** The dashboard's origin from its SSM parameter, read once (and again after a failure). */
-function dashboardOrigin(name: string): () => Promise<string | undefined> {
-  const ssm = new SSMClient({});
+/** How long the dashboard's origin may take to read: the notice goes without its link after. */
+export const DASHBOARD_ORIGIN_TIMEOUT_MS = 3_000;
+
+/**
+ * The dashboard's origin from its SSM parameter, read once (and again after a failure). A read
+ * that takes longer than `timeoutMs` is given up, so a slow SSM never holds up the prepare step.
+ */
+export function dashboardOrigin(
+  name: string,
+  ssm: Pick<SSMClient, "send"> = new SSMClient({}),
+  timeoutMs = DASHBOARD_ORIGIN_TIMEOUT_MS,
+): () => Promise<string | undefined> {
   let once: Promise<string | undefined> | undefined;
   return () => {
     once ??= ssm
-      .send(new GetParameterCommand({ Name: name }))
+      .send(new GetParameterCommand({ Name: name }), {
+        abortSignal: AbortSignal.timeout(timeoutMs),
+      })
       .then((reply) => reply.Parameter?.Value?.trim() || undefined);
     once.catch(() => {
       once = undefined;

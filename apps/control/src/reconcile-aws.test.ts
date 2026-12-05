@@ -196,6 +196,7 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     await runs.turnAwayRun(one.runId, "credentials_required", {
       kind: "pr_updated",
       requested: "full_review",
+      actor: "lead",
     });
     // PR 2: its review queued again, then a run for replies turned away: the replies still wait.
     const two = await start(2, "arn:rq-2a", "2026-11-14T10:00:00Z");
@@ -207,7 +208,11 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     await runs.turnAwayRun(three.runId, "credentials_required");
 
     const before = await store.waitingOnCredentials?.("acme/requeue", [1, 2, 3]);
-    expect(before?.get(1)).toMatchObject({ kind: "pr_updated", requested: "full_review" });
+    expect(before?.get(1)).toMatchObject({
+      kind: "pr_updated",
+      requested: "full_review",
+      actor: "lead",
+    });
     expect(before?.get(2)).toMatchObject({
       runId: two.runId,
       waitsFor: "review",

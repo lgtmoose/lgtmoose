@@ -220,6 +220,12 @@ export const reviewRuns = pgTable(
     turnedAwayKind: text("turned_away_kind"),
     turnedAwayRequested: text("turned_away_requested"),
     /**
+     * Who the turned-away run's job came from (its `actor`: who commented a review command, say),
+     * so a requested review queued again is still theirs, and lifts the PR's caps only when they
+     * may. Null for every other run, and for runs from before it was kept.
+     */
+    turnedAwayActor: text("turned_away_actor"),
+    /**
      * When the reconciler queued a run for this turned-away run, once its author stored a
      * credential: one per turned-away run, so a job that was dropped (on a paused PR, say) isn't
      * queued again every reconcile.

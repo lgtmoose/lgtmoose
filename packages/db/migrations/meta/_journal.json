@@ -267,6 +267,13 @@
       "when": 1796418925477,
       "tag": "0038_out-of-review",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796432195456,
+      "tag": "0039_turned-away-actor",
+      "breakpoints": true
     }
   ]
 }

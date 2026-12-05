@@ -273,8 +273,11 @@ export async function noteCredentialsAdded(
       credentialsAddedNotice(notice.author, providers),
     );
     if (done === "edited") deps.log("credentials notice updated: reviewed on theirs", { runId });
-    // Said (or gone): later runs needn't look for it. A run turned away again posts it anew,
-    // which records it again.
+    // Not found (in shadow mode, nothing is on GitHub to edit): the record stays, so a later run
+    // looks again.
+    if (done === "none") return;
+    // Said: later runs needn't look for it. A run turned away again posts it anew, which
+    // records it again.
     await deps.store.putText(
       credentialsNoticeKey(`${target.owner}/${target.repo}`, target.number),
       JSON.stringify({ done: true }),

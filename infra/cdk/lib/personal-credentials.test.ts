@@ -39,6 +39,7 @@ interface State {
   Branches?: { StartAt: string; States: Record<string, State> }[];
   ItemSelector?: Record<string, unknown>;
   ItemProcessor?: { States: Record<string, State> };
+  MaxConcurrency?: number;
 }
 
 function synth(extra: Partial<DeployConfigInput> = {}) {
@@ -1138,6 +1139,25 @@ describe("a personal-only deployment whose verifier waits on the author (NIC-123
       access: { whenMissing: "block", whenLimited: "wait", bots: "skip" },
     });
   }, 120_000);
+
+  it("doesn't hold the Verify map to a shared verifier's credential with personal providers", () => {
+    const mixed = synth({
+      maxConcurrency: 6,
+      providers: [
+        { id: "claude", harness: "claude-code", auth: "oauth-token", concurrency: 2 },
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+      ],
+    });
+    // The shared Claude plan token allows 2 at once; a run on its author's chain isn't held to it.
+    expect(mixed.States.Verify?.MaxConcurrency).toBe(6);
+    // Without personal providers it is.
+    const shared = synth({
+      maxConcurrency: 6,
+      providers: [{ id: "claude", harness: "claude-code", auth: "oauth-token", concurrency: 2 }],
+    });
+    expect(shared.States.Verify?.MaxConcurrency).toBe(2);
+    expect(s.States.Verify?.MaxConcurrency).toBe(4);
+  }, 240_000);
 
   it("has a Verify map on the author's chain only, verifier first, deep tier", () => {
     expect(s.States.PlanVerification?.Next).toBe("Verify?");

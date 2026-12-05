@@ -100,9 +100,14 @@ describe("parseDeployConfig", () => {
       const text = readFileSync(new URL(path, import.meta.url), "utf8");
       expect(text).toContain('access: { whenLimited: "shared" }');
       expect(text).toContain("65 minutes");
-      // In this release a batch that waits that long goes to the shared providers; none fails.
+      // With the access gate a batch that waits that long ends unreviewed, waiting on the
+      // author, and never goes to the shared providers; none fails.
       expect(text).not.toMatch(/before (it|the batch) fails/);
-      expect(text).toMatch(/then (it|the batch) goes to the shared providers/);
+      expect(text).not.toMatch(/then (it|the batch) goes to the shared providers/);
+      expect(text).toMatch(
+        /then (it|the batch) ends unreviewed, waiting on the author's credentials/,
+      );
+      expect(text).toMatch(/never (goes to|uses) the shared providers/);
     }
   });
 

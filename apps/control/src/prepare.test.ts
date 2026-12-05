@@ -366,7 +366,8 @@ describe("the access gate in the prepare step", () => {
       );
       expect(h.clones.count).toBe(0);
     }
-    // A notice that says the PR was reviewed on their credentials stays as it is.
+    // A notice that said the PR was reviewed on their credentials says this instead: they have
+    // none stored now.
     const said = harness({
       lastReviewedSha: headSha,
       objects: new Map([[credentialsNoticeKey("acme/app", 12), JSON.stringify({ done: true })]]),
@@ -378,7 +379,10 @@ describe("the access gate in the prepare step", () => {
       settings(),
     );
     expect(said.turnedAway).toEqual(["credentials_reviewed_head"]);
-    expect(said.commentWrites).toEqual([]);
+    expect(said.commentWrites).toHaveLength(1);
+    expect([...said.comments.values()][0]?.body).toContain(
+      "**This commit was reviewed; a new review needs @dev's own credentials.**",
+    );
     // On a head not yet reviewed: the check run too.
     const fresh = harness({ lastReviewedSha: "c".repeat(40) });
     await prepare(
@@ -432,9 +436,16 @@ describe("the access gate in the prepare step", () => {
 
   it("keeps a turned-away run's job, so the review queued once they store one is the same", async () => {
     const full = harness();
-    await prepare(full.withSpend(), job({ requested: "full_review" }), EXECUTION, settings());
+    await prepare(
+      full.withSpend(),
+      job({ requested: "full_review", actor: "lead" }),
+      EXECUTION,
+      settings(),
+    );
     expect(full.turnedAway).toEqual(["credentials_required"]);
-    expect(full.turnedAwayJobs).toEqual([{ kind: "pr_updated", requested: "full_review" }]);
+    expect(full.turnedAwayJobs).toEqual([
+      { kind: "pr_updated", requested: "full_review", actor: "lead" },
+    ]);
     const push = harness();
     await prepare(push.withSpend(), job(), EXECUTION, settings());
     expect(push.turnedAwayJobs).toEqual([{ kind: "pr_updated" }]);
@@ -748,6 +759,21 @@ describe("the access gate in the prepare step", () => {
     await prepare(later.deps, job(), EXECUTION, settings());
     const manifest = JSON.parse(later.objects.get(runKeys(runId(1)).prepared) ?? "{}");
     expect(manifest.credentialsNotice).toEqual({ author: "dev" });
+    const reviewedOnTheirs = [
+      {
+        position: 0,
+        credential: { kind: "person" as const, userId: AUTHOR_ID },
+        outcome: "reviewed" as const,
+        reason: "",
+        at: new Date().toISOString(),
+      },
+    ];
+    // Where the comment isn't found (shadow mode, say): nothing said, so the record stays.
+    const missing = harness({ objects: new Map(h.objects) });
+    await noteCredentialsAdded(missing.deps, runId(2), manifest, reviewedOnTheirs);
+    expect(missing.objects.get(credentialsNoticeKey("acme/app", 12))).toBe(
+      JSON.stringify({ commentId: 100 }),
+    );
     // The post step: the first harness's PR has the notice.
     await noteCredentialsAdded(h.deps, runId(2), manifest, [
       {

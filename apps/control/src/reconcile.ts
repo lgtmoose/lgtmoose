@@ -183,6 +183,8 @@ export interface CredentialsWaitRow {
   /** The turned-away run's job kind and request, when kept: the review is queued as that job. */
   kind?: string;
   requested?: string;
+  /** Who the turned-away run's job came from, when kept: the review queued again is theirs. */
+  actor?: string;
 }
 
 /** The most authors whose credentials one reconcile looks up, across installations. */
@@ -384,7 +386,10 @@ async function reconcileRepo(
   waiting: CredentialsCandidate[],
 ): Promise<void> {
   const open = await github.openPulls(repo);
+  // No open PR: nothing to read, record or review.
+  if (open.length === 0) return;
   const pulls = open.filter((pull) => !pull.authorIsBot && !outOfReview(pull));
+  // Read for the PRs to review, and for the drafts and skip-labelled ones to record.
   const recorded =
     pulls.length > 0 || deps.store.markOutOfReview !== undefined
       ? await deps.store.pullRequests(repo)
@@ -731,21 +736,24 @@ async function queueCredentialsAdded(
   for (const [n, authorId] of order.entries()) {
     const pulls = byAuthor.get(authorId) ?? [];
     let stored: string[] = [];
+    let lookupFailed = false;
     if (n < MAX_CREDENTIAL_LOOKUPS) {
       try {
         stored = await credentials.lookup.stored(authorId, credentials.personalIds);
       } catch (error) {
+        lookupFailed = true;
         counts.errors += 1;
         deps.log("reconcile: author credentials not looked up", {
-          prNumbers: pulls.map(({ pull }) => pull.number),
+          pulls: pulls.map(({ context, pull }) => ({ repo: context.repo, prNumber: pull.number })),
           error: reason(error),
         });
       }
     }
     for (const { context, pull, wait, requested } of pulls) {
       if (stored.length === 0) {
-        // Only a review waiting is an unreviewed PR: replies alone aren't.
-        if (requested === undefined) counts.unreviewed += 1;
+        // Only a review waiting is an unreviewed PR: replies alone aren't. Nor is one whose
+        // author couldn't be looked up: it isn't known to wait.
+        if (requested === undefined && !lookupFailed) counts.unreviewed += 1;
         continue;
       }
       const { repo } = context;
@@ -764,7 +772,9 @@ async function queueCredentialsAdded(
               ? asTurnedAway(wait)
               : { kind: "pr_updated" as const, requested }),
             deliveryId,
-            actor: pull.author,
+            // The review is still whoever's job was turned away (who commented `review`, say), so
+            // it lifts the PR's caps only when they may.
+            actor: requested === undefined ? (wait.actor ?? pull.author) : pull.author,
           },
           { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
         );

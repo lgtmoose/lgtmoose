@@ -431,12 +431,13 @@ export interface RunStore {
    * (its trigger, the wait for CI or a spend cap), so it reviews nothing, and `reason` says why.
    * Everything that counts runs treats it as it does a superseded one. `job`, for a run turned
    * away for its author's credentials: its job's kind and request, so the run the reconciler
-   * queues once they store one is the same (`turned_away_kind`, `turned_away_requested`).
+   * queues once they store one is the same (`turned_away_kind`, `turned_away_requested`,
+   * `turned_away_actor`).
    */
   turnAwayRun(
     runId: string,
     reason: TurnedAwayReason,
-    job?: { kind?: string; requested?: string },
+    job?: { kind?: string; requested?: string; actor?: string },
   ): Promise<void>;
   /**
    * Records whether the run's post is in shadow mode (NIC-1141), which decides whether its

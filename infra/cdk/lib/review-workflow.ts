@@ -644,7 +644,12 @@ export class ReviewWorkflow extends Construct {
     } else {
       verifyBatches = new MapState(this, "Verify", {
         itemsPath: "$.verification.batches",
-        maxConcurrency: Math.min(props.maxConcurrency, verifyFirst?.credential?.limit ?? Infinity),
+        // The shared verifier's credential caps a shared run's verifier batches; with personal
+        // providers, a run on its author's chain isn't held to it (their leases cap it).
+        maxConcurrency:
+          props.personal === undefined
+            ? Math.min(props.maxConcurrency, verifyFirst?.credential?.limit ?? Infinity)
+            : props.maxConcurrency,
         itemSelector: {
           runId: JsonPath.stringAt("$.prepared.runId"),
           index: JsonPath.numberAt("$$.Map.Item.Value.index"),

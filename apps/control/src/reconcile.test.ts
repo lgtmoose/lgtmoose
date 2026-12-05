@@ -662,6 +662,19 @@ describe("PRs turned away for their author's credentials", () => {
     }
   });
 
+  it("queues a requested review as whoever asked, and a run for replies as the author", async () => {
+    const { deps, sent } = gated(
+      ["codex"],
+      new Map([[7, waiting({ kind: "pr_updated", requested: "review", actor: "lead" })]]),
+    );
+    await reconcile(deps);
+    expect(sent[0]?.job).toMatchObject({ requested: "review", actor: "lead" });
+    // A row from before the actor was kept: the author, as before.
+    const old = gated(["codex"], new Map([[7, waiting({ kind: "pr_updated" })]]));
+    await reconcile(old.deps);
+    expect(old.sent[0]?.job).toMatchObject({ actor: "dev" });
+  });
+
   it("records the turned-away run as queued, so a dropped job isn't queued every reconcile", async () => {
     const rows = new Map([[7, waiting({ kind: "pr_updated" })]]);
     const { deps, sent } = gated(["codex"], rows);
@@ -688,9 +701,11 @@ describe("PRs turned away for their author's credentials", () => {
   });
 
   it("counts a lookup that fails and queues nothing", async () => {
-    const { deps, sent } = gated("fails", new Map([[7, waiting()]]));
-    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 0, errors: 1 });
+    const { deps, sent, logs } = gated("fails", new Map([[7, waiting()]]));
+    // Not counted unreviewed: whether it still waits isn't known.
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 0, errors: 1, unreviewed: 0 });
     expect(sent).toEqual([]);
+    expect(logs).toContain("reconcile: author credentials not looked up");
   });
 
   it("looks up at most MAX_CREDENTIAL_LOOKUPS authors per reconcile", async () => {
@@ -755,6 +770,18 @@ describe("PRs turned away for their author's credentials", () => {
 });
 
 describe("PRs out of review", () => {
+  it("reads no records for a repository with no open PR", async () => {
+    const context = setup({ pulls: [] });
+    let reads = 0;
+    context.deps.store.pullRequests = async () => {
+      reads += 1;
+      return new Map();
+    };
+    context.deps.store.markOutOfReview = async () => undefined;
+    await reconcile(context.deps);
+    expect(reads).toBe(0);
+  });
+
   it("records a draft or skip-labelled PR as out of review, and back, only when it changed", async () => {
     const pulls = [
       pull({ number: 1, draft: true }),

@@ -1,6 +1,7 @@
 import type { DeleteObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import type { SSMClient } from "@aws-sdk/client-ssm";
 import { describe, expect, it, vi } from "vitest";
-import { s3ArtifactStore } from "./aws.js";
+import { dashboardOrigin, s3ArtifactStore } from "./aws.js";
 
 const named = (name: string) => Object.assign(new Error(name), { name });
 
@@ -56,5 +57,26 @@ describe("s3ArtifactStore conditional writes", () => {
     });
     await s3.store.deleteIfMatch("k", '"e1"');
     await expect(s3.store.deleteIfMatch("k", '"e1"')).rejects.toThrow("AccessDenied");
+  });
+});
+
+describe("dashboardOrigin", () => {
+  it("gives up a read that takes too long, and reads again next time", async () => {
+    let calls = 0;
+    const ssm = {
+      send: (_command: unknown, options?: { abortSignal?: AbortSignal }) => {
+        calls += 1;
+        if (calls > 1)
+          return Promise.resolve({ Parameter: { Value: " https://dash.example.com " } });
+        // Never answers; only the timeout ends it.
+        return new Promise((_resolve, reject) => {
+          options?.abortSignal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      },
+    } as unknown as Pick<SSMClient, "send">;
+    const read = dashboardOrigin("/lgtmoose/dashboard/origin", ssm, 20);
+    await expect(read()).rejects.toThrow("aborted");
+    expect(await read()).toBe("https://dash.example.com");
+    expect(calls).toBe(2);
   });
 });
