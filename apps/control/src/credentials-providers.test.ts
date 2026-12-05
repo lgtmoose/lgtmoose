@@ -20,6 +20,7 @@ import {
   releasePersonLease,
   sealWithFreshKey,
   skipPerson,
+  takeSlot,
   type BrokerDeps,
   type CredentialSecrets,
 } from "./credentials.js";
@@ -293,6 +294,38 @@ describe("a person's credential per personal provider", () => {
       credential: { kind: "person", userId: USER, providerId: "codex" },
       outcome: "reviewed",
     });
+  });
+
+  it("counts every lease held up to the reach against the limit, in any slot", async () => {
+    const s = setup({});
+    const keyOf = (slot: number) => `slots/${slot}`;
+    const held = (holder: string) =>
+      JSON.stringify({
+        holder,
+        runId: RUN,
+        index: 9,
+        executionArn: EXEC,
+        versionId: "v1",
+        takenAt: 0,
+        expiresAt: 3_000_000,
+      });
+    const lease = {
+      holder: "holder-new-00000000",
+      runId: RUN,
+      index: 0,
+      executionArn: EXEC,
+      versionId: "v1",
+      takenAt: 2_000_000,
+      expiresAt: 2_060_000,
+    };
+    // Two of three slots held, one of them within the limit of two: no third.
+    s.objects.set(keyOf(0), { text: held("holder-a-0000000000"), etag: '"a"' });
+    s.objects.set(keyOf(2), { text: held("holder-b-0000000000"), etag: '"b"' });
+    expect(await takeSlot(s.deps, keyOf, 2, lease, undefined, 3)).toBeUndefined();
+    expect(s.objects.has(keyOf(1))).toBe(false);
+    // One held: a slot within the limit.
+    s.objects.delete(keyOf(0));
+    expect(await takeSlot(s.deps, keyOf, 2, lease, undefined, 3)).toMatchObject({ slot: 0 });
   });
 
   it("counts leases taken under an API key against a ChatGPT sign-in's one slot", async () => {

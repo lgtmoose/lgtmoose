@@ -503,9 +503,10 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
  * no longer running. Free slots are tried first, one conditional write each, from a random one;
  * then each held slot is read and taken over with a conditional write when its holder is done.
  * `afterTakeOver` can rewrite a slot just taken over, returning its new ETag, or undefined to
- * give it up and try the next. Undefined when every slot is busy.
+ * give it up and try the next. Undefined when every slot is busy, or when leases held in slots
+ * up to `reach` already make up `limit`.
  */
-async function takeSlot(
+export async function takeSlot(
   deps: BrokerDeps,
   keyOf: (slot: number) => string,
   limit: number,
@@ -526,13 +527,16 @@ async function takeSlot(
     (held.runId === lease.runId && held.index === lease.index) ||
     !(await deps.executionRunning(held.executionArn));
   // Slots past the limit up to `reach` were taken under a method with more of them (a person who
-  // switched from an API key to a ChatGPT sign-in): one still held counts against the limit.
-  let beyond = 0;
-  for (let slot = limit; slot < reach; slot += 1) {
-    const current = await deps.store.getTagged(keyOf(slot));
-    if (current !== undefined && !(await done(parseLease(current.text)))) beyond += 1;
+  // switched from an API key to a ChatGPT sign-in): every lease still held, in any slot up to
+  // `reach`, counts against the limit.
+  if (reach > limit) {
+    let held = 0;
+    for (let slot = 0; slot < reach; slot += 1) {
+      const current = await deps.store.getTagged(keyOf(slot));
+      if (current !== undefined && !(await done(parseLease(current.text)))) held += 1;
+    }
+    if (held >= limit) return undefined;
   }
-  if (beyond >= limit) return undefined;
   const first = Math.floor(deps.random() * limit) % limit;
   const slots = Array.from({ length: limit }, (_, i) => (first + i) % limit);
   const busy: number[] = [];
