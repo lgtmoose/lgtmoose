@@ -22,14 +22,14 @@ import { MAX_JUDGE_ATTEMPTS, type PendingReply, type ReplyStore } from "./replie
 export const MAX_REPLY_BODY = 4000;
 
 /**
- * The run statuses of a run that has ended: what it took is free for another run to take
- * (NIC-1210). A stopped or crashed run is superseded or failed, so it frees its own.
+ * The run statuses of a run that will write nothing more (NIC-1210): what it took is free for
+ * another run to take. A stopped run is superseded, and one whose retries ran out is failed. Not
+ * `succeeded` or `covered`: post can record those and then be retried, still answering. A post
+ * that ends frees what it left unanswered itself (`release`).
  */
 const ENDED: (typeof reviewRuns.status.enumValues)[number][] = [
-  "succeeded",
   "failed",
   "superseded",
-  "covered",
   "turned_away",
 ];
 
@@ -100,6 +100,112 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
     and(ne(table.claimedBy, runId), not(ended(table, at)));
   /** `a`'s row came after `b`'s: by when it was made, then by ID, so a tie still orders. */
   const after = (a: Row, b: Row) => sql`(${a.createdAt}, ${a.id}) > (${b.createdAt}, ${b.id})`;
+  /** `take`'s claim, in its transaction once it holds the PR's lock. */
+  const claim = async (
+    tx: Db,
+    { pullRequestId, runId }: { pullRequestId: string; runId: string },
+    limit: number,
+    what: "reply" | "explain",
+  ): Promise<PendingReply[]> => {
+    const at = now();
+
+    const newer = alias(pendingReplies, "newer");
+    const others = alias(pendingReplies, "others");
+    // Each finding's latest pending one, the oldest of those first: the earlier ones on a
+    // finding are answered by answering it. None on a finding with one another run holds:
+    // that run's judge is answering it, and this one waits until that run ends.
+    const latest = tx
+      .select({ id: pendingReplies.id })
+      .from(pendingReplies)
+      .where(
+        and(
+          eq(pendingReplies.pullRequestId, pullRequestId),
+          eq(pendingReplies.status, "pending"),
+          ofKind(pendingReplies.kind, what),
+          claimable(pendingReplies, runId, at),
+          notExists(
+            db
+              .select({ id: newer.id })
+              .from(newer)
+              .where(
+                and(
+                  eq(newer.findingId, pendingReplies.findingId),
+                  eq(newer.status, "pending"),
+                  ofKind(newer.kind, what),
+                  after(newer, pendingReplies),
+                ),
+              ),
+          ),
+          notExists(
+            db
+              .select({ id: others.id })
+              .from(others)
+              .where(
+                and(
+                  eq(others.findingId, pendingReplies.findingId),
+                  eq(others.status, "pending"),
+                  ofKind(others.kind, what),
+                  heldElsewhere(others, runId, at),
+                ),
+              ),
+          ),
+        ),
+      )
+      .orderBy(asc(pendingReplies.createdAt), asc(pendingReplies.id))
+      .limit(limit);
+    // One update claims them. A run taking them at the same time waits on the rows, then
+    // finds them claimed by a run that hasn't ended, and leaves them.
+    const rows = await tx
+      .update(pendingReplies)
+      .set({ claimedBy: runId, updatedAt: at })
+      .where(
+        and(
+          inArray(pendingReplies.id, latest),
+          eq(pendingReplies.status, "pending"),
+          claimable(pendingReplies, runId, at),
+        ),
+      )
+      .returning();
+    if (rows.length === 0) return [];
+    rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1));
+    // The older ones on the findings it took, but those another run still holds.
+    const taken = alias(pendingReplies, "taken");
+    await tx
+      .update(pendingReplies)
+      .set({ status: "skipped", updatedAt: at })
+      .where(
+        and(
+          eq(pendingReplies.pullRequestId, pullRequestId),
+          eq(pendingReplies.status, "pending"),
+          ofKind(pendingReplies.kind, what),
+          claimable(pendingReplies, runId, at),
+          exists(
+            db
+              .select({ id: taken.id })
+              .from(taken)
+              .where(
+                and(
+                  inArray(
+                    taken.id,
+                    rows.map((row) => row.id),
+                  ),
+                  eq(taken.findingId, pendingReplies.findingId),
+                  after(taken, pendingReplies),
+                ),
+              ),
+          ),
+        ),
+      );
+    return rows.map((row): PendingReply => ({
+      id: row.id,
+      findingId: row.findingId,
+      commentId: row.githubCommentId,
+      author: row.author,
+      body: row.body,
+      attempts: row.attempts,
+      ...(row.kind === "reply" ? {} : { kind: row.kind }),
+    }));
+  };
   return {
     async add({ repo, prNumber, findingId, commentId, author, body, kind = "reply" }) {
       const [pull] = await db
@@ -131,103 +237,14 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
     },
     async take({ pullRequestId, runId }, limit, what = "reply") {
       if (limit <= 0) return [];
-      const at = now();
-      const newer = alias(pendingReplies, "newer");
-      const others = alias(pendingReplies, "others");
-      // Each finding's latest pending one, the oldest of those first: the earlier ones on a
-      // finding are answered by answering it. None on a finding with one another run holds:
-      // that run's judge is answering it, and this one waits until that run ends.
-      const latest = db
-        .select({ id: pendingReplies.id })
-        .from(pendingReplies)
-        .where(
-          and(
-            eq(pendingReplies.pullRequestId, pullRequestId),
-            eq(pendingReplies.status, "pending"),
-            ofKind(pendingReplies.kind, what),
-            claimable(pendingReplies, runId, at),
-            notExists(
-              db
-                .select({ id: newer.id })
-                .from(newer)
-                .where(
-                  and(
-                    eq(newer.findingId, pendingReplies.findingId),
-                    eq(newer.status, "pending"),
-                    ofKind(newer.kind, what),
-                    after(newer, pendingReplies),
-                  ),
-                ),
-            ),
-            notExists(
-              db
-                .select({ id: others.id })
-                .from(others)
-                .where(
-                  and(
-                    eq(others.findingId, pendingReplies.findingId),
-                    eq(others.status, "pending"),
-                    ofKind(others.kind, what),
-                    heldElsewhere(others, runId, at),
-                  ),
-                ),
-            ),
-          ),
-        )
-        .orderBy(asc(pendingReplies.createdAt), asc(pendingReplies.id))
-        .limit(limit);
-      // One update claims them. A run taking them at the same time waits on the rows, then
-      // finds them claimed by a run that hasn't ended, and leaves them.
-      const rows = await db
-        .update(pendingReplies)
-        .set({ claimedBy: runId, updatedAt: at })
-        .where(
-          and(
-            inArray(pendingReplies.id, latest),
-            eq(pendingReplies.status, "pending"),
-            claimable(pendingReplies, runId, at),
-          ),
-        )
-        .returning();
-      if (rows.length === 0) return [];
-      rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1));
-      // The older ones on the findings it took, but those another run still holds.
-      const taken = alias(pendingReplies, "taken");
-      await db
-        .update(pendingReplies)
-        .set({ status: "skipped", updatedAt: at })
-        .where(
-          and(
-            eq(pendingReplies.pullRequestId, pullRequestId),
-            eq(pendingReplies.status, "pending"),
-            ofKind(pendingReplies.kind, what),
-            claimable(pendingReplies, runId, at),
-            exists(
-              db
-                .select({ id: taken.id })
-                .from(taken)
-                .where(
-                  and(
-                    inArray(
-                      taken.id,
-                      rows.map((row) => row.id),
-                    ),
-                    eq(taken.findingId, pendingReplies.findingId),
-                    after(taken, pendingReplies),
-                  ),
-                ),
-            ),
-          ),
+      // One take of a PR at a time: the next one sees what this one claimed, so it can't take
+      // a newer reply on a finding this one took (its snapshot would miss the claim).
+      return db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`lgtmoose:replies:${pullRequestId}`}, 0))`,
         );
-      return rows.map((row): PendingReply => ({
-        id: row.id,
-        findingId: row.findingId,
-        commentId: row.githubCommentId,
-        author: row.author,
-        body: row.body,
-        attempts: row.attempts,
-        ...(row.kind === "reply" ? {} : { kind: row.kind }),
-      }));
+        return claim(tx, { pullRequestId, runId }, limit, what);
+      });
     },
     async held({ pullRequestId, runId }) {
       const rows = await db
@@ -258,7 +275,13 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
       return new Set(rows.map((row) => row.commentId));
     },
     finish,
-    async failed(ids) {
+    async release(runId) {
+      await db
+        .update(pendingReplies)
+        .set({ claimedBy: null, updatedAt: now() })
+        .where(and(eq(pendingReplies.claimedBy, runId), eq(pendingReplies.status, "pending")));
+    },
+    async failed(ids, runId) {
       if (ids.length === 0) return;
       await db
         .update(pendingReplies)
@@ -267,7 +290,13 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
           status: sql`case when ${pendingReplies.attempts} + 1 >= ${MAX_JUDGE_ATTEMPTS} then 'skipped'::pending_reply_status else ${pendingReplies.status} end`,
           updatedAt: now(),
         })
-        .where(and(inArray(pendingReplies.id, [...ids]), eq(pendingReplies.status, "pending")));
+        .where(
+          and(
+            inArray(pendingReplies.id, [...ids]),
+            eq(pendingReplies.status, "pending"),
+            runId === undefined ? undefined : eq(pendingReplies.claimedBy, runId),
+          ),
+        );
     },
   };
 }

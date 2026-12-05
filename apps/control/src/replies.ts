@@ -122,10 +122,11 @@ export interface ReplyStore {
   }): Promise<boolean>;
   /**
    * Claims the PR's pending replies to judge (with `explain`: its pending `explain`s, of either
-   * kind) for the run `runId` (NIC-1210), oldest first, at most `limit`, and returns them. One
-   * update claims those unclaimed, claimed by a run that has ended, or claimed by this run (so a
-   * retried prepare gets its own back): two runs never both take one. Only each finding's latest
-   * counts: older ones on the same finding are marked skipped here.
+   * kind) for the run `runId` (NIC-1210), oldest first, at most `limit`, and returns them. It
+   * claims those unclaimed, claimed by a run that has ended, or claimed by this run (so a retried
+   * prepare gets its own back), and none on a finding another run holds one on. Takes of one PR
+   * run one at a time: two runs never both take one, nor answer one finding at once. Only each
+   * finding's latest counts: older ones on the same finding are marked skipped here.
    */
   take(
     pull: { pullRequestId: string; runId: string },
@@ -144,12 +145,20 @@ export interface ReplyStore {
   finish(ids: readonly string[], status: "judged" | "skipped", runId?: string): Promise<void>;
   /**
    * Of the replies and explains with these comment IDs, those still pending and held by `runId`
-   * (NIC-1210): what the run may still answer on GitHub. One another run took since (after this
-   * run was taken for ended while its post was still retrying, say) is that run's to answer.
+   * (NIC-1210): what the run may still act on. One another run took since (this run was stopped
+   * while its post still ran, or its claim lapsed) is that run's to answer.
    */
   stillHeld?(runId: string, commentIds: readonly number[]): Promise<Set<number>>;
-  /** Counts a failed judging; a reply past `MAX_JUDGE_ATTEMPTS` is skipped. */
-  failed(ids: readonly string[]): Promise<void>;
+  /**
+   * Counts a failed judging; a reply past `MAX_JUDGE_ATTEMPTS` is skipped. With `runId`, only
+   * those that run still holds, as for `finish`.
+   */
+  failed(ids: readonly string[], runId?: string): Promise<void>;
+  /**
+   * Frees what `runId` took and left unanswered, for another run to take (NIC-1210). Called once
+   * the run's post has ended: until then its retries may still answer them.
+   */
+  release?(runId: string): Promise<void>;
 }
 
 /** Our finding a reply is about, as the policy reads it. */

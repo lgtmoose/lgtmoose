@@ -214,7 +214,7 @@ describe("drizzleReplyStore", () => {
     expect((await replies.take(other, 10)).map((reply) => reply.commentId)).toEqual([781]);
   });
 
-  it("answers and marks only what the run still holds (NIC-1210)", async () => {
+  it("keeps a run's claims through its post's retries, and frees the rest when it ends (NIC-1210)", async () => {
     const prId = await pull(80);
     const a = await finding(prId, 8001);
     const b = await finding(prId, 8002);
@@ -224,27 +224,35 @@ describe("drizzleReplyStore", () => {
     const first = await runOf(prId);
     const taken = await replies.take(first, 10);
     expect(await replies.stillHeld?.(first.runId, [801, 802])).toEqual(new Set([801, 802]));
-    // Taken for ended while its post still retries: another run takes them.
-    await db.update(reviewRuns).set({ status: "covered" }).where(eq(reviewRuns.id, first.runId));
+    // Post recorded it succeeded, then failed and is retried: it still holds what it took.
+    await db.update(reviewRuns).set({ status: "succeeded" }).where(eq(reviewRuns.id, first.runId));
     const second = await runOf(prId);
-    expect(await replies.take(second, 1)).toHaveLength(1);
-    expect(await replies.stillHeld?.(first.runId, [801, 802])).toEqual(new Set([802]));
-    // The first run's finish marks only the one it still holds.
-    await replies.finish(
-      taken.map((reply) => reply.id),
-      "judged",
-      first.runId,
-    );
+    expect(await replies.take(second, 10)).toEqual([]);
+    expect((await replies.held?.(second))?.sort()).toEqual([a, b].sort());
+    // The retry answers 802 and fails to judge 801, marking with the run; then its post ends.
+    const [on801, on802] = taken;
+    await replies.finish([on802?.id ?? ""], "judged", first.runId);
+    await replies.failed([on801?.id ?? ""], first.runId);
+    await replies.release?.(first.runId);
+    // What it left unanswered is free again; what it answered stays answered.
+    const again = await replies.take(second, 10);
+    expect(again.map((reply) => [reply.commentId, reply.attempts])).toEqual([[801, 1]]);
+    // Its late writes now change nothing another run holds.
+    await replies.finish([on801?.id ?? ""], "judged", first.runId);
+    await replies.failed([on801?.id ?? ""], first.runId);
+    expect(await replies.stillHeld?.(first.runId, [801, 802])).toEqual(new Set());
     const rows = await db
-      .select({ commentId: pendingReplies.githubCommentId, status: pendingReplies.status })
+      .select({
+        commentId: pendingReplies.githubCommentId,
+        status: pendingReplies.status,
+        attempts: pendingReplies.attempts,
+      })
       .from(pendingReplies)
       .where(eq(pendingReplies.pullRequestId, prId));
-    expect(new Map(rows.map((row) => [row.commentId, row.status]))).toEqual(
-      new Map([
-        [801, "pending"],
-        [802, "judged"],
-      ]),
-    );
+    expect(rows.sort((x, y) => x.commentId - y.commentId)).toEqual([
+      { commentId: 801, status: "pending", attempts: 1 },
+      { commentId: 802, status: "judged", attempts: 0 },
+    ]);
   });
 
   it("orders replies made at the same moment by ID (NIC-1210)", async () => {

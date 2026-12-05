@@ -2915,6 +2915,41 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(r.marked).toMatchObject({ judged: ["r1"] });
     });
 
+    it("drops the verdict on a reply another run took since, and frees what it left (NIC-1210)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      const asked: string[] = [];
+      const released: string[] = [];
+      const replies = h.deps.replies;
+      if (replies === undefined) throw new Error("no reply store");
+      // This run was stopped while its post ran, and another run took the reply.
+      replies.stillHeld = async (runId) => {
+        asked.push(runId);
+        return new Set();
+      };
+      replies.release = async (runId) => {
+        released.push(runId);
+      };
+      headSha = await commit(
+        {
+          "src/total.ts": HEAD_TOTAL.replace("sum += items[i].price;", "sum += items[i].price!;"),
+        },
+        "fix",
+      );
+      const { prepared } = await judgedRun(h, 2, { kind: "fixed", fixed_at_head: true });
+      expect(asked).toEqual([prepared.runId]);
+      // Not closed, no thread resolved, no reply, nothing marked: the other run acts on it.
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      expect(r.writes).toEqual([]);
+      expect(r.marked.judged ?? []).toEqual([]);
+      // Its post ended: what it left unanswered is free again.
+      expect(released).toEqual([prepared.runId]);
+    });
+
     /** Our inline comment on the loop finding, as GitHub lists it among the PR's comments. */
     const ourComment = (): PullComment => ({
       id: 1000,

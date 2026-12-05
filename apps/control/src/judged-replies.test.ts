@@ -226,51 +226,30 @@ describe("writeReplies", () => {
     expect(marked).toEqual({ judged: ["r1"], skipped: ["r3"], failed: ["r2"] });
   });
 
-  it("answers only the replies the run still holds, and marks only those (NIC-1210)", async () => {
-    const calls: string[] = [];
-    const finished: { ids: readonly string[]; runId: string | undefined }[] = [];
-    const asked: { runId: string; commentIds: readonly number[] }[] = [];
+  it("marks the replies with the run, so the store leaves those another run holds (NIC-1210)", async () => {
+    const marked: { what: string; ids: readonly string[]; runId: string | undefined }[] = [];
     await writeReplies(
+      { version: 1, judged: ["r1"], failed: ["r2"], skipped: ["r3"], closed: 0, writes: [] },
       {
-        version: 1,
-        judged: ["r1", "r2"],
-        failed: [],
-        skipped: [],
-        closed: 0,
-        writes: [
-          { findingId: "f1", threadRootId: 100, reply: "Ours.", commentId: 501, author: "dev" },
-          // Another run took this reply after this run's judge read it.
-          { findingId: "f2", threadRootId: 200, reply: "Theirs.", commentId: 502, author: "dev" },
-        ],
-      },
-      {
-        reply: async (root) => {
-          calls.push(`reply ${root}`);
-        },
+        reply: async () => {},
         resolveThread: async () => {},
-        recordReply: async (id) => {
-          calls.push(`record ${id}`);
-        },
+        recordReply: async () => {},
         replies: {
-          finish: async (ids, _status, runId) => {
-            finished.push({ ids, runId });
+          finish: async (ids, status, runId) => {
+            marked.push({ what: status, ids, runId });
           },
-          failed: async () => {},
-          stillHeld: async (runId, commentIds) => {
-            asked.push({ runId, commentIds });
-            return new Set([501]);
+          failed: async (ids, runId) => {
+            marked.push({ what: "failed", ids, runId });
           },
         },
         runId: "run-1",
         log: () => {},
       },
     );
-    expect(asked).toEqual([{ runId: "run-1", commentIds: [501, 502] }]);
-    expect(calls).toEqual(["reply 100", "record f1"]);
-    // Marked with the run, so the store leaves the one another run holds.
-    expect(finished).toEqual([
-      { ids: ["r1", "r2"], runId: "run-1" },
-      { ids: [], runId: "run-1" },
+    expect(marked).toEqual([
+      { what: "judged", ids: ["r1"], runId: "run-1" },
+      { what: "skipped", ids: ["r3"], runId: "run-1" },
+      { what: "failed", ids: ["r2"], runId: "run-1" },
     ]);
   });
 });

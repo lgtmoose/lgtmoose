@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { findings, pendingReplies, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER, runMigrations } from "@lgtmoose/db/migrate";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleReplyStore } from "./replies-aws.js";
+import type { PendingReply } from "./replies.js";
 
 /**
  * Two runs taking a PR's replies at once (NIC-1210) on real Postgres, with a connection each,
@@ -122,28 +123,76 @@ describe.skipIf(adminUrl === undefined)("taking replies on real Postgres", () =>
     expect(new Set(ids).size).toBe(40);
   });
 
+  it("never lets a take beside another claim a newer reply on a finding that one took", async () => {
+    // C takes R0 on a finding; R2 arrives on it while C's take is still open; B takes.
+    const { pullRequestId, runs } = await seed(3, 1);
+    const [c, b] = runs;
+    if (c === undefined || b === undefined) throw new Error("no runs");
+    const db = drizzle({ client: pool });
+    const [r0] = await db
+      .select({ findingId: pendingReplies.findingId })
+      .from(pendingReplies)
+      .where(
+        and(eq(pendingReplies.pullRequestId, pullRequestId), eq(pendingReplies.kind, "reply")),
+      );
+    if (r0 === undefined) throw new Error("no reply");
+    const pausing = new PausingPool({ connectionString: url(), max: 2 });
+    pausing.on("error", onError);
+    let theirs: Promise<PendingReply[]> | undefined;
+    pausing.hook = async () => {
+      await drizzleReplyStore(db).add({
+        repo: "acme/shop",
+        prNumber: 3,
+        findingId: r0.findingId,
+        commentId: 3999,
+        author: "dev",
+        body: "and again",
+      });
+      theirs = drizzleReplyStore(db).take({ pullRequestId, runId: b }, 100);
+      await waitForLock(pool);
+    };
+    try {
+      const mine = await drizzleReplyStore(drizzle({ client: pausing })).take(
+        { pullRequestId, runId: c },
+        100,
+      );
+      expect(mine.map((reply) => reply.commentId)).toEqual([3000]);
+      // B waited for C's take, saw its claim, and left the finding to C.
+      expect(await theirs).toEqual([]);
+    } finally {
+      await pausing.end();
+    }
+    const [r2] = await db
+      .select({ claimedBy: pendingReplies.claimedBy, status: pendingReplies.status })
+      .from(pendingReplies)
+      .where(eq(pendingReplies.githubCommentId, 3999));
+    expect(r2).toEqual({ claimedBy: null, status: "pending" });
+  });
+
   it("leaves rows a run is claiming in an open transaction to it", async () => {
     const { pullRequestId, runs } = await seed(2, 3);
     const [first, second] = runs;
     if (first === undefined || second === undefined) throw new Error("no runs");
-    const holding = await pool.connect();
-    try {
-      await holding.query("begin");
-      const mine = await drizzleReplyStore(drizzle({ client: holding })).take(
-        { pullRequestId, runId: first },
-        100,
-      );
-      expect(mine).toHaveLength(3);
-      // The second run's take waits on the rows the first holds, then finds them claimed.
-      const theirs = drizzleReplyStore(drizzle({ client: pool })).take(
+    const pausing = new PausingPool({ connectionString: url(), max: 2 });
+    pausing.on("error", onError);
+    let theirs: Promise<PendingReply[]> | undefined;
+    // The second run's take starts while the first's is open: it waits, then finds them claimed.
+    pausing.hook = async () => {
+      theirs = drizzleReplyStore(drizzle({ client: pool })).take(
         { pullRequestId, runId: second },
         100,
       );
       await waitForLock(pool);
-      await holding.query("commit");
+    };
+    try {
+      const mine = await drizzleReplyStore(drizzle({ client: pausing })).take(
+        { pullRequestId, runId: first },
+        100,
+      );
+      expect(mine).toHaveLength(3);
       expect(await theirs).toEqual([]);
     } finally {
-      holding.release();
+      await pausing.end();
     }
     const db = drizzle({ client: pool });
     const rows = await db
@@ -154,6 +203,42 @@ describe.skipIf(adminUrl === undefined)("taking replies on real Postgres", () =>
     expect(rows.filter((row) => row.claimedBy === second)).toHaveLength(0);
   });
 });
+
+/**
+ * A pool whose connections run `hook` once, right after the claim's update (before its
+ * transaction commits): a way to act while a take is under way.
+ */
+class PausingPool extends pg.Pool {
+  hook: (() => Promise<void>) | undefined;
+
+  override async connect(): Promise<pg.PoolClient>;
+  override connect(
+    callback: (
+      err: Error | undefined,
+      client: pg.PoolClient | undefined,
+      done: (release?: unknown) => void,
+    ) => void,
+  ): void;
+  override async connect(...args: unknown[]): Promise<pg.PoolClient> {
+    if (args.length > 0) throw new Error("callbacks aren't used here");
+    const client = await super.connect();
+    const query = client.query.bind(client) as (...params: unknown[]) => Promise<unknown>;
+    (client as { query: (...params: unknown[]) => Promise<unknown> }).query = async (
+      ...params: unknown[]
+    ) => {
+      const result = await query(...params);
+      const first = params[0];
+      const text = typeof first === "string" ? first : (first as { text?: string }).text;
+      const hook = this.hook;
+      if (hook !== undefined && text?.startsWith('update "pending_replies" set "claimed_by"')) {
+        this.hook = undefined;
+        await hook();
+      }
+      return result;
+    };
+    return client;
+  }
+}
 
 /** Until a query in the database waits on a lock, so the test knows the take is blocked. */
 async function waitForLock(pool: pg.Pool): Promise<void> {
