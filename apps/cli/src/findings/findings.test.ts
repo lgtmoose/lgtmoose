@@ -224,11 +224,18 @@ describe("lgtmoose findings --gate (NIC-1244)", () => {
     }
   });
 
-  it("exits 1 for an incomplete review or one in shadow mode, even an approval", async () => {
+  it("exits 2 for an incomplete review that counted findings to fix, else 1", async () => {
     const incomplete = { ...LIVE, decision: "comment", blocking: 1, holds: ["incomplete"] };
-    const cut = await gate({ findings: [], decision: incomplete, headSha: HEAD });
+    const held = await gate({ findings: [], decision: incomplete, headSha: HEAD });
+    expect(held.exitCode).toBe(2);
+    expect(held.stderr).toBe("Gate 2: 1 blocking and 2 should-fix findings hold it at abc1234.\n");
+    const clean = { ...incomplete, blocking: 0, shouldFix: 0 };
+    const cut = await gate({ findings: [], decision: clean, headSha: HEAD });
     expect(cut.exitCode).toBe(1);
     expect(cut.stderr).toBe("Gate 1: the latest review didn't finish.\n");
+  });
+
+  it("exits 1 in shadow mode, even an approval", async () => {
     const shadow = await gate({
       findings: [],
       decision: { ...APPROVED, shadow: true },

@@ -96,9 +96,6 @@ function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSessio
           }
         : "none";
     },
-    async prHead() {
-      return undefined;
-    },
     async recentRuns(repos, limit, number) {
       runsCalls.push({ limit, number });
       return repos.map((repo) => ({

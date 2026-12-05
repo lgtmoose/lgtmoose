@@ -1,12 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import {
-  findingEvents,
-  findings,
-  pullRequestDispatches,
-  pullRequests,
-  reviewRuns,
-} from "@lgtmoose/db";
+import { findingEvents, findings, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { eq, sql } from "drizzle-orm";
@@ -88,6 +82,9 @@ function freshRepo() {
     tags: {} as Record<string, string | undefined>,
     /** A status GitHub answers the config read with, when it refuses it. */
     configRefused: undefined as number | undefined,
+    /** The PR's head on GitHub now (NIC-1244), and a status GitHub refuses reading it with. */
+    head: "c".repeat(40),
+    headRefused: undefined as number | undefined,
     reads: [] as string[],
   };
 }
@@ -139,6 +136,13 @@ const github: DashboardGitHub = {
   async pullBase(token, repo, number) {
     repoState.reads.push(`pull:${token}:${repo}#${number}`);
     return { baseRef: repoState.baseRef, defaultBranch: repoState.defaultBranch };
+  },
+  async pullHead(token, repo, number) {
+    repoState.reads.push(`head:${token}:${repo}#${number}`);
+    if (repoState.headRefused !== undefined) {
+      throw new DashboardGitHubError("reading a pull request", repoState.headRefused);
+    }
+    return repoState.head;
   },
   async branchTip(token, _repo, branch) {
     repoState.reads.push(`tip:${token}:${branch}`);
@@ -301,36 +305,49 @@ describe("a PR's decision and runs with a token (NIC-1145)", () => {
     });
   });
 
-  it("gives the PR's head as LGTMoose last saw it, the dispatcher's newest event's first (NIC-1244)", async () => {
-    await db.delete(pullRequestDispatches);
+  it("gives the PR's head on GitHub now, read with the person's token (NIC-1244)", async () => {
     await decidedRun("arn:h:1", "c".repeat(40), { outcome: "approve", blocking: 0 }, NOW);
     const ask = async () =>
       JSON.parse((await get("/api/findings", READER, { repo: "acme/api", pr: "232" })).body) as {
         headSha?: string;
         decision: { headSha: string };
       };
-    // No event recorded: the head its newest run started on, the decision's own.
     expect(await ask()).toMatchObject({
       headSha: "c".repeat(40),
       decision: { headSha: "c".repeat(40) },
     });
+    expect(repoState.reads).toContain(`head:${READER}:acme/api#232`);
 
-    // A push the dispatcher acted on, not reviewed yet: the decision is at an older commit.
-    await db.insert(pullRequestDispatches).values({
-      repo: "acme/api",
-      number: 232,
-      lastEventAt: NOW,
-      lastEventHead: "e".repeat(40),
-    });
+    // Pushed, and no webhook has reached LGTMoose yet: GitHub's head, not the one it recorded.
+    repoState.head = "e".repeat(40);
     expect(await ask()).toMatchObject({
       headSha: "e".repeat(40),
       decision: { headSha: "c".repeat(40) },
     });
 
-    // A PR with nothing recorded has no head to give.
-    await db.delete(pullRequestDispatches);
-    const none = await get("/api/findings", READER, { repo: "acme/api", pr: "999" });
-    expect(JSON.parse(none.body)).not.toHaveProperty("headSha");
+    // GitHub can't give it: left out, and the findings still listed.
+    for (const status of [0, 404, 502]) {
+      repoState.headRefused = status;
+      const refused = await get("/api/findings", READER, { repo: "acme/api", pr: "232" });
+      expect(refused.status).toBe(200);
+      expect(JSON.parse(refused.body)).not.toHaveProperty("headSha");
+      expect(JSON.parse(refused.body)).toHaveProperty("decision");
+    }
+  });
+
+  it("gives no head when the GitHub port can't read one (NIC-1244)", async () => {
+    await decidedRun("arn:h:2", "c".repeat(40), { outcome: "approve", blocking: 0 }, NOW);
+    const withoutHead: DashboardGitHub = { ...github };
+    delete withoutHead.pullHead;
+    const reply = await handleDashboardRequest(
+      { ...deps, github: withoutHead },
+      request(
+        "GET",
+        "/api/findings",
+        withToken(READER, { query: { repo: "acme/api", pr: "232" } }),
+      ),
+    );
+    expect(JSON.parse(reply.body)).not.toHaveProperty("headSha");
   });
 
   it("lists the PR's runs, newest first, each with what it decided", async () => {

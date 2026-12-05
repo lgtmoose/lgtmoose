@@ -10,6 +10,7 @@ import {
   agentFindingsMarkdown,
   agentRunSchema,
   blockerText,
+  commitShaSchema,
   countsNote,
   decisionCounts,
   decisionLine,
@@ -40,8 +41,9 @@ This works in shadow mode too, where findings aren't on GitHub. Nothing is poste
                     to the repository.
                     With --gate, the exit code says whether to stop: 0 when the latest decision
                     approves, at the PR's head; 2 when blocking or should-fix findings hold it;
-                    1 otherwise: no decision, one at an older commit, an incomplete review, or
-                    shadow mode. A missing decision, or one on an old commit, never gives 0.
+                    1 otherwise: no decision, one at an older commit, an incomplete review with
+                    nothing to fix, or shadow mode. A missing decision, or one on an old commit,
+                    never gives 0.
   ack <id> fixed    Say a finding is fixed. The next review checks it again first, and closes it
                     only if the problem is gone.
   ack <id> declined Say it isn't a problem, with --reason. It closes the finding at once, and
@@ -261,9 +263,6 @@ function replyDecision(reply: { decision?: unknown }): ReplyDecision {
     : { known: false, decision: undefined };
 }
 
-/** A commit SHA: hex only, so it can't carry anything else into the output. */
-const headShaSchema = z.string().regex(/^[0-9a-f]{7,64}$/);
-
 /** What `findings --gate` exits with (NIC-1244), and why. */
 interface GateResult {
   exitCode: 0 | 1 | 2;
@@ -276,7 +275,8 @@ const short = (sha: string) => sha.slice(0, 7);
  * The gate for a coding agent's or CI's loop (NIC-1244): 0 when the latest decision approves at
  * the PR's head, 2 when blocking or should-fix findings hold it there, 1 for anything else. A
  * decision the reply doesn't show to be at the PR's head (none, an older commit, no head given)
- * never gives 0, nor does one in shadow mode or from a review that didn't finish.
+ * never gives 0, nor does one in shadow mode or from a review that didn't finish. A review that
+ * didn't finish but counted findings to fix still gives 2: fixing them is the next step either way.
  */
 function gateResult(decision: ReplyDecision, head: string | undefined): GateResult {
   const latest = decision.decision;
@@ -295,18 +295,18 @@ function gateResult(decision: ReplyDecision, head: string | undefined): GateResu
     };
   }
   if (latest.shadow) return { exitCode: 1, reason: "the latest decision was in shadow mode" };
+  const { blocking, shouldFix } = latest;
+  if (latest.decision !== "approve" && ((blocking ?? 0) > 0 || (shouldFix ?? 0) > 0)) {
+    return {
+      exitCode: 2,
+      reason: `${blocking ?? 0} blocking and ${shouldFix ?? 0} should-fix findings hold it at ${short(head)}`,
+    };
+  }
   if (latest.holds?.includes("incomplete") === true) {
     return { exitCode: 1, reason: "the latest review didn't finish" };
   }
   if (latest.decision === "approve") {
     return { exitCode: 0, reason: `approved at ${short(head)}` };
-  }
-  const { blocking, shouldFix } = latest;
-  if ((blocking ?? 0) > 0 || (shouldFix ?? 0) > 0) {
-    return {
-      exitCode: 2,
-      reason: `${blocking ?? 0} blocking and ${shouldFix ?? 0} should-fix findings hold it at ${short(head)}`,
-    };
   }
   // A run from before counts were kept: requesting changes means blocking findings.
   if (blocking === undefined && latest.decision === "request_changes") {
@@ -336,7 +336,7 @@ async function list(
       findings: z.array(z.unknown()),
       decision: z.unknown().optional(),
       // The PR's head (NIC-1244): one we can't read is none.
-      headSha: headShaSchema.optional().catch(undefined),
+      headSha: commitShaSchema.optional().catch(undefined),
     })
     .parse(await call(deps, base, `/api/findings?${query.toString()}`, { method: "GET" }));
   const decision = replyDecision(reply);
