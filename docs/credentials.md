@@ -127,8 +127,9 @@ The broker controls how review runs use the stored credentials. It runs as two L
 - **Health and alarms.** Each stored credential has an alarm, `CredentialAlarm-<id>`, on the `LGTMoose` `CredentialProblem` metric for that provider. Two things set the metric to 1:
   - A check every 6 hours. It describes each provider's secret without reading it, and flags a secret that is missing, scheduled for deletion or has no current version. It also flags a Claude `oauth-token` stored 330 days ago or more, since `claude setup-token` tokens last a year.
   - A review run that the vendor refused for auth, which is how an expired or revoked token shows up.
+  - A ChatGPT sign-in's refreshed tokens that couldn't be stored and were dropped. The refresh token in the stored sign-in may then be spent, so reviews on it can fail until you sign in again.
 
-  The alarm clears once a check finds nothing wrong. The fix is usually `lgtmoose auth` for that provider.
+  The alarm clears once a check finds nothing wrong. The check only describes the secret, so it clears a run's flag (a refusal or a dropped refresh) at its next run, within 6 hours, even if nothing was fixed: look for `refreshed credential not stored` in the credential broker's log. The fix is usually `lgtmoose auth` for that provider.
 
 A Bedrock provider has no stored credential. It has no lease, no slots and no credential alarm. Its models have their own alarm (see below).
 
