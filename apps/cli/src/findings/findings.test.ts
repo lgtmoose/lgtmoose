@@ -196,28 +196,41 @@ describe("lgtmoose findings --gate (NIC-1244)", () => {
       2,
     );
     // A run from before counts and holds were kept, that requested changes or commented.
-    for (const outcome of ["request_changes", "comment"]) {
+    for (const [outcome, said] of [
+      ["request_changes", "requested changes"],
+      ["comment", "commented"],
+    ]) {
       const older = { runId: LIVE.runId, headSha: HEAD, decision: outcome, shadow: false };
       const result = await gate({ findings: [finding], decision: older, headSha: HEAD });
       expect(result.exitCode).toBe(2);
       expect(result.stderr).toBe(
-        "Gate 2: 1 open blocking or should-fix finding holds it at abc1234.\n",
+        `Gate 2: the latest review at abc1234 ${said} without counts, and 1 blocking or should-fix finding is open.\n`,
       );
     }
   });
 
-  it("exits 1 once no blocking or should-fix finding is left open, until the next review", async () => {
-    // Every one declined since the run counted them: the counts still say 1 and 2.
+  it("still exits 2 when no counted finding is listed as open: only a new review clears it", async () => {
+    const none =
+      "none is listed as open (ticket gaps and declined findings aren't listed). A new review is needed to clear it.";
+    // Every one declined since the run counted them: declining makes no new decision.
     const nit = { ...finding, severity: "nit" };
-    for (const findings of [[], [nit]]) {
+    const outdated = { ...finding, status: "outdated" };
+    for (const findings of [[], [nit], [outdated]]) {
       const answered = await gate({ findings, decision: LIVE, headSha: HEAD });
-      expect(answered.exitCode).toBe(1);
+      expect(answered.exitCode).toBe(2);
       expect(answered.stderr).toBe(
-        "Gate 1: no open finding is left to fix at abc1234; the next review will decide.\n",
+        `Gate 2: the latest review at abc1234 counted 1 blocking and 2 should-fix; ${none}\n`,
       );
     }
+    // Held by a ticket gap alone, which `decide` counts as should-fix and the list never shows.
+    const ticketGap = { ...LIVE, decision: "comment", blocking: 0, shouldFix: 1 };
+    const gap = await gate({ findings: [], decision: ticketGap, headSha: HEAD });
+    expect(gap.exitCode).toBe(2);
+    expect(gap.stderr).toBe(
+      `Gate 2: the latest review at abc1234 counted 0 blocking and 1 should-fix; ${none}\n`,
+    );
     const older = { runId: LIVE.runId, headSha: HEAD, decision: "comment", shadow: false };
-    expect((await gate({ findings: [], decision: older, headSha: HEAD })).exitCode).toBe(1);
+    expect((await gate({ findings: [], decision: older, headSha: HEAD })).exitCode).toBe(2);
   });
 
   it("exits 1 with no decision, or one the dashboard didn't give", async () => {

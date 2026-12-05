@@ -277,9 +277,9 @@ const short = (sha: string) => sha.slice(0, 7);
  * decision the reply doesn't show to be at the PR's head (none, an older commit, no head given)
  * never gives 0, nor does one in shadow mode or from a review that didn't finish. A review that
  * didn't finish but counted findings to fix still gives 2: fixing them is the next step either way.
- * The counts are the run's, so 2 also needs an open blocking or should-fix finding in `findings`:
- * once every one is answered (declined, say), nothing is left to fix and it gives 1 until the next
- * review decides, rather than hold a loop at 2 for good.
+ * The counts are the run's, and include what the list never shows (ticket gaps, other reviewers'
+ * findings), so they decide. When none of them is listed as open, the reason says that only a new
+ * review can clear it: declining a finding makes no new decision.
  */
 function gateResult(
   decision: ReplyDecision,
@@ -307,18 +307,23 @@ function gateResult(
   // A run from before counts were kept that didn't approve: findings were what held it.
   const older = blocking === undefined && latest.holds === undefined;
   if (latest.decision !== "approve" && (counted || older)) {
-    const open = findings.filter((finding) => finding.severity !== "nit").length;
+    const open = findings.filter(
+      (finding) => finding.severity !== "nit" && finding.status !== "outdated",
+    ).length;
+    const what = counted
+      ? `counted ${blocking ?? 0} blocking and ${shouldFix ?? 0} should-fix`
+      : `${latest.decision === "request_changes" ? "requested changes" : "commented"} without counts`;
     if (open === 0) {
       return {
-        exitCode: 1,
-        reason: `no open finding is left to fix at ${short(head)}; the next review will decide`,
+        exitCode: 2,
+        reason: `the latest review at ${short(head)} ${what}; none is listed as open (ticket gaps and declined findings aren't listed). A new review is needed to clear it`,
       };
     }
     return {
       exitCode: 2,
       reason: counted
         ? `${blocking ?? 0} blocking and ${shouldFix ?? 0} should-fix findings hold it at ${short(head)}`
-        : `${open} open blocking or should-fix ${open === 1 ? "finding holds" : "findings hold"} it at ${short(head)}`,
+        : `the latest review at ${short(head)} ${what}, and ${open} blocking or should-fix ${open === 1 ? "finding is" : "findings are"} open`,
     };
   }
   if (latest.holds?.includes("incomplete") === true) {
