@@ -116,88 +116,114 @@ export async function migratePersonSecrets(
   const report: MigrateReport = { migrated: [], superseded: [], skipped: [], warnings: [] };
   for (const oldName of await oldSecretNames(client)) {
     const userId = Number(OLD_NAME.exec(oldName)?.[1]);
-    const old = await client.send(new DescribeSecretCommand({ SecretId: oldName }));
-    // Removed already (scheduled, or holding the tombstone): nothing to copy.
-    if (old.DeletedDate !== undefined || old.Description === PERSON_REMOVED_DESCRIPTION) continue;
-    const newName = personCredentialName(userId, LEGACY_PERSONAL_PROVIDER_ID);
-    // They stored a new one since, even one removed since (scheduled, or holding the
-    // tombstone): theirs stands, and the old token goes. A removed one is never brought back.
-    if (await secretExists(client, newName)) {
-      await store.removeSecret(oldName);
-      report.superseded.push(userId);
-      continue;
-    }
-    const value = (await client.send(new GetSecretValueCommand({ SecretId: oldName })))
-      .SecretString;
-    if (value === undefined || isPersonTokenTombstone(value)) continue;
-    const login = old.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.login)?.Value;
-    if (login === undefined) {
-      report.skipped.push({ userId, reason: "its secret has no login tag" });
-      continue;
-    }
-    const oldCurrent = Object.entries(old.VersionIdsToStages ?? {}).find(([, stages]) =>
-      stages.includes("AWSCURRENT"),
-    )?.[0];
-    // When this token was first stored: its tag (if it's this token's), else its version's date,
-    // as the broker reads it (`currentSince`). Unreadable, the copy's age counts from now.
-    let versionDate: Date | undefined;
+    // One person's failure is theirs alone: said in the report, and on to the next.
     try {
-      const { Versions } = await client.send(
-        new ListSecretVersionIdsCommand({ SecretId: oldName, IncludeDeprecated: false }),
-      );
-      versionDate = Versions?.find((v) => v.VersionId === oldCurrent)?.CreatedDate;
-    } catch {
-      versionDate = undefined;
-    }
-    const tag = parsePersonFirstStored(
-      old.Tags?.find((t) => t.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
-    );
-    const firstStored =
-      tag !== undefined && tag.fingerprint === personTokenFingerprint(value.trim(), oldName)
-        ? personTokenFirstStored(old.Tags, oldCurrent, versionDate)
-        : versionDate;
-    try {
-      await store.store(userId, login, LEGACY, value);
+      await migrateOne(client, store, report, oldName, userId);
     } catch (error) {
-      report.skipped.push({
-        userId,
-        reason: `couldn't be copied (${error instanceof Error ? error.name : "error"})`,
-      });
-      continue;
+      report.skipped.push({ userId, reason: `failed (${errorName(error)})` });
     }
-    if (firstStored !== undefined) {
-      // The copy stands without its date (it then counts from now): said, and on to the next.
-      try {
-        const copied = await client.send(new DescribeSecretCommand({ SecretId: newName }));
-        const version = Object.entries(copied.VersionIdsToStages ?? {}).find(([, stages]) =>
-          stages.includes("AWSCURRENT"),
-        )?.[0];
-        if (version !== undefined) {
-          await client.send(
-            new TagResourceCommand({
-              SecretId: newName,
-              Tags: personCredentialTags(
-                userId,
-                login,
-                LEGACY,
-                personFirstStoredTag(
-                  personTokenFingerprint(value.trim(), newName),
-                  firstStored,
-                  version,
-                ),
+  }
+  return report;
+}
+
+/** An error's name, or a file error's code (`EISDIR`), never its message. */
+function errorName(error: unknown): string {
+  if (!(error instanceof Error)) return "error";
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === "string" ? code : error.name;
+}
+
+async function migrateOne(
+  client: MigrateSender,
+  store: SecretsManagerPersonStore,
+  report: MigrateReport,
+  oldName: string,
+  userId: number,
+): Promise<void> {
+  const old = await client.send(new DescribeSecretCommand({ SecretId: oldName }));
+  // Removed already (scheduled, or holding the tombstone): nothing to copy.
+  if (old.DeletedDate !== undefined || old.Description === PERSON_REMOVED_DESCRIPTION) return;
+  const newName = personCredentialName(userId, LEGACY_PERSONAL_PROVIDER_ID);
+  // They stored a new one since, even one removed since (scheduled, or holding the
+  // tombstone): theirs stands, and the old token goes. A removed one is never brought back.
+  if (await secretExists(client, newName)) {
+    await store.removeSecret(oldName);
+    report.superseded.push(userId);
+    return;
+  }
+  const value = (await client.send(new GetSecretValueCommand({ SecretId: oldName }))).SecretString;
+  if (value === undefined || isPersonTokenTombstone(value)) return;
+  const login = old.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.login)?.Value;
+  if (login === undefined) {
+    report.skipped.push({ userId, reason: "its secret has no login tag" });
+    return;
+  }
+  const oldCurrent = Object.entries(old.VersionIdsToStages ?? {}).find(([, stages]) =>
+    stages.includes("AWSCURRENT"),
+  )?.[0];
+  // When this token was first stored: its tag (if it's this token's), else its version's date,
+  // as the broker reads it (`currentSince`). Unreadable, the copy's age counts from now.
+  let versionDate: Date | undefined;
+  try {
+    const { Versions } = await client.send(
+      new ListSecretVersionIdsCommand({ SecretId: oldName, IncludeDeprecated: false }),
+    );
+    versionDate = Versions?.find((v) => v.VersionId === oldCurrent)?.CreatedDate;
+  } catch {
+    versionDate = undefined;
+  }
+  const tag = parsePersonFirstStored(
+    old.Tags?.find((t) => t.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
+  );
+  const firstStored =
+    tag !== undefined && tag.fingerprint === personTokenFingerprint(value.trim(), oldName)
+      ? personTokenFirstStored(old.Tags, oldCurrent, versionDate)
+      : versionDate;
+  try {
+    await store.store(userId, login, LEGACY, value);
+  } catch (error) {
+    report.skipped.push({
+      userId,
+      reason: `couldn't be copied (${error instanceof Error ? error.name : "error"})`,
+    });
+    return;
+  }
+  if (firstStored !== undefined) {
+    // The copy stands without its date (it then counts from now): said, and on to the next.
+    try {
+      const copied = await client.send(new DescribeSecretCommand({ SecretId: newName }));
+      const version = Object.entries(copied.VersionIdsToStages ?? {}).find(([, stages]) =>
+        stages.includes("AWSCURRENT"),
+      )?.[0];
+      if (version !== undefined) {
+        await client.send(
+          new TagResourceCommand({
+            SecretId: newName,
+            Tags: personCredentialTags(
+              userId,
+              login,
+              LEGACY,
+              personFirstStoredTag(
+                personTokenFingerprint(value.trim(), newName),
+                firstStored,
+                version,
               ),
-            }),
-          );
-        }
-      } catch (error) {
-        report.warnings.push({
-          userId,
-          reason:
-            "copied, but the date it was first stored couldn't be carried over " +
-            `(${error instanceof Error ? error.name : "error"})`,
-        });
+            ),
+          }),
+        );
       }
+    } catch (error) {
+      report.warnings.push({
+        userId,
+        reason:
+          "copied, but the date it was first stored couldn't be carried over " +
+          `(${error instanceof Error ? error.name : "error"})`,
+      });
     }
+  }
+  // Copied: moved, whatever happens to the old one.
+  report.migrated.push(userId);
+  try {
     const removed = await store.removeSecret(oldName);
     if (removed.status === "removed" && removed.scheduled === false) {
       report.warnings.push({
@@ -205,9 +231,12 @@ export async function migratePersonSecrets(
         reason: "copied, and the old secret holds the tombstone, but its deletion isn't scheduled",
       });
     }
-    report.migrated.push(userId);
+  } catch (error) {
+    report.warnings.push({
+      userId,
+      reason: `copied, but the old secret couldn't be removed (${errorName(error)})`,
+    });
   }
-  return report;
 }
 
 /** An old Claude-only file under docker compose: `lgtmoose__person__<id>`. */
@@ -242,49 +271,63 @@ export async function migratePersonSecretFiles(
     const match = OLD_FILE.exec(file);
     if (match === null) continue;
     const userId = Number(match[1]);
-    const old = join(dir, file);
-    const current = await store.describe(userId, LEGACY_PERSONAL_PROVIDER_ID);
-    if (current !== undefined && current.legacy !== true) {
-      report.superseded.push(userId);
-    } else {
-      const value = await readFile(old, "utf8");
-      const login = await readFile(`${old}.login`, "utf8").then(
-        (text) => text.trim(),
-        () => "",
-      );
-      if (login === "") {
-        report.skipped.push({ userId, reason: "it has no login file" });
-        continue;
-      }
-      // Its age is the file's time: carried to the copy, or its expiry would count from now.
-      const { mtime } = await stat(old);
-      try {
-        const stored = await store.store(userId, login, LEGACY, value);
-        report.runnerCannotRead.push(...(stored.runnerCannotRead ?? []));
-      } catch (error) {
-        report.skipped.push({
-          userId,
-          reason: `couldn't be copied (${error instanceof Error ? error.name : "error"})`,
-        });
-        continue;
-      }
-      const copy = personSecretFile(dir, userId, LEGACY_PERSONAL_PROVIDER_ID);
-      try {
-        for (const path of [copy, `${copy}.auth`, `${copy}.login`]) {
-          await utimes(path, mtime, mtime);
-        }
-      } catch (error) {
-        report.warnings.push({
-          userId,
-          reason:
-            "copied, but the date it was first stored couldn't be carried over " +
-            `(${error instanceof Error ? error.name : "error"})`,
-        });
-      }
-      report.migrated.push(userId);
+    try {
+      await migrateFile(store, report, dir, file, userId);
+    } catch (error) {
+      report.skipped.push({ userId, reason: `failed (${errorName(error)})` });
     }
-    await rm(old, { force: true });
-    await rm(`${old}.login`, { force: true });
   }
   return report;
+}
+
+async function migrateFile(
+  store: ReturnType<typeof secretsDirPersonStore>,
+  report: MigrateReport & { runnerCannotRead: string[] },
+  dir: string,
+  file: string,
+  userId: number,
+): Promise<void> {
+  const old = join(dir, file);
+  const current = await store.describe(userId, LEGACY_PERSONAL_PROVIDER_ID);
+  if (current !== undefined && current.legacy !== true) {
+    report.superseded.push(userId);
+  } else {
+    const value = await readFile(old, "utf8");
+    const login = await readFile(`${old}.login`, "utf8").then(
+      (text) => text.trim(),
+      () => "",
+    );
+    if (login === "") {
+      report.skipped.push({ userId, reason: "it has no login file" });
+      return;
+    }
+    // Its age is the file's time: carried to the copy, or its expiry would count from now.
+    const { mtime } = await stat(old);
+    try {
+      const stored = await store.store(userId, login, LEGACY, value);
+      report.runnerCannotRead.push(...(stored.runnerCannotRead ?? []));
+    } catch (error) {
+      report.skipped.push({
+        userId,
+        reason: `couldn't be copied (${error instanceof Error ? error.name : "error"})`,
+      });
+      return;
+    }
+    const copy = personSecretFile(dir, userId, LEGACY_PERSONAL_PROVIDER_ID);
+    try {
+      for (const path of [copy, `${copy}.auth`, `${copy}.login`]) {
+        await utimes(path, mtime, mtime);
+      }
+    } catch (error) {
+      report.warnings.push({
+        userId,
+        reason:
+          "copied, but the date it was first stored couldn't be carried over " +
+          `(${error instanceof Error ? error.name : "error"})`,
+      });
+    }
+    report.migrated.push(userId);
+  }
+  await rm(old, { force: true });
+  await rm(`${old}.login`, { force: true });
 }
