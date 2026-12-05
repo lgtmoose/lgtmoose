@@ -1,4 +1,4 @@
-import { SECRET_NAMES } from "@lgtmoose/config";
+import { DEFAULT_COOLDOWN_MS, SECRET_NAMES } from "@lgtmoose/config";
 import {
   handoffKey,
   personRefreshKey,
@@ -14,6 +14,7 @@ import {
   METHOD_CHANGE_GRACE_MS,
   acquirePersonLease,
   followsAttempt,
+  personCooldownObject,
   personLeaseKey,
   releasePersonLease,
   sealWithFreshKey,
@@ -336,6 +337,51 @@ describe("a person's credential per personal provider", () => {
     expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
     expect(s.objects.has(left)).toBe(false);
     expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(false);
+  });
+
+  it("cools a limited credential down before a refresh store throws, and audits the outcome", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const audits: { event: string; fields: Record<string, unknown> }[] = [];
+    s.deps.audit = (event, fields) => audits.push({ event, fields: fields ?? {} });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    s.objects.set(personRefreshKey(RUN, 0, "codex"), { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    s.deps.secrets = {
+      ...s.deps.secrets,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const limited = JSON.stringify({
+      version: 1,
+      index: 0,
+      error: "plan_limit: usage limit reached",
+      transcriptKeys: [],
+    });
+    await expect(
+      releasePersonLease(
+        s.deps,
+        {
+          action: "release-person",
+          userId: USER,
+          providerId: "codex",
+          runId: RUN,
+          index: 0,
+          lease: { slot: lease.slot, holder: lease.holder },
+        },
+        limited,
+      ),
+    ).rejects.toThrow("no answer");
+    // The run's later batches skip it while the release step retries.
+    expect(JSON.parse(s.objects.get(personCooldownObject(USER, "codex"))!.text)).toEqual({
+      until: 2_000_000 + DEFAULT_COOLDOWN_MS.plan_limit,
+      reason: "plan_limit",
+    });
+    expect(audits).toContainEqual({
+      event: "refreshed credential not stored",
+      fields: expect.objectContaining({ outcome: "fell_back", reason: "plan_limit" }),
+    });
   });
 
   it("judges a fallback by what follows the attempt", () => {

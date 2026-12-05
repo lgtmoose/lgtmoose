@@ -1238,47 +1238,6 @@ export async function releasePersonLease(
   if (providerId === LEGACY_PERSONAL_PROVIDER_ID) {
     await blind.delete(legacyHandoffKey(runId, index));
   }
-  let stored: string | undefined;
-  if (ours && held?.auth === "chatgpt-login") {
-    try {
-      const { secretId } = await describePersonSecret(deps, userId, providerId);
-      stored = await storeRefresh(
-        deps,
-        providerId,
-        { secretId },
-        held,
-        (reason) => personal.problem(userId, providerId, reason),
-        userId,
-      );
-    } catch (error) {
-      // Thrown, as `releaseLease` does: the release step's retries store it while the batch
-      // still holds its lease. Once they're spent, the lease expires and whoever takes the slot
-      // over stores it (`refreshOnTakeOver`). Flagged for this person at once, so they know to
-      // sign in again if it's lost (the refresh token they have may be spent).
-      personal.problem(
-        userId,
-        providerId,
-        "their refreshed ChatGPT sign-in couldn't be stored: if reviews then fail, they sign in again",
-      );
-      deps.audit("refreshed credential not stored", {
-        userId,
-        providerId,
-        runId,
-        index,
-        error: error instanceof Error ? error.name : "error",
-      });
-      throw error;
-    }
-  } else if (!ours) {
-    await dropRefresh(
-      deps,
-      runId,
-      index,
-      providerId,
-      "the batch no longer holds its lease",
-      userId,
-    );
-  }
   const versionId = ours ? held.versionId : undefined;
   // Judged first as if something followed, for its reason; then by what does.
   const judged =
@@ -1293,7 +1252,8 @@ export async function releasePersonLease(
     personal.problem(userId, providerId, "a review run on their credential was refused for auth");
   }
   // A limit or a refusal: the credential sits out now, so the run's later batches skip it.
-  // Whatever follows: the credential is limited for the run's later batches all the same.
+  // Whatever follows: the credential is limited for the run's later batches all the same. Before
+  // the refresh is stored, so a store that throws still leaves it cooling down.
   const coolMs =
     judged.fallback && isCooldownReason(judged.reason)
       ? DEFAULT_COOLDOWN_MS[judged.reason]
@@ -1321,6 +1281,49 @@ export async function releasePersonLease(
         error: error instanceof Error ? error.name : "error",
       });
     }
+  }
+  let stored: string | undefined;
+  if (ours && held?.auth === "chatgpt-login") {
+    try {
+      const { secretId } = await describePersonSecret(deps, userId, providerId);
+      stored = await storeRefresh(
+        deps,
+        providerId,
+        { secretId },
+        held,
+        (reason) => personal.problem(userId, providerId, reason),
+        userId,
+      );
+    } catch (error) {
+      // Thrown, as `releaseLease` does: the release step's retries store it while the batch
+      // still holds its lease. Once they're spent, the lease expires and whoever takes the slot
+      // over stores it (`refreshOnTakeOver`). Flagged for this person at once, so they know to
+      // sign in again if it's lost (the refresh token they have may be spent).
+      personal.problem(
+        userId,
+        providerId,
+        "their refreshed ChatGPT sign-in couldn't be stored: if reviews then fail, they sign in again",
+      );
+      deps.audit("refreshed credential not stored", {
+        userId,
+        providerId,
+        runId,
+        index,
+        outcome: result.outcome,
+        reason: result.reason,
+        error: error instanceof Error ? error.name : "error",
+      });
+      throw error;
+    }
+  } else if (!ours) {
+    await dropRefresh(
+      deps,
+      runId,
+      index,
+      providerId,
+      "the batch no longer holds its lease",
+      userId,
+    );
   }
   if (ours && current !== undefined) await deps.store.deleteIfMatch(key, current.etag);
   deps.audit("personal credential lease given back", {
@@ -1366,10 +1369,6 @@ export async function releasePersonLease(
 }
 
 /**
- * A batch that never got a slot on its author's credential for a provider (every one stayed
- * busy): recorded as falling back, so the run's record says why it moved on.
- */
-/**
  * Whether a batch whose personal credentials are all limited waits for another round
  * (`waitCheckEventSchema`). After its last round it records the wait as spent for the run and
  * doesn't wait; one that finds the run already waited them out doesn't either. A marker that
@@ -1409,6 +1408,10 @@ export async function personWaitCheck(
   return { wait: true };
 }
 
+/**
+ * A batch that never got a slot on its author's credential for a provider (every one stayed
+ * busy): recorded as falling back, so the run's record says why it moved on.
+ */
 export async function skipPerson(deps: BrokerDeps, event: SkipPersonEvent): Promise<void> {
   const { userId, providerId, position, runId, index, reason } = skipPersonEventSchema.parse(event);
   await recordAttempt(
