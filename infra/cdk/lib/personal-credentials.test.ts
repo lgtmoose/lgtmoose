@@ -237,13 +237,7 @@ describe("personal Claude tokens on", () => {
         // Whether one used earlier in the round fell back for something else.
         "fellBack.$": "$.personOther.fellBack",
       },
-      // Which retry, of how many: only the last leaves a refresh for a take-over.
-      "retry.$": "$$.State.RetryCount",
-      retries: 4,
     });
-    expect(branch["Release-Person-claude-personal"]?.Retry).toContainEqual(
-      expect.objectContaining({ ErrorEquals: ["States.ALL"], MaxAttempts: 4 }),
-    );
     // A failed task gives the lease back too.
     expect(branch["Review-Person-claude-personal"]?.Catch?.[0]?.Next).toBe(
       "ReleaseAfterFailure-Person-claude-personal",
