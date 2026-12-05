@@ -199,9 +199,15 @@ describe("DashboardStack", () => {
       "secretsmanager:ListSecretVersionIds",
       "secretsmanager:RestoreSecret",
       "secretsmanager:TagResource",
+      "secretsmanager:UntagResource",
       "secretsmanager:UpdateSecret",
       "secretsmanager:UpdateSecretVersionStage",
     ]);
+    // Untagging: the auth method's tag only.
+    expect(
+      person.find((statement) => [statement.Action].flat().includes("secretsmanager:UntagResource"))
+        ?.Condition,
+    ).toEqual({ "ForAllValues:StringEquals": { "aws:TagKeys": ["lgtmoose:auth"] } });
     expect(actions("Deny")).toEqual([
       "secretsmanager:DeleteSecret",
       "secretsmanager:DeleteSecret",
@@ -303,6 +309,7 @@ describe("DashboardStack", () => {
       "secretsmanager:CreateSecret": /\bcreate\b/,
       "secretsmanager:UpdateSecret": /\bupdate\b/,
       "secretsmanager:TagResource": /\btag\b/,
+      "secretsmanager:UntagResource": /\buntag\b/,
       "secretsmanager:DescribeSecret": /\bdescribe\b/,
       "secretsmanager:ListSecretVersionIds": /ListSecretVersionIds|version dates/,
       "secretsmanager:DeleteSecret": /\bdelete\b/,

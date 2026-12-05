@@ -218,6 +218,18 @@ export class DashboardStack extends Stack {
         },
       }),
     );
+    // A store that tagged a new auth method on a secret that had none, when its value then
+    // doesn't land, takes that tag off again: that tag only.
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["secretsmanager:UntagResource"],
+        resources: [personSecrets],
+        conditions: {
+          "ForAllValues:StringEquals": { "aws:TagKeys": [PERSON_CREDENTIAL_TAGS.auth] },
+        },
+      }),
+    );
     // A removal takes AWSPREVIOUS off the removed token's version, and that stage only
     // (`secretsmanager:VersionStage` is the stage the call moves): never AWSCURRENT, which would
     // make a removed token's version current again. Denied outright too, whatever else grants it.
