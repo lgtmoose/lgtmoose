@@ -5,6 +5,7 @@ import {
   batchTranscriptKeys,
   batchUrlsSchema,
   handoffKey,
+  legacyHandoffKey,
   personRefreshKey,
   recordAttempt,
   recordWaitedOnAuthor,
@@ -52,7 +53,9 @@ const presignEventFields = z
     handoff: z.boolean().optional(),
     /**
      * With a handoff: the person's provider. Its handoff has its own key (`handoffKey`), and so
-     * does a refreshed `auth.json` (`personRefreshKey`), never the shared providers' one.
+     * does a refreshed `auth.json` (`personRefreshKey`), never the shared providers' one. Left
+     * out by a state machine from before per-provider keys: the legacy personal provider, whose
+     * broker wrote the handoff at `legacyHandoffKey`.
      */
     providerId: z
       .string()
@@ -63,8 +66,9 @@ const presignEventFields = z
 
 /** What the map state passes for each batch. */
 export const presignEventSchema = presignEventFields.refine(
-  (event) => event.handoff !== true || event.providerId !== undefined,
-  "a personal handoff needs its provider ID",
+  (event) =>
+    !(event.handoff === true && event.credentialRefresh === true) || event.providerId !== undefined,
+  "a personal refresh needs its provider ID",
 );
 
 export type PresignEvent = z.infer<typeof presignEventSchema>;
@@ -96,6 +100,11 @@ export async function presignBatch(
       expiresInSeconds,
     );
   }
+  // An execution from before per-provider keys sends no provider: its handoff is the legacy one.
+  const handoffObject =
+    providerId === undefined
+      ? legacyHandoffKey(runId, index)
+      : handoffKey(runId, index, providerId);
   const urls: BatchUrls = batchUrlsSchema.parse({
     checkout: await deps.presign("GET", keys.checkout, expiresInSeconds),
     input: await deps.presign("GET", keys.batchInput(index), expiresInSeconds),
@@ -112,11 +121,11 @@ export async function presignBatch(
           ),
         }
       : {}),
-    ...(handoff === true && providerId !== undefined
+    ...(handoff === true
       ? {
           handoff: {
-            get: await deps.presign("GET", handoffKey(runId, index, providerId), handoffTtl),
-            delete: await deps.presign("DELETE", handoffKey(runId, index, providerId), handoffTtl),
+            get: await deps.presign("GET", handoffObject, handoffTtl),
+            delete: await deps.presign("DELETE", handoffObject, handoffTtl),
           },
         }
       : {}),

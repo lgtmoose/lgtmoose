@@ -520,7 +520,8 @@ export { PERSON_LIMITED_ROUNDS, PERSON_LIMITED_WAIT_MS };
  * now or not stored, and as failed (`failed on the author`) when one was used and failed for
  * another reason (a crash, no usable output, an auth refusal), or when every lease step that
  * ran failed and nothing else waits on the author. With `onePass` (past prepare's wait cap,
- * `capWaitingBatches`), it doesn't wait: one pass, then the same ends. With `moveOnWhenLimited`
+ * `capPersonalBatches`), it doesn't wait: one pass, then the same ends. With `exhausted` (past
+ * prepare's cap on personal chains), a batch that waits ends waiting on its author at once. With `moveOnWhenLimited`
  * (`whenLimited: "shared"`), a limit or any other fallback from a credential goes to the shared
  * providers at once.
  */
@@ -539,6 +540,7 @@ async function personalChain(
       stayWhenLimited?: boolean;
       moveOnWhenLimited?: boolean;
       onePass?: boolean;
+      exhausted?: boolean;
     };
   },
 ): Promise<"done" | "fall back" | "waits on the author" | "failed on the author"> {
@@ -551,6 +553,8 @@ async function personalChain(
     if (!strict) return "fall back" as const;
     return fellBack ? ("failed on the author" as const) : ("waits on the author" as const);
   };
+  // Past prepare's cap on personal chains: no room in the history for one, as on AWS.
+  if (strict && batch.person.exhausted === true) return "waits on the author";
   for (let round = 0; round < rounds; round += 1) {
     let ran = false;
     let fellBack = false;

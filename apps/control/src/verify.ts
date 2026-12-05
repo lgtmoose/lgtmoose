@@ -1,4 +1,4 @@
-import { effectiveCaps, sharedProviders, tierPrices } from "@lgtmoose/config";
+import { PERSON_EVENT_BUDGET, effectiveCaps, sharedProviders, tierPrices } from "@lgtmoose/config";
 import type { Finding, Verdict } from "@lgtmoose/core";
 import {
   batchInputSchema,
@@ -20,6 +20,7 @@ import {
 import { readOutcome } from "./outcomes.js";
 import type { ControlDeps } from "./ports.js";
 import {
+  capPersonalBatches,
   readManifest,
   type PersonBatch,
   type PrepareSettings,
@@ -169,11 +170,22 @@ function outputOf(
   manifest: Pick<RunManifest, "authorOnly">,
 ): VerifyOutput {
   const person = manifest.authorOnly?.person;
+  const batches = verification.runs.map((run) =>
+    person === undefined ? { index: run.index } : { index: run.index, person },
+  );
   return {
     run: verification.runs.length > 0,
-    batches: verification.runs.map((run) =>
-      person === undefined ? { index: run.index } : { index: run.index, person },
-    ),
+    // The review batches spent part of the run's personal event budget; the verifier's batches
+    // get what's left, so the whole run stays within the execution's history. Past it, a batch
+    // tries once (`onePass`) or ends waiting on the author unrun (`exhausted`), never on the
+    // shared providers. The same plan every time, so a retried step returns what it did.
+    batches:
+      person === undefined
+        ? batches
+        : capPersonalBatches(
+            batches,
+            manifest.authorOnly?.personalEventsLeft ?? PERSON_EVENT_BUDGET,
+          ).batches,
   };
 }
 

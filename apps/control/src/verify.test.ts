@@ -1,4 +1,9 @@
-import { budgetsSchema, parseDeployConfig } from "@lgtmoose/config";
+import {
+  PERSON_EVENT_BUDGET,
+  budgetsSchema,
+  parseDeployConfig,
+  personChainEvents,
+} from "@lgtmoose/config";
 import type { Finding, Verdict } from "@lgtmoose/core";
 import { runKeys, type BatchOutcome } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
@@ -344,6 +349,38 @@ describe("planVerification", () => {
       batchTimeoutMs: 1000,
     });
     expect(plain.batches).toEqual([{ index: 1 }]);
+  });
+
+  it("plans the verifier's batches out of what the review batches left of the personal budget", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    const person = { userId: 583231, providers: ["claude"], waitWhenLimited: true };
+    const settings = { model: "sonnet", batchTimeoutMs: 1000 };
+    const withLeft = (personalEventsLeft: number) =>
+      deps(
+        ledger(snapshot, row),
+        {},
+        { authorOnly: { author: "ada", batches: [0], person, personalEventsLeft } },
+      );
+    // Room for its wait: as the review batches have.
+    expect((await planVerification(withLeft(PERSON_EVENT_BUDGET), RUN, settings)).batches).toEqual([
+      { index: 1, person },
+    ]);
+    // Room for one pass only: it tries once.
+    expect((await planVerification(withLeft(personChainEvents(1)), RUN, settings)).batches).toEqual(
+      [{ index: 1, person: { ...person, onePass: true } }],
+    );
+    // None left: it ends waiting on the author unrun, never on the shared providers.
+    const none = withLeft(0);
+    const planned = await planVerification(none, RUN, settings);
+    expect(planned.batches).toEqual([{ index: 1, person: { ...person, exhausted: true } }]);
+    // A retried step returns the same plan.
+    expect(await planVerification(none, RUN, settings)).toEqual(planned);
   });
 
   it("plans no verifier with only personal providers: there's no shared one to run it", async () => {

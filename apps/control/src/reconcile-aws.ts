@@ -198,6 +198,34 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
       }
       return waiting;
     },
+    async skippedHeads(repo, numbers) {
+      if (numbers.length === 0) return new Map();
+      // Each PR's newest run that decides its wait (`decidesCredentialsWait`), as above.
+      const rows = await db
+        .selectDistinctOn([reviewRuns.pullRequestId], {
+          number: pullRequests.number,
+          headSha: reviewRuns.headSha,
+          status: reviewRuns.status,
+          turnedAway: reviewRuns.turnedAway,
+        })
+        .from(reviewRuns)
+        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+        .where(
+          and(
+            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+            inArray(pullRequests.number, [...numbers]),
+            decidesCredentialsWait,
+          ),
+        )
+        .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+      const skipped = new Map<number, string>();
+      for (const row of rows) {
+        if (row.status === "turned_away" && row.turnedAway === "bot_or_fork") {
+          skipped.set(row.number, row.headSha);
+        }
+      }
+      return skipped;
+    },
     async markOutOfReview(pullRequestId, outOfReview) {
       await db.update(pullRequests).set({ outOfReview }).where(eq(pullRequests.id, pullRequestId));
     },

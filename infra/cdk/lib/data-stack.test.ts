@@ -217,6 +217,13 @@ describe("DataStack", () => {
               ExpirationInDays: 1,
               Status: "Enabled",
             }),
+            // And their refreshed sign-ins.
+            Match.objectLike({
+              Id: "CredentialRefreshes",
+              Prefix: "credentials/refresh/",
+              ExpirationInDays: 1,
+              Status: "Enabled",
+            }),
           ],
         },
       }),

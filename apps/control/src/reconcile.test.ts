@@ -720,9 +720,11 @@ describe("PRs turned away for their author's credentials", () => {
     );
     const { deps, lookups } = gated(["claude"], rows, pulls);
     deps.random = () => 0;
+    // Those past the budget aren't looked up: like a failed lookup, they aren't known to wait,
+    // so they aren't counted unreviewed.
     expect(await reconcile(deps)).toMatchObject({
       credentialsAdded: MAX_CREDENTIAL_LOOKUPS,
-      unreviewed: 5,
+      unreviewed: 0,
     });
     expect(lookups).toHaveLength(MAX_CREDENTIAL_LOOKUPS);
   });
@@ -760,9 +762,46 @@ describe("PRs turned away for their author's credentials", () => {
     expect(sent).toHaveLength(2);
   });
 
+  it("counts a head the gate turned away as a bot's or a fork's as handled", async () => {
+    const labelRepo = parseRepoConfig({ review: { trigger: "label" } }).review;
+    const forked = () => {
+      const context = setup({
+        pulls: [pull({ labels: ["lgtmoose:review"] })],
+        records: new Map([[7, recorded({ headSha: HEAD, lastReviewedSha: OLD })]]),
+        review: labelRepo,
+      });
+      context.deps.credentials = {
+        personalIds: ["claude"],
+        lookup: {
+          async stored() {
+            return [];
+          },
+        },
+      };
+      return context;
+    };
+    // Turned away on this head: not unreviewed, and its label doesn't queue it again.
+    const skipped = forked();
+    const asked: number[][] = [];
+    skipped.deps.store.skippedHeads = async (_repo, numbers) => {
+      asked.push([...numbers]);
+      return new Map([[7, HEAD]]);
+    };
+    expect(await reconcile(skipped.deps)).toMatchObject({ unreviewed: 0, missedLabels: 0 });
+    expect(skipped.sent).toEqual([]);
+    expect(asked).toEqual([[7]]);
+    // On an older head: the new one is checked as any.
+    const older = forked();
+    older.deps.store.skippedHeads = async () => new Map([[7, OLD]]);
+    expect(await reconcile(older.deps)).toMatchObject({ missedLabels: 1 });
+  });
+
   it("looks nothing up without personal providers", async () => {
     const context = setup({ records: new Map([[7, recorded({ lastReviewedSha: OLD })]]) });
     context.deps.store.waitingOnCredentials = async () => {
+      throw new Error("not read without personal providers");
+    };
+    context.deps.store.skippedHeads = async () => {
       throw new Error("not read without personal providers");
     };
     expect(await reconcile(context.deps)).toMatchObject({ credentialsAdded: 0, errors: 0 });

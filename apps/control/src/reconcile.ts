@@ -160,6 +160,13 @@ export interface ReconcileStore {
     numbers: readonly number[],
   ): Promise<Map<number, CredentialsWaitRow>>;
   /**
+   * Of the repository's PRs `numbers`, those whose newest run that decides their wait the access
+   * gate turned away as a bot's or a fork's (`bot_or_fork`), by number: that run's head. The gate
+   * skips such a head on purpose, so the reconciler counts it as handled. Optional: without it,
+   * none is.
+   */
+  skippedHeads?(repo: string, numbers: readonly number[]): Promise<Map<number, string>>;
+  /**
    * Records that a run was queued for the turned-away run `runId` once its author stored a
    * credential: one per turned-away run, whatever becomes of it.
    */
@@ -404,6 +411,13 @@ async function reconcileRepo(
           repo,
           pulls.map((pull) => pull.number),
         )) ?? new Map<number, CredentialsWaitRow>());
+  const skipped =
+    deps.credentials === undefined
+      ? new Map<number, string>()
+      : ((await deps.store.skippedHeads?.(
+          repo,
+          pulls.map((pull) => pull.number),
+        )) ?? new Map<number, string>());
   // One config read per base commit: most of a repository's PRs share one.
   const configs = new Map<string, Promise<readonly string[]>>();
   const statusLabels = (baseSha: string) => {
@@ -424,6 +438,7 @@ async function reconcileRepo(
         recorded.get(pull.number),
         waits.get(pull.number),
         credentials.get(pull.number),
+        skipped.get(pull.number),
       );
     } catch (error) {
       counts.errors += 1;
@@ -498,6 +513,8 @@ async function reconcilePull(
   record: RecordedPull | undefined,
   checksWait?: ChecksWaitRow,
   credentialsWait?: CredentialsWaitRow,
+  /** The head whose newest deciding run the gate turned away as a bot's or a fork's. */
+  skippedHead?: string,
 ): Promise<void> {
   const { deps, counts, repo } = context;
   const fields = { repo, prNumber: pull.number, headSha: pull.headSha };
@@ -533,8 +550,11 @@ async function reconcilePull(
     } else if (record.headSha === pull.headSha) {
       // A run started for this head and hasn't posted: running, failed, waiting for its CI, or
       // waiting for its repo's review label, which the PR now carries (a missed `labeled`
-      // webhook).
-      if (
+      // webhook). One the gate turned away as a bot's or a fork's was skipped on purpose: it's
+      // handled, not unreviewed, and its label doesn't queue it again.
+      if (skippedHead === pull.headSha) {
+        // Nothing to do.
+      } else if (
         credentialsWait?.waitsFor === "review" &&
         credentialsWait.headSha === pull.headSha &&
         credentialsWait.authorId !== undefined &&
@@ -736,12 +756,14 @@ async function queueCredentialsAdded(
   for (const [n, authorId] of order.entries()) {
     const pulls = byAuthor.get(authorId) ?? [];
     let stored: string[] = [];
-    let lookupFailed = false;
-    if (n < MAX_CREDENTIAL_LOOKUPS) {
+    // Past the lookup budget, an author isn't looked up this time: like one whose lookup failed,
+    // it isn't known to wait.
+    let notLookedUp = n >= MAX_CREDENTIAL_LOOKUPS;
+    if (!notLookedUp) {
       try {
         stored = await credentials.lookup.stored(authorId, credentials.personalIds);
       } catch (error) {
-        lookupFailed = true;
+        notLookedUp = true;
         counts.errors += 1;
         deps.log("reconcile: author credentials not looked up", {
           pulls: pulls.map(({ context, pull }) => ({ repo: context.repo, prNumber: pull.number })),
@@ -752,8 +774,8 @@ async function queueCredentialsAdded(
     for (const { context, pull, wait, requested } of pulls) {
       if (stored.length === 0) {
         // Only a review waiting is an unreviewed PR: replies alone aren't. Nor is one whose
-        // author couldn't be looked up: it isn't known to wait.
-        if (requested === undefined && !lookupFailed) counts.unreviewed += 1;
+        // author couldn't be looked up, or wasn't (past the budget): it isn't known to wait.
+        if (requested === undefined && !notLookedUp) counts.unreviewed += 1;
         continue;
       }
       const { repo } = context;

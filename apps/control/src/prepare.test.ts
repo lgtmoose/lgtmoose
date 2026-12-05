@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { parseDeployConfig, type ChainConfig } from "@lgtmoose/config";
+import {
+  PERSON_EVENT_BUDGET,
+  parseDeployConfig,
+  personWaitEvents,
+  type ChainConfig,
+} from "@lgtmoose/config";
 import { cloneAtSha } from "@lgtmoose/git";
 import { runKeys, type PullReader, type PullRequest } from "@lgtmoose/pipeline";
 import type { CheckRunInput, Poster } from "@lgtmoose/poster";
@@ -527,6 +532,8 @@ describe("the access gate in the prepare step", () => {
       batches: output.batches.map((batch) => batch.index),
       // The verifier runs on the same person's credentials (`planVerification`).
       person: { userId: AUTHOR_ID, providers: ["codex"], waitWhenLimited: true },
+      // Out of what the review batches left of the run's personal event budget.
+      personalEventsLeft: PERSON_EVENT_BUDGET - output.batches.length * personWaitEvents(1),
     });
   });
 

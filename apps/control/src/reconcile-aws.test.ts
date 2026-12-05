@@ -177,6 +177,11 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     expect(await store.waitingOnCredentials?.("acme/gate", [])).toEqual(new Map());
     // The run's event time, as the runs are ordered.
     expect(waiting?.get(1)?.since).toEqual(new Date("2026-11-14T10:00:00Z"));
+    // PR 3's head was skipped as a bot's or a fork's: handled, not waiting.
+    expect(await store.skippedHeads?.("acme/gate", [1, 2, 3, 4, 5, 6, 8])).toEqual(
+      new Map([[3, X]]),
+    );
+    expect(await store.skippedHeads?.("acme/gate", [])).toEqual(new Map());
   });
 
   it("keeps the turned-away run's job, and lists a run queued again no more", async () => {

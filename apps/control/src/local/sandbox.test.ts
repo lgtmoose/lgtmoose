@@ -329,6 +329,20 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
   const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
   const USER = 583231;
 
+  function failingDescribe<T extends { describe: (id: string) => Promise<unknown> }>(
+    inner: T,
+    failing: string | undefined,
+  ): T {
+    if (failing === undefined) return inner;
+    return {
+      ...inner,
+      describe: async (id: string) => {
+        if (id === failing) throw Object.assign(new Error("no answer"), { name: "EIO" });
+        return inner.describe(id);
+      },
+    };
+  }
+
   async function personSetup(
     stored: boolean,
     behave: (files: Map<string, Buffer>, env: Record<string, string>) => Record<string, string>,
@@ -343,6 +357,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       /** The broker's lease step fails for these personal providers (its store, say). */
       leaseFails?: readonly string[];
       refresh?: boolean;
+      /** A secret whose describe fails, as a passing error would. */
+      describeFails?: string;
     } = {},
   ) {
     const logs: string[] = [];
@@ -368,11 +384,14 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     const runner = dockerBatchRunner({
       docker: fake.docker,
       store,
-      secrets: secrets({
-        "lgtmoose/providers/codex": "codex-key",
-        ...(stored ? { [`lgtmoose/person/${USER}`]: TOKEN } : {}),
-        ...(options.second === true ? { [`lgtmoose/person/${USER}/claude-two`]: TOKEN } : {}),
-      }),
+      secrets: failingDescribe(
+        secrets({
+          "lgtmoose/providers/codex": "codex-key",
+          ...(stored ? { [`lgtmoose/person/${USER}`]: TOKEN } : {}),
+          ...(options.second === true ? { [`lgtmoose/person/${USER}/claude-two`]: TOKEN } : {}),
+        }),
+        options.describeFails,
+      ),
       broker: {
         // Slots are taken with `createText` and `getTagged`: failing them fails the lease step.
         // Read from `store` on each call, so a test may still replace its methods.
@@ -627,6 +646,21 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toContain('"waitedOnAuthor":true');
     });
 
+    it("ends waiting on the author without trying past the cap on personal chains, never on the providers", async () => {
+      const t = await personSetup(
+        true,
+        () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+        {
+          ...strict,
+          person: { ...strict.person, exhausted: true },
+        },
+      );
+      await t.run();
+      expect(t.fake.created).toEqual([]);
+      expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toContain('"waitedOnAuthor":true');
+    });
+
     it("ends failed, not on the providers nor waiting, when their credential falls back for another reason", async () => {
       // No usable output is a fallback that isn't a limit: never the shared providers, with
       // whenLimited wait (`stayWhenLimited`) as with next-personal, and the batch is reported
@@ -857,6 +891,18 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     // Refused on this batch: it failed there. The next found it unusable: it waits on them.
     expect(await refused.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
     expect(await refused.store.getText(keys.batchWaitedOnAuthor(1))).toBeDefined();
+
+    // Both stored, the first's secret can't be described for now: it may be stored, so the
+    // personal chain ends there, never the second personal one, nor the shared providers: the
+    // batch waits on the author.
+    const undescribed = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      { second: true, person, describeFails: `lgtmoose/person/${USER}/claude-personal` },
+    );
+    await undescribed.run();
+    expect(undescribed.fake.created).toEqual([]);
+    expect(await undescribed.store.getText(keys.batchWaitedOnAuthor(0))).toBeDefined();
 
     // next-personal: the second is tried after the first's limit.
     const next = await personSetup(true, limitedFirst, {

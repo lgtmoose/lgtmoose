@@ -644,12 +644,13 @@ export class ReviewWorkflow extends Construct {
     } else {
       verifyBatches = new MapState(this, "Verify", {
         itemsPath: "$.verification.batches",
-        // The shared verifier's credential caps a shared run's verifier batches; with personal
-        // providers, a run on its author's chain isn't held to it (their leases cap it).
+        // The shared verifier's credential caps the verifier batches whenever a shared verifier
+        // provider exists, since any run may use it. Only a personal-only deployment, whose
+        // batches all run on their author's chain, isn't held to it (their leases cap it).
         maxConcurrency:
-          props.personal === undefined
-            ? Math.min(props.maxConcurrency, verifyFirst?.credential?.limit ?? Infinity)
-            : props.maxConcurrency,
+          verifyFirst === undefined
+            ? props.maxConcurrency
+            : Math.min(props.maxConcurrency, verifyFirst.credential?.limit ?? Infinity),
         itemSelector: {
           runId: JsonPath.stringAt("$.prepared.runId"),
           index: JsonPath.numberAt("$$.Map.Item.Value.index"),
@@ -847,8 +848,9 @@ export class ReviewWorkflow extends Construct {
    * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times. With
    * `item.person.stayWhenLimited` (`whenLimited: "wait"`), the first limited one ends the round,
    * so the batch waits on the first credential the author has. With `item.person.onePass` (past
-   * prepare's wait cap, `capWaitingBatches`), it tries them once and doesn't wait. Such a batch never goes to the
-   * chain. Once the rounds are spent, or none of the author's credentials could be used now, it
+   * prepare's wait cap, `capPersonalBatches`), it tries them once and doesn't wait; with
+   * `item.person.exhausted` (past prepare's cap on personal chains, a batch that waits on its
+   * author) it doesn't try them at all. Such a batch never goes to the chain. Once the rounds are spent, or none of the author's credentials could be used now, it
    * ends with no output, recorded as waiting on its author (`PersonalExhausted`); when one of
    * theirs was used and failed for another reason, or every lease step that ran failed and
    * nothing else waits on the author, it ends failed (`PersonalFailed`). Without
@@ -898,8 +900,9 @@ export class ReviewWorkflow extends Construct {
     });
     wait.next(waited);
     // Every round adds events to the execution's history (25,000 at most), and the batches run
-    // in an inline map. Prepare lets only `maxWaitingBatches` batches wait; personal-credentials.test checks
-    // a round's longest path against `PERSON_ATTEMPT_EVENTS`.
+    // in an inline map. Prepare caps the batches that get a personal chain, and those that wait
+    // (`personalBatchPlan`, over the review and verifier batches together);
+    // personal-credentials.test checks a round's longest path against `PERSON_ATTEMPT_EVENTS`.
     // The policy keeps the author's PRs off the shared providers (`waitWhenLimited`, which only
     // `access.whenLimited` of `next-personal` or `wait` sets): the batch ends with no output.
     // When every credential of theirs was limited, busy, unusable now or not stored, it's
@@ -947,7 +950,7 @@ export class ReviewWorkflow extends Construct {
           // A credential that fell back for another reason won't do better after a wait.
           Condition.booleanEquals("$.personOther.fellBack", false),
           Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1),
-          // Past prepare's wait cap (`capWaitingBatches`): one pass, then it ends waiting on its
+          // Past prepare's wait cap (`capPersonalBatches`): one pass, then it ends waiting on its
           // author (`PersonalExhausted`), still never on the chain.
           Condition.not(
             Condition.and(
@@ -1001,15 +1004,29 @@ export class ReviewWorkflow extends Construct {
       resultPath: "$.personRound",
     });
     first.next(start);
-    return new Choice(this, `Personal${label}?`)
-      .when(
-        Condition.and(
-          Condition.isPresent("$.item.person.userId"),
-          Condition.isPresent("$.item.person.providers"),
-        ),
-        first,
-      )
-      .otherwise(chain);
+    return (
+      new Choice(this, `Personal${label}?`)
+        // Past prepare's cap on personal chains (`capPersonalBatches`), a batch whose author's PRs
+        // never use the shared providers ends waiting on its author without trying a credential:
+        // the execution's history has no room for another chain.
+        .when(
+          Condition.and(
+            Condition.isPresent("$.item.person.userId"),
+            authorOnly,
+            Condition.isPresent("$.item.person.exhausted"),
+            Condition.booleanEquals("$.item.person.exhausted", true),
+          ),
+          waitsOnAuthor,
+        )
+        .when(
+          Condition.and(
+            Condition.isPresent("$.item.person.userId"),
+            Condition.isPresent("$.item.person.providers"),
+          ),
+          first,
+        )
+        .otherwise(chain)
+    );
   }
 
   /**

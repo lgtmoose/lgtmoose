@@ -207,8 +207,16 @@ const leaseSchema = z
     expiresAt: z.number(),
     /** A person's lease only: the auth method handed over, so a sign-in's refresh is stored. */
     auth: z.string().optional(),
+    /**
+     * A stopped holder's lease given back because its refresh couldn't be stored: how many
+     * takers tried (`MAX_REFRESH_TRIES`).
+     */
+    refreshTries: z.number().int().min(1).optional(),
   })
   .strict();
+
+/** How many takers try to store a stopped holder's refresh before it's dropped. */
+export const MAX_REFRESH_TRIES = 3;
 
 export type Lease = z.infer<typeof leaseSchema>;
 
@@ -410,8 +418,15 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
     lease,
     async (key, held, etag) => {
       if (held === undefined || credential.auth !== "chatgpt-login") return etag;
-      return refreshOnTakeOver(deps, key, held, etag, lease, { providerId }, () =>
-        storeRefresh(deps, providerId, credential, held),
+      return refreshOnTakeOver(
+        deps,
+        key,
+        held,
+        etag,
+        lease,
+        { providerId },
+        () => storeRefresh(deps, providerId, credential, held),
+        (reason) => dropRefresh(deps, held.runId, held.index, providerId, reason),
       );
     },
   );
@@ -477,9 +492,12 @@ async function takeSlot(
 /**
  * A ChatGPT sign-in's slot just taken over from a stopped holder: its refresh is stored first
  * (`store`), and `lease` records the version stored, which its task starts with, or that task's
- * own refresh would be refused at release. When that throws (Secrets Manager or S3 didn't
- * answer), the slot goes back to the stopped holder's lease, so the next taker tries the refresh
- * again, and this acquire tries its next slot: undefined.
+ * own refresh would be refused at release. When storing throws (Secrets Manager or S3 didn't
+ * answer), the slot goes back to the stopped holder's lease, with the tries counted, so the next
+ * taker tries again, and this acquire tries its next slot: undefined. After `MAX_REFRESH_TRIES`
+ * the refresh is dropped (`drop`) and the slot taken, so one that keeps failing doesn't hold the
+ * slot for good. A lease that can't be rewritten once the refresh is stored also tries the next
+ * slot, which then records the stored version.
  */
 async function refreshOnTakeOver(
   deps: BrokerDeps,
@@ -489,25 +507,46 @@ async function refreshOnTakeOver(
   lease: Lease,
   fields: Record<string, unknown>,
   store: () => Promise<string | undefined>,
+  drop: (reason: string) => Promise<void>,
 ): Promise<string | undefined> {
+  const where = { ...fields, runId: held.runId, index: held.index };
+  let stored: string | undefined;
   try {
-    const stored = await store();
-    if (stored === undefined) return etag;
-    lease.versionId = stored;
-    return await deps.store.replaceText(key, JSON.stringify(lease), etag);
+    stored = await store();
   } catch (error) {
+    const tries = (held.refreshTries ?? 0) + 1;
+    const failure = error instanceof Error ? error.name : "error";
+    if (tries >= MAX_REFRESH_TRIES) {
+      try {
+        await drop(`storing it failed ${tries} times (${failure})`);
+      } catch {
+        // The bucket drops it within a day.
+      }
+      return etag;
+    }
     deps.audit("refreshed credential not stored: the slot taken over is given back", {
-      ...fields,
-      runId: held.runId,
-      index: held.index,
-      error: error instanceof Error ? error.name : "error",
+      ...where,
+      tries,
+      error: failure,
     });
     try {
-      await deps.store.replaceText(key, JSON.stringify(held), etag);
+      await deps.store.replaceText(key, JSON.stringify({ ...held, refreshTries: tries }), etag);
     } catch {
       // Then free, at least: its refresh is the bucket's to drop.
       await deps.store.deleteIfMatch(key, etag).catch(() => undefined);
     }
+    return undefined;
+  }
+  if (stored === undefined) return etag;
+  deps.audit("refreshed credential stored on take-over", { ...where, versionId: stored });
+  lease.versionId = stored;
+  try {
+    return await deps.store.replaceText(key, JSON.stringify(lease), etag);
+  } catch (error) {
+    deps.audit("lease not rewritten after its refresh was stored: trying the next slot", {
+      ...where,
+      error: error instanceof Error ? error.name : "error",
+    });
     return undefined;
   }
 }
@@ -792,8 +831,9 @@ export type PersonLeaseResult =
       none: string;
       limited: boolean;
       /**
-       * The author has a credential stored for the provider, but it can't be used now (cooling
-       * down, unreadable, the wrong auth method, a bad value). `whenLimited: "wait"` uses only
+       * The author has a credential stored for the provider, or may have (its secret couldn't
+       * be described), but it can't be used now (cooling down, unreadable, the wrong auth
+       * method, a bad value). `whenLimited: "wait"` uses only
        * the first one the author stored, so this ends the personal chain rather than tries the
        * next. Always set, like `limited`: the workflow's Choice reads it.
        */
@@ -925,6 +965,12 @@ export async function acquirePersonLease(
   event: AcquirePersonEvent,
 ): Promise<PersonLeaseResult> {
   const { userId, providerId, runId, index, executionArn } = acquirePersonEventSchema.parse(event);
+  // A state machine from before per-provider keys sends no provider, and presigns the handoff at
+  // its legacy key: it's written there.
+  const handoffObject =
+    (event as { providerId?: unknown }).providerId === undefined
+      ? legacyHandoffKey(runId, index)
+      : handoffKey(runId, index, providerId);
   const personal = personalOf(deps);
   const provider = personalProviderOf(deps, providerId);
   const blind = blindOf(deps);
@@ -950,8 +996,12 @@ export async function acquirePersonLease(
       personal.problem(userId, providerId, error.message);
       return notUsed("its secret is stored but can't be read", { stored: true });
     }
+    // It may well be stored: under `whenLimited: "wait"` a passing error ends the personal
+    // chain rather than skip to a provider the author didn't pick first (`stored` is only read
+    // there).
     return notUsed(
       `its secret couldn't be described (${error instanceof Error ? error.name : "error"})`,
+      { stored: true },
     );
   }
   if (!state.exists || state.currentVersion === undefined) return notUsed("none stored");
@@ -987,15 +1037,23 @@ export async function acquirePersonLease(
       // A stopped holder's ChatGPT sign-in may have left a refresh: stored first, as for a
       // provider, and this lease records the version it starts with.
       if (held?.auth !== "chatgpt-login") return etag;
-      return refreshOnTakeOver(deps, key, held, etag, lease, { userId, providerId }, () =>
-        storeRefresh(
-          deps,
-          providerId,
-          { secretId },
-          held,
-          (reason) => personal.problem(userId, providerId, reason),
-          userId,
-        ),
+      return refreshOnTakeOver(
+        deps,
+        key,
+        held,
+        etag,
+        lease,
+        { userId, providerId },
+        () =>
+          storeRefresh(
+            deps,
+            providerId,
+            { secretId },
+            held,
+            (reason) => personal.problem(userId, providerId, reason),
+            userId,
+          ),
+        (reason) => dropRefresh(deps, held.runId, held.index, providerId, reason, userId),
       );
     },
   );
@@ -1079,10 +1137,10 @@ export async function acquirePersonLease(
       userId,
       providerId,
     });
-    await blind.putText(handoffKey(runId, index, providerId), sealed.body);
+    await blind.putText(handoffObject, sealed.body);
   } catch (error) {
     // Nothing handed over: the slot is free again, and the batch goes on.
-    await blind.delete(handoffKey(runId, index, providerId)).catch(() => undefined);
+    await blind.delete(handoffObject).catch(() => undefined);
     return giveBack(
       `its handoff couldn't be written (${error instanceof Error ? error.name : "error"})`,
     );

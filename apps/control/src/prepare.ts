@@ -2,7 +2,10 @@ import { join } from "node:path";
 import {
   accessPolicy,
   effectiveCaps,
-  maxWaitingBatches,
+  PERSON_EVENT_BUDGET,
+  personChainEvents,
+  personWaitEvents,
+  personalBatchPlan,
   parseRepoConfigYaml,
   personChainCooldownKey,
   personalChainForRole,
@@ -116,11 +119,18 @@ export interface PersonBatch {
    */
   moveOnWhenLimited?: true;
   /**
-   * Past the run's wait cap (`capWaitingBatches`): the batch tries the author's credentials once
+   * Past the run's wait cap (`capPersonalBatches`): the batch tries the author's credentials once
    * and doesn't wait for a slot. With `waitWhenLimited` it then ends waiting on the author, never
    * on the shared providers. Left out otherwise.
    */
   onePass?: true;
+  /**
+   * Past the run's cap on personal chains (`capPersonalBatches`), for a batch with
+   * `waitWhenLimited`: the execution's history has no room for even one pass, so the batch ends
+   * waiting on the author without trying a credential, never on the shared providers. Left out
+   * otherwise.
+   */
+  exhausted?: true;
 }
 
 /**
@@ -279,6 +289,13 @@ export interface RunManifest {
     batches: number[];
     person?: PersonBatch;
     /**
+     * What's left of the run's personal event budget (`PERSON_EVENT_BUDGET`) after the review
+     * batches' chains (`capPersonalBatches`): the verifier's batches are planned out of it, so
+     * the whole run stays within the execution's history. Left out by manifests from before it,
+     * whose verifier gets the whole budget.
+     */
+    personalEventsLeft?: number;
+    /**
      * The lookup of what the author stored failed (`accessDecision`'s `unknown`): the batches try
      * every personal provider, still never the shared ones, and a review that waits on the author
      * says the lookup failed, since they may have stored nothing.
@@ -370,28 +387,61 @@ export function personForBatch(
 }
 
 /**
- * Keeps the batches that wait on personal credentials within the execution's event history
- * (`maxWaitingBatches`): the first that many wait, in order, and the rest try each personal
- * credential once (the first alone with `stayWhenLimited`) and don't wait (`onePass`). A batch
- * that waits on its author keeps `waitWhenLimited`, so the access policy still keeps it off the
- * shared providers: when theirs are limited, it ends unreviewed, waiting on the author.
+ * Keeps what a run's batches spend on personal credentials within the execution's event history
+ * (`personalBatchPlan`, out of `budget`): in order, the first that many keep the author's personal
+ * chain, and the first of those that wait when limited may go on waiting; the others try each
+ * personal credential once (the first alone with `stayWhenLimited`) and don't wait (`onePass`).
+ * The rest use the shared providers alone, except a batch that waits on its author
+ * (`waitWhenLimited`: the access policy keeps it off the shared providers): it ends unreviewed,
+ * waiting on the author, without running (`exhausted`). `spent` is the most events the personal
+ * chains kept may make, so the verifier's batches get what's left (`authorOnly.personalEventsLeft`).
  */
-export function capWaitingBatches<T extends { index: number; person?: PersonBatch }>(
+export function capPersonalBatches<T extends { index: number; person?: PersonBatch }>(
   batches: T[],
-): { batches: T[]; notWaiting: number } {
+  budget: number = PERSON_EVENT_BUDGET,
+): { batches: T[]; notWaiting: number; notPersonal: number; exhausted: number; spent: number } {
+  const first = batches.find((batch) => batch.person !== undefined)?.person;
+  if (first === undefined) {
+    return { batches, notWaiting: 0, notPersonal: 0, exhausted: 0, spent: 0 };
+  }
+  const providers = first.providers.length;
+  const plan = personalBatchPlan(
+    providers,
+    batches.filter((batch) => batch.person !== undefined).length,
+    budget,
+  );
+  const chain = personChainEvents(providers);
+  let personal = 0;
   let waiting = 0;
   let notWaiting = 0;
-  const capped = batches.map((batch) => {
+  let notPersonal = 0;
+  let exhausted = 0;
+  const capped = batches.map((batch): T => {
     const person = batch.person;
-    if (person === undefined || !person.waitWhenLimited) return batch;
-    if (waiting < maxWaitingBatches(person.providers.length)) {
+    if (person === undefined) return batch;
+    if (personal >= plan.personal) {
+      // No room for even one pass (`personalBatchPlan` gives every batch that fits a chain): a
+      // batch whose author's PRs never use the shared providers ends waiting on them unrun.
+      if (person.waitWhenLimited) {
+        exhausted += 1;
+        return { ...batch, person: { ...person, exhausted: true as const } };
+      }
+      notPersonal += 1;
+      const rest: T = { ...batch };
+      delete rest.person;
+      return rest;
+    }
+    personal += 1;
+    if (!person.waitWhenLimited) return batch;
+    if (waiting < plan.waiting) {
       waiting += 1;
       return batch;
     }
     notWaiting += 1;
     return { ...batch, person: { ...person, onePass: true as const } };
   });
-  return { batches: capped, notWaiting };
+  const spent = personal * chain + waiting * (personWaitEvents(providers) - chain);
+  return { batches: capped, notWaiting, notPersonal, exhausted, spent };
 }
 
 /**
@@ -1753,16 +1803,15 @@ export async function prepare(
       person !== undefined &&
       !access.legacy &&
       (await credentialsNoticePosted(deps, run.runId, job.repo, job.prNumber));
-    const waitCap = capWaitingBatches(batches);
-    batches.splice(0, batches.length, ...waitCap.batches);
-    if (waitCap.notWaiting > 0) {
-      deps.log(
-        "personal credentials: some batches try the author's credentials once rather than wait",
-        {
-          runId: run.runId,
-          notWaiting: waitCap.notWaiting,
-        },
-      );
+    const capped = capPersonalBatches(batches);
+    batches.splice(0, batches.length, ...capped.batches);
+    if (capped.notWaiting > 0 || capped.notPersonal > 0 || capped.exhausted > 0) {
+      deps.log("personal credentials: some batches spend less on the author's credentials", {
+        runId: run.runId,
+        notWaiting: capped.notWaiting,
+        notPersonal: capped.notPersonal,
+        exhausted: capped.exhausted,
+      });
     }
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
@@ -1808,6 +1857,7 @@ export async function prepare(
               author: pr.author,
               batches: authorOnly,
               person,
+              personalEventsLeft: Math.max(0, PERSON_EVENT_BUDGET - capped.spent),
               ...(access.unchecked === true ? { unchecked: true as const } : {}),
             },
           }),

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -197,6 +197,63 @@ describe("migratePersonSecrets", () => {
     });
   });
 
+  it("reports one person's failure and goes on with the others", async () => {
+    const sm = secretsManager();
+    for (const id of [42, 43]) {
+      sm.secrets.set(`lgtmoose/person/${id}`, {
+        value: TOKEN,
+        description: "Claude token",
+        tags: new Map([["lgtmoose:login", `dev${id}`]]),
+        current: "v1",
+        scheduled: false,
+      });
+    }
+    const client = {
+      send: (command: { constructor: { name: string }; input: { SecretId?: string } }) =>
+        command.constructor.name === "GetSecretValueCommand" &&
+        command.input.SecretId === "lgtmoose/person/42"
+          ? Promise.reject(Object.assign(new Error("slow"), { name: "ThrottlingException" }))
+          : sm.client.send(command as never),
+    } as unknown as PersonSecretsSender & MigrateSender;
+    const store = secretsManagerPersonStore(client, { warn: () => undefined });
+    expect(await migratePersonSecrets(client, store)).toEqual({
+      migrated: [43],
+      superseded: [],
+      skipped: [{ userId: 42, reason: "failed (ThrottlingException)" }],
+      warnings: [],
+    });
+  });
+
+  it("counts a copy as moved when its old secret can't be removed", async () => {
+    const sm = secretsManager();
+    sm.secrets.set("lgtmoose/person/42", {
+      value: TOKEN,
+      description: "Claude token",
+      tags: new Map([["lgtmoose:login", "dev"]]),
+      current: "v1",
+      scheduled: false,
+    });
+    let copied = false;
+    const client = {
+      send: (command: { constructor: { name: string }; input: { SecretId?: string } }) => {
+        if (command.constructor.name === "CreateSecretCommand") copied = true;
+        // Once the copy exists, the old one's removal fails.
+        return copied &&
+          command.constructor.name === "UpdateSecretCommand" &&
+          command.input.SecretId === "lgtmoose/person/42"
+          ? Promise.reject(Object.assign(new Error("down"), { name: "InternalServiceError" }))
+          : sm.client.send(command as never);
+      },
+    } as unknown as PersonSecretsSender & MigrateSender;
+    const store = secretsManagerPersonStore(client, { warn: () => undefined });
+    const report = await migratePersonSecrets(client, store);
+    expect(report.migrated).toEqual([42]);
+    expect(report.skipped).toEqual([]);
+    expect(report.warnings).toEqual([
+      { userId: 42, reason: expect.stringContaining("the old secret couldn't be removed") },
+    ]);
+  });
+
   it("carries an untagged token's age from its version's date", async () => {
     const sm = secretsManager();
     const created = new Date("2025-06-07T00:00:00.000Z");
@@ -346,5 +403,18 @@ describe("migratePersonSecretFiles", () => {
         `lgtmoose__person__42__${LEGACY_PERSONAL_PROVIDER_ID}.login`,
       ].sort(),
     );
+  });
+
+  it("reports one person's failure and goes on with the others", async () => {
+    // 42's old "file" can't be read: a directory.
+    await mkdir(join(dir, "lgtmoose__person__42"));
+    await writeFile(join(dir, "lgtmoose__person__42.login"), "dev");
+    await writeFile(join(dir, "lgtmoose__person__43"), TOKEN);
+    await writeFile(join(dir, "lgtmoose__person__43.login"), "dev43");
+    const report = await migratePersonSecretFiles(dir, { uid: COMPOSE_RUNNER_UID });
+    expect(report).toMatchObject({
+      migrated: [43],
+      skipped: [{ userId: 42, reason: "failed (EISDIR)" }],
+    });
   });
 });
