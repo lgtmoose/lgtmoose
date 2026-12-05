@@ -1223,7 +1223,13 @@ export async function releasePersonLease(
     } catch (error) {
       // Thrown, as `releaseLease` does: the release step's retries store it while the batch
       // still holds its lease. Once they're spent, the lease expires and whoever takes the slot
-      // over stores it (`refreshOnTakeOver`).
+      // over stores it (`refreshOnTakeOver`). Flagged for this person at once, so they know to
+      // sign in again if it's lost (the refresh token they have may be spent).
+      personal.problem(
+        userId,
+        providerId,
+        "their refreshed ChatGPT sign-in couldn't be stored: if reviews then fail, they sign in again",
+      );
       deps.audit("refreshed credential not stored", {
         userId,
         providerId,

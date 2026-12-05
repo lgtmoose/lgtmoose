@@ -15,6 +15,7 @@ import {
 } from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
+import { ARTIFACT_RETENTION_DAYS } from "./data-stack.js";
 import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
 import { appWithoutBundling } from "./test-utils.js";
 
@@ -332,12 +333,17 @@ describe("personal Claude tokens on", () => {
               { Rules?: { Prefix?: string; ExpirationInDays?: number }[] } | undefined
           )?.Rules ?? [],
       );
-    // Handoffs and refreshed sign-ins both expire after a day, whoever forgot to delete them.
-    for (const prefix of [HANDOFF_PREFIX, PERSON_REFRESH_PREFIX]) {
-      expect(rules).toContainEqual(
-        expect.objectContaining({ Prefix: prefix, ExpirationInDays: 1 }),
-      );
-    }
+    // A handoff nobody deleted goes after a day. A refreshed sign-in is kept as long as a run's
+    // objects, so the next lease can still store one the release couldn't.
+    expect(rules).toContainEqual(
+      expect.objectContaining({ Prefix: HANDOFF_PREFIX, ExpirationInDays: 1 }),
+    );
+    expect(rules).toContainEqual(
+      expect.objectContaining({
+        Prefix: PERSON_REFRESH_PREFIX,
+        ExpirationInDays: ARTIFACT_RETENTION_DAYS,
+      }),
+    );
   });
 
   it("lets the presigner sign only a GET and a DELETE for handoffs, and denies them to the control task", () => {

@@ -325,6 +325,10 @@ describe("a person's credential per personal provider", () => {
       },
     };
     await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow("no answer");
+    // Flagged for this person at once, in case it's lost.
+    expect(s.problems).toEqual([
+      { userId: USER, providerId: "codex", reason: expect.stringContaining("sign in again") },
+    ]);
     expect(s.objects.has(left)).toBe(true);
     expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(true);
     s.deps.secrets = real;
