@@ -791,7 +791,7 @@ export const deployConfigSchema = z
           .enum(["block", "notify"])
           .default("block")
           .describe(
-            "An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers.",
+            "An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers. Takes effect with the access gate.",
           ),
         whenLimited: z
           .enum(["next-personal", "wait", "shared"])
@@ -803,7 +803,7 @@ export const deployConfigSchema = z
           .enum(["skip", "shared"])
           .default("skip")
           .describe(
-            "PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers.",
+            "PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers. Takes effect with the access gate.",
           ),
       })
       .strict()
