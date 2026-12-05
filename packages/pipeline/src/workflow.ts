@@ -338,7 +338,10 @@ export function firstSharedPosition(personal: number): number {
  * A batch's recorded attempts, in order: the author's personal providers it tried (positions
  * below `firstShared`, any of which may be missing: one they stored nothing for), then the shared
  * providers from `firstShared` until one is missing or the batch stopped there. A retried attempt
- * left one record per position, its last.
+ * left one record per position, its last. A later wait round overwrites the positions it tries,
+ * and reading stops at the attempt that ended the batch, so a stale `fell_back` past it (from an
+ * earlier round) is never read. apps/control's personal.test checks this for every consumer ("a
+ * batch reviewed on a personal provider after a wait round").
  */
 export async function readAttempts(
   getText: (key: string) => Promise<string | undefined>,
