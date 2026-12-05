@@ -58,8 +58,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.5.16",
-    "@electric-sql/pglite-pgvector": "^0.0.17",
+    "@electric-sql/pglite": "^0.6.1",
+    "@electric-sql/pglite-pgvector": "^0.1.1",
     "@types/pg": "^8.23.1",
     "typescript": "catalog:",
     "yaml": "^2.9.1"
