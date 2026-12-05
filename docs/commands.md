@@ -221,6 +221,24 @@ pnpm lgtmoose findings ack <id> declined --reason "The note is kept by the calle
 - **Where:** the dashboard's URL comes from `--url`, `LGTMOOSE_DASHBOARD_URL`, or the deployed `Lgtmoose-Dashboard` stack. Under docker compose, use the dashboard's local address, such as `http://localhost:8080`. The dashboard must be deployed (`dashboard: true`, the default).
 - **Reasons are untrusted:** a decline's reason is stored as a reply's body is, and handled the same way where it reaches a learning proposal.
 
+### Loop until it's clean: `--gate`
+
+`--gate` (NIC-1244) makes the exit code say whether a coding agent or a CI step can stop. It prints the same listing, and one line on stderr saying why, such as `Gate 2: 1 blocking and 2 should-fix findings hold it at abc1234.`
+
+```bash
+pnpm lgtmoose findings acme/shop#42 --gate
+```
+
+| Exit | When                                                                                                                                                                                                                                                                                                                         |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | The latest decision approves, at the pull request's head.                                                                                                                                                                                                                                                                    |
+| 2    | At the head, blocking or should-fix findings hold it: fix or answer them, push, and wait for the next review.                                                                                                                                                                                                                |
+| 1    | Anything else: no decision yet, a decision on an older commit (the review of the latest push hasn't decided yet), a review that didn't finish with no finding to fix, one in shadow mode, or one that doesn't approve with no finding to fix (a possible prompt injection needs a person). A command that fails exits 1 too. |
+
+No decision, and a decision on an old commit, never give 0. The dashboard API reads the pull request's head from GitHub with your token, and gives it as `headSha` next to the decision. When GitHub can't give it, or the dashboard is from before it did, the gate gives 1, never 0. A review that didn't finish but counted blocking or should-fix findings gives 2: fix those first. So does a run from before counts were kept that didn't approve. The counts are the review's, and include what the listing never shows, such as ticket gaps and other reviewers' findings; when none of them is listed as open, the stderr line says a new review is needed to clear it. Declining a finding doesn't make a new decision: the gate stays at 2 until a review runs again, for example after a push or `@lgtmoose review`. An approval with approving turned off for the repository (`gate.approve: false`) still gives 0.
+
+Because a failed command (no token, the dashboard unreachable or refusing) also exits 1, a loop that has to tell "not decided yet" from "failed" should read stderr: a gate result always starts with `Gate 0:`, `Gate 1:` or `Gate 2:`, and a failure never does.
+
 ## A pull request's runs: `lgtmoose runs`
 
 `lgtmoose runs` lists a pull request's recent review runs, newest first: when each ran, the commit, the kind of review, how it ended, what it decided (approve, changes requested or comment), the open findings it counted, its cost, and whether it was in shadow mode. It works in shadow mode, where the decision is never posted, and live.

@@ -1,4 +1,5 @@
 import { forbiddenMembership, membershipRefusal } from "@lgtmoose/config";
+import { commitShaSchema } from "@lgtmoose/core";
 import { z } from "zod";
 
 /**
@@ -69,6 +70,11 @@ export interface DashboardGitHub {
     repo: string,
     number: number,
   ): Promise<{ baseRef: string; defaultBranch: string }>;
+  /**
+   * The PR's head commit now, read with the person's token (NIC-1244), so `findings --gate` can
+   * tell whether the latest decision is at it. Optional: without it, no head is given.
+   */
+  pullHead?(token: string, repo: string, number: number): Promise<string>;
   /**
    * The commit `branch` points at now, from `git/ref/heads/<branch>` (never a tag of the same
    * name), with the person's token (NIC-1203).
@@ -184,6 +190,8 @@ const messageReply = z.object({ message: z.string() });
 const pullBaseReply = z.object({
   base: z.object({ ref: z.string(), repo: z.object({ default_branch: z.string() }) }),
 });
+/** A pull request's head commit: hex only. */
+const pullHeadReply = z.object({ head: z.object({ sha: commitShaSchema }) });
 /** A git ref: the commit it points at. */
 const refReply = z.object({ object: z.object({ sha: z.string() }) });
 /** One file from the contents API. */
@@ -250,6 +258,18 @@ export function githubDashboard(
       );
     }
     return response;
+  };
+  /** A pull request as GitHub gives it, with the person's token; an error for one it won't. */
+  const readPull = async (token: string, repo: string, number: number): Promise<unknown> => {
+    const [owner = "", name = ""] = repo.split("/");
+    const what = "reading a pull request";
+    const response = await get(
+      token,
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}`,
+      what,
+    );
+    if (!response.ok) throw new DashboardGitHubError(what, response.status);
+    return response.json();
   };
   return {
     async exchangeCode(input) {
@@ -330,16 +350,11 @@ export function githubDashboard(
       return reply.success && reply.data.state === "active" ? "member" : "none";
     },
     async pullBase(token, repo, number) {
-      const [owner = "", name = ""] = repo.split("/");
-      const what = "reading a pull request";
-      const response = await get(
-        token,
-        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}`,
-        what,
-      );
-      if (!response.ok) throw new DashboardGitHubError(what, response.status);
-      const pull = pullBaseReply.parse(await response.json());
+      const pull = pullBaseReply.parse(await readPull(token, repo, number));
       return { baseRef: pull.base.ref, defaultBranch: pull.base.repo.default_branch };
+    },
+    async pullHead(token, repo, number) {
+      return pullHeadReply.parse(await readPull(token, repo, number)).head.sha;
     },
     async branchTip(token, repo, branch) {
       const [owner = "", name = ""] = repo.split("/");

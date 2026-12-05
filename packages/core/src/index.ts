@@ -164,6 +164,7 @@ export {
   TURNED_AWAY_REASONS,
   answerOutcomes,
   answerRequestSchema,
+  commitShaSchema,
   runDecisionSchema,
   runOutcomes,
   type AgentFinding,

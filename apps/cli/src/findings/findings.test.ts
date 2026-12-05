@@ -165,6 +165,146 @@ describe("lgtmoose findings: the PR's decision (NIC-1145)", () => {
   });
 });
 
+describe("lgtmoose findings --gate (NIC-1244)", () => {
+  const HEAD = DECISION.headSha;
+  const LIVE = { ...DECISION, shadow: false, holds: [] };
+  const APPROVED = { ...LIVE, decision: "approve", blocking: 0, shouldFix: 0, nits: 3 };
+
+  async function gate(body: unknown, format: string[] = []) {
+    const { deps: d } = deps({ reply: { body } });
+    return run(["findings", "acme/app#232", "--gate", ...format], { findingsDeps: async () => d });
+  }
+
+  it("exits 0 when the latest decision approves at the PR's head, still printing the list", async () => {
+    const result = await gate({ findings: [], decision: APPROVED, headSha: HEAD }, [
+      "--format",
+      "text",
+    ]);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("Latest decision: Approve at abc1234");
+    expect(result.stderr).toBe("Gate 0: approved at abc1234.\n");
+  });
+
+  it("exits 2 when blocking or should-fix findings hold it at the PR's head", async () => {
+    const held = await gate({ findings: [finding], decision: LIVE, headSha: HEAD });
+    expect(held.exitCode).toBe(2);
+    expect(held.stdout).toContain("Quantity drops the note");
+    expect(held.stderr).toBe("Gate 2: 1 blocking and 2 should-fix findings hold it at abc1234.\n");
+    // Should-fix alone holds it too, on a comment.
+    const comment = { ...LIVE, decision: "comment", blocking: 0, shouldFix: 1 };
+    expect((await gate({ findings: [finding], decision: comment, headSha: HEAD })).exitCode).toBe(
+      2,
+    );
+    // A run from before counts and holds were kept, that requested changes or commented.
+    for (const [outcome, said] of [
+      ["request_changes", "requested changes"],
+      ["comment", "commented"],
+    ]) {
+      const older = { runId: LIVE.runId, headSha: HEAD, decision: outcome, shadow: false };
+      const result = await gate({ findings: [finding], decision: older, headSha: HEAD });
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toBe(
+        `Gate 2: the latest review at abc1234 ${said} without counts, and 1 blocking or should-fix finding is open.\n`,
+      );
+    }
+  });
+
+  it("still exits 2 when no counted finding is listed as open: only a new review clears it", async () => {
+    const none =
+      "none is listed as open (ticket gaps and declined findings aren't listed). A new review is needed to clear it.";
+    // Every one declined since the run counted them: declining makes no new decision.
+    const nit = { ...finding, severity: "nit" };
+    const outdated = { ...finding, status: "outdated" };
+    for (const findings of [[], [nit], [outdated]]) {
+      const answered = await gate({ findings, decision: LIVE, headSha: HEAD });
+      expect(answered.exitCode).toBe(2);
+      expect(answered.stderr).toBe(
+        `Gate 2: the latest review at abc1234 counted 1 blocking and 2 should-fix; ${none}\n`,
+      );
+    }
+    // Held by a ticket gap alone, which `decide` counts as should-fix and the list never shows.
+    const ticketGap = { ...LIVE, decision: "comment", blocking: 0, shouldFix: 1 };
+    const gap = await gate({ findings: [], decision: ticketGap, headSha: HEAD });
+    expect(gap.exitCode).toBe(2);
+    expect(gap.stderr).toBe(
+      `Gate 2: the latest review at abc1234 counted 0 blocking and 1 should-fix; ${none}\n`,
+    );
+    const older = { runId: LIVE.runId, headSha: HEAD, decision: "comment", shadow: false };
+    expect((await gate({ findings: [], decision: older, headSha: HEAD })).exitCode).toBe(2);
+  });
+
+  it("exits 1 with no decision, or one the dashboard didn't give", async () => {
+    const none = await gate({ findings: [], decision: null, headSha: HEAD });
+    expect(none.exitCode).toBe(1);
+    expect(none.stderr).toBe("Gate 1: no decision recorded yet.\n");
+    // An older dashboard, or a decision it can't read.
+    expect((await gate({ findings: [], headSha: HEAD })).exitCode).toBe(1);
+    expect(
+      (await gate({ findings: [], decision: { ...APPROVED, headSha: "x`" }, headSha: HEAD }))
+        .exitCode,
+    ).toBe(1);
+  });
+
+  it("exits 1 for an approval at an older commit, or when the PR's head isn't known", async () => {
+    const old = await gate({ findings: [], decision: APPROVED, headSha: "f".repeat(40) });
+    expect(old.exitCode).toBe(1);
+    expect(old.stderr).toBe(
+      "Gate 1: the latest decision is at abc1234, not at the PR's head fffffff.\n",
+    );
+    // A dashboard from before it gave the head, or one we can't read: never 0.
+    for (const headSha of [undefined, "x`", 42]) {
+      const result = await gate({ findings: [], decision: APPROVED, headSha });
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("didn't give the PR's head");
+    }
+  });
+
+  it("exits 2 for an incomplete review that counted findings to fix, else 1", async () => {
+    const incomplete = { ...LIVE, decision: "comment", blocking: 1, holds: ["incomplete"] };
+    const held = await gate({ findings: [finding], decision: incomplete, headSha: HEAD });
+    expect(held.exitCode).toBe(2);
+    expect(held.stderr).toBe("Gate 2: 1 blocking and 2 should-fix findings hold it at abc1234.\n");
+    const clean = { ...incomplete, blocking: 0, shouldFix: 0 };
+    const cut = await gate({ findings: [], decision: clean, headSha: HEAD });
+    expect(cut.exitCode).toBe(1);
+    expect(cut.stderr).toBe("Gate 1: the latest review didn't finish.\n");
+  });
+
+  it("exits 1 in shadow mode, even an approval", async () => {
+    const shadow = await gate({
+      findings: [],
+      decision: { ...APPROVED, shadow: true },
+      headSha: HEAD,
+    });
+    expect(shadow.exitCode).toBe(1);
+    expect(shadow.stderr).toBe("Gate 1: the latest decision was in shadow mode.\n");
+  });
+
+  it("exits 1 when nothing it can fix holds it back, and keeps exit 0 without --gate", async () => {
+    const injected = {
+      ...LIVE,
+      decision: "comment",
+      blocking: 0,
+      shouldFix: 0,
+      holds: ["prompt_injection"],
+    };
+    expect((await gate({ findings: [], decision: injected, headSha: HEAD })).exitCode).toBe(1);
+    const { deps: d } = deps({ reply: { body: { findings: [finding], decision: LIVE } } });
+    const plain = await run(["findings", "acme/app#232"], { findingsDeps: async () => d });
+    expect(plain.exitCode).toBe(0);
+    expect(plain.stderr).toBe("");
+  });
+
+  it("goes with a listing only", async () => {
+    const { deps: d } = deps();
+    const result = await run(["findings", "ack", ID, "fixed", "--gate"], {
+      findingsDeps: async () => d,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("--gate goes with a listing only.");
+  });
+});
+
 describe("lgtmoose runs <repo>#<pr> (NIC-1145)", () => {
   const RUN = {
     id: "5eba8380-1111-4222-8333-444455556666",

@@ -82,6 +82,9 @@ function freshRepo() {
     tags: {} as Record<string, string | undefined>,
     /** A status GitHub answers the config read with, when it refuses it. */
     configRefused: undefined as number | undefined,
+    /** The PR's head on GitHub now (NIC-1244), and a status GitHub refuses reading it with. */
+    head: "c".repeat(40),
+    headRefused: undefined as number | undefined,
     reads: [] as string[],
   };
 }
@@ -133,6 +136,13 @@ const github: DashboardGitHub = {
   async pullBase(token, repo, number) {
     repoState.reads.push(`pull:${token}:${repo}#${number}`);
     return { baseRef: repoState.baseRef, defaultBranch: repoState.defaultBranch };
+  },
+  async pullHead(token, repo, number) {
+    repoState.reads.push(`head:${token}:${repo}#${number}`);
+    if (repoState.headRefused !== undefined) {
+      throw new DashboardGitHubError("reading a pull request", repoState.headRefused);
+    }
+    return repoState.head;
   },
   async branchTip(token, _repo, branch) {
     repoState.reads.push(`tip:${token}:${branch}`);
@@ -293,6 +303,51 @@ describe("a PR's decision and runs with a token (NIC-1145)", () => {
         holds: ["incomplete"],
       },
     });
+  });
+
+  it("gives the PR's head on GitHub now, read with the person's token (NIC-1244)", async () => {
+    await decidedRun("arn:h:1", "c".repeat(40), { outcome: "approve", blocking: 0 }, NOW);
+    const ask = async () =>
+      JSON.parse((await get("/api/findings", READER, { repo: "acme/api", pr: "232" })).body) as {
+        headSha?: string;
+        decision: { headSha: string };
+      };
+    expect(await ask()).toMatchObject({
+      headSha: "c".repeat(40),
+      decision: { headSha: "c".repeat(40) },
+    });
+    expect(repoState.reads).toContain(`head:${READER}:acme/api#232`);
+
+    // Pushed, and no webhook has reached LGTMoose yet: GitHub's head, not the one it recorded.
+    repoState.head = "e".repeat(40);
+    expect(await ask()).toMatchObject({
+      headSha: "e".repeat(40),
+      decision: { headSha: "c".repeat(40) },
+    });
+
+    // GitHub can't give it: left out, and the findings still listed.
+    for (const status of [0, 404, 502]) {
+      repoState.headRefused = status;
+      const refused = await get("/api/findings", READER, { repo: "acme/api", pr: "232" });
+      expect(refused.status).toBe(200);
+      expect(JSON.parse(refused.body)).not.toHaveProperty("headSha");
+      expect(JSON.parse(refused.body)).toHaveProperty("decision");
+    }
+  });
+
+  it("gives no head when the GitHub port can't read one (NIC-1244)", async () => {
+    await decidedRun("arn:h:2", "c".repeat(40), { outcome: "approve", blocking: 0 }, NOW);
+    const withoutHead: DashboardGitHub = { ...github };
+    delete withoutHead.pullHead;
+    const reply = await handleDashboardRequest(
+      { ...deps, github: withoutHead },
+      request(
+        "GET",
+        "/api/findings",
+        withToken(READER, { query: { repo: "acme/api", pr: "232" } }),
+      ),
+    );
+    expect(JSON.parse(reply.body)).not.toHaveProperty("headSha");
   });
 
   it("lists the PR's runs, newest first, each with what it decided", async () => {

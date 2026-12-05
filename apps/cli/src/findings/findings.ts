@@ -10,6 +10,7 @@ import {
   agentFindingsMarkdown,
   agentRunSchema,
   blockerText,
+  commitShaSchema,
   countsNote,
   decisionCounts,
   decisionLine,
@@ -27,7 +28,7 @@ import { errorMessage } from "../errors.js";
 import { CLI } from "../paths.js";
 
 export const FINDINGS_HELP = `Usage:
-  ${CLI} findings <owner/repo>#<number> [--format md|json|text]
+  ${CLI} findings <owner/repo>#<number> [--format md|json|text] [--gate]
   ${CLI} findings ack <id> fixed
   ${CLI} findings ack <id> declined --reason "<why>"
 
@@ -38,6 +39,11 @@ This works in shadow mode too, where findings aren't on GitHub. Nothing is poste
                     changes requested or comment, and whether it was in shadow mode). --format
                     md is written for a coding agent: paste it into its prompt. Needs read access
                     to the repository.
+                    With --gate, the exit code says whether to stop: 0 when the latest decision
+                    approves, at the PR's head; 2 when blocking or should-fix findings hold it;
+                    1 otherwise: no decision, one at an older commit, an incomplete review with
+                    nothing to fix, or shadow mode. A missing decision, or one on an old commit,
+                    never gives 0.
   ack <id> fixed    Say a finding is fixed. The next review checks it again first, and closes it
                     only if the problem is gone.
   ack <id> declined Say it isn't a problem, with --reason. It closes the finding at once, and
@@ -56,6 +62,7 @@ answer, because GitHub doesn't report its permissions.
 
 Options:
   --format <f>   md (default), json or text
+  --gate         Exit 0, 1 or 2 by the latest decision, as above; why goes to stderr
   --reason <r>   declined: why it isn't a problem (required)
   --url <url>    The dashboard's URL. Default: LGTMOOSE_DASHBOARD_URL, or the deployed
                  ${STACK_NAMES.dashboard} stack's output (docker compose: http://localhost:<port>)
@@ -256,11 +263,87 @@ function replyDecision(reply: { decision?: unknown }): ReplyDecision {
     : { known: false, decision: undefined };
 }
 
+/** What `findings --gate` exits with (NIC-1244), and why. */
+interface GateResult {
+  exitCode: 0 | 1 | 2;
+  reason: string;
+}
+
+const short = (sha: string) => sha.slice(0, 7);
+
+/**
+ * The gate for a coding agent's or CI's loop (NIC-1244): 0 when the latest decision approves at
+ * the PR's head, 2 when blocking or should-fix findings hold it there, 1 for anything else. A
+ * decision the reply doesn't show to be at the PR's head (none, an older commit, no head given)
+ * never gives 0, nor does one in shadow mode or from a review that didn't finish. A review that
+ * didn't finish but counted findings to fix still gives 2: fixing them is the next step either way.
+ * The counts are the run's, and include what the list never shows (ticket gaps, other reviewers'
+ * findings), so they decide. When none of them is listed as open, the reason says that only a new
+ * review can clear it: declining a finding makes no new decision.
+ */
+function gateResult(
+  decision: ReplyDecision,
+  head: string | undefined,
+  findings: readonly AgentFinding[],
+): GateResult {
+  const latest = decision.decision;
+  if (!decision.known) return { exitCode: 1, reason: "the dashboard gave no decision" };
+  if (latest === undefined) return { exitCode: 1, reason: "no decision recorded yet" };
+  if (head === undefined) {
+    return {
+      exitCode: 1,
+      reason: "the dashboard didn't give the PR's head, so the decision may be on an old commit",
+    };
+  }
+  if (latest.headSha !== head) {
+    return {
+      exitCode: 1,
+      reason: `the latest decision is at ${short(latest.headSha)}, not at the PR's head ${short(head)}`,
+    };
+  }
+  if (latest.shadow) return { exitCode: 1, reason: "the latest decision was in shadow mode" };
+  const { blocking, shouldFix } = latest;
+  const counted = (blocking ?? 0) > 0 || (shouldFix ?? 0) > 0;
+  // A run from before counts were kept that didn't approve: findings were what held it.
+  const older = blocking === undefined && latest.holds === undefined;
+  if (latest.decision !== "approve" && (counted || older)) {
+    const open = findings.filter(
+      (finding) => finding.severity !== "nit" && finding.status !== "outdated",
+    ).length;
+    const what = counted
+      ? `counted ${blocking ?? 0} blocking and ${shouldFix ?? 0} should-fix`
+      : `${latest.decision === "request_changes" ? "requested changes" : "commented"} without counts`;
+    if (open === 0) {
+      return {
+        exitCode: 2,
+        reason: `the latest review at ${short(head)} ${what}; none is listed as open (ticket gaps and declined findings aren't listed). A new review is needed to clear it`,
+      };
+    }
+    return {
+      exitCode: 2,
+      reason: counted
+        ? `${blocking ?? 0} blocking and ${shouldFix ?? 0} should-fix findings hold it at ${short(head)}`
+        : `the latest review at ${short(head)} ${what}, and ${open} blocking or should-fix ${open === 1 ? "finding is" : "findings are"} open`,
+    };
+  }
+  if (latest.holds?.includes("incomplete") === true) {
+    return { exitCode: 1, reason: "the latest review didn't finish" };
+  }
+  if (latest.decision === "approve") {
+    return { exitCode: 0, reason: `approved at ${short(head)}` };
+  }
+  return {
+    exitCode: 1,
+    reason: `not approved at ${short(head)}, and no blocking or should-fix finding holds it`,
+  };
+}
+
 async function list(
   deps: FindingsDeps,
   target: string,
   format: "md" | "json" | "text",
   url: string | undefined,
+  gate: boolean,
 ): Promise<CommandResult> {
   const match = PR_TARGET.exec(target);
   if (match === null) throw new UsageError(`Give the pull request as owner/repo#123.`);
@@ -269,7 +352,12 @@ async function list(
   const base = await dashboardUrl(deps, url);
   const query = new URLSearchParams({ repo, pr: String(number) });
   const reply = z
-    .object({ findings: z.array(z.unknown()), decision: z.unknown().optional() })
+    .object({
+      findings: z.array(z.unknown()),
+      decision: z.unknown().optional(),
+      // The PR's head (NIC-1244): one we can't read is none.
+      headSha: commitShaSchema.optional().catch(undefined),
+    })
     .parse(await call(deps, base, `/api/findings?${query.toString()}`, { method: "GET" }));
   const decision = replyDecision(reply);
   // Only LGTMoose's own: other reviewers' are on GitHub, answered there.
@@ -294,7 +382,10 @@ async function list(
         cli: CLI,
       }),
   };
-  return { exitCode: 0, stdout: formats[format](), stderr: "" };
+  const stdout = formats[format]();
+  if (!gate) return { exitCode: 0, stdout, stderr: "" };
+  const { exitCode, reason } = gateResult(decision, reply.headSha, findings);
+  return { exitCode, stdout, stderr: `Gate ${exitCode}: ${reason}.\n` };
 }
 
 async function ack(
@@ -346,6 +437,7 @@ export async function runFindings(
         format: { type: "string" },
         reason: { type: "string" },
         url: { type: "string" },
+        gate: { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -360,6 +452,7 @@ export async function runFindings(
   try {
     if (first === "ack") {
       if (values.format !== undefined) throw new UsageError("--format goes with a listing only.");
+      if (values.gate === true) throw new UsageError("--gate goes with a listing only.");
       return await ack(await getDeps(), rest, values.reason, values.url);
     }
     if (rest.length > 0) throw new UsageError(`Unexpected: ${rest.join(" ")}`);
@@ -368,7 +461,7 @@ export async function runFindings(
     if (format !== "md" && format !== "json" && format !== "text") {
       throw new UsageError("--format is md, json or text.");
     }
-    return await list(await getDeps(), first, format, values.url);
+    return await list(await getDeps(), first, format, values.url, values.gate === true);
   } catch (error) {
     if (error instanceof UsageError) return fail(error.message);
     return fail(errorMessage(error));
