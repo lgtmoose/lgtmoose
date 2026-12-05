@@ -180,6 +180,19 @@ With a model, the evals run the scenarios after the learning ones, on the same f
 
 A scenario's JSON holds `description`, `expect`, `base`, `raised` and `later` (files laid over the commit before), and the `finding` as it was raised: `rule_category`, `severity` (blocking or should-fix), `path`, `line`, optional `start_line`, `title` and `body`.
 
+## Verification plans
+
+Each file in `packages/evals/verify-plan/` is one pull request of two commits, `base` and `head` (files laid over the base), with its `title` and `body`. `changed` lists case-insensitive patterns for the behaviour the head changes, and `unrelated` patterns for behaviour it leaves alone.
+
+Each scenario runs the control task's own code: `verifyPlanPrompt` builds the planner's prompt from a real clone, as the prepare step does, and the planner runs on the harness.
+
+- **Off-topic step:** a step that matches none of `changed`, or matches one of `unrelated`. Every step must refer to behaviour the PR changed. Any one fails the run, and such a run never becomes the baseline.
+- **Missing test:** a scenario marked as covered names a test whose file isn't in the head. It fails the run too.
+
+Without a model, the normal test job runs the scenarios with a stub planner that plans from the changed files in its prompt, so CI checks that the prompt lists the change and the conventions, and that off-topic steps and missing tests are counted.
+
+With a model, the evals run the scenarios after the recheck ones, on the same fast model (`--learning-model`). `--no-verify-plan` leaves them out.
+
 ## CI
 
-The evals never run on their own in CI, because every run pays for model calls. `.github/workflows/evals.yml` runs them only when someone starts it from the Actions tab (Evals > Run workflow), on the branch to test, with the `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` repository secret; it skips without one. Its `only` input runs just the fixtures and scenarios named, `learning` and `recheck` turn those scenarios off, and `pr` posts the report on that PR. The learning-speed and recheck scenarios also run without a model, in the normal test job, on every PR.
+The evals never run on their own in CI, because every run pays for model calls. `.github/workflows/evals.yml` runs them only when someone starts it from the Actions tab (Evals > Run workflow), on the branch to test, with the `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` repository secret; it skips without one. Its `only` input runs just the fixtures and scenarios named, `learning`, `recheck` and `verify_plan` turn those scenarios off, and `pr` posts the report on that PR. The learning-speed, recheck and verification plan scenarios also run without a model, in the normal test job, on every PR.

@@ -1,0 +1,131 @@
+import type { VerifyPlan } from "@lgtmoose/core";
+import type { Repo } from "@lgtmoose/git";
+import { headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
+import { describe, expect, it } from "vitest";
+import type { ArtifactStore } from "./ports.js";
+import { prepareVerifyPlan, verifyPlanFor } from "./verify-plan.js";
+
+const HEAD = "b".repeat(40);
+const BASE = "a".repeat(40);
+const RUN_ID = "11111111-2222-4333-8444-555555555555";
+const KEY = headKeys("acme/shop", 7, HEAD).verifyPlan;
+
+function store() {
+  const objects = new Map<string, string>();
+  return {
+    objects,
+    async getText(key: string) {
+      return objects.get(key);
+    },
+    async putText(key: string, body: string) {
+      objects.set(key, body);
+    },
+    async createText(key: string, body: string) {
+      if (objects.has(key)) return undefined;
+      objects.set(key, body);
+      return "etag";
+    },
+  } as unknown as ArtifactStore & { objects: Map<string, string> };
+}
+
+function prepared(enabled: boolean): PreparedReview {
+  return {
+    target: { owner: "acme", repo: "shop", number: 7 },
+    pr: { title: "Fix totals", body: "Rounds totals.", headSha: HEAD, baseSha: BASE },
+    config: { conventions: ["AGENTS.md"], verify_plan: { enabled } },
+    mergeBase: BASE,
+    files: [{ path: "src/total.ts", status: "modified" }],
+  } as unknown as PreparedReview;
+}
+
+// The base has one convention file, AGENTS.md.
+const repo = {
+  async git(args: readonly string[]) {
+    expect(args).toEqual(["ls-tree", "-r", "-z", "--full-tree", BASE]);
+    return `100644 blob ${"c".repeat(40)}\tAGENTS.md\0`;
+  },
+  async readBlobs(blobs: readonly string[]) {
+    return new Map(blobs.map((blob) => [blob, Buffer.from("Run pnpm test.")]));
+  },
+} as unknown as Repo;
+
+const plan: VerifyPlan = {
+  scenarios: [{ goal: "Totals round", steps: ["Open the cart"], expected: "$1.01" }],
+};
+const deps = (s: ArtifactStore) => ({ store: s, log: () => undefined });
+
+describe("prepareVerifyPlan", () => {
+  it("does nothing on a repository that didn't opt in", async () => {
+    const s = store();
+    s.objects.set(KEY, JSON.stringify({ version: 1, plan }));
+    expect(
+      await prepareVerifyPlan(deps(s), repo, prepared(false), { index: 4, answersOnly: false }),
+    ).toEqual({});
+  });
+
+  it("adds a planner batch with the PR, the conventions and the tickets", async () => {
+    const result = await prepareVerifyPlan(deps(store()), repo, prepared(true), {
+      index: 4,
+      answersOnly: false,
+      tickets: [{ key: "ENG-1", title: "Round", description: "Round to cents." }],
+    });
+    expect(result.job).toEqual({ index: 4 });
+    expect(result.batch?.index).toBe(4);
+    expect(result.batch?.prompt).toContain('<untrusted source="pr_title">');
+    expect(result.batch?.prompt).toContain("Run pnpm test.");
+    expect(result.batch?.prompt).toContain('<untrusted source="ticket" key="ENG-1">');
+    expect(result.batch?.prompt).toContain('- modified "src/total.ts"');
+  });
+
+  it("reuses the head's plan, and a run that only answers replies never makes one", async () => {
+    const s = store();
+    expect(
+      await prepareVerifyPlan(deps(s), repo, prepared(true), { index: 4, answersOnly: true }),
+    ).toEqual({});
+    s.objects.set(KEY, JSON.stringify({ version: 1, plan }));
+    for (const answersOnly of [true, false]) {
+      expect(
+        await prepareVerifyPlan(deps(s), repo, prepared(true), { index: 4, answersOnly }),
+      ).toEqual({ job: { plan } });
+    }
+    // A kept plan that doesn't validate is none.
+    s.objects.set(KEY, JSON.stringify({ version: 1, plan: { scenarios: [] } }));
+    expect(
+      (await prepareVerifyPlan(deps(s), repo, prepared(true), { index: 4, answersOnly: false }))
+        .batch?.index,
+    ).toBe(4);
+  });
+});
+
+describe("verifyPlanFor", () => {
+  const output = (body: unknown) =>
+    JSON.stringify({ version: 1, index: 4, transcriptKeys: [], ...(body as object) });
+
+  it("reads this run's plan and keeps it for the head", async () => {
+    const s = store();
+    s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan }));
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toEqual(plan);
+    expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
+  });
+
+  it("shows the plan another run kept first, so the head's plan stays the same", async () => {
+    const s = store();
+    const first: VerifyPlan = { scenarios: [{ ...plan.scenarios[0]!, goal: "First" }] };
+    s.objects.set(KEY, JSON.stringify({ version: 1, plan: first }));
+    s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan }));
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toEqual(first);
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true), { plan: first })).toEqual(first);
+  });
+
+  it("has no plan when the batch failed or its output doesn't validate", async () => {
+    const s = store();
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toBeUndefined();
+    s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ error: "timed out" }));
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toBeUndefined();
+    const tooMany = { scenarios: Array.from({ length: 9 }, () => plan.scenarios[0]) };
+    s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan: tooMany }));
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toBeUndefined();
+    expect(s.objects.has(KEY)).toBe(false);
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true), {})).toBeUndefined();
+  });
+});

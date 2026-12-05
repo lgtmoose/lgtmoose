@@ -16,6 +16,8 @@ export {
   runRecheck,
   runTicketCheck,
   runVerifier,
+  runVerifyPlan,
+  type VerifyPlanOutcome,
   type BootstrapOutcome,
   type ExplainOutcome,
   reviewedBlobOf,

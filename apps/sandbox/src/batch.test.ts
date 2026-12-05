@@ -281,6 +281,32 @@ describe("runSandboxBatch", () => {
     expect(JSON.parse(s.puts.get("/runs/output.json") ?? "")).toEqual(output);
   });
 
+  it("runs a plan batch on the fast model, and writes its plan (NIC-1242)", async () => {
+    const plan = {
+      scenarios: [{ goal: "Totals round", steps: ["Open the cart"], expected: "$1.01" }],
+    };
+    const s = setup({
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 7,
+        prompt: "Plan how to verify this",
+        role: "plan",
+        tier: "fast",
+        model: "sonnet",
+        timeoutMs: 60_000,
+      },
+      output: plan,
+    });
+    s.deps.model = "sonnet";
+    s.deps.fastModel = "haiku";
+    const output = await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(s.runs[0]).toMatchObject({ model: "haiku", tier: "fast" });
+    expect(output).toMatchObject({ index: 7, plan });
+    expect(output.findings).toBeUndefined();
+    expect(JSON.parse(s.puts.get("/runs/output.json") ?? "")).toEqual(output);
+  });
+
   it("runs an explain batch on the fast model, and writes its answer", async () => {
     const s = setup({
       input: {

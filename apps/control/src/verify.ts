@@ -169,6 +169,7 @@ function nextIndex(manifest: RunManifest): number {
       explain.index === undefined ? [] : [explain.index],
     ),
     ...(manifest.recheck === undefined ? [] : [manifest.recheck.index]),
+    ...(manifest.verifyPlan?.index === undefined ? [] : [manifest.verifyPlan.index]),
   ];
   return Math.max(-1, ...used) + 1;
 }

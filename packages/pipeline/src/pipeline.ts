@@ -19,6 +19,7 @@ import {
   coverageLevel,
   missingCore,
   ticketCoverageSchema,
+  verifyPlanSchema,
   type BootstrapCandidate,
   type Explanation,
   type Finding,
@@ -30,6 +31,7 @@ import {
   type Judgement,
   type Verdict,
   type TicketCoverageResult,
+  type VerifyPlan,
   type FingerprintParts,
   type KnownFinding,
   type ReviewDecision,
@@ -58,6 +60,7 @@ import {
   REPLY_JUDGE_TIER,
   TICKET_CHECKER_TIER,
   VERIFIER_TIER,
+  VERIFY_PLANNER_TIER,
   buildReviewerParts,
   buildVerifierPrompt,
   clipBatchNotes,
@@ -284,6 +287,11 @@ export interface FinishOptions {
   ourAppId?: number;
   /** Ticket coverage (NIC-839), when a ticket provider is configured. */
   tickets?: TicketReview;
+  /**
+   * The verification plan for this head (NIC-1242), on a repository that opted in. Model output,
+   * shown in the summary as a plan: nothing in the decision reads it.
+   */
+  verifyPlan?: VerifyPlan;
   /**
    * Review batches a spend cap kept from running (NIC-1079), and what the summary says about it:
    * which cap and when it resets. They count as not reviewed, so the review is incomplete and
@@ -1358,6 +1366,48 @@ export async function runTicketCheck(
   }
 }
 
+/** What the verification planner's run came to: a plan, or why it failed. */
+export interface VerifyPlanOutcome {
+  index: number;
+  plan?: VerifyPlan;
+  error?: string;
+  transcriptKeys: string[];
+  usage?: HarnessUsage;
+}
+
+/**
+ * Runs the verification planner (NIC-1242) on the pull request (its prompt from
+ * `buildVerifyPlanPrompt`), on the fast tier. A failed run is an outcome with `error`, never a
+ * throw.
+ */
+export async function runVerifyPlan(
+  harness: Harness,
+  job: { index: number; prompt: string },
+  options: Omit<RunBatchOptions, "system">,
+): Promise<VerifyPlanOutcome> {
+  try {
+    const result = await harness.run({
+      prompt: job.prompt,
+      cwd: options.cwd,
+      schema: verifyPlanSchema,
+      model: options.model,
+      timeoutMs: options.timeoutMs,
+      runId: options.runId,
+      ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
+      tier: VERIFY_PLANNER_TIER,
+    });
+    return {
+      index: job.index,
+      plan: result.output,
+      transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
+      ...(result.usage === undefined ? {} : { usage: result.usage }),
+    };
+  } catch (error) {
+    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
+    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+  }
+}
+
 /** What the explainer's run on one finding came to: an answer, or why it failed. */
 export interface ExplainOutcome {
   index: number;
@@ -1753,6 +1803,7 @@ export async function finishReview(
       findingsOverLimit: overLimit,
       noLongerChanged: prepared.noLongerChanged,
       ...(tickets.table === undefined ? {} : { tickets: tickets.table }),
+      ...(options.verifyPlan === undefined ? {} : { verifyPlan: options.verifyPlan }),
       // The team's learnings this run's prompts had (NIC-1081), so people see them at work.
       learningsApplied: [...new Set(prepared.jobs.flatMap((job) => job.learningIds ?? []))],
       ...(options.notices === undefined || options.notices.length === 0

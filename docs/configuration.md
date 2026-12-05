@@ -131,6 +131,8 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `labels.pending` | string | `"Ready for Review"` | Set when a review holds for a person: it was incomplete, or flagged a prompt-injection attempt. |
 | `labels.changes` | string | `"Requires Changes"` | Set when blocking or should-fix findings are open. |
 | `labels.approved` | string | `"Approved"` | Set when no blocking or should-fix finding is open, also with gate.approve: false. |
+| `verify_plan` | object | `{}` | A suggested verification plan in the summary. |
+| `verify_plan.enabled` | boolean | `false` | true: the summary has a How to verify section, three to eight scenarios with steps and the expected result, each marked as covered by an existing test or manual. Made once per head commit on the fast tier. Advice only: it never changes the decision. |
 | `budgets` | object | `{}` | Spend caps for this repository. They can only lower the deployment's caps, never raise them. |
 | `budgets.per_pull_request` | object | `{}` | Caps per PR per UTC day. |
 | `budgets.per_pull_request.runs_per_day` | integer, 1 to 1000 |  | Most review runs that call a model, per PR per UTC day. |
