@@ -524,8 +524,10 @@ async function takeSlot(
  * answer), the slot goes back to the stopped holder's lease, with the tries counted, so the next
  * taker tries again, and this acquire tries its next slot: undefined. After `MAX_REFRESH_TRIES`,
  * or when the slot can't be given back after one more try, the refresh is dropped (`drop`),
- * flagged (`flag`) and the slot taken, so one that keeps failing doesn't hold the slot for good. A lease that can't be rewritten once the refresh is stored also tries the next
- * slot, which then records the stored version.
+ * flagged (`flag`) and the slot taken, so one that keeps failing doesn't hold the slot for good;
+ * but a give-back that may have landed (the slot no longer as this take-over wrote it) tries the
+ * next slot instead. A lease that can't be rewritten once the refresh is stored also tries the
+ * next slot, which then records the stored version.
  */
 async function refreshOnTakeOver(
   deps: BrokerDeps,
@@ -575,6 +577,10 @@ async function refreshOnTakeOver(
         // Tried again once.
       }
     }
+    // A rewrite that threw may still have landed: the slot is taken only if it's still as this
+    // take-over wrote it. Otherwise, or unread, the next slot is tried.
+    const now = await deps.store.getTagged(key).catch(() => undefined);
+    if (now?.etag !== etag) return undefined;
     return giveUp(`storing it failed (${failure}) and its slot couldn't be given back`);
   }
   if (stored === undefined) return etag;

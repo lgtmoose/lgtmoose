@@ -405,6 +405,40 @@ describe("a person's credential per personal provider", () => {
     ]);
   });
 
+  it("doesn't take a slot whose give-back timed out but landed, and keeps the refresh", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const first = await acquire(s.deps, "codex");
+    if ("none" in first) throw new Error("no lease");
+    const slot = personLeaseKey(USER, first.slot, "codex");
+    const stale = s.objects.get(slot)!.text;
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    s.deps.executionRunning = async () => false;
+    s.deps.secrets = {
+      ...s.deps.secrets,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const replace = s.deps.store.replaceText.bind(s.deps.store);
+    s.deps.store.replaceText = async (key, body, etag) => {
+      // Each give-back is written, but its answer is lost.
+      if (key === slot && body.includes("refreshTries")) {
+        await replace(key, body, etag);
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      }
+      return replace(key, body, etag);
+    };
+    await expect(acquire(s.deps, "codex", 1)).rejects.toBeInstanceOf(CredentialBusyError);
+    expect(JSON.parse(s.objects.get(slot)!.text)).toEqual({
+      ...JSON.parse(stale),
+      refreshTries: 1,
+    });
+    expect(s.objects.has(left)).toBe(true);
+    expect(s.problems).toEqual([]);
+  });
+
   it("returns the stored version when the refresh object can't be deleted afterwards", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
