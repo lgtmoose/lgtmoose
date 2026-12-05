@@ -1032,7 +1032,7 @@ function batchRoles(manifest: RunManifest): Map<number, string> {
 
 /**
  * Puts a PR author's own token in a cooldown (`person:<id>` in `provider_cooldowns`) when one of
- * the run's batches fell back from it for a limit or refusal, so the author's next runs start on
+ * the run's batches hit a limit or a refusal on it (fell back, or failed there), so the author's next runs start on
  * the provider chain until it's over (NIC-1230). Logged, never thrown.
  */
 export async function coolDownPeople(
@@ -1046,7 +1046,8 @@ export async function coolDownPeople(
   for (const attempt of attempts) {
     if (
       attempt.credential.kind !== "person" ||
-      attempt.outcome !== "fell_back" ||
+      // By its reason, whatever its outcome: a refused token in a batch that then failed is
+      // recorded failed, and still sits out.
       !isCooldownReason(attempt.reason)
     ) {
       continue;
@@ -1107,11 +1108,9 @@ async function attemptedBatches(
         manifest.firstShared ?? deps.firstShared,
       );
       if (read.length === 0) continue;
+      // Whatever its output: a credential refused for auth, say, wrote one before it failed.
       const attempts = authorOnly.has(index)
-        ? await endedFailed(read, async () => {
-            const output = await getText(runKeys(runId).batchOutput(index));
-            return output === undefined && !(await waitedOnAuthor(getText, runId, index));
-          })
+        ? await endedFailed(read, async () => !(await waitedOnAuthor(getText, runId, index)))
         : read;
       const usage = await batchUsage(deps.store, runId, batch, deps.spend?.budgets);
       batches.push({
@@ -1132,19 +1131,21 @@ async function attemptedBatches(
 }
 
 /**
- * An author-only batch's attempts as it ended. One whose last attempt fell back with nothing after
- * it either ended waiting on its author (a limit, recorded as such) or failed (`PersonalFailed`:
- * another of theirs fell back for something else, and the later one the broker judged would
- * follow it couldn't run). The last is then recorded failed, as the batch ended.
+ * An author-only batch's attempts as it ended. One whose last attempt that ran fell back either
+ * ended waiting on its author (a limit, with its record: `waitedOnAuthor`) or failed
+ * (`PersonalFailed`: another of theirs fell back for something else, and the later one the broker
+ * judged would follow it couldn't run). That attempt is then recorded failed, as the batch ended.
+ * A trailing `busy` record (`skipPerson`) never ran, so it's left as it is.
  */
 async function endedFailed(
   attempts: BatchAttempt[],
   failed: () => Promise<boolean>,
 ): Promise<BatchAttempt[]> {
-  const last = attempts.at(-1);
+  const at = attempts.findLastIndex((attempt) => attempt.reason !== "busy");
+  const last = attempts[at];
   if (last?.outcome !== "fell_back" || last.credential.kind !== "person") return attempts;
   if (!(await failed())) return attempts;
-  return [...attempts.slice(0, -1), { ...last, outcome: "failed" }];
+  return attempts.map((attempt, n) => (n === at ? { ...attempt, outcome: "failed" } : attempt));
 }
 
 /**

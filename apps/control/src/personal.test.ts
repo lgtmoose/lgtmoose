@@ -219,9 +219,62 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     expect(await ended({ output: false, waited: false, authorOnly: true })).toBe("failed");
     // Ended waiting on its author: a limit, as recorded.
     expect(await ended({ output: false, waited: true, authorOnly: true })).toBe("fell_back");
-    // Not author-only, or with output: as recorded.
+    // Whatever its output: a refused or unusable attempt wrote one before the batch failed.
+    expect(await ended({ output: true, waited: false, authorOnly: true })).toBe("failed");
+    expect(await ended({ output: true, waited: true, authorOnly: true })).toBe("fell_back");
+    // Not author-only: as recorded.
     expect(await ended({ output: false, waited: false, authorOnly: false })).toBe("fell_back");
-    expect(await ended({ output: true, waited: false, authorOnly: true })).toBe("fell_back");
+  });
+
+  it("puts failed on the last attempt that ran, never a busy one, and still cools a refused token", async () => {
+    const at = new Date().toISOString();
+    const objects = new Map<string, string>();
+    const put = (attempt: BatchAttempt) =>
+      objects.set(runKeys(RUN).batchAttempt(0, attempt.position), JSON.stringify(attempt));
+    // Two personal providers: the first was refused for auth, the second stayed busy.
+    put({
+      position: 0,
+      credential: { kind: "person", userId: 42, providerId: "claude" },
+      outcome: "fell_back",
+      reason: "auth",
+      at,
+    });
+    put({
+      position: 1,
+      credential: { kind: "person", userId: 42, providerId: "codex" },
+      outcome: "fell_back",
+      reason: "busy",
+      at,
+    });
+    const recorded: { index: number; attempts: BatchAttempt[] }[][] = [];
+    const cooled: string[] = [];
+    const deps = {
+      store: { getText: async (key: string) => objects.get(key) },
+      firstShared: 2,
+      runs: {
+        recordBatchCredentials: async (_runId: string, batches: never) => {
+          recorded.push(batches);
+        },
+        personCooldowns: {
+          cooledUntil: async () => new Map(),
+          coolDown: async (key: string) => {
+            cooled.push(key);
+          },
+        },
+      },
+      log: () => undefined,
+    } as unknown as ControlDeps;
+    const manifest = {
+      review: { jobs: [{ index: 0, prompt: "p" }], config: {} },
+      authorOnly: { author: "octo", batches: [0] },
+    };
+    await settleSpend(deps, RUN, manifest as never, "acme/shop");
+    expect(recorded[0]?.[0]?.attempts.map((a) => [a.reason, a.outcome])).toEqual([
+      ["auth", "failed"],
+      ["busy", "fell_back"],
+    ]);
+    // Failed, and still sits out for its refusal.
+    expect(cooled).toEqual([expect.stringContaining("42")]);
   });
 
   it("leaves an author-only batch with no attempt out of the spend in post, and charges any other", async () => {

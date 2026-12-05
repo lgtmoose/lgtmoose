@@ -94,6 +94,12 @@ export interface ReviewJob {
    * for credentials. A label added again starts a review of its own, gated as any.
    */
   labelGone?: true;
+  /**
+   * Set by the dispatcher on a `labelGone` job it starts on a paused PR (`@lgtmoose pause`): if
+   * the repo's trigger has since changed, so the job is gated as the push it stands for, the
+   * pause still holds.
+   */
+  pausedPr?: true;
   /** ISO 8601 time the gateway received the delivery. */
   receivedAt: string;
   /**

@@ -42,17 +42,38 @@ export function reviewGate(
   settings: ReviewSettings,
   job: Pick<
     WorkflowJob,
-    "kind" | "requested" | "label" | "actor" | "botActor" | "credentialsAdded" | "labelGone"
+    | "kind"
+    | "requested"
+    | "label"
+    | "actor"
+    | "botActor"
+    | "credentialsAdded"
+    | "labelGone"
+    | "pausedPr"
   >,
   pr: { labels: readonly string[] },
   reviewedBefore: boolean,
   /** Succeeded automatic reviews since the last `resume` or requested review. */
   automaticReviews = 0,
 ): GateDecision {
-  // A credentials wait whose label came off: it only says so, never reviews, even if the label
-  // is back (that's a label run of its own, gated as any).
+  // A credentials wait whose label came off: while the trigger is still a label that stays on,
+  // it only says so, never reviews, even if the label is back (that's a label run of its own,
+  // gated as any). Once the repo's trigger has changed (`auto`, `command`, `label_once`), it's
+  // gated as the push it stands for, by whoever's job was turned away: never as a review that
+  // passed its gate, so `on_push`, `auto_pause_after` and a pause still hold.
   if (job.labelGone === true) {
-    return { review: false, reason: "the label is gone", waiting: true };
+    if (settings.trigger === "label" && !settings.label_once) {
+      return { review: false, reason: "the label is gone", waiting: true };
+    }
+    if (job.pausedPr === true) {
+      return { review: false, reason: "automatic reviews are paused", waiting: true };
+    }
+    const push = {
+      kind: "pr_updated" as const,
+      ...(job.actor === undefined ? {} : { actor: job.actor }),
+      ...(job.botActor === undefined ? {} : { botActor: job.botActor }),
+    };
+    return reviewGate(settings, push, pr, reviewedBefore, automaticReviews);
   }
   if (job.requested === "review" || job.requested === "full_review") return { review: true };
   const labelled = pr.labels.some((name) => same(name, settings.label));

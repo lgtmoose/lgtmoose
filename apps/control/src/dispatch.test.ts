@@ -542,6 +542,16 @@ describe("dispatch: pause and requested reviews", () => {
     f.pausedPrs.add("acme/shop#12");
     const gone = job({ kind: "pr_labeled", labelGone: true });
     expect(await dispatch(f.deps, gone)).toMatchObject({ action: "started" });
+    // Marked, so if it's gated as a push (the trigger changed), the pause still holds.
+    expect(JSON.stringify([...f.executions.values()].map((e) => e.input))).toContain(
+      '"pausedPr":true',
+    );
+    // Not paused: unmarked.
+    const open = fakeDeps();
+    await dispatch(open.deps, gone);
+    expect(JSON.stringify([...open.executions.values()].map((e) => e.input))).not.toContain(
+      "pausedPr",
+    );
   });
 
   it("starts a label's run again for a head whose run waited, and not for a reviewed one", async () => {

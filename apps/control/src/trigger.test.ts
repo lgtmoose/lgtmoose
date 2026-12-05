@@ -66,15 +66,10 @@ describe("reviewGate", () => {
     }
   });
 
-  it("always turns away a credentials wait whose label came off, even with the label back", () => {
+  it("always turns away a credentials wait whose label came off while the trigger is that label, even with it back", () => {
     const gone = { kind: "pr_labeled" as const, actor: "dev", labelGone: true as const };
     const waits = { review: false, reason: "the label is gone", waiting: true };
-    for (const review of [
-      { trigger: "label" },
-      { trigger: "label", label_once: true },
-      { trigger: "label", trusted_bots: [] },
-      { trigger: "auto" },
-    ]) {
+    for (const review of [{ trigger: "label" }, { trigger: "label", trusted_bots: [] }]) {
       expect(reviewGate(settings(review), gone, withLabel, true)).toEqual(waits);
       expect(reviewGate(settings(review), gone, none, true)).toEqual(waits);
     }
@@ -83,6 +78,35 @@ describe("reviewGate", () => {
     expect(
       reviewGate(settings({ trigger: "label", auto_pause_after: 1 }), bot, withLabel, true, 5),
     ).toEqual(waits);
+  });
+
+  it("gates a credentials wait whose label came off as a push once the trigger changed, never past a pause", () => {
+    const gone = { kind: "pr_labeled" as const, actor: "dev", labelGone: true as const };
+    // auto: reviewed, as a push would be.
+    expect(reviewGate(settings({ trigger: "auto" }), gone, none, true)).toEqual({ review: true });
+    // label_once with the label on: reviewed, and the label comes off.
+    expect(
+      reviewGate(settings({ trigger: "label", label_once: true }), gone, withLabel, true),
+    ).toMatchObject({ review: true, removeLabel: "lgtmoose:review" });
+    // ...and without it, waiting for it.
+    expect(
+      reviewGate(settings({ trigger: "label", label_once: true }), gone, none, true),
+    ).toMatchObject({ review: false, waiting: true });
+    // command: waits for one.
+    expect(reviewGate(settings({ trigger: "command" }), gone, none, true)).toMatchObject({
+      review: false,
+      waiting: true,
+    });
+    // Never as a review that passed its gate: on_push, auto_pause_after and a pause hold.
+    expect(
+      reviewGate(settings({ trigger: "auto", on_push: "manual" }), gone, none, true),
+    ).toMatchObject({ review: false });
+    expect(reviewGate(settings({ auto_pause_after: 1 }), gone, none, true, 5)).toMatchObject({
+      review: false,
+    });
+    expect(
+      reviewGate(settings({ trigger: "auto" }), { ...gone, pausedPr: true as const }, none, true),
+    ).toMatchObject({ review: false, waiting: true });
   });
 
   it("gates a run for replies or explain as a push: the judge didn't ask for a code review", () => {
