@@ -16,6 +16,7 @@ export {
   OldTokenMayBeLiveError,
   PersonSecretsTimeoutError,
   PersonStoreNoTimeError,
+  PersonLegacyNotRemovedError,
   PersonTokenStateUnknownError,
   secretsManagerPersonStore,
   type PersonCredentialInfo,

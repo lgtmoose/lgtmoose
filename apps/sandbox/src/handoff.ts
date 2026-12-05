@@ -35,8 +35,9 @@ export function kmsHandoffOpener(client: KmsDecrypter, provider: string | undefi
   const providerId = taskProvider(provider);
   return {
     async open(body: string, batch: HandoffBatch): Promise<string> {
-      const { ciphertext, context, sealed } = parseKmsHandoff(body, batch);
-      if (context.provider !== providerId) {
+      const handoff = parseKmsHandoff(body, batch, providerId);
+      const { ciphertext, context } = handoff;
+      if (handoff.version === 3 && handoff.context.provider !== providerId) {
         throw new Error("The credential handoff is for another provider.");
       }
       let reply;
@@ -50,7 +51,10 @@ export function kmsHandoffOpener(client: KmsDecrypter, provider: string | undefi
         );
       }
       if (reply.Plaintext === undefined) throw new Error("KMS returned no plaintext.");
-      return openHandoff(sealed, Buffer.from(reply.Plaintext).toString("utf8"), {
+      // Version 2 (a broker from before personal providers): the token itself, which reads as
+      // the personal Claude provider's `oauth-token` (`parseHandoffPayload`).
+      if (handoff.version === 2) return Buffer.from(reply.Plaintext).toString("utf8");
+      return openHandoff(handoff.sealed, Buffer.from(reply.Plaintext).toString("utf8"), {
         ...batch,
         providerId,
       });

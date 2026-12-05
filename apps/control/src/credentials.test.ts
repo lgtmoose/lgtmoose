@@ -1,4 +1,4 @@
-import { runKeys } from "@lgtmoose/pipeline";
+import { personRefreshKey, runKeys } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import {
   CredentialBusyError,
@@ -348,7 +348,7 @@ describe("releaseLease", () => {
     const { deps, store, state, problems } = setup();
     const lease = await acquire(deps);
     // A personal attempt whose refresh wasn't stored yet left its auth.json behind.
-    const personal = runKeys(RUN).batchPersonCredential(0, "codex");
+    const personal = personRefreshKey(RUN, 0, "codex");
     store.put(personal, authJson("acct-9", "theirs"));
     await release(deps, lease);
     expect(state.writes).toEqual([]);

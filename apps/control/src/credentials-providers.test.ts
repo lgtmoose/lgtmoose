@@ -1,6 +1,7 @@
 import { SECRET_NAMES } from "@lgtmoose/config";
 import {
   handoffKey,
+  personRefreshKey,
   openHandoff,
   parseAttempt,
   parseHandoffPayload,
@@ -9,6 +10,7 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   CredentialBusyError,
+  METHOD_CHANGE_GRACE_MS,
   acquirePersonLease,
   followsAttempt,
   personLeaseKey,
@@ -28,7 +30,12 @@ const REVIEWED = JSON.stringify({ version: 1, index: 0, findings: [], transcript
 const AUTH_JSON = (access: string, account = "acct-1") =>
   JSON.stringify({ tokens: { access_token: access, refresh_token: "r", account_id: account } });
 
-function setup(secrets: Record<string, { value: string; auth?: string; version?: string }>) {
+function setup(
+  secrets: Record<
+    string,
+    { value: string; auth?: string; version?: string; deleting?: boolean; changedAt?: Date }
+  >,
+) {
   const objects = new Map<string, { text: string; etag: string }>();
   let n = 0;
   const tag = () => `"${++n}"`;
@@ -65,10 +72,11 @@ function setup(secrets: Record<string, { value: string; auth?: string; version?:
         ? { exists: false, deleting: false, currentVersion: undefined, currentSince: undefined }
         : {
             exists: true,
-            deleting: false,
+            deleting: secret.deleting === true,
             currentVersion: secret.version ?? "v1",
             currentSince: new Date(1000),
             ...(secret.auth === undefined ? {} : { auth: secret.auth }),
+            ...(secret.changedAt === undefined ? {} : { changedAt: secret.changedAt }),
           };
     },
     async read(secretId) {
@@ -108,11 +116,15 @@ function setup(secrets: Record<string, { value: string; auth?: string; version?:
   };
   const opened = (index: number) =>
     parseHandoffPayload(
-      openHandoff(objects.get(handoffKey(RUN, index))!.text, keys.at(-1)!.key, {
-        runId: RUN,
-        index,
-        providerId: keys.at(-1)!.providerId,
-      }),
+      openHandoff(
+        objects.get(handoffKey(RUN, index, keys.at(-1)!.providerId))!.text,
+        keys.at(-1)!.key,
+        {
+          runId: RUN,
+          index,
+          providerId: keys.at(-1)!.providerId,
+        },
+      ),
     );
   return { deps, objects, written, problems, opened };
 }
@@ -156,6 +168,46 @@ describe("a person's credential per personal provider", () => {
     });
   });
 
+  it("never goes back to the old Claude token once the provider's own secret was removed", async () => {
+    const s = setup({
+      [SECRET_NAMES.person(USER)]: { value: "sk-ant-oat01-OLD-abcdefgh" },
+      [SECRET_NAMES.personProvider(USER, "claude-personal")]: { value: "x", deleting: true },
+    });
+    expect(await acquire(s.deps, "claude-personal")).toMatchObject({ stored: false });
+    expect(s.written).toEqual([]);
+    expect([...s.objects.keys()].some((key) => key.startsWith("credentials/handoffs/"))).toBe(
+      false,
+    );
+  });
+
+  it("skips a value that doesn't match its method without flagging it, while a change is recent", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    // Stored as an API key, but the value is still the sign-in: the method's tag is written
+    // first, then the value.
+    const changing = setup({
+      [name]: {
+        value: AUTH_JSON("SECRET-A"),
+        auth: "api-key",
+        changedAt: new Date(2_000_000 - 60_000),
+      },
+    });
+    expect(await acquire(changing.deps, "codex")).toMatchObject({ stored: true });
+    expect(changing.problems).toEqual([]);
+    expect(
+      [...changing.objects.keys()].some((key) => key.startsWith("credentials/handoffs/")),
+    ).toBe(false);
+    // Long after a change, it's flagged.
+    const settled = setup({
+      [name]: {
+        value: AUTH_JSON("SECRET-A"),
+        auth: "api-key",
+        changedAt: new Date(2_000_000 - METHOD_CHANGE_GRACE_MS),
+      },
+    });
+    await acquire(settled.deps, "codex");
+    expect(settled.problems).toMatchObject([{ userId: USER, providerId: "codex" }]);
+  });
+
   it("refuses an auth method the provider doesn't take, and flags it for that provider", async () => {
     const s = setup({
       [SECRET_NAMES.personProvider(USER, "grok")]: { value: "x", auth: "service-account" },
@@ -175,7 +227,7 @@ describe("a person's credential per personal provider", () => {
     if ("none" in lease) throw new Error("no lease");
     await expect(acquire(s.deps, "codex", 1, 1)).rejects.toBeInstanceOf(CredentialBusyError);
     // The task refreshed its sign-in.
-    s.objects.set(runKeys(RUN).batchPersonCredential(0, "codex"), {
+    s.objects.set(personRefreshKey(RUN, 0, "codex"), {
       text: AUTH_JSON("SECRET-B"),
       etag: '"r"',
     });
@@ -211,7 +263,7 @@ describe("a person's credential per personal provider", () => {
     const slot = personLeaseKey(USER, first.slot, "codex");
     const stale = s.objects.get(slot)?.text;
     // That attempt refreshed its sign-in and stopped; the batch's next attempt takes over.
-    const left = runKeys(RUN).batchPersonCredential(0, "codex");
+    const left = personRefreshKey(RUN, 0, "codex");
     s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
     const real = s.deps.secrets;
     s.deps.secrets = {
@@ -239,7 +291,7 @@ describe("a person's credential per personal provider", () => {
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
     const lease = await acquire(s.deps, "codex");
     if ("none" in lease) throw new Error("no lease");
-    const left = runKeys(RUN).batchPersonCredential(0, "codex");
+    const left = personRefreshKey(RUN, 0, "codex");
     s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
     const event = {
       action: "release-person" as const,
@@ -282,6 +334,10 @@ describe("a person's credential per personal provider", () => {
     expect(followsAttempt({ ...follow, later: ["c"] }, "no output")).toBe(false);
     const staying = { ...person, stayWhenLimited: true };
     expect(followsAttempt({ ...follow, person: staying }, "no output")).toBe(false);
+    // Nor when a limit moves on to the shared providers, which follow only when there are any.
+    const movingOn = { providers: ["a", "b"], moveOnWhenLimited: true };
+    expect(followsAttempt({ ...follow, person: movingOn }, "plan_limit")).toBe(false);
+    expect(followsAttempt({ ...follow, shared: true, person: movingOn }, "plan_limit")).toBe(true);
     // A limit the batch waits on, with a round left.
     const last = { ...follow, later: [] };
     expect(followsAttempt(last, "plan_limit")).toBe(true);
@@ -331,7 +387,7 @@ describe("a person's credential per personal provider", () => {
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
     const lease = await acquire(s.deps, "codex");
     if ("none" in lease) throw new Error("no lease");
-    s.objects.set(runKeys(RUN).batchPersonCredential(0, "codex"), {
+    s.objects.set(personRefreshKey(RUN, 0, "codex"), {
       text: AUTH_JSON("SECRET-B", "acct-2"),
       etag: '"r"',
     });

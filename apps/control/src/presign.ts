@@ -5,6 +5,7 @@ import {
   batchTranscriptKeys,
   batchUrlsSchema,
   handoffKey,
+  personRefreshKey,
   recordAttempt,
   recordWaitedOnAuthor,
   runKeys,
@@ -50,8 +51,8 @@ const presignEventFields = z
      */
     handoff: z.boolean().optional(),
     /**
-     * With a handoff and a refresh: the person's provider, whose own key takes the refreshed
-     * `auth.json` (`batchPersonCredential`), never the shared providers' one.
+     * With a handoff: the person's provider. Its handoff has its own key (`handoffKey`), and so
+     * does a refreshed `auth.json` (`personRefreshKey`), never the shared providers' one.
      */
     providerId: z
       .string()
@@ -62,9 +63,8 @@ const presignEventFields = z
 
 /** What the map state passes for each batch. */
 export const presignEventSchema = presignEventFields.refine(
-  (event) =>
-    !(event.handoff === true && event.credentialRefresh === true) || event.providerId !== undefined,
-  "a personal refresh needs its provider ID",
+  (event) => event.handoff !== true || event.providerId !== undefined,
+  "a personal handoff needs its provider ID",
 );
 
 export type PresignEvent = z.infer<typeof presignEventSchema>;
@@ -106,17 +106,17 @@ export async function presignBatch(
           credential: await deps.presign(
             "PUT",
             handoff === true && providerId !== undefined
-              ? keys.batchPersonCredential(index, providerId)
+              ? personRefreshKey(runId, index, providerId)
               : keys.batchCredential(index),
             expiresInSeconds,
           ),
         }
       : {}),
-    ...(handoff === true
+    ...(handoff === true && providerId !== undefined
       ? {
           handoff: {
-            get: await deps.presign("GET", handoffKey(runId, index), handoffTtl),
-            delete: await deps.presign("DELETE", handoffKey(runId, index), handoffTtl),
+            get: await deps.presign("GET", handoffKey(runId, index, providerId), handoffTtl),
+            delete: await deps.presign("DELETE", handoffKey(runId, index, providerId), handoffTtl),
           },
         }
       : {}),

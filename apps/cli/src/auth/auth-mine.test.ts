@@ -463,8 +463,12 @@ describe("--mine for personal providers", () => {
     expect(codex.all).not.toContain("SECRET-ACCESS");
 
     const grok = harness({ providers, answers: ["key_SECRET"] });
-    expect((await grok.go(["grok-build", "--mine"])).exitCode).toBe(0);
+    const grokked = await grok.go(["grok-build", "--mine"]);
+    expect(grokked.exitCode).toBe(0);
     expect(grok.providers).toEqual(["grok/grok-build/api-key"]);
+    // Without --id, the hints still name the provider: remove --mine alone removes them all.
+    expect(grokked.stdout).toContain("Remove it with pnpm lgtmoose auth remove --mine --id grok.");
+    expect(grokked.all.split("auth remove --mine --id grok")).toHaveLength(3);
 
     const key = harness({ providers, answers: ["sk-ant-api03-SECRET"] });
     const stored = await key.go(["api-key", "--provider", "anthropic", "--mine"]);
@@ -535,6 +539,14 @@ describe("--mine for personal providers", () => {
     expect(list.stdout).toContain("claude-code/oauth-token");
     expect((await h.go(["remove", "--mine", "--yes"])).exitCode).toBe(0);
     expect(h.providers).toEqual(["codex-mine", "grok", "claude-mine", LEGACY]);
+    // With no personal provider configured, the old Claude one is stored without --id, which
+    // that config would refuse.
+    const bare = harness({
+      providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+    });
+    const bareList = (await bare.go(["list", "--mine"])).stdout;
+    expect(bareList).toContain("auth claude --mine\n");
+    expect(bareList).not.toContain("--id");
     // Nothing stored under it: neither listed nor removed.
     const none = harness({ providers });
     expect((await none.go(["list", "--mine"])).stdout).not.toContain(LEGACY);

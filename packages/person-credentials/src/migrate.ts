@@ -97,6 +97,17 @@ async function oldSecretNames(client: MigrateSender): Promise<string[]> {
   return names;
 }
 
+/** Whether the secret exists at all, removed or not. */
+async function secretExists(client: MigrateSender, name: string): Promise<boolean> {
+  try {
+    await client.send(new DescribeSecretCommand({ SecretId: name }));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.name === "ResourceNotFoundException") return false;
+    throw error;
+  }
+}
+
 /** Migrates every old Claude-only secret in Secrets Manager. */
 export async function migratePersonSecrets(
   client: MigrateSender,
@@ -109,9 +120,9 @@ export async function migratePersonSecrets(
     // Removed already (scheduled, or holding the tombstone): nothing to copy.
     if (old.DeletedDate !== undefined || old.Description === PERSON_REMOVED_DESCRIPTION) continue;
     const newName = personCredentialName(userId, LEGACY_PERSONAL_PROVIDER_ID);
-    const current = await store.describe(userId, LEGACY_PERSONAL_PROVIDER_ID);
-    if (current !== undefined && current.legacy !== true) {
-      // They stored a new one since: theirs stands, and the old token goes.
+    // They stored a new one since, even one removed since (scheduled, or holding the
+    // tombstone): theirs stands, and the old token goes. A removed one is never brought back.
+    if (await secretExists(client, newName)) {
       await store.removeSecret(oldName);
       report.superseded.push(userId);
       continue;

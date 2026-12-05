@@ -227,6 +227,13 @@ describe("auth", () => {
     expect(renamed.stderr).toContain("auth grok-build");
     const vendor = await runAuth(["api-key", "--provider", "google"], getDeps);
     expect(vendor.stderr).toContain("--provider anthropic or --provider openai");
+    // A shared API key has no terms to accept: the flag goes with --mine.
+    const terms = await runAuth(
+      ["api-key", "--provider", "anthropic", "--accept-vendor-terms"],
+      getDeps,
+    );
+    expect(terms.exitCode).toBe(1);
+    expect(terms.stderr).toContain("--accept-vendor-terms only with --mine");
     expect(getDeps).not.toHaveBeenCalled();
   });
 

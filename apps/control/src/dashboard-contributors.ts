@@ -20,6 +20,7 @@ import {
   PERSON_RECOVERY_DAYS,
   OldTokenMayBeLiveError,
   PersonStoreNoTimeError,
+  PersonLegacyNotRemovedError,
   PersonTokenStateUnknownError,
   PersonTokenError,
   checkPersonCredential,
@@ -803,6 +804,16 @@ function changeFailed(
     return json(503, {
       error: "try-again",
       reason: "There wasn't time to change your token safely just now. Nothing changed: try again.",
+    });
+  }
+  if (error instanceof PersonLegacyNotRemovedError) {
+    // The provider's own secret went, the old Claude-only one didn't: read again once the
+    // provider's own is deleted, so the person removes it again.
+    deps.log("dashboard claude token: old secret not removed", { userId, error: name });
+    return json(502, {
+      error: "old-token-not-removed",
+      reason:
+        "Your token was removed, but your old Claude token couldn't be, and reviews could use it again later. Remove your token again.",
     });
   }
   if (error instanceof PersonTokenStateUnknownError) {

@@ -1,14 +1,20 @@
 import { Template } from "aws-cdk-lib/assertions";
 import {
   DEFAULT_COOLDOWN_MS,
+  EXECUTION_HISTORY_LIMIT,
+  PERSON_ATTEMPT_EVENTS,
   PERSON_LIMITED_ROUNDS,
+  PERSON_ROUND_EVENTS,
+  PERSON_WAIT_EVENT_BUDGET,
+  maxWaitingBatches,
+  personWaitEvents,
   PERSON_SECRET_PREFIX,
   parseDeployConfig,
   type DeployConfigInput,
 } from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
-import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX } from "@lgtmoose/pipeline";
+import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
 import { appWithoutBundling } from "./test-utils.js";
 
 /** PR authors' own Claude tokens in the CDK app (NIC-1230). */
@@ -74,6 +80,8 @@ const read = (input: Record<string, unknown>, path: string) =>
     );
 const holds = (rule: Rule, input: Record<string, unknown>): boolean => {
   if (Array.isArray(rule.And)) return (rule.And as Rule[]).every((r) => holds(r, input));
+  if (Array.isArray(rule.Or)) return (rule.Or as Rule[]).some((r) => holds(r, input));
+  if (rule.Not !== undefined) return !holds(rule.Not as Rule, input);
   const value = read(input, rule.Variable as string);
   if ("IsPresent" in rule) return (value !== undefined) === rule.IsPresent;
   if ("NumericLessThan" in rule) {
@@ -314,7 +322,7 @@ describe("personal Claude tokens on", () => {
     expect(items["Busy-Person-claude-personal"]?.Next).toBe("MarkLimited-Person-claude-personal");
     expect(items["MarkLimited-Person-claude-personal"]?.Next).toBe("Stay-Person-claude-personal?");
     expect(items["Stay-Person-claude-personal?"]).toMatchObject({
-      Choices: [{ Next: "PersonalWait?" }],
+      Choices: [{ Next: "Attempt" }, { Next: "PersonalWait?" }],
       Default: "PersonalWait?",
     });
   });
@@ -371,6 +379,36 @@ describe("personal Claude tokens on", () => {
     ).toBe(true);
   });
 
+  it("keeps a person's refreshed sign-in from the control task: the presigner PUTs, the broker reads", () => {
+    const grants = Object.entries(s.resources)
+      .filter(([, r]) => r.Type === "AWS::IAM::Role")
+      .flatMap(([id]) =>
+        s
+          .roleStatements(id)
+          .filter((st) => JSON.stringify(st.Resource).includes(PERSON_REFRESH_PREFIX))
+          .map((st) => ({ id, effect: st.Effect, actions: actions([st]).sort() })),
+      );
+    const allowed = grants.filter((grant) => grant.effect === "Allow");
+    expect(allowed).toHaveLength(2);
+    expect(allowed.find((grant) => grant.id.includes("PresignerRole"))?.actions).toEqual([
+      "s3:PutObject",
+    ]);
+    expect(allowed.find((grant) => grant.id.includes("BrokerFunction"))?.actions).toEqual([
+      "s3:DeleteObject",
+      "s3:GetObject",
+    ]);
+    // The control task reads and writes the whole bucket otherwise.
+    expect(PERSON_REFRESH_PREFIX.startsWith("runs/")).toBe(false);
+    expect(
+      grants.some(
+        (grant) =>
+          grant.effect === "Deny" &&
+          grant.id.startsWith("ControlTaskTaskRole") &&
+          grant.actions.includes("s3:*"),
+      ),
+    ).toBe(true);
+  });
+
   it("names eligible authors in the control task, gives the broker two slots per person, and reaches Claude's API", () => {
     expect(JSON.stringify(s.resources)).toContain("LGTMOOSE_PERSONAL_PROVIDERS");
     const broker = Object.values(s.resources).find(
@@ -406,9 +444,19 @@ describe("personal Claude tokens on", () => {
       g.actions.some((a) => a === "kms:Decrypt" || a === "kms:*"),
     );
     // Exactly one role may decrypt: the personal sandbox's task role. Not the control task,
-    // the state machine, the presigner, the broker, or any other sandbox.
-    expect(decrypters.map((g) => g.id)).toHaveLength(1);
+    // the state machine, the presigner, the broker, or any other sandbox. Its second grant is
+    // for a version 2 handoff, sealed before personal providers under `{ run, batch, person }`.
+    expect(new Set(decrypters.map((g) => g.id)).size).toBe(1);
+    expect(decrypters).toHaveLength(2);
     expect(decrypters[0]?.id).toMatch(/^PersonalSandboxclaudepersonalTaskTaskRole/);
+    expect(decrypters[1]?.condition).toEqual({
+      "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": ["run", "batch", "person"] },
+      Null: {
+        "kms:EncryptionContext:run": "false",
+        "kms:EncryptionContext:batch": "false",
+        "kms:EncryptionContext:person": "false",
+      },
+    });
     const encrypters = kmsGrants.filter((g) => g.actions.includes("kms:Encrypt"));
     expect(encrypters.map((g) => g.id)).toHaveLength(1);
     expect(encrypters[0]?.id).toMatch(/BrokerFunction/);
@@ -611,6 +659,15 @@ describe("personal providers (NIC-1230)", () => {
             // Not when one fell back for another reason: it won't do better after a wait.
             { Variable: "$.personOther.fellBack", BooleanEquals: false },
             { Variable: "$.personRound.n", NumericLessThan: PERSON_LIMITED_ROUNDS - 1 },
+            // Not past prepare's wait cap (`onePass`): that batch tries once.
+            {
+              Not: {
+                And: [
+                  { Variable: "$.item.person.onePass", IsPresent: true },
+                  { Variable: "$.item.person.onePass", BooleanEquals: true },
+                ],
+              },
+            },
           ],
           Next: "PersonalWait",
         },
@@ -649,6 +706,10 @@ describe("personal providers (NIC-1230)", () => {
     // author, and never the shared chain.
     expect(nextOf(items["PersonalWait?"], round(true))).toBe("PersonalFailed");
     expect(items.PersonalFailed).toMatchObject({ Type: "Pass", End: true });
+    // Past the wait cap: one pass, then waiting on the author, never the shared chain.
+    const capped = round(false);
+    capped.item.person = { waitWhenLimited: true, onePass: true } as typeof capped.item.person;
+    expect(nextOf(items["PersonalWait?"], capped)).toBe("PersonalExhausted");
     // The rounds spent with only limits: waiting on the author.
     expect(nextOf(items["PersonalWait?"], round(false, true, PERSON_LIMITED_ROUNDS - 1))).toBe(
       "PersonalExhausted",
@@ -908,18 +969,89 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
   it("waits on a limited one when prepare says to stay, else tries the next", () => {
     const items = s.States.Batches?.ItemProcessor?.States ?? {};
     expect(items["MarkLimited-Person-codex"]?.Next).toBe("Stay-Person-codex?");
-    expect(items["Stay-Person-codex?"]).toMatchObject({
-      Choices: [
-        {
-          And: [
-            { Variable: "$.item.person.stayWhenLimited", IsPresent: true },
-            { Variable: "$.item.person.stayWhenLimited", BooleanEquals: true },
-          ],
-          Next: "PersonalWait?",
-        },
-      ],
-      Default: "Listed-Person-claude",
-    });
+    const limited = (person: object) => follow(items, "Stay-Person-codex?", { item: { person } });
+    expect(limited({ stayWhenLimited: true })).toBe("PersonalWait?");
+    expect(limited({})).toBe("Listed-Person-claude");
+  });
+
+  it("keeps a waiting batch's events within the bound prepare sizes the waiting batches by", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    // At most what one state's events can be, each retry included: a task is entered,
+    // scheduled, started, ended and exited, and each retry schedules, starts and fails again.
+    const eventsOf = (state: State): number => {
+      const retries = (state.Retry ?? []).reduce((sum, r) => sum + (r.MaxAttempts ?? 3), 0);
+      if (state.Type === "Task") return 6 + 3 * retries;
+      if (state.Type === "Parallel") {
+        const branch = (state.Branches ?? [])
+          .flatMap((b) => Object.values(b.States))
+          .reduce((sum, inner) => sum + eventsOf(inner), 0);
+        return 4 + branch;
+      }
+      return 2;
+    };
+    for (const id of ["codex", "claude"]) {
+      // The longest path through one provider's attempt in a round that goes on waiting: its
+      // lease waits for a slot (every retry), then the credential runs and is limited. A path
+      // that fails or retries the sandbox falls back, which ends the wait (`personWaitEvents`
+      // adds those once).
+      const branch = items[`Attempt-Person-${id}`]!.Branches![0]!.States;
+      const outer = (name: string) => items[`${name}-Person-${id}`]!;
+      const inner = (name: string) => branch[`${name}-Person-${id}`]!;
+      const path = [
+        outer("Listed"),
+        items[`Has-Person-${id}?`]!,
+        { ...outer("Attempt"), Retry: [], Branches: [] },
+        inner("Unused"),
+        inner("Lease"),
+        branch[`Token-Person-${id}?`]!,
+        inner("Used"),
+        { ...inner("Presign"), Retry: [] },
+        inner("Review"),
+        { ...inner("Release"), Retry: [] },
+        items[`FallBack-Person-${id}?`]!,
+        outer("MarkLimited"),
+        items[`Stay-Person-${id}?`]!,
+      ];
+      const total = path.reduce((sum, state) => sum + eventsOf(state), 0);
+      expect(total).toBeLessThanOrEqual(PERSON_ATTEMPT_EVENTS);
+      // Every busy retry is in it.
+      expect(eventsOf(inner("Lease"))).toBeGreaterThanOrEqual(30);
+    }
+    const round = [
+      "PersonalRound",
+      "PersonalRoundOther",
+      "PersonalWait?",
+      "PersonalWait",
+      "PersonalWaited",
+    ];
+    expect(round.reduce((sum, name) => sum + eventsOf(items[name]!), 0)).toBeLessThanOrEqual(
+      PERSON_ROUND_EVENTS,
+    );
+    // The batches prepare lets wait stay within the budget, under the history limit.
+    for (const providers of [1, 2, 3, 8]) {
+      const waiting = maxWaitingBatches(providers);
+      expect(waiting).toBeGreaterThanOrEqual(1);
+      if (personWaitEvents(providers) <= PERSON_WAIT_EVENT_BUDGET) {
+        expect(waiting * personWaitEvents(providers)).toBeLessThanOrEqual(PERSON_WAIT_EVENT_BUDGET);
+      }
+    }
+    expect(PERSON_WAIT_EVENT_BUDGET).toBeLessThan(EXECUTION_HISTORY_LIMIT);
+  });
+
+  it("sends a limit or refusal straight to the shared chain under whenLimited shared", () => {
+    const items = s.States.Batches?.ItemProcessor?.States ?? {};
+    const movingOn = { item: { person: { moveOnWhenLimited: true } } };
+    // A limit (or every slot busy): never the next personal provider.
+    expect(follow(items, "Stay-Person-codex?", movingOn)).toBe("Attempt");
+    // A refusal, or any other fallback from the credential that was used.
+    const used = { personal: { fallback: true, limited: false, used: true } };
+    expect(follow(items, "FallBack-Person-codex?", { ...used, ...movingOn })).toBe("Attempt");
+    expect(follow(items, "FellBack-Person-codex", movingOn)).toBe("Attempt");
+    // None stored: still the next one, which the author may have.
+    const none = { personal: { fallback: true, limited: false, used: false } };
+    expect(follow(items, "FallBack-Person-codex?", { ...none, ...movingOn })).toBe(
+      "Listed-Person-claude",
+    );
   });
 });
 
@@ -1037,8 +1169,9 @@ describe("a personal-only deployment whose verifier waits on the author (NIC-123
     }
     // Waits on the verifier's provider when it's limited, then ends with no output.
     expect(items["MarkLimited-VerifyPerson-codex"]?.Next).toBe("Stay-VerifyPerson-codex?");
+    // (`moveOnWhenLimited`, which only `whenLimited: "shared"` sets, then a stay.)
     expect(items["Stay-VerifyPerson-codex?"]).toMatchObject({
-      Choices: [{ Next: "PersonalWaitVerify?" }],
+      Choices: [{ Next: "BatchFailedVerify" }, { Next: "PersonalWaitVerify?" }],
       Default: "Listed-VerifyPerson-claude",
     });
     expect(items["PersonalWaitVerify?"]).toMatchObject({

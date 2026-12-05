@@ -65,6 +65,8 @@ export type BatchRunner = (batch: {
     providers?: readonly string[];
     waitWhenLimited?: boolean;
     stayWhenLimited?: boolean;
+    moveOnWhenLimited?: boolean;
+    onePass?: boolean;
   };
 }) => Promise<void>;
 

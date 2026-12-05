@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
+import { LEGACY_PERSONAL_PROVIDER_ID, MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
 import { z } from "zod";
 import { assertRunId } from "./workflow.js";
 
@@ -7,7 +7,7 @@ import { assertRunId } from "./workflow.js";
  * The one-time handoff of a PR author's own credential to the one sandbox task that reviews a
  * batch on it (NIC-1230), for one personal provider. What's sealed is `{ auth, value }`
  * (`handoffPayload`): the auth method the person stored, and its value. The credential broker reads the person's secret when it takes the lease and
- * seals it. The sealed object goes to `handoffKey(runId, index)`, which the sandbox reads through
+ * seals it. The sealed object goes to `handoffKey(runId, index, providerId)`, which the sandbox reads through
  * a presigned GET and deletes at once through a presigned DELETE (both in its `urls.json`). The
  * broker deletes the object when the lease is given back or taken over, and the bucket expires
  * the prefix after a day.
@@ -34,8 +34,44 @@ export const HANDOFF_PREFIX = "credentials/handoffs/";
  */
 export const PERSON_LEASE_PREFIX = "credentials/person-leases/";
 
-/** The S3 key of one batch's handoff. */
-export function handoffKey(runId: string, index: number): string {
+/**
+ * Where a PR author's own ChatGPT sign-in's refreshed `auth.json` is handed back: outside
+ * `runs/`, so the control task (denied this prefix) never reads a person's tokens, and apart from
+ * the shared providers' `batchCredential`, so a shared provider's release never reads it. Only
+ * the presigner (a PUT for the task) and the broker reach it.
+ */
+export const PERSON_REFRESH_PREFIX = "credentials/refresh/";
+
+/**
+ * The S3 key of one batch's refreshed sign-in for one personal provider. Short, so its local
+ * file name under docker compose fits one tar header, even for a 32-character provider ID.
+ */
+export function personRefreshKey(runId: string, index: number, providerId: string): string {
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(providerId)) {
+    throw new Error(`Not a provider ID: ${providerId}`);
+  }
+  return `${PERSON_REFRESH_PREFIX}${assertRunId(runId)}/${index}-${providerId}`;
+}
+
+/**
+ * The S3 key of one batch's handoff for one personal provider. Each provider has its own, so a
+ * stale lease taken over on one never deletes a handoff another provider's lease wrote. Short,
+ * like `personRefreshKey`, so its local file name under docker compose fits one tar header.
+ */
+export function handoffKey(runId: string, index: number, providerId: string): string {
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(providerId)) {
+    throw new Error(`Not a provider ID: ${providerId}`);
+  }
+  return `${HANDOFF_PREFIX}${assertRunId(runId)}/${index}-${providerId}`;
+}
+
+/**
+ * Where a broker from before per-provider keys wrote a batch's handoff, for the legacy personal
+ * provider only (`LEGACY_PERSONAL_PROVIDER_ID`). Only deleted now: one left over from an upgrade.
+ */
+export function legacyHandoffKey(runId: string, index: number): string {
   if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
   return `${HANDOFF_PREFIX}${assertRunId(runId)}/${index}.json`;
 }
@@ -193,27 +229,73 @@ export function kmsHandoffBody(
 }
 
 /**
+ * A handoff a broker sealed before personal providers (version 2): the personal Claude token
+ * itself, encrypted with KMS under `{ run, batch, person }`. Read so batches in flight across the
+ * deploy that brought version 3 still open theirs; handoffs last a day at most.
+ */
+const kmsSealedV2Schema = z
+  .object({
+    version: z.literal(2),
+    context: z
+      .object({
+        run: z.string(),
+        batch: z.string().regex(/^\d{1,6}$/),
+        person: z.string().regex(/^\d{1,16}$/),
+      })
+      .strict(),
+    ciphertext: z.string().regex(/^[A-Za-z0-9+/]{1,8192}={0,2}$/),
+  })
+  .strict();
+
+/** A KMS-sealed handoff, read: version 3's key and sealed payload, or version 2's token. */
+export type KmsHandoff =
+  | { version: 3; ciphertext: Uint8Array; context: HandoffContext; sealed: string }
+  | {
+      version: 2;
+      /** The token itself, encrypted with KMS: its plaintext is an `oauth-token`. */
+      ciphertext: Uint8Array;
+      context: Omit<HandoffContext, "provider">;
+    };
+
+/**
  * Reads a KMS-sealed handoff for one batch: the encrypted key, its context, which must name this
- * run and batch (the sandbox never decrypts another batch's), and the sealed payload. Throws
- * without quoting the body.
+ * run and batch (the sandbox never decrypts another batch's), and the sealed payload. A version 2
+ * body is read only for the personal Claude provider's task (`providerId`), the only one a broker
+ * sealed one for. Throws without quoting the body.
  */
 export function parseKmsHandoff(
   body: string,
   batch: { runId: string; index: number },
-): { ciphertext: Uint8Array; context: HandoffContext; sealed: string } {
-  let sealed: z.infer<typeof kmsSealedSchema>;
+  providerId?: string,
+): KmsHandoff {
+  let parsed: unknown;
   try {
-    sealed = kmsSealedSchema.parse(JSON.parse(body));
+    parsed = JSON.parse(body);
   } catch {
     throw new Error("The credential handoff isn't a KMS-sealed handoff.");
   }
-  if (sealed.context.run !== batch.runId || sealed.context.batch !== String(batch.index)) {
+  const current = kmsSealedSchema.safeParse(parsed);
+  const old =
+    current.success || providerId !== LEGACY_PERSONAL_PROVIDER_ID
+      ? undefined
+      : kmsSealedV2Schema.safeParse(parsed);
+  const context = current.success ? current.data.context : old?.data?.context;
+  if (context === undefined) throw new Error("The credential handoff isn't a KMS-sealed handoff.");
+  if (context.run !== batch.runId || context.batch !== String(batch.index)) {
     throw new Error("The credential handoff is for another batch.");
   }
+  if (current.success) {
+    return {
+      version: 3,
+      ciphertext: Buffer.from(current.data.ciphertext, "base64"),
+      context: current.data.context,
+      sealed: current.data.sealed,
+    };
+  }
   return {
-    ciphertext: Buffer.from(sealed.ciphertext, "base64"),
-    context: sealed.context,
-    sealed: sealed.sealed,
+    version: 2,
+    ciphertext: Buffer.from(old!.data!.ciphertext, "base64"),
+    context: old!.data!.context,
   };
 }
 

@@ -39,6 +39,7 @@ describe("the personal providers' environment variable", () => {
       providers: ["claude", "codex"],
       waitWhenLimited: true,
       stayWhenLimited: false,
+      moveOnWhenLimited: false,
     });
     expect(readChainConfig(undefined)).toBeUndefined();
     expect(() => readChainConfig('{"providers": 1}')).toThrow("LGTMOOSE_PERSONAL_PROVIDERS");
@@ -54,6 +55,7 @@ describe("the personal providers' environment variable", () => {
       providers: [LEGACY_PERSONAL_PROVIDER_ID],
       waitWhenLimited: false,
       stayWhenLimited: false,
+      moveOnWhenLimited: true,
     });
     expect(personalChainOf(parseDeployConfig(base))).toBeUndefined();
   });
@@ -73,6 +75,25 @@ describe("the personal providers' environment variable", () => {
       providers: ["codex", "claude"],
       waitWhenLimited: true,
       stayWhenLimited: true,
+      moveOnWhenLimited: false,
+    });
+  });
+
+  it("moves a limit straight to the shared providers with whenLimited shared", () => {
+    const config = parseDeployConfig({
+      ...base,
+      providers: [
+        ...base.providers,
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+      access: { whenLimited: "shared" },
+    });
+    expect(personalChainOf(readChainConfig(chainConfigEnv(config))!)).toMatchObject({
+      providers: ["codex", "claude"],
+      waitWhenLimited: false,
+      stayWhenLimited: false,
+      moveOnWhenLimited: true,
     });
   });
 

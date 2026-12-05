@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   LEGACY_PERSONAL_PROVIDER_ID,
+  PERSON_REMOVED_DESCRIPTION,
   PERSON_TOKEN_TOMBSTONE,
   personFirstStoredTag,
 } from "@lgtmoose/config";
@@ -138,6 +139,32 @@ describe("migratePersonSecrets", () => {
       skipped: [],
       warnings: [],
     });
+  });
+
+  it("never copies an old token over a new one the person removed", async () => {
+    const sm = secretsManager();
+    sm.secrets.set("lgtmoose/person/42", {
+      value: TOKEN,
+      description: "Claude token",
+      tags: new Map([["lgtmoose:login", "dev"]]),
+      current: "v1",
+      scheduled: false,
+    });
+    // They stored a new one, then removed it: scheduled for deletion, holding the tombstone.
+    sm.secrets.set(NEW, {
+      value: PERSON_TOKEN_TOMBSTONE,
+      description: PERSON_REMOVED_DESCRIPTION,
+      tags: new Map(),
+      current: "t1",
+      scheduled: true,
+    });
+    const store = secretsManagerPersonStore(sm.client, { warn: () => undefined });
+    expect(await migratePersonSecrets(sm.client, store)).toMatchObject({
+      migrated: [],
+      superseded: [42],
+    });
+    expect(sm.secrets.get(NEW)?.value).toBe(PERSON_TOKEN_TOMBSTONE);
+    expect(sm.secrets.get("lgtmoose/person/42")?.value).toBe(PERSON_TOKEN_TOMBSTONE);
   });
 
   it("warns on a migrated person whose old secret's deletion couldn't be scheduled", async () => {

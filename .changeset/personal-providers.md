@@ -8,4 +8,10 @@ Personal providers: mark a provider `credentials: "personal"`, with every auth m
 
 People's credentials are now stored per provider, as `lgtmoose/person/<user id>/<provider id>` (under docker compose, `lgtmoose__person__<user id>__<provider id>`). `provider_usage` rows for a person's attempts carry the personal provider's id beside `person_id`, and a personal provider's cooldown is `person:<user id>:<provider id>`. The `PersonalCredentialProblem` metric gains a `Provider` dimension.
 
+**Moving off `personalCredentials` changes what a limit does.** `personalCredentials: { claude: true }` falls back to the shared providers at once when a person's token hits a limit. A provider with `credentials: "personal"` uses `access.whenLimited`, which defaults to `"next-personal"`: the author's next stored personal provider, then, once every one is limited, the batch waits for one to come free, for up to about 65 minutes (5 minutes between tries, past the hour a used-up plan sits out), then it ends unreviewed, waiting on the author's credentials: it never goes to the shared providers. Only a few of a run's batches wait (8 with one personal provider); the rest try the author's credentials once and, when those are limited, end the same way. To keep falling back to the shared providers at once, set:
+
+```ts
+access: { whenLimited: "shared" },
+```
+
 `personalCredentials: { claude: true }` is deprecated. It still works as before, as the personal Claude provider `claude-personal`; a config with both is refused, so remove it when you mark a provider personal. Its tokens are still read from `lgtmoose/person/<user id>`; run `lgtmoose migrate person-secrets` (with `--secrets-dir deploy/compose/secrets/person` under docker compose) to move them to `lgtmoose/person/<user id>/claude-personal`.

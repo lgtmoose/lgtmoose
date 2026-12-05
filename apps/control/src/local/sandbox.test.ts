@@ -1,4 +1,4 @@
-import { runKeys, type BatchOutput } from "@lgtmoose/pipeline";
+import { personRefreshKey, runKeys, type BatchOutput } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import { personLeaseKey, sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
@@ -526,7 +526,7 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
   });
 
   it("takes a person's refresh under their provider's own key, never the shared one", async () => {
-    const personKey = keys.batchPersonCredential(0, "claude-personal");
+    const personKey = personRefreshKey(RUN, 0, "claude-personal");
     const t = await personSetup(
       true,
       () => ({
@@ -607,6 +607,24 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toContain('"waitedOnAuthor":true');
       // Nothing recorded at the providers' positions.
       expect(await t.store.getText(keys.batchAttempt(0, 1))).toBeUndefined();
+    });
+
+    it("tries once past the wait cap, then ends waiting on the author, never on the providers", async () => {
+      const t = await personSetup(
+        true,
+        (_files, env) => ({
+          [name(keys.batchOutput(0))]:
+            env.LGTMOOSE_HARNESS === "claude-code"
+              ? output({ error: "rate_limit: too many requests" })
+              : output({ findings: [] }),
+        }),
+        { ...strict, person: { ...strict.person, onePass: true } },
+      );
+      await t.run();
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["claude-code"]);
+      expect(t.sleeps.filter((ms) => ms === 1_000)).toEqual([]);
+      expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toContain('"waitedOnAuthor":true');
     });
 
     it("ends failed, not on the providers nor waiting, when their credential falls back for another reason", async () => {
@@ -753,6 +771,30 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         false,
       );
     });
+  });
+
+  it("moves a limit or refusal straight to the shared providers, with whenLimited shared", async () => {
+    const person = { providers: ["claude-personal", "claude-two"], moveOnWhenLimited: true };
+    for (const error of ["plan_limit: usage limit reached", "auth: the token was refused"]) {
+      const slept: number[] = [];
+      const t = await personSetup(
+        true,
+        (_files, env) => ({
+          [name(keys.batchOutput(0))]:
+            env.LGTMOOSE_PROVIDER === "claude-personal"
+              ? output({ error })
+              : output({ findings: [] }),
+        }),
+        { second: true, person, slept },
+      );
+      await t.run();
+      // The first personal credential, then the shared provider: never the second, no wait.
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_PROVIDER)).toEqual([
+        "claude-personal",
+        "codex",
+      ]);
+      expect(slept).toEqual([]);
+    }
   });
 
   it("waits on the first credential the author has when it's limited, with whenLimited wait", async () => {

@@ -41,9 +41,10 @@ import type { IKey } from "aws-cdk-lib/aws-kms";
 import {
   PERSON_LIMITED_ROUNDS,
   PERSON_LIMITED_WAIT_MS,
+  SANDBOX_TRIES,
   PERSON_SECRET_PREFIX,
 } from "@lgtmoose/config";
-import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX } from "@lgtmoose/pipeline";
+import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
 import { lgtmooseFunction } from "./lambda.js";
 import { secretArnPattern, secretId } from "./secret-ref.js";
 
@@ -78,6 +79,19 @@ export function handoffContextCondition(
     ...(provider === undefined
       ? {}
       : { StringEquals: { "kms:EncryptionContext:provider": provider } }),
+  };
+}
+
+/**
+ * The context a version 2 handoff was sealed under, before personal providers: `{ run, batch,
+ * person }`, exactly. Only the personal Claude provider's task may decrypt one, so a batch in
+ * flight across the deploy that brought version 3 still opens its handoff (they last a day).
+ */
+export function legacyHandoffContextCondition(): Record<string, Record<string, unknown>> {
+  const keys = HANDOFF_CONTEXT_KEYS.filter((key) => key !== "provider");
+  return {
+    "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": keys },
+    Null: Object.fromEntries(keys.map((key) => [`kms:EncryptionContext:${key}`, "false"])),
   };
 }
 
@@ -148,8 +162,8 @@ export const TASK_HEARTBEAT = Duration.minutes(5);
 export const BATCH_TIMEOUT = Duration.minutes(20);
 /** Image pull, checkout download and extraction on top of the model's limit. */
 const SANDBOX_OVERHEAD = Duration.minutes(10);
-/** How often a failed sandbox task is started again. */
-const SANDBOX_ATTEMPTS = 3;
+/** How often a failed sandbox task is started, the first time included (`SANDBOX_TRIES`). */
+const SANDBOX_ATTEMPTS = SANDBOX_TRIES;
 
 /** How long a batch's presigned URLs last: one attempt, with room to start the task. */
 const URL_TTL = BATCH_TIMEOUT.plus(SANDBOX_OVERHEAD).plus(Duration.minutes(15));
@@ -404,6 +418,14 @@ export class ReviewWorkflow extends Construct {
           effect: Effect.ALLOW,
           actions: ["s3:GetObject", "s3:DeleteObject"],
           resources: [props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`)],
+        }),
+      );
+      // A PUT for a person's refreshed ChatGPT sign-in, which only the broker reads.
+      presigner.addToPolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:PutObject"],
+          resources: [props.artifactBucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`)],
         }),
       );
     }
@@ -819,13 +841,15 @@ export class ReviewWorkflow extends Construct {
    * limited or busy and prepare said to wait (`item.person.waitWhenLimited`), the batch waits
    * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times. With
    * `item.person.stayWhenLimited` (`whenLimited: "wait"`), the first limited one ends the round,
-   * so the batch waits on the first credential the author has. Such a batch never goes to the
+   * so the batch waits on the first credential the author has. With `item.person.onePass` (past
+   * prepare's wait cap, `capWaitingBatches`), it tries them once and doesn't wait. Such a batch never goes to the
    * chain. Once the rounds are spent, or none of the author's credentials could be used now, it
    * ends with no output, recorded as waiting on its author (`PersonalExhausted`); when one of
    * theirs was used and failed for another reason, or every lease step that ran failed and
    * nothing else waits on the author, it ends failed (`PersonalFailed`). Without
    * the wait (the deprecated `personalCredentials.claude`, or `access.whenLimited: "shared"`) it
-   * goes to the chain.
+   * goes to the chain; with `item.person.moveOnWhenLimited` (`whenLimited: "shared"`), a limit or
+   * any other fallback from a credential goes straight there.
    */
   private personalAttempt(
     props: ReviewWorkflowProps,
@@ -868,6 +892,9 @@ export class ReviewWorkflow extends Construct {
       time: WaitTime.duration(PERSON_LIMITED_WAIT),
     });
     wait.next(waited);
+    // Every round adds events to the execution's history (25,000 at most), and the batches run
+    // in an inline map. Prepare lets only `maxWaitingBatches` batches wait; personal-credentials.test checks
+    // a round's longest path against `PERSON_ATTEMPT_EVENTS`.
     // The policy keeps the author's PRs off the shared providers (`waitWhenLimited`, which only
     // `access.whenLimited` of `next-personal` or `wait` sets): the batch ends with no output.
     // When every credential of theirs was limited, busy, unusable now or not stored, it's
@@ -915,6 +942,14 @@ export class ReviewWorkflow extends Construct {
           // A credential that fell back for another reason won't do better after a wait.
           Condition.booleanEquals("$.personOther.fellBack", false),
           Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1),
+          // Past prepare's wait cap (`capWaitingBatches`): one pass, then it ends waiting on its
+          // author (`PersonalExhausted`), still never on the chain.
+          Condition.not(
+            Condition.and(
+              Condition.isPresent("$.item.person.onePass"),
+              Condition.booleanEquals("$.item.person.onePass", true),
+            ),
+          ),
         ),
         wait,
       )
@@ -952,6 +987,7 @@ export class ReviewWorkflow extends Construct {
         label,
         waitChoice,
         { providers, shared },
+        chain,
       );
     }
     noLeaseFailed.next(onward);
@@ -986,6 +1022,8 @@ export class ReviewWorkflow extends Construct {
     waitChoice: IChainable,
     /** This chain's personal providers, in order, and whether a shared chain follows them. */
     chainOf: { providers: readonly PersonalReviewProvider[]; shared: boolean },
+    /** What follows the personal chain when the batch doesn't wait on its author. */
+    chain: IChainable,
   ): IChainable {
     const fn = this.broker(props);
     // Upper case: no provider id can have it, so no fallback provider's state shares a name.
@@ -1025,9 +1063,10 @@ export class ReviewWorkflow extends Construct {
         runId: JsonPath.stringAt("$.runId"),
         index: JsonPath.numberAt("$.index"),
         handoff: true,
-        // A ChatGPT sign-in hands its refreshed auth.json back, as a provider's does, keyed
-        // under the person's provider, apart from a shared provider's on the same batch.
-        ...(provider.refresh ? { credentialRefresh: true, providerId: provider.providerId } : {}),
+        // The handoff is keyed by provider, and so is a ChatGPT sign-in's refreshed auth.json,
+        // apart from a shared provider's on the same batch.
+        providerId: provider.providerId,
+        ...(provider.refresh ? { credentialRefresh: true } : {}),
       }),
       payloadResponseOnly: true,
       resultPath: "$.presigned",
@@ -1205,9 +1244,16 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ limited: true }),
       resultPath: "$.personLimited",
     });
+    // `whenLimited: "shared"` (`item.person.moveOnWhenLimited`): a limit or refusal goes to the
+    // shared chain, never the next personal provider.
+    const movingOn = Condition.and(
+      Condition.isPresent("$.item.person.moveOnWhenLimited"),
+      Condition.booleanEquals("$.item.person.moveOnWhenLimited", true),
+    );
     // `whenLimited: "wait"` (`item.person.stayWhenLimited`): wait on this one, not the next.
     markLimited.next(
       new Choice(this, `Stay${suffix}?`)
+        .when(movingOn, chain)
         .when(
           Condition.and(
             Condition.isPresent("$.item.person.stayWhenLimited"),
@@ -1242,7 +1288,10 @@ export class ReviewWorkflow extends Construct {
       resultPath: "$.personOther",
     });
     fellBack.next(
-      new Choice(this, `Stay${suffix}After?`).when(staying, waitChoice).otherwise(onward),
+      new Choice(this, `Stay${suffix}After?`)
+        .when(staying, waitChoice)
+        .when(movingOn, chain)
+        .otherwise(onward),
     );
     // Stored but not usable now (`Unusable`): as a limit, it waits on the author, but under
     // "wait" it ends the round rather than try the next.
@@ -1425,6 +1474,14 @@ export class ReviewWorkflow extends Construct {
             bucket.arnForObjects(`${PERSON_LEASE_PREFIX}*`),
             bucket.arnForObjects(`${HANDOFF_PREFIX}*`),
           ],
+        }),
+      );
+      // Their refreshed ChatGPT sign-ins: read, and deleted once stored or refused.
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:GetObject", "s3:DeleteObject"],
+          resources: [bucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`)],
         }),
       );
       fn.addToRolePolicy(

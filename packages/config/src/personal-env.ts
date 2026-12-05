@@ -114,7 +114,9 @@ export function personalConcurrency(
  * A person's batch chain before the access gate: every personal provider, in the order the
  * workflow tries them (`personalChainForRole` for the reviewer), whether a limit on all of them
  * waits for a slot rather than moving on to the shared providers, and whether a limit waits on
- * the one that hit it (`whenLimited: "wait"`, `stayWhenLimited`) rather than trying the next.
+ * the one that hit it (`whenLimited: "wait"`, `stayWhenLimited`) rather than trying the next, and
+ * whether a limit or refusal goes straight to the shared providers (`whenLimited: "shared"`,
+ * `moveOnWhenLimited`).
  * Undefined with no personal provider. The ids are every personal provider's, whatever the
  * policy: which ones the author stored is the broker's to find out at run time, and one they
  * didn't store is skipped, so "wait" uses the first one they have.
@@ -122,7 +124,14 @@ export function personalConcurrency(
 export function personalChainOf(
   config: ChainConfig,
   role: Role = "reviewer",
-): { providers: string[]; waitWhenLimited: boolean; stayWhenLimited: boolean } | undefined {
+):
+  | {
+      providers: string[];
+      waitWhenLimited: boolean;
+      stayWhenLimited: boolean;
+      moveOnWhenLimited: boolean;
+    }
+  | undefined {
   const personal = personalProviders(config);
   if (personal.length === 0) return undefined;
   const decision = chainFor(config, {
@@ -135,6 +144,8 @@ export function personalChainOf(
     providers: personalChainForRole(config, personal, role).map((p) => p.id),
     waitWhenLimited: decision.waitWhenLimited,
     stayWhenLimited: accessPolicy(config).whenLimited === "wait",
+    // `whenLimited: "shared"`: a limit or refusal goes to the shared providers, not the next one.
+    moveOnWhenLimited: accessPolicy(config).whenLimited === "shared",
   };
 }
 

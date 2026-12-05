@@ -17,6 +17,8 @@ import {
   attemptOutcome,
   recordAttempt,
   handoffKey,
+  legacyHandoffKey,
+  personRefreshKey,
   handoffPayload,
   newHandoffKey,
   PERSON_LEASE_PREFIX,
@@ -98,6 +100,11 @@ export interface CredentialSecrets {
     firstStoredAt?: Date | undefined;
     /** A person's credential only: the auth method it was stored as (its `auth` tag). */
     auth?: string | undefined;
+    /**
+     * When anything about it last changed, its tags included: a store writes the method's tag
+     * before the value, so a value that doesn't match its method this soon is a change under way.
+     */
+    changedAt?: Date | undefined;
   }>;
   /** The current value. Only read to check a refresh is for the same account. */
   read(secretId: string): Promise<string>;
@@ -276,6 +283,7 @@ export const releasePersonEventSchema = personRefSchema
           providers: z.array(z.string()),
           waitWhenLimited: z.boolean().optional(),
           stayWhenLimited: z.boolean().optional(),
+          moveOnWhenLimited: z.boolean().optional(),
         }),
         round: z.number().int().nonnegative(),
         rounds: z.number().int().positive(),
@@ -287,10 +295,10 @@ export const releasePersonEventSchema = personRefSchema
 /**
  * Whether anything follows a personal attempt that falls back for `reason`: the shared chain,
  * unless the batch waits on its author (`waitWhenLimited`: the access gate's policy keeps it off
- * the shared providers); else, unless the batch stays on its first credential, a later personal
- * provider it lists; else, for a limit the batch waits on, another round or, past the last, the
- * batch's end as waiting on its author, which a limit is, not a failure. Nothing: the attempt
- * failed there.
+ * the shared providers); else, unless the batch stays on its first credential or moves on to the
+ * shared providers, a later personal provider it lists; else, for a limit the batch waits on,
+ * another round or, past the last (or for a batch past the wait cap, `onePass`), the batch's end
+ * as waiting on its author, which a limit is, not a failure. Nothing: the attempt failed there.
  */
 export function followsAttempt(
   follow: z.infer<typeof releasePersonEventSchema>["follow"],
@@ -300,9 +308,8 @@ export function followsAttempt(
   const { person } = follow;
   const strict = person.waitWhenLimited === true;
   if (follow.shared && !strict) return true;
-  if (person.stayWhenLimited !== true && follow.later.some((id) => person.providers.includes(id))) {
-    return true;
-  }
+  const onlyFirst = person.stayWhenLimited === true || person.moveOnWhenLimited === true;
+  if (!onlyFirst && follow.later.some((id) => person.providers.includes(id))) return true;
   return isLimit(reason) && strict;
 }
 export const skipPersonEventSchema = personRefSchema
@@ -665,13 +672,13 @@ async function storeRefresh(
 
 /**
  * Where a batch's task hands a refreshed `auth.json` back: a person's under their provider
- * (`batchPersonCredential`), so a shared provider's release on the same batch never reads it.
+ * (`personRefreshKey`, outside `runs/`), so a shared provider's release on the same batch never reads it.
  */
 function refreshKey(runId: string, index: number, providerId: string, userId?: number): string {
   const keys = runKeys(runId);
   return userId === undefined
     ? keys.batchCredential(index)
-    : keys.batchPersonCredential(index, providerId);
+    : personRefreshKey(runId, index, providerId);
 }
 
 async function dropRefresh(
@@ -889,6 +896,12 @@ async function describePersonSecret(
   return { secretId: legacy, state: { ...old, auth: "oauth-token" } };
 }
 
+/**
+ * How long after a person's credential changed a value that doesn't match its method is taken
+ * for a store under way (method first, then value), rather than flagged as wrong.
+ */
+export const METHOD_CHANGE_GRACE_MS = 5 * 60_000;
+
 /** `claude setup-token` tokens' expiry warning applies to these only. */
 const isClaudeOauth = (provider: PersonalProvider, auth: string) =>
   provider.harness === "claude-code" && auth === "oauth-token";
@@ -1005,7 +1018,11 @@ export async function acquirePersonLease(
       index: previous.index,
     };
     try {
-      await blind.delete(handoffKey(previous.runId, previous.index));
+      // Only this provider's: another provider's lease on that batch keeps its own.
+      await blind.delete(handoffKey(previous.runId, previous.index, providerId));
+      if (providerId === LEGACY_PERSONAL_PROVIDER_ID) {
+        await blind.delete(legacyHandoffKey(previous.runId, previous.index));
+      }
       deps.audit("credential handoff deleted: its lease expired or was taken over", stale);
     } catch (error) {
       deps.audit("stale credential handoff not deleted", {
@@ -1026,6 +1043,12 @@ export async function acquirePersonLease(
   // A removal's tombstone (restored by a store that then failed): none, and nothing wrong.
   if (isPersonTokenTombstone(value)) return giveBack("none stored (removed)", false);
   if (checkPersonCredential(provider.harness, auth as AuthMethod, value) !== true) {
+    // A store changes the method's tag, then the value: caught between the two, the value is
+    // the old method's. Skipped for this batch, and not flagged, while the change is that recent.
+    const changed = state.changedAt ?? state.currentSince;
+    if (changed !== undefined && deps.now() - changed.getTime() < METHOD_CHANGE_GRACE_MS) {
+      return giveBack(`not a ${auth} credential, but changed just now`);
+    }
     personal.problem(
       userId,
       providerId,
@@ -1056,10 +1079,10 @@ export async function acquirePersonLease(
       userId,
       providerId,
     });
-    await blind.putText(handoffKey(runId, index), sealed.body);
+    await blind.putText(handoffKey(runId, index, providerId), sealed.body);
   } catch (error) {
     // Nothing handed over: the slot is free again, and the batch goes on.
-    await blind.delete(handoffKey(runId, index)).catch(() => undefined);
+    await blind.delete(handoffKey(runId, index, providerId)).catch(() => undefined);
     return giveBack(
       `its handoff couldn't be written (${error instanceof Error ? error.name : "error"})`,
     );
@@ -1126,7 +1149,11 @@ export async function releasePersonLease(
     held.index === index;
   const blind = blindOf(deps);
   // Gone already when the task read it; deleted here whatever happened.
-  await blind.delete(handoffKey(runId, index));
+  await blind.delete(handoffKey(runId, index, providerId));
+  // One an older broker wrote before an upgrade.
+  if (providerId === LEGACY_PERSONAL_PROVIDER_ID) {
+    await blind.delete(legacyHandoffKey(runId, index));
+  }
   let stored: string | undefined;
   if (ours && held?.auth === "chatgpt-login") {
     try {

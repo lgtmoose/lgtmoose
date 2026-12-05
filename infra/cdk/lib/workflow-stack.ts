@@ -38,6 +38,7 @@ import {
   credentialConcurrency,
   BOOTSTRAP_REQUEST_PREFIX,
   PERSON_SECRET_PREFIX,
+  LEGACY_PERSONAL_PROVIDER_ID,
   FEEDBACK_REPORT_KEY,
   CLI_COMMAND,
   modelFor,
@@ -52,7 +53,7 @@ import {
   type ChainConfig,
   type DeployConfig,
 } from "@lgtmoose/config";
-import { HANDOFF_PREFIX } from "@lgtmoose/pipeline";
+import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
 import { ORIGIN_PARAMETER_NAME } from "./dashboard-stack.js";
 import { lgtmooseFunction } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
@@ -60,6 +61,7 @@ import { bedrockStatements, modelCheckStatements } from "./bedrock.js";
 import {
   BATCH_TIMEOUT,
   handoffContextCondition,
+  legacyHandoffContextCondition,
   RUN_PREFIX,
   ReviewWorkflow,
   type PersonalReviewProvider,
@@ -368,12 +370,16 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(controlRole);
     props.artifactBucket.grantReadWrite(controlRole);
     // The control task reads and writes the whole bucket, except PR authors' sealed tokens
-    // (NIC-1230): only the broker writes those, and only a task's presigned URLs read them.
+    // (NIC-1230): only the broker writes those, and only a task's presigned URLs read them. Nor
+    // their refreshed ChatGPT sign-ins, which a task writes and only the broker reads.
     controlRole.addToPrincipalPolicy(
       new PolicyStatement({
         effect: Effect.DENY,
         actions: ["s3:*"],
-        resources: [props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`)],
+        resources: [
+          props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`),
+          props.artifactBucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`),
+        ],
       }),
     );
     // Learnings are ranked in the control task, never in the sandbox: only it may embed.
@@ -515,6 +521,18 @@ export class WorkflowStack extends Stack {
           conditions: handoffContextCondition(provider.id),
         }),
       );
+      if (provider.id === LEGACY_PERSONAL_PROVIDER_ID) {
+        // A personal Claude token sealed before personal providers (version 2), for a batch in
+        // flight across the deploy. Only this provider's task opens one (`parseKmsHandoff`).
+        definition.taskRole.addToPrincipalPolicy(
+          new PolicyStatement({
+            effect: Effect.ALLOW,
+            actions: ["kms:Decrypt"],
+            resources: [handoffKey!.keyArn],
+            conditions: legacyHandoffContextCondition(),
+          }),
+        );
+      }
       personalDefinitions.set(provider.id, definition);
       personalSandboxes.push({
         providerId: provider.id,

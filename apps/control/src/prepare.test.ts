@@ -708,6 +708,7 @@ describe("the access gate in the prepare step", () => {
         userId: AUTHOR_ID,
         providers: ["claude-personal"],
         waitWhenLimited: false,
+        moveOnWhenLimited: true,
       });
     }
     expect(h.lookups).toEqual([]);

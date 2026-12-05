@@ -2,6 +2,7 @@ import { join } from "node:path";
 import {
   accessPolicy,
   effectiveCaps,
+  maxWaitingBatches,
   parseRepoConfigYaml,
   personChainCooldownKey,
   personalChainForRole,
@@ -109,6 +110,17 @@ export interface PersonBatch {
    * stored, rather than trying the next. Left out otherwise.
    */
   stayWhenLimited?: true;
+  /**
+   * `whenLimited: "shared"`: a limit or refusal on any personal credential goes to the shared
+   * providers, never the next personal one. Left out otherwise.
+   */
+  moveOnWhenLimited?: true;
+  /**
+   * Past the run's wait cap (`capWaitingBatches`): the batch tries the author's credentials once
+   * and doesn't wait for a slot. With `waitWhenLimited` it then ends waiting on the author, never
+   * on the shared providers. Left out otherwise.
+   */
+  onePass?: true;
 }
 
 /**
@@ -190,6 +202,7 @@ export function personalCredentialFor(
     providers: personal.providers,
     waitWhenLimited: personal.waitWhenLimited,
     ...(personal.stayWhenLimited ? { stayWhenLimited: true as const } : {}),
+    ...(personal.moveOnWhenLimited ? { moveOnWhenLimited: true as const } : {}),
   };
 }
 
@@ -354,6 +367,31 @@ export function personForBatch(
       : undefined;
   }
   return person;
+}
+
+/**
+ * Keeps the batches that wait on personal credentials within the execution's event history
+ * (`maxWaitingBatches`): the first that many wait, in order, and the rest try each personal
+ * credential once (the first alone with `stayWhenLimited`) and don't wait (`onePass`). A batch
+ * that waits on its author keeps `waitWhenLimited`, so the access policy still keeps it off the
+ * shared providers: when theirs are limited, it ends unreviewed, waiting on the author.
+ */
+export function capWaitingBatches<T extends { index: number; person?: PersonBatch }>(
+  batches: T[],
+): { batches: T[]; notWaiting: number } {
+  let waiting = 0;
+  let notWaiting = 0;
+  const capped = batches.map((batch) => {
+    const person = batch.person;
+    if (person === undefined || !person.waitWhenLimited) return batch;
+    if (waiting < maxWaitingBatches(person.providers.length)) {
+      waiting += 1;
+      return batch;
+    }
+    notWaiting += 1;
+    return { ...batch, person: { ...person, onePass: true as const } };
+  });
+  return { batches: capped, notWaiting };
 }
 
 /**
@@ -1732,6 +1770,17 @@ export async function prepare(
       person !== undefined &&
       !access.legacy &&
       (await credentialsNoticePosted(deps, run.runId, job.repo, job.prNumber));
+    const waitCap = capWaitingBatches(batches);
+    batches.splice(0, batches.length, ...waitCap.batches);
+    if (waitCap.notWaiting > 0) {
+      deps.log(
+        "personal credentials: some batches try the author's credentials once rather than wait",
+        {
+          runId: run.runId,
+          notWaiting: waitCap.notWaiting,
+        },
+      );
+    }
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
       installationId: job.installationId,

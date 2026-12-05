@@ -1,9 +1,21 @@
-import { DEFAULT_COOLDOWN_MS, budgetsSchema, parseDeployConfig } from "@lgtmoose/config";
+import {
+  DEFAULT_COOLDOWN_MS,
+  PERSON_WAIT_EVENT_BUDGET,
+  budgetsSchema,
+  maxWaitingBatches,
+  parseDeployConfig,
+  personWaitEvents,
+} from "@lgtmoose/config";
 import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
 import { settleSpend } from "./post.js";
-import { notCoolingDown, personForBatch, personalCredentialFor } from "./prepare.js";
+import {
+  capWaitingBatches,
+  notCoolingDown,
+  personForBatch,
+  personalCredentialFor,
+} from "./prepare.js";
 
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 
@@ -237,6 +249,59 @@ describe("personForBatch (NIC-1230)", () => {
   });
 });
 
+describe("capWaitingBatches", () => {
+  const waits = (providers: string[], extra: Record<string, unknown> = {}) => ({
+    userId: 42,
+    providers,
+    waitWhenLimited: true,
+    ...extra,
+  });
+
+  it("lets as many batches wait as the history allows; the rest try once, still on the author's credentials", () => {
+    const person = waits(["claude-personal"]);
+    const cap = maxWaitingBatches(1);
+    const batches = Array.from({ length: cap + 3 }, (_, index) => ({ index, person }));
+    const out = capWaitingBatches(batches);
+    expect(out.notWaiting).toBe(3);
+    expect(out.batches.filter((b) => !("onePass" in b.person))).toHaveLength(cap);
+    expect(out.batches.slice(cap).every((b) => "onePass" in b.person)).toBe(true);
+    // They keep waitWhenLimited, so the policy still keeps them off the shared providers: they
+    // try once, then end waiting on the author.
+    expect(out.batches[cap]!.person).toEqual({ ...person, onePass: true });
+    // Waiting batches stay within the budget.
+    expect(cap * personWaitEvents(1)).toBeLessThanOrEqual(PERSON_WAIT_EVENT_BUDGET);
+  });
+
+  it("allows fewer waiting batches with more personal providers, but always one", () => {
+    expect(maxWaitingBatches(2)).toBeLessThan(maxWaitingBatches(1));
+    expect(maxWaitingBatches(50)).toBe(1);
+    for (const providers of [1, 2, 3]) {
+      expect(maxWaitingBatches(providers) * personWaitEvents(providers)).toBeLessThanOrEqual(
+        PERSON_WAIT_EVENT_BUDGET,
+      );
+    }
+  });
+
+  it("keeps stayWhenLimited on a batch that tries once", () => {
+    const person = waits(["claude-personal"], { stayWhenLimited: true });
+    const batches = Array.from({ length: maxWaitingBatches(1) + 1 }, (_, index) => ({
+      index,
+      person,
+    }));
+    const last = capWaitingBatches(batches).batches.at(-1)!;
+    expect(last.person).toEqual({ ...person, onePass: true });
+  });
+
+  it("leaves batches that never wait, or have no person, alone", () => {
+    const moving = { userId: 42, providers: ["claude-personal"], waitWhenLimited: false };
+    const batches = [
+      ...Array.from({ length: 20 }, (_, index) => ({ index, person: moving })),
+      { index: 20 },
+    ];
+    expect(capWaitingBatches(batches)).toEqual({ batches, notWaiting: 0 });
+  });
+});
+
 describe("personalCredentialFor (NIC-1230)", () => {
   const author = { authorId: 583231, authorType: "human" as const, fromFork: false };
 
@@ -255,6 +320,7 @@ describe("personalCredentialFor (NIC-1230)", () => {
       userId: 583231,
       providers: ["claude-personal"],
       waitWhenLimited: false,
+      moveOnWhenLimited: true,
     });
   });
 

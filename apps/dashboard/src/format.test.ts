@@ -24,6 +24,7 @@ import {
   runsOnLabel,
   refillAfter,
   removeConfirmText,
+  revokeAdvice,
   sameView,
   tokenChangeMessage,
   tokenFormState,
@@ -404,7 +405,8 @@ describe("the Contributors page (NIC-1231)", () => {
     const dir = fileURLToPath(new URL(".", import.meta.url));
     const app = await readFile(join(dir, "app.ts"), "utf8");
     expect(app).toContain("removeConfirmText(data.recoveryDays,");
-    expect(app).toContain("tokenChangeMessage(action, body, provider.harness)");
+    expect(app).toContain("tokenChangeMessage(action, body, {");
+    expect(app).toContain("removeCommand: provider.removeCommand");
     expect(app).not.toMatch(/recovered for 7 days/);
   });
 
@@ -463,7 +465,24 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
     expect(removeConfirmText(7, codex)).toMatch(/^Remove your codex credential\?/);
     expect(removeConfirmText(7, codex)).toContain("revoke it with OpenAI");
     expect(removeConfirmText(7, codex)).not.toContain("Anthropic");
-    expect(tokenChangeMessage("remove", { status: "removed" }, "codex")).toContain("OpenAI");
+    expect(tokenChangeMessage("remove", { status: "removed" }, { harness: "codex" })).toContain(
+      "OpenAI",
+    );
+    // An Anthropic API key is revoked in the Anthropic Console, not claude.ai.
+    const key = { name: "your claude-api credential", harness: "claude-code", auth: "api-key" };
+    expect(removeConfirmText(7, key)).toContain("Anthropic Console");
+    expect(removeConfirmText(7, key)).not.toContain("claude.ai");
+    expect(revokeAdvice("claude-code", "oauth-token")).toContain("claude.ai");
+    expect(revokeAdvice("codex", "api-key")).toContain("OpenAI");
+    // The command to retry a removal names the provider.
+    const command = "pnpm lgtmoose auth remove --mine --id codex";
+    expect(
+      tokenChangeMessage(
+        "remove",
+        { status: "removed", scheduled: false },
+        { harness: "codex", removeCommand: command },
+      ),
+    ).toContain(`Remove it again with ${command} to schedule it.`);
     const form = { manage: "dashboard", canChange: true };
     expect(
       tokenFormState(form, { token: "stored", storedAt: "2026-11-01T10:00:00Z" }),

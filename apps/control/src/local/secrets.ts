@@ -91,14 +91,23 @@ export function fileCredentialSecrets(
         const [value, info] = await Promise.all([readFile(file, "utf8"), stat(file)]);
         // A person's credential's auth method is beside it, in `<file>.auth` (the CLI and the
         // dashboard write it), as a tag is on Secrets Manager.
-        const auth = secretId.startsWith(PERSON_SECRET_PREFIX)
-          ? await readAuthFile(`${file}.auth`)
+        const person = secretId.startsWith(PERSON_SECRET_PREFIX);
+        const auth = person ? await readAuthFile(`${file}.auth`) : undefined;
+        // The method's file is written before the value: the later of the two is the last change.
+        const authSince = person
+          ? await stat(`${file}.auth`).then(
+              (beside) => beside.mtime,
+              () => undefined,
+            )
           : undefined;
+        const changedAt =
+          authSince !== undefined && authSince > info.mtime ? authSince : info.mtime;
         return {
           exists: true,
           deleting: false,
           currentVersion: version(value.trim()),
           currentSince: info.mtime,
+          changedAt,
           ...(auth === undefined ? {} : { auth }),
         };
       } catch (error) {
