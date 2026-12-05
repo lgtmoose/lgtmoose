@@ -312,6 +312,28 @@ export async function readCoverage(
 }
 
 /**
+ * An earlier run's tickets as it ended them (NIC-1206): each checker batch's checklist read from
+ * that run's outputs, so a run that checks no tickets itself (a claims-only recheck) decides with
+ * the same ticket gaps. One whose check didn't finish says so, as it did then. No batch of this
+ * run's: none has an index.
+ */
+export async function ticketsOfRun(
+  store: ArtifactStore,
+  runId: string,
+  manifest: TicketsManifest,
+): Promise<TicketsManifest> {
+  const tickets: TicketJob[] = [];
+  for (const job of manifest.tickets) {
+    const { index, ...rest } = job;
+    const coverage =
+      rest.coverage ?? (index === undefined ? undefined : await readCoverage(store, runId, index));
+    if (coverage !== undefined) tickets.push({ ...rest, coverage });
+    else tickets.push({ ...rest, note: rest.note ?? "the check didn't finish" });
+  }
+  return { ...manifest, tickets };
+}
+
+/**
  * The run's ticket review for `finishReview`: each linked ticket with its checklist (this run's,
  * or one reused from an earlier run at this head). A checklist made this run is kept for later
  * runs at this head, until the ticket changes.

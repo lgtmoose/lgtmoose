@@ -311,6 +311,16 @@ export interface RunStore {
     eventAt?: Date;
   }): Promise<RunRecord>;
   getRun(runId: string): Promise<RunRecord | undefined>;
+  /**
+   * The PR's latest posted run at `headSha` that reviewed code (NIC-1206): a claims-only recheck
+   * there decides with its completeness and its tickets. `complete` as it recorded it (no failed,
+   * capped or unreviewed batch); false when it recorded none. Optional: without it, a claims-only
+   * recheck takes the head's review as incomplete.
+   */
+  headReview?(
+    pullRequestId: string,
+    headSha: string,
+  ): Promise<{ runId: string; complete: boolean } | undefined>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
   setPlan(
     runId: string,

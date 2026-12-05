@@ -41,7 +41,8 @@ import type { ChecksWaitStore } from "./ports.js";
  *   time still advances. A review a person asked for (`review`, `full_review`) runs anyway.
  * - A requested `full_review` starts a new execution for the head even when it was reviewed,
  *   unless one for the head is running. So does a run for `replies` waiting for the reply
- *   judge, except on a paused PR.
+ *   judge, except on a paused PR, and a `review` that rechecks only fix claims on a reviewed
+ *   head (`claimsOnly`, NIC-1206).
  * - A review someone asked for isn't lost to a push (NIC-1204). When a push, open or ready job
  *   stops a running execution whose job was a request (`review` or `full review` from a person,
  *   or a label a person added), or supersedes a wait for CI that holds one, the new job carries
@@ -459,11 +460,13 @@ async function review(
     job = { ...job, pausedPr: true };
   }
   // A run for replies or an explain is a run of its own even when the head was reviewed, like
-  // a full review: it judges the replies (or explains the findings) waiting, then posts.
+  // a full review: it judges the replies (or explains the findings) waiting, then posts. So is a
+  // claims-only recheck (NIC-1206): the head was reviewed, and only its fix claims are checked.
   if (
     job.requested === "full_review" ||
     job.requested === "replies" ||
-    job.requested === "explain"
+    job.requested === "explain" ||
+    job.claimsOnly === true
   ) {
     return fullReview(deps, job, eventAt);
   }
@@ -570,9 +573,11 @@ async function fullReview(
     keepHead: job.headSha,
   });
   // A running execution for the head is its review under way, unless they're all plain pushes'
-  // (waiting out their debounce, say): then the full review runs as asked, and they go.
+  // (waiting out their debounce, say): then the full review runs as asked, and they go. A
+  // claims-only recheck (NIC-1206) does the same, so a run answering replies or explains on the
+  // head doesn't drop it: it runs beside that run.
   const { blocked, pushes, alongside, running } =
-    job.requested === "full_review"
+    job.requested === "full_review" || job.claimsOnly === true
       ? await takeable(deps, job, unstopped, name)
       : { blocked: statuses.includes("RUNNING"), pushes: [], alongside: [], running: [] };
   if (blocked) {
@@ -961,7 +966,14 @@ export async function dispatch(
           prNumber: job.prNumber,
           headSha,
         });
-        const ordered = { ...job, headSha, eventAt: latest.eventAt.toISOString() };
+        const ordered: DispatchJob & { headSha: string } = {
+          ...job,
+          headSha,
+          eventAt: latest.eventAt.toISOString(),
+        };
+        // A claims-only recheck was for the head it saw reviewed (NIC-1206): on another head it's
+        // the review it was asked as, which rechecks the claims too.
+        if (headSha !== job.headSha) delete ordered.claimsOnly;
         return settled(deps, job, await review(deps, ordered, latest.eventAt));
       }
       return {

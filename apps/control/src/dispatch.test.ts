@@ -595,6 +595,27 @@ describe("dispatch: pause and requested reviews", () => {
     expect(f.executions.size).toBe(2);
   });
 
+  it("starts a claims-only recheck of a reviewed head, on a paused PR too (NIC-1206)", async () => {
+    const f = fakeDeps();
+    f.reviewedHeads.add(NEW);
+    expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.pausedPrs.add("acme/shop#12");
+    const asked = { requested: "review", actor: "author", deliveryId: "command-8-review" } as const;
+    // Without the flag, a review of the reviewed head is a duplicate, as before.
+    expect(await dispatch(f.deps, job(asked))).toMatchObject({ action: "duplicate" });
+    const recheck = job({ ...asked, deliveryId: "command-9-review", claimsOnly: true });
+    expect(await dispatch(f.deps, recheck)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "command-9-review")),
+    });
+    expect(f.executions.get(nameOf(NEW, "command-9-review"))?.input).toMatchObject({
+      requested: "review",
+      claimsOnly: true,
+      debounceSeconds: 0,
+    });
+  });
+
   it("starts a run for replies at a reviewed head, but not on a paused PR", async () => {
     const f = fakeDeps();
     f.reviewedHeads.add(NEW);
@@ -1154,6 +1175,32 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "x-1"))}`);
     expect(inputOf(f, nameOf(NEW, "c-f"))).toMatchObject({ requested: "full_review" });
     expect(inputOf(f, nameOf(NEW, "c-f"))).not.toHaveProperty("answersConversation");
+  });
+
+  it("runs a claims-only recheck beside a run for replies answering it (NIC-1206)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.reviewedHeads.add(NEW);
+    await dispatch(f.deps, job({ requested: "replies", deliveryId: "r-1", eventAt: T2 }));
+    f.runs.set(arn(nameOf(NEW, "r-1")), "conversation");
+    const asked = job({
+      requested: "review",
+      actor: "dev",
+      claimsOnly: true,
+      deliveryId: "c-r",
+      eventAt: T3,
+    });
+    expect(await dispatch(f.deps, asked)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "c-r")),
+    });
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "r-1"))}`);
+    expect(inputOf(f, nameOf(NEW, "c-r"))).toMatchObject({
+      requested: "review",
+      claimsOnly: true,
+    });
+    expect(inputOf(f, nameOf(NEW, "c-r"))).not.toHaveProperty("answersConversation");
   });
 
   it("takes no duty to answer from a run it stops beside a run answering: the items stay waiting", async () => {

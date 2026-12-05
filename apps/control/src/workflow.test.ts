@@ -163,6 +163,8 @@ interface Run extends RunRecord {
   finishedAt?: number;
   covered?: boolean;
   coverResult?: Parameters<RunStore["coverRun"]>[1];
+  /** False for a run kept from the code (`setPlan`). */
+  reviewsCode?: boolean;
 }
 
 /** Run IDs in the order runs start: RUN_ID first. */
@@ -247,7 +249,24 @@ function memoryRuns(): RunStore & {
     async setPlan(id, plan) {
       const run = runs.get(id);
       if (run)
-        Object.assign(run, { filesTotal: plan.filesTotal, kind: plan.kind, fromSha: plan.fromSha });
+        Object.assign(run, {
+          filesTotal: plan.filesTotal,
+          kind: plan.kind,
+          fromSha: plan.fromSha,
+          reviewsCode: plan.reviewsCode ?? true,
+        });
+    },
+    async headReview(_pr, headSha) {
+      const posted = [...runs.values()].filter(
+        (run) =>
+          run.status === "succeeded" &&
+          run.result?.headSha === headSha &&
+          run.reviewsCode !== false,
+      );
+      const last = posted.at(-1);
+      return last === undefined
+        ? undefined
+        : { runId: last.runId, complete: last.result?.complete === true };
     },
     async reviewedFiles() {
       // The latest posted run's record of each path, with that run's head.
@@ -492,6 +511,13 @@ function memoryFindings(
     },
     async clock() {
       return new Date().toISOString();
+    },
+    async markFixClaimsChecked(claims, headSha) {
+      for (const { findingId, fixClaimedAt } of claims) {
+        const row = rows.find((known) => known.id === findingId);
+        if (row !== undefined && row.fixClaimedAt === fixClaimedAt)
+          row.fixClaimCheckedSha = headSha;
+      }
     },
   };
 }
@@ -1305,6 +1331,33 @@ describe("waiting for CI (NIC-1078)", () => {
       ),
     ).toMatchObject({ superseded: true });
     expect(author.clones.count).toBe(0);
+  });
+
+  it("doesn't wait for CI on a claims-only recheck of a reviewed head (NIC-1206)", async () => {
+    const { h, waits } = waiting({ checks: () => running });
+    h.runs.pr.lastReviewedSha = headSha;
+    waits.row = { headSha, since: new Date(), state: "pending" };
+    const asked = {
+      ...push,
+      requested: "review" as const,
+      actor: "dev",
+      claimsOnly: true as const,
+    };
+    await prepare(h.deps, asked, EXECUTION, SETTINGS);
+    // Past the CI gate (no claim to check here, so it ends there), with no waiting check run
+    // over the reviewed head's own. The wait stays: it may hold a request this run doesn't do.
+    expect(h.runs.runs.get(RUN_ID)).toMatchObject({ turnedAway: "nothing_to_recheck" });
+    expect(h.clones.count).toBe(1);
+    expect(shadowRecords(h.objects, "check-run")).toEqual([]);
+    expect(waits.row).toMatchObject({ headSha, state: "pending" });
+
+    // On a head not yet reviewed, it's the author's review it was asked as: it waits.
+    const { h: fresh } = waiting({ checks: () => running });
+    fresh.runs.pr.lastReviewedSha = "a".repeat(40);
+    expect(await prepare(fresh.deps, asked, EXECUTION, SETTINGS)).toMatchObject({
+      superseded: true,
+    });
+    expect(fresh.clones.count).toBe(0);
   });
 
   it("waits for the base branch's required checks, never its own", async () => {
@@ -5270,6 +5323,299 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     await post(h.deps, prepared.runId);
     // The run never saw that claim: its reason stays as it was, for the next run to replace.
     expect(row.blocker).toEqual({ reason: "new" });
+  });
+
+  // NIC-1206: a claim made on a reviewed head is checked when someone asks for a review there.
+  it("rechecks only the claims on a reviewed head when a review is asked for, and closes a named fix", async () => {
+    const { h, writes } = rechecking();
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    // The fix's head is reviewed, and the recheck finds the problem still there.
+    await run(
+      h,
+      2,
+      [],
+      [{ id: "F1", confirmed: true, reason: "src/total.ts line 3 still stops one short." }],
+    );
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    expect(row.status).toBe("open");
+    // Marked fixed afterwards, at the same head: `@lgtmoose review` asks for a claims-only run.
+    row.fixClaimedAt = new Date().toISOString();
+    // Linked tickets are part of a code review: a claims-only run doesn't look for them.
+    const looked: string[] = [];
+    h.deps.tickets = {
+      provider: {
+        name: "Linear",
+        find: (texts) => {
+          looked.push(texts.branch);
+          return [];
+        },
+        fetch: async () => undefined,
+      },
+      maxPerPullRequest: 2,
+    };
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+    const named = "src/checkout.ts line 1 now adds the missing item.";
+    const { prepared, manifest, posted } = await run(
+      h,
+      3,
+      [],
+      [{ id: "F1", confirmed: false, reason: named }],
+      asked,
+    );
+    // No review batches, nor tickets: only the recheck, of the claimed finding.
+    expect(manifest.review.jobs).toEqual([]);
+    expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.recheck?.index]);
+    expect(manifest.recheck?.targets.map((target) => target.findingId)).toEqual([row.id]);
+    expect(manifest.recheck?.targets[0]?.fixClaimedAt).toBe(row.fixClaimedAt);
+    expect(looked).toEqual([]);
+    // The verdict names the file that holds the fix: closed, and the decision made again.
+    expect(row.status).toBe("fixed");
+    expect(posted).toMatchObject({ event: "APPROVE" });
+    expect(writes).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^reply 1000: This looks fixed/),
+        "resolve PRRT_1",
+      ]),
+    );
+  });
+
+  it("keeps a claim open when the claims-only recheck names no fix file (NIC-1206)", async () => {
+    const { h } = rechecking();
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    await run(
+      h,
+      2,
+      [],
+      [{ id: "F1", confirmed: true, reason: "src/total.ts line 3 still stops one short." }],
+    );
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    row.fixClaimedAt = new Date().toISOString();
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+    const { prepared, posted } = await run(
+      h,
+      3,
+      [],
+      [{ id: "F1", confirmed: false, reason: "This looks handled now." }],
+      asked,
+    );
+    expect(prepared.batches).toHaveLength(1);
+    expect(row.status).toBe("open");
+    expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+  });
+
+  it("turns a claims-only run with no claim to recheck away, and marks the claim checked (NIC-1206)", async () => {
+    const { h, writes } = rechecking();
+    await run(h, 1, [finding()]);
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    // Marked fixed with nothing pushed since it was raised: there's no change to check.
+    row.fixClaimedAt = new Date().toISOString();
+    const posts = writes.length;
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+    const prepared = await prepare(h.deps, asked, exec(2), SETTINGS);
+    expect(prepared).toMatchObject({ superseded: true, batches: [] });
+    expect(h.runs.runs.get(prepared.runId)).toMatchObject({
+      status: "turned_away",
+      turnedAway: "nothing_to_recheck",
+    });
+    // Nothing posted, and the claim isn't asked for again at this head.
+    expect(writes).toHaveLength(posts);
+    expect(row).toMatchObject({ status: "open", fixClaimCheckedSha: headSha });
+  });
+
+  /** Run 1 raises a finding, a fix lands elsewhere, run 2 reviews it still there; then it's claimed. */
+  async function claimedOnReviewedHead(h: ReturnType<typeof harness>) {
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    const second = await run(
+      h,
+      2,
+      [],
+      [{ id: "F1", confirmed: true, reason: "src/total.ts line 3 still stops one short." }],
+    );
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    row.fixClaimedAt = new Date().toISOString();
+    return { row, second };
+  }
+  const claimsOnlyJob: WorkflowJob = {
+    ...JOB,
+    requested: "review",
+    actor: "dev",
+    claimsOnly: true,
+  };
+  const namedFix = [
+    { id: "F1", confirmed: false, reason: "src/checkout.ts line 1 now adds the missing item." },
+  ];
+
+  it("doesn't approve past the head's incomplete review when the claims-only recheck closes its finding", async () => {
+    const { h } = rechecking();
+    const { row, second } = await claimedOnReviewedHead(h);
+    // The head's review didn't finish everything (a batch timed out, say).
+    const result = h.runs.runs.get(second.prepared.runId)?.result;
+    if (result === undefined) throw new Error("no result");
+    result.complete = false;
+    const { prepared, manifest, posted } = await run(h, 3, [], namedFix, claimsOnlyJob);
+    expect(manifest.reviewedBefore).toEqual({ complete: false });
+    expect(row.status).toBe("fixed");
+    expect(posted).not.toMatchObject({ event: "APPROVE" });
+    expect(h.objects.get(runKeys(prepared.runId).posted) ?? "").toContain(
+      "the review of this commit was incomplete",
+    );
+    // It stays incomplete for the next run that looks.
+    expect(h.runs.runs.get(prepared.runId)?.result?.complete).toBe(false);
+  });
+
+  it("keeps the head's ticket gaps when the claims-only recheck closes its finding", async () => {
+    const { h } = rechecking();
+    const { row, second } = await claimedOnReviewedHead(h);
+    // The head's review found a linked ticket's core requirement missing.
+    const key = runKeys(second.prepared.runId).prepared;
+    const kept = JSON.parse(h.objects.get(key) ?? "{}") as Record<string, unknown>;
+    h.objects.set(
+      key,
+      JSON.stringify({
+        ...kept,
+        tickets: {
+          provider: "Linear",
+          details: true,
+          tickets: [
+            {
+              key: "ENG-1",
+              title: "Round totals",
+              coverage: {
+                requirements: [{ text: "Round to cents", core: true, status: "missing" }],
+              },
+            },
+          ],
+        },
+      }),
+    );
+    const { prepared, manifest, posted } = await run(h, 3, [], namedFix, claimsOnlyJob);
+    expect(manifest.reviewedBefore).toEqual({ complete: true });
+    expect(manifest.tickets?.tickets).toEqual([expect.objectContaining({ key: "ENG-1" })]);
+    // No ticket check of its own: only the recheck runs.
+    expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.recheck?.index]);
+    expect(row.status).toBe("fixed");
+    expect(posted).not.toMatchObject({ event: "APPROVE" });
+    expect(h.objects.get(runKeys(prepared.runId).posted) ?? "").toContain(
+      "core requirement looks missing",
+    );
+  });
+
+  it("marks no claim checked when the claims-only build couldn't read its history", async () => {
+    const { h } = rechecking();
+    await run(h, 1, [finding()]);
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    // Its commit can't be fetched (the network, say): a later run may read it.
+    row.fixClaimedAt = new Date().toISOString();
+    const clone = h.deps.clone.bind(h.deps);
+    h.deps.clone = async (options) => ({
+      ...(await clone(options)),
+      fetchCommits: () => Promise.reject(new Error("fatal: unable to access the remote")),
+    });
+    const prepared = await prepare(h.deps, claimsOnlyJob, exec(2), SETTINGS);
+    expect(h.runs.runs.get(prepared.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
+    // A later run may read it: the claim is still waiting.
+    expect(row.fixClaimCheckedSha).toBeUndefined();
+  });
+
+  it("marks a protected claim checked when its commit is known to be off head's history", async () => {
+    const authz = finding({
+      rule_category: "authz",
+      severity: "nit",
+      title: "Total is computed for any caller",
+    });
+    const { h } = rechecking();
+    await run(h, 1, [authz]);
+    // Rewrite the branch: the commit the finding was raised at is no longer in head's history,
+    // though another ref keeps it, so its lines are still followed to head.
+    await git(work, "push", "--quiet", "origin", "HEAD:refs/keep/raised");
+    await git(work, "reset", "--quiet", "--hard", baseSha);
+    headSha = await commit({ "src/total.ts": HEAD_TOTAL }, "rewritten");
+    await git(work, "push", "--quiet", "--force", "--all", "origin");
+    await run(h, 2);
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    expect(row.status).toBe("open");
+    row.fixClaimedAt = new Date().toISOString();
+    const prepared = await prepare(h.deps, claimsOnlyJob, exec(3), SETTINGS);
+    // No fix at this head can close it, and no later run reads more: the claim stops waiting.
+    expect(h.runs.runs.get(prepared.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
+    expect(row.fixClaimCheckedSha).toBe(headSha);
+  });
+
+  it("marks only the claims its build read, not one made while it ran", async () => {
+    const { h } = rechecking();
+    const second = finding({
+      line: 4,
+      title: "Total adds the price before the discount",
+      evidence: "sum += items[i].price;",
+    });
+    await run(h, 1, [finding(), second]);
+    const [first, other] = h.findings.rows;
+    if (first === undefined || other === undefined) throw new Error("no findings");
+    // Marked fixed with nothing pushed since it was raised: settled at this head.
+    first.fixClaimedAt = new Date().toISOString();
+    // The other is marked fixed once the build has read the findings.
+    const read = h.findings.trackedFindings.bind(h.findings);
+    let reads = 0;
+    h.findings.trackedFindings = async (id) => {
+      const records = await read(id);
+      reads += 1;
+      if (reads === 1) other.fixClaimedAt = new Date().toISOString();
+      return records;
+    };
+    const prepared = await prepare(h.deps, claimsOnlyJob, exec(2), SETTINGS);
+    expect(h.runs.runs.get(prepared.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
+    expect(first.fixClaimCheckedSha).toBe(headSha);
+    expect(other.fixClaimCheckedSha).toBeUndefined();
+  });
+
+  it("turns a claims-only run away when the spend cap leaves its recheck out (NIC-1206)", async () => {
+    const { h } = rechecking();
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    // The fix's head is reviewed, but one review batch fails: its file stays to review.
+    headSha = await commit({ "src/extra.ts": "export const extra = 1;\n" }, "extra");
+    const second = await prepare(h.deps, JOB, exec(2), SETTINGS);
+    const secondManifest = readManifest(h.objects.get(runKeys(second.runId).prepared) ?? "");
+    for (const batch of second.batches) {
+      if (batch.index !== secondManifest.recheck?.index) continue;
+      h.objects.set(
+        runKeys(second.runId).batchOutput(batch.index),
+        JSON.stringify({
+          version: 1,
+          index: batch.index,
+          verdicts: [{ id: "F1", confirmed: true, reason: "Still short." }],
+          transcriptKeys: [],
+        }),
+      );
+    }
+    await post(h.deps, second.runId);
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    row.fixClaimedAt = new Date().toISOString();
+    // The PR's runs for the day are used up, and the author can't lift the cap.
+    h.deps.spend = {
+      store: memorySpend({ prDayRuns: 5 }).store,
+      budgets: budgetsSchema.parse({ perPullRequest: { runsPerDay: 5 } }),
+    };
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+    const prepared = await prepare(h.deps, asked, exec(3), SETTINGS);
+    // No review batches copied back in for the failed file, and nothing posted.
+    expect(prepared).toMatchObject({ superseded: true, batches: [] });
+    expect(h.runs.runs.get(prepared.runId)).toMatchObject({
+      status: "turned_away",
+      turnedAway: "spend_cap",
+    });
+    // Its claim wasn't checked: a later run takes it.
+    expect(row.fixClaimCheckedSha).toBeUndefined();
   });
 
   it("keeps a finding the recheck still finds, or gave no verdict for, open", async () => {
