@@ -53,6 +53,13 @@ export const PERSON_EVENT_BUDGET = 15_000;
 export const SANDBOX_TRIES = 3;
 
 /**
+ * How long a harness may take to set up a run (its temporary home, and for grok-build the copy
+ * of the checkout) before the run's time limit starts. A sandbox's outer limits (its task
+ * timeout, presigned URLs, credential leases) allow for this on top of the batch's time limit.
+ */
+export const HARNESS_SETUP_TIMEOUT_MS = 5 * 60_000;
+
+/**
  * At most how many events one personal provider's attempt makes: the steps around it, its lease
  * waiting for a slot (every retry), presign, the sandbox task (every retry) and release.
  * infra/cdk's tests check it against the state machine's longest such path.

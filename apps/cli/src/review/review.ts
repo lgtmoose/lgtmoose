@@ -21,7 +21,7 @@ Options:
   --dry-run             Required for now: posting reviews comes with the review workflow
   --json                Print the result as JSON, for scripts
   --model <name>        Reviewer model, passed to Claude Code (default: sonnet)
-  --timeout <minutes>   Time limit for each batch (default: 15)
+  --timeout <minutes>   Time limit for each batch's model run, after setup (default: 15)
   --transcripts <dir>   Where to save run transcripts (default: a new temporary directory)
   --claude <path>       The claude binary (default: claude on PATH)
   -h, --help

@@ -10,6 +10,7 @@ import {
   type Harness,
   type HarnessResult,
   type HarnessRunOptions,
+  withinSetupLimit,
 } from "../harness.js";
 import type { ProcessResult } from "../process.js";
 import { redact } from "../redact.js";
@@ -95,20 +96,22 @@ export class AgentSdkHarness implements Harness {
     const keys: string[] = [];
     const secrets = auth.secrets;
     try {
-      const session = await prepareClaudeSession(
-        home,
-        source,
-        auth,
-        this.options.scrubSubprocessEnv === undefined
-          ? {}
-          : { scrubSubprocessEnv: this.options.scrubSubprocessEnv },
+      const session = await withinSetupLimit(() =>
+        prepareClaudeSession(
+          home,
+          source,
+          auth,
+          this.options.scrubSubprocessEnv === undefined
+            ? {}
+            : { scrubSubprocessEnv: this.options.scrubSubprocessEnv },
+        ),
       );
       const { json, promptSuffix } = claudeSchemaFor(options.schema);
       const outputFormat =
         json === undefined ? undefined : { type: "json_schema" as const, schema: json };
       const sessionId = randomUUID();
       // From here, so loading the SDK and setting up the run's home don't count against the
-      // time limit.
+      // time limit; setup has its own (`withinSetupLimit`).
       const deadline = Date.now() + options.timeoutMs;
 
       const attempt = async (n: number, prompt: string): Promise<ClaudeAttempt<T>> => {

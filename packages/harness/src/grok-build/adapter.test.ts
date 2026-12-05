@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { HARNESS_SETUP_TIMEOUT_MS } from "@lgtmoose/config";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { HarnessError } from "../harness.js";
@@ -62,6 +63,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.mocked(copyWorkspace).mockReset();
+  vi.mocked(runProcess).mockReset();
   await fake?.destroy();
   fake = undefined;
   await rm(cwd, { recursive: true, force: true });
@@ -161,6 +165,20 @@ describe("GrokBuildHarness", () => {
     expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });
     // Without the setup's half second taken off.
     expect(vi.mocked(runProcess).mock.lastCall![0].timeoutMs).toBeGreaterThan(9_600);
+  });
+
+  it("fails as timeout when setup passes its own limit", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // Setup never finishes; its limit passes while it runs.
+    vi.mocked(copyWorkspace).mockImplementationOnce(() => {
+      vi.advanceTimersByTime(HARNESS_SETUP_TIMEOUT_MS);
+      return new Promise(() => {});
+    });
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("timeout");
+    expect(error.message).toContain("Setting up the run took longer");
+    expect(runProcess).not.toHaveBeenCalled();
   });
 
   it("returns validated output, usage and the transcript", async () => {

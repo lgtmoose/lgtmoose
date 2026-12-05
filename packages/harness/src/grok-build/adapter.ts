@@ -14,6 +14,7 @@ import {
   type HarnessRunOptions,
   type HarnessUsage,
   type ModelTier,
+  withinSetupLimit,
 } from "../harness.js";
 import { runProcess, type ProcessResult } from "../process.js";
 import { redact, valueContainsSecret } from "../redact.js";
@@ -130,14 +131,17 @@ export class GrokBuildHarness implements Harness {
     checkPromptSize(fullPrompt(options) + schemaSuffix, keys);
     const root = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-grok-build-"));
     try {
-      const { dir: workspace, copy } = await copyCheckout(options.cwd, root, keys);
-      const firstPrompt = fullPrompt(options) + copyNote(copy) + schemaSuffix;
-      checkPromptSize(firstPrompt, keys);
-      const taskDir = await freeTaskDir(workspace);
       const home = join(root, "home");
-      await mkdir(join(home, ".cursor"), { recursive: true });
-      await mkdir(join(home, "tmp"));
-      await writeFile(join(home, ".cursor", "cli-config.json"), grokBuildCliConfig(workspace));
+      const { workspace, firstPrompt, taskDir } = await withinSetupLimit(async () => {
+        const { dir: workspace, copy } = await copyCheckout(options.cwd, root, keys);
+        const firstPrompt = fullPrompt(options) + copyNote(copy) + schemaSuffix;
+        checkPromptSize(firstPrompt, keys);
+        const taskDir = await freeTaskDir(workspace);
+        await mkdir(join(home, ".cursor"), { recursive: true });
+        await mkdir(join(home, "tmp"));
+        await writeFile(join(home, ".cursor", "cli-config.json"), grokBuildCliConfig(workspace));
+        return { workspace, firstPrompt, taskDir };
+      });
       const env: Record<string, string> = {
         PATH: source.PATH ?? "/usr/local/bin:/usr/bin:/bin",
         ...networkEnv(source),
@@ -146,7 +150,7 @@ export class GrokBuildHarness implements Harness {
         NO_COLOR: "1",
       };
       // From here, so copying the checkout and setting up the run's home don't count against
-      // the time limit.
+      // the time limit; setup has its own (`withinSetupLimit`).
       const deadline = Date.now() + options.timeoutMs;
 
       let sessionId: string | undefined;
@@ -211,7 +215,10 @@ export class GrokBuildHarness implements Harness {
         { transcriptKeys: keys },
       );
     } finally {
-      await rm(root, { recursive: true, force: true });
+      // Best effort: a copy that outlasted the setup limit may still be writing into it.
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(
+        () => undefined,
+      );
     }
   }
 }

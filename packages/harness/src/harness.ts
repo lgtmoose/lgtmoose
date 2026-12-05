@@ -1,3 +1,4 @@
+import { HARNESS_SETUP_TIMEOUT_MS } from "@lgtmoose/config";
 import type { z } from "zod";
 
 export interface HarnessRunOptions<T> {
@@ -29,8 +30,8 @@ export interface HarnessRunOptions<T> {
   /** Model name or alias, passed to the CLI as is. */
   model: string;
   /**
-   * Deadline for the whole run, the repair retry included. It starts once the run's directories
-   * are set up, so it covers the model's run, not the setup.
+   * Deadline for the whole run, the repair retry included. It starts once the run is set up, so
+   * it covers the model's run; setup has its own limit (`HARNESS_SETUP_TIMEOUT_MS`).
    */
   timeoutMs: number;
   /** Groups the transcripts of this run. A random UUID when omitted. */
@@ -146,5 +147,29 @@ export class HarnessError extends Error {
     this.retryAfterSeconds = options.retryAfterSeconds;
     this.resetsAt = options.resetsAt;
     this.authHandBackError = options.authHandBackError;
+  }
+}
+
+/**
+ * Runs a harness's setup, failing as `timeout` once it takes longer than
+ * `HARNESS_SETUP_TIMEOUT_MS`, so a slow setup can't outlast the sandbox's outer limits. The run's
+ * own time limit starts after it.
+ */
+export async function withinSetupLimit<T>(setup: () => Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new HarnessError(
+          "timeout",
+          `Setting up the run took longer than ${HARNESS_SETUP_TIMEOUT_MS} ms.`,
+        ),
+      );
+    }, HARNESS_SETUP_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([setup(), limit]);
+  } finally {
+    clearTimeout(timer);
   }
 }

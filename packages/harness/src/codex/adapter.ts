@@ -11,6 +11,7 @@ import {
   type HarnessRunOptions,
   type HarnessUsage,
   type ModelTier,
+  withinSetupLimit,
 } from "../harness.js";
 import { exitText, saveAttemptTranscript, success } from "../attempt.js";
 import { parseAnswer, repairPrompt, schemaJson, schemaPromptSuffix, truncate } from "../answer.js";
@@ -183,22 +184,27 @@ export class CodexHarness implements Harness {
     const secrets = [...auth.secrets];
     let currentAuth = auth.authJson;
     const execute = async (): Promise<HarnessResult<T>> => {
-      await mkdir(codexHome, { recursive: true });
-      await mkdir(join(home, "tmp"));
-      if (auth.authJson !== undefined) {
-        await writeFile(authPath, auth.authJson, { mode: 0o600 });
-        await chmod(authPath, 0o600);
-      }
+      const schema = schemaFor(options.schema);
+      const schemaPath = join(home, "schema.json");
+      await withinSetupLimit(async () => {
+        await mkdir(codexHome, { recursive: true });
+        await mkdir(join(home, "tmp"));
+        if (auth.authJson !== undefined) {
+          await writeFile(authPath, auth.authJson, { mode: 0o600 });
+          await chmod(authPath, 0o600);
+        }
+        if (schema.strict !== undefined) {
+          await writeFile(schemaPath, JSON.stringify(schema.strict));
+        }
+      });
       const env: Record<string, string> = {
         PATH: source.PATH ?? "/usr/local/bin:/usr/bin:/bin",
         ...networkEnv(source),
         ...auth.env,
         ...hardeningEnv(home, codexHome),
       };
-      const schema = schemaFor(options.schema);
-      const schemaPath = join(home, "schema.json");
-      if (schema.strict !== undefined) await writeFile(schemaPath, JSON.stringify(schema.strict));
-      // From here, so setting up the run's directories doesn't count against the time limit.
+      // From here, so setting up the run's home doesn't count against the time limit; setup has
+      // its own (`withinSetupLimit`).
       const deadline = Date.now() + options.timeoutMs;
 
       /** Picks up tokens Codex refreshed, so they're redacted and checked for too. */

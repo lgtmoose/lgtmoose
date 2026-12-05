@@ -2,6 +2,7 @@ import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { HARNESS_SETUP_TIMEOUT_MS } from "@lgtmoose/config";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type * as Session from "../claude-code/session.js";
@@ -25,6 +26,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  vi.mocked(prepareClaudeSession).mockReset();
   await rm(tmp, { recursive: true, force: true });
 });
 
@@ -224,15 +226,17 @@ describe("AgentSdkHarness", () => {
     // Only the run's timers are faked, so the deadline passes when the query says, however
     // slow the machine is.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let aborted = false;
     const query: AgentQuery = ({ options }) =>
       (async function* () {
         yield result({ structured_output: { findings: ["late"] } });
         // The SDK is still shutting down when the deadline passes, and the abort ends it.
         vi.advanceTimersByTime(1000);
-        expect(options.abortController?.signal.aborted).toBe(true);
+        aborted = options.abortController?.signal.aborted ?? false;
         throw new Error("aborted");
       })();
     const out = await run(harness(query).harness, { timeoutMs: 1000 });
+    expect(aborted).toBe(true);
     expect(out.output).toEqual({ findings: ["late"] });
   });
 
@@ -247,6 +251,21 @@ describe("AgentSdkHarness", () => {
     const { query } = fakeQuery([() => [result({ structured_output: { findings: [] } })]]);
     const out = await run(harness(query).harness, { timeoutMs: 100 });
     expect(out.output).toEqual({ findings: [] });
+  });
+
+  it("fails as timeout when setup passes its own limit", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // Setup never finishes; its limit passes while it runs.
+    vi.mocked(prepareClaudeSession).mockImplementationOnce(() => {
+      vi.advanceTimersByTime(HARNESS_SETUP_TIMEOUT_MS);
+      return new Promise(() => {});
+    });
+    const { query, calls } = fakeQuery([]);
+    await expect(run(harness(query).harness)).rejects.toMatchObject({
+      kind: "timeout",
+      message: expect.stringContaining("Setting up the run took longer"),
+    });
+    expect(calls).toHaveLength(0);
   });
 
   it("says what the CLI wrote to stderr when there's no result", async () => {

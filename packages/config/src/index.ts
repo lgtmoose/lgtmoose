@@ -34,6 +34,7 @@ export {
   PERSON_ROUND_EVENTS,
   PERSON_EVENT_BUDGET,
   SANDBOX_TRIES,
+  HARNESS_SETUP_TIMEOUT_MS,
   personChainEvents,
   personalBatchPlan,
   personWaitEvents,
