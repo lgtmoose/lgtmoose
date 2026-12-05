@@ -155,10 +155,11 @@ export interface ReplyStore {
    */
   failed(ids: readonly string[], runId?: string): Promise<void>;
   /**
-   * Frees what `runId` took and left unanswered, for another run to take (NIC-1210). Called once
-   * the run's post has ended: until then its retries may still answer them.
+   * Frees what the run (by its ID, or its execution's ARN) took and left unanswered, for another
+   * run to take (NIC-1210). Called once the run's post has ended, or its execution failed: until
+   * then its retries may still answer them.
    */
-  release?(runId: string): Promise<void>;
+  release?(run: { runId: string } | { executionArn: string }): Promise<void>;
 }
 
 /** Our finding a reply is about, as the policy reads it. */

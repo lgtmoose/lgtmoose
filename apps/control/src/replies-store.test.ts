@@ -233,7 +233,7 @@ describe("drizzleReplyStore", () => {
     const [on801, on802] = taken;
     await replies.finish([on802?.id ?? ""], "judged", first.runId);
     await replies.failed([on801?.id ?? ""], first.runId);
-    await replies.release?.(first.runId);
+    await replies.release?.({ runId: first.runId });
     // What it left unanswered is free again; what it answered stays answered.
     const again = await replies.take(second, 10);
     expect(again.map((reply) => [reply.commentId, reply.attempts])).toEqual([[801, 1]]);
@@ -253,6 +253,33 @@ describe("drizzleReplyStore", () => {
       { commentId: 801, status: "pending", attempts: 1 },
       { commentId: 802, status: "judged", attempts: 0 },
     ]);
+  });
+
+  it("frees a run's claims by its execution when that fails, whatever its status (NIC-1210)", async () => {
+    const prId = await pull(82);
+    const a = await finding(prId, 8201);
+    await replies.add({
+      repo: "acme/shop",
+      prNumber: 82,
+      author: "dev",
+      findingId: a,
+      commentId: 821,
+      body: "x",
+    });
+    const first = await runOf(prId);
+    await db
+      .update(reviewRuns)
+      .set({ executionArn: "arn:first" })
+      .where(eq(reviewRuns.id, first.runId));
+    expect(await replies.take(first, 10)).toHaveLength(1);
+    // Post recorded it succeeded, then its retries ran out.
+    await db.update(reviewRuns).set({ status: "succeeded" }).where(eq(reviewRuns.id, first.runId));
+    const second = await runOf(prId);
+    expect(await replies.take(second, 10)).toEqual([]);
+    await replies.release?.({ executionArn: "arn:other" });
+    expect(await replies.take(second, 10)).toEqual([]);
+    await replies.release?.({ executionArn: "arn:first" });
+    expect((await replies.take(second, 10)).map((reply) => reply.commentId)).toEqual([821]);
   });
 
   it("orders replies made at the same moment by ID (NIC-1210)", async () => {

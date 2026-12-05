@@ -2931,8 +2931,8 @@ describe("later runs", { timeout: 30_000 }, () => {
         asked.push(runId);
         return new Set();
       };
-      replies.release = async (runId) => {
-        released.push(runId);
+      replies.release = async (run) => {
+        released.push("runId" in run ? run.runId : run.executionArn);
       };
       headSha = await commit(
         {
@@ -2948,6 +2948,34 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(r.marked.judged ?? []).toEqual([]);
       // Its post ended: what it left unanswered is free again.
       expect(released).toEqual([prepared.runId]);
+    });
+
+    it("writes nothing for a reply another run took between settling and writing (NIC-1210)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      const replies = h.deps.replies;
+      if (replies === undefined) throw new Error("no reply store");
+      // Held when post settles it; a push superseded the run, and another run took it before
+      // the write.
+      let asks = 0;
+      replies.stillHeld = async (_runId, commentIds) => {
+        asks += 1;
+        return asks === 1 ? new Set(commentIds) : new Set();
+      };
+      headSha = await commit(
+        {
+          "src/total.ts": HEAD_TOTAL.replace("sum += items[i].price;", "sum += items[i].price!;"),
+        },
+        "fix",
+      );
+      await judgedRun(h, 2, { kind: "fixed", fixed_at_head: true });
+      expect(asks).toBeGreaterThan(1);
+      // Settled while held, but no resolve or reply was written.
+      expect(r.writes).toEqual([]);
     });
 
     /** Our inline comment on the loop finding, as GitHub lists it among the PR's comments. */
@@ -4445,6 +4473,32 @@ describe("runCommand", () => {
     );
     expect(h.runs.runs.get(RUN_ID)).toMatchObject({ status: "failed", error: "States.TaskFailed" });
     expect([...h.objects.keys()].filter((key) => key.startsWith("shadow/"))).toEqual([]);
+  });
+
+  it("frees what the run took when its execution fails, whatever its status (NIC-1210)", async () => {
+    const h = harness();
+    const released: unknown[] = [];
+    h.deps.replies = {
+      add: async () => true,
+      take: async () => [],
+      finish: async () => {},
+      failed: async () => {},
+      release: async (run) => {
+        released.push(run);
+        throw new Error("database down");
+      },
+    };
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    // Post recorded it succeeded, then ran out of retries.
+    Object.assign(h.runs.runs.get(RUN_ID) ?? {}, { status: "succeeded" });
+    await runCommand(
+      h.deps,
+      { command: "fail", executionArn: EXECUTION, error: "Lgtmoose.PostFailed" },
+      { ...SETTINGS, shadow: true },
+    );
+    // A failed release is logged, not thrown: the run keeps its status.
+    expect(released).toEqual([{ executionArn: EXECUTION }]);
+    expect(h.runs.runs.get(RUN_ID)).toMatchObject({ status: "succeeded" });
   });
 });
 

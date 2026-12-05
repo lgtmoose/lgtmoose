@@ -252,4 +252,43 @@ describe("writeReplies", () => {
       { what: "failed", ids: ["r2"], runId: "run-1" },
     ]);
   });
+
+  it("checks each write right before it, and skips one another run took (NIC-1210)", async () => {
+    const calls: string[] = [];
+    await writeReplies(
+      {
+        version: 1,
+        judged: [],
+        failed: [],
+        skipped: [],
+        closed: 1,
+        writes: [
+          { findingId: "f1", threadId: "t1", threadRootId: 100, commentId: 501, author: "dev" },
+          { findingId: "f2", threadRootId: 200, reply: "Ours.", commentId: 502, author: "dev" },
+        ],
+      },
+      {
+        reply: async (root) => {
+          calls.push(`reply ${root}`);
+        },
+        resolveThread: async (id) => {
+          calls.push(`resolve ${id}`);
+        },
+        recordReply: async (id) => {
+          calls.push(`record ${id}`);
+        },
+        replies: {
+          finish: async () => {},
+          failed: async () => {},
+          stillHeld: async (runId, commentIds) => {
+            calls.push(`check ${runId} ${commentIds.join(",")}`);
+            return new Set(commentIds.filter((id) => id !== 501));
+          },
+        },
+        runId: "run-1",
+        log: () => {},
+      },
+    );
+    expect(calls).toEqual(["check run-1 501", "check run-1 502", "reply 200", "record f2"]);
+  });
 });

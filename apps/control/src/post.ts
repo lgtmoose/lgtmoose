@@ -1863,7 +1863,7 @@ export async function post(
   // (NIC-1210). Until now a retry of this step could still answer it. Best effort: left held,
   // the claim lapses (`CLAIM_LAPSES_AFTER_MS`).
   try {
-    await deps.replies?.release?.(runId);
+    await deps.replies?.release?.({ runId });
   } catch (error) {
     deps.log("claimed replies not released", {
       runId,

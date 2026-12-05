@@ -275,11 +275,24 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
       return new Set(rows.map((row) => row.commentId));
     },
     finish,
-    async release(runId) {
+    async release(run) {
       await db
         .update(pendingReplies)
         .set({ claimedBy: null, updatedAt: now() })
-        .where(and(eq(pendingReplies.claimedBy, runId), eq(pendingReplies.status, "pending")));
+        .where(
+          and(
+            "runId" in run
+              ? eq(pendingReplies.claimedBy, run.runId)
+              : inArray(
+                  pendingReplies.claimedBy,
+                  db
+                    .select({ id: reviewRuns.id })
+                    .from(reviewRuns)
+                    .where(eq(reviewRuns.executionArn, run.executionArn)),
+                ),
+            eq(pendingReplies.status, "pending"),
+          ),
+        );
     },
     async failed(ids, runId) {
       if (ids.length === 0) return;
