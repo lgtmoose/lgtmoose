@@ -827,8 +827,9 @@ export type PersonLeaseResult =
       none: string;
       limited: boolean;
       /**
-       * The author has a credential stored for the provider, but it can't be used now (cooling
-       * down, unreadable, the wrong auth method, a bad value). `whenLimited: "wait"` uses only
+       * The author has a credential stored for the provider, or may have (its secret couldn't
+       * be described), but it can't be used now (cooling down, unreadable, the wrong auth
+       * method, a bad value). `whenLimited: "wait"` uses only
        * the first one the author stored, so this ends the personal chain rather than tries the
        * next. Always set, like `limited`: the workflow's Choice reads it.
        */
@@ -991,8 +992,12 @@ export async function acquirePersonLease(
       personal.problem(userId, providerId, error.message);
       return notUsed("its secret is stored but can't be read", { stored: true });
     }
+    // It may well be stored: under `whenLimited: "wait"` a passing error ends the personal
+    // chain rather than skip to a provider the author didn't pick first (`stored` is only read
+    // there).
     return notUsed(
       `its secret couldn't be described (${error instanceof Error ? error.name : "error"})`,
+      { stored: true },
     );
   }
   if (!state.exists || state.currentVersion === undefined) return notUsed("none stored");

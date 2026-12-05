@@ -347,7 +347,8 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(audit.at(-1)?.fields).toMatchObject({
       reason: "its secret is stored but can't be read",
     });
-    // Any other failure is still the generic reason, and flags nobody.
+    // Any other failure is still the generic reason, and flags nobody. It may be stored, so
+    // under "wait" the batch doesn't skip to the next personal provider.
     const other = setup();
     other.deps.secrets.describe = async () => {
       throw Object.assign(new Error("boom"), { name: "EIO" });
@@ -355,7 +356,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(await acquire(other.deps)).toEqual({
       none: "its secret couldn't be described (EIO)",
       limited: false,
-      stored: false,
+      stored: true,
     });
     expect(other.personProblems).toEqual([]);
   });

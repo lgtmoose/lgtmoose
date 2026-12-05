@@ -329,6 +329,20 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
   const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
   const USER = 583231;
 
+  function failingDescribe<T extends { describe: (id: string) => Promise<unknown> }>(
+    inner: T,
+    failing: string | undefined,
+  ): T {
+    if (failing === undefined) return inner;
+    return {
+      ...inner,
+      describe: async (id: string) => {
+        if (id === failing) throw Object.assign(new Error("no answer"), { name: "EIO" });
+        return inner.describe(id);
+      },
+    };
+  }
+
   async function personSetup(
     stored: boolean,
     behave: (files: Map<string, Buffer>, env: Record<string, string>) => Record<string, string>,
@@ -337,6 +351,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       person?: Record<string, unknown>;
       slept?: number[];
       refresh?: boolean;
+      /** A secret whose describe fails, as a passing error would. */
+      describeFails?: string;
     } = {},
   ) {
     const store = Object.assign(memoryStore(), {
@@ -351,11 +367,14 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     const runner = dockerBatchRunner({
       docker: fake.docker,
       store,
-      secrets: secrets({
-        "lgtmoose/providers/codex": "codex-key",
-        ...(stored ? { [`lgtmoose/person/${USER}`]: TOKEN } : {}),
-        ...(options.second === true ? { [`lgtmoose/person/${USER}/claude-two`]: TOKEN } : {}),
-      }),
+      secrets: failingDescribe(
+        secrets({
+          "lgtmoose/providers/codex": "codex-key",
+          ...(stored ? { [`lgtmoose/person/${USER}`]: TOKEN } : {}),
+          ...(options.second === true ? { [`lgtmoose/person/${USER}/claude-two`]: TOKEN } : {}),
+        }),
+        options.describeFails,
+      ),
       broker: {
         store,
         executionRunning: async () => true,
@@ -606,6 +625,16 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     const later = refused.fake.created.slice(before).map((c) => c.spec.env.LGTMOOSE_HARNESS);
     expect(later).toEqual(["codex"]);
     expect(refused.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).not.toContain("opus");
+
+    // Both stored, the first's secret can't be described for now: it may be stored, so the
+    // personal chain ends there, never the second personal one.
+    const undescribed = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      { second: true, person, describeFails: `lgtmoose/person/${USER}/claude-personal` },
+    );
+    await undescribed.run();
+    expect(undescribed.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["codex"]);
 
     // next-personal: the second is tried after the first's limit.
     const next = await personSetup(true, limitedFirst, {
