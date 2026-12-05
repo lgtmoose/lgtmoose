@@ -39,6 +39,7 @@ import {
 import { Construct } from "constructs";
 import type { IKey } from "aws-cdk-lib/aws-kms";
 import {
+  HARNESS_SETUP_TIMEOUT_MS,
   PERSON_LIMITED_ROUNDS,
   PERSON_LIMITED_WAIT_MS,
   SANDBOX_TRIES,
@@ -151,17 +152,25 @@ export const TASK_HEARTBEAT = Duration.minutes(5);
 export const BATCH_TIMEOUT = Duration.minutes(20);
 /** Image pull, checkout download and extraction on top of the model's limit. */
 const SANDBOX_OVERHEAD = Duration.minutes(10);
+/**
+ * The longest one sandbox attempt runs: the model's limit, the harness's own setup limit (its
+ * temporary home and, for grok-build, the copy of the checkout), which comes before the model's
+ * limit starts, and the overhead.
+ */
+const SANDBOX_TASK_TIMEOUT = BATCH_TIMEOUT.plus(Duration.millis(HARNESS_SETUP_TIMEOUT_MS)).plus(
+  SANDBOX_OVERHEAD,
+);
 /** How often a failed sandbox task is started, the first time included (`SANDBOX_TRIES`). */
 const SANDBOX_ATTEMPTS = SANDBOX_TRIES;
 
 /** How long a batch's presigned URLs last: one attempt, with room to start the task. */
-const URL_TTL = BATCH_TIMEOUT.plus(SANDBOX_OVERHEAD).plus(Duration.minutes(15));
+const URL_TTL = SANDBOX_TASK_TIMEOUT.plus(Duration.minutes(15));
 
 /**
  * How long a credential lease lasts if it's never given back (its execution died): longer than
  * one sandbox attempt may run, with room to start it.
  */
-export const LEASE_TTL = BATCH_TIMEOUT.plus(SANDBOX_OVERHEAD).plus(Duration.minutes(10));
+export const LEASE_TTL = SANDBOX_TASK_TIMEOUT.plus(Duration.minutes(10));
 
 /**
  * The presigner role's session: long enough for every URL signed with it. Role chaining (the
@@ -799,7 +808,7 @@ export class ReviewWorkflow extends Construct {
         },
       ],
       resultPath: JsonPath.DISCARD,
-      taskTimeout: Timeout.duration(BATCH_TIMEOUT.plus(SANDBOX_OVERHEAD)),
+      taskTimeout: Timeout.duration(SANDBOX_TASK_TIMEOUT),
     });
 
     const attempt = new Parallel(this, `Attempt${suffix}`, { resultPath: JsonPath.DISCARD });
@@ -1146,7 +1155,7 @@ export class ReviewWorkflow extends Construct {
         },
       ],
       resultPath: JsonPath.DISCARD,
-      taskTimeout: Timeout.duration(BATCH_TIMEOUT.plus(SANDBOX_OVERHEAD)),
+      taskTimeout: Timeout.duration(SANDBOX_TASK_TIMEOUT),
     });
 
     const leaseRef = {

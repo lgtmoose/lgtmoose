@@ -548,7 +548,8 @@ describe("review state machine", () => {
       MaxAttempts: 0,
     });
     expect(attempt?.Retry?.[1]).toMatchObject({ ErrorEquals: ["States.ALL"], BackoffRate: 2 });
-    expect(review?.TimeoutSeconds).toBe(30 * 60);
+    // The model's 20 minutes, the harness's 5 of setup and 10 of overhead.
+    expect(review?.TimeoutSeconds).toBe(35 * 60);
     // The attempt retries as a whole, so the sandbox task itself doesn't.
     expect(review?.Retry).toBeUndefined();
     expect(States.Post?.Retry?.flatMap((r) => r.ErrorEquals)).not.toContain("States.ALL");
@@ -601,8 +602,8 @@ describe("review state machine", () => {
     const env =
       (fn?.[1].Properties.Environment as { Variables?: Record<string, unknown> } | undefined)
         ?.Variables ?? {};
-    // One attempt (30 minutes) plus room to start, inside the one-hour session.
-    expect(env.LGTMOOSE_URL_TTL_SECONDS).toBe("2700");
+    // One attempt (35 minutes) plus room to start, inside the one-hour session.
+    expect(env.LGTMOOSE_URL_TTL_SECONDS).toBe("3000");
     expect(env.LGTMOOSE_PRESIGNER_SESSION_SECONDS).toBe("3600");
     const presignerId = getAttId(env.LGTMOOSE_PRESIGNER_ROLE_ARN);
     expect(resources[presignerId]?.Properties.MaxSessionDuration).toBe(3600);

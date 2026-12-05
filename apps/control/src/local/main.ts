@@ -1,7 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { FEEDBACK_REPORT_KEY, SECRET_NAMES, fetchStatus, planModelChecks } from "@lgtmoose/config";
+import {
+  FEEDBACK_REPORT_KEY,
+  HARNESS_SETUP_TIMEOUT_MS,
+  SECRET_NAMES,
+  fetchStatus,
+  planModelChecks,
+} from "@lgtmoose/config";
 import {
   ensureDashboardRole,
   ensureGatewayRole,
@@ -64,6 +70,13 @@ const TICK_MS = 1_000;
 const HEARTBEAT_MS = 10_000;
 /** How often a runner looks for runners that stopped, to fail their runs. */
 const RECOVER_MS = 60_000;
+/** The model's limit on one batch (`BATCH_TIMEOUT` on AWS). */
+const BATCH_TIMEOUT_MS = 20 * 60_000;
+/**
+ * The longest a sandbox container runs before it's killed: the model's limit, the harness's own
+ * setup limit, which comes before the model's starts, and 10 minutes for the rest, as on AWS.
+ */
+const SANDBOX_TIMEOUT_MS = BATCH_TIMEOUT_MS + HARNESS_SETUP_TIMEOUT_MS + 10 * 60_000;
 
 const appSecretSchema = z.object({
   appId: z.coerce.number().int().positive(),
@@ -191,7 +204,7 @@ async function main(): Promise<void> {
     network,
     runnerId: owner,
     proxyUrl: process.env.LGTMOOSE_PROXY_URL?.trim() || "http://egress-proxy:3128",
-    timeoutMs: 30 * 60_000,
+    timeoutMs: SANDBOX_TIMEOUT_MS,
     memoryBytes: whole("LGTMOOSE_SANDBOX_MEMORY_MB", 4096, 512, 65_536) * 1024 * 1024,
     cpus: whole("LGTMOOSE_SANDBOX_CPUS", 2, 0.5, 64),
     leaseWaitMs: 3 * 60 * 60_000,
@@ -221,7 +234,8 @@ async function main(): Promise<void> {
           }),
       store,
       executionRunning: async (arn) => (await executions.status(arn)) === "RUNNING",
-      leaseTtlMs: 40 * 60_000,
+      // Longer than a sandbox may run, as `LEASE_TTL` on AWS.
+      leaseTtlMs: SANDBOX_TIMEOUT_MS + 10 * 60_000,
       now: Date.now,
       newToken: () => randomBytes(16).toString("hex"),
       random: Math.random,
@@ -243,7 +257,7 @@ async function main(): Promise<void> {
       runBatch,
       settings: {
         model: settings.reviewerModel,
-        batchTimeoutMs: 20 * 60_000,
+        batchTimeoutMs: BATCH_TIMEOUT_MS,
         maxReplyJudgements: config.maxReplyJudgements,
         maxExplanations: config.maxExplanations,
         chain: config,

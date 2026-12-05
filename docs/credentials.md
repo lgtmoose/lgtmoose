@@ -99,7 +99,7 @@ The broker controls how review runs use the stored credentials. It runs as two L
 - **Leases.** Before each sandbox task starts, its batch takes a lease on the reviewer's credential, and it gives the lease back after the task, whether the task worked or not.
   - A credential has a fixed number of slots. Leases count across every review that runs at once.
   - When every slot is in use, the batch waits and asks again: every 20 seconds at first, then up to every 2 minutes, for about three hours. A batch that never gets a slot fails, and its review is incomplete.
-  - A lease ends early when its review was stopped (a newer push, say). If a lease is never given back, it expires after 40 minutes.
+  - A lease ends early when its review was stopped (a newer push, say). If a lease is never given back, it expires after 45 minutes.
 - **Concurrency.** A provider's `concurrency` in `lgtmoose.config.ts` sets how many slots it has. The defaults:
 
   | Credential                                                                                  | Slots     |

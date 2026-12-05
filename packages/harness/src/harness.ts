@@ -1,3 +1,4 @@
+import { HARNESS_SETUP_TIMEOUT_MS } from "@lgtmoose/config";
 import type { z } from "zod";
 
 export interface HarnessRunOptions<T> {
@@ -28,7 +29,10 @@ export interface HarnessRunOptions<T> {
   schema: z.ZodType<T>;
   /** Model name or alias, passed to the CLI as is. */
   model: string;
-  /** Deadline for the whole run, the repair retry included. */
+  /**
+   * Deadline for the whole run, the repair retry included. It starts once the run is set up, so
+   * it covers the model's run; setup has its own limit (`HARNESS_SETUP_TIMEOUT_MS`).
+   */
   timeoutMs: number;
   /** Groups the transcripts of this run. A random UUID when omitted. */
   runId?: string;
@@ -143,5 +147,44 @@ export class HarnessError extends Error {
     this.retryAfterSeconds = options.retryAfterSeconds;
     this.resetsAt = options.resetsAt;
     this.authHandBackError = options.authHandBackError;
+  }
+}
+
+/**
+ * Runs a harness's setup, failing as `timeout` once it takes longer than
+ * `HARNESS_SETUP_TIMEOUT_MS`, so a slow setup can't outlast the sandbox's outer limits. The run's
+ * own time limit starts after it.
+ *
+ * A setup can't be stopped, so one past the limit runs on while the run cleans up. `setup` gets a
+ * signal that's aborted at the limit: check it before writing a credential. `cleanUp` runs again
+ * once an abandoned setup settles, for anything it wrote after the run's own cleanup; it must
+ * not throw.
+ */
+export async function withinSetupLimit<T>(
+  setup: (signal: AbortSignal) => Promise<T>,
+  cleanUp: () => Promise<void>,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(
+        new HarnessError(
+          "timeout",
+          `Setting up the run took longer than ${HARNESS_SETUP_TIMEOUT_MS} ms.`,
+        ),
+      );
+    }, HARNESS_SETUP_TIMEOUT_MS);
+  });
+  const running = setup(controller.signal);
+  try {
+    return await Promise.race([running, limit]);
+  } finally {
+    clearTimeout(timer);
+    if (controller.signal.aborted) {
+      const again = (): Promise<void> => cleanUp();
+      void running.then(again, again);
+    }
   }
 }

@@ -11,9 +11,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { HARNESS_SETUP_TIMEOUT_MS } from "@lgtmoose/config";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { HarnessError } from "../harness.js";
+import type * as Process from "../process.js";
+import { runProcess } from "../process.js";
 import {
   grokBuildResult,
   FakeGrokBuild,
@@ -28,6 +31,19 @@ import {
   type GrokBuildHarnessOptions,
 } from "./adapter.js";
 import { GROK_BUILD_DENIED_TOOLS, grokBuildPermissions } from "./policy.js";
+import type * as Workspace from "./workspace.js";
+import { copyWorkspace } from "./workspace.js";
+
+// Records each run's time limit; the real process still runs.
+vi.mock("../process.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof Process>();
+  return { ...actual, runProcess: vi.fn(actual.runProcess) };
+});
+// Passes through to the real copy unless a test delays it.
+vi.mock("./workspace.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof Workspace>();
+  return { ...actual, copyWorkspace: vi.fn(actual.copyWorkspace) };
+});
 
 const API_KEY = "key_cursor_test_0123456789abcdef";
 
@@ -47,6 +63,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.mocked(copyWorkspace).mockReset();
+  vi.mocked(runProcess).mockReset();
   await fake?.destroy();
   fake = undefined;
   await rm(cwd, { recursive: true, force: true });
@@ -133,6 +152,35 @@ describe("grokBuildArgs", () => {
 });
 
 describe("GrokBuildHarness", () => {
+  it("starts the deadline after setup", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    const setup = vi.mocked(copyWorkspace);
+    const real = setup.getMockImplementation()!;
+    // Copying the checkout is slow.
+    setup.mockImplementationOnce(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return real(...args);
+    });
+    const result = await run(harness);
+    expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });
+    // Without the setup's half second taken off.
+    expect(vi.mocked(runProcess).mock.lastCall![0].timeoutMs).toBeGreaterThan(9_600);
+  });
+
+  it("fails as timeout when setup passes its own limit", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // Setup never finishes; its limit passes while it runs.
+    vi.mocked(copyWorkspace).mockImplementationOnce(() => {
+      vi.advanceTimersByTime(HARNESS_SETUP_TIMEOUT_MS);
+      return new Promise(() => {});
+    });
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("timeout");
+    expect(error.message).toContain("Setting up the run took longer");
+    expect(runProcess).not.toHaveBeenCalled();
+  });
+
   it("returns validated output, usage and the transcript", async () => {
     const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     const result = await run(harness);
