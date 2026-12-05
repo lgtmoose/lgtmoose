@@ -326,6 +326,11 @@ describe("a person's credential per personal provider", () => {
     if ("none" in dropped) throw new Error("no lease");
     expect(s.objects.has(left)).toBe(false);
     expect(s.written).toEqual([]);
+    // Lost for good: flagged for this person, so they know to sign in again.
+    expect(s.problems).toEqual([
+      { userId: USER, providerId: "codex", reason: expect.stringContaining("sign in again") },
+    ]);
+    s.problems.length = 0;
     // Set up again for a refresh that stores.
     s.objects.set(slot, { text: stale!, etag: '"s"' });
     s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
@@ -338,6 +343,82 @@ describe("a person's credential per personal provider", () => {
       holder: next.holder,
       versionId: "v2",
     });
+  });
+
+  it("gives a slot back on a second try, and drops and flags the refresh when that fails too", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const first = await acquire(s.deps, "codex");
+    if ("none" in first) throw new Error("no lease");
+    const slot = personLeaseKey(USER, first.slot, "codex");
+    const stale = s.objects.get(slot)!.text;
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    s.deps.secrets = {
+      ...s.deps.secrets,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const replace = s.deps.store.replaceText.bind(s.deps.store);
+    let failures = 1;
+    s.deps.store.replaceText = async (key, body, etag) => {
+      // Only the give-back, which carries the tries.
+      if (key === slot && body.includes("refreshTries") && failures > 0) {
+        failures -= 1;
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      }
+      return replace(key, body, etag);
+    };
+    // One failed rewrite: tried again, and the slot goes back with the refresh's run and batch.
+    await expect(acquire(s.deps, "codex")).rejects.toBeInstanceOf(CredentialBusyError);
+    expect(JSON.parse(s.objects.get(slot)!.text)).toEqual({
+      ...JSON.parse(stale),
+      refreshTries: 1,
+    });
+    expect(s.objects.has(left)).toBe(true);
+    expect(s.problems).toEqual([]);
+    // Both fail: the refresh is dropped and flagged, and the slot taken, never just deleted.
+    failures = 2;
+    const taken = await acquire(s.deps, "codex");
+    if ("none" in taken) throw new Error("no lease");
+    expect(s.objects.has(left)).toBe(false);
+    expect(s.problems).toEqual([
+      { userId: USER, providerId: "codex", reason: expect.stringContaining("sign in again") },
+    ]);
+  });
+
+  it("returns the stored version when the refresh object can't be deleted afterwards", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const audits: string[] = [];
+    s.deps.audit = (event) => audits.push(event);
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const remove = s.deps.store.deleteIfMatch.bind(s.deps.store);
+    s.deps.store.deleteIfMatch = async (key, etag) => {
+      if (key === left) throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return remove(key, etag);
+    };
+    const released = await releasePersonLease(
+      s.deps,
+      {
+        action: "release-person",
+        userId: USER,
+        providerId: "codex",
+        runId: RUN,
+        index: 0,
+        lease: { slot: lease.slot, holder: lease.holder },
+      },
+      REVIEWED,
+    );
+    expect(released.fallback).toBe(false);
+    expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+    expect(audits).toContain("stored refresh object not deleted");
+    expect(audits).toContain("refreshed credential stored");
+    expect(s.problems).toEqual([]);
   });
 
   it("fails a release that falls back when its refresh can't be stored, keeping both, so a retry stores it", async () => {

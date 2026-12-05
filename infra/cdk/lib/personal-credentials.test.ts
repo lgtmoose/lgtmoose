@@ -22,6 +22,7 @@ import {
   PERSON_REFRESH_PREFIX,
   PERSON_WAITED_PREFIX,
 } from "@lgtmoose/pipeline";
+import { environmentBytes } from "./lambda.js";
 import { appWithoutBundling } from "./test-utils.js";
 
 /** PR authors' own Claude tokens in the CDK app (NIC-1230). */
@@ -646,6 +647,41 @@ describe("personal providers (NIC-1230)", () => {
     expect(presign("claude")).not.toHaveProperty("credentialRefresh");
   });
 
+  it("fails synth with a clear error when the broker's environment would pass 4 KB", () => {
+    const id = (kind: string, i: number) =>
+      `${kind}-${"x".repeat(20)}-${String(i).padStart(2, "0")}`;
+    const providers = [
+      ...Array.from({ length: 20 }, (_, i) => ({
+        id: id("shared", i),
+        harness: "codex",
+        auth: "api-key",
+      })),
+      ...Array.from({ length: 20 }, (_, i) => ({
+        id: id("mine", i),
+        harness: "codex",
+        credentials: "personal",
+        auth: ["chatgpt-login", "access-token", "api-key"],
+      })),
+    ];
+    expect(() => synth({ providers } as Partial<DeployConfigInput>)).toThrow(
+      /credential broker's environment would be about \d+ bytes, past Lambda's 4096\. Largest: LGTMOOSE_/,
+    );
+    // The reconciler carries the same config, and is checked too.
+    expect(() => synth({ providers } as Partial<DeployConfigInput>)).toThrow(
+      /reconciler's environment would be about \d+ bytes/,
+    );
+  });
+
+  it("counts a broker environment's bytes, with values known only at deploy counted high", () => {
+    expect(environmentBytes({ A: "abc" })).toBe(4);
+    expect(environmentBytes({ B: { Ref: "Bucket" } })).toBe(1 + 256);
+    expect(environmentBytes({ C: { "Fn::Join": [":", ["arn", { Ref: "Key" }]] } })).toBe(
+      1 + 3 + 256 + 1,
+    );
+    // The default config's broker fits.
+    expect(() => synth()).not.toThrow();
+  });
+
   it("goes on, not fails, when the broker's lease step says none was used", () => {
     // Step Functions fails the execution when a Choice compares a path that isn't there, so
     // each rule that reads `limited` must check it's present first.
@@ -662,6 +698,8 @@ describe("personal providers (NIC-1230)", () => {
       // Stored but not usable now: under "wait", counts as used, then on as for none.
       const unusable = { none: "cooling down after auth", limited: false, stored: true };
       expect(next(unusable, { stayWhenLimited: true })).toBe(`Unusable-Person-${id}`);
+      // And under "shared": the shared chain, never the next personal provider.
+      expect(next(unusable, { moveOnWhenLimited: true })).toBe(`Unusable-Person-${id}`);
       // Otherwise as for none: it didn't run, so it doesn't stop a wait for the others.
       expect(next(unusable)).toBe(`NoToken-Person-${id}`);
       expect(next(unusable, { waitWhenLimited: true })).toBe(`NoToken-Person-${id}`);
@@ -1140,6 +1178,12 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
     const used = { personal: { fallback: true, limited: false, used: true } };
     expect(follow(items, "FallBack-Person-codex?", { ...used, ...movingOn })).toBe("Attempt");
     expect(follow(items, "FellBack-Person-codex", movingOn)).toBe("Attempt");
+    // Stored but not usable now: the shared chain too, never the next personal provider.
+    const unusable = { personal: { fallback: true, limited: false, used: true, unusable: true } };
+    expect(follow(items, "FallBack-Person-codex?", { ...unusable, ...movingOn })).toBe("Attempt");
+    expect(follow(items, "StayUnusable-Person-codex?", { item: { person: {} } })).toBe(
+      "Listed-Person-claude",
+    );
     // None stored: still the next one, which the author may have.
     const none = { personal: { fallback: true, limited: false, used: false } };
     expect(follow(items, "FallBack-Person-codex?", { ...none, ...movingOn })).toBe(

@@ -284,8 +284,8 @@ describe("acquireLease", () => {
     expect(store.objects.has(left)).toBe(false);
   });
 
-  it("drops a stopped holder's refresh that keeps failing, and takes the slot", async () => {
-    const { deps, store, state, running, audit } = setup();
+  it("drops a stopped holder's refresh that keeps failing, flags it, and takes the slot", async () => {
+    const { deps, store, state, running, audit, problems } = setup();
     await acquire(deps, OTHER_RUN, 2, OTHER_EXEC);
     const left = runKeys(OTHER_RUN).batchCredential(2);
     store.put(left, authJson("acct-1", "r2"));
@@ -306,6 +306,10 @@ describe("acquireLease", () => {
     expect(lease.slot).toBe(0);
     expect(store.objects.has(left)).toBe(false);
     expect(state.writes).toEqual([]);
+    // Lost for good: the provider's CredentialProblem, so someone signs in again.
+    expect(problems).toEqual([
+      { providerId: "codex", value: 1, reason: expect.stringContaining("sign in again") },
+    ]);
     expect(audit).toContainEqual({
       event: expect.stringMatching(/^refreshed credential not stored: storing it failed 3 times/),
       fields: { providerId: "codex", runId: OTHER_RUN, index: 2 },

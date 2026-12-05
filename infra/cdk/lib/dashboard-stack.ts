@@ -49,7 +49,7 @@ import {
   type DeployConfig,
 } from "@lgtmoose/config";
 
-import { lgtmooseFunction } from "./lambda.js";
+import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const DASHBOARD_HANDLER = join(REPO_ROOT, "apps/control/src/dashboard-lambda.ts");
@@ -172,6 +172,8 @@ export class DashboardStack extends Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
     });
+    // It carries the personal providers' config too (`LGTMOOSE_PERSONAL_PROVIDERS`).
+    checkEnvironmentSize(this.apiFunction, "dashboard API");
     props.databaseSecret.grantRead(this.apiFunction);
     oauthSecret.grantRead(this.apiFunction);
     signingKey.grantRead(this.apiFunction);

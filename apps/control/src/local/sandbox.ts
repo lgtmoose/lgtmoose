@@ -601,10 +601,10 @@ async function personalChain(
         leaseFailed = true;
         if (stay) return end(!waits);
       }
-      // `whenLimited: "shared"`: a limit or refusal goes to the shared providers at once, as on
-      // AWS (`movingOn`).
+      // `whenLimited: "shared"`: a limit, a refusal or a stored credential not usable now goes to
+      // the shared providers at once, as on AWS (`movingOn`).
       if (
-        (result === "limited" || result === "fell back") &&
+        (result === "limited" || result === "fell back" || result === "unusable") &&
         batch.person.moveOnWhenLimited === true
       ) {
         return "fall back";
@@ -664,7 +664,7 @@ async function personAttempt(
     runId: string;
     index: number;
     executionArn: string;
-    person: { userId: number; stayWhenLimited?: boolean };
+    person: { userId: number; stayWhenLimited?: boolean; moveOnWhenLimited?: boolean };
   },
   follow: ReleasePersonEvent["follow"],
 ): Promise<"done" | "limited" | "unusable" | "fell back" | "none" | "lease failed"> {
@@ -703,7 +703,8 @@ async function personAttempt(
   }
   if ("none" in lease) {
     if (lease.limited) return "limited";
-    // Stored but not usable now: "wait" doesn't try the next, and a strict batch waits on it.
+    // Stored but not usable now: "wait" doesn't try the next, and a strict batch waits on it;
+    // under "shared" it goes to the shared providers (`personalChain`).
     return lease.stored ? "unusable" : "none";
   }
   const held = { slot: lease.slot, holder: lease.holder };

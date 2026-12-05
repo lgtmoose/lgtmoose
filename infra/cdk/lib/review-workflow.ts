@@ -45,7 +45,7 @@ import {
   PERSON_SECRET_PREFIX,
 } from "@lgtmoose/config";
 import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
-import { lgtmooseFunction } from "./lambda.js";
+import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 import { secretArnPattern, secretId } from "./secret-ref.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -1244,14 +1244,23 @@ export class ReviewWorkflow extends Construct {
         )
         // Stored but not usable now (cooling down after an auth refusal, unreadable, a bad
         // value): under `whenLimited: "wait"` it counts as used, so the batch, which waits on its
-        // author, ends there (`PersonalExhausted`). Otherwise it's as if nothing were stored: it
-        // neither ran nor blocks a wait, and the batch waits on the author for it (`NotStored`).
+        // author, ends there (`PersonalExhausted`); under `"shared"` the shared chain takes the
+        // batch (`StayUnusable?`). Otherwise it's as if nothing were stored: it neither ran nor
+        // blocks a wait, and the batch waits on the author for it (`NotStored`).
         .when(
           Condition.and(
             Condition.isPresent("$.personLease.stored"),
             Condition.booleanEquals("$.personLease.stored", true),
-            Condition.isPresent("$.item.person.stayWhenLimited"),
-            Condition.booleanEquals("$.item.person.stayWhenLimited", true),
+            Condition.or(
+              Condition.and(
+                Condition.isPresent("$.item.person.stayWhenLimited"),
+                Condition.booleanEquals("$.item.person.stayWhenLimited", true),
+              ),
+              Condition.and(
+                Condition.isPresent("$.item.person.moveOnWhenLimited"),
+                Condition.booleanEquals("$.item.person.moveOnWhenLimited", true),
+              ),
+            ),
           ),
           unusable,
         )
@@ -1335,14 +1344,18 @@ export class ReviewWorkflow extends Construct {
         .otherwise(onward),
     );
     // Stored but not usable now (`Unusable`): as a limit, it waits on the author, but under
-    // "wait" it ends the round rather than try the next.
+    // "wait" it ends the round rather than try the next, and under "shared" it goes to the shared
+    // chain at once.
     const waits = (id: string) =>
       new Pass(this, id, {
         result: Result.fromObject({ waits: true }),
         resultPath: "$.personWaits",
       });
     const unusableAfter = waits(`UnusableWaits${suffix}`).next(
-      new Choice(this, `StayUnusable${suffix}?`).when(staying, waitChoice).otherwise(onward),
+      new Choice(this, `StayUnusable${suffix}?`)
+        .when(staying, waitChoice)
+        .when(movingOn, chain)
+        .otherwise(onward),
     );
     // Nothing stored: on to the next, and the batch waits on the author to store one.
     const notStored = waits(`NotStored${suffix}`).next(onward);
@@ -1448,6 +1461,7 @@ export class ReviewWorkflow extends Construct {
       }),
     });
     this.brokerFunction = fn;
+    checkEnvironmentSize(fn, "credential broker");
     const bucket = props.artifactBucket;
     fn.addToRolePolicy(
       new PolicyStatement({

@@ -22,8 +22,11 @@ import { personCooldownKey, personProviderCooldownKey } from "./secrets.js";
 /**
  * What the control task, the credential broker and the dashboard need of lgtmoose.config.ts for
  * personal providers, set by the stacks as one environment variable: the providers (no secrets,
- * only ids, harnesses, auth methods, concurrency and models), the deprecated
- * `personalCredentials`, `access` and `roles`. Enough to call `chainFor` and `personalProviders`.
+ * only ids, harnesses, scopes, auth methods and a personal provider's concurrency), the
+ * deprecated `personalCredentials` (without models), `access` and `roles`. Enough to call
+ * `chainFor`, `personalProviders` and `personalChainForRole`. No consumer reads a model or a
+ * thinking budget here (each task gets its own), so they're left out: a Lambda's whole
+ * environment must stay under 4 KB.
  */
 export const PERSONAL_PROVIDERS_ENV = "LGTMOOSE_PERSONAL_PROVIDERS";
 
@@ -69,14 +72,18 @@ export function chainConfigEnv(config: ChainConfig): string {
     harness: provider.harness,
     credentials: provider.credentials,
     auth: provider.auth,
-    authMethods: provider.authMethods,
-    ...(provider.concurrency === undefined ? {} : { concurrency: provider.concurrency }),
-    ...(provider.models === undefined ? {} : { models: provider.models }),
-    ...(provider.thinkingTokens === undefined ? {} : { thinkingTokens: provider.thinkingTokens }),
+    // A shared provider's other methods and concurrency are nobody's here.
+    authMethods: provider.credentials === "personal" ? provider.authMethods : [provider.auth],
+    ...(provider.credentials !== "personal" || provider.concurrency === undefined
+      ? {}
+      : { concurrency: provider.concurrency }),
   }));
   return JSON.stringify({
     providers,
-    personalCredentials: config.personalCredentials,
+    personalCredentials: {
+      claude: config.personalCredentials.claude,
+      concurrency: config.personalCredentials.concurrency,
+    },
     ...(config.access === undefined ? {} : { access: config.access }),
     roles: config.roles,
   });
