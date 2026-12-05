@@ -290,6 +290,15 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     expect((await store.pullRequests("acme/drafts")).get(1)).toMatchObject({ outOfReview: true });
     await store.markOutOfReview?.(run.pullRequestId, false);
     expect((await store.pullRequests("acme/drafts")).get(1)).not.toHaveProperty("outOfReview");
+    // Only the numbers asked for are read, and none for an empty list.
+    expect([...(await store.pullRequests("acme/drafts", [2])).keys()]).toEqual([]);
+    expect([...(await store.pullRequests("acme/drafts", [1])).keys()]).toEqual([1]);
+    expect((await store.pullRequests("acme/drafts", [])).size).toBe(0);
+    // Closed: marked in one write when it isn't among the open numbers, and only once.
+    expect(await store.markClosedOutOfReview?.("ACME/drafts", [1])).toBe(0);
+    expect(await store.markClosedOutOfReview?.("ACME/drafts", [])).toBe(1);
+    expect((await store.pullRequests("acme/drafts")).get(1)).toMatchObject({ outOfReview: true });
+    expect(await store.markClosedOutOfReview?.("acme/drafts", [])).toBe(0);
   });
 });
 
