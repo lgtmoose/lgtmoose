@@ -87,7 +87,6 @@ describe("the verification plan scenarios", () => {
       scenarios: scenarios.length,
       onTopic: scenarios.length,
       offTopicSteps: 0,
-      missingTests: 0,
     });
     // The prompt has the change, the conventions from the base, and only the changed files.
     const totals = harness.prompts.find((prompt) => prompt.includes("Round cart totals"));
@@ -100,7 +99,7 @@ describe("the verification plan scenarios", () => {
     expect(renderVerifyPlanMarkdown(scores, "stub")).toContain("Off-topic steps: 0.");
   }, 120_000);
 
-  it("counts a step about behaviour the PR didn't change, and a test that doesn't exist", async () => {
+  it("counts a step about behaviour the PR didn't change, and drops a test that doesn't exist", async () => {
     const harness = stubPlanner({
       step: "Open the profile page and check the display name",
       test: "src/nowhere.test.ts > made up",
@@ -111,7 +110,7 @@ describe("the verification plan scenarios", () => {
     );
     expect(scores[0]).toMatchObject({
       offTopic: ["Open the profile page and check the display name"],
-      missingTests: ["src/nowhere.test.ts > made up"],
+      covered: 0,
     });
     expect(verifyPlanTotals(scores)).toMatchObject({ onTopic: 0, offTopicSteps: 1 });
     expect(renderVerifyPlanMarkdown(scores, "stub")).toContain("**off topic: Open the profile");
@@ -123,7 +122,6 @@ describe("the verification plan scenarios", () => {
       {
         scenarios: [{ goal: "g", steps: ["Check the total", "Restart the server"], expected: "e" }],
       },
-      new Set(),
     );
     expect(score.offTopic).toEqual(["Restart the server"]);
   });

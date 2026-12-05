@@ -23,7 +23,11 @@ import type { ArtifactStore } from "./ports.js";
 /** The longest a planner run may take: it reads the PR's change and its tests. */
 export const VERIFY_PLAN_TIMEOUT_MS = 5 * 60_000;
 
-/** What a run's manifest records about its verification plan (trusted: not model output). */
+/**
+ * What a run's manifest records about its verification plan: the planner batch prepare wrote, or
+ * the head's plan it reused. That plan is model output, validated (`verifyPlanSchema`) when it was
+ * read back, and is only ever rendered as escaped text.
+ */
 export interface VerifyPlanJob {
   /** Its planner batch in this run. Left out when the plan is reused. */
   index?: number;
@@ -138,9 +142,10 @@ export async function verifyPlanFor(
   if (plan === undefined) return undefined;
   try {
     const created = await store.createText(key, JSON.stringify({ version: 1, plan }));
-    if (created === undefined) return (await cachedPlan(store, key)) ?? plan;
+    if (created !== undefined) return plan;
   } catch {
-    // Not kept: the next run at this head makes another.
+    // A write racing another run's (a conflict, say), or one that failed: if a plan is kept
+    // now, it's the head's. If none is, the next run at this head makes another.
   }
-  return plan;
+  return (await cachedPlan(store, key)) ?? plan;
 }

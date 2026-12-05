@@ -117,6 +117,24 @@ describe("verifyPlanFor", () => {
     expect(await verifyPlanFor(s, RUN_ID, prepared(true), { plan: first })).toEqual(first);
   });
 
+  it("shows the head's plan when keeping its own fails, as when another run's write races it", async () => {
+    const s = store();
+    const first: VerifyPlan = { scenarios: [{ ...plan.scenarios[0]!, goal: "First" }] };
+    s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan }));
+    s.createText = async (key: string) => {
+      s.objects.set(key, JSON.stringify({ version: 1, plan: first }));
+      throw new Error("409 Conflict");
+    };
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toEqual(first);
+    // Nothing kept at all: this run's plan is shown.
+    const t = store();
+    t.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan }));
+    t.createText = async () => {
+      throw new Error("S3 is down");
+    };
+    expect(await verifyPlanFor(t, RUN_ID, prepared(true), { index: 4 })).toEqual(plan);
+  });
+
   it("has no plan when the batch failed or its output doesn't validate", async () => {
     const s = store();
     expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toBeUndefined();

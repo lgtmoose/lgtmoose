@@ -17,6 +17,7 @@ export {
   runTicketCheck,
   runVerifier,
   runVerifyPlan,
+  keepExistingTests,
   type VerifyPlanOutcome,
   type BootstrapOutcome,
   type ExplainOutcome,

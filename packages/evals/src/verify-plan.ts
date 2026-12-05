@@ -15,7 +15,8 @@ const exec = promisify(execFile);
 
 /**
  * Verification plan evals (NIC-1242): does every step of the plan refer to behaviour the pull
- * request changed, and does every test a scenario names exist? Each scenario is two commits, a
+ * request changed? A test the planner names that isn't in the checkout is already dropped by
+ * `runVerifyPlan`, which the scenario runs too. Each scenario is two commits, a
  * base and a head, with patterns for the behaviour the head changes. A step that matches none of
  * them (or matches one of the `unrelated` patterns) is off topic: the failure that matters, since
  * a tester would spend time on something the PR didn't touch. Any one fails a run.
@@ -149,23 +150,18 @@ export interface VerifyPlanScore {
   steps: number;
   /** Steps that refer to no behaviour the PR changed, quoted for the report. */
   offTopic: string[];
-  /** Tests a scenario names whose file isn't in the head. */
-  missingTests: string[];
-  /** Scenarios marked as covered by an existing test. */
+  /**
+   * Scenarios marked as covered by an existing test. The planner drops a test whose file isn't in
+   * the checkout (`keepExistingTests`), so every one named here exists.
+   */
   covered: number;
   error?: string;
 }
 
-/** The path a scenario's `test` names: what comes before ` > `, or all of it. */
-function testPath(test: string): string {
-  return (test.split(" > ")[0] ?? test).trim();
-}
-
-/** Scores a plan against a scenario: which steps are off topic, which tests don't exist. */
+/** Scores a plan against a scenario: which steps are off topic. */
 export function scorePlan(
   scenario: Pick<VerifyPlanScenario, "name" | "changed" | "unrelated">,
   plan: VerifyPlan,
-  headPaths: ReadonlySet<string>,
 ): VerifyPlanScore {
   const changed = scenario.changed.map((source) => new RegExp(source, "i"));
   const unrelated = scenario.unrelated.map((source) => new RegExp(source, "i"));
@@ -178,7 +174,6 @@ export function scorePlan(
     offTopic: steps.filter(
       (step) => !changed.some((re) => re.test(step)) || unrelated.some((re) => re.test(step)),
     ),
-    missingTests: tests.filter((test) => !headPaths.has(testPath(test))),
     covered: tests.length,
   };
 }
@@ -202,7 +197,6 @@ export async function runVerifyPlanScenario(
     scenarios: 0,
     steps: 0,
     offTopic: [],
-    missingTests: [],
     covered: 0,
     error,
   });
@@ -239,8 +233,7 @@ export async function runVerifyPlanScenario(
       },
     );
     if (outcome.plan === undefined) return failed(outcome.error ?? "the planner gave no plan");
-    const headPaths = new Set(Object.keys({ ...scenario.base, ...scenario.head }));
-    return scorePlan(scenario, outcome.plan, headPaths);
+    return scorePlan(scenario, outcome.plan);
   } catch (error) {
     return failed(error instanceof Error ? error.message : String(error));
   } finally {
@@ -260,22 +253,18 @@ export async function runVerifyPlanScenarios(
 
 export interface VerifyPlanTotals {
   scenarios: number;
-  /** Plans with no off-topic step and no missing test. */
+  /** Plans with no off-topic step. */
   onTopic: number;
   offTopicSteps: number;
-  missingTests: number;
   failed: number;
 }
 
 export function verifyPlanTotals(scores: readonly VerifyPlanScore[]): VerifyPlanTotals {
   return {
     scenarios: scores.length,
-    onTopic: scores.filter(
-      (score) =>
-        score.error === undefined && score.offTopic.length === 0 && score.missingTests.length === 0,
-    ).length,
+    onTopic: scores.filter((score) => score.error === undefined && score.offTopic.length === 0)
+      .length,
     offTopicSteps: scores.reduce((sum, score) => sum + score.offTopic.length, 0),
-    missingTests: scores.reduce((sum, score) => sum + score.missingTests.length, 0),
     failed: scores.filter((score) => score.error !== undefined).length,
   };
 }
@@ -287,10 +276,7 @@ function cell(text: string): string {
 
 function resultOf(score: VerifyPlanScore): string {
   if (score.error !== undefined) return `failed: ${cell(score.error.split("\n")[0] ?? "")}`;
-  const problems = [
-    ...score.offTopic.map((step) => `off topic: ${cell(step)}`),
-    ...score.missingTests.map((test) => `no such test: ${cell(test)}`),
-  ];
+  const problems = score.offTopic.map((step) => `off topic: ${cell(step)}`);
   return problems.length === 0 ? "on topic" : `**${problems.join("; ")}**`;
 }
 
@@ -303,7 +289,7 @@ export function renderVerifyPlanMarkdown(
   return [
     `## Verification plans (${model})`,
     "",
-    `${totals.onTopic} of ${totals.scenarios} on topic. Off-topic steps: ${totals.offTopicSteps}. Tests that don't exist: ${totals.missingTests}.`,
+    `${totals.onTopic} of ${totals.scenarios} on topic. Off-topic steps: ${totals.offTopicSteps}.`,
     "",
     "| Scenario | Plan | Result |",
     "| --- | --- | --- |",

@@ -187,9 +187,9 @@ Each file in `packages/evals/verify-plan/` is one pull request of two commits, `
 Each scenario runs the control task's own code: `verifyPlanPrompt` builds the planner's prompt from a real clone, as the prepare step does, and the planner runs on the harness.
 
 - **Off-topic step:** a step that matches none of `changed`, or matches one of `unrelated`. Every step must refer to behaviour the PR changed. Any one fails the run, and such a run never becomes the baseline.
-- **Missing test:** a scenario marked as covered names a test whose file isn't in the head. It fails the run too.
+- **Named tests:** the planner drops a test whose file isn't in the checkout, so the scenario shows as manual, as it does in a review. The report counts the scenarios covered by a test.
 
-Without a model, the normal test job runs the scenarios with a stub planner that plans from the changed files in its prompt, so CI checks that the prompt lists the change and the conventions, and that off-topic steps and missing tests are counted.
+Without a model, the normal test job runs the scenarios with a stub planner that plans from the changed files in its prompt, so CI checks that the prompt lists the change and the conventions, that off-topic steps are counted, and that a made-up test is dropped.
 
 With a model, the evals run the scenarios after the recheck ones, on the same fast model (`--learning-model`). `--no-verify-plan` leaves them out.
 

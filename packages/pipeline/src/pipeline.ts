@@ -1,3 +1,5 @@
+import { lstat } from "node:fs/promises";
+import { isAbsolute, join, normalize, sep } from "node:path";
 import { parseRepoConfigYaml, type RepoConfig } from "@lgtmoose/config";
 import {
   bootstrapOutputSchema,
@@ -1382,9 +1384,38 @@ export interface VerifyPlanOutcome {
 }
 
 /**
+ * The plan with each scenario's `test` kept only when its file (`path > name`, or a bare path)
+ * is a regular file in `dir`, the checkout at head: the planner may name a test it never read.
+ * One that isn't there shows as manual. A path outside the checkout never counts.
+ */
+export async function keepExistingTests(plan: VerifyPlan, dir: string): Promise<VerifyPlan> {
+  const exists = async (test: string): Promise<boolean> => {
+    const path = normalize((test.split(" > ")[0] ?? "").trim());
+    if (path === "" || path === "." || isAbsolute(path) || path.split(sep).includes("..")) {
+      return false;
+    }
+    try {
+      return (await lstat(join(dir, path))).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const scenarios = await Promise.all(
+    plan.scenarios.map(async (scenario) => {
+      if (scenario.test === undefined || (await exists(scenario.test))) return scenario;
+      const manual = { ...scenario };
+      delete manual.test;
+      return manual;
+    }),
+  );
+  return { ...plan, scenarios };
+}
+
+/**
  * Runs the verification planner (NIC-1242) on the pull request (its prompt from
- * `buildVerifyPlanPrompt`), on the fast tier. A failed run is an outcome with `error`, never a
- * throw.
+ * `buildVerifyPlanPrompt`), on the fast tier, in the checkout at head (`cwd`). A test it names
+ * that isn't a file there is dropped (`keepExistingTests`). A failed run is an outcome with
+ * `error`, never a throw.
  */
 export async function runVerifyPlan(
   harness: Harness,
@@ -1404,7 +1435,7 @@ export async function runVerifyPlan(
     });
     return {
       index: job.index,
-      plan: result.output,
+      plan: await keepExistingTests(result.output, options.cwd),
       transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };

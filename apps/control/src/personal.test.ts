@@ -18,6 +18,7 @@ import {
   notCoolingDown,
   personForBatch,
   personalCredentialFor,
+  planPersonalBatch,
 } from "./prepare.js";
 
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
@@ -964,5 +965,39 @@ describe("prepare with the author's credentials cooling down (NIC-1230)", () => 
     const d = deps(["person:42:codex"]);
     const toShared = { ...person, waitWhenLimited: false, moveOnWhenLimited: true as const };
     expect(await notCoolingDown(d.deps, RUN, toShared)).toEqual(toShared);
+  });
+});
+
+describe("planPersonalBatch (NIC-1242)", () => {
+  const person = (waitWhenLimited: boolean) => ({
+    userId: 42,
+    providers: ["claude", "codex"],
+    waitWhenLimited,
+  });
+  const chain = personChainEvents(2);
+
+  it("runs the plan once on the author's credentials, never waiting, after the verifier's most", () => {
+    for (const waits of [true, false]) {
+      const verifier = waits
+        ? personalBatchPlan(2, 10, Number.MAX_SAFE_INTEGER).events
+        : 10 * chain;
+      const fits = planPersonalBatch(person(waits), verifier + chain, 10);
+      expect(fits).toEqual({ person: { ...person(waits), onePass: true }, events: chain });
+      // What the verifier gets after it still covers its most: the plan never cuts into it.
+      const after = verifier + chain - (fits?.events ?? 0);
+      const left = personalBatchPlan(2, 10, after);
+      expect(left.personal).toBe(10);
+      if (waits) expect(left.events).toBe(verifier);
+    }
+  });
+
+  it("drops the plan when what's left doesn't cover it, rather than move it to shared providers", () => {
+    const verifier = personalBatchPlan(2, 10, Number.MAX_SAFE_INTEGER).events;
+    expect(planPersonalBatch(person(true), verifier + chain - 1, 10)).toBeUndefined();
+    expect(planPersonalBatch(person(false), 10 * chain + chain - 1, 10)).toBeUndefined();
+    expect(planPersonalBatch(person(true), 0, 0)).toBeUndefined();
+    expect(planPersonalBatch({ ...person(true), providers: [] }, PERSON_EVENT_BUDGET, 0)).toBe(
+      undefined,
+    );
   });
 });

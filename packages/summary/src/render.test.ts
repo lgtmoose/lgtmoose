@@ -332,6 +332,17 @@ describe("renderSummary", () => {
     );
     expect(cut).not.toContain("### How to verify");
     expect(cut).toContain("the verification plan");
+
+    // The plan goes before anything else: with room for the rest, the walkthrough and every
+    // finding stay.
+    const without = renderSummary(input());
+    const tight = renderSummary(input({ verifyPlan }), { maxLength: without.length + 200 });
+    expect(tight).not.toContain("### How to verify");
+    expect(tight).toContain("### Walkthrough");
+    expect(tight).not.toContain("part of the findings list");
+    expect(tight).toContain(
+      "_Left out to stay under GitHub's comment size limit: the verification plan._",
+    );
   });
 
   it("leaves out ticket coverage and optional notes when there are none", () => {

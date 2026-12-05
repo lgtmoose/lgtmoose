@@ -228,8 +228,9 @@ export function planSpend(input: {
     const estimate = batchEstimate(batch, prices, snapshot.averageBatchUsd);
     const fits = binding === undefined || reserveUsd + estimate <= binding.left;
     // The recheck relies on the review having read every file it was to (NIC-1120): with a
-    // review batch cut, it's dropped too, and nothing is reserved for it.
-    const orphaned = batch.kind === "recheck" && stopped.has("review");
+    // review batch cut, it's dropped too, and nothing is reserved for it. So is the verification
+    // plan (NIC-1242): a capped run never pays for advice.
+    const orphaned = (batch.kind === "recheck" || batch.kind === "plan") && stopped.has("review");
     if (!fits || orphaned || stopped.has(batch.kind)) {
       stopped.add(batch.kind);
       dropped.push(batch);

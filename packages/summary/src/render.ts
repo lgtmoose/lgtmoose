@@ -274,8 +274,16 @@ const DETAIL_LEVELS: readonly Detail[] = [
     findingRows: Number.POSITIVE_INFINITY,
     verifyPlan: true,
   },
-  { walkthrough: true, fileRows: false, fileTable: true, findingRows: 100, verifyPlan: true },
-  { walkthrough: false, fileRows: false, fileTable: true, findingRows: 25, verifyPlan: true },
+  // The plan is advice: it goes first, before any file row, finding or the walkthrough.
+  {
+    walkthrough: true,
+    fileRows: true,
+    fileTable: true,
+    findingRows: Number.POSITIVE_INFINITY,
+    verifyPlan: false,
+  },
+  { walkthrough: true, fileRows: false, fileTable: true, findingRows: 100, verifyPlan: false },
+  { walkthrough: false, fileRows: false, fileTable: true, findingRows: 25, verifyPlan: false },
   { walkthrough: false, fileRows: false, fileTable: false, findingRows: 0, verifyPlan: false },
 ];
 

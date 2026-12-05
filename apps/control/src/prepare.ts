@@ -17,6 +17,7 @@ import {
   type Tier,
 } from "@lgtmoose/config";
 import {
+  FINDING_LIMITS,
   SKIP_LABEL,
   findingSchema,
   type FindingBlocker,
@@ -459,6 +460,30 @@ export function capPersonalBatches<T extends { index: number; person?: PersonBat
   });
   const spent = personal * chain + waiting * (personWaitEvents(providers) - chain);
   return { batches: capped, notWaiting, notPersonal, exhausted, spent };
+}
+
+/**
+ * The verification planner's personal credentials (NIC-1242), on a run whose batches use its
+ * author's: the plan is advice, so it comes last. It's counted after every review, recheck and
+ * verifier batch: `left` is what the other batches left of the run's personal event budget, and
+ * the verifier's most (`verifierBatches`, each waiting when its policy lets it) is kept back
+ * first. The plan tries the author's credentials once and never waits (`onePass`), so it can't
+ * hold up the post. Undefined when what's left doesn't cover it: the plan is dropped, never moved
+ * to the shared providers. `events` is what it may spend, taken from the verifier's share only
+ * past the verifier's most.
+ */
+export function planPersonalBatch(
+  person: PersonBatch,
+  left: number,
+  verifierBatches: number,
+): { person: PersonBatch; events: number } | undefined {
+  const providers = person.providers.length;
+  const chain = personChainEvents(providers);
+  const verifier = person.waitWhenLimited
+    ? personalBatchPlan(providers, verifierBatches, Number.MAX_SAFE_INTEGER).events
+    : verifierBatches * chain;
+  if (providers === 0 || left - verifier < chain) return undefined;
+  return { person: { ...person, onePass: true }, events: chain };
 }
 
 /**
@@ -2059,23 +2084,6 @@ export async function prepare(
       await deps.store.putText(keys.batchInput(keptRecheck.index), JSON.stringify(input));
       batches.push(withPerson(keptRecheck.index, "recheck"));
     }
-    const keptPlan = planBatch !== undefined && spent.runs(planBatch.index) ? planBatch : undefined;
-    if (keptPlan !== undefined) {
-      const input: BatchInput = batchInputSchema.parse({
-        version: 1,
-        runId: run.runId,
-        index: keptPlan.index,
-        prompt: keptPlan.prompt,
-        role: "plan",
-        tier: VERIFY_PLANNER_TIER,
-        model: settings.model,
-        timeoutMs: Math.min(settings.batchTimeoutMs, VERIFY_PLAN_TIMEOUT_MS),
-      });
-      await deps.store.putText(keys.batchInput(keptPlan.index), JSON.stringify(input));
-      batches.push(withPerson(keptPlan.index, "plan"));
-    }
-    // A plan batch a cap kept back: no plan this run.
-    const planJob = planBatch !== undefined && keptPlan === undefined ? undefined : verifyPlan.job;
     // The earlier runs' batches whose files are done here: their attempts count as this run's
     // for the credentials notice.
     const donePaths = new Set(prepared.done.map((entry) => entry.path));
@@ -2097,6 +2105,55 @@ export async function prepare(
         exhausted: capped.exhausted,
       });
     }
+    // The verification plan (NIC-1242), last of all: on the author's credentials, only with
+    // what every other batch, the verifier included, leaves of the budget (`planPersonalBatch`).
+    // It's never one the run waits on the author for.
+    let eventsLeft = Math.max(0, PERSON_EVENT_BUDGET - capped.spent);
+    let keptPlan = planBatch !== undefined && spent.runs(planBatch.index) ? planBatch : undefined;
+    let planPerson: PersonBatch | undefined;
+    if (keptPlan !== undefined) {
+      const who = personForBatch(person, pr.author, "plan", undefined, !access.legacy);
+      if (who !== undefined) {
+        const reviewing = prepared.jobs.filter(
+          (job) => job.prompt !== undefined && spent.runs(job.index),
+        ).length;
+        const carried = prepared.carried.reduce((sum, batch) => sum + batch.findings.length, 0);
+        const fits = planPersonalBatch(
+          who,
+          eventsLeft,
+          reviewing * FINDING_LIMITS.findingsPerRun + carried,
+        );
+        if (fits === undefined) {
+          deps.log("verification plan left out: no room on the author's credentials", {
+            runId: run.runId,
+          });
+          keptPlan = undefined;
+        } else {
+          planPerson = fits.person;
+          eventsLeft -= fits.events;
+        }
+      }
+    }
+    if (keptPlan !== undefined) {
+      const input: BatchInput = batchInputSchema.parse({
+        version: 1,
+        runId: run.runId,
+        index: keptPlan.index,
+        prompt: keptPlan.prompt,
+        role: "plan",
+        tier: VERIFY_PLANNER_TIER,
+        model: settings.model,
+        timeoutMs: Math.min(settings.batchTimeoutMs, VERIFY_PLAN_TIMEOUT_MS),
+      });
+      await deps.store.putText(keys.batchInput(keptPlan.index), JSON.stringify(input));
+      batches.push(
+        planPerson === undefined
+          ? { index: keptPlan.index }
+          : { index: keptPlan.index, person: planPerson },
+      );
+    }
+    // A plan batch a cap or the author's budget kept back: no plan this run.
+    const planJob = planBatch !== undefined && keptPlan === undefined ? undefined : verifyPlan.job;
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
       installationId: job.installationId,
@@ -2145,7 +2202,7 @@ export async function prepare(
               author: pr.author,
               batches: authorOnly,
               person,
-              personalEventsLeft: Math.max(0, PERSON_EVENT_BUDGET - capped.spent),
+              personalEventsLeft: eventsLeft,
               ...(access.stored === undefined ? {} : { stored: access.stored }),
               ...(access.unchecked === true ? { unchecked: true as const } : {}),
             },

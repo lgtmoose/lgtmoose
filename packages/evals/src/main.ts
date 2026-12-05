@@ -60,11 +60,10 @@ scenarios in learning/ on the fast model: a correction after each review, and th
 whether it stuck. Then runs the recheck scenarios in recheck/ on the same fast model: a carried
 finding fixed in another file should close, one that still holds should stay open. Then runs the
 verification plan scenarios in verify-plan/ on the same fast model: every step should refer to
-behaviour the PR changed, and every test named should exist. Needs a model credential in the environment, as the dry run does. Exits 1 when
+behaviour the PR changed. Needs a model credential in the environment, as the dry run does. Exits 1 when
 recall falls below the baseline or the learning gate fails (any collateral in a protected
 category, any untrusted learning in a prompt, or a repeat rate above the baseline's) or a
-recheck closes a finding that still holds or a plan has an off-topic step or names a test that
-doesn't exist, and 2 when
+recheck closes a finding that still holds or a plan has an off-topic step, and 2 when
 the evals couldn't run (bad fixtures or options, every fixture run failed, as without a model
 credential, or a recheck scenario errored or never picked its finding, or a plan scenario
 errored).
@@ -317,7 +316,7 @@ async function main(argv: readonly string[]): Promise<number> {
       };
     }
     const planTotals = planned === undefined ? undefined : verifyPlanTotals(planned.scores);
-    // An off-topic step or a test that doesn't exist fails the run; a plan that errored is a
+    // An off-topic step fails the run; a plan that errored is a
     // run that didn't happen.
     const planOff = planTotals === undefined ? 0 : planTotals.scenarios - planTotals.onTopic;
     const planBroken = planTotals?.failed ?? 0;
@@ -407,7 +406,7 @@ async function main(argv: readonly string[]): Promise<number> {
     } else if (planned !== undefined) {
       planMessage =
         planOff > 0
-          ? `${planOff} verification plan${planOff === 1 ? " has" : "s have"} an off-topic step or a test that doesn't exist.\n`
+          ? `${planOff} verification plan${planOff === 1 ? " has" : "s have"} an off-topic step.\n`
           : "Every verification plan step refers to behaviour the PR changed.\n";
     }
     process.stderr.write(
