@@ -580,6 +580,24 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       ]);
       expect(slept).toEqual([]);
     }
+    // Refused for auth, the first cools down: the run's next batch finds it stored but not
+    // usable, and goes to the shared providers too, not the second personal one.
+    const refused = await personSetup(
+      true,
+      (_files, env) => ({
+        [name(keys.batchOutput(0))]:
+          env.LGTMOOSE_PROVIDER === "claude-personal"
+            ? output({ error: "auth: token revoked" })
+            : output({ findings: [] }),
+      }),
+      { second: true, person },
+    );
+    await refused.run(0);
+    const before = refused.fake.created.length;
+    await refused.run(1);
+    expect(refused.fake.created.slice(before).map((c) => c.spec.env.LGTMOOSE_PROVIDER)).toEqual([
+      "codex",
+    ]);
   });
 
   it("waits on the first credential the author has when it's limited, with whenLimited wait", async () => {

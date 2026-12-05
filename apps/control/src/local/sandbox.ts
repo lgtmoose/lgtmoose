@@ -602,9 +602,12 @@ async function personAttempt(
   }
   if ("none" in lease) {
     if (lease.limited) return "limited";
-    // Stored but not usable now: under "wait", as a fallback from it, so the next isn't tried.
-    // Otherwise as if nothing were stored: it neither ran nor blocks a wait for the others.
-    return lease.stored && batch.person.stayWhenLimited === true ? "fell back" : "none";
+    // Stored but not usable now: under "wait" or "shared", as a fallback from it, so the next
+    // isn't tried. Otherwise as if nothing were stored: it neither ran nor blocks a wait.
+    return lease.stored &&
+      (batch.person.stayWhenLimited === true || batch.person.moveOnWhenLimited === true)
+      ? "fell back"
+      : "none";
   }
   const held = { slot: lease.slot, holder: lease.holder };
   let output: string | undefined;
