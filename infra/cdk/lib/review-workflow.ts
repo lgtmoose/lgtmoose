@@ -45,7 +45,7 @@ import {
   PERSON_SECRET_PREFIX,
 } from "@lgtmoose/config";
 import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
-import { lgtmooseFunction } from "./lambda.js";
+import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 import { secretArnPattern, secretId } from "./secret-ref.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -1262,6 +1262,7 @@ export class ReviewWorkflow extends Construct {
       }),
     });
     this.brokerFunction = fn;
+    checkEnvironmentSize(fn, "credential broker");
     const bucket = props.artifactBucket;
     fn.addToRolePolicy(
       new PolicyStatement({

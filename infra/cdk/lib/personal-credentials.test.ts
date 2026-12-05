@@ -22,6 +22,7 @@ import {
   PERSON_REFRESH_PREFIX,
   PERSON_WAITED_PREFIX,
 } from "@lgtmoose/pipeline";
+import { environmentBytes } from "./lambda.js";
 import { appWithoutBundling } from "./test-utils.js";
 
 /** PR authors' own Claude tokens in the CDK app (NIC-1230). */
@@ -613,6 +614,37 @@ describe("personal providers (NIC-1230)", () => {
       providerId: "codex",
     });
     expect(presign("claude")).not.toHaveProperty("credentialRefresh");
+  });
+
+  it("fails synth with a clear error when the broker's environment would pass 4 KB", () => {
+    const id = (kind: string, i: number) =>
+      `${kind}-${"x".repeat(20)}-${String(i).padStart(2, "0")}`;
+    const providers = [
+      ...Array.from({ length: 20 }, (_, i) => ({
+        id: id("shared", i),
+        harness: "codex",
+        auth: "api-key",
+      })),
+      ...Array.from({ length: 20 }, (_, i) => ({
+        id: id("mine", i),
+        harness: "codex",
+        credentials: "personal",
+        auth: ["chatgpt-login", "access-token", "api-key"],
+      })),
+    ];
+    expect(() => synth({ providers } as Partial<DeployConfigInput>)).toThrow(
+      /credential broker's environment would be about \d+ bytes, past Lambda's 4096\. Largest: LGTMOOSE_/,
+    );
+  });
+
+  it("counts a broker environment's bytes, with values known only at deploy counted high", () => {
+    expect(environmentBytes({ A: "abc" })).toBe(4);
+    expect(environmentBytes({ B: { Ref: "Bucket" } })).toBe(1 + 256);
+    expect(environmentBytes({ C: { "Fn::Join": [":", ["arn", { Ref: "Key" }]] } })).toBe(
+      1 + 3 + 256 + 1,
+    );
+    // The default config's broker fits.
+    expect(() => synth()).not.toThrow();
   });
 
   it("goes on, not fails, when the broker's lease step says none was used", () => {

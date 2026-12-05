@@ -47,6 +47,60 @@ describe("the personal providers' environment variable", () => {
     );
   });
 
+  it("leaves out models, thinking budgets and a shared provider's other methods", () => {
+    const tiers = { fast: "a".repeat(100), standard: "b".repeat(100), deep: "c".repeat(100) };
+    const config = parseDeployConfig({
+      ...base,
+      providers: [
+        { ...base.providers[0], models: tiers, thinkingTokens: { standard: 8000 } },
+        {
+          id: "codex",
+          harness: "codex",
+          credentials: "personal",
+          auth: ["chatgpt-login", "api-key"],
+          concurrency: 3,
+          models: tiers,
+        },
+      ],
+    });
+    const env = chainConfigEnv(config);
+    expect(env).not.toContain("a".repeat(100));
+    expect(env).not.toContain("thinkingTokens");
+    const read = readChainConfig(env)!;
+    expect(read.providers).toEqual([
+      {
+        id: "bedrock",
+        harness: "claude-code",
+        credentials: "shared",
+        auth: "bedrock",
+        authMethods: ["bedrock"],
+      },
+      {
+        id: "codex",
+        harness: "codex",
+        credentials: "personal",
+        auth: "chatgpt-login",
+        authMethods: ["chatgpt-login", "api-key"],
+        concurrency: 3,
+      },
+    ]);
+    // Twenty providers with long model names still fit in a few kilobytes.
+    const many = parseDeployConfig({
+      ...base,
+      providers: [
+        ...base.providers,
+        ...Array.from({ length: 20 }, (_, i) => ({
+          id: `personal-provider-${String(i).padStart(2, "0")}`,
+          harness: "codex",
+          credentials: "personal",
+          auth: ["chatgpt-login", "access-token", "api-key"],
+          models: tiers,
+        })),
+      ],
+    });
+    expect(Buffer.byteLength(chainConfigEnv(many))).toBeLessThan(3500);
+  });
+
   it("keeps the deprecated personal Claude token's chain: its provider, then the shared ones", () => {
     const legacy = parseDeployConfig({ ...base, personalCredentials: { claude: true } });
     expect(personalChainOf(readChainConfig(chainConfigEnv(legacy))!)).toEqual({
