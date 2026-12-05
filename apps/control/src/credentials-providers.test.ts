@@ -1052,6 +1052,38 @@ describe("a person's credential per personal provider", () => {
     expect(await acquire(s.deps, "grok", 1)).toMatchObject({ limited: true });
   });
 
+  it("doesn't lengthen the cooldown its failed try set when the release is retried", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const lease = await acquire(s.deps, "grok");
+    if ("none" in lease) throw new Error("no lease");
+    const remove = s.deps.store.delete!.bind(s.deps.store);
+    let failDelete = true;
+    s.deps.store.delete = async (key) => {
+      if (failDelete && key.startsWith("credentials/handoffs/"))
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return remove(key);
+    };
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "grok",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    const until = () =>
+      JSON.parse(s.objects.get(personCooldownObject(USER, "grok"))!.text) as { until: number };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("throttled");
+    const first = until().until;
+    expect(first).toBe(2_000_000 + DEFAULT_COOLDOWN_MS.plan_limit);
+    // Retried later: kept as the failed try set it.
+    s.deps.now = () => 2_030_000;
+    failDelete = false;
+    await releasePersonLease(s.deps, event, LIMITED);
+    expect(until().until).toBe(first);
+  });
+
   it("hands over any method's lease when a release fails, and records a lost lease's version", async () => {
     const name = SECRET_NAMES.personProvider(USER, "grok");
     const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });

@@ -216,7 +216,8 @@ const leaseSchema = z
     refreshTries: z.number().int().min(1).optional(),
     /**
      * Marked expired by its own release, which failed or couldn't store its refresh: taken over
-     * at once, and a sign-in's refresh left to that take-over. Any method's.
+     * at once, or once the credential's cooldown is over, and a sign-in's refresh left to that
+     * take-over. Any method's.
      */
     handedOver: z.boolean().optional(),
     /** The holder of a handed-over lease this one took over: its release leaves the refresh. */
@@ -1088,6 +1089,8 @@ async function extendCooldown(
   key: string,
   until: number,
   reason: string,
+  /** A retry of the same release: a cooldown it already set (same reason, still on) is kept. */
+  retry = false,
 ): Promise<number> {
   const body = JSON.stringify({ until, reason });
   for (let attempt = 0; attempt < COOLDOWN_WRITE_TRIES; attempt += 1) {
@@ -1098,6 +1101,7 @@ async function extendCooldown(
     }
     const existing = parseCooldown(current.text);
     if (existing !== undefined && existing.until >= until) return existing.until;
+    if (retry && existing?.reason === reason && existing.until > deps.now()) return existing.until;
     if ((await deps.store.replaceText(key, body, current.etag)) !== undefined) return until;
   }
   throw new Error("The cooldown kept changing while it was written.");
@@ -1476,11 +1480,14 @@ export async function releasePersonLease(
         : undefined;
     if (coolMs !== undefined) {
       try {
+        // A retry finds its lease handed over by the failed try (or lost): what that try set
+        // isn't pushed back.
         const until = await extendCooldown(
           deps,
           personCooldownObject(userId, providerId),
           deps.now() + coolMs,
           result.reason,
+          !isOurs(held) || held.handedOver === true,
         );
         deps.audit("personal credential cooling down", {
           credential: "person",

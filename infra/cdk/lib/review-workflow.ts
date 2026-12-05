@@ -1024,7 +1024,8 @@ export class ReviewWorkflow extends Construct {
     };
     // A release that keeps failing: the outcome is unknown, so the batch goes on rather than end
     // without a review. Each failed try hands its lease over (expired, so it's taken over at once,
-    // and a sign-in's refresh stored by the taker); one it couldn't reach expires (`LEASE_TTL`).
+    // or once the credential's cooldown is over, and a sign-in's refresh stored by the taker); one
+    // it couldn't reach expires (`LEASE_TTL`).
     // The bucket expires any handoff left.
     const unknown = new Pass(this, `OutcomeUnknown${suffix}`, {
       result: Result.fromObject({ fallback: true, limited: false }),
