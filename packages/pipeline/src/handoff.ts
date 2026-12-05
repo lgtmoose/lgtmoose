@@ -7,7 +7,7 @@ import { assertRunId } from "./workflow.js";
  * The one-time handoff of a PR author's own credential to the one sandbox task that reviews a
  * batch on it (NIC-1230), for one personal provider. What's sealed is `{ auth, value }`
  * (`handoffPayload`): the auth method the person stored, and its value. The credential broker reads the person's secret when it takes the lease and
- * seals it. The sealed object goes to `handoffKey(runId, index)`, which the sandbox reads through
+ * seals it. The sealed object goes to `handoffKey(runId, index, providerId)`, which the sandbox reads through
  * a presigned GET and deletes at once through a presigned DELETE (both in its `urls.json`). The
  * broker deletes the object when the lease is given back or taken over, and the bucket expires
  * the prefix after a day.
@@ -54,8 +54,24 @@ export function personRefreshKey(runId: string, index: number, providerId: strin
   return `${PERSON_REFRESH_PREFIX}${assertRunId(runId)}/${index}-${providerId}`;
 }
 
-/** The S3 key of one batch's handoff. */
-export function handoffKey(runId: string, index: number): string {
+/**
+ * The S3 key of one batch's handoff for one personal provider. Each provider has its own, so a
+ * stale lease taken over on one never deletes a handoff another provider's lease wrote. Short,
+ * like `personRefreshKey`, so its local file name under docker compose fits one tar header.
+ */
+export function handoffKey(runId: string, index: number, providerId: string): string {
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(providerId)) {
+    throw new Error(`Not a provider ID: ${providerId}`);
+  }
+  return `${HANDOFF_PREFIX}${assertRunId(runId)}/${index}-${providerId}`;
+}
+
+/**
+ * Where a broker from before per-provider keys wrote a batch's handoff, for the legacy personal
+ * provider only (`LEGACY_PERSONAL_PROVIDER_ID`). Only deleted now: one left over from an upgrade.
+ */
+export function legacyHandoffKey(runId: string, index: number): string {
   if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
   return `${HANDOFF_PREFIX}${assertRunId(runId)}/${index}.json`;
 }

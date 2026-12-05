@@ -5,6 +5,7 @@ import {
   PERSON_REFRESH_PREFIX,
   handoffContext,
   handoffKey,
+  legacyHandoffKey,
   handoffPayload,
   kmsHandoffBody,
   newHandoffKey,
@@ -117,10 +118,17 @@ describe("credential handoff (NIC-1230)", () => {
     expect(() => personRefreshKey(RUN, -1, "codex")).toThrow();
   });
 
-  it("keeps handoffs outside runs/, one per batch", () => {
-    expect(handoffKey(RUN, 4)).toBe(`${HANDOFF_PREFIX}${RUN}/4.json`);
+  it("keeps handoffs outside runs/, one per batch and personal provider", () => {
+    expect(handoffKey(RUN, 4, "codex")).toBe(`${HANDOFF_PREFIX}${RUN}/4-codex`);
+    expect(handoffKey(RUN, 4, "codex")).not.toBe(handoffKey(RUN, 4, "claude-personal"));
     expect(HANDOFF_PREFIX.startsWith("runs/")).toBe(false);
-    expect(() => handoffKey("../x", 0)).toThrow();
-    expect(() => handoffKey(RUN, -1)).toThrow();
+    // Fits one tar header's name under docker compose, as the refresh key does.
+    const longest = handoffKey(RUN, 99, `c${"x".repeat(31)}`);
+    expect(encodeURIComponent(longest).length).toBeLessThanOrEqual(100);
+    expect(() => handoffKey("../x", 0, "codex")).toThrow();
+    expect(() => handoffKey(RUN, -1, "codex")).toThrow();
+    expect(() => handoffKey(RUN, 0, "../x")).toThrow("Not a provider ID");
+    // Where an older broker wrote it.
+    expect(legacyHandoffKey(RUN, 4)).toBe(`${HANDOFF_PREFIX}${RUN}/4.json`);
   });
 });

@@ -211,15 +211,29 @@ describe("presignBatch for a PR author's own token (NIC-1230)", () => {
   it("adds a short-lived GET and DELETE for the batch's sealed handoff, and nothing else", async () => {
     const d = deps();
     const keys = runKeys(RUN_ID);
-    await presignBatch(d.deps, { runId: RUN_ID, index: 3, handoff: true }, 2700);
+    await presignBatch(
+      d.deps,
+      { runId: RUN_ID, index: 3, handoff: true, providerId: "claude-personal" },
+      2700,
+    );
     const urls = batchUrlsSchema.parse(JSON.parse(d.objects.get(keys.batchUrls(3)) ?? ""));
-    expect(urls.handoff?.get).toContain(`${handoffKey(RUN_ID, 3)}?method=GET`);
-    expect(urls.handoff?.delete).toContain(`${handoffKey(RUN_ID, 3)}?method=DELETE`);
-    const handoffs = d.signed.filter((s) => s.key === handoffKey(RUN_ID, 3));
+    expect(urls.handoff?.get).toContain(`${handoffKey(RUN_ID, 3, "claude-personal")}?method=GET`);
+    expect(urls.handoff?.delete).toContain(
+      `${handoffKey(RUN_ID, 3, "claude-personal")}?method=DELETE`,
+    );
+    const handoffs = d.signed.filter((s) => s.key === handoffKey(RUN_ID, 3, "claude-personal"));
     expect(handoffs.map((s) => s.method).sort()).toEqual(["DELETE", "GET"]);
     for (const signed of handoffs) expect(signed.expires).toBe(HANDOFF_URL_TTL_SECONDS);
     // No PUT: only the broker writes a handoff.
-    expect(d.signed.some((s) => s.method === "PUT" && s.key === handoffKey(RUN_ID, 3))).toBe(false);
+    expect(
+      d.signed.some(
+        (s) => s.method === "PUT" && s.key === handoffKey(RUN_ID, 3, "claude-personal"),
+      ),
+    ).toBe(false);
+    // A handoff needs its provider: each has its own key.
+    await expect(
+      presignBatch(d.deps, { runId: RUN_ID, index: 3, handoff: true }, 2700),
+    ).rejects.toThrow("provider ID");
     // A provider's batch gets none.
     await presignBatch(d.deps, { runId: RUN_ID, index: 4 }, 2700);
     expect(JSON.parse(d.objects.get(keys.batchUrls(4)) ?? "").handoff).toBeUndefined();

@@ -116,11 +116,15 @@ function setup(
   };
   const opened = (index: number) =>
     parseHandoffPayload(
-      openHandoff(objects.get(handoffKey(RUN, index))!.text, keys.at(-1)!.key, {
-        runId: RUN,
-        index,
-        providerId: keys.at(-1)!.providerId,
-      }),
+      openHandoff(
+        objects.get(handoffKey(RUN, index, keys.at(-1)!.providerId))!.text,
+        keys.at(-1)!.key,
+        {
+          runId: RUN,
+          index,
+          providerId: keys.at(-1)!.providerId,
+        },
+      ),
     );
   return { deps, objects, written, problems, opened };
 }

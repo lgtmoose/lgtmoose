@@ -931,9 +931,10 @@ export class ReviewWorkflow extends Construct {
         runId: JsonPath.stringAt("$.runId"),
         index: JsonPath.numberAt("$.index"),
         handoff: true,
-        // A ChatGPT sign-in hands its refreshed auth.json back, as a provider's does, keyed
-        // under the person's provider, apart from a shared provider's on the same batch.
-        ...(provider.refresh ? { credentialRefresh: true, providerId: provider.providerId } : {}),
+        // The handoff is keyed by provider, and so is a ChatGPT sign-in's refreshed auth.json,
+        // apart from a shared provider's on the same batch.
+        providerId: provider.providerId,
+        ...(provider.refresh ? { credentialRefresh: true } : {}),
       }),
       payloadResponseOnly: true,
       resultPath: "$.presigned",

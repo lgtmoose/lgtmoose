@@ -17,6 +17,7 @@ import {
   attemptOutcome,
   recordAttempt,
   handoffKey,
+  legacyHandoffKey,
   personRefreshKey,
   handoffPayload,
   newHandoffKey,
@@ -1013,7 +1014,11 @@ export async function acquirePersonLease(
       index: previous.index,
     };
     try {
-      await blind.delete(handoffKey(previous.runId, previous.index));
+      // Only this provider's: another provider's lease on that batch keeps its own.
+      await blind.delete(handoffKey(previous.runId, previous.index, providerId));
+      if (providerId === LEGACY_PERSONAL_PROVIDER_ID) {
+        await blind.delete(legacyHandoffKey(previous.runId, previous.index));
+      }
       deps.audit("credential handoff deleted: its lease expired or was taken over", stale);
     } catch (error) {
       deps.audit("stale credential handoff not deleted", {
@@ -1070,10 +1075,10 @@ export async function acquirePersonLease(
       userId,
       providerId,
     });
-    await blind.putText(handoffKey(runId, index), sealed.body);
+    await blind.putText(handoffKey(runId, index, providerId), sealed.body);
   } catch (error) {
     // Nothing handed over: the slot is free again, and the batch goes on.
-    await blind.delete(handoffKey(runId, index)).catch(() => undefined);
+    await blind.delete(handoffKey(runId, index, providerId)).catch(() => undefined);
     return giveBack(
       `its handoff couldn't be written (${error instanceof Error ? error.name : "error"})`,
     );
@@ -1140,7 +1145,11 @@ export async function releasePersonLease(
     held.index === index;
   const blind = blindOf(deps);
   // Gone already when the task read it; deleted here whatever happened.
-  await blind.delete(handoffKey(runId, index));
+  await blind.delete(handoffKey(runId, index, providerId));
+  // One an older broker wrote before an upgrade.
+  if (providerId === LEGACY_PERSONAL_PROVIDER_ID) {
+    await blind.delete(legacyHandoffKey(runId, index));
+  }
   let stored: string | undefined;
   if (ours && held?.auth === "chatgpt-login") {
     try {

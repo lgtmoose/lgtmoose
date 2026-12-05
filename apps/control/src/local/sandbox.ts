@@ -212,7 +212,7 @@ async function runContainer(
     urlsKey,
     keys.batchInput(batch.index),
     keys.checkout,
-    ...(personal ? [handoffKeyOf(batch.runId, batch.index)] : []),
+    ...(personal ? [handoffKeyOf(batch.runId, batch.index, provider.id)] : []),
   ]) {
     const object = await deps.store.getObject(key);
     if (object === undefined) throw new Error(`The batch's ${key} isn't in the artifact store.`);
