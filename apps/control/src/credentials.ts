@@ -670,7 +670,21 @@ export async function releaseLease(
     if (ours && held !== undefined) {
       stored = await storeRefresh(deps, providerId, credential, held);
     } else {
-      await dropRefresh(deps, runId, index, providerId, "the batch no longer holds its lease");
+      const dropped = await dropRefresh(
+        deps,
+        runId,
+        index,
+        providerId,
+        "the batch no longer holds its lease",
+      );
+      // Flagged as on a take-over that gives up, unless the secret already holds it.
+      const secretId = async () => credential.secretId;
+      if (dropped !== undefined && !(await holdsAlready(deps, secretId, dropped)))
+        deps.problem(
+          providerId,
+          1,
+          "a refreshed ChatGPT sign-in couldn't be stored and was dropped: sign in again if reviews fail",
+        );
     }
   }
   if (authFailed(output)) {
@@ -824,16 +838,14 @@ function refreshKey(runId: string, index: number, providerId: string, userId?: n
     : personRefreshKey(runId, index, providerId);
 }
 
-/** Whether a person's secret already holds `value`. Unread: no. */
+/** Whether a secret already holds `value`. Unread: no. */
 async function holdsAlready(
   deps: BrokerDeps,
-  userId: number,
-  providerId: string,
+  secretId: () => Promise<string>,
   value: string,
 ): Promise<boolean> {
   try {
-    const { secretId } = await describePersonSecret(deps, userId, providerId);
-    return (await deps.secrets.read(secretId)) === value;
+    return (await deps.secrets.read(await secretId())) === value;
   } catch {
     return false;
   }
@@ -1462,7 +1474,8 @@ export async function releasePersonLease(
     );
     // Flagged as on a take-over that gives up: the refresh token they have may be spent. Not
     // when it's what the secret holds: stored, and only its object left (`storeRefresh`).
-    if (dropped !== undefined && !(await holdsAlready(deps, userId, providerId, dropped)))
+    const secretId = async () => (await describePersonSecret(deps, userId, providerId)).secretId;
+    if (dropped !== undefined && !(await holdsAlready(deps, secretId, dropped)))
       personal.problem(
         userId,
         providerId,
