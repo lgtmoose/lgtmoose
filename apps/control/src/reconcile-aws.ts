@@ -191,10 +191,23 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
           waiting.set(row.number, rowOf(row, "replies"));
         }
       }
+      const newestOf = new Map(latest.map((row) => [row.number, row]));
       for (const row of decided) {
         // A review queued again (`queued`) waits no more; a newer run for replies turned away,
         // set above, still does.
-        if (reviewWaitsOnCredentials(row)) waiting.set(row.number, rowOf(row, "review"));
+        if (!reviewWaitsOnCredentials(row)) continue;
+        // A newer run its trigger turned away (a push under `label_once`, say) leaves the PR
+        // waiting, on that run's head now.
+        const newest = newestOf.get(row.number);
+        const carried =
+          newest !== undefined &&
+          newest.runId !== row.runId &&
+          turnedAway(newest, "trigger") &&
+          newest.headSha !== row.headSha;
+        waiting.set(row.number, {
+          ...rowOf(row, "review"),
+          ...(carried ? { carriedTo: newest.headSha } : {}),
+        });
       }
       return waiting;
     },

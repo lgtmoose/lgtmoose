@@ -35,7 +35,10 @@ export interface AuthorCredentialLookup {
 /**
  * The secret names a person's credential for one personal provider may be under, in order: the
  * per-provider name, then, for the deprecated `personalCredentials.claude`'s provider
- * (`LEGACY_PERSONAL_PROVIDER_ID`), the old Claude-only name its tokens may still be at.
+ * (`LEGACY_PERSONAL_PROVIDER_ID`), the old Claude-only name its tokens may still be at. The old
+ * name is looked at only when the per-provider secret doesn't exist at all, as the broker does
+ * (`describePersonSecret`): one that's a removal's tombstone or scheduled for deletion is the
+ * person's credential, not stored (`storedUnder`).
  */
 export function personSecretNames(userId: number, providerId: string): string[] {
   const names = [SECRET_NAMES.personProvider(userId, providerId)];
@@ -60,32 +63,46 @@ export function describedAsStored(
   return described.Description !== PERSON_REMOVED_DESCRIPTION;
 }
 
+/** What one secret name holds: a credential, a secret without one (removed), or no secret. */
+type SecretState = "stored" | "removed" | "absent";
+
+/**
+ * Whether the person stored a credential for each of `providerIds`, by `state` of each name in
+ * `personSecretNames`' order: the first that exists decides; only one that doesn't exist at all
+ * (`absent`) goes on to the next name.
+ */
+async function storedUnder(
+  userId: number,
+  providerIds: readonly string[],
+  state: (name: string) => Promise<SecretState>,
+): Promise<string[]> {
+  const found = await Promise.all(
+    providerIds.map(async (id) => {
+      for (const name of personSecretNames(userId, id)) {
+        const seen = await state(name);
+        if (seen !== "absent") return seen === "stored";
+      }
+      return false;
+    }),
+  );
+  return providerIds.filter((_, i) => found[i] === true);
+}
+
 /**
  * The lookup on AWS: one `DescribeSecret` per name (`personSecretNames`), never `GetSecretValue`.
  * The control task's role may describe `lgtmoose/person/*` and read none of it.
  */
 export function awsAuthorCredentials(describe: DescribeSecret): AuthorCredentialLookup {
-  const has = async (name: string): Promise<boolean> => {
+  const state = async (name: string): Promise<SecretState> => {
     try {
-      return describedAsStored(await describe(new DescribeSecretCommand({ SecretId: name })));
+      const described = await describe(new DescribeSecretCommand({ SecretId: name }));
+      return describedAsStored(described) ? "stored" : "removed";
     } catch (error) {
-      if (notFound(error)) return false;
+      if (notFound(error)) return "absent";
       throw error;
     }
   };
-  return {
-    async stored(userId, providerIds) {
-      const found = await Promise.all(
-        providerIds.map(async (id) => {
-          for (const name of personSecretNames(userId, id)) {
-            if (await has(name)) return true;
-          }
-          return false;
-        }),
-      );
-      return providerIds.filter((_, i) => found[i] === true);
-    },
-  };
+  return { stored: (userId, providerIds) => storedUnder(userId, providerIds, state) };
 }
 
 /**
@@ -96,28 +113,17 @@ export function awsAuthorCredentials(describe: DescribeSecret): AuthorCredential
  * (`personal credential problem`) when it leases it.
  */
 export function composeAuthorCredentials(personDir: string): AuthorCredentialLookup {
-  const has = async (name: string): Promise<boolean> => {
+  // An empty file is there, so the old name isn't looked at, as the broker reads it.
+  const state = async (name: string): Promise<SecretState> => {
     try {
       const info = await stat(secretFile(personDir, name));
-      return info.isFile() && info.size > 0;
+      return info.isFile() && info.size > 0 ? "stored" : "removed";
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
       throw error;
     }
   };
-  return {
-    async stored(userId, providerIds) {
-      const found = await Promise.all(
-        providerIds.map(async (id) => {
-          for (const name of personSecretNames(userId, id)) {
-            if (await has(name)) return true;
-          }
-          return false;
-        }),
-      );
-      return providerIds.filter((_, i) => found[i] === true);
-    },
-  };
+  return { stored: (userId, providerIds) => storedUnder(userId, providerIds, state) };
 }
 
 /**

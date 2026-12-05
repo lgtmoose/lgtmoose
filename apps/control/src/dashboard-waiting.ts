@@ -16,13 +16,17 @@ import type { DashboardSession } from "./dashboard-store.js";
 /**
  * Runs that leave a PR as the run before them left it, so they never say whether it waits on
  * credentials: one superseded by a newer run, one whose event isn't a trigger at all
- * (`not_a_trigger`, a label that isn't the review label), and one for replies or `explain` the
- * access gate turned away (`conversation_credentials`), which reviews no new code, and a review
- * command on a head that was reviewed, turned away with the comment only
- * (`credentials_reviewed_head`).
+ * (`not_a_trigger`, a label that isn't the review label), one its trigger turned away
+ * (`trigger`: under `label_once`, `on_push: manual` or `auto_pause_after`, the author's push
+ * after adding a credential is one, as the turned-away run used up the label or request), and
+ * one for replies or `explain` the access gate turned away (`conversation_credentials`), which
+ * reviews no new code, and a review command on a head that was reviewed, turned away with the
+ * comment only (`credentials_reviewed_head`). The reconciler queues a PR still waiting again as
+ * the run turned away for credentials was, on its head now.
  */
 const DECIDE_NOTHING: readonly TurnedAwayReason[] = [
   "not_a_trigger",
+  "trigger",
   "conversation_credentials",
   "credentials_reviewed_head",
 ];

@@ -79,4 +79,24 @@ describe("dashboardOrigin", () => {
     expect(await read()).toBe("https://dash.example.com");
     expect(calls).toBe(2);
   });
+
+  it("shares a read under way, forgets it once when it fails, and keeps the one after", async () => {
+    const replies: { reject: (error: Error) => void }[] = [];
+    let calls = 0;
+    const ssm = {
+      send: () => {
+        calls += 1;
+        if (calls > 1) return Promise.resolve({ Parameter: { Value: "https://dash.example.com" } });
+        return new Promise((_resolve, reject) => replies.push({ reject }));
+      },
+    } as unknown as Pick<SSMClient, "send">;
+    const read = dashboardOrigin("/lgtmoose/dashboard/origin", ssm, 10_000);
+    const waiting = [read(), read(), read()];
+    expect(calls).toBe(1);
+    replies[0]!.reject(new Error("throttled"));
+    for (const each of waiting) await expect(each).rejects.toThrow("throttled");
+    expect(await read()).toBe("https://dash.example.com");
+    expect(await read()).toBe("https://dash.example.com");
+    expect(calls).toBe(2);
+  });
 });

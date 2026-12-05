@@ -192,6 +192,17 @@ export interface CredentialsWaitRow {
   requested?: string;
   /** Who the turned-away run's job came from, when kept: the review queued again is theirs. */
   actor?: string;
+  /**
+   * The head of the PR's newest run, when its trigger turned that run away after this one
+   * (`trigger`, which decides nothing for the wait): the wait carries to that head, so the
+   * review queued once the author stores a credential is of it.
+   */
+  carriedTo?: string;
+}
+
+/** The head a PR's credentials wait is on: the turned-away run's, or where a trigger carried it. */
+function waitHead(wait: CredentialsWaitRow): string {
+  return wait.carriedTo ?? wait.headSha;
 }
 
 /** The most authors whose credentials one reconcile looks up, across installations. */
@@ -556,7 +567,7 @@ async function reconcilePull(
         // Nothing to do.
       } else if (
         credentialsWait?.waitsFor === "review" &&
-        credentialsWait.headSha === pull.headSha &&
+        waitHead(credentialsWait) === pull.headSha &&
         credentialsWait.authorId !== undefined &&
         deps.credentials !== undefined
       ) {
@@ -591,7 +602,7 @@ async function reconcilePull(
     waiting !== undefined &&
     deps.credentials !== undefined &&
     credentialsWait?.authorId !== undefined &&
-    credentialsWait.headSha === pull.headSha
+    waitHead(credentialsWait) === pull.headSha
   ) {
     // The PR's newest run on its head was turned away for its author's credentials: a run for
     // the replies now would be turned away too, every reconcile. They're answered once the
@@ -779,8 +790,12 @@ async function queueCredentialsAdded(
         continue;
       }
       const { repo } = context;
+      // One per turned-away run, whatever the head: a job sent again for it (its record below
+      // not written, say) carries the same delivery ID, and the dispatcher names a retry's
+      // execution after it (`executionName`), so no second run starts on that head. One sent
+      // again after a newer push is that head's run, as it should be.
       const deliveryId = reconcileDeliveryId(
-        `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:credentials:${wait.runId}${
+        `${repo.toLowerCase()}#${pull.number}:credentials:${wait.runId}${
           requested === undefined ? "" : `:${requested}`
         }`,
       );
@@ -800,8 +815,6 @@ async function queueCredentialsAdded(
           },
           { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
         );
-        // Once per turned-away run: a job the dispatcher drops isn't queued every reconcile.
-        await deps.store.credentialsRequeued?.(wait.runId);
       } catch (error) {
         counts.errors += 1;
         deps.log("reconcile: pull request not checked", {
@@ -812,6 +825,16 @@ async function queueCredentialsAdded(
         continue;
       }
       const fields = { repo, prNumber: pull.number, headSha: pull.headSha, runId: wait.runId };
+      try {
+        // Once per turned-away run: a job the dispatcher drops isn't queued every reconcile.
+        await deps.store.credentialsRequeued?.(wait.runId);
+      } catch (error) {
+        // The job was queued all the same. Unrecorded, the PR still waits, and the next
+        // reconcile sends it again with the same delivery ID (above), which the dispatcher
+        // starts no second run for.
+        counts.errors += 1;
+        deps.log("reconcile: queued run not recorded", { ...fields, error: reason(error) });
+      }
       if (requested === undefined) {
         counts.credentialsAdded += 1;
         deps.log("reconcile: queued a review for a PR whose author added credentials", fields);

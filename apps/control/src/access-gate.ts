@@ -181,6 +181,12 @@ export function credentialsNotice(input: {
   reviewedOnShared: boolean;
   /** A `review` or `full review` command on a commit that was reviewed, turned away. */
   reviewedHead?: boolean;
+  /**
+   * A push wouldn't start a review here (`label_once` took the label off, `on_push: manual`, or
+   * automatic reviews are paused): the notice doesn't tell the author to push, only that a review
+   * is queued once they add a credential (the reconciler queues the turned-away run again).
+   */
+  queuedOnceAdded?: boolean;
 }): string {
   const who = `@${input.author}`;
   const own = `This deployment reviews each person's PRs on their own credentials, and ${who} hasn't added any.`;
@@ -202,7 +208,9 @@ export function credentialsNotice(input: {
   return [
     lead,
     "",
-    `Add one of these, then push or comment ${reviewCommand(input.handle)}:`,
+    input.queuedOnceAdded === true
+      ? "Add one of these, and LGTMoose queues a review once you have:"
+      : `Add one of these, then push or comment ${reviewCommand(input.handle)}:`,
     "",
     "| Provider | Accepts | Add it |",
     "| --- | --- | --- |",
@@ -226,13 +234,18 @@ export function credentialsCheckRun(
   gate: RepoConfig["gate"],
   author: string,
   handle: string | undefined,
+  /** A push wouldn't start a review here: as `credentialsNotice`'s `queuedOnceAdded`. */
+  queuedOnceAdded = false,
 ): { conclusion: CheckConclusion; title: string; summary: string } | undefined {
   if (gate.check_run === "off") return undefined;
+  const then = queuedOnceAdded
+    ? "A review is queued once they have."
+    : `Then push, or comment ${reviewCommand(handle)}.`;
   return {
     // As a waiting PR's: a required check mustn't pass on code nobody reviewed.
     conclusion: gate.check_run === "required" ? "action_required" : "neutral",
     title: CREDENTIALS_CHECK_TITLE,
-    summary: `This deployment reviews each person's pull requests on their own credentials, and @${author} hasn't added any. The comment on this pull request says how to add one. Then push, or comment ${reviewCommand(handle)}.`,
+    summary: `This deployment reviews each person's pull requests on their own credentials, and @${author} hasn't added any. The comment on this pull request says how to add one. ${then}`,
   };
 }
 

@@ -267,6 +267,22 @@ describe("awsAuthorCredentials", () => {
     ]);
   });
 
+  it("looks at the old name only when the per-provider secret doesn't exist, as the broker does", async () => {
+    const own = (userId: number) => `lgtmoose/person/${userId}/${LEGACY_PERSONAL_PROVIDER_ID}`;
+    const { send, asked } = describer({
+      [own(7)]: { Description: PERSON_REMOVED_DESCRIPTION },
+      "lgtmoose/person/7": {},
+      [own(8)]: { DeletedDate: new Date() },
+      "lgtmoose/person/8": {},
+    });
+    const lookup = awsAuthorCredentials(send);
+    // Removed, or scheduled for deletion: not stored, whatever the old name holds.
+    expect(await lookup.stored(7, [LEGACY_PERSONAL_PROVIDER_ID])).toEqual([]);
+    expect(await lookup.stored(8, [LEGACY_PERSONAL_PROVIDER_ID])).toEqual([]);
+    expect(asked).not.toContain("lgtmoose/person/7");
+    expect(asked).not.toContain("lgtmoose/person/8");
+  });
+
   it("throws when Secrets Manager doesn't answer, rather than say nothing is stored", async () => {
     const { send } = describer({ "lgtmoose/person/7/claude": "throttled" });
     await expect(awsAuthorCredentials(send).stored(7, ["claude"])).rejects.toThrow("Rate exceeded");
@@ -286,6 +302,10 @@ describe("composeAuthorCredentials", () => {
       expect(await lookup.stored(8, [LEGACY_PERSONAL_PROVIDER_ID, "claude"])).toEqual([
         LEGACY_PERSONAL_PROVIDER_ID,
       ]);
+      // An empty per-provider file is there: the old name isn't looked at, as the broker reads it.
+      await writeFile(join(dir, `lgtmoose__person__9__${LEGACY_PERSONAL_PROVIDER_ID}`), "");
+      await writeFile(join(dir, "lgtmoose__person__9"), "token\n");
+      expect(await lookup.stored(9, [LEGACY_PERSONAL_PROVIDER_ID])).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -67,9 +67,13 @@ describe("waiting on credentials", () => {
     // #1 waits since its first turned-away run.
     await turnedAway("Acme/App", 1, X, "2026-11-14T10:00:00Z");
     await turnedAway("Acme/App", 1, Y, "2026-11-14T11:00:00Z");
-    // #2 waited, then waits for a trigger instead: not listed.
+    // #2 waited, then waits for CI instead: not listed.
     await turnedAway("Acme/App", 2, X, "2026-11-14T10:00:00Z");
-    await turnedAway("Acme/App", 2, Y, "2026-11-14T11:00:00Z", "trigger");
+    await turnedAway("Acme/App", 2, Y, "2026-11-14T11:00:00Z", "checks");
+    // #10 waits; a push its trigger then turned away (`label_once` used the label up) leaves it
+    // waiting, since the first.
+    await turnedAway("Acme/App", 10, X, "2026-11-14T10:30:00Z");
+    await turnedAway("Acme/App", 10, Y, "2026-11-14T11:00:00Z", "trigger");
     // #5 waits; a later run for replies the gate turned away leaves it waiting, since the first.
     await turnedAway("Acme/App", 5, X, "2026-11-14T09:00:00Z");
     await turnedAway("Acme/App", 5, X, "2026-11-14T09:30:00Z", "conversation_credentials");
@@ -133,6 +137,13 @@ describe("waiting on credentials", () => {
         authorId: 1001,
         since: new Date("2026-11-14T10:00:00Z"),
       },
+      {
+        repo: "Acme/App",
+        number: 10,
+        author: "dev10",
+        authorId: 1010,
+        since: new Date("2026-11-14T10:30:00Z"),
+      },
     ]);
   });
 
@@ -142,7 +153,7 @@ describe("waiting on credentials", () => {
       pulls: { number: number; since: string }[];
     };
     expect(owner.scope).toBe("owner");
-    expect(owner.pulls.map((pull) => pull.number)).toEqual([5, 1]);
+    expect(owner.pulls.map((pull) => pull.number)).toEqual([5, 1, 10]);
     const member = JSON.parse(
       (await listWaiting({ waiting: store }, session({ ownerOrgs: [] }))).body,
     ) as { scope: string; pulls: unknown[] };

@@ -1229,15 +1229,18 @@ export function dashboardOrigin(
 ): () => Promise<string | undefined> {
   let once: Promise<string | undefined> | undefined;
   return () => {
-    once ??= ssm
+    if (once !== undefined) return once;
+    const read = ssm
       .send(new GetParameterCommand({ Name: name }), {
         abortSignal: AbortSignal.timeout(timeoutMs),
       })
       .then((reply) => reply.Parameter?.Value?.trim() || undefined);
-    once.catch(() => {
-      once = undefined;
+    once = read;
+    // Attached once, as it's made: a failed read is forgotten, unless a newer one took its place.
+    read.catch(() => {
+      if (once === read) once = undefined;
     });
-    return once;
+    return read;
   };
 }
 

@@ -134,7 +134,13 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     const two = await start(2, X, "arn:gate-2a", "2026-11-14T10:00:00Z");
     await runs.turnAwayRun(two.runId, "credentials_required");
     const later = await start(2, Y, "arn:gate-2b", "2026-11-14T11:00:00Z");
-    await runs.turnAwayRun(later.runId, "trigger");
+    await runs.turnAwayRun(later.runId, "checks");
+    // PR 9: turned away, then a push its trigger turned away (`label_once` used the label up):
+    // still waiting, carried to the push's head.
+    const nine = await start(9, X, "arn:gate-9a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(nine.runId, "credentials_required");
+    const push = await start(9, Y, "arn:gate-9b", "2026-11-14T11:00:00Z");
+    await runs.turnAwayRun(push.runId, "trigger");
     // PR 3: a bot's, skipped.
     const three = await start(3, X, "arn:gate-3", "2026-11-14T10:00:00Z");
     await runs.turnAwayRun(three.runId, "bot_or_fork");
@@ -162,8 +168,15 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     const seven = await start(7, X, "arn:gate-7", "2026-11-14T10:00:00Z");
     await runs.turnAwayRun(seven.runId, "credentials_required");
 
-    const waiting = await store.waitingOnCredentials?.("acme/gate", [1, 2, 3, 4, 5, 6, 8]);
-    expect([...(waiting ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([1, 4, 5, 6, 8]);
+    const waiting = await store.waitingOnCredentials?.("acme/gate", [1, 2, 3, 4, 5, 6, 8, 9]);
+    expect([...(waiting ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([1, 4, 5, 6, 8, 9]);
+    expect(waiting?.get(9)).toMatchObject({
+      runId: nine.runId,
+      headSha: X,
+      carriedTo: Y,
+      waitsFor: "review",
+    });
+    expect(waiting?.get(1)?.carriedTo).toBeUndefined();
     expect(waiting?.get(8)).toMatchObject({ runId: eight.runId, waitsFor: "replies" });
     expect(waiting?.get(4)).toMatchObject({ runId: four.runId, waitsFor: "review" });
     expect(waiting?.get(5)).toMatchObject({ runId: five.runId, waitsFor: "replies" });

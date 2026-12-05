@@ -581,7 +581,7 @@ describe("PRs turned away for their author's credentials", () => {
         "reconcile: queued a run for replies whose author added credentials",
       );
       const requested = kind === undefined ? "replies" : "explain";
-      const deliveryId = reconcileDeliveryId(`acme/shop#7@${HEAD}:credentials:run-1:${requested}`);
+      const deliveryId = reconcileDeliveryId(`acme/shop#7:credentials:run-1:${requested}`);
       expect(stored.sent).toEqual([
         expect.objectContaining({ job: expect.objectContaining({ requested, deliveryId }) }),
       ]);
@@ -623,7 +623,7 @@ describe("PRs turned away for their author's credentials", () => {
     const { deps, sent, lookups } = gated(["codex"], new Map([[7, waiting()]]));
     expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 1, unreviewed: 0, errors: 0 });
     expect(lookups).toEqual([583231]);
-    const deliveryId = reconcileDeliveryId(`acme/shop#7@${HEAD}:credentials:run-1`);
+    const deliveryId = reconcileDeliveryId(`acme/shop#7:credentials:run-1`);
     expect(sent).toEqual([
       {
         job: expect.objectContaining({
@@ -689,6 +689,31 @@ describe("PRs turned away for their author's credentials", () => {
     // The dispatcher dropped it (a paused PR): the next reconcile doesn't queue it again.
     expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 0 });
     expect(sent).toHaveLength(1);
+  });
+
+  it("counts the job queued when its record can't be written, and sends it again as the same delivery", async () => {
+    const first = gated(["codex"], new Map([[7, waiting()]]));
+    first.deps.store.credentialsRequeued = async () => {
+      throw new Error("connection reset");
+    };
+    expect(await reconcile(first.deps)).toMatchObject({ credentialsAdded: 1, errors: 1 });
+    expect(first.logs).toContain("reconcile: queued run not recorded");
+    // Still waiting next time, after a push: the same delivery ID, so the dispatcher starts no
+    // second run for the turned-away run on a head it already started one for.
+    const again = gated(["codex"], new Map([[7, waiting()]]));
+    await reconcile(again.deps);
+    expect(again.sent[0]?.dedupeId).toBe(first.sent[0]?.dedupeId);
+  });
+
+  it("queues the review on the head a trigger carried the wait to", async () => {
+    // Turned away for credentials on OLD, then a push to HEAD its trigger turned away (under
+    // `label_once`, the label was used up): the wait carries to HEAD.
+    const carried = gated(["codex"], new Map([[7, waiting({ headSha: OLD, carriedTo: HEAD })]]));
+    expect(await reconcile(carried.deps)).toMatchObject({ credentialsAdded: 1 });
+    expect(carried.sent[0]?.job).toMatchObject({ headSha: HEAD, credentialsAdded: true });
+    // Without it, a wait on another head is left alone.
+    const moved = gated(["codex"], new Map([[7, waiting({ headSha: OLD })]]));
+    expect(await reconcile(moved.deps)).toMatchObject({ credentialsAdded: 0 });
   });
 
   it("queues nothing while the author has none, or for another head", async () => {

@@ -1130,6 +1130,39 @@ export function paidByPeople(batches: readonly AttemptedBatch[]): Set<number> {
 }
 
 /**
+ * The attempts of the earlier runs' review batches this run resumed (`RunManifest.resumedFrom`),
+ * for the credentials notice: read only when the PR has one. One that can't be read counts as
+ * none: the notice is only edited, never needed.
+ */
+export async function resumedAttempts(
+  deps: ControlDeps,
+  runId: string,
+  manifest: Pick<RunManifest, "credentialsNotice" | "resumedFrom">,
+): Promise<BatchAttempt[]> {
+  if (manifest.credentialsNotice === undefined) return [];
+  const read = await Promise.all(
+    (manifest.resumedFrom ?? []).map(async (from) => {
+      try {
+        return await readAttempts(
+          (key) => deps.store.getText(key),
+          from.runId,
+          from.index,
+          deps.firstShared,
+        );
+      } catch (error) {
+        deps.log("resumed batch attempts not read", {
+          runId,
+          from,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return [];
+      }
+    }),
+  );
+  return read.flat();
+}
+
+/**
  * Records which credential each of the run's batches used, attempt by attempt (NIC-1230): a PR
  * author's own token by GitHub user ID, or a provider by id, with why a batch fell back. A failure
  * is logged, not thrown: it's the dashboard's record, and the review stands either way.
@@ -3002,13 +3035,11 @@ export async function post(
   await releaseLogged(headClaim, head.etag);
   // A PR turned away for its author's credentials, now reviewed on them: its notice says so.
   // Only once the review is posted (not for a conversation-only or superseded run), and only
-  // for the code review's own batches.
-  await noteCredentialsAdded(
-    deps,
-    runId,
-    manifest,
-    attempted.filter((batch) => batch.role === "reviewer").flatMap((batch) => batch.attempts),
-  );
+  // for the code review's own batches, those it resumed from earlier runs included.
+  await noteCredentialsAdded(deps, runId, manifest, [
+    ...attempted.filter((batch) => batch.role === "reviewer").flatMap((batch) => batch.attempts),
+    ...(await resumedAttempts(deps, runId, manifest)),
+  ]);
   deps.log("posted", {
     runId,
     event: decision.event,

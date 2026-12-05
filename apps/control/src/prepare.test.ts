@@ -25,6 +25,7 @@ import { tarArchive } from "./aws.js";
 import type { WorkflowJob } from "./job.js";
 import type { ControlDeps, FindingRecord, FindingStore, RunStore } from "./ports.js";
 import { prepare, type PrepareSettings, type RunManifest } from "./prepare.js";
+import { resumedAttempts } from "./post.js";
 import type { PendingReply, ReplyStore } from "./replies.js";
 import type { SpendStore } from "./spend.js";
 
@@ -134,6 +135,12 @@ interface Setup {
   lastReviewedSha?: string;
   /** The bucket, shared with an earlier harness. */
   objects?: Map<string, string>;
+  /** The repo's `.lgtmoose.yaml` at the base: read only when given. */
+  repoConfig?: string;
+  /** Labels removed from the PR. */
+  removedLabels?: string[];
+  /** Earlier runs of the PR that didn't post, newest first. */
+  unposted?: string[];
 }
 
 function harness(setup: Setup = {}) {
@@ -168,6 +175,7 @@ function harness(setup: Setup = {}) {
   const reader: PullReader = {
     pull: async () => ({ ...pull, headSha }),
     comments: async () => [],
+    ...(setup.repoConfig === undefined ? {} : { fileAt: async () => setup.repoConfig }),
   };
   const tag = `<!-- ${CREDENTIALS_NOTICE_MARKER} -->`;
   const poster = {
@@ -191,6 +199,11 @@ function harness(setup: Setup = {}) {
       commentWrites.push({ id: created, created: true });
       return { id: created, created: true };
     },
+    labels: () => ({
+      async removePrLabel(name: string) {
+        setup.removedLabels?.push(name);
+      },
+    }),
     async editMarkedComment(_pull: unknown, _marker: string, body: string) {
       const found = [...comments.values()].find((c) => c.body.includes(tag));
       if (found === undefined) return "none" as const;
@@ -215,12 +228,21 @@ function harness(setup: Setup = {}) {
       };
     },
     async supersedeRun() {},
+    async armRequestedReview() {},
+    async requestedReviewHead() {
+      return undefined;
+    },
+    async forgetRequestedReview() {},
+    async noteRequestedRun() {},
+    async automaticReviews() {
+      return 0;
+    },
     async turnAwayRun(_runId: string, reason: string, job?: object) {
       turnedAway.push(reason);
       if (job !== undefined) turnedAwayJobs.push(job);
     },
     async unpostedRuns() {
-      return [];
+      return setup.unposted ?? [];
     },
     async reviewedFiles() {
       return [];
@@ -437,6 +459,48 @@ describe("the access gate in the prepare step", () => {
       "Your credential is used only for PRs you open, never for anyone else's.",
     );
     expect(comment?.body).toContain(`<!-- ${CREDENTIALS_NOTICE_MARKER} -->`);
+  });
+
+  it("doesn't tell the author to push where a push wouldn't start a review", async () => {
+    // `label_once`: the turned-away run took the review label off, so the author's push after
+    // adding a credential is turned away by its trigger. The reconciler queues this run again.
+    const removedLabels: string[] = [];
+    const once = harness({
+      pr: { labels: ["lgtmoose:review"] },
+      repoConfig: "review:\n  trigger: label\n  label_once: true\n",
+      removedLabels,
+    });
+    await prepare(
+      once.withSpend(),
+      job({ kind: "pr_labeled", label: "lgtmoose:review" }),
+      EXECUTION,
+      settings(),
+    );
+    expect(once.turnedAway).toEqual(["credentials_required"]);
+    expect(removedLabels).toEqual(["lgtmoose:review"]);
+    const [comment] = [...once.comments.values()];
+    expect(comment?.body).toContain(
+      "Add one of these, and LGTMoose queues a review once you have:",
+    );
+    expect(comment?.body).not.toContain("then push");
+    expect(once.checkRuns[0]?.summary).toContain("A review is queued once they have.");
+    expect(once.checkRuns[0]?.summary).not.toContain("push");
+    // `on_push: manual` after a review: the same.
+    const manual = harness({
+      lastReviewedSha: "c".repeat(40),
+      repoConfig: "review:\n  on_push: manual\n",
+    });
+    await prepare(
+      manual.withSpend(),
+      job({ requested: "review", actor: "lead" }),
+      EXECUTION,
+      settings(),
+    );
+    expect([...manual.comments.values()][0]?.body).not.toContain("then push");
+    // Where a push reviews (`trigger: auto`), it says to push.
+    const auto = harness({ repoConfig: "review:\n  trigger: auto\n" });
+    await prepare(auto.withSpend(), job(), EXECUTION, settings());
+    expect([...auto.comments.values()][0]?.body).toContain("then push or comment");
   });
 
   it("keeps a turned-away run's job, so the review queued once they store one is the same", async () => {
@@ -753,6 +817,41 @@ describe("the access gate in the prepare step", () => {
     const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}");
     expect(manifest.credentialsNotice).toBeUndefined();
     expect(manifest.authorOnly).toBeDefined();
+  });
+
+  it("counts a resumed batch's attempts for the notice", async () => {
+    // An earlier run of this head reviewed a batch on the author's credential and was stopped
+    // before it posted; this run resumes its work.
+    const first = harness({ stored: ["claude"] });
+    const ran = await prepare(first.deps, job(), EXECUTION, settings());
+    const index = ran.batches[0]!.index;
+    const objects = new Map<string, string>();
+    objects.set(runKeys(runId(9)).prepared, first.objects.get(runKeys(runId(1)).prepared)!);
+    objects.set(
+      runKeys(runId(9)).batchOutput(index),
+      JSON.stringify({ version: 1, index, findings: [], transcriptKeys: [] }),
+    );
+    const attempt = {
+      position: 0,
+      credential: { kind: "person" as const, userId: AUTHOR_ID, providerId: "claude" },
+      outcome: "reviewed" as const,
+      reason: "",
+      at: new Date().toISOString(),
+    };
+    objects.set(runKeys(runId(9)).batchAttempt(index, 0), JSON.stringify(attempt));
+    const later = harness({ stored: ["claude"], objects, unposted: [runId(9)] });
+    await prepare(later.deps, job(), EXECUTION, settings());
+    const manifest = JSON.parse(later.objects.get(runKeys(runId(1)).prepared) ?? "{}");
+    expect(manifest.resumedFrom).toEqual([{ runId: runId(9), index }]);
+    // The post step reads them, only for a PR with a notice.
+    expect(await resumedAttempts(later.deps, runId(1), manifest)).toEqual([]);
+    const withNotice = { ...manifest, credentialsNotice: { author: "dev" } };
+    expect(await resumedAttempts(later.deps, runId(1), withNotice)).toEqual([
+      expect.objectContaining({
+        outcome: "reviewed",
+        credential: expect.objectContaining({ kind: "person" }),
+      }),
+    ]);
   });
 
   it("says in the notice once a later run reviewed on the author's credential", async () => {

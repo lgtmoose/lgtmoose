@@ -309,6 +309,12 @@ export interface RunManifest {
    */
   conversationOnly?: true;
   /**
+   * The earlier, unposted runs' review batches whose work this run picked up (`resumableWork`):
+   * files of theirs are `review.done` here. The post step reads their attempts too, so a review
+   * resumed from a batch that ran on the author's credentials says so in the credentials notice.
+   */
+  resumedFrom?: { runId: string; index: number }[];
+  /**
    * The PR's own spend caps were lifted for this run, a review command from someone with write
    * access (NIC-1079). The verifier, reserved after the review, uses the same lift.
    */
@@ -552,13 +558,16 @@ async function resumableWork(
   deps: ControlDeps,
   pullRequestId: string,
   runId: string,
-): Promise<ResumedWork[]> {
+): Promise<ResumedBatch[]> {
   const earlierIds = await deps.runs.unpostedRuns(pullRequestId, runId, RESUME_RUNS);
   const perRun = await Promise.all(earlierIds.map((id) => resumableBatches(deps, id)));
   return perRun.flat();
 }
 
-async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<ResumedWork[]> {
+/** An earlier, unposted run's batch this run picks up, and where it ran. */
+type ResumedBatch = ResumedWork & { from: { runId: string; index: number } };
+
+async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<ResumedBatch[]> {
   const text = await deps.store.getText(runKeys(earlierId).prepared);
   // A run stopped before its prepare step finished has nothing to pick up.
   if (text === undefined) return [];
@@ -592,7 +601,13 @@ async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<R
         ? []
         : [{ path, oldBlob: file.oldBlob, newBlob: file.newBlob, depth }];
     });
-    return [{ files, findings: findings.filter((finding) => paths.has(finding.path)) }];
+    return [
+      {
+        files,
+        findings: findings.filter((finding) => paths.has(finding.path)),
+        from: { runId: earlierId, index: job.index },
+      },
+    ];
   });
 }
 
@@ -805,6 +820,11 @@ async function gateOnCredentials(
   pullRequestId: string,
   /** The run's job: what a run turned away for credentials records, to be queued again as. */
   job: Pick<WorkflowJob, "kind" | "requested" | "actor">,
+  /**
+   * Whether the author's next push would start a review (`triggered`'s `pushReviews`). When it
+   * wouldn't, the notice says a review is queued once they add a credential, not to push.
+   */
+  pushReviews = true,
 ): Promise<
   | { turnedAway: true }
   | { turnedAway: false; person: PersonBatch | undefined; legacy: boolean; unchecked?: true }
@@ -833,6 +853,7 @@ async function gateOnCredentials(
       dashboardUrl: await dashboardOrigin(deps, runId),
       reviewedOnShared,
       ...(reviewedHead ? { reviewedHead: true } : {}),
+      ...(!pushReviews && !reviewedOnShared && !reviewedHead ? { queuedOnceAdded: true } : {}),
     });
     // Found by its marker and edited, so a PR has one, however many pushes it gets.
     const { id } = await github
@@ -879,7 +900,7 @@ async function gateOnCredentials(
     // Posted first, so a run turned away has said why, as far as GitHub let it.
     const check =
       posts === "all"
-        ? credentialsCheckRun(repoGate, pr.author, await commandHandle(deps, github))
+        ? credentialsCheckRun(repoGate, pr.author, await commandHandle(deps, github), !pushReviews)
         : undefined;
     if (check !== undefined) {
       await bestEffort("check run", () =>
@@ -1039,6 +1060,12 @@ async function triggered(
   notices?: string[];
   /** The repo's `gate` at the base, for the access gate's check run. */
   gate: RepoConfig["gate"];
+  /**
+   * For a run that reviews: whether the author's next push would start a review too, once this
+   * one's label came off (`label_once`). Not with `on_push: manual` after a review, nor while
+   * automatic reviews are paused. The access gate's notice tells the author to push only then.
+   */
+  pushReviews?: boolean;
 }> {
   let job = queued;
   if (github.reader.fileAt === undefined) {
@@ -1122,9 +1149,21 @@ async function triggered(
         });
       }
     }
+    const removed = gate.removeLabel;
+    const left =
+      removed === undefined
+        ? labels
+        : { labels: labels.labels.filter((name) => name.toLowerCase() !== removed.toLowerCase()) };
+    const pushReviews = reviewGate(
+      config.review,
+      { kind: "pr_updated", actor: pr.author },
+      left,
+      reviewedBefore,
+      automaticReviews,
+    ).review;
     return ci?.notice === undefined
-      ? { mode: "review", gate: repoGate }
-      : { mode: "review", notices: [ci.notice], gate: repoGate };
+      ? { mode: "review", gate: repoGate, pushReviews }
+      : { mode: "review", notices: [ci.notice], gate: repoGate, pushReviews };
   }
   // A run that took over one for replies or `explain` (NIC-1204) answers in its place when it
   // can't review: as a conversation-only run, which reviews no code and moves nothing.
@@ -1302,6 +1341,7 @@ export async function prepare(
     mode,
     notices,
     gate: repoGate,
+    pushReviews,
   } = await triggered(deps, github, job, target, pr, run.runId, lastReviewed !== undefined);
   if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
   const conversationOnly = mode === "conversation";
@@ -1331,6 +1371,7 @@ export async function prepare(
     posts,
     run.pullRequestId,
     job,
+    pushReviews !== false,
   );
   if (access.turnedAway) return { runId: run.runId, superseded: true, batches: [] };
 
@@ -1798,6 +1839,12 @@ export async function prepare(
       await deps.store.putText(keys.batchInput(keptRecheck.index), JSON.stringify(input));
       batches.push(withPerson(keptRecheck.index, "recheck"));
     }
+    // The earlier runs' batches whose files are done here: their attempts count as this run's
+    // for the credentials notice.
+    const donePaths = new Set(prepared.done.map((entry) => entry.path));
+    const resumedFrom = (resumed as ResumedBatch[])
+      .filter((work) => work.files.some((file) => donePaths.has(file.path)))
+      .map((work) => work.from);
     // Only a PR the gate posted a notice on has one for the post step to edit.
     const hasNotice =
       person !== undefined &&
@@ -1845,6 +1892,7 @@ export async function prepare(
             },
           }),
       ...(conversationOnly ? { conversationOnly: true as const } : {}),
+      ...(resumedFrom.length === 0 ? {} : { resumedFrom }),
       ...(notices === undefined ? {} : { notices }),
       ...(hasNotice ? { credentialsNotice: { author: pr.author } } : {}),
       // Whenever the run waits on its author, even with no batch of its own to dispatch: the
