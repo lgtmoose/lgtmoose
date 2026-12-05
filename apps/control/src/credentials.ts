@@ -336,56 +336,33 @@ export const releasePersonEventSchema = personRefSchema
   .strict();
 
 /**
- * Whether anything follows a personal attempt that falls back for `reason`: the shared chain;
- * else, unless the batch stays on its first credential or moves on to the shared providers, a
- * later personal provider it lists;
- * else, for a limit the batch waits on, another round, unless one used earlier in the round fell
- * back for something else or the run already waited them out (`waitedOut`). Nothing: the
- * attempt failed there. A later provider in the round that then falls back for something else
- * also ends the wait; this attempt is still judged as followed then.
+ * Whether anything follows a personal attempt that falls back for `reason`: the shared chain,
+ * unless the batch waits on its author (`waitWhenLimited`: the access gate's policy keeps it off
+ * the shared providers); else, unless the batch stays on its first credential or moves on to the
+ * shared providers, a later personal provider it lists. Else, for a batch that waits on its
+ * author, a limit is followed by another round or, past the last (or once the run waited them
+ * out, or for a batch past the wait cap, `onePass`), by the batch's end as waiting on its author,
+ * which a limit is, not a failure; unless one used earlier in the round fell back for something
+ * else (`fellBack`), which ends the batch failed. Nothing: the attempt failed there. A later
+ * provider in the round that then falls back for something else ends the batch failed too: this
+ * attempt was followed (by that one), and that one is recorded as failed.
  */
 export function followsAttempt(
   follow: z.infer<typeof releasePersonEventSchema>["follow"],
   reason: string,
-  waitedOut = false,
 ): boolean {
-  if (follow === undefined || follow.shared) return true;
+  if (follow === undefined) return true;
   const { person } = follow;
+  const strict = person.waitWhenLimited === true;
+  if (follow.shared && !strict) return true;
   const onlyFirst = person.stayWhenLimited === true || person.moveOnWhenLimited === true;
   if (!onlyFirst && follow.later.some((id) => person.providers.includes(id))) return true;
-  return waitsAgain(follow, reason) && follow.fellBack !== true && !waitedOut;
+  // Only a batch that waits on its author waits for a limit (`waitWhenLimited`), however many
+  // rounds are left or the run waited them out: it then ends waiting on its author, which isn't
+  // a failure.
+  return strict && isLimit(reason) && follow.fellBack !== true;
 }
 
-/** Whether a limit could wait for another round, before the round's state and the run's. */
-function waitsAgain(
-  follow: NonNullable<z.infer<typeof releasePersonEventSchema>["follow"]>,
-  reason: string,
-): boolean {
-  return (
-    isLimit(reason) && follow.person.waitWhenLimited === true && follow.round < follow.rounds - 1
-  );
-}
-
-/**
- * Whether the run already waited out this batch's personal credentials (`personWaitCheck`), so
- * a limit gets no other round. Read only when it decides a fallback; unreadable: not waited out.
- */
-async function waitedOutFor(
-  deps: BrokerDeps,
-  follow: z.infer<typeof releasePersonEventSchema>["follow"],
-  reason: string,
-  userId: number,
-  runId: string,
-): Promise<boolean> {
-  if (follow === undefined || follow.shared || !waitsAgain(follow, reason)) return false;
-  for (const providerId of follow.person.providers) {
-    const marker = await deps.store
-      .getTagged(personWaitedOutKey(userId, providerId, runId))
-      .catch(() => undefined);
-    if (marker !== undefined) return true;
-  }
-  return false;
-}
 export const skipPersonEventSchema = personRefSchema
   .extend({
     action: z.literal("skip-person"),
@@ -638,7 +615,7 @@ async function refreshOnTakeOver(
     try {
       await drop(reason);
     } catch {
-      // The bucket drops it within a day.
+      // The bucket drops it with a run's objects (`ARTIFACT_RETENTION_DAYS`, the refresh prefix).
     }
     flag(
       "a refreshed ChatGPT sign-in couldn't be stored and was dropped: sign in again if reviews fail",
@@ -1471,9 +1448,10 @@ const RECLAIM_MS = 60_000;
 
 /**
  * How long a release that failed before its cooldown step holds its lease: past the rest of the
- * release step's retries (waits of 5, 10 and 20 seconds, and tries of up to 30 each).
+ * release step's retries (5 tries of up to 30 seconds each, with jittered waits of 5, 10, 20 and
+ * 40 seconds between them: about 225 seconds in all).
  */
-export const PERSON_UNSETTLED_HOLD_MS = 3 * 60_000;
+export const PERSON_UNSETTLED_HOLD_MS = 4 * 60_000;
 
 /**
  * Gives a person's slot back after its batch's task, whatever the task did. The handoff object
@@ -1495,7 +1473,7 @@ export async function releasePersonLease(
   deps: BrokerDeps,
   event: ReleasePersonEvent,
   output: string | undefined | (() => Promise<string | undefined>),
-): Promise<{ fallback: boolean; reason: string; limited: boolean }> {
+): Promise<{ fallback: boolean; reason: string; limited: boolean; failed?: true }> {
   const { userId, providerId, position, runId, index, lease, failed, follow } =
     releasePersonEventSchema.parse(event);
   const personal = personalOf(deps);
@@ -1522,12 +1500,7 @@ export async function releasePersonLease(
         ? { fallback: true, outcome: "fell_back" as const, reason: "attempt failed" }
         : attemptOutcome(text, true);
     const result =
-      judged.fallback &&
-      !followsAttempt(
-        follow,
-        judged.reason,
-        await waitedOutFor(deps, follow, judged.reason, userId, runId),
-      )
+      judged.fallback && !followsAttempt(follow, judged.reason)
         ? { fallback: false, outcome: "failed" as const, reason: judged.reason }
         : judged;
     // Flagged on every try that sees it: the metric is a gauge set to 1, so a repeat is harmless.
@@ -1733,6 +1706,9 @@ export async function releasePersonLease(
       fallback: result.fallback,
       reason: result.reason,
       limited: coolMs !== undefined && isLimit(result.reason),
+      // It wanted a fallback and nothing followed: the attempt failed there (the batch ends with
+      // no output). Not a failure that has no fallback, which is done, as on AWS (`BatchDone`).
+      ...(judged.fallback && !result.fallback ? { failed: true as const } : {}),
     };
   };
   // On a failure once the cooldown step is done, the lease, if still ours and not handed over

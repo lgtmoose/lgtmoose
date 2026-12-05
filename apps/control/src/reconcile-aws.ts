@@ -9,14 +9,16 @@ import {
   repoPath,
 } from "@lgtmoose/poster";
 import { syncStatusLabel } from "@lgtmoose/summary";
-import { and, asc, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
+import { decidesCredentialsWait, reviewWaitsOnCredentials } from "./dashboard-waiting.js";
 import type { Db } from "./database.js";
 import { repoConfigAt } from "./repo-config.js";
 
 /** How long a recorded reply is left to the run its comment asked for before the reconciler asks again. */
 export const PENDING_REPLY_GRACE_MS = 30 * 60_000;
 import type {
+  CredentialsWaitRow,
   HumanComment,
   InstallationGitHub,
   OpenPull,
@@ -40,6 +42,7 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
           statusLabel: pullRequests.statusLabel,
           commentsThrough: pullRequests.commentsThrough,
           reviewShadow: pullRequests.reviewShadow,
+          outOfReview: pullRequests.outOfReview,
         })
         .from(pullRequests)
         // GitHub names are case-insensitive; rows keep the spelling a job had.
@@ -54,6 +57,7 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
             statusLabel: row.statusLabel ?? undefined,
             commentsThrough: row.commentsThrough ?? undefined,
             ...(row.reviewShadow === false ? { reviewLive: true } : {}),
+            ...(row.outOfReview ? { outOfReview: true } : {}),
           },
         ]),
       );
@@ -127,6 +131,120 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         .orderBy(asc(pendingReplies.createdAt))
         .limit(1);
       return row;
+    },
+    async waitingOnCredentials(repo, numbers) {
+      if (numbers.length === 0) return new Map();
+      // Each of these PRs' newest run, and its newest run that says whether it waits on
+      // credentials (`decidesCredentialsWait`): a superseded run, or one for replies the gate
+      // turned away, leaves the PR as the run before it left it.
+      const newest = (deciding: boolean) =>
+        db
+          .selectDistinctOn([reviewRuns.pullRequestId], {
+            number: pullRequests.number,
+            runId: reviewRuns.id,
+            headSha: reviewRuns.headSha,
+            status: reviewRuns.status,
+            turnedAway: reviewRuns.turnedAway,
+            kind: reviewRuns.turnedAwayKind,
+            requested: reviewRuns.turnedAwayRequested,
+            actor: reviewRuns.turnedAwayActor,
+            requeuedAt: reviewRuns.credentialsRequeuedAt,
+            authorId: pullRequests.authorId,
+            eventAt: reviewRuns.eventAt,
+            createdAt: reviewRuns.createdAt,
+          })
+          .from(reviewRuns)
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+              inArray(pullRequests.number, [...numbers]),
+              ...(deciding ? [decidesCredentialsWait] : []),
+            ),
+          )
+          .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+      const [decided, latest] = await Promise.all([newest(true), newest(false)]);
+      const turnedAway = (row: { status: string; turnedAway: string | null }, reason: string) =>
+        row.status === "turned_away" && row.turnedAway === reason;
+      const rowOf = (row: (typeof decided)[number], waitsFor: "review" | "replies") => ({
+        runId: row.runId,
+        headSha: row.headSha,
+        authorId: row.authorId ?? undefined,
+        // The run's own time, as the runs are ordered (`runOrder`).
+        since: row.eventAt ?? row.createdAt,
+        waitsFor,
+        ...(row.kind === null ? {} : { kind: row.kind }),
+        ...(row.requested === null ? {} : { requested: row.requested }),
+        ...(row.actor === null ? {} : { actor: row.actor }),
+      });
+      const waiting = new Map<number, CredentialsWaitRow>();
+      // A run the reconciler queued a run for already waits no more: that one was queued once,
+      // and whatever became of it (dropped on a paused PR, say), it isn't queued again.
+      const queued = (row: { requeuedAt: Date | null }) => row.requeuedAt !== null;
+      for (const row of latest) {
+        if (queued(row)) continue;
+        // Its replies wait on the author's credentials, though its code doesn't.
+        if (
+          turnedAway(row, "conversation_credentials") ||
+          turnedAway(row, "credentials_reviewed_head")
+        ) {
+          waiting.set(row.number, rowOf(row, "replies"));
+        }
+      }
+      const newestOf = new Map(latest.map((row) => [row.number, row]));
+      for (const row of decided) {
+        // A review queued again (`queued`) waits no more; a newer run for replies turned away,
+        // set above, still does.
+        if (!reviewWaitsOnCredentials(row)) continue;
+        // Every run after it decides nothing (`decidesCredentialsWait`): a push its trigger turned
+        // away (under `label_once`, say), a run for replies turned away, a superseded one. The
+        // PR still waits, on the newest one's head now.
+        const newest = newestOf.get(row.number);
+        const carried =
+          newest !== undefined && newest.runId !== row.runId && newest.headSha !== row.headSha;
+        waiting.set(row.number, {
+          ...rowOf(row, "review"),
+          ...(carried ? { carriedTo: newest.headSha } : {}),
+        });
+      }
+      return waiting;
+    },
+    async skippedHeads(repo, numbers) {
+      if (numbers.length === 0) return new Map();
+      // Each PR's newest run that decides its wait (`decidesCredentialsWait`), as above.
+      const rows = await db
+        .selectDistinctOn([reviewRuns.pullRequestId], {
+          number: pullRequests.number,
+          headSha: reviewRuns.headSha,
+          status: reviewRuns.status,
+          turnedAway: reviewRuns.turnedAway,
+        })
+        .from(reviewRuns)
+        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+        .where(
+          and(
+            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+            inArray(pullRequests.number, [...numbers]),
+            decidesCredentialsWait,
+          ),
+        )
+        .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+      const skipped = new Map<number, string>();
+      for (const row of rows) {
+        if (row.status === "turned_away" && row.turnedAway === "bot_or_fork") {
+          skipped.set(row.number, row.headSha);
+        }
+      }
+      return skipped;
+    },
+    async markOutOfReview(pullRequestId, outOfReview) {
+      await db.update(pullRequests).set({ outOfReview }).where(eq(pullRequests.id, pullRequestId));
+    },
+    async credentialsRequeued(runId) {
+      await db
+        .update(reviewRuns)
+        .set({ credentialsRequeuedAt: now() })
+        .where(eq(reviewRuns.id, runId));
     },
     async checksWaits(repo) {
       const rows = await db

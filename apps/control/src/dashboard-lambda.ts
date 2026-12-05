@@ -10,12 +10,14 @@ import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import { githubDashboard } from "./dashboard-github.js";
 import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./dashboard-http.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
+import { drizzleWaitingStore } from "./dashboard-waiting.js";
 import {
   drizzleContributorStore,
   providerViews,
   type PersonalProviderView,
 } from "./dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
+import { bootstrapRefusalOf } from "./bootstrap-start.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { readBudgets } from "./spend.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
@@ -144,7 +146,12 @@ function dashboardDeps(): Promise<DashboardDeps> {
     return {
       store: drizzleDashboardStore(db, { live: !env.shadow }),
       learnings: drizzleLearningStore(db),
-      bootstraps: { store: drizzleBootstrapStore(db), maxPrs: BOOTSTRAP_DEFAULTS.maxPrs },
+      bootstraps: {
+        store: drizzleBootstrapStore(db),
+        maxPrs: BOOTSTRAP_DEFAULTS.maxPrs,
+        ...bootstrapRefusalOf(process.env),
+      },
+      waiting: drizzleWaitingStore(db),
       // People's own Claude tokens (NIC-1231): this role may write and describe
       // `lgtmoose/person/*`, never read one; whose is decided from the session.
       contributors: {

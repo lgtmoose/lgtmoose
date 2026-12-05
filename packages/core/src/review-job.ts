@@ -78,6 +78,28 @@ export interface ReviewJob {
    * is queued for replies waiting for the reply judge, and doesn't run on a paused PR.
    */
   requested?: ReviewRequest;
+  /**
+   * Queued by the reconciler for a run the access gate turned away (`credentials_required`)
+   * once the author stored a credential. That run had already passed its trigger, so this one
+   * isn't gated again by `review.trigger`, `on_push` or `auto_pause_after`. It carries that run's
+   * `requested` (`review` or `full_review`) and, for a label, its kind, so it behaves as the
+   * original job: without them it's not a requested review, and doesn't lift the PR's caps or
+   * restart the automatic-review count.
+   */
+  credentialsAdded?: true;
+  /**
+   * Queued by the reconciler for a run the access gate turned away under `review.trigger: label`
+   * whose label has since come off: its trigger gate always turns it away as waiting for the
+   * label, whatever the labels are by then, so its check run says so in place of the one asking
+   * for credentials. A label added again starts a review of its own, gated as any.
+   */
+  labelGone?: true;
+  /**
+   * Set by the dispatcher on a `labelGone` job it starts on a paused PR (`@lgtmoose pause`): if
+   * the repo's trigger has since changed, so the job is gated as the push it stands for, the
+   * pause still holds. The prepare step reads the pause again and sets or clears it to match.
+   */
+  pausedPr?: true;
   /** ISO 8601 time the gateway received the delivery. */
   receivedAt: string;
   /**

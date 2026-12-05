@@ -695,12 +695,12 @@
       "additionalProperties": false
     },
     "access": {
-      "description": "Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/credentials.md.",
+      "description": "Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/access.md.",
       "type": "object",
       "properties": {
         "whenMissing": {
           "default": "block",
-          "description": "An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers. Takes effect with the access gate.",
+          "description": "An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers.",
           "type": "string",
           "enum": [
             "block",
@@ -709,7 +709,7 @@
         },
         "whenLimited": {
           "default": "next-personal",
-          "description": "An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot. wait: wait on the same one. shared: move to the shared providers.",
+          "description": "An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot (a little over an hour), then leave the batch unreviewed. wait: the same, on one only (roles.reviewer's when they stored it, else their first). shared: move to the shared providers.",
           "type": "string",
           "enum": [
             "next-personal",
@@ -719,7 +719,7 @@
         },
         "bots": {
           "default": "skip",
-          "description": "PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers. Takes effect with the access gate.",
+          "description": "PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers.",
           "type": "string",
           "enum": [
             "skip",

@@ -21,12 +21,15 @@ import {
   type Repo,
 } from "@lgtmoose/git";
 import {
+  AUTHOR_CREDENTIALS_ERROR,
   finishReview,
   headKeys,
   otherReviewerFindings,
   paidByPerson,
   readAttempts,
   runKeys,
+  waitedOnAuthor,
+  wantsFallback,
   type BatchAttempt,
   type BatchOutcome,
   type EarlierFinding,
@@ -44,10 +47,16 @@ import {
 } from "@lgtmoose/poster";
 import { syncStatusLabel } from "@lgtmoose/summary";
 import { z } from "zod";
+import {
+  UNCHECKED_CREDENTIALS_NOTICE,
+  WAITING_ON_AUTHOR_TITLE,
+  noteCredentialsAdded,
+} from "./access-gate.js";
 import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
 import {
   SPEND_CAP_TITLE,
+  authorOnlyBatches,
   batchUsage,
   runCost,
   spendAlerts,
@@ -1024,7 +1033,7 @@ function batchRoles(manifest: RunManifest): Map<number, string> {
 
 /**
  * Puts a PR author's own token in a cooldown (`person:<id>` in `provider_cooldowns`) when one of
- * the run's batches fell back from it for a limit or refusal, so the author's next runs start on
+ * the run's batches hit a limit or a refusal on it (fell back, or failed there), so the author's next runs start on
  * the provider chain until it's over (NIC-1230). Logged, never thrown.
  */
 export async function coolDownPeople(
@@ -1038,7 +1047,8 @@ export async function coolDownPeople(
   for (const attempt of attempts) {
     if (
       attempt.credential.kind !== "person" ||
-      attempt.outcome !== "fell_back" ||
+      // By its reason, whatever its outcome: a refused token in a batch that then failed is
+      // recorded failed, and still sits out.
       !isCooldownReason(attempt.reason)
     ) {
       continue;
@@ -1086,17 +1096,29 @@ async function attemptedBatches(
 ): Promise<AttemptedBatch[]> {
   try {
     const roles = batchRoles(manifest);
+    const authorOnly = authorOnlyBatches(manifest);
     const batches: AttemptedBatch[] = [];
     for (const batch of dispatchedBatches(manifest)) {
       const { index } = batch;
-      const attempts = await readAttempts(
-        (key) => deps.store.getText(key),
+      const getText = (key: string) => deps.store.getText(key);
+      const read = await readAttempts(
+        getText,
         runId,
         index,
         // As the run recorded them; an older manifest has none, so the current config's.
         manifest.firstShared ?? deps.firstShared,
       );
-      if (attempts.length === 0) continue;
+      if (read.length === 0) continue;
+      // Not when it reviewed (its reviewing attempt's record lost, say). Output that isn't a
+      // review doesn't count: a credential refused for auth, or a timeout, wrote some as it failed.
+      const attempts = authorOnly.has(index)
+        ? await endedFailed(
+            read,
+            async () =>
+              !(await waitedOnAuthor(getText, runId, index)) &&
+              wantsFallback(await getText(runKeys(runId).batchOutput(index))).reason !== "reviewed",
+          )
+        : read;
       const usage = await batchUsage(deps.store, runId, batch, deps.spend?.budgets);
       batches.push({
         index,
@@ -1116,11 +1138,72 @@ async function attemptedBatches(
 }
 
 /**
- * The batches a PR author's own plan paid for (`paidByPerson`): reviewed on their token, or
- * failed there with nothing after. Not the deployment's spend.
+ * An author-only batch's attempts as it ended. One whose last attempt that ran fell back, and that
+ * has no review in its output, either ended waiting on its author (a limit, with its record:
+ * `waitedOnAuthor`) or failed
+ * (`PersonalFailed`: another of theirs fell back for something else, and the later one the broker
+ * judged would follow it couldn't run). That attempt is then recorded failed, as the batch ended.
+ * A trailing `busy` record (`skipPerson`) never ran, so it's left as it is.
  */
-export function paidByPeople(batches: readonly AttemptedBatch[]): Set<number> {
-  return new Set(batches.flatMap((batch) => (paidByPerson(batch.attempts) ? [batch.index] : [])));
+async function endedFailed(
+  attempts: BatchAttempt[],
+  failed: () => Promise<boolean>,
+): Promise<BatchAttempt[]> {
+  const at = attempts.findLastIndex((attempt) => attempt.reason !== "busy");
+  const last = attempts[at];
+  if (last?.outcome !== "fell_back" || last.credential.kind !== "person") return attempts;
+  if (!(await failed())) return attempts;
+  return attempts.map((attempt, n) => (n === at ? { ...attempt, outcome: "failed" } : attempt));
+}
+
+/**
+ * The batches a PR author's own plan paid for (`paidByPerson`): reviewed or failed on their
+ * token, or, for a batch kept off the shared providers (`authorOnly`, from `authorOnlyBatches`),
+ * limited there too. Not the deployment's spend.
+ */
+export function paidByPeople(
+  batches: readonly AttemptedBatch[],
+  authorOnly: ReadonlySet<number> = new Set(),
+): Set<number> {
+  return new Set(
+    batches.flatMap((batch) =>
+      paidByPerson(batch.attempts, authorOnly.has(batch.index)) ? [batch.index] : [],
+    ),
+  );
+}
+
+/**
+ * The attempts of the earlier runs' review batches this run resumed (`RunManifest.resumedFrom`),
+ * for the credentials notice: read only when the PR has one. One that can't be read counts as
+ * none: the notice is only edited, never needed.
+ */
+export async function resumedAttempts(
+  deps: ControlDeps,
+  runId: string,
+  manifest: Pick<RunManifest, "credentialsNotice" | "resumedFrom">,
+): Promise<BatchAttempt[]> {
+  if (manifest.credentialsNotice === undefined) return [];
+  const read = await Promise.all(
+    (manifest.resumedFrom ?? []).map(async (from) => {
+      try {
+        return await readAttempts(
+          (key) => deps.store.getText(key),
+          from.runId,
+          from.index,
+          // That run's own, as its post step would read them.
+          from.firstShared ?? deps.firstShared,
+        );
+      } catch (error) {
+        deps.log("resumed batch attempts not read", {
+          runId,
+          from,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return [];
+      }
+    }),
+  );
+  return read.flat();
 }
 
 /**
@@ -1179,13 +1262,39 @@ export async function settleSpend(
   manifest: RunManifest,
   repo: string,
 ): Promise<void> {
+  await settleRun(deps, runId, manifest, repo);
+}
+
+/** `settleSpend`, returning which credential each batch ran on, for the post step. */
+async function settleRun(
+  deps: ControlDeps,
+  runId: string,
+  manifest: RunManifest,
+  repo: string,
+): Promise<AttemptedBatch[]> {
   // Which credential each batch ran on (NIC-1230): recorded whatever the spend ledger does.
   const attempted = await attemptedBatches(deps, runId, manifest);
   await recordCredentialUse(deps, runId, attempted);
+  await settleAttempted(deps, runId, manifest, repo, attempted);
+  return attempted;
+}
+
+async function settleAttempted(
+  deps: ControlDeps,
+  runId: string,
+  manifest: RunManifest,
+  repo: string,
+  attempted: readonly AttemptedBatch[],
+): Promise<void> {
   const { spend } = deps;
   if (spend === undefined) return;
   try {
-    const personal = paidByPeople(attempted);
+    const authorOnly = authorOnlyBatches(manifest);
+    const personal = paidByPeople(attempted, authorOnly);
+    // An author-only batch that recorded no attempt (past the plan, or nothing stored) isn't in
+    // `attempted`: no shared provider could have run it either (`paidByPerson`).
+    const recorded = new Set(attempted.map((batch) => batch.index));
+    for (const index of authorOnly) if (!recorded.has(index)) personal.add(index);
     const dispatched = dispatchedBatches(manifest).filter((batch) => !personal.has(batch.index));
     if (personal.size > 0) {
       deps.log("spend leaves out batches on a PR author's own token", {
@@ -1772,6 +1881,29 @@ export async function post(
     )
   ).filter((outcome): outcome is BatchOutcome => outcome !== undefined);
   let outcomes = readOutcomes;
+  // The batches, verifier runs included, that ended on their author's credentials as the
+  // workflow recorded (`recordWaitedOnAuthor`): only these say they wait on the author.
+  const waited = async (indexes: readonly number[]) =>
+    (
+      await Promise.all(
+        indexes.map(async (index) =>
+          (await waitedOnAuthor((key) => deps.store.getText(key), runId, index)) ? [index] : [],
+        ),
+      )
+    ).flat();
+  // Only the review's own batches: a judge, explain, ticket or recheck batch that waited reviews
+  // no code, so it neither makes the review wait nor says the lookup failed.
+  const reviewIndexes = new Set(prepared.jobs.map((job) => job.index));
+  const waitedBatches =
+    manifest.authorOnly === undefined
+      ? []
+      : await waited(manifest.authorOnly.batches.filter((index) => reviewIndexes.has(index)));
+  // The lookup of the author's credentials failed (`authorOnly.unchecked`): a review that waits
+  // on them says so, since they may have stored none.
+  const uncheckedNotice =
+    manifest.authorOnly?.unchecked === true && waitedBatches.length > 0
+      ? UNCHECKED_CREDENTIALS_NOTICE
+      : undefined;
   let verifiedCarried = prepared.carried;
   let verificationNotice: string | undefined;
   if (manifest.verification !== undefined) {
@@ -1782,7 +1914,17 @@ export async function post(
         ),
       ),
     );
-    const applied = applyVerification(outcomes, prepared.carried, manifest.verification, verdicts);
+    const applied = applyVerification(
+      outcomes,
+      prepared.carried,
+      manifest.verification,
+      verdicts,
+      new Set(
+        manifest.authorOnly?.person === undefined
+          ? []
+          : await waited(manifest.verification.runs.map((run) => run.index)),
+      ),
+    );
     if (applied === undefined) {
       deps.log("verifier not applied: findings moved", { runId });
     } else {
@@ -2034,12 +2176,18 @@ export async function post(
           : {
               spendCap: { batches: manifest.spendCap.batches, reason: manifest.spendCap.reason },
             }),
-        ...(manifest.notices === undefined && verificationNotice === undefined
+        // Batches recorded as having run out of their author's credentials; any other batch
+        // with no output keeps its own error.
+        ...(waitedBatches.length === 0 ? {} : { waitedOnAuthor: { batches: waitedBatches } }),
+        ...(manifest.notices === undefined &&
+        verificationNotice === undefined &&
+        uncheckedNotice === undefined
           ? {}
           : {
               notices: [
                 ...(manifest.notices ?? []),
                 ...(verificationNotice === undefined ? [] : [verificationNotice]),
+                ...(uncheckedNotice === undefined ? [] : [uncheckedNotice]),
               ],
             }),
         ...(shadowRetired.length > 0 ? { shadowRetired } : {}),
@@ -2270,7 +2418,7 @@ export async function post(
   }
 
   // What the run's batches cost, settled in the spend ledger whether it posts or not: they ran.
-  await settleSpend(deps, runId, manifest, `${target.owner}/${target.repo}`);
+  const attempted = await settleRun(deps, runId, manifest, `${target.owner}/${target.repo}`);
 
   // Why the run no longer counts, if it doesn't. Marked superseded here, since the dispatcher
   // may never stop this execution (it may not have seen the event that made it stale).
@@ -2467,13 +2615,26 @@ export async function post(
     else progress.checkRunAnnotations = checkRunAnnotations;
     await save();
   };
+  // A review whose unreviewed batches all ran out of their author's own credentials says so
+  // (`authorOnly`); one with any other failure doesn't, since a push alone may not fix it.
+  const checkTitle = () => {
+    if (manifest.spendCap !== undefined) return SPEND_CAP_TITLE;
+    const unreviewed = report.batches.filter((batch) => batch.error !== undefined);
+    if (
+      unreviewed.length > 0 &&
+      unreviewed.every((batch) => batch.error === AUTHOR_CREDENTIALS_ERROR)
+    ) {
+      return WAITING_ON_AUTHOR_TITLE;
+    }
+    return CHECK_TITLE[decision.event];
+  };
   const writeCheckRun = async () => {
     if (decision.conclusion === undefined || progress.checkRun) return;
     await saveIntent();
     await poster.completeCheckRun(pull, {
       headSha: pr.headSha,
       conclusion: decision.conclusion,
-      title: manifest.spendCap === undefined ? CHECK_TITLE[decision.event] : SPEND_CAP_TITLE,
+      title: checkTitle(),
       summary: report.summary,
       annotations,
       // A retry finds the run an earlier attempt created, instead of adding another.
@@ -2921,6 +3082,13 @@ export async function post(
 
   await record();
   await releaseLogged(headClaim, head.etag);
+  // A PR turned away for its author's credentials, now reviewed on them: its notice says so.
+  // Only once the review is posted (not for a conversation-only or superseded run), and only
+  // for the code review's own batches, those it resumed from earlier runs included.
+  await noteCredentialsAdded(deps, runId, manifest, [
+    ...attempted.filter((batch) => batch.role === "reviewer").flatMap((batch) => batch.attempts),
+    ...(await resumedAttempts(deps, runId, manifest)),
+  ]);
   deps.log("posted", {
     runId,
     event: decision.event,

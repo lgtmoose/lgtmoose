@@ -791,25 +791,25 @@ export const deployConfigSchema = z
           .enum(["block", "notify"])
           .default("block")
           .describe(
-            "An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers. Takes effect with the access gate.",
+            "An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers.",
           ),
         whenLimited: z
           .enum(["next-personal", "wait", "shared"])
           .default("next-personal")
           .describe(
-            "An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot. wait: wait on the same one. shared: move to the shared providers.",
+            "An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot (a little over an hour), then leave the batch unreviewed. wait: the same, on one only (roles.reviewer's when they stored it, else their first). shared: move to the shared providers.",
           ),
         bots: z
           .enum(["skip", "shared"])
           .default("skip")
           .describe(
-            "PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers. Takes effect with the access gate.",
+            "PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers.",
           ),
       })
       .strict()
       .optional()
       .describe(
-        "Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/credentials.md.",
+        "Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/access.md.",
       ),
     dashboard: z
       .boolean()
@@ -858,14 +858,9 @@ export const deployConfigSchema = z
           'personalCredentials is replaced by providers with credentials: "personal": remove it',
       });
     }
-    if (!PERSONAL_ONLY_ALLOWED && personal.length > 0 && shared.length === 0) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["providers"],
-        message:
-          'personal providers need at least one shared provider (credentials: "shared") until the access gate ships: without one, PRs from bots, forks and people with nothing stored fail every batch',
-      });
-    }
+    // Only personal providers is allowed: the access gate turns away a bot's, a fork's or a PR
+    // whose author has nothing stored, and a batch that waits on its author never uses the shared
+    // providers. Only the access values that send a PR to the shared providers need one.
     if (config.access !== undefined && personal.length > 0 && shared.length === 0) {
       const access = config.access;
       for (const [key, value] of [
@@ -891,14 +886,6 @@ export const deployConfigSchema = z
       }
     }
   });
-
-/**
- * Whether a config may list only personal providers. Not yet: until the access gate decides what
- * a PR with no usable credential of its author's gets, a bot's, a fork's or one from someone with
- * nothing stored would fail every batch, with no shared provider to run on. The workflow and the
- * compose runner already run a config without a shared chain; this is the one check to lift.
- */
-export const PERSONAL_ONLY_ALLOWED: boolean = false;
 
 /** What a person writes in lgtmoose.config.ts. Optional keys get defaults. */
 export type DeployConfigInput = z.input<typeof deployConfigSchema>;
@@ -962,6 +949,18 @@ export function sharedProviders(config: Pick<DeployConfig, "providers">): Provid
 }
 
 /**
+ * Why a deployment can't learn from review history, or undefined when it can. A bootstrap's
+ * batches read merged PRs by anyone, so they carry no PR author's credentials: they run on the
+ * shared providers, and a deployment with only personal providers has none. Its personal
+ * providers alone (`credentials: "personal"`) say so: the deprecated `personalCredentials` always
+ * sits beside shared ones.
+ */
+export function bootstrapRefusal(config: Pick<DeployConfig, "providers">): string | undefined {
+  if (config.providers.length === 0 || sharedProviders(config).length > 0) return undefined;
+  return 'Learning from review history runs on the shared providers, and this deployment has only personal ones: add a provider with credentials: "shared" to lgtmoose.config.ts to use it.';
+}
+
+/**
  * Providers each PR author brings their own credential for (`credentials: "personal"`), in config
  * order. The deprecated `personalCredentials: { claude: true }` is one personal Claude provider
  * (`LEGACY_PERSONAL_PROVIDER_ID`, `claude-code`, `oauth-token`), with its concurrency and models.
@@ -1018,8 +1017,8 @@ export type PullAuthor =
 
 /**
  * What a PR's batches run on (`chainFor`).
- * - `review`: `personal` first (the author's stored personal providers, in config order), then
- *   `shared`. `notice`: also post the add-a-credential notice (`whenMissing: "notify"`).
+ * - `review`: `personal` first (the author's stored personal providers, in config order; under
+ *   `whenLimited: "wait"` only one, the reviewer's when they stored it), then `shared`. `notice`: also post the add-a-credential notice (`whenMissing: "notify"`).
  *   `waitWhenLimited`: when every personal credential is limited, wait for a slot rather than
  *   move on (shared is then empty).
  * - `missing`: no review; post the check run and the notice (`whenMissing: "block"`).
@@ -1041,7 +1040,8 @@ export type ChainDecision =
  * provider, everything runs on the shared providers, as before personal credentials existed.
  */
 export function chainFor(
-  config: Pick<DeployConfig, "providers" | "personalCredentials" | "access">,
+  config: Pick<DeployConfig, "providers" | "personalCredentials" | "access"> &
+    Partial<Pick<DeployConfig, "roles">>,
   author: PullAuthor,
 ): ChainDecision {
   const shared = sharedProviders(config);
@@ -1066,9 +1066,11 @@ export function chainFor(
     case "shared":
       return { kind: "review", personal: mine, shared, notice: false, waitWhenLimited: false };
     case "wait":
+      // The one provider a limit waits on: the reviewer's (`roles.reviewer`) when the author
+      // stored it, else their first in config order, as `personalChainForRole` orders them.
       return {
         kind: "review",
-        personal: mine.slice(0, 1),
+        personal: personalChainForRole({ roles: config.roles ?? {} }, mine, "reviewer").slice(0, 1),
         shared: [],
         notice: false,
         waitWhenLimited: true,
@@ -1081,7 +1083,7 @@ export function chainFor(
 /**
  * The provider each role uses, among the shared providers. Roles without an assignment, or
  * assigned a personal provider, use the first shared provider. Throws with no shared provider:
- * a deployment with only personal providers (refused until `PERSONAL_ONLY_ALLOWED`) runs each
+ * a deployment with only personal providers runs each
  * PR on `chainFor`'s personal chain.
  */
 export function resolveRoles(config: DeployConfig): Record<Role, ProviderConfig> {

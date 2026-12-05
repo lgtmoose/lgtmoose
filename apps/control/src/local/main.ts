@@ -14,12 +14,15 @@ import {
   STALE_RESERVATION_MS,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER, runMigrations } from "@lgtmoose/db/migrate";
+import { reconcileCredentials } from "../access-gate.js";
+import { composeAuthorCredentials } from "../author-credentials.js";
 import { drizzleLearningStore, retireUnusedLearnings } from "@lgtmoose/learnings";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
 import { controlDepsFor } from "../aws.js";
+import { bootstrapRefusalFor } from "../bootstrap-start.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleConversationStore, githubConversation } from "../conversation-aws.js";
 import { conversationBatch } from "../conversation-lambda.js";
@@ -137,22 +140,29 @@ async function main(): Promise<void> {
     secret,
   });
   const tickets = ticketSourceFor(settings.tickets, secret);
-  const control = controlDepsFor({
-    app,
-    db,
-    store,
-    // Prepare and post report back to Step Functions only on AWS.
-    tokens: { succeed: async () => undefined, fail: async () => undefined },
-    shadow: config.shadow,
-    embedder,
-    ...(tickets === undefined ? {} : { tickets }),
-    maxPendingLearnings: config.learnings.maxPendingPerAuthor,
-    bootstrapMaxCostUsd: config.learnings.bootstrapMaxCostUsd,
-    repeatThreshold: config.learnings.repeatThreshold,
-    budgets: config.budgets,
-    commandAliases: config.commandAliases,
-    firstShared: firstSharedFor(config),
-  });
+  // People's own tokens (NIC-1230) in a subdirectory of their own, which the dashboard shares for
+  // its token form (NIC-1231): `<secrets dir>/person` unless set.
+  const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
+  const control = {
+    ...controlDepsFor({
+      app,
+      db,
+      store,
+      // Prepare and post report back to Step Functions only on AWS.
+      tokens: { succeed: async () => undefined, fail: async () => undefined },
+      shadow: config.shadow,
+      embedder,
+      ...(tickets === undefined ? {} : { tickets }),
+      maxPendingLearnings: config.learnings.maxPendingPerAuthor,
+      bootstrapMaxCostUsd: config.learnings.bootstrapMaxCostUsd,
+      repeatThreshold: config.learnings.repeatThreshold,
+      budgets: config.budgets,
+      commandAliases: config.commandAliases,
+      firstShared: firstSharedFor(config),
+    }),
+    // The access gate: whether a person's secret file is there, never its value.
+    authorCredentials: composeAuthorCredentials(personDir),
+  };
 
   const docker = new Docker(
     socketTransport(process.env.DOCKER_SOCKET?.trim() || "/var/run/docker.sock"),
@@ -169,9 +179,6 @@ async function main(): Promise<void> {
   // Sandboxes runners that have stopped left behind; never a live runner's.
   await removeStrandedSandboxes(docker, owner, await runners.live(staleMs));
 
-  // People's own tokens (NIC-1230) in a subdirectory of their own, which the dashboard shares for
-  // its token form (NIC-1231): `<secrets dir>/person` unless set.
-  const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
   const secrets = fileCredentialSecrets(secretsDir, { personDir });
   const personal = personalProvidersOf(config);
   const runBatch = dockerBatchRunner({
@@ -191,7 +198,13 @@ async function main(): Promise<void> {
     // PR authors' own tokens (NIC-1230), from the secrets directory, as on AWS.
     ...(personal === undefined
       ? {}
-      : { personal: { providers: settings.personalProviders, leaseWaitMs: 5 * 60_000 } }),
+      : {
+          personal: {
+            providers: settings.personalProviders,
+            verifierProviders: settings.personalVerifierProviders,
+            leaseWaitMs: 5 * 60_000,
+          },
+        }),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     log,
     broker: {
@@ -291,6 +304,7 @@ async function main(): Promise<void> {
   };
 
   // The scheduled Lambdas.
+  const credentialsAgain = reconcileCredentials(config, composeAuthorCredentials(personDir));
   const reconcileDeps = {
     github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
     store: drizzleReconcileStore(db),
@@ -304,6 +318,8 @@ async function main(): Promise<void> {
     shadow: config.shadow,
     lookbackMs: config.reconcileLookbackHours * 3_600_000,
     log,
+    // The access gate: PRs turned away for credentials, queued again once they're stored.
+    ...(credentialsAgain === undefined ? {} : { credentials: credentialsAgain }),
     // Bootstraps from review history (NIC-1080), asked for on the dashboard, run as executions
     // of the runner's workflow like reviews.
     bootstraps: {
@@ -313,6 +329,8 @@ async function main(): Promise<void> {
         return executions.arnOf(name);
       },
       maxCostUsd: config.learnings.bootstrapMaxCostUsd,
+      // Only personal providers: nothing to run a bootstrap's batches on.
+      ...bootstrapRefusalFor(config),
     },
   };
   const reconcileOnce = async () => {

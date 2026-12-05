@@ -17,6 +17,8 @@ export { ConfigError, type ConfigIssue } from "./errors.js";
 export {
   PERSONAL_PROVIDERS_ENV,
   chainConfigEnv,
+  mineAuthMethod,
+  mineCommand,
   personChainCooldownKey,
   personalChainOf,
   personalConcurrency,
@@ -48,7 +50,6 @@ export {
 export {
   CREDENTIAL_SCOPES,
   LEGACY_PERSONAL_PROVIDER_ID,
-  PERSONAL_ONLY_ALLOWED,
   MAX_PERSONAL_CONCURRENCY,
   SHARED_ONLY_AUTH,
   accessPolicy,
@@ -56,6 +57,7 @@ export {
   personalChainForRole,
   personalProviders,
   sharedProviders,
+  bootstrapRefusal,
   type AccessPolicy,
   type ChainDecision,
   type CredentialScope,

@@ -22,7 +22,8 @@ export const DEFAULT_COOLDOWN_MS: Readonly<Record<CooldownReason, number>> = {
 /**
  * When every personal credential a PR author has is limited and the batch waits for them
  * (`access.whenLimited` of `next-personal` or `wait`): how long it waits between rounds, and how
- * many rounds it tries, the last one included, before the shared providers. Sized so the wait
+ * many rounds it tries, the last one included, before the batch ends unreviewed (its author's
+ * credentials or nothing). Sized so the wait
  * outlasts the longest default cooldown for a limit (a used-up plan's hour), with a round to spare:
  * a credential the broker still reads as limited gets at least one try once its cooldown ends.
  * The state machine and the docker compose runner both use these.
@@ -83,21 +84,26 @@ export function personWaitEvents(providers: number, rounds = PERSON_LIMITED_ROUN
 
 /**
  * Of a run's `batches` with a personal chain of `providers`, how many keep it (`personal`) and
- * how many of those may wait when limited (`waiting`), so their events stay within
- * `PERSON_EVENT_BUDGET`. Every batch that can gets a personal chain first; what's left of the
- * budget lets some of them wait. The rest use the shared providers alone. Prepare decides, so
- * AWS and docker compose agree.
+ * how many of those may wait when limited (`waiting`), so their events stay within `budget`
+ * (`PERSON_EVENT_BUDGET` unless given). Every batch that can gets a personal chain first; what's left of the
+ * budget lets some of them wait. The rest use the shared providers alone, or, when the access
+ * policy keeps them off those, end waiting on the author (`capPersonalBatches`). `events` is the most
+ * the plan's chains make. A run's review and verifier batches share one budget: prepare plans the
+ * review batches out of `PERSON_EVENT_BUDGET` and the verifier's out of what's left. Prepare
+ * decides, so AWS and docker compose agree.
  */
 export function personalBatchPlan(
   providers: number,
   batches: number,
-): { personal: number; waiting: number } {
-  if (providers <= 0 || batches <= 0) return { personal: 0, waiting: 0 };
+  budget: number = PERSON_EVENT_BUDGET,
+): { personal: number; waiting: number; events: number } {
+  if (providers <= 0 || batches <= 0 || budget <= 0) return { personal: 0, waiting: 0, events: 0 };
   const chain = personChainEvents(providers);
-  const personal = Math.min(batches, Math.floor(PERSON_EVENT_BUDGET / chain));
-  const left = PERSON_EVENT_BUDGET - personal * chain;
-  const waiting = Math.min(personal, Math.floor(left / (personWaitEvents(providers) - chain)));
-  return { personal, waiting };
+  const extra = personWaitEvents(providers) - chain;
+  const personal = Math.min(batches, Math.floor(budget / chain));
+  const left = budget - personal * chain;
+  const waiting = Math.min(personal, Math.floor(left / extra));
+  return { personal, waiting, events: personal * chain + waiting * extra };
 }
 
 /** Whether a failure kind is one a credential cools down for. */

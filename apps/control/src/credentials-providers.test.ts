@@ -1560,9 +1560,14 @@ describe("a person's credential per personal provider", () => {
   it("judges a fallback by what follows the attempt", () => {
     const person = { providers: ["a", "b"], waitWhenLimited: true };
     const follow = { shared: false, later: ["b"], person, round: 0, rounds: 3 };
-    // Left out, or a shared chain: something follows.
+    // Left out, or a shared chain for a batch that doesn't wait on its author: something follows.
     expect(followsAttempt(undefined, "no output")).toBe(true);
-    expect(followsAttempt({ ...follow, later: [], shared: true }, "no output")).toBe(true);
+    const loose = { providers: ["a", "b"] };
+    expect(followsAttempt({ ...follow, later: [], shared: true, person: loose }, "no output")).toBe(
+      true,
+    );
+    // A batch that waits on its author never goes to the shared chain: it doesn't follow.
+    expect(followsAttempt({ ...follow, later: [], shared: true }, "no output")).toBe(false);
     // A later personal provider the batch lists, unless it stays on its first.
     expect(followsAttempt(follow, "no output")).toBe(true);
     expect(followsAttempt({ ...follow, later: ["c"] }, "no output")).toBe(false);
@@ -1575,21 +1580,24 @@ describe("a person's credential per personal provider", () => {
     // A limit the batch waits on, with a round left.
     const last = { ...follow, later: [] };
     expect(followsAttempt(last, "plan_limit")).toBe(true);
-    expect(followsAttempt({ ...last, round: 2 }, "plan_limit")).toBe(false);
+    // Past the last round, the batch ends waiting on its author: a limit, not a failure.
+    expect(followsAttempt({ ...last, round: 2 }, "plan_limit")).toBe(true);
+    expect(followsAttempt({ ...last, round: 2, shared: true }, "rate_limit")).toBe(true);
     expect(followsAttempt({ ...last, person: { providers: ["a"] } }, "rate_limit")).toBe(false);
     expect(followsAttempt(last, "auth")).toBe(false);
-    // No round follows when one used earlier in it fell back for something else, or the run
-    // already waited them out.
+    // Nothing follows when one used earlier in the round fell back for something else: the
+    // batch ends failed, so this attempt failed too, as its record says.
     expect(followsAttempt({ ...last, fellBack: true }, "plan_limit")).toBe(false);
+    expect(followsAttempt({ ...last, round: 2, fellBack: true }, "plan_limit")).toBe(false);
     expect(followsAttempt({ ...last, fellBack: false }, "plan_limit")).toBe(true);
-    expect(followsAttempt(last, "plan_limit", true)).toBe(false);
-    expect(followsAttempt({ ...follow, shared: true }, "plan_limit", true)).toBe(true);
+    // A later personal provider still follows it.
+    expect(followsAttempt({ ...follow, fellBack: true }, "plan_limit")).toBe(true);
   });
 
-  it("records a limit as failed once the run waited the credentials out", async () => {
+  it("records a limit as a fallback once the run waited the credentials out, and as failed after another fell back", async () => {
     const name = SECRET_NAMES.personProvider(USER, "grok");
     const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
-    const release = async (index: number) => {
+    const release = async (index: number, fellBack: boolean) => {
       const lease = await acquire(s.deps, "grok", index, 2);
       if ("none" in lease) throw new Error("no lease");
       return releasePersonLease(
@@ -1608,19 +1616,21 @@ describe("a person's credential per personal provider", () => {
             person: { providers: ["grok"], waitWhenLimited: true },
             round: 0,
             rounds: 14,
-            fellBack: false,
+            fellBack,
           },
         },
         JSON.stringify({ version: 1, index, error: "rate_limit: slow down", transcriptKeys: [] }),
       );
     };
-    // Another round follows: a fallback.
-    expect(await release(0)).toMatchObject({ fallback: true, reason: "rate_limit" });
+    expect(await release(0, false)).toMatchObject({ fallback: true, reason: "rate_limit" });
     s.objects.delete(personCooldownObject(USER, "grok"));
-    // Once another batch spent the run's wait, none does.
+    // The run spent its wait: the batch ends waiting on its author, a limit, not a failure.
     s.objects.set(personWaitedOutKey(USER, "grok", RUN), { text: "{}", etag: '"w"' });
-    expect(await release(1)).toMatchObject({ fallback: false, reason: "rate_limit" });
-    expect(parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(1, 2))?.text)).toMatchObject({
+    expect(await release(1, false)).toMatchObject({ fallback: true, reason: "rate_limit" });
+    s.objects.delete(personCooldownObject(USER, "grok"));
+    // Another of theirs fell back for something else earlier in the round: it ends failed.
+    expect(await release(2, true)).toMatchObject({ fallback: false, reason: "rate_limit" });
+    expect(parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(2, 2))?.text)).toMatchObject({
       outcome: "failed",
     });
   });
@@ -1655,8 +1665,60 @@ describe("a person's credential per personal provider", () => {
       outcome: "failed",
       reason: "plan_limit",
     });
+    expect(released.failed).toBe(true);
     // Cooling down: the next batch finds it limited.
     expect(await acquire(s.deps, "grok", 1, 2)).toMatchObject({ limited: true });
+  });
+
+  it("marks only an attempt that wanted a fallback as failed, never one that has none", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const release = async (index: number, output: string, shared: boolean) => {
+      const lease = await acquire(s.deps, "grok", index, 2);
+      if ("none" in lease) throw new Error("no lease");
+      return releasePersonLease(
+        s.deps,
+        {
+          action: "release-person",
+          userId: USER,
+          providerId: "grok",
+          position: 2,
+          runId: RUN,
+          index,
+          lease: { slot: lease.slot, holder: lease.holder },
+          follow: { shared, later: [], person: { providers: ["grok"] }, round: 0, rounds: 14 },
+        },
+        output,
+      );
+    };
+    const noFallback = JSON.stringify({
+      version: 1,
+      index: 0,
+      error: "model refused the prompt",
+      transcriptKeys: [],
+    });
+    // A failure with no fallback is done, whatever could follow: the batch ends there, as on AWS.
+    for (const [index, shared] of [
+      [0, true],
+      [1, false],
+    ] as const) {
+      const released = await release(index, noFallback, shared);
+      expect(released).toEqual({
+        fallback: false,
+        reason: "failed (no fallback for this failure)",
+        limited: false,
+      });
+      expect(parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(index, 2))?.text)).toMatchObject({
+        outcome: "failed",
+      });
+    }
+    // One that wanted a fallback with nothing after it failed there.
+    expect(await release(2, "not json", false)).toEqual({
+      fallback: false,
+      reason: "output isn't JSON",
+      limited: false,
+      failed: true,
+    });
   });
 
   it("flags a refresh dropped because the batch lost its lease, and only when there was one", async () => {

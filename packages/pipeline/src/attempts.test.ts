@@ -210,6 +210,17 @@ describe("batch attempts (NIC-1230)", () => {
     // A timeout on the author's token, with nothing after, was still their plan's run.
     expect(paidByPerson([person("failed")])).toBe(true);
     expect(paidByPerson([person("fell_back"), provider])).toBe(false);
+    // A trailing personal fell_back: a shared attempt may have run unrecorded, so it's the
+    // deployment's. Kept off the shared providers (the access gate, `authorOnly`), nothing
+    // shared ran after it, so it's the person's.
+    expect(paidByPerson([person("fell_back")])).toBe(false);
+    expect(paidByPerson([person("fell_back"), person("fell_back")])).toBe(false);
+    expect(paidByPerson([person("fell_back")], true)).toBe(true);
+    expect(paidByPerson([person("fell_back"), person("fell_back")], true)).toBe(true);
+    expect(paidByPerson([person("fell_back"), provider], true)).toBe(false);
+    expect(paidByPerson([provider], true)).toBe(false);
+    // Author-only with no attempt (past the plan, nothing stored, every slot busy): the person's.
+    expect(paidByPerson([], true)).toBe(true);
     expect(paidByPerson([provider])).toBe(false);
     expect(paidByPerson([])).toBe(false);
   });

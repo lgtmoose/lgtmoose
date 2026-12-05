@@ -456,6 +456,11 @@ async function review(
   if (!runsWhenPaused(job) && (await deps.store.paused(job.repo, job.prNumber))) {
     return { action: "paused" };
   }
+  // Started on a paused PR so its trigger gate can say the PR waits for its label, but marked:
+  // gated as a push (the trigger changed since), it must not review a paused PR.
+  if (job.labelGone === true && (await deps.store.paused(job.repo, job.prNumber))) {
+    job = { ...job, pausedPr: true };
+  }
   // A run for replies or an explain is a run of its own even when the head was reviewed, like
   // a full review: it judges the replies (or explains the findings) waiting, then posts.
   if (

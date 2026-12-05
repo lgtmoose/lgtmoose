@@ -98,9 +98,24 @@ export function outcomeLabel(decision: RunOutcome, shadow: boolean): string {
 
 /**
  * Why a run never reviewed because its gate said no (NIC-1221), with the status `turned_away`:
- * it waits for a trigger, its event doesn't start reviews, it waits for CI, or a spend cap.
+ * it waits for a trigger, its event doesn't start reviews, it waits for CI, a spend cap, its
+ * author hasn't stored a personal credential (the access gate), or it's a bot's or a fork's PR,
+ * which the access gate skips. `conversation_credentials` is a run that reviews no new code (it
+ * answers replies or `explain`) turned away by the access gate: nothing is posted for it, and
+ * whether its PR waits on credentials is read from the runs before it. So is
+ * `credentials_reviewed_head`: a `review` or `full review` command on a head that was reviewed,
+ * turned away by the gate with the comment only.
  */
-export const TURNED_AWAY_REASONS = ["trigger", "not_a_trigger", "checks", "spend_cap"] as const;
+export const TURNED_AWAY_REASONS = [
+  "trigger",
+  "not_a_trigger",
+  "checks",
+  "spend_cap",
+  "credentials_required",
+  "bot_or_fork",
+  "conversation_credentials",
+  "credentials_reviewed_head",
+] as const;
 export type TurnedAwayReason = (typeof TURNED_AWAY_REASONS)[number];
 
 const TURNED_AWAY_WORDS: Record<TurnedAwayReason, string> = {
@@ -108,6 +123,10 @@ const TURNED_AWAY_WORDS: Record<TurnedAwayReason, string> = {
   not_a_trigger: "not a review trigger",
   checks: "waiting for CI",
   spend_cap: "spend cap",
+  credentials_required: "waiting on credentials",
+  bot_or_fork: "a bot's or a fork's PR",
+  conversation_credentials: "no credentials to answer replies",
+  credentials_reviewed_head: "no credentials to review again",
 };
 
 const isTurnedAwayReason = (value: string | undefined): value is TurnedAwayReason =>

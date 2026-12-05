@@ -13,8 +13,11 @@ import {
   PERSONAL_PROVIDERS_ENV,
   readChainConfig,
 } from "@lgtmoose/config";
+import { reconcileCredentials } from "./access-gate.js";
+import { awsAuthorCredentials } from "./author-credentials.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import {
+  bootstrapRefusalOf,
   bootstrapRequestFileSchema,
   type BootstrapRequestFile,
   type BootstrapStarter,
@@ -131,6 +134,10 @@ function reconcileDeps(): Promise<LambdaDeps> {
     // An idle connection can drop while the container is frozen; the next query reconnects.
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     const db = drizzle({ client: pool });
+    const credentials = reconcileCredentials(
+      readChainConfig(process.env[PERSONAL_PROVIDERS_ENV]),
+      awsAuthorCredentials((command) => secrets.send(command)),
+    );
     const bucket = env.artifactBucket;
     const s3 = new S3Client({});
     const maxPending = readMaxPendingLearnings(process.env);
@@ -199,6 +206,7 @@ function reconcileDeps(): Promise<LambdaDeps> {
               ? {}
               : { incoming: () => takeBootstrapRequests(s3, bucket, log) }),
             maxCostUsd: readBootstrapMaxCost(process.env) ?? BOOTSTRAP_DEFAULTS.maxCostUsd,
+            ...bootstrapRefusalOf(process.env),
           };
     return {
       feedback,
@@ -225,6 +233,8 @@ function reconcileDeps(): Promise<LambdaDeps> {
       shadow: env.shadow,
       lookbackMs: env.lookbackHours * 3_600_000,
       log,
+      // The access gate: PRs turned away for credentials, queued again once they're stored.
+      ...(credentials === undefined ? {} : { credentials }),
     };
   })().catch((error: unknown) => {
     // Try again on the next invocation rather than keep a failed setup.

@@ -10,6 +10,8 @@ import {
   LEGACY_PERSONAL_PROVIDER_ID,
   claudeOauthTermsAdvice,
   isPlanCredential,
+  mineAuthMethod,
+  mineCommand,
   personalProviders,
   sharedProviders,
   modelFor,
@@ -828,15 +830,9 @@ async function strayLegacy(
   return (await store.describe(userId, LEGACY_PERSONAL_PROVIDER_ID)) !== undefined;
 }
 
-/** The command that stores a personal provider's credential, for hints. */
-function mineCommand(provider: Pick<ProviderConfig, "harness" | "authMethods">): string {
-  if (provider.harness === "codex") {
-    return provider.authMethods.includes("api-key") && provider.authMethods.length === 1
-      ? "api-key --provider openai"
-      : "codex";
-  }
-  if (provider.harness === "grok-build") return "grok-build";
-  return provider.authMethods.includes("oauth-token") ? "claude" : "api-key --provider anthropic";
+/** The command that stores a personal provider's credential, for hints (`mineCommand`). */
+function mineCommandFor(provider: Pick<ProviderConfig, "id" | "harness" | "authMethods">): string {
+  return mineCommand(provider, mineAuthMethod(provider) ?? "oauth-token");
 }
 
 /** `auth list --mine`: which personal providers the caller has stored a credential for. */
@@ -857,8 +853,11 @@ async function authListMine(flags: Flags, deps: AuthDeps): Promise<string> {
     if (info === undefined) {
       // The old Claude provider is stored without `--id`, which a config that doesn't list it
       // would refuse.
-      const id = providers.includes(provider) ? ` --id ${provider.id}` : "";
-      lines.push(`${head}  nothing stored: ${CLI} auth ${mineCommand(provider)} --mine${id}`);
+      const command = mineCommandFor(provider);
+      const add = providers.includes(provider)
+        ? command
+        : command.replace(` --id ${provider.id}`, "");
+      lines.push(`${head}  nothing stored: ${add}`);
       continue;
     }
     const when =
@@ -1529,8 +1528,7 @@ async function authList(deps: AuthDeps): Promise<string> {
     const head = `  ${provider.id.padEnd(width)}  ${provider.harness}/${provider.auth}`;
     if (provider.credentials === "personal") {
       lines.push(
-        `${head}  personal: each person stores their own ` +
-          `(${CLI} auth ${mineCommand(provider)} --mine --id ${provider.id})`,
+        `${head}  personal: each person stores their own ` + `(${mineCommandFor(provider)})`,
       );
       continue;
     }

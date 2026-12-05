@@ -1,6 +1,14 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CfnOutput, Duration, Fn, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import {
+  ArnFormat,
+  CfnOutput,
+  Duration,
+  Fn,
+  RemovalPolicy,
+  Stack,
+  type StackProps,
+} from "aws-cdk-lib";
 import { Alarm, ComparisonOperator, Metric, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
 import type { ISecurityGroup, IVpc, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import {
@@ -15,7 +23,7 @@ import {
   Secret as EcsSecret,
   type ContainerDefinition,
 } from "aws-cdk-lib/aws-ecs";
-import { Effect, PolicyStatement } from "aws-cdk-lib/aws-iam";
+import { Effect, PolicyStatement, type IGrantable } from "aws-cdk-lib/aws-iam";
 import { Key } from "aws-cdk-lib/aws-kms";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
@@ -29,10 +37,12 @@ import type { Construct } from "constructs";
 import {
   credentialConcurrency,
   BOOTSTRAP_REQUEST_PREFIX,
+  PERSON_SECRET_PREFIX,
   FEEDBACK_REPORT_KEY,
   CLI_COMMAND,
   modelFor,
   chainConfigEnv,
+  personalChainForRole,
   personalChainOf,
   personalProviders,
   planModelChecks,
@@ -43,6 +53,7 @@ import {
   type DeployConfig,
 } from "@lgtmoose/config";
 import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
+import { ORIGIN_PARAMETER_NAME } from "./dashboard-stack.js";
 import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
 import { bedrockStatements, modelCheckStatements } from "./bedrock.js";
@@ -209,6 +220,11 @@ export interface WorkflowStackProps extends StackProps {
    * personal provider: none of it. `providers` above are the shared ones only.
    */
   chain?: ChainConfig;
+  /**
+   * The dashboard is deployed: the credentials notice links its Contributors page, by the origin
+   * in its SSM parameter (`ORIGIN_PARAMETER_NAME`), which the control task may read.
+   */
+  dashboard?: boolean;
 }
 
 /**
@@ -323,11 +339,31 @@ export class WorkflowStack extends Stack {
         LGTMOOSE_BOOTSTRAP_MAX_COST_USD: String(props.bootstrapMaxCostUsd ?? 5),
         LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD: String(props.repeatThreshold ?? 2),
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
-        // Name each eligible PR author for their own credentials (NIC-1230).
+        // Name each eligible PR author for their own credentials (NIC-1230), and the access gate.
         ...(chainEnv === undefined ? {} : { LGTMOOSE_PERSONAL_PROVIDERS: chainEnv }),
+        ...(props.dashboard === true
+          ? { LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER: ORIGIN_PARAMETER_NAME }
+          : {}),
       },
     });
     const controlRole = this.controlTaskDefinition.taskRole;
+    this.describePersonSecrets(controlRole, props);
+    if (props.dashboard === true) {
+      // The credentials notice's link: the dashboard's origin, nothing else in SSM.
+      controlRole.addToPrincipalPolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["ssm:GetParameter"],
+          resources: [
+            this.formatArn({
+              service: "ssm",
+              resource: "parameter",
+              resourceName: ORIGIN_PARAMETER_NAME.slice(1),
+            }),
+          ],
+        }),
+      );
+    }
     props.githubAppSecret.grantRead(controlRole);
     props.databaseSecret.grantRead(controlRole);
     props.artifactBucket.grantReadWrite(controlRole);
@@ -491,6 +527,19 @@ export class WorkflowStack extends Stack {
       });
     }
     this.personalSandboxTaskDefinitions = personalDefinitions;
+    // The verifier's personal chain (NIC-1239): `roles.verifier` first, each on its deep-tier
+    // model, for runs that wait on their author's credentials and never use the shared ones.
+    const sandboxOf = new Map(personalSandboxes.map((sandbox) => [sandbox.providerId, sandbox]));
+    const personalVerifiers: PersonalReviewProvider[] =
+      chainConfig === undefined
+        ? []
+        : personalChainForRole(chainConfig, personal, "verifier").flatMap((provider) => {
+            const sandbox = sandboxOf.get(provider.id);
+            const model = modelFor(provider, "deep");
+            return sandbox === undefined
+              ? []
+              : [{ ...sandbox, ...(model === undefined ? {} : { model }) }];
+          });
 
     // A batch is reviewed on the reviewer's provider, then on the others in config order when it
     // hits a limit there (`providerChain` in @lgtmoose/config).
@@ -550,7 +599,14 @@ export class WorkflowStack extends Stack {
       auditRetention: lean ? RetentionDays.THREE_MONTHS : RetentionDays.ONE_YEAR,
       ...(chainEnv === undefined || handoffKey === undefined
         ? {}
-        : { personal: { providers: personalSandboxes, handoffKey, chainEnv } }),
+        : {
+            personal: {
+              providers: personalSandboxes,
+              verifierProviders: personalVerifiers,
+              handoffKey,
+              chainEnv,
+            },
+          }),
     });
 
     const health = this.credentialHealth(props, retention);
@@ -741,6 +797,38 @@ export class WorkflowStack extends Stack {
   }
 
   /**
+   * The access gate (with a provider marked personal): `role` may describe people's secrets
+   * (`lgtmoose/person/*`), to tell whether a PR's author stored one, and is denied reading any,
+   * whatever else grants it. The broker alone reads them.
+   */
+  private describePersonSecrets(role: IGrantable, props: WorkflowStackProps): void {
+    // Providers marked personal only: the deprecated `personalCredentials.claude` has no gate.
+    if (!(props.chain?.providers ?? []).some((provider) => provider.credentials === "personal")) {
+      return;
+    }
+    const personSecrets = this.formatArn({
+      service: "secretsmanager",
+      resource: "secret",
+      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+      resourceName: `${PERSON_SECRET_PREFIX}*`,
+    });
+    role.grantPrincipal.addToPrincipalPolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["secretsmanager:DescribeSecret"],
+        resources: [personSecrets],
+      }),
+    );
+    role.grantPrincipal.addToPrincipalPolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["secretsmanager:GetSecretValue"],
+        resources: [personSecrets],
+      }),
+    );
+  }
+
+  /**
    * The reconciler: on a schedule, compares open PRs with the database, queues reviews and
    * comments a missed webhook lost, and syncs drifted status labels (`reconcile` in
    * @lgtmoose/control). It runs in the app subnets with the control security group, for the
@@ -800,6 +888,7 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
+    this.describePersonSecrets(fn, props);
     // The feedback report only: nothing else in the bucket.
     props.artifactBucket.grantPut(fn, FEEDBACK_REPORT_KEY);
     // The CLI's bootstrap requests (NIC-1080): listed, read and removed under their prefix only.

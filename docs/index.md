@@ -9,6 +9,7 @@ A self-hosted, open-source AI pull request reviewer. You deploy it to your own A
 - [Architecture](architecture.md): the components, how a review runs, harnesses and fallback, security controls
 - [Configuration reference](configuration.md): every key in `lgtmoose.config.ts` and `.lgtmoose.yaml`
 - [Providers and auth](credentials.md): storing model credentials, Bedrock, Vertex AI, the credential broker
+- [Access](access.md): reviewing each person's PRs on their own credentials, and what a PR says when its author has none
 - [Vendor terms](providers.md): what each vendor's terms say about plan credentials and bot approvals
 - [Rule packs](rule-packs.md): the review criteria, and adding your own
 - [Commands](commands.md): `@lgtmoose` commands and replies on findings

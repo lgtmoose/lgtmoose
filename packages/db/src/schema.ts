@@ -141,6 +141,12 @@ export const pullRequests = pgTable(
      * not trusted either.
      */
     reviewShadow: boolean("review_shadow"),
+    /**
+     * Whether the reconciler last saw the open PR as one LGTMoose doesn't review: a draft, or
+     * labelled `skip-lgtmoose` (`outOfReview`). The dashboard's Waiting on credentials list leaves
+     * such PRs out, as the reconciler does. False until a sweep sees it so.
+     */
+    outOfReview: boolean("out_of_review").notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -195,11 +201,36 @@ export const reviewRuns = pgTable(
     spendCap: text("spend_cap"),
     /**
      * Why a `turned_away` run never reviewed (NIC-1221): `trigger` (it waits for a trigger),
-     * `not_a_trigger` (its event doesn't start reviews), `checks` (it waits for CI) or
-     * `spend_cap`. Null for every other run, and for runs from before it was kept, which were
+     * `not_a_trigger` (its event doesn't start reviews), `checks` (it waits for CI),
+     * `spend_cap`, `credentials_required` (its author stored no personal credential: the access
+     * gate), `bot_or_fork` (the access gate skips those) or `conversation_credentials` (a run for
+     * replies or `explain` the access gate turned away, which leaves its PR as it was) or
+     * `credentials_reviewed_head` (a review command on a reviewed head the gate turned away, which
+     * leaves it as it was too). Plain text, so a new reason needs no
+     * migration. Null for every other run, and for runs from before it was kept, which were
      * recorded as superseded.
      */
     turnedAway: text("turned_away"),
+    /**
+     * For a run the access gate turned away for its author's credentials (`credentials_required`):
+     * what its job was, so the review the reconciler queues once they store one is the same: the
+     * job's kind (`pr_updated`, `pr_labeled`, ...) and what a person asked for (`review`,
+     * `full_review`, ...). Null for every other run, and for runs from before they were kept.
+     */
+    turnedAwayKind: text("turned_away_kind"),
+    turnedAwayRequested: text("turned_away_requested"),
+    /**
+     * Who the turned-away run's job came from (its `actor`: who commented a review command, say),
+     * so a requested review queued again is still theirs, and lifts the PR's caps only when they
+     * may. Null for every other run, and for runs from before it was kept.
+     */
+    turnedAwayActor: text("turned_away_actor"),
+    /**
+     * When the reconciler queued a run for this turned-away run, once its author stored a
+     * credential: one per turned-away run, so a job that was dropped (on a paused PR, say) isn't
+     * queued again every reconcile.
+     */
+    credentialsRequeuedAt: timestamp("credentials_requeued_at", { withTimezone: true }),
     /**
      * Whether the run's post was in shadow mode, so wrote nothing to GitHub (NIC-1141). The post
      * step sets it, holding its claims, before it writes its review and saves findings. Shadow by

@@ -7,6 +7,7 @@ import {
   handoffKey,
   personRefreshKey,
   recordAttempt,
+  recordWaitedOnAuthor,
   runKeys,
   type BatchUrls,
 } from "@lgtmoose/pipeline";
@@ -194,4 +195,38 @@ export async function checkOutcome(
     );
   }
   return { fallback };
+}
+
+/**
+ * A batch that runs on its PR author's credentials only ended with every one limited or
+ * unusable (the workflow's `PersonalExhausted` step): recorded, so the post step says it waits on
+ * the author rather than that it failed.
+ */
+export const waitedOnAuthorEventSchema = z
+  .object({
+    action: z.literal("waited-on-author"),
+    runId: presignEventSchema.shape.runId,
+    index: z.number().int().min(0),
+  })
+  .strict();
+
+export type WaitedOnAuthorEvent = z.infer<typeof waitedOnAuthorEventSchema>;
+
+export async function waitedOnAuthor(
+  deps: {
+    putText(key: string, body: string): Promise<void>;
+    log(message: string, fields: Record<string, unknown>): void;
+    now?: () => Date;
+  },
+  event: WaitedOnAuthorEvent,
+): Promise<{ recorded: true }> {
+  const { runId, index } = waitedOnAuthorEventSchema.parse(event);
+  await recordWaitedOnAuthor(
+    (key, body) => deps.putText(key, body),
+    runId,
+    index,
+    deps.now?.() ?? new Date(),
+  );
+  deps.log("batch waits on the author's credentials", { runId, index });
+  return { recorded: true };
 }

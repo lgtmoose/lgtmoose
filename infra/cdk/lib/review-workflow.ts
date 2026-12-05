@@ -110,10 +110,11 @@ export const PERSON_LEASE_WAIT = {
 };
 
 /**
- * When every personal credential a PR author has is limited and the deployment waits for them,
- * how long a batch waits before it tries them again, and how many rounds it tries: past the
- * longest cooldown for a limit, as under docker compose (`PERSON_LIMITED_WAIT_MS` and
- * `PERSON_LIMITED_ROUNDS` in @lgtmoose/config).
+ * When every personal credential a PR author has is limited and the deployment waits for them
+ * (`access.whenLimited` of `next-personal` or `wait`), how long a batch waits before it tries them
+ * again, and how many rounds it tries, the last one included, before it ends unreviewed (never on
+ * the provider chain): past the longest cooldown for a limit, as under docker compose
+ * (`PERSON_LIMITED_WAIT_MS` and `PERSON_LIMITED_ROUNDS` in @lgtmoose/config).
  */
 export const PERSON_LIMITED_WAIT = Duration.millis(PERSON_LIMITED_WAIT_MS);
 export { PERSON_LIMITED_ROUNDS };
@@ -219,6 +220,12 @@ export interface ReviewWorkflowProps {
    */
   personal?: {
     providers: readonly PersonalReviewProvider[];
+    /**
+     * The verifier's personal chain (`roles.verifier` first, each with its deep-tier model):
+     * a verifier batch whose run waits on its author (`access.whenLimited` of `next-personal`
+     * or `wait`) runs on it, never on the shared providers. Unset: `providers`.
+     */
+    verifierProviders?: readonly PersonalReviewProvider[];
     handoffKey: IKey;
     chainEnv: string;
   };
@@ -230,6 +237,11 @@ export interface PersonalReviewProvider {
   sandbox: { taskDefinition: TaskDefinition; container: ContainerDefinition };
   /** A ChatGPT sign-in may be stored: its task hands the refreshed auth.json back. */
   refresh: boolean;
+  /**
+   * Overrides the task's `LGTMOOSE_MODEL`: the verifier's personal chain sets the provider's
+   * deep-tier model (NIC-1239). Unset: the task definition's model.
+   */
+  model?: string;
 }
 
 /** One provider a batch can be reviewed on: its sandbox task, and its credential if stored. */
@@ -496,7 +508,14 @@ export class ReviewWorkflow extends Construct {
     const batch =
       props.personal === undefined
         ? reviewChain
-        : this.personalAttempt(props, props.personal, presignFunction, reviewChain);
+        : this.personalAttempt(
+            props,
+            props.personal.providers,
+            presignFunction,
+            reviewChain,
+            "",
+            props.providers.length > 0,
+          );
 
     // Every batch starts on the reviewer's provider, so at most as many run at once as its
     // credential allows (`credentialConcurrency`); the broker's leases also cap it across
@@ -604,23 +623,47 @@ export class ReviewWorkflow extends Construct {
     });
     const verifyProviders = props.verifierProviders ?? props.providers;
     const [verifyFirst] = verifyProviders;
-    // No shared provider: the control task plans no verifier runs (`planVerification`), so there's
-    // nothing to run them on and no Verify state.
+    // The verifier runs on the shared providers, or, for a run that waits on its author
+    // (`planVerification` sets `person`), on their personal chain only (NIC-1239). With neither,
+    // the control task plans no verifier runs, and there's no Verify state. A personal-only
+    // deployment still verifies its strict runs on the author's own credentials.
     let verifyBatches: MapState | undefined;
-    if (verifyFirst === undefined) {
+    if (verifyFirst === undefined && props.personal === undefined) {
       planVerification.next(post);
     } else {
       verifyBatches = new MapState(this, "Verify", {
         itemsPath: "$.verification.batches",
-        maxConcurrency: Math.min(props.maxConcurrency, verifyFirst.credential?.limit ?? Infinity),
+        // The shared verifier's credential caps the verifier batches whenever a shared verifier
+        // provider exists, since any run may use it. Only a personal-only deployment, whose
+        // batches all run on their author's chain, isn't held to it (their leases cap it).
+        maxConcurrency:
+          verifyFirst === undefined
+            ? props.maxConcurrency
+            : Math.min(props.maxConcurrency, verifyFirst.credential?.limit ?? Infinity),
         itemSelector: {
           runId: JsonPath.stringAt("$.prepared.runId"),
           index: JsonPath.numberAt("$$.Map.Item.Value.index"),
+          // With `person` when the run waits on its author's credentials (`planVerification`):
+          // then it runs on their personal chain only, never on the shared providers.
+          ...(props.personal === undefined ? {} : { item: JsonPath.objectAt("$$.Map.Item.Value") }),
         },
         resultPath: JsonPath.DISCARD,
       });
-      // No stagger: each verifier prompt is its own findings, not a shared prefix.
-      verifyBatches.itemProcessor(providerChain(verifyProviders, "Verify"));
+      // No stagger: each verifier prompt is its own findings, not a shared prefix. With no shared
+      // verifier provider the chain is only `BatchFailedVerify`: no output.
+      const verifyChain = providerChain(verifyProviders, "Verify");
+      verifyBatches.itemProcessor(
+        props.personal === undefined
+          ? verifyChain
+          : this.personalAttempt(
+              props,
+              props.personal.verifierProviders ?? props.personal.providers,
+              presignFunction,
+              verifyChain,
+              "Verify",
+              verifyProviders.length > 0,
+            ),
+      );
       verifyBatches.next(post);
       const verifyOrPost = new Choice(this, "Verify?")
         .when(Condition.booleanEquals("$.verification.run", true), verifyBatches)
@@ -791,48 +834,110 @@ export class ReviewWorkflow extends Construct {
    * attempt, its lease given back each time; one that never gets a slot within
    * `PERSON_LEASE_WAIT` is recorded as busy and goes on. When every one the author has was
    * limited or busy and prepare said to wait (`item.person.waitWhenLimited`), the batch waits
-   * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times, then goes to
-   * the chain. With `item.person.stayWhenLimited` (`whenLimited: "wait"`), the first limited one
-   * ends the round, so the batch waits on the first credential the author has. With
-   * `item.person.moveOnWhenLimited` (`whenLimited: "shared"`), a limit or any other fallback from
-   * a credential goes straight to the chain.
+   * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times, unless the
+   * run already waited them out (`PersonalWaitCheck`, the broker's `wait-check`). With
+   * `item.person.stayWhenLimited` (`whenLimited: "wait"`), the first limited one ends the round,
+   * so the batch waits on the first credential the author has. With `item.person.onePass` (past
+   * prepare's wait cap, `capPersonalBatches`), it tries them once and doesn't wait; with
+   * `item.person.exhausted` (past prepare's cap on personal chains, a batch that waits on its
+   * author) it doesn't try them at all. Such a batch never goes to the chain. Once the rounds are spent, or none of the author's credentials could be used now, it
+   * ends with no output, recorded as waiting on its author (`PersonalExhausted`); when one of
+   * theirs was used and failed for another reason, or every lease step that ran failed and
+   * nothing else waits on the author, it ends failed (`PersonalFailed`). Without
+   * the wait (the deprecated `personalCredentials.claude`, or `access.whenLimited: "shared"`) it
+   * goes to the chain; with `item.person.moveOnWhenLimited` (`whenLimited: "shared"`), a limit or
+   * any other fallback from a credential goes straight there.
    */
   private personalAttempt(
     props: ReviewWorkflowProps,
-    personal: NonNullable<ReviewWorkflowProps["personal"]>,
+    providers: readonly PersonalReviewProvider[],
     presignFunction: NodejsFunction,
     chain: IChainable,
+    /** "" for the review batches, whose state names stay as they were; "Verify" for the verifier. */
+    label: string,
+    /** Whether `chain` has a shared provider to follow a fallback (`followsAttempt`). */
+    shared: boolean,
   ): IChainable {
     // The round's start: none limited yet, and none fell back for another reason.
-    const start = new Pass(this, "PersonalRound", {
+    const start = new Pass(this, `PersonalRound${label}`, {
       result: Result.fromObject({ limited: false }),
       resultPath: "$.personLimited",
     });
-    const noneFellBack = new Pass(this, "PersonalRoundOther", {
+    const noneFellBack = new Pass(this, `PersonalRoundOther${label}`, {
       result: Result.fromObject({ fellBack: false }),
       resultPath: "$.personOther",
     });
-    start.next(noneFellBack);
+    // Whether one of the round's credentials waits on the author for something other than a
+    // limit (not stored, or stored and not usable now), and whether a lease step itself failed.
+    const noneWaits = new Pass(this, `PersonalRoundWaits${label}`, {
+      result: Result.fromObject({ waits: false }),
+      resultPath: "$.personWaits",
+    });
+    const noLeaseFailed = new Pass(this, `PersonalRoundLease${label}`, {
+      result: Result.fromObject({ failed: false }),
+      resultPath: "$.personLeaseFailed",
+    });
+    start.next(noneFellBack).next(noneWaits).next(noLeaseFailed);
     // After the last provider: wait for a slot, or the chain.
-    const waited = new Pass(this, "PersonalWaited", {
+    const waited = new Pass(this, `PersonalWaited${label}`, {
       parameters: { "n.$": "States.MathAdd($.personRound.n, 1)" },
       resultPath: "$.personRound",
     });
     waited.next(start);
-    const wait = new Wait(this, "PersonalWait", {
+    const wait = new Wait(this, `PersonalWait${label}`, {
       comment: "Every personal credential the author has is limited: wait for a slot.",
       time: WaitTime.duration(PERSON_LIMITED_WAIT),
     });
     wait.next(waited);
     // Every round adds events to the execution's history (25,000 at most), and the batches run
     // in an inline map. Prepare caps the batches that get a personal chain, and those that wait
-    // (`personalBatchPlan`); personal-credentials.test checks a round's longest path against
-    // `PERSON_ATTEMPT_EVENTS`.
+    // (`personalBatchPlan`, over the review and verifier batches together);
+    // personal-credentials.test checks a round's longest path against `PERSON_ATTEMPT_EVENTS`.
+    // The policy keeps the author's PRs off the shared providers (`waitWhenLimited`, which only
+    // `access.whenLimited` of `next-personal` or `wait` sets): the batch ends with no output.
+    // When every credential of theirs was limited, busy, unusable now or not stored, it's
+    // recorded (`batchWaitedOnAuthor`), so the post step says the batch waits on its author. A
+    // record that can't be written leaves the batch's own error.
+    const waitsOnAuthor = new LambdaInvoke(this, `PersonalExhausted${label}`, {
+      comment:
+        "Every credential the author stored was limited or unusable, and their PRs never use the shared providers: no output.",
+      lambdaFunction: presignFunction,
+      payload: TaskInput.fromObject({
+        action: "waited-on-author",
+        runId: JsonPath.stringAt("$.runId"),
+        index: JsonPath.numberAt("$.index"),
+      }),
+      payloadResponseOnly: true,
+      resultPath: JsonPath.DISCARD,
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
+    });
+    waitsOnAuthor.addRetry({
+      errors: [Errors.ALL],
+      maxAttempts: 3,
+      interval: Duration.seconds(5),
+      backoffRate: 2,
+      jitterStrategy: JitterType.FULL,
+    });
+    waitsOnAuthor.addCatch(
+      new Pass(this, `PersonalExhaustedUnrecorded${label}`, {
+        comment: "The record couldn't be written: the batch reports its own error.",
+      }),
+      { errors: [Errors.ALL], resultPath: JsonPath.DISCARD },
+    );
+    const authorOnly = Condition.and(
+      Condition.isPresent("$.item.person.waitWhenLimited"),
+      Condition.booleanEquals("$.item.person.waitWhenLimited", true),
+    );
+    const failed = new Pass(this, `PersonalFailed${label}`, {
+      comment:
+        "The author's credentials failed for something other than a limit (after the hand-over, or in the lease step): no output, reported as failed.",
+    });
     // Whether to wait at all: no wait after the last round, nor once the run waited them out
     // (`personWaitCheck`), so a run waits about one wait period however its batches are
-    // scheduled. The broker records the wait spent after a batch's last round.
-    const lastRound = Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1);
-    const waitCheck = new LambdaInvoke(this, "PersonalWaitCheck", {
+    // scheduled. The broker records the wait spent after a batch's last round. A batch that
+    // doesn't wait then ends waiting on its author, never on the chain.
+    const notLastRound = Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1);
+    const waitCheck = new LambdaInvoke(this, `PersonalWaitCheck${label}`, {
       lambdaFunction: this.broker(props),
       payload: TaskInput.fromObject({
         action: "wait-check",
@@ -848,53 +953,101 @@ export class ReviewWorkflow extends Construct {
       taskTimeout: Timeout.duration(Duration.minutes(1)),
     });
     waitCheck.next(
-      new Choice(this, "PersonalWaitCheck?")
+      new Choice(this, `PersonalWaitCheck${label}?`)
         .when(Condition.booleanEquals("$.personWaitCheck.wait", true), wait)
-        .otherwise(chain),
+        .otherwise(waitsOnAuthor),
     );
     // A check that failed: the rounds alone decide, as before the run-wide limit.
     waitCheck.addCatch(
-      new Choice(this, "PersonalWaitCheckFailed?").when(lastRound, wait).otherwise(chain),
+      new Choice(this, `PersonalWaitCheckFailed${label}?`)
+        .when(notLastRound, wait)
+        .otherwise(waitsOnAuthor),
       { errors: [Errors.ALL], resultPath: JsonPath.DISCARD },
     );
-    const waitChoice = new Choice(this, "PersonalWait?")
+    const waitChoice = new Choice(this, `PersonalWait${label}?`)
       .when(
         Condition.and(
-          Condition.booleanEquals("$.item.person.waitWhenLimited", true),
+          authorOnly,
           Condition.booleanEquals("$.personLimited.limited", true),
           // A credential that fell back for another reason won't do better after a wait.
           Condition.booleanEquals("$.personOther.fellBack", false),
+          // Past prepare's wait cap (`capPersonalBatches`): one pass, then it ends waiting on its
+          // author (`PersonalExhausted`), still never on the chain.
+          Condition.not(
+            Condition.and(
+              Condition.isPresent("$.item.person.onePass"),
+              Condition.booleanEquals("$.item.person.onePass", true),
+            ),
+          ),
         ),
         waitCheck,
       )
+      // One of theirs was handed over and failed for something other than a limit (a crash, no
+      // usable output, an auth refusal): the batch failed, and says so, with no record.
+      .when(
+        Condition.and(authorOnly, Condition.booleanEquals("$.personOther.fellBack", true)),
+        failed,
+      )
+      // Every one of theirs that was tried failed in its lease step (the broker's Lambda), and
+      // none was limited, busy, unusable or not stored: nothing waits on the author, so the
+      // batch failed, as a crash does.
+      .when(
+        Condition.and(
+          authorOnly,
+          // Every round sets it (`PersonalRoundLease`); checked anyway, so a batch without it
+          // can't fail the execution.
+          Condition.isPresent("$.personLeaseFailed.failed"),
+          Condition.booleanEquals("$.personLeaseFailed.failed", true),
+          Condition.booleanEquals("$.personLimited.limited", false),
+          Condition.booleanEquals("$.personWaits.waits", false),
+        ),
+        failed,
+      )
+      .when(authorOnly, waitsOnAuthor)
       .otherwise(chain);
     let onward: IChainable = waitChoice;
-    for (let j = personal.providers.length - 1; j >= 0; j -= 1) {
+    for (let j = providers.length - 1; j >= 0; j -= 1) {
       onward = this.personalProviderAttempt(
         props,
-        personal.providers[j]!,
+        providers[j]!,
         j,
         presignFunction,
         onward,
+        label,
         waitChoice,
+        { providers, shared },
         chain,
       );
     }
-    noneFellBack.next(onward);
-    const first = new Pass(this, "PersonalStart", {
+    noLeaseFailed.next(onward);
+    const first = new Pass(this, `PersonalStart${label}`, {
       result: Result.fromObject({ n: 0 }),
       resultPath: "$.personRound",
     });
     first.next(start);
-    return new Choice(this, "Personal?")
-      .when(
-        Condition.and(
-          Condition.isPresent("$.item.person.userId"),
-          Condition.isPresent("$.item.person.providers"),
-        ),
-        first,
-      )
-      .otherwise(chain);
+    return (
+      new Choice(this, `Personal${label}?`)
+        // Past prepare's cap on personal chains (`capPersonalBatches`), a batch whose author's PRs
+        // never use the shared providers ends waiting on its author without trying a credential:
+        // the execution's history has no room for another chain.
+        .when(
+          Condition.and(
+            Condition.isPresent("$.item.person.userId"),
+            authorOnly,
+            Condition.isPresent("$.item.person.exhausted"),
+            Condition.booleanEquals("$.item.person.exhausted", true),
+          ),
+          waitsOnAuthor,
+        )
+        .when(
+          Condition.and(
+            Condition.isPresent("$.item.person.userId"),
+            Condition.isPresent("$.item.person.providers"),
+          ),
+          first,
+        )
+        .otherwise(chain)
+    );
   }
 
   /**
@@ -908,12 +1061,16 @@ export class ReviewWorkflow extends Construct {
     position: number,
     presignFunction: NodejsFunction,
     onward: IChainable,
+    label: string,
     waitChoice: IChainable,
+    /** This chain's personal providers, in order, and whether a shared chain follows them. */
+    chainOf: { providers: readonly PersonalReviewProvider[]; shared: boolean },
+    /** What follows the personal chain when the batch doesn't wait on its author. */
     chain: IChainable,
   ): IChainable {
     const fn = this.broker(props);
     // Upper case: no provider id can have it, so no fallback provider's state shares a name.
-    const suffix = `-Person-${provider.providerId}`;
+    const suffix = `-${label}Person-${provider.providerId}`;
     const ref = {
       userId: JsonPath.numberAt("$.item.person.userId"),
       runId: JsonPath.stringAt("$.runId"),
@@ -981,6 +1138,10 @@ export class ReviewWorkflow extends Construct {
           // The task's own role decrypts that with KMS.
           environment: [
             { name: "LGTMOOSE_BATCH_URLS", value: JsonPath.stringAt("$.presigned.urls") },
+            // The verifier's personal chain runs the provider's deep-tier model (NIC-1239).
+            ...(provider.model === undefined
+              ? []
+              : [{ name: "LGTMOOSE_MODEL", value: provider.model }]),
           ],
         },
       ],
@@ -995,8 +1156,8 @@ export class ReviewWorkflow extends Construct {
     };
     // What may follow this attempt, for the broker to judge a fallback by (`followsAttempt`).
     const follow = {
-      shared: props.providers.length > 0,
-      later: (props.personal?.providers ?? []).slice(position + 1).map((later) => later.providerId),
+      shared: chainOf.shared,
+      later: chainOf.providers.slice(position + 1).map((later) => later.providerId),
       person: JsonPath.objectAt("$.item.person"),
       round: JsonPath.numberAt("$.personRound.n"),
       rounds: PERSON_LIMITED_ROUNDS,
@@ -1064,8 +1225,10 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ fallback: true, limited: false }),
       resultPath: "$.personOutcome",
     });
+    // `unusable`: stored, but not usable now. Under the access gate's policy that waits on the
+    // author, as a limit does, where a credential that failed after the hand-over doesn't.
     const unusable = new Pass(this, `Unusable${suffix}`, {
-      result: Result.fromObject({ used: true }),
+      result: Result.fromObject({ used: true, unusable: true }),
       resultPath: "$.personUsed",
     });
     unusable.next(noToken);
@@ -1076,12 +1239,12 @@ export class ReviewWorkflow extends Construct {
     // Whether the author's credential was handed to a task this attempt (`whenLimited: "wait"`
     // uses only the first they have).
     const unused = new Pass(this, `Unused${suffix}`, {
-      result: Result.fromObject({ used: false }),
+      result: Result.fromObject({ used: false, unusable: false }),
       resultPath: "$.personUsed",
     });
     unused.next(lease);
     const used = new Pass(this, `Used${suffix}`, {
-      result: Result.fromObject({ used: true }),
+      result: Result.fromObject({ used: true, unusable: false }),
       resultPath: "$.personUsed",
     });
     used.next(presign);
@@ -1098,9 +1261,10 @@ export class ReviewWorkflow extends Construct {
           limited,
         )
         // Stored but not usable now (cooling down after an auth refusal, unreadable, a bad
-        // value): under `whenLimited: "wait"` or `"shared"` it counts as used, so the shared
-        // chain takes the batch. Otherwise it's as if nothing were stored: it neither ran nor
-        // blocks a wait.
+        // value): under `whenLimited: "wait"` it counts as used, so the batch, which waits on its
+        // author, ends there (`PersonalExhausted`); under `"shared"` the shared chain takes the
+        // batch (`StayUnusable?`). Otherwise it's as if nothing were stored: it neither ran nor
+        // blocks a wait, and the batch waits on the author for it (`NotStored`).
         .when(
           Condition.and(
             Condition.isPresent("$.personLease.stored"),
@@ -1129,6 +1293,7 @@ export class ReviewWorkflow extends Construct {
         "fallback.$": "$[0].personOutcome.fallback",
         "limited.$": "$[0].personOutcome.limited",
         "used.$": "$[0].personUsed.used",
+        "unusable.$": "$[0].personUsed.unusable",
       },
       resultPath: "$.personal",
     });
@@ -1176,31 +1341,55 @@ export class ReviewWorkflow extends Construct {
     busy.next(markLimited);
     attempt.addCatch(busy, { errors: [CREDENTIAL_BUSY], resultPath: "$.error" });
     // `whenLimited: "wait"`: a fallback from the credential that was used, other than a limit,
-    // goes to the shared chain, never the next personal provider.
+    // never goes to the next personal provider. It goes to the wait choice, which ends the batch
+    // with no output (`PersonalExhausted`): such a run never uses the shared providers.
     const staying = Condition.and(
       Condition.isPresent("$.item.person.stayWhenLimited"),
       Condition.booleanEquals("$.item.person.stayWhenLimited", true),
     );
-    // A credential that was used and fell back for something other than a limit: the round
-    // doesn't wait for it (`PersonalWait?`), and under "wait" the shared chain takes the batch.
+    // A credential that was used and fell back for something other than a limit (no usable
+    // output, an auth refusal, a task that failed for good after the hand-over): the round
+    // doesn't wait for it (`PersonalWait?`). Under "wait" it ends the round; a run that waits on
+    // its author then ends failed, never on the shared chain (`PersonalWait?`).
     const fellBack = new Pass(this, `FellBack${suffix}`, {
       result: Result.fromObject({ fellBack: true }),
       resultPath: "$.personOther",
     });
     fellBack.next(
       new Choice(this, `Stay${suffix}After?`)
-        .when(Condition.or(staying, movingOn), chain)
+        .when(staying, waitChoice)
+        .when(movingOn, chain)
         .otherwise(onward),
     );
+    // Stored but not usable now (`Unusable`): as a limit, it waits on the author, but under
+    // "wait" it ends the round rather than try the next, and under "shared" it goes to the shared
+    // chain at once.
+    const waits = (id: string) =>
+      new Pass(this, id, {
+        result: Result.fromObject({ waits: true }),
+        resultPath: "$.personWaits",
+      });
+    const unusableAfter = waits(`UnusableWaits${suffix}`).next(
+      new Choice(this, `StayUnusable${suffix}?`)
+        .when(staying, waitChoice)
+        .when(movingOn, chain)
+        .otherwise(onward),
+    );
+    // Nothing stored: on to the next, and the batch waits on the author to store one.
+    const notStored = waits(`NotStored${suffix}`).next(onward);
+    // The lease step itself failed for good (the broker's Lambda): nothing was handed over, so
+    // on to the next; a batch where that's all that happened failed (`PersonalWait?`).
+    const leaseFailed = new Pass(this, `LeaseFailed${suffix}`, {
+      result: Result.fromObject({ failed: true }),
+      resultPath: "$.personLeaseFailed",
+    }).next(new Choice(this, `LeaseFailed${suffix}?`).when(staying, waitChoice).otherwise(onward));
     // The sandbox failed for good after the credential was handed over (its release recorded
     // why): as a fallback from it.
     attempt.addCatch(fellBack, { errors: [SANDBOX_FAILED], resultPath: "$.error" });
     // Anything else (the lease step itself failed): nothing was used, so the next provider;
-    // under "wait", which uses only the first the author has, the shared chain.
-    attempt.addCatch(
-      new Choice(this, `LeaseFailed${suffix}?`).when(staying, chain).otherwise(onward),
-      { errors: [Errors.ALL], resultPath: "$.error" },
-    );
+    // under "wait", which uses only the first the author has, the round ends there
+    // (`PersonalWait?`: failed, never the shared chain).
+    attempt.addCatch(leaseFailed, { errors: [Errors.ALL], resultPath: "$.error" });
     attempt.next(
       new Choice(this, `FallBack${suffix}?`)
         .when(
@@ -1213,11 +1402,21 @@ export class ReviewWorkflow extends Construct {
         .when(
           Condition.and(
             Condition.booleanEquals("$.personal.fallback", true),
+            // Every branch sets it (`Unused`); checked anyway, so a reply without it can't fail
+            // the execution.
+            Condition.isPresent("$.personal.unusable"),
+            Condition.booleanEquals("$.personal.unusable", true),
+          ),
+          unusableAfter,
+        )
+        .when(
+          Condition.and(
+            Condition.booleanEquals("$.personal.fallback", true),
             Condition.booleanEquals("$.personal.used", true),
           ),
           fellBack,
         )
-        .when(Condition.booleanEquals("$.personal.fallback", true), onward)
+        .when(Condition.booleanEquals("$.personal.fallback", true), notStored)
         .otherwise(new Succeed(this, `BatchDone${suffix}`)),
     );
     const listed = new Pass(this, `Listed${suffix}`, {

@@ -1,12 +1,19 @@
 import { join } from "node:path";
 import {
+  accessPolicy,
   effectiveCaps,
+  PERSON_EVENT_BUDGET,
+  personChainEvents,
+  personWaitEvents,
   personalBatchPlan,
   parseRepoConfigYaml,
   personChainCooldownKey,
+  personalChainForRole,
   personalChainOf,
+  personalProviders,
   type ChainConfig,
   tierPrices,
+  type RepoConfig,
   type Tier,
 } from "@lgtmoose/config";
 import {
@@ -32,6 +39,15 @@ import {
   TICKET_CHECKER_TIER,
   buildReplyJudgePrompt,
 } from "@lgtmoose/roles";
+import {
+  CREDENTIALS_NOTICE_MARKER,
+  accessDecision,
+  credentialsCheckRun,
+  credentialsNotice,
+  credentialsNoticeKey,
+  legacyOnly,
+  skipsBotOrFork,
+} from "./access-gate.js";
 import { EXPLAIN_TIMEOUT_MS, explainJobs, type ExplainJob } from "./explain.js";
 import {
   RECHECK_TIMEOUT_MS,
@@ -104,6 +120,19 @@ export interface PersonBatch {
    * providers, never the next personal one. Left out otherwise.
    */
   moveOnWhenLimited?: true;
+  /**
+   * Past the run's wait cap (`capPersonalBatches`): the batch tries the author's credentials once
+   * and doesn't wait for a slot. With `waitWhenLimited` it then ends waiting on the author, never
+   * on the shared providers. Left out otherwise.
+   */
+  onePass?: true;
+  /**
+   * Past the run's cap on personal chains (`capPersonalBatches`), for a batch with
+   * `waitWhenLimited`: the execution's history has no room for even one pass, so the batch ends
+   * waiting on the author without trying a credential, never on the shared providers. Left out
+   * otherwise.
+   */
+  exhausted?: true;
 }
 
 /**
@@ -144,7 +173,8 @@ export async function notCoolingDown(
  * or anything GitHub didn't say gets none, and the batches use the shared providers as before.
  * The chain is `chainFor` as if the author stored a credential for every personal provider
  * (`personalChainOf`): which they did is the broker's to find out, since it reads the secrets
- * and the control task can't. (The access gate, which turns some PRs away, comes later.)
+ * and the control task can't. Used for the deprecated `personalCredentials.claude`; with providers
+ * marked personal, the access gate names only the ones the author stored (`gateOnCredentials`).
  */
 export function personalCredentialFor(
   pr: Pick<PullRequest, "authorId" | "authorType" | "fromFork">,
@@ -228,11 +258,55 @@ export interface RunManifest {
   /** Notes for the summary about how the run started, such as that it didn’t wait for CI. */
   notices?: string[];
   /**
+   * The run's batches run on its author's own credentials (the access gate): when one reviewed
+   * there, the post step edits the PR's credentials notice to say so. Set only when the gate
+   * posted the PR one (`credentialsNoticeKey`), so other PRs' comments aren't listed for it. Left
+   * out with the deprecated `personalCredentials.claude`, which posts no notice.
+   */
+  credentialsNotice?: { author: string };
+  /**
+   * The batches that run on the PR author's credentials only (`PersonBatch.waitWhenLimited`:
+   * `access.whenLimited` of `next-personal` or `wait`): one that ends with no output was never
+   * moved to the shared providers, so the review says it waits on the author's credentials.
+   * `person` is theirs: the verifier runs on it too, never on the shared providers.
+   */
+  authorOnly?: {
+    author: string;
+    batches: number[];
+    person?: PersonBatch;
+    /**
+     * What's left of the run's personal event budget (`PERSON_EVENT_BUDGET`) after the review
+     * batches' chains (`capPersonalBatches`): the verifier's batches are planned out of it, so
+     * the whole run stays within the execution's history. Left out by manifests from before it,
+     * whose verifier gets the whole budget.
+     */
+    personalEventsLeft?: number;
+    /**
+     * Under `whenLimited: "wait"`: every personal provider the author stored. `person` names only
+     * the reviewer's, which a limit waits on; the verifier's batches wait on the first of these in
+     * `roles.verifier`'s order (`verifierPerson`).
+     */
+    stored?: string[];
+    /**
+     * The lookup of what the author stored failed (`accessDecision`'s `unknown`): the batches try
+     * every personal provider, still never the shared ones, and a review that waits on the author
+     * says the lookup failed, since they may have stored nothing.
+     */
+    unchecked?: true;
+  };
+  /**
    * A run for replies or `explain` while the PR's code waits for a review trigger (NIC-1077): it
    * has judge and explainer batches only, and its post step writes their replies and nothing
    * else. No review, check run, summary or label, and the PR's last reviewed head stays put.
    */
   conversationOnly?: true;
+  /**
+   * The earlier, unposted runs' review batches whose work this run picked up (`resumableWork`):
+   * files of theirs are `review.done` here. The post step reads their attempts too, so a review
+   * resumed from a batch that ran on the author's credentials says so in the credentials notice.
+   * `firstShared` is that run's own (`RunManifest.firstShared`), when it recorded one.
+   */
+  resumedFrom?: { runId: string; index: number; firstShared?: number }[];
   /**
    * The PR's own spend caps were lifted for this run, a review command from someone with write
    * access (NIC-1079). The verifier, reserved after the review, uses the same lift.
@@ -287,19 +361,23 @@ export interface PrepareOutput {
 export type PersonalBatchKind = "review" | "recheck" | "ticket" | "judge" | "explain";
 
 /**
- * Whether a batch runs on the PR author's own token (NIC-1230): the review, the recheck and the
- * ticket checks do, as the author's own PR's work. A reply judgement or an explain does only when
- * the author asked for it (`triggeredBy`, a login), so someone else's request never spends the
- * author's plan; theirs use the provider chain.
+ * Whether a batch runs on the PR author's own credentials (NIC-1230): the review, the recheck
+ * and the ticket checks do, as the author's own PR's work. With providers marked personal
+ * (`everyone`), so does every reply judgement and explain on the PR, whoever asked: the PR is
+ * reviewed on its author's credentials or not at all, and there may be no shared provider to
+ * answer on. With the deprecated `personalCredentials.claude`, one does only when the author asked
+ * for it (`triggeredBy`, a login), so someone else's request never spends the author's plan;
+ * theirs use the provider chain.
  */
 export function personForBatch(
   person: PersonBatch | undefined,
   author: string,
   kind: PersonalBatchKind,
   triggeredBy?: string,
+  everyone = false,
 ): PersonBatch | undefined {
   if (person === undefined) return undefined;
-  if (kind === "judge" || kind === "explain") {
+  if (!everyone && (kind === "judge" || kind === "explain")) {
     return triggeredBy !== undefined && triggeredBy.toLowerCase() === author.toLowerCase()
       ? person
       : undefined;
@@ -309,28 +387,44 @@ export function personForBatch(
 
 /**
  * Keeps what a run's batches spend on personal credentials within the execution's event history
- * (`personalBatchPlan`): in order, the first that many keep the author's personal chain, and the
- * first of those that wait when limited may go on waiting; the others try each personal
- * credential once (the first alone with `stayWhenLimited`), then the shared providers. The rest
- * use the shared providers alone.
+ * (`personalBatchPlan`, out of `budget`): in order, the first that many keep the author's personal
+ * chain, and the first of those that wait when limited may go on waiting; the others try each
+ * personal credential once (the first alone with `stayWhenLimited`) and don't wait (`onePass`).
+ * The rest use the shared providers alone, except a batch that waits on its author
+ * (`waitWhenLimited`: the access policy keeps it off the shared providers): it ends unreviewed,
+ * waiting on the author, without running (`exhausted`). `spent` is the most events the personal
+ * chains kept may make, so the verifier's batches get what's left (`authorOnly.personalEventsLeft`).
  */
 export function capPersonalBatches<T extends { index: number; person?: PersonBatch }>(
   batches: T[],
-): { batches: T[]; notWaiting: number; notPersonal: number } {
+  budget: number = PERSON_EVENT_BUDGET,
+): { batches: T[]; notWaiting: number; notPersonal: number; exhausted: number; spent: number } {
   const first = batches.find((batch) => batch.person !== undefined)?.person;
-  if (first === undefined) return { batches, notWaiting: 0, notPersonal: 0 };
+  if (first === undefined) {
+    return { batches, notWaiting: 0, notPersonal: 0, exhausted: 0, spent: 0 };
+  }
+  const providers = first.providers.length;
   const plan = personalBatchPlan(
-    first.providers.length,
+    providers,
     batches.filter((batch) => batch.person !== undefined).length,
+    budget,
   );
+  const chain = personChainEvents(providers);
   let personal = 0;
   let waiting = 0;
   let notWaiting = 0;
   let notPersonal = 0;
+  let exhausted = 0;
   const capped = batches.map((batch): T => {
     const person = batch.person;
     if (person === undefined) return batch;
     if (personal >= plan.personal) {
+      // No room for even one pass (`personalBatchPlan` gives every batch that fits a chain): a
+      // batch whose author's PRs never use the shared providers ends waiting on them unrun.
+      if (person.waitWhenLimited) {
+        exhausted += 1;
+        return { ...batch, person: { ...person, exhausted: true as const } };
+      }
       notPersonal += 1;
       const rest: T = { ...batch };
       delete rest.person;
@@ -343,9 +437,10 @@ export function capPersonalBatches<T extends { index: number; person?: PersonBat
       return batch;
     }
     notWaiting += 1;
-    return { ...batch, person: { ...person, waitWhenLimited: false } };
+    return { ...batch, person: { ...person, onePass: true as const } };
   });
-  return { batches: capped, notWaiting, notPersonal };
+  const spent = personal * chain + waiting * (personWaitEvents(providers) - chain);
+  return { batches: capped, notWaiting, notPersonal, exhausted, spent };
 }
 
 /**
@@ -456,19 +551,25 @@ async function resumableWork(
   deps: ControlDeps,
   pullRequestId: string,
   runId: string,
-): Promise<ResumedWork[]> {
+): Promise<ResumedBatch[]> {
   const earlierIds = await deps.runs.unpostedRuns(pullRequestId, runId, RESUME_RUNS);
   const perRun = await Promise.all(earlierIds.map((id) => resumableBatches(deps, id)));
   return perRun.flat();
 }
 
-async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<ResumedWork[]> {
+/** An earlier, unposted run's batch this run picks up, and where it ran. */
+type ResumedBatch = ResumedWork & {
+  from: { runId: string; index: number; firstShared?: number };
+};
+
+async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<ResumedBatch[]> {
   const text = await deps.store.getText(runKeys(earlierId).prepared);
   // A run stopped before its prepare step finished has nothing to pick up.
   if (text === undefined) return [];
   let review: PreparedReview;
+  let firstShared: number | undefined;
   try {
-    ({ review } = readManifest(text));
+    ({ review, firstShared } = readManifest(text));
   } catch (error) {
     // One unreadable earlier manifest mustn't stop every later run: its work is reviewed again.
     deps.log("skipped an unreadable earlier manifest", {
@@ -496,7 +597,18 @@ async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<R
         ? []
         : [{ path, oldBlob: file.oldBlob, newBlob: file.newBlob, depth }];
     });
-    return [{ files, findings: findings.filter((finding) => paths.has(finding.path)) }];
+    return [
+      {
+        files,
+        findings: findings.filter((finding) => paths.has(finding.path)),
+        from: {
+          runId: earlierId,
+          index: job.index,
+          // Where that run's batches recorded their first shared attempt, to read them by.
+          ...(firstShared === undefined ? {} : { firstShared }),
+        },
+      },
+    ];
   });
 }
 
@@ -659,6 +771,281 @@ export async function commandHandle(
 }
 
 /**
+ * The access gate (`accessDecision`), once the run's trigger let it through, before the spend
+ * caps and the clone:
+ *
+ * - `missing` (`access.whenMissing: "block"`): the run is turned away (`credentials_required`),
+ *   the head gets the check run `credentialsCheckRun` makes, and the PR the one credentials
+ *   comment, created once and edited in place after.
+ *   A requested review of a head that was reviewed gets the comment but no check run: its
+ *   passing one stays, rather than one that blocks the merge. It's turned away as
+ *   `credentials_reviewed_head`, which leaves the PR's wait as it was.
+ *   A run that reviews no new code (`posts` none: it answers replies or `explain`, on a
+ *   head that was reviewed or whose review waits for its trigger) is turned away
+ *   (`conversation_credentials`) with nothing posted: no check run, which would block a reviewed
+ *   head from merging, and no comment, which says the PR wasn't reviewed. Its replies stay
+ *   pending, and the reconciler asks for a run for them once the author has stored a
+ *   credential (not before: it would be turned away again).
+ * - `skip` (a bot or a fork, `access.bots: "skip"`): turned away (`bot_or_fork`), nothing posted,
+ *   and the PR's pending replies and explains skipped, as no run will answer them.
+ * - `review` with `notice` (`whenMissing: "notify"`): the same comment, and the run goes on.
+ *
+ * Returns whose credentials the batches run on: `person` names the author and the personal
+ * providers they stored, in the order the batches try them (`personalChainForRole`), and whether
+ * a limit on all of them waits rather than move on to the shared providers. Their cooldowns are
+ * applied here too (`notCoolingDown`). The deprecated `personalCredentials.claude` (`legacy`)
+ * keeps its chain as before: every personal provider, the broker finding out which is stored.
+ *
+ * When the lookup fails (`unknown`), no notice is posted, and the batches try every personal
+ * provider (the broker finds out what's stored). The policy still holds: a run that waits on its
+ * author never moves to the shared providers. `unchecked` says so, and a review that ends up
+ * waiting on the author says the lookup failed rather than leave the wait unexplained.
+ *
+ * Posting the notice or the check run is best effort: a GitHub error is logged, and the run
+ * goes on (`notify`) or is turned away all the same (`missing`), after the posts.
+ */
+async function gateOnCredentials(
+  deps: ControlDeps,
+  github: RunGitHub,
+  target: ReturnType<typeof jobTarget>,
+  pr: PullRequest,
+  runId: string,
+  settings: PrepareSettings,
+  repoGate: RepoConfig["gate"],
+  /**
+   * What a turned-away run posts: `all`, the check run and the comment; `comment`, the comment
+   * only (a requested review of a head that was reviewed, whose passing check run stays);
+   * `none`, nothing (a run that reviews no new code: `conversation_credentials`).
+   */
+  posts: "all" | "comment" | "none",
+  pullRequestId: string,
+  /** The run's job: what a run turned away for credentials records, to be queued again as. */
+  job: Pick<WorkflowJob, "kind" | "requested" | "actor">,
+  /**
+   * Whether the author's next push would start a review (`triggered`'s `pushReviews`). When it
+   * wouldn't, the notice says a review is queued once they add a credential, not to push.
+   */
+  pushReviews = true,
+): Promise<
+  | { turnedAway: true }
+  | {
+      turnedAway: false;
+      person: PersonBatch | undefined;
+      legacy: boolean;
+      unchecked?: true;
+      stored?: string[];
+    }
+> {
+  const chain = settings.chain;
+  if (chain === undefined || legacyOnly(chain)) {
+    // As before the gate: nothing looked up, nothing posted.
+    const person = await notCoolingDown(deps, runId, personalCredentialFor(pr, chain));
+    return { turnedAway: false, person, legacy: true };
+  }
+  const { decision, userId, unknown, stored } = await accessDecision(
+    chain,
+    deps.authorCredentials,
+    pr,
+    (message, fields) => deps.log(message, { runId, ...fields }),
+  );
+  const pull = { owner: target.owner, repo: target.repo, pull: target.number };
+  const notice = async (reviewedOnShared: boolean) => {
+    // A review command on a reviewed commit says so, also over a notice that said the PR was
+    // reviewed on the author's credentials: they have none stored now.
+    const reviewedHead = posts === "comment";
+    const body = credentialsNotice({
+      author: pr.author,
+      personal: personalProviders(chain),
+      handle: await commandHandle(deps, github),
+      dashboardUrl: await dashboardOrigin(deps, runId),
+      reviewedOnShared,
+      ...(reviewedHead ? { reviewedHead: true } : {}),
+      ...(!pushReviews && !reviewedOnShared && !reviewedHead ? { queuedOnceAdded: true } : {}),
+    });
+    // Found by its marker and edited, so a PR has one, however many pushes it gets.
+    const { id } = await github
+      .poster(runId, pull)
+      .upsertSummaryComment(pull, body, undefined, CREDENTIALS_NOTICE_MARKER);
+    // Remembered, so the post step of a later run on the author's credentials edits it.
+    await deps.store.putText(
+      credentialsNoticeKey(`${target.owner}/${target.repo}`, target.number),
+      JSON.stringify({ commentId: id }),
+    );
+  };
+  // A post that fails doesn't fail the run: the gate's decision stands either way.
+  const bestEffort = async (what: string, post: () => Promise<unknown>) => {
+    try {
+      await post();
+    } catch (error) {
+      deps.log(`credentials ${what} not posted`, {
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  if (decision.kind === "skip") {
+    // No run will ever answer its replies or explains: skipped, so the reconciler doesn't ask
+    // for a run for them again every sweep.
+    await skipPendingReplies(deps, runId, pullRequestId);
+    await deps.runs.turnAwayRun(runId, "bot_or_fork");
+    deps.log("not reviewed: a bot's or a fork's PR", { runId });
+    return { turnedAway: true };
+  }
+  if (decision.kind === "missing" && posts === "none") {
+    deps.log("replies not answered: the author has no credential stored", {
+      runId,
+      ...(userId === undefined ? {} : { personalUserId: userId }),
+    });
+    await deps.runs.turnAwayRun(runId, "conversation_credentials");
+    return { turnedAway: true };
+  }
+  if (decision.kind === "missing") {
+    deps.log("not reviewed: the author has no credential stored", {
+      runId,
+      ...(userId === undefined ? {} : { personalUserId: userId }),
+    });
+    // Posted first, so a run turned away has said why, as far as GitHub let it.
+    const check =
+      posts === "all"
+        ? credentialsCheckRun(repoGate, pr.author, await commandHandle(deps, github), !pushReviews)
+        : undefined;
+    if (check !== undefined) {
+      await bestEffort("check run", () =>
+        github.poster(runId, pull).completeCheckRun(pull, {
+          headSha: pr.headSha,
+          ...check,
+          annotations: [],
+          // A retry finds the run an earlier attempt created, instead of adding another.
+          externalId: runId,
+        }),
+      );
+    }
+    await bestEffort("notice", () => notice(false));
+    // A review command on a reviewed head: the head's review doesn't wait on credentials, so it
+    // decides nothing for the PR's wait (`credentials_reviewed_head`).
+    if (posts === "comment") {
+      await deps.runs.turnAwayRun(runId, "credentials_reviewed_head");
+    } else {
+      // Kept so the run queued once the author stores a credential is this one again: a `full
+      // review` stays full, and a command or label still runs on a paused PR.
+      await deps.runs.turnAwayRun(runId, "credentials_required", {
+        ...(job.kind === undefined ? {} : { kind: job.kind }),
+        ...(job.requested === undefined ? {} : { requested: job.requested }),
+        ...(job.actor === undefined ? {} : { actor: job.actor }),
+      });
+    }
+    return { turnedAway: true };
+  }
+  if (decision.notice && unknown !== true) {
+    deps.log("the author has no credential stored: reviewed on the shared providers", {
+      runId,
+      ...(userId === undefined ? {} : { personalUserId: userId }),
+    });
+    await bestEffort("notice", () => notice(true));
+  }
+  if (decision.personal.length === 0 || userId === undefined) {
+    return { turnedAway: false, person: undefined, legacy: false };
+  }
+  // Only the providers the author stored, in the reviewer's order (`personalChainOf`'s).
+  const person = await notCoolingDown(deps, runId, {
+    userId,
+    providers: personalChainForRole(chain, decision.personal, "reviewer").map((p) => p.id),
+    waitWhenLimited: decision.waitWhenLimited,
+    // `whenLimited: "wait"`: a limit waits on the one provider, as `personalChainOf` says. Not
+    // when the lookup failed: which of theirs is first isn't known, so every one is tried.
+    ...(accessPolicy(chain).whenLimited === "wait" && unknown !== true
+      ? { stayWhenLimited: true as const }
+      : {}),
+    // `whenLimited: "shared"`: a limit goes to the shared providers at once, never the next
+    // personal one, as `personalChainOf` says. Also when the lookup failed.
+    ...(accessPolicy(chain).whenLimited === "shared" ? { moveOnWhenLimited: true as const } : {}),
+  });
+  return {
+    turnedAway: false,
+    person,
+    legacy: false,
+    ...(unknown === true && decision.waitWhenLimited ? { unchecked: true as const } : {}),
+    // Under "wait", the verifier stays on its own role's provider among these.
+    ...(person?.stayWhenLimited === true && stored !== undefined ? { stored } : {}),
+  };
+}
+
+/** Replies and explains taken at most per pass, when a skipped PR's are marked skipped. */
+const SKIP_BATCH = 100;
+
+/**
+ * Marks every pending reply and explain on the PR skipped (a bot's or a fork's, which the gate
+ * never reviews). Best effort: one left pending is asked for again, and skipped then.
+ */
+async function skipPendingReplies(
+  deps: ControlDeps,
+  runId: string,
+  pullRequestId: string,
+): Promise<void> {
+  const { replies } = deps;
+  if (replies === undefined) return;
+  try {
+    for (const what of ["reply", "explain"] as const) {
+      // `take` marks older replies on a finding skipped, and gives each finding's latest.
+      for (let pass = 0; pass < 10; pass += 1) {
+        const pending = await replies.take(pullRequestId, SKIP_BATCH, what);
+        if (pending.length === 0) break;
+        await replies.finish(
+          pending.map((reply) => reply.id),
+          "skipped",
+        );
+        deps.log("replies skipped: a bot's or a fork's PR", { runId, count: pending.length, what });
+        if (pending.length < SKIP_BATCH) break;
+      }
+    }
+  } catch (error) {
+    deps.log("replies not skipped", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Whether the gate posted the PR a credentials notice (`credentialsNoticeKey`) that doesn't say
+ * yet that it was reviewed on the author's credentials. When that can't be read, taken as yes:
+ * the post step then finds out, as it would without the record.
+ */
+async function credentialsNoticePosted(
+  deps: ControlDeps,
+  runId: string,
+  repo: string,
+  prNumber: number,
+): Promise<boolean> {
+  try {
+    const text = await deps.store.getText(credentialsNoticeKey(repo, prNumber));
+    if (text === undefined) return false;
+    // Once it says the PR was reviewed on the author's credentials, there's nothing to edit.
+    const record: unknown = JSON.parse(text);
+    return !(typeof record === "object" && record !== null && "done" in record);
+  } catch (error) {
+    deps.log("credentials notice record not read", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return true;
+  }
+}
+
+/** The dashboard's origin, for the notice's link; undefined without one or when it can't be read. */
+async function dashboardOrigin(deps: ControlDeps, runId: string): Promise<string | undefined> {
+  try {
+    return await deps.dashboardUrl?.();
+  } catch (error) {
+    deps.log("dashboard URL not read: the notice has no link", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  }
+}
+
+/**
  * What this run does, by the repo's `review` config at the base (`reviewGate`, NIC-1077), read
  * before anything is cloned:
  *
@@ -680,12 +1067,32 @@ async function triggered(
   pr: PullRequest,
   runId: string,
   reviewedBefore: boolean,
-): Promise<{ mode: "review" | "conversation" | "skip"; notices?: string[] }> {
+): Promise<{
+  mode: "review" | "conversation" | "skip";
+  notices?: string[];
+  /** The repo's `gate` at the base, for the access gate's check run. */
+  gate: RepoConfig["gate"];
+  /**
+   * For a run that reviews: whether the author's next push would start a review too, once this
+   * one's label came off (`label_once`). Not with `on_push: manual` after a review, nor while
+   * automatic reviews are paused. The access gate's notice tells the author to push only then.
+   */
+  pushReviews?: boolean;
+  /**
+   * For a run that reviews: the job its trigger let through. A push that carried a label from
+   * the runs it superseded (NIC-1204) is that label's run: a run the access gate turns away is
+   * queued again as it, by whoever added the label.
+   */
+  gated?: WorkflowJob;
+}> {
   let job = queued;
-  if (github.reader.fileAt === undefined) return { mode: "review" };
+  if (github.reader.fileAt === undefined) {
+    return { mode: "review", gate: parseRepoConfigYaml(undefined).gate };
+  }
   const config = parseRepoConfigYaml(
     await github.reader.fileAt(target, pr.baseSha, ".lgtmoose.yaml"),
   );
+  const { gate: repoGate } = config;
   const conversation = job.requested === "replies" || job.requested === "explain";
   const pull = { owner: target.owner, repo: target.repo, pull: target.number };
   // A finished check is about the head, not a PR event: on a PR that isn't open, is a draft or
@@ -697,7 +1104,7 @@ async function triggered(
     // Turned away, not superseded: nothing newer stopped it (NIC-1221).
     await deps.runs.turnAwayRun(runId, "not_a_trigger");
     deps.log("not triggered", { runId, reason: "the PR isn't one to review" });
-    return { mode: "skip" };
+    return { mode: "skip", gate: repoGate };
   }
   // A review someone asked for starts the automatic-review count over, including when it then
   // waits for CI. The head is remembered so the run CI releases can be left out of the count
@@ -711,6 +1118,18 @@ async function triggered(
     armedHead = undefined;
   }
   const automaticReviews = await deps.runs.automaticReviews(job.repo, job.prNumber);
+  // A credentials wait whose label came off is gated as a push once the trigger changed, and a
+  // push doesn't review a paused PR. The dispatcher's `pausedPr` is as the PR was then: it may
+  // have been paused or resumed since, so it's read again here.
+  if (job.labelGone === true) {
+    const paused = await deps.runs.paused(job.repo, job.prNumber);
+    if (paused !== (job.pausedPr === true)) {
+      const fresh: WorkflowJob = { ...job };
+      if (paused) fresh.pausedPr = true;
+      else delete fresh.pausedPr;
+      job = fresh;
+    }
+  }
   const labels = { labels: pr.labels ?? [] };
   let gate = reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
   // Labels a push carried from the runs it superseded (NIC-1204), newest first: if the push's
@@ -728,6 +1147,9 @@ async function triggered(
     delete labelRun.carriedLabels;
     delete labelRun.botActor;
     delete labelRun.requested;
+    // A real label run, gated as one: not the credentials wait it was carried by.
+    delete labelRun.labelGone;
+    delete labelRun.pausedPr;
     const asLabel = reviewGate(config.review, labelRun, labels, reviewedBefore, automaticReviews);
     if (asLabel.review) {
       job = labelRun;
@@ -735,6 +1157,14 @@ async function triggered(
       deps.log("carrying a requested review", { runId, origin: "label" });
       break;
     }
+  }
+  // A credentials wait whose label came off, let through as the push it stands for (the trigger
+  // changed): from here on it's that push, so turned away again it waits as one.
+  if (gate.review && job.labelGone === true) {
+    const push: WorkflowJob = { ...job, kind: "pr_updated" };
+    delete push.labelGone;
+    delete push.pausedPr;
+    job = push;
   }
   // Its trigger says the review may start: it may still wait for the head's CI (NIC-1078).
   const ci = gate.review
@@ -760,14 +1190,29 @@ async function triggered(
         });
       }
     }
-    return ci?.notice === undefined ? { mode: "review" } : { mode: "review", notices: [ci.notice] };
+    const removed = gate.removeLabel;
+    const left =
+      removed === undefined
+        ? labels
+        : { labels: labels.labels.filter((name) => name.toLowerCase() !== removed.toLowerCase()) };
+    const pushReviews = reviewGate(
+      config.review,
+      { kind: "pr_updated", actor: pr.author },
+      left,
+      reviewedBefore,
+      automaticReviews,
+    ).review;
+    return ci?.notice === undefined
+      ? { mode: "review", gate: repoGate, pushReviews, gated: job }
+      : { mode: "review", notices: [ci.notice], gate: repoGate, pushReviews, gated: job };
   }
   // A run that took over one for replies or `explain` (NIC-1204) answers in its place when it
   // can't review: as a conversation-only run, which reviews no code and moves nothing.
   const answers = conversation || queued.answersConversation === true;
   const waitMode = answers ? "conversation" : "skip";
-  // Turned away by its gate, not superseded (NIC-1221): waiting for CI, waiting for a trigger,
-  // or an event that isn't one.
+  // Turned away by its gate, not superseded (NIC-1221): waiting for CI, waiting for a trigger
+  // (also waiting for a `review` command on a paused PR, which its check run says), or an event
+  // that isn't one.
   if (!answers) {
     let reason: TurnedAwayReason = "not_a_trigger";
     if (gate.review) reason = "checks";
@@ -777,16 +1222,17 @@ async function triggered(
   if (gate.review) {
     // Waits for CI: `waitForChecks` posted its check run when it had something new to say.
     deps.log("not triggered", { runId, reason: "waiting for CI", conversation });
-    return { mode: waitMode };
+    return { mode: waitMode, gate: repoGate };
   }
   deps.log("not triggered", { runId, reason: gate.reason, waiting: gate.waiting, conversation });
-  if (!gate.waiting) return { mode: waitMode };
+  if (!gate.waiting) return { mode: waitMode, gate: repoGate };
   const check = waitingCheckRun(
     config.review,
     config.gate,
     await commandHandle(deps, github),
     reviewedBefore,
     automaticReviews,
+    gate.paused === true,
   );
   if (check !== undefined) {
     await github.poster(runId, pull).completeCheckRun(pull, {
@@ -797,7 +1243,7 @@ async function triggered(
       externalId: runId,
     });
   }
-  return { mode: waitMode };
+  return { mode: waitMode, gate: repoGate };
 }
 
 /** Permissions that let a person's review command start a review without waiting for CI. */
@@ -934,17 +1380,54 @@ export async function prepare(
   }
 
   const lastReviewed = run.lastReviewedSha;
-  const { mode, notices } = await triggered(
+  // A bot's or a fork's PR the access gate skips: before its trigger, which could post a check
+  // run asking for a label or a command that would never review it.
+  if (skipsBotOrFork(settings.chain, pr)) {
+    await skipPendingReplies(deps, run.runId, run.pullRequestId);
+    await deps.runs.turnAwayRun(run.runId, "bot_or_fork");
+    deps.log("not reviewed: a bot's or a fork's PR", { runId: run.runId });
+    return { runId: run.runId, superseded: true, batches: [] };
+  }
+  const {
+    mode,
+    notices,
+    gate: repoGate,
+    pushReviews,
+    gated,
+  } = await triggered(deps, github, job, target, pr, run.runId, lastReviewed !== undefined);
+  if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
+  const conversationOnly = mode === "conversation";
+
+  // The access gate, for a run its trigger let through: before the spend caps and the clone, so
+  // a PR whose author stored no credential costs nothing.
+  // A run for replies or `explain` on a head that was reviewed reviews no new code either. A
+  // requested review of a reviewed head would replace its passing check run with one that
+  // blocks the merge: turned away with the comment only.
+  const reviewedHead = lastReviewed === pr.headSha;
+  const answersOnly =
+    conversationOnly ||
+    ((job.requested === "replies" || job.requested === "explain") && reviewedHead);
+  const askedAgain =
+    (job.requested === "review" || job.requested === "full_review") && reviewedHead;
+  let posts: "all" | "comment" | "none" = "all";
+  if (answersOnly) posts = "none";
+  else if (askedAgain) posts = "comment";
+  const access = await gateOnCredentials(
     deps,
     github,
-    job,
     target,
     pr,
     run.runId,
-    lastReviewed !== undefined,
+    settings,
+    repoGate,
+    posts,
+    run.pullRequestId,
+    // The job its trigger let through (a carried label's run, say): turned away, it's queued
+    // again as that.
+    gated ?? job,
+    pushReviews !== false,
   );
-  if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
-  const conversationOnly = mode === "conversation";
+  if (access.turnedAway) return { runId: run.runId, superseded: true, batches: [] };
 
   // Spend caps (NIC-1079), for a run the trigger gate let through: a run it skipped reserves
   // nothing. A person's review command lifts the PR's own caps, when GitHub says they have write
@@ -987,7 +1470,7 @@ export async function prepare(
   }
 
   const keys = runKeys(run.runId);
-  const person = await notCoolingDown(deps, run.runId, personalCredentialFor(pr, settings.chain));
+  const person = access.person;
   // A full review someone asked for leaves earlier reviews out: every file is reviewed again,
   // as on a first review. Duplicates of what earlier reviews posted are still dropped. A
   // conversation-only run reviews nothing, so it picks up no earlier run's batches.
@@ -1330,8 +1813,11 @@ export async function prepare(
     await deps.store.putFile(keys.checkout, archive, "application/gzip");
 
     const batches: PrepareOutput["batches"] = [];
+    // Batches that never move on to the shared providers (`RunManifest.authorOnly`).
+    const authorOnly: number[] = [];
     const withPerson = (index: number, kind: PersonalBatchKind, triggeredBy?: string) => {
-      const who = personForBatch(person, pr.author, kind, triggeredBy);
+      const who = personForBatch(person, pr.author, kind, triggeredBy, !access.legacy);
+      if (who?.waitWhenLimited === true) authorOnly.push(index);
       return who === undefined ? { index } : { index, person: who };
     };
     for (const batch of prepared.jobs) {
@@ -1407,13 +1893,25 @@ export async function prepare(
       await deps.store.putText(keys.batchInput(keptRecheck.index), JSON.stringify(input));
       batches.push(withPerson(keptRecheck.index, "recheck"));
     }
+    // The earlier runs' batches whose files are done here: their attempts count as this run's
+    // for the credentials notice.
+    const donePaths = new Set(prepared.done.map((entry) => entry.path));
+    const resumedFrom = (resumed as ResumedBatch[])
+      .filter((work) => work.files.some((file) => donePaths.has(file.path)))
+      .map((work) => work.from);
+    // Only a PR the gate posted a notice on has one for the post step to edit.
+    const hasNotice =
+      person !== undefined &&
+      !access.legacy &&
+      (await credentialsNoticePosted(deps, run.runId, job.repo, job.prNumber));
     const capped = capPersonalBatches(batches);
     batches.splice(0, batches.length, ...capped.batches);
-    if (capped.notWaiting > 0 || capped.notPersonal > 0) {
-      deps.log("personal credentials: some batches go to the shared providers sooner", {
+    if (capped.notWaiting > 0 || capped.notPersonal > 0 || capped.exhausted > 0) {
+      deps.log("personal credentials: some batches spend less on the author's credentials", {
         runId: run.runId,
         notWaiting: capped.notWaiting,
         notPersonal: capped.notPersonal,
+        exhausted: capped.exhausted,
       });
     }
     const manifest: RunManifest = {
@@ -1449,7 +1947,24 @@ export async function prepare(
             },
           }),
       ...(conversationOnly ? { conversationOnly: true as const } : {}),
+      ...(resumedFrom.length === 0 ? {} : { resumedFrom }),
       ...(notices === undefined ? {} : { notices }),
+      ...(hasNotice ? { credentialsNotice: { author: pr.author } } : {}),
+      // Whenever the run waits on its author, even with no batch of its own to dispatch: the
+      // verifier may still check carried findings, and must use their credentials too.
+      ...(person?.waitWhenLimited !== true
+        ? {}
+        : {
+            // The verifier runs on the same person's credentials only (`planVerification`).
+            authorOnly: {
+              author: pr.author,
+              batches: authorOnly,
+              person,
+              personalEventsLeft: Math.max(0, PERSON_EVENT_BUDGET - capped.spent),
+              ...(access.stored === undefined ? {} : { stored: access.stored }),
+              ...(access.unchecked === true ? { unchecked: true as const } : {}),
+            },
+          }),
     };
     await deps.store.putText(keys.prepared, JSON.stringify(manifest));
     await deps.runs.setPlan(run.runId, {

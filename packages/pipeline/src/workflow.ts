@@ -26,6 +26,8 @@ import { z } from "zod";
  * - `runs/<id>/batches/<n>/credential.json`: a ChatGPT sign-in's refreshed `auth.json`, briefly
  * - `runs/<id>/batches/<n>/attempts/<position>.json`: which credential an attempt used
  *   (`BatchAttempt`)
+ * - `runs/<id>/batches/<n>/waited-on-author.json`: the batch ended on its author's credentials,
+ *   every one limited or unusable, without a review (`recordWaitedOnAuthor`)
  */
 export const RUN_PREFIX = "runs/";
 
@@ -96,6 +98,13 @@ export function runKeys(runId: string) {
       }
       return `${batch(index)}attempts/${position}.json`;
     },
+    /**
+     * Written when a batch that runs on its PR author's credentials only (`access.whenLimited` of
+     * `next-personal` or `wait`) ended with every one limited or unusable: by trusted code (the
+     * workflow's `PersonalExhausted` step, the compose runner), never the sandbox. The post step
+     * says such a batch waits on the author, and any other batch with no output failed.
+     */
+    batchWaitedOnAuthor: (index: number) => `${batch(index)}waited-on-author.json`,
     /** Where a transcript key from the harness is stored for this batch. */
     batchTranscript: (index: number, key: string) => `${batch(index)}${key}`,
   };
@@ -326,6 +335,38 @@ export async function recordAttempt(
 }
 
 /**
+ * Records that a batch ended on its author's credentials without a review
+ * (`runKeys().batchWaitedOnAuthor`). Thrown errors are the caller's: without the record, the
+ * post step reports the batch's own error, so the caller retries or logs it.
+ */
+export async function recordWaitedOnAuthor(
+  putText: (key: string, body: string) => Promise<void>,
+  runId: string,
+  index: number,
+  now: Date,
+): Promise<void> {
+  await putText(
+    runKeys(runId).batchWaitedOnAuthor(index),
+    JSON.stringify({ waitedOnAuthor: true, at: now.toISOString() }),
+  );
+}
+
+/** Whether a batch ended waiting on its author's credentials (`recordWaitedOnAuthor`). */
+export async function waitedOnAuthor(
+  getText: (key: string) => Promise<string | undefined>,
+  runId: string,
+  index: number,
+): Promise<boolean> {
+  const text = await getText(runKeys(runId).batchWaitedOnAuthor(index));
+  if (text === undefined) return false;
+  try {
+    return (JSON.parse(text) as { waitedOnAuthor?: unknown }).waitedOnAuthor === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The position of a batch's first shared provider, with `personal` personal providers: after
  * them, and never before 1, so a deployment with none, or only the deprecated personal Claude
  * provider, numbers them as before personal providers.
@@ -379,13 +420,19 @@ export function attemptOutcome(
 
 /**
  * Whether a batch's model run was paid for by its PR author's own plan (NIC-1230): its last
- * recorded attempt ran on their token and didn't move on, whether it reviewed or failed there
- * (a timeout, say). Such a batch stays out of the deployment's spend. One that fell back was
- * paid for by the provider that took it.
+ * recorded attempt ran on their credential and reviewed or failed there (a timeout, say). One
+ * that fell back was paid for by whatever ran next, recorded or not. A batch the access gate keeps
+ * off the shared providers (`authorOnly`: nothing shared runs after it) is the person's also when
+ * its last attempt fell back, its last credential limited, or when it recorded no attempt at all.
+ * Such a batch stays out of the deployment's spend.
  */
-export function paidByPerson(attempts: readonly BatchAttempt[]): boolean {
+export function paidByPerson(attempts: readonly BatchAttempt[], authorOnly = false): boolean {
   const last = attempts.at(-1);
-  return last !== undefined && last.credential.kind === "person" && last.outcome !== "fell_back";
+  // Author-only with nothing recorded (past the plan, nothing stored, every slot busy): no shared
+  // provider could have run it either.
+  if (last === undefined) return authorOnly;
+  if (last.credential.kind !== "person") return false;
+  return authorOnly || last.outcome !== "fell_back";
 }
 
 const usageSchema = z

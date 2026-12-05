@@ -113,6 +113,186 @@ describe("drizzleReconcileStore", () => {
   });
 });
 
+describe("drizzleReconcileStore.waitingOnCredentials", () => {
+  it("lists PRs whose newest run was turned away for their author's credentials", async () => {
+    const start = (number: number, head: string, arn: string, at: string) =>
+      runs.startRun({
+        installationId: 5,
+        repo: "Acme/Gate",
+        number,
+        author: "dev",
+        authorId: 583231,
+        headSha: head,
+        baseSha: "b".repeat(40),
+        executionArn: arn,
+        eventAt: new Date(at),
+      });
+    // PR 1: turned away for credentials, its newest run.
+    const one = await start(1, X, "arn:gate-1", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(one.runId, "credentials_required");
+    // PR 2: turned away, then a newer run for another reason.
+    const two = await start(2, X, "arn:gate-2a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(two.runId, "credentials_required");
+    const later = await start(2, Y, "arn:gate-2b", "2026-11-14T11:00:00Z");
+    await runs.turnAwayRun(later.runId, "checks");
+    // PR 9: turned away, then a push its trigger turned away (`label_once` used the label up):
+    // still waiting, carried to the push's head.
+    const nine = await start(9, X, "arn:gate-9a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(nine.runId, "credentials_required");
+    const push = await start(9, Y, "arn:gate-9b", "2026-11-14T11:00:00Z");
+    await runs.turnAwayRun(push.runId, "trigger");
+    // PR 10: label_once, then a push its trigger turned away, then a run for replies the gate
+    // turned away on that head: still waiting, carried to the newest run's head.
+    const ten = await start(10, X, "arn:gate-10a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(ten.runId, "credentials_required");
+    const tenPush = await start(10, Y, "arn:gate-10b", "2026-11-14T11:00:00Z");
+    await runs.turnAwayRun(tenPush.runId, "trigger");
+    const tenReply = await start(10, Y, "arn:gate-10c", "2026-11-14T12:00:00Z");
+    await runs.turnAwayRun(tenReply.runId, "conversation_credentials");
+    // PR 3: a bot's, skipped.
+    const three = await start(3, X, "arn:gate-3", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(three.runId, "bot_or_fork");
+
+    // PR 4: turned away for credentials, then a run for replies the gate turned away: still
+    // waiting, on the earlier run.
+    const four = await start(4, X, "arn:gate-4a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(four.runId, "credentials_required");
+    const reply = await start(4, X, "arn:gate-4b", "2026-11-14T11:00:00Z");
+    await runs.turnAwayRun(reply.runId, "conversation_credentials");
+    // PR 5: only a run for replies, turned away: its replies wait, not its review.
+    const five = await start(5, X, "arn:gate-5", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(five.runId, "conversation_credentials");
+    // PR 6: turned away, then a run superseded by a newer one that isn't recorded yet: still
+    // waiting, on the turned-away run.
+    const six = await start(6, X, "arn:gate-6a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(six.runId, "credentials_required");
+    const stale = await start(6, Y, "arn:gate-6b", "2026-11-14T11:00:00Z");
+    await runs.supersedeRun(stale.runId);
+    // PR 8: a review command on its reviewed head, turned away with the comment only: its
+    // replies wait, not its review.
+    const eight = await start(8, X, "arn:gate-8", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(eight.runId, "credentials_reviewed_head");
+    // PR 7: waiting, but not among the open PRs asked about.
+    const seven = await start(7, X, "arn:gate-7", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(seven.runId, "credentials_required");
+
+    const waiting = await store.waitingOnCredentials?.("acme/gate", [1, 2, 3, 4, 5, 6, 8, 9, 10]);
+    expect([...(waiting ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([
+      1, 4, 5, 6, 8, 9, 10,
+    ]);
+    expect(waiting?.get(10)).toMatchObject({
+      runId: ten.runId,
+      headSha: X,
+      carriedTo: Y,
+      waitsFor: "review",
+    });
+    // PR 6's newer run was superseded on another head: carried there too.
+    expect(waiting?.get(6)?.carriedTo).toBe(Y);
+    // PR 4's newer run is on the same head: nothing to carry.
+    expect(waiting?.get(4)?.carriedTo).toBeUndefined();
+    expect(waiting?.get(9)).toMatchObject({
+      runId: nine.runId,
+      headSha: X,
+      carriedTo: Y,
+      waitsFor: "review",
+    });
+    expect(waiting?.get(1)?.carriedTo).toBeUndefined();
+    expect(waiting?.get(8)).toMatchObject({ runId: eight.runId, waitsFor: "replies" });
+    expect(waiting?.get(4)).toMatchObject({ runId: four.runId, waitsFor: "review" });
+    expect(waiting?.get(5)).toMatchObject({ runId: five.runId, waitsFor: "replies" });
+    expect(waiting?.get(6)).toMatchObject({ runId: six.runId, waitsFor: "review" });
+    expect(waiting?.get(1)).toMatchObject({
+      runId: one.runId,
+      headSha: X,
+      authorId: 583231,
+      waitsFor: "review",
+    });
+    expect(await store.waitingOnCredentials?.("acme/gate", [])).toEqual(new Map());
+    // The run's event time, as the runs are ordered.
+    expect(waiting?.get(1)?.since).toEqual(new Date("2026-11-14T10:00:00Z"));
+    // PR 3's head was skipped as a bot's or a fork's: handled, not waiting.
+    expect(await store.skippedHeads?.("acme/gate", [1, 2, 3, 4, 5, 6, 8])).toEqual(
+      new Map([[3, X]]),
+    );
+    expect(await store.skippedHeads?.("acme/gate", [])).toEqual(new Map());
+  });
+
+  it("keeps the turned-away run's job, and lists a run queued again no more", async () => {
+    const start = (number: number, arn: string, at: string) =>
+      runs.startRun({
+        installationId: 5,
+        repo: "Acme/Requeue",
+        number,
+        author: "dev",
+        authorId: 583231,
+        headSha: X,
+        baseSha: "b".repeat(40),
+        executionArn: arn,
+        eventAt: new Date(at),
+      });
+    const one = await start(1, "arn:rq-1", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(one.runId, "credentials_required", {
+      kind: "pr_updated",
+      requested: "full_review",
+      actor: "lead",
+    });
+    // PR 2: its review queued again, then a run for replies turned away: the replies still wait.
+    const two = await start(2, "arn:rq-2a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(two.runId, "credentials_required", { kind: "pr_labeled" });
+    const reply = await start(2, "arn:rq-2b", "2026-11-14T11:00:00Z");
+    await runs.turnAwayRun(reply.runId, "conversation_credentials");
+    // PR 3: queued again, and nothing since.
+    const three = await start(3, "arn:rq-3", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(three.runId, "credentials_required");
+
+    const before = await store.waitingOnCredentials?.("acme/requeue", [1, 2, 3]);
+    expect(before?.get(1)).toMatchObject({
+      kind: "pr_updated",
+      requested: "full_review",
+      actor: "lead",
+    });
+    expect(before?.get(2)).toMatchObject({
+      runId: two.runId,
+      waitsFor: "review",
+      kind: "pr_labeled",
+    });
+    expect(before?.get(3)).not.toHaveProperty("kind");
+
+    await store.credentialsRequeued?.(two.runId);
+    await store.credentialsRequeued?.(three.runId);
+    const after = await store.waitingOnCredentials?.("acme/requeue", [1, 2, 3]);
+    expect([...(after ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([1, 2]);
+    expect(after?.get(2)).toMatchObject({ runId: reply.runId, waitsFor: "replies" });
+    await store.credentialsRequeued?.(reply.runId);
+    const done = await store.waitingOnCredentials?.("acme/requeue", [1, 2, 3]);
+    expect([...(done ?? new Map()).keys()]).toEqual([1]);
+    // Stamped at the store's own clock.
+    const at = new Date("2026-11-20T08:00:00Z");
+    await drizzleReconcileStore(db, () => at).credentialsRequeued?.(one.runId);
+    const [row] = await db.select().from(reviewRuns).where(eq(reviewRuns.id, one.runId));
+    expect(row?.credentialsRequeuedAt).toEqual(at);
+  });
+
+  it("records whether a PR is out of review, and reads it back", async () => {
+    const run = await runs.startRun({
+      installationId: 5,
+      repo: "Acme/Drafts",
+      number: 1,
+      author: "dev",
+      authorId: 583231,
+      headSha: X,
+      baseSha: "b".repeat(40),
+      executionArn: "arn:draft-1",
+      eventAt: new Date("2026-11-14T10:00:00Z"),
+    });
+    expect((await store.pullRequests("acme/drafts")).get(1)).not.toHaveProperty("outOfReview");
+    await store.markOutOfReview?.(run.pullRequestId, true);
+    expect((await store.pullRequests("acme/drafts")).get(1)).toMatchObject({ outOfReview: true });
+    await store.markOutOfReview?.(run.pullRequestId, false);
+    expect((await store.pullRequests("acme/drafts")).get(1)).not.toHaveProperty("outOfReview");
+  });
+});
+
 describe("sqsReconcileQueue", () => {
   it("sends a job the dispatcher accepts, in the PR's message group", async () => {
     const sent: { input: Record<string, unknown> }[] = [];

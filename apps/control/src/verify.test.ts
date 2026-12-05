@@ -1,4 +1,9 @@
-import { budgetsSchema, parseDeployConfig } from "@lgtmoose/config";
+import {
+  PERSON_EVENT_BUDGET,
+  budgetsSchema,
+  parseDeployConfig,
+  personChainEvents,
+} from "@lgtmoose/config";
 import type { Finding, Verdict } from "@lgtmoose/core";
 import { runKeys, type BatchOutcome } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
@@ -65,6 +70,28 @@ describe("applyVerification", () => {
     expect(applied?.outcomes[0]?.findings?.[1]?.body).toContain("was not verified");
     expect(applied?.notice).toBe(
       "Verifier checked 3 findings: dropped 1, changed 0, and kept 1 unverified.",
+    );
+  });
+
+  it("says verification was skipped when the run waited on its author's credentials", () => {
+    const findings = [finding()];
+    const slots = [{ id: "F1", findingIndex: 0, batchIndex: 0 }];
+    const none = new Map<number, readonly Verdict[] | undefined>([[3, undefined]]);
+    const waited = applyVerification(
+      [outcome(findings)],
+      [],
+      verification(slots),
+      none,
+      new Set([3]),
+    );
+    expect(waited?.notice).toBe(
+      "Verifier checked 1 finding: dropped 0, changed 0, and kept 1 unverified. 1 verifier run was skipped: the author's own credentials were limited or unavailable.",
+    );
+    expect(waited?.outcomes[0]?.findings?.[0]?.body).toContain("was not verified");
+    // One not recorded as waiting on its author (it crashed, say): a failed verifier run.
+    const failed = applyVerification([outcome(findings)], [], verification(slots), none, new Set());
+    expect(failed?.notice).toBe(
+      "Verifier checked 1 finding: dropped 0, changed 0, and kept 1 unverified.",
     );
   });
 
@@ -235,9 +262,9 @@ describe("planVerification", () => {
     },
   });
 
-  function deps(extend: SpendStore["extend"], budgets: unknown): ControlDeps {
+  function deps(extend: SpendStore["extend"], budgets: unknown, extra: object = {}): ControlDeps {
     const objects = new Map<string, string>([
-      [runKeys(RUN).prepared, prepared],
+      [runKeys(RUN).prepared, JSON.stringify({ ...JSON.parse(prepared), ...extra })],
       [runKeys(RUN).batchOutput(0), findingOutput],
     ]);
     return {
@@ -293,6 +320,115 @@ describe("planVerification", () => {
     expect(planned).toEqual({ run: false, batches: [] });
   });
 
+  it("names the author on each verifier batch when the run waits on their credentials", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    const person = { userId: 583231, providers: ["claude"], waitWhenLimited: true };
+    const strict = deps(
+      ledger(snapshot, row),
+      {},
+      {
+        authorOnly: { author: "ada", batches: [0], person },
+      },
+    );
+    const planned = await planVerification(strict, RUN, { model: "sonnet", batchTimeoutMs: 1000 });
+    expect(planned.run).toBe(true);
+    expect(planned.batches).toEqual([{ index: 1, person }]);
+    // A retried step returns the same plan, person included.
+    expect(await planVerification(strict, RUN, { model: "sonnet", batchTimeoutMs: 1000 })).toEqual(
+      planned,
+    );
+    // Otherwise (legacy, notify, bots or whenLimited shared) the verifier names nobody.
+    const plain = await planVerification(deps(ledger(snapshot, row), {}), RUN, {
+      model: "sonnet",
+      batchTimeoutMs: 1000,
+    });
+    expect(plain.batches).toEqual([{ index: 1 }]);
+  });
+
+  it("plans the verifier's batches out of what the review batches left of the personal budget", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    const person = { userId: 583231, providers: ["claude"], waitWhenLimited: true };
+    const settings = { model: "sonnet", batchTimeoutMs: 1000 };
+    const withLeft = (personalEventsLeft: number) =>
+      deps(
+        ledger(snapshot, row),
+        {},
+        { authorOnly: { author: "ada", batches: [0], person, personalEventsLeft } },
+      );
+    // Room for its wait: as the review batches have.
+    expect((await planVerification(withLeft(PERSON_EVENT_BUDGET), RUN, settings)).batches).toEqual([
+      { index: 1, person },
+    ]);
+    // Room for one pass only: it tries once.
+    expect((await planVerification(withLeft(personChainEvents(1)), RUN, settings)).batches).toEqual(
+      [{ index: 1, person: { ...person, onePass: true } }],
+    );
+    // None left: it ends waiting on the author unrun, never on the shared providers.
+    const none = withLeft(0);
+    const planned = await planVerification(none, RUN, settings);
+    expect(planned.batches).toEqual([{ index: 1, person: { ...person, exhausted: true } }]);
+    // A retried step returns the same plan.
+    expect(await planVerification(none, RUN, settings)).toEqual(planned);
+  });
+
+  it("under whenLimited wait, waits on the verifier role's provider, not the reviewer's", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    const chain = parseDeployConfig({
+      allowedOrgs: ["acme"],
+      providers: [
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+      ],
+      roles: { reviewer: "claude", verifier: "codex" },
+      access: { whenLimited: "wait" },
+    });
+    // As prepare builds it under "wait": the reviewer's provider alone, and what they stored.
+    const person = {
+      userId: 583231,
+      providers: ["claude"],
+      waitWhenLimited: true,
+      stayWhenLimited: true as const,
+    };
+    const strict = deps(
+      ledger(snapshot, row),
+      {},
+      { authorOnly: { author: "ada", batches: [0], person, stored: ["claude", "codex"] } },
+    );
+    const settings = { model: "sonnet", batchTimeoutMs: 1000, chain };
+    const planned = await planVerification(strict, RUN, settings);
+    expect(planned.batches).toEqual([{ index: 1, person: { ...person, providers: ["codex"] } }]);
+    // A retried step plans the same.
+    expect(await planVerification(strict, RUN, settings)).toEqual(planned);
+    // Without "wait" (next-personal), the run's person as it is.
+    const next = { userId: 583231, providers: ["claude", "codex"], waitWhenLimited: true };
+    const nextDeps = deps(
+      ledger(snapshot, row),
+      {},
+      { authorOnly: { author: "ada", batches: [0], person: next } },
+    );
+    expect((await planVerification(nextDeps, RUN, settings)).batches).toEqual([
+      { index: 1, person: next },
+    ]);
+  });
+
   it("plans no verifier with only personal providers: there's no shared one to run it", async () => {
     const snapshot: SpendSnapshot = {
       prDayRuns: 0,
@@ -301,18 +437,12 @@ describe("planVerification", () => {
       monthUsd: 0,
       averageBatchUsd: undefined,
     };
-    // The config refuses this until the access gate ships (`PERSONAL_ONLY_ALLOWED`).
-    const withShared = parseDeployConfig({
+    const personalOnly = parseDeployConfig({
       allowedOrgs: ["acme"],
       providers: [
         { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
-        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
       ],
     });
-    const personalOnly = {
-      ...withShared,
-      providers: withShared.providers.filter((p) => p.credentials === "personal"),
-    };
     const settings = { model: "sonnet", batchTimeoutMs: 1000 };
     const d = () => deps(ledger(snapshot, undefined), {});
     expect(await planVerification(d(), RUN, { ...settings, chain: personalOnly })).toEqual({
@@ -327,5 +457,18 @@ describe("planVerification", () => {
       ],
     });
     expect((await planVerification(d(), RUN, { ...settings, chain: mixed })).run).toBe(true);
+    // A run that waits on its author verifies on their credentials, shared providers or not.
+    const person = { userId: 583231, providers: ["claude"], waitWhenLimited: true };
+    const strict = deps(
+      ledger(snapshot, undefined),
+      {},
+      {
+        authorOnly: { author: "ada", batches: [0], person },
+      },
+    );
+    expect(await planVerification(strict, RUN, { ...settings, chain: personalOnly })).toEqual({
+      run: true,
+      batches: [{ index: 1, person }],
+    });
   });
 });

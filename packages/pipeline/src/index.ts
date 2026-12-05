@@ -6,6 +6,7 @@
  */
 export {
   SPEND_CAP_ERROR,
+  AUTHOR_CREDENTIALS_ERROR,
   finishReview,
   prepareReview,
   runBatch,
@@ -67,6 +68,8 @@ export {
   parseAttempt,
   readAttempts,
   recordAttempt,
+  recordWaitedOnAuthor,
+  waitedOnAuthor,
   type BatchAttempt,
   batchInputSchema,
   batchOutputSchema,

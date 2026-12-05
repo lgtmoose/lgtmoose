@@ -5,6 +5,7 @@ import {
   modelFor,
   parseDeployConfig,
   personalChainOf,
+  personalChainForRole,
   personalProviders,
   providerChain,
   providerNeedsSecret,
@@ -40,6 +41,11 @@ export interface LocalSettings {
    * people's own credentials, from the secrets directory's person subdirectory. Empty: none.
    */
   personalProviders: SandboxProvider[];
+  /**
+   * The verifier's personal chain (NIC-1239): `roles.verifier` first, each on its deep-tier
+   * model, for runs that wait on their author's credentials and never use the shared ones.
+   */
+  personalVerifierProviders: SandboxProvider[];
   reviewerModel: string;
   embeddings: EmbeddingsSettings;
   tickets: TicketSettings;
@@ -93,20 +99,29 @@ export function localSettings(config: DeployConfig): LocalSettings {
   const personalById = new Map(
     personalProviders(config).map((provider) => [provider.id, provider]),
   );
+  const personalSandbox = (
+    provider: ReturnType<typeof personalProviders>[number],
+    model?: string,
+  ): SandboxProvider => {
+    // A person's credential comes from the broker, never the provider's secret.
+    const sandbox = toSandboxProvider(provider, model);
+    delete sandbox.credential;
+    return {
+      ...sandbox,
+      // A person's ChatGPT sign-in hands its refresh back, as a provider's does.
+      ...(provider.authMethods.includes("chatgpt-login") ? { refresh: true } : {}),
+    };
+  };
   const personal = (personalChainOf(config)?.providers ?? []).flatMap((id) => {
     const provider = personalById.get(id);
-    if (provider === undefined) return [];
-    // A person's credential comes from the broker, never the provider's secret.
-    const sandbox = toSandboxProvider(provider);
-    delete sandbox.credential;
-    return [
-      {
-        ...sandbox,
-        // A person's ChatGPT sign-in hands its refresh back, as a provider's does.
-        ...(provider.authMethods.includes("chatgpt-login") ? { refresh: true } : {}),
-      },
-    ];
+    return provider === undefined ? [] : [personalSandbox(provider)];
   });
+  const personalVerifiers =
+    personal.length === 0
+      ? []
+      : personalChainForRole(config, personalProviders(config), "verifier").map((provider) =>
+          personalSandbox(provider, modelFor(provider, "deep")),
+        );
   // With only personal providers, the reviewer's model is its first personal provider's.
   const reviewer = roleProvider(config, "reviewer");
   // The same values the Workflow stack sets on the control task (embeddingsEnvironment and
@@ -118,6 +133,7 @@ export function localSettings(config: DeployConfig): LocalSettings {
     providers,
     verifierProviders,
     personalProviders: personal,
+    personalVerifierProviders: personalVerifiers,
     reviewerModel: reviewer === undefined ? "" : (modelFor(reviewer, "standard") ?? ""),
     embeddings: readEmbeddingsSettings(
       embeddings.provider === "openai"

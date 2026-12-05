@@ -9,11 +9,14 @@ import {
   chainFor,
   personalChainForRole,
   personalProviders,
+  type AuthMethod,
   type DeployConfig,
+  type Harness,
   type ProviderConfig,
   type Role,
   LEGACY_PERSONAL_PROVIDER_ID,
 } from "./deploy.js";
+import { CLI_COMMAND } from "./model-checks.js";
 import { personCooldownKey, personProviderCooldownKey } from "./secrets.js";
 
 /**
@@ -162,4 +165,37 @@ export function personChainCooldownKey(userId: number, providerId: string): stri
   return providerId === LEGACY_PERSONAL_PROVIDER_ID
     ? personCooldownKey(userId)
     : personProviderCooldownKey(userId, providerId);
+}
+
+/**
+ * The CLI command that stores a person's own credential for a personal provider, by auth method
+ * (`lgtmoose auth … --mine`): the one the CLI's hints, the dashboard and the credentials notice
+ * all show.
+ */
+export function mineCommand(provider: { id: string; harness: Harness }, auth: AuthMethod): string {
+  const id = ` --id ${provider.id}`;
+  // Grok Build has one command for each way it signs in.
+  if (provider.harness === "grok-build") return `${CLI_COMMAND} auth grok-build --mine${id}`;
+  if (auth === "api-key") {
+    const vendor = provider.harness === "codex" ? "openai" : "anthropic";
+    return `${CLI_COMMAND} auth api-key --provider ${vendor} --mine${id}`;
+  }
+  if (auth === "access-token") return `${CLI_COMMAND} auth codex --access-token --mine${id}`;
+  if (provider.harness === "codex") return `${CLI_COMMAND} auth codex --mine${id}`;
+  return `${CLI_COMMAND} auth claude --mine${id}`;
+}
+
+/** Which of a provider's auth methods a one-line hint names: a plan's sign-in before a key. */
+export function mineAuthMethod(
+  provider: Pick<ProviderConfig, "authMethods">,
+): AuthMethod | undefined {
+  const preferred: readonly AuthMethod[] = [
+    "oauth-token",
+    "chatgpt-login",
+    "access-token",
+    "api-key",
+  ];
+  return (
+    preferred.find((method) => provider.authMethods.includes(method)) ?? provider.authMethods[0]
+  );
 }

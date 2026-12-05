@@ -590,7 +590,8 @@ describe("--mine for personal providers", () => {
     const list = await h.go(["list", "--mine"]);
     expect(list.exitCode).toBe(0);
     expect(list.stdout).toContain("grok-build/api-key, stored 2026-11-01");
-    expect(list.stdout).toContain("auth codex --mine --id codex-mine");
+    // It takes an access token only: the hint is the command that stores one.
+    expect(list.stdout).toContain("auth codex --access-token --mine --id codex-mine");
     expect(list.stdout).toContain("auth claude --mine --id claude-mine");
 
     expect((await h.go(["remove", "--mine", "--yes", "--id", "grok"])).exitCode).toBe(0);

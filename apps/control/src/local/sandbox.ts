@@ -10,6 +10,7 @@ import {
   handoffKey as handoffKeyOf,
   personRefreshKey,
   recordAttempt,
+  recordWaitedOnAuthor,
   runKeys,
   type BatchAttempt,
 } from "@lgtmoose/pipeline";
@@ -135,6 +136,12 @@ export interface DockerBatchDeps {
    */
   personal?: {
     providers: readonly SandboxProvider[];
+    /**
+     * The verifier's personal chain, deep-tier models (NIC-1239): a verifier batch whose run
+     * waits on its author (`person.waitWhenLimited`) runs on it, never on the shared providers.
+     * Unset: `providers`.
+     */
+    verifierProviders?: readonly SandboxProvider[];
     leaseWaitMs: number;
     /** Between rounds when every personal credential is limited, and how many rounds at most. */
     limitedWaitMs?: number;
@@ -350,20 +357,70 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
     );
   return async (batch) => {
     const input = await deps.store.getText(runKeys(batch.runId).batchInput(batch.index));
-    const providers =
-      batchRole(input) === "verifier" ? (deps.verifierProviders ?? deps.providers) : deps.providers;
+    const verifier = batchRole(input) === "verifier";
+    const providers = verifier ? (deps.verifierProviders ?? deps.providers) : deps.providers;
     // A PR author's own credentials first (NIC-1230), when the run names them and they're on.
+    // The verifier spends them only for a run that waits on its author (`waitWhenLimited`,
+    // `planVerification`), which never uses the shared providers; otherwise it uses its chain.
     if (
       batch.person !== undefined &&
       deps.personal !== undefined &&
       broker.personal !== undefined &&
-      // The verifier chain never spends the author's credentials (NIC-1239).
-      batchRole(input) !== "verifier"
+      (!verifier || batch.person.waitWhenLimited === true)
     ) {
-      const done = await personalChain(deps, broker, deps.personal, {
+      const personal = verifier
+        ? {
+            ...deps.personal,
+            providers: deps.personal.verifierProviders ?? deps.personal.providers,
+          }
+        : deps.personal;
+      const done = await personalChain(deps, broker, personal, {
         ...batch,
         person: batch.person,
       });
+      if (done === "waits on the author") {
+        // The policy keeps the author's PRs off the shared providers: no output, and the post
+        // step says the batch waits on their credentials (`authorOnly`), as on AWS. A verifier
+        // batch leaves its findings unverified.
+        deps.log(
+          verifier
+            ? "verification skipped: waiting on the author's credentials"
+            : "batch not reviewed: waiting on the author's credentials",
+          {
+            runId: batch.runId,
+            index: batch.index,
+            userId: batch.person.userId,
+          },
+        );
+        // What the post step reads to say so (`batchWaitedOnAuthor`), as `PersonalExhausted`
+        // writes it on AWS. Not written: the batch reports its own error instead.
+        try {
+          await recordWaitedOnAuthor(
+            (key, body) => deps.store.putText(key, body),
+            batch.runId,
+            batch.index,
+            new Date(),
+          );
+        } catch (error) {
+          deps.log("waiting on the author not recorded", {
+            runId: batch.runId,
+            index: batch.index,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+      if (done === "failed on the author") {
+        // Used, and failed for something other than a limit: no output and no record, so the
+        // post step reports the batch failed. Never the shared providers.
+        deps.log(
+          verifier
+            ? "verification failed on the author's credentials"
+            : "batch failed on the author's credentials",
+          { runId: batch.runId, index: batch.index, userId: batch.person.userId },
+        );
+        return;
+      }
       if (done !== "fall back") return;
     }
     // After the personal providers' positions, as on AWS (`firstSharedPosition`).
@@ -446,7 +503,7 @@ const PERSON_LEASE_POLL_MS = 20_000;
  * A release that throws (a ChatGPT refresh that couldn't be stored, say) is tried this many
  * times, this long apart, as the state machine's release step is, while the lease is still held.
  */
-const PERSON_RELEASE_ATTEMPTS = 4;
+const PERSON_RELEASE_ATTEMPTS = 5;
 const PERSON_RELEASE_RETRY_MS = 5_000;
 /** When every personal credential is limited: how long between rounds, and how many, as on AWS. */
 export { PERSON_LIMITED_ROUNDS, PERSON_LIMITED_WAIT_MS };
@@ -455,11 +512,22 @@ export { PERSON_LIMITED_ROUNDS, PERSON_LIMITED_WAIT_MS };
  * A batch's personal chain (NIC-1230), as the state machine's on AWS: each personal provider the
  * batch names, in order (`personAttempt`). When every one the author stored is limited and the
  * batch waits rather than move on (`waitWhenLimited`), it waits and tries them again, for at
- * most `limitedRounds` rounds. With `stayWhenLimited`, the first limited one ends the round, so
- * the batch waits on it. With `moveOnWhenLimited`, a limit or any other fallback from a credential
- * goes to the shared providers. One they stored nothing for is skipped. No credential at all, or the
- * rounds spent: the shared providers. A run waits about one wait period at most: once a batch has
- * spent its rounds, the run's later batches don't wait (`personWaitCheck`).
+ * most `limitedRounds` rounds; not when one of them was used and fell back for another reason,
+ * which a wait won't fix. With `stayWhenLimited` (`whenLimited: "wait"`), only the first
+ * credential the author has is used: a limit waits on it, and any other fallback ends the
+ * round. One they stored nothing for is skipped. Without the wait, what's left goes to the shared
+ * providers (`fall back`). A batch that waits (`waitWhenLimited`, set only by
+ * `access.whenLimited` of `next-personal` or `wait`) never uses them: it ends unreviewed, as
+ * waiting on its author (`waits on the author`) when theirs were only limited, busy, unusable
+ * now or not stored, and as failed (`failed on the author`) when one was used and failed for
+ * another reason (a crash, no usable output, an auth refusal), or when every lease step that
+ * ran failed and nothing else waits on the author. With `onePass` (past prepare's wait cap,
+ * `capPersonalBatches`), it doesn't wait: one pass, then the same ends. With `exhausted` (past
+ * prepare's cap on personal chains), a batch that waits ends waiting on its author at once. With
+ * `moveOnWhenLimited` (`whenLimited: "shared"`), a limit or any other fallback from a credential
+ * goes to the shared providers at once. A run waits about one wait period at most: once a batch
+ * has spent its rounds, the run's later batches don't wait (`personWaitCheck`), and end the same
+ * way.
  */
 async function personalChain(
   deps: DockerBatchDeps,
@@ -475,15 +543,28 @@ async function personalChain(
       waitWhenLimited?: boolean;
       stayWhenLimited?: boolean;
       moveOnWhenLimited?: boolean;
+      onePass?: boolean;
+      exhausted?: boolean;
     };
   },
-): Promise<"done" | "fall back"> {
+): Promise<"done" | "fall back" | "waits on the author" | "failed on the author"> {
   // A batch from before personal providers names none: the personal Claude provider.
   const names = new Set(batch.person.providers ?? [LEGACY_PERSONAL_PROVIDER_ID]);
   const rounds = personal.limitedRounds ?? PERSON_LIMITED_ROUNDS;
+  const strict = batch.person.waitWhenLimited === true;
+  const stay = batch.person.stayWhenLimited === true;
+  const end = (fellBack: boolean) => {
+    if (!strict) return "fall back" as const;
+    return fellBack ? ("failed on the author" as const) : ("waits on the author" as const);
+  };
+  // Past prepare's cap on personal chains: no room in the history for one, as on AWS.
+  if (strict && batch.person.exhausted === true) return "waits on the author";
   for (let round = 0; round < rounds; round += 1) {
     let ran = false;
     let fellBack = false;
+    // Not stored, or stored and not usable now: the batch waits on the author for it.
+    let waits = false;
+    let leaseFailed = false;
     for (const [position, provider] of personal.providers.entries()) {
       if (!names.has(provider.id)) continue;
       // What may follow it, for the broker to judge a fallback by (`followsAttempt`).
@@ -509,20 +590,40 @@ async function personalChain(
       const result = await personAttempt(deps, broker, personal, provider, position, batch, follow);
       if (result === "done") return "done";
       // `whenLimited: "wait"`: only the first credential the author has is used. Any other
-      // fallback from it goes to the shared providers, never the next personal one.
-      if (result === "fell back" && batch.person.stayWhenLimited === true) return "fall back";
-      // `whenLimited: "shared"`: a limit or refusal goes to the shared providers at once.
-      if (result !== "none" && batch.person.moveOnWhenLimited === true) return "fall back";
-      // One that fell back for something other than a limit won't do better after a wait.
-      if (result === "fell back") fellBack = true;
+      // outcome from it ends the round, never the next personal one.
+      if (result === "fell back") {
+        fellBack = true;
+        if (stay) return end(true);
+      }
+      if (result === "unusable" && stay) return end(false);
+      if (result === "unusable" || result === "none") waits = true;
+      // The lease step failed: on to the next, as on AWS (`LeaseFailed`). Under "wait", which
+      // uses only the first the author has, the round ends there.
+      if (result === "lease failed") {
+        leaseFailed = true;
+        if (stay) return end(!waits);
+      }
+      // `whenLimited: "shared"`: a limit, a refusal or a stored credential not usable now goes to
+      // the shared providers at once, as on AWS (`movingOn`).
+      if (
+        (result === "limited" || result === "fell back" || result === "unusable") &&
+        batch.person.moveOnWhenLimited === true
+      ) {
+        return "fall back";
+      }
       if (result === "limited") {
         ran = true;
         // Wait on this one, not the next.
-        if (batch.person.stayWhenLimited === true) break;
+        if (stay) break;
       }
     }
-    if (batch.person.waitWhenLimited !== true || !ran || fellBack) return "fall back";
-    // No wait after the last round, or once the run waited them out: the shared providers.
+    // One that fell back for something other than a limit won't do better after a wait. When
+    // every lease step that ran failed and nothing else waits on the author, the batch failed.
+    if (!strict || !ran || fellBack) return end(fellBack || (leaseFailed && !ran && !waits));
+    // Past the wait cap: one pass, then it ends waiting on its author, as on AWS.
+    if (batch.person.onePass === true) break;
+    // No wait after the last round, or once the run waited them out: it ends waiting on its
+    // author, as on AWS.
     const check = await personWaitCheck(broker, {
       action: "wait-check",
       userId: batch.person.userId,
@@ -532,7 +633,7 @@ async function personalChain(
       round,
       rounds,
     }).catch(() => ({ wait: round < rounds - 1 }));
-    if (!check.wait) return "fall back";
+    if (!check.wait) break;
     if (!(await broker.executionRunning(batch.executionArn))) return "done";
     deps.log("every personal credential is limited; waiting for a slot", {
       runId: batch.runId,
@@ -541,7 +642,7 @@ async function personalChain(
     });
     await deps.sleep(personal.limitedWaitMs ?? PERSON_LIMITED_WAIT_MS);
   }
-  return "fall back";
+  return end(false);
 }
 
 /**
@@ -550,8 +651,10 @@ async function personalChain(
  * into the batch's handoff (or says there's none), the container reads and deletes it, and
  * release says whether to move on. A slot that stays busy past `leaseWaitMs` is recorded and
  * counts as limited. A container that fails moves on too (its lease is given back first).
- * `none`: the author stored nothing usable for it; `limited`: it hit a limit or stayed busy;
- * `fell back`: it was used and moved on for another reason (no usable output, a failed task).
+ * `none`: the author stored nothing for it; `limited`: it hit a limit or stayed busy;
+ * `unusable`: stored, but not usable now (cooling down after an auth refusal, unreadable);
+ * `fell back`: it was used and moved on for another reason (no usable output, a failed task);
+ * `lease failed`: the broker's lease step itself failed, so nothing was used.
  */
 async function personAttempt(
   deps: DockerBatchDeps,
@@ -566,7 +669,7 @@ async function personAttempt(
     person: { userId: number; stayWhenLimited?: boolean; moveOnWhenLimited?: boolean };
   },
   follow: ReleasePersonEvent["follow"],
-): Promise<"done" | "limited" | "fell back" | "none"> {
+): Promise<"done" | "limited" | "unusable" | "fell back" | "none" | "lease failed"> {
   const ref = {
     userId: batch.person.userId,
     providerId: provider.id,
@@ -590,9 +693,7 @@ async function personAttempt(
           ...ref,
           error: error instanceof Error ? error.message : "unknown error",
         });
-        // Nothing was used: the next provider. Under "wait", which uses only the first the
-        // author has, the shared providers, as on AWS.
-        return batch.person.stayWhenLimited === true ? "fell back" : "none";
+        return "lease failed";
       }
     }
     if (!(await broker.executionRunning(batch.executionArn))) return "done";
@@ -604,12 +705,9 @@ async function personAttempt(
   }
   if ("none" in lease) {
     if (lease.limited) return "limited";
-    // Stored but not usable now: under "wait" or "shared", as a fallback from it, so the next
-    // isn't tried. Otherwise as if nothing were stored: it neither ran nor blocks a wait.
-    return lease.stored &&
-      (batch.person.stayWhenLimited === true || batch.person.moveOnWhenLimited === true)
-      ? "fell back"
-      : "none";
+    // Stored but not usable now: "wait" doesn't try the next, and a strict batch waits on it;
+    // under "shared" it goes to the shared providers (`personalChain`).
+    return lease.stored ? "unusable" : "none";
   }
   const held = {
     slot: lease.slot,
@@ -632,7 +730,7 @@ async function personAttempt(
   }
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const { fallback, limited } = await releasePersonLease(
+      const released = await releasePersonLease(
         broker,
         {
           action: "release-person",
@@ -643,7 +741,10 @@ async function personAttempt(
         },
         output,
       );
-      if (!fallback) return "done";
+      const { fallback, limited } = released;
+      // Nothing followed its fallback (`followsAttempt`): it failed there, as a fallback that
+      // ends the chain does, never as a review.
+      if (!fallback) return released.failed === true ? "fell back" : "done";
       return limited ? "limited" : "fell back";
     } catch (error) {
       deps.log("personal credential lease not given back", {

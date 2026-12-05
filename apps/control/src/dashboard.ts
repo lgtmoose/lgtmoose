@@ -43,6 +43,7 @@ import {
   listContributors,
   type ContributorsDeps,
 } from "./dashboard-contributors.js";
+import { listWaiting, type WaitingStore } from "./dashboard-waiting.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
 
@@ -94,12 +95,22 @@ export interface DashboardDeps {
     store: BootstrapStore;
     /** Merged PRs a request reads unless it says otherwise. */
     maxPrs: number;
+    /**
+     * Why none can start here (`bootstrapRefusal`: only personal providers, so nothing to run its
+     * batches on). The page says so, and a request is refused with it.
+     */
+    refusal?: string;
   };
   /**
    * The Contributors page and people's own Claude tokens (NIC-1231). Left out, the page lists no
    * one and the token form isn't offered.
    */
   contributors?: ContributorsDeps;
+  /**
+   * PRs turned away for their author's credentials (the access gate), for owners' "Waiting on
+   * credentials" list. Left out, the list is empty.
+   */
+  waiting?: WaitingStore;
   now(): Date;
   log(message: string, fields?: Record<string, unknown>): void;
 }
@@ -487,6 +498,7 @@ async function listBootstraps(
     items: pending,
     writeRepos: session.writeRepos,
     defaults: { maxPrs: bootstraps.maxPrs },
+    ...(bootstraps.refusal === undefined ? {} : { refusal: bootstraps.refusal }),
   });
 }
 
@@ -506,6 +518,7 @@ async function requestBootstrap(
   if (!session.writeRepos.includes(repo)) {
     return json(403, { error: `needs write access on ${repo}` });
   }
+  if (bootstraps.refusal !== undefined) return json(409, { error: bootstraps.refusal });
   const prs = query.prs === undefined ? bootstraps.maxPrs : Number(query.prs);
   if (!Number.isSafeInteger(prs) || prs < 1 || prs > BOOTSTRAP_DEFAULTS.maxPrsLimit) {
     return json(400, {
@@ -651,6 +664,8 @@ export async function handleDashboardRequest(
       return requestBootstrap(deps, session, request.query);
     case "GET /api/contributors":
       return listContributors(deps, session, request);
+    case "GET /api/contributors/waiting":
+      return listWaiting(deps, session);
     // The person's own Claude token (NIC-1231): stored under the session's user ID, never one
     // the request names. A POST from the dashboard's own origin, checked above.
     case "POST /api/me/claude-token":

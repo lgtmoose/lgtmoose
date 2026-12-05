@@ -2,9 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ConfigError } from "./errors.js";
 import {
-  accessPolicy,
   LEGACY_PERSONAL_PROVIDER_ID,
-  PERSONAL_ONLY_ALLOWED,
+  accessPolicy,
   chainFor,
   credentialConcurrency,
   personalChainForRole,
@@ -101,9 +100,14 @@ describe("parseDeployConfig", () => {
       const text = readFileSync(new URL(path, import.meta.url), "utf8");
       expect(text).toContain('access: { whenLimited: "shared" }');
       expect(text).toContain("65 minutes");
-      // In this release a batch that waits that long goes to the shared providers; none fails.
+      // With the access gate a batch that waits that long ends unreviewed, waiting on the
+      // author, and never goes to the shared providers; none fails.
       expect(text).not.toMatch(/before (it|the batch) fails/);
-      expect(text).toMatch(/then (it|the batch) goes to the shared providers/);
+      expect(text).not.toMatch(/then (it|the batch) goes to the shared providers/);
+      expect(text).toMatch(
+        /then (it|the batch) ends unreviewed, waiting on the author's credentials/,
+      );
+      expect(text).toMatch(/never (goes to|uses) the shared providers/);
     }
   });
 
@@ -580,27 +584,39 @@ describe("personal providers", () => {
     ]);
   });
 
-  it("refuses only personal providers until the access gate ships", () => {
-    expect(PERSONAL_ONLY_ALLOWED).toBe(false);
-    const issues = issuesOf({ ...base, providers: [claude, codex] });
-    expect(issues).toEqual([expect.objectContaining({ path: "providers" })]);
-    expect(issues[0]?.message).toContain("need at least one shared provider");
-    // One shared provider is enough.
+  it("takes only personal providers: the access gate decides what has no credential to run on", () => {
+    const config = parseDeployConfig({ ...base, providers: [claude, codex] });
+    expect(config.providers.map((p) => p.id)).toEqual(["claude", "codex"]);
+    // The defaults never send a PR to the shared providers.
+    expect(accessPolicy(config)).toEqual({
+      whenMissing: "block",
+      whenLimited: "next-personal",
+      bots: "skip",
+    });
+    expect(
+      parseDeployConfig({ ...base, providers: [claude], access: { whenLimited: "wait" } }),
+    ).toBeDefined();
+    // With a shared provider too, as before.
     expect(parseDeployConfig({ ...base, providers: [claude, codex, bedrock] })).toBeDefined();
   });
 
   it("refuses access values that need a shared provider when there is none", () => {
-    // Said beside the refusal above, and on their own once it's lifted.
     expect(
       issuesOf({
         ...base,
         providers: [claude],
         access: { whenMissing: "notify", whenLimited: "shared", bots: "shared" },
       }).map((issue) => issue.path),
-    ).toEqual(["providers", "access.whenMissing", "access.whenLimited", "access.bots"]);
+    ).toEqual(["access.whenMissing", "access.whenLimited", "access.bots"]);
+    expect(parseDeployConfig({ ...base, providers: [claude], access: {} })).toBeDefined();
+    // With a shared provider, every value goes.
     expect(
-      issuesOf({ ...base, providers: [claude], access: {} }).map((issue) => issue.path),
-    ).toEqual(["providers"]);
+      parseDeployConfig({
+        ...base,
+        providers: [claude, bedrock],
+        access: { whenMissing: "notify", whenLimited: "shared", bots: "shared" },
+      }),
+    ).toBeDefined();
   });
 
   it("refuses personalCredentials beside personal providers", () => {
@@ -619,14 +635,11 @@ describe("personal providers", () => {
   });
 
   it("gives a personal-only deployment no shared chain, and its roles a personal provider", () => {
-    // Refused by the config until the access gate ships (`PERSONAL_ONLY_ALLOWED`); the chain
-    // already handles one.
-    const parsed = parseDeployConfig({
+    const only = parseDeployConfig({
       ...base,
-      providers: [codex, claude, bedrock],
+      providers: [codex, claude],
       roles: { reviewer: "claude" },
     });
-    const only = { ...parsed, providers: parsed.providers.filter((p) => p.id !== "bedrock") };
     expect(providerChain(only, "reviewer")).toEqual([]);
     expect(providerChain(only, "verifier")).toEqual([]);
     expect(roleProvider(only, "reviewer")?.id).toBe("claude");
@@ -676,6 +689,20 @@ describe("personal providers", () => {
         kind: "review",
         personal: [],
       });
+    });
+
+    it("waits on the reviewer's provider under whenLimited wait when the author stored it", () => {
+      const withRoles = parseDeployConfig({
+        ...base,
+        providers: [claude, codex, bedrock],
+        access: { whenLimited: "wait" },
+        roles: { reviewer: "codex" },
+      });
+      const ids = (decision: ReturnType<typeof chainFor>) =>
+        decision.kind === "review" ? decision.personal.map((p) => p.id) : [];
+      expect(ids(chainFor(withRoles, person(["claude", "codex"])))).toEqual(["codex"]);
+      // Not stored: their first in config order.
+      expect(ids(chainFor(withRoles, person(["claude"])))).toEqual(["claude"]);
     });
 
     it("keeps the deprecated personalCredentials behaviour: notify, shared, shared", () => {

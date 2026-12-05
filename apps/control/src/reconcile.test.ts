@@ -1,11 +1,14 @@
 import { parseRepoConfig, type RepoConfig } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
+import { runsWhenPaused } from "./dispatch.js";
 import { describe, expect, it } from "vitest";
 import {
+  MAX_CREDENTIAL_LOOKUPS,
   labelDrifted,
   metricsLine,
   reconcile,
   reconcileDeliveryId,
+  type CredentialsWaitRow,
   type HumanComment,
   type InstallationGitHub,
   type OpenPull,
@@ -110,7 +113,7 @@ function setup(options: Setup = {}) {
     log: (message) => logs.push(message),
     now: () => new Date("2026-11-14T12:00:00Z"),
   };
-  return { deps, sent, synced, restores, logs, configReads };
+  return { deps, github, sent, synced, restores, logs, configReads };
 }
 
 describe("reconcile", () => {
@@ -494,6 +497,525 @@ describe("labelDrifted", () => {
   });
 });
 
+describe("PRs turned away for their author's credentials", () => {
+  const waiting = (overrides: Partial<CredentialsWaitRow> = {}): CredentialsWaitRow => ({
+    runId: "run-1",
+    headSha: HEAD,
+    authorId: 583231,
+    since: new Date("2026-11-14T09:00:00Z"),
+    waitsFor: "review",
+    ...overrides,
+  });
+
+  function gated(
+    stored: string[] | "fails",
+    rows: Map<number, CredentialsWaitRow>,
+    pulls?: OpenPull[],
+    lastReviewedSha = OLD,
+    review?: RepoConfig["review"],
+  ) {
+    const context = setup({
+      ...(review === undefined ? {} : { review }),
+      records: new Map(
+        (pulls ?? [pull()]).map((p) => [
+          p.number,
+          recorded({ id: `pr-${p.number}`, headSha: p.headSha, lastReviewedSha }),
+        ]),
+      ),
+      ...(pulls === undefined ? {} : { pulls }),
+    });
+    const lookups: number[] = [];
+    const asked: number[][] = [];
+    context.deps.store.waitingOnCredentials = async (_repo, numbers) => {
+      asked.push([...numbers]);
+      return rows;
+    };
+    context.deps.credentials = {
+      personalIds: ["claude", "codex"],
+      lookup: {
+        async stored(userId, ids) {
+          lookups.push(userId);
+          if (stored === "fails") throw new Error("Rate exceeded");
+          return ids.filter((id) => stored.includes(id));
+        },
+      },
+    };
+    return { ...context, lookups, asked };
+  }
+
+  it("asks only about the open PRs it checks", async () => {
+    const pulls = [pull({ number: 7 }), pull({ number: 8 })];
+    const { deps, asked } = gated([], new Map(), pulls);
+    await reconcile(deps);
+    expect(asked).toEqual([[7, 8]]);
+  });
+
+  it("doesn't ask again for replies a credential-less author's run was turned away for", async () => {
+    // A reviewed PR whose run for replies the gate turned away (`conversation_credentials`).
+    const replies = new Map([[7, waiting({ waitsFor: "replies" })]]);
+    for (const kind of [undefined, "explain_pr"]) {
+      const none = gated([], replies, [pull({ number: 7 })], HEAD);
+      none.deps.store.pendingReply = async () => ({
+        id: "r-1",
+        attempts: 0,
+        ...(kind === undefined ? {} : { kind }),
+      });
+      // Sweep after sweep: no run that the gate would turn away again.
+      for (let sweep = 0; sweep < 3; sweep += 1) {
+        expect(await reconcile(none.deps)).toMatchObject({
+          pendingReplies: 0,
+          credentialsAdded: 0,
+        });
+      }
+      expect(none.sent).toEqual([]);
+      // Once the author stores one: a run for them, once per turned-away run.
+      const stored = gated(["claude"], replies, [pull({ number: 7 })], HEAD);
+      stored.deps.store.pendingReply = async () => ({
+        id: "r-1",
+        attempts: 0,
+        ...(kind === undefined ? {} : { kind }),
+      });
+      // Its own count: no review was queued.
+      expect(await reconcile(stored.deps)).toMatchObject({
+        credentialsAdded: 0,
+        credentialsRepliesQueued: 1,
+      });
+      expect(stored.logs).toContain(
+        "reconcile: queued a run for replies whose author added credentials",
+      );
+      const requested = kind === undefined ? "replies" : "explain";
+      const deliveryId = reconcileDeliveryId(`acme/shop#7:credentials:run-1:${requested}`);
+      expect(stored.sent).toEqual([
+        expect.objectContaining({ job: expect.objectContaining({ requested, deliveryId }) }),
+      ]);
+      expect(stored.sent[0]?.job).not.toHaveProperty("credentialsAdded");
+    }
+    // Nothing stored: a PR whose replies alone wait isn't counted unreviewed.
+    const quiet = gated([], replies, [pull({ number: 7 })], HEAD);
+    quiet.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+    expect(await reconcile(quiet.deps)).toMatchObject({ unreviewed: 0, pendingReplies: 0 });
+    // A review row on a head that has been reviewed (a review command turned away there, or
+    // reviewed since): its review isn't queued, so the replies wait on their own.
+    for (const stored of [[], ["claude"]]) {
+      const reviewed = gated(stored, new Map([[7, waiting()]]), [pull({ number: 7 })], HEAD);
+      reviewed.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+      await reconcile(reviewed.deps);
+      expect(reviewed.sent.map((sent) => sent.job.requested)).toEqual(
+        stored.length === 0 ? [] : ["replies"],
+      );
+    }
+    // No author ID to look them up by: asked for as before.
+    const unknown = gated(
+      ["claude"],
+      new Map([[7, waiting({ waitsFor: "replies", authorId: undefined })]]),
+      [pull({ number: 7 })],
+      HEAD,
+    );
+    unknown.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+    expect(await reconcile(unknown.deps)).toMatchObject({ pendingReplies: 1 });
+    // Replies on a PR whose review waits: only the review, which answers them.
+    const review = gated(["claude"], new Map([[7, waiting()]]));
+    review.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+    expect(await reconcile(review.deps)).toMatchObject({ pendingReplies: 0, credentialsAdded: 1 });
+    expect(review.sent).toEqual([
+      expect.objectContaining({ job: expect.objectContaining({ credentialsAdded: true }) }),
+    ]);
+  });
+
+  it("queues a review once the author has stored a credential, once per turned-away run", async () => {
+    const { deps, sent, lookups } = gated(["codex"], new Map([[7, waiting()]]));
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 1, unreviewed: 0, errors: 0 });
+    expect(lookups).toEqual([583231]);
+    const deliveryId = reconcileDeliveryId(`acme/shop#7:credentials:run-1`);
+    expect(sent).toEqual([
+      {
+        job: expect.objectContaining({
+          kind: "pr_updated",
+          credentialsAdded: true,
+          headSha: HEAD,
+          deliveryId,
+        }),
+        groupId: "acme/shop#7",
+        dedupeId: deliveryId,
+      },
+    ]);
+  });
+
+  it("queues the review as the turned-away run's job was: a full review stays full", async () => {
+    const cases: [Partial<CredentialsWaitRow>, Record<string, unknown>][] = [
+      [
+        { kind: "pr_updated", requested: "full_review" },
+        { kind: "pr_updated", requested: "full_review" },
+      ],
+      [
+        { kind: "pr_updated", requested: "review" },
+        { kind: "pr_updated", requested: "review" },
+      ],
+      // A label still runs on a paused PR.
+      [{ kind: "pr_labeled" }, { kind: "pr_labeled" }],
+      // A run for replies gated as a review: the review, which answers them.
+      [{ kind: "pr_updated", requested: "replies" }, { kind: "pr_updated" }],
+      [{ kind: "pr_opened" }, { kind: "pr_updated" }],
+    ];
+    for (const [row, job] of cases) {
+      const { deps, sent } = gated(["codex"], new Map([[7, waiting(row)]]));
+      expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 1 });
+      expect(sent[0]?.job).toMatchObject({ ...job, credentialsAdded: true });
+      if (job.requested === undefined) expect(sent[0]?.job).not.toHaveProperty("requested");
+    }
+  });
+
+  it("hands a label review's wait to its trigger gate when the label came off, unless label_once took it", async () => {
+    const labelRepo = parseRepoConfig({ review: { trigger: "label" } }).review;
+    const once = parseRepoConfig({ review: { trigger: "label", label_once: true } }).review;
+    const bare = [pull()];
+    const labelled = [pull({ labels: ["lgtmoose:review"] })];
+    const rows = () => new Map([[7, waiting({ kind: "pr_labeled" })]]);
+    // The label is gone: the job is queued anyway, for its trigger gate to turn away with the
+    // waiting-for-label check run, and the wait is stamped so it's never queued again.
+    for (const stored of [["codex"], [], "fails"] as const) {
+      const gone = gated(stored === "fails" ? "fails" : [...stored], rows(), bare, OLD, labelRepo);
+      const stamped: string[] = [];
+      gone.deps.store.credentialsRequeued = async (runId) => {
+        stamped.push(runId);
+      };
+      // Whether or not the author stored one, or could be looked up.
+      expect(await reconcile(gone.deps)).toMatchObject({ credentialsAdded: 0, unreviewed: 0 });
+      expect(gone.sent.map((s) => s.job)).toEqual([
+        expect.objectContaining({ kind: "pr_labeled", labelGone: true }),
+      ]);
+      expect(stamped).toEqual(["run-1"]);
+      expect(gone.logs).toContain(
+        "reconcile: queued a credentials wait whose review label is gone",
+      );
+    }
+    // A push that ran while the PR carried it, likewise.
+    const push = gated([], new Map([[7, waiting({ kind: "pr_updated" })]]), bare, OLD, labelRepo);
+    await reconcile(push.deps);
+    // As a label job, so the dispatcher starts it on a paused PR too, for its gate to turn away.
+    expect(push.sent.map((s) => s.job)).toEqual([
+      expect.objectContaining({ kind: "pr_labeled", labelGone: true }),
+    ]);
+    // Never as a review that passed its gate: a label added back before the run doesn't start one.
+    expect(push.sent[0]!.job).not.toHaveProperty("credentialsAdded");
+    expect(runsWhenPaused(push.sent[0]!.job)).toBe(true);
+    // The label check failing, for an author with nothing stored: still unreviewed, no error.
+    const unread = gated([], rows(), bare, OLD, labelRepo);
+    unread.github.reviewSettings = async () => {
+      throw new Error("config not read");
+    };
+    expect(await reconcile(unread.deps)).toMatchObject({ unreviewed: 1, errors: 0 });
+    expect(unread.sent).toEqual([]);
+    // With one stored, an error: left for the next reconcile.
+    const stored = gated(["codex"], rows(), bare, OLD, labelRepo);
+    stored.github.reviewSettings = async () => {
+      throw new Error("config not read");
+    };
+    expect(await reconcile(stored.deps)).toMatchObject({ credentialsAdded: 0, errors: 1 });
+    expect(stored.sent).toEqual([]);
+    // Still on, but nothing stored: it still waits on credentials.
+    const waits = gated([], rows(), labelled, OLD, labelRepo);
+    expect(await reconcile(waits.deps)).toMatchObject({ unreviewed: 1 });
+    expect(waits.sent).toEqual([]);
+    // Still on: queued.
+    const still = gated(["codex"], rows(), labelled, OLD, labelRepo);
+    expect(await reconcile(still.deps)).toMatchObject({ credentialsAdded: 1 });
+    // label_once took it off when the run passed its trigger: queued all the same.
+    const used = gated(["codex"], rows(), bare, OLD, once);
+    expect(await reconcile(used.deps)).toMatchObject({ credentialsAdded: 1 });
+    // A review command needs no label.
+    const asked = gated(
+      ["codex"],
+      new Map([[7, waiting({ kind: "pr_updated", requested: "review" })]]),
+      bare,
+      OLD,
+      labelRepo,
+    );
+    expect(await reconcile(asked.deps)).toMatchObject({ credentialsAdded: 1 });
+  });
+
+  it("queues a requested review as whoever asked, and a run for replies as the author", async () => {
+    const { deps, sent } = gated(
+      ["codex"],
+      new Map([[7, waiting({ kind: "pr_updated", requested: "review", actor: "lead" })]]),
+    );
+    await reconcile(deps);
+    expect(sent[0]?.job).toMatchObject({ requested: "review", actor: "lead" });
+    // A row from before the actor was kept: the author, as before.
+    const old = gated(["codex"], new Map([[7, waiting({ kind: "pr_updated" })]]));
+    await reconcile(old.deps);
+    expect(old.sent[0]?.job).toMatchObject({ actor: "dev" });
+  });
+
+  it("records the turned-away run as queued, so a dropped job isn't queued every reconcile", async () => {
+    const rows = new Map([[7, waiting({ kind: "pr_updated" })]]);
+    const { deps, sent } = gated(["codex"], rows);
+    const queued: string[] = [];
+    // As the store does: a run queued for waits no more.
+    deps.store.credentialsRequeued = async (runId) => {
+      queued.push(runId);
+      for (const [n, row] of rows) if (row.runId === runId) rows.delete(n);
+    };
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 1 });
+    expect(queued).toEqual(["run-1"]);
+    // The dispatcher dropped it (a paused PR): the next reconcile doesn't queue it again.
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 0 });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("counts the job queued when its record can't be written, and sends it again as the same delivery", async () => {
+    const first = gated(["codex"], new Map([[7, waiting()]]));
+    first.deps.store.credentialsRequeued = async () => {
+      throw new Error("connection reset");
+    };
+    expect(await reconcile(first.deps)).toMatchObject({ credentialsAdded: 1, errors: 1 });
+    expect(first.logs).toContain("reconcile: queued run not recorded");
+    // Still waiting next time, after a push: the same delivery ID, so the dispatcher starts no
+    // second run for the turned-away run on a head it already started one for.
+    const again = gated(["codex"], new Map([[7, waiting()]]));
+    await reconcile(again.deps);
+    expect(again.sent[0]?.dedupeId).toBe(first.sent[0]?.dedupeId);
+  });
+
+  it("queues the review on the head a trigger carried the wait to", async () => {
+    // Turned away for credentials on OLD, then a push to HEAD its trigger turned away (under
+    // `label_once`, the label was used up): the wait carries to HEAD.
+    const carried = gated(["codex"], new Map([[7, waiting({ headSha: OLD, carriedTo: HEAD })]]));
+    expect(await reconcile(carried.deps)).toMatchObject({ credentialsAdded: 1 });
+    expect(carried.sent[0]?.job).toMatchObject({ headSha: HEAD, credentialsAdded: true });
+    // Without it, a wait on another head is left alone.
+    const moved = gated(["codex"], new Map([[7, waiting({ headSha: OLD })]]));
+    expect(await reconcile(moved.deps)).toMatchObject({ credentialsAdded: 0 });
+  });
+
+  it("doesn't ask again every sweep for replies on a PR whose carried wait has nothing stored", async () => {
+    // label_once → a push its trigger turned away → a run for replies turned away on that head:
+    // the review still waits, carried to HEAD, and its replies wait with it.
+    for (let sweep = 0; sweep < 2; sweep += 1) {
+      const none = gated([], new Map([[7, waiting({ headSha: OLD, carriedTo: HEAD })]]));
+      none.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+      expect(await reconcile(none.deps)).toMatchObject({
+        pendingReplies: 0,
+        credentialsAdded: 0,
+        unreviewed: 1,
+      });
+      expect(none.sent).toEqual([]);
+    }
+    // Once they store one: the review, which answers them.
+    const stored = gated(["codex"], new Map([[7, waiting({ headSha: OLD, carriedTo: HEAD })]]));
+    stored.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+    expect(await reconcile(stored.deps)).toMatchObject({ credentialsAdded: 1, pendingReplies: 0 });
+    expect(stored.sent.map((sent) => sent.job.requested)).toEqual([undefined]);
+  });
+
+  it("queues nothing while the author has none, or for another head", async () => {
+    const none = gated([], new Map([[7, waiting()]]));
+    expect(await reconcile(none.deps)).toMatchObject({ credentialsAdded: 0, unreviewed: 1 });
+    expect(none.sent).toEqual([]);
+    const moved = gated(["claude"], new Map([[7, waiting({ headSha: OLD })]]));
+    expect(await reconcile(moved.deps)).toMatchObject({ credentialsAdded: 0 });
+    expect(moved.lookups).toEqual([]);
+  });
+
+  it("counts a lookup that fails and queues nothing", async () => {
+    const { deps, sent, logs } = gated("fails", new Map([[7, waiting()]]));
+    // Not counted unreviewed: whether it still waits isn't known.
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 0, errors: 1, unreviewed: 0 });
+    expect(sent).toEqual([]);
+    expect(logs).toContain("reconcile: author credentials not looked up");
+  });
+
+  it("looks up at most MAX_CREDENTIAL_LOOKUPS authors per reconcile", async () => {
+    const pulls = Array.from({ length: MAX_CREDENTIAL_LOOKUPS + 5 }, (_, i) =>
+      pull({ number: i + 1 }),
+    );
+    const rows = new Map(
+      pulls.map((p) => [
+        p.number,
+        waiting({ runId: `run-${p.number}`, authorId: 1000 + p.number }),
+      ]),
+    );
+    const { deps, lookups } = gated(["claude"], rows, pulls);
+    deps.random = () => 0;
+    // Those past the budget aren't looked up: like a failed lookup, they aren't known to wait,
+    // so they aren't counted unreviewed.
+    expect(await reconcile(deps)).toMatchObject({
+      credentialsAdded: MAX_CREDENTIAL_LOOKUPS,
+      unreviewed: 0,
+    });
+    expect(lookups).toHaveLength(MAX_CREDENTIAL_LOOKUPS);
+  });
+
+  it("starts from another author each reconcile, so those past the budget are reached", async () => {
+    const total = MAX_CREDENTIAL_LOOKUPS + 5;
+    const pulls = Array.from({ length: total }, (_, i) => pull({ number: i + 1 }));
+    const rows = new Map(
+      pulls.map((p) => [
+        p.number,
+        waiting({ runId: `run-${p.number}`, authorId: 1000 + p.number }),
+      ]),
+    );
+    // Nothing stored yet: each reconcile looks its authors up again.
+    const { deps, lookups } = gated([], rows, pulls);
+    deps.random = () => 0;
+    await reconcile(deps);
+    expect(lookups).not.toContain(1000 + total);
+    lookups.length = 0;
+    // Started past the first ones: the last authors are looked up, wrapping round to the first.
+    deps.random = () => 0.9;
+    await reconcile(deps);
+    expect(lookups).toHaveLength(MAX_CREDENTIAL_LOOKUPS);
+    expect(lookups[0]).toBe(1000 + Math.floor(0.9 * total) + 1);
+    expect(lookups).toContain(1000 + total);
+    expect(lookups).toContain(1001);
+  });
+
+  it("looks an author up once however many of their PRs wait", async () => {
+    const pulls = [pull({ number: 7 }), pull({ number: 8 })];
+    const rows = new Map(pulls.map((p) => [p.number, waiting({ runId: `run-${p.number}` })]));
+    const { deps, lookups, sent } = gated(["claude"], rows, pulls);
+    expect(await reconcile(deps)).toMatchObject({ credentialsAdded: 2 });
+    expect(lookups).toEqual([583231]);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("counts a head the gate turned away as a bot's or a fork's as handled", async () => {
+    const labelRepo = parseRepoConfig({ review: { trigger: "label" } }).review;
+    const forked = () => {
+      const context = setup({
+        pulls: [pull({ labels: ["lgtmoose:review"] })],
+        records: new Map([[7, recorded({ headSha: HEAD, lastReviewedSha: OLD })]]),
+        review: labelRepo,
+      });
+      context.deps.credentials = {
+        personalIds: ["claude"],
+        lookup: {
+          async stored() {
+            return [];
+          },
+        },
+      };
+      return context;
+    };
+    // Turned away on this head: not unreviewed, and its label doesn't queue it again.
+    const skipped = forked();
+    const asked: number[][] = [];
+    skipped.deps.store.skippedHeads = async (_repo, numbers) => {
+      asked.push([...numbers]);
+      return new Map([[7, HEAD]]);
+    };
+    expect(await reconcile(skipped.deps)).toMatchObject({ unreviewed: 0, missedLabels: 0 });
+    expect(skipped.sent).toEqual([]);
+    expect(asked).toEqual([[7]]);
+    // On an older head: the new one is checked as any.
+    const older = forked();
+    older.deps.store.skippedHeads = async () => new Map([[7, OLD]]);
+    expect(await reconcile(older.deps)).toMatchObject({ missedLabels: 1 });
+  });
+
+  it("looks nothing up without personal providers", async () => {
+    const context = setup({ records: new Map([[7, recorded({ lastReviewedSha: OLD })]]) });
+    context.deps.store.waitingOnCredentials = async () => {
+      throw new Error("not read without personal providers");
+    };
+    context.deps.store.skippedHeads = async () => {
+      throw new Error("not read without personal providers");
+    };
+    expect(await reconcile(context.deps)).toMatchObject({ credentialsAdded: 0, errors: 0 });
+  });
+});
+
+describe("PRs out of review", () => {
+  it("reads no records for a repository with no open PR, unless it records closed ones", async () => {
+    const context = setup({ pulls: [] });
+    let reads = 0;
+    context.deps.store.pullRequests = async () => {
+      reads += 1;
+      return new Map();
+    };
+    await reconcile(context.deps);
+    expect(reads).toBe(0);
+    context.deps.store.markOutOfReview = async () => undefined;
+    await reconcile(context.deps);
+    expect(reads).toBe(1);
+  });
+
+  it("records a PR GitHub no longer lists as open as out of review, and back when it reopens", async () => {
+    // A lost close webhook, or a PR with no dispatch row: the sweep's open list is what counts.
+    const records = new Map([
+      [1, recorded({ id: "pr-1" })],
+      [2, recorded({ id: "pr-2", outOfReview: true })],
+      [3, recorded({ id: "pr-3" })],
+    ]);
+    const context = setup({ pulls: [pull({ number: 3 })], records });
+    const marked: [string, boolean][] = [];
+    context.deps.store.markOutOfReview = async (id, out) => {
+      marked.push([id, out]);
+    };
+    await reconcile(context.deps);
+    expect(marked).toEqual([["pr-1", true]]);
+    // With no PR open at all, still.
+    const none = setup({ pulls: [], records });
+    const closed: [string, boolean][] = [];
+    none.deps.store.markOutOfReview = async (id, out) => {
+      closed.push([id, out]);
+    };
+    expect(await reconcile(none.deps)).toMatchObject({ openPullRequests: 0, errors: 0 });
+    expect(closed).toEqual([
+      ["pr-1", true],
+      ["pr-3", true],
+    ]);
+    // Reopened: back in review.
+    const reopened = setup({ pulls: [pull({ number: 2 })], records });
+    const back: [string, boolean][] = [];
+    reopened.deps.store.markOutOfReview = async (id, out) => {
+      back.push([id, out]);
+    };
+    await reconcile(reopened.deps);
+    expect(back).toEqual([
+      ["pr-1", true],
+      ["pr-2", false],
+      ["pr-3", true],
+    ]);
+  });
+
+  it("records a draft or skip-labelled PR as out of review, and back, only when it changed", async () => {
+    const pulls = [
+      pull({ number: 1, draft: true }),
+      pull({ number: 2, labels: ["skip-lgtmoose"] }),
+      pull({ number: 3 }),
+      pull({ number: 4, draft: true }),
+    ];
+    const context = setup({
+      pulls,
+      records: new Map([
+        [1, recorded({ id: "pr-1" })],
+        [2, recorded({ id: "pr-2" })],
+        [3, recorded({ id: "pr-3", outOfReview: true })],
+        [4, recorded({ id: "pr-4", outOfReview: true })],
+      ]),
+    });
+    const marked: [string, boolean][] = [];
+    context.deps.store.markOutOfReview = async (id, out) => {
+      marked.push([id, out]);
+    };
+    await reconcile(context.deps);
+    expect(marked).toEqual([
+      ["pr-1", true],
+      ["pr-2", true],
+      ["pr-3", false],
+    ]);
+    // Even when no PR is left to review.
+    const drafts = setup({ pulls: [pull({ draft: true })], records: new Map([[7, recorded()]]) });
+    const only: string[] = [];
+    drafts.deps.store.markOutOfReview = async (id) => {
+      only.push(id);
+    };
+    expect(await reconcile(drafts.deps)).toMatchObject({ openPullRequests: 0, errors: 0 });
+    expect(only).toEqual(["pr-1"]);
+  });
+});
+
 describe("metricsLine", () => {
   it("is one embedded-metric-format line with every count", () => {
     const line = JSON.parse(
@@ -505,6 +1027,8 @@ describe("metricsLine", () => {
           missedComments: 0,
           checksRechecked: 0,
           pendingReplies: 0,
+          credentialsAdded: 2,
+          credentialsRepliesQueued: 1,
           labelsResynced: 2,
           statesResynced: 0,
           unreviewed: 1,
@@ -522,9 +1046,11 @@ describe("metricsLine", () => {
     };
     expect(line._aws.Timestamp).toBe(1000);
     expect(line._aws.CloudWatchMetrics[0]?.Namespace).toBe("LGTMoose");
-    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(15);
+    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(17);
     expect(line).toMatchObject({
       BootstrapsStarted: 1,
+      CredentialsAdded: 2,
+      CredentialsRepliesQueued: 1,
       MissedLabels: 6,
       LearningsRetired: 5,
       FeedbackCommentsRead: 7,

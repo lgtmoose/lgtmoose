@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import type { Finding } from "@lgtmoose/core";
-import { findingEvents, findings, pullRequests, reviewRuns } from "@lgtmoose/db";
+import {
+  findingEvents,
+  findings,
+  pullRequestDispatches,
+  pullRequests,
+  reviewRuns,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
@@ -74,6 +80,18 @@ describe("drizzleRunStore", () => {
     expect(await store.automaticReviews("Acme/Shop", 90)).toBe(1);
     await store.resetAutomaticReviews("Acme/Shop", 90);
     expect(await store.automaticReviews("acme/shop", 90)).toBe(0);
+    // The pause, read as it is now (any case of the repo name).
+    expect(await store.paused("Acme/Shop", 90)).toBe(false);
+    await db
+      .update(pullRequestDispatches)
+      .set({ pausedAt: new Date(), pausedBy: "lead" })
+      .where(eq(pullRequestDispatches.number, 90));
+    expect(await store.paused("Acme/Shop", 90)).toBe(true);
+    expect(await store.paused("acme/shop", 91)).toBe(false);
+    await db
+      .update(pullRequestDispatches)
+      .set({ pausedAt: null, pausedBy: null })
+      .where(eq(pullRequestDispatches.number, 90));
     const later = await start("arn:exec:auto-2", 90, "d".repeat(40));
     await db
       .update(reviewRuns)

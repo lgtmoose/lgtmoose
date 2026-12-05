@@ -24,7 +24,9 @@ import type { WorkflowJob } from "./job.js";
 export type ReviewSettings = RepoConfig["review"];
 
 export type GateDecision =
-  { review: true; removeLabel?: string } | { review: false; reason: string; waiting: boolean };
+  | { review: true; removeLabel?: string }
+  /** `paused`: waiting because automatic reviews are paused on the PR (`@<bot> pause`). */
+  | { review: false; reason: string; waiting: boolean; paused?: true };
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -40,13 +42,57 @@ export function trustedActor(
 
 export function reviewGate(
   settings: ReviewSettings,
-  job: Pick<WorkflowJob, "kind" | "requested" | "label" | "actor" | "botActor">,
+  job: Pick<
+    WorkflowJob,
+    | "kind"
+    | "requested"
+    | "label"
+    | "actor"
+    | "botActor"
+    | "credentialsAdded"
+    | "labelGone"
+    | "pausedPr"
+  >,
   pr: { labels: readonly string[] },
   reviewedBefore: boolean,
   /** Succeeded automatic reviews since the last `resume` or requested review. */
   automaticReviews = 0,
 ): GateDecision {
+  // A review someone asked for runs, also one a credentials wait whose label came off carried:
+  // as it would on a paused PR.
   if (job.requested === "review" || job.requested === "full_review") return { review: true };
+  // A credentials wait whose label came off: while the trigger is still a label that stays on,
+  // it only says so, never reviews, even if the label is back (that's a label run of its own,
+  // gated as any). Once the repo's trigger has changed (`auto`, `command`, `label_once`), it's
+  // gated as the push it stands for, by whoever's job was turned away: never as a review that
+  // passed its gate, so `on_push`, `auto_pause_after` and a pause still hold.
+  if (job.labelGone === true) {
+    if (settings.trigger === "label" && !settings.label_once) {
+      return { review: false, reason: "the label is gone", waiting: true };
+    }
+    // On a paused PR (as the prepare step read it): waits for a `review` command, and its check
+    // run says so in place of the one asking for credentials.
+    if (job.pausedPr === true) {
+      return { review: false, reason: "automatic reviews are paused", waiting: true, paused: true };
+    }
+    const push = {
+      kind: "pr_updated" as const,
+      ...(job.actor === undefined ? {} : { actor: job.actor }),
+      ...(job.botActor === undefined ? {} : { botActor: job.botActor }),
+    };
+    return reviewGate(settings, push, pr, reviewedBefore, automaticReviews);
+  }
+  const labelled = pr.labels.some((name) => same(name, settings.label));
+  // Re-queued for a run the access gate turned away once the author stored a credential: that
+  // run passed this gate already, so the review goes on. Under `trigger: label`, only while the
+  // PR still carries the label: someone may have taken it off since. Unless `label_once`, which
+  // took it off when that run passed.
+  if (job.credentialsAdded === true) {
+    if (settings.trigger === "label" && !settings.label_once && !labelled) {
+      return { review: false, reason: "the label is gone", waiting: true };
+    }
+    return { review: true };
+  }
   // A run for replies or an `explain` isn't anyone asking for a code review: the reply judge and
   // the explainer queue it. It's gated as a push would be; when that waits, the run only judges
   // and explains (`conversationOnly` in the prepare step).
@@ -58,7 +104,6 @@ export function reviewGate(
     };
     return reviewGate(settings, push, pr, reviewedBefore, automaticReviews);
   }
-  const labelled = pr.labels.some((name) => same(name, settings.label));
   const removeLabel =
     settings.label_once && settings.trigger === "label" ? settings.label : undefined;
   const pass = (): GateDecision =>
@@ -127,10 +172,26 @@ export function waitingCheckRun(
   reviewedBefore: boolean,
   /** Succeeded automatic reviews since the last reset, for the pause message. */
   automaticReviews = 0,
+  /** Automatic reviews are paused on the PR (`@<bot> pause`): the check run says that instead. */
+  prPaused = false,
 ): { conclusion: CheckConclusion; title: string; summary: string } | undefined {
   if (gate.check_run === "off") return undefined;
   // The handle that works here (NIC-1119); without one, name the command, not a guessed handle.
   const command = slug === undefined ? "the App's `review` command" : `\`@${slug} review\``;
+  // A required check mustn't pass on code nobody reviewed: action_required keeps the PR from
+  // merging until it is. An optional one is neutral.
+  const conclusion = gate.check_run === "required" ? "action_required" : "neutral";
+  const resume = slug === undefined ? "The App's `resume` command" : `\`@${slug} resume\``;
+  // Only where a push reviews once the pause is gone does `resume` mean the next push is reviewed.
+  const pushReviews = settings.trigger !== "command" && settings.on_push !== "manual";
+  const restarts = `${resume} restarts automatic reviews${pushReviews ? " from the next push" : ""}.`;
+  if (prPaused) {
+    return {
+      conclusion,
+      title: "Automatic reviews are paused",
+      summary: `Automatic reviews are paused on this pull request. Comment ${command} to review it now. ${restarts}`,
+    };
+  }
   const ways =
     settings.trigger === "label"
       ? `Add the ${inline(settings.label)} label, or comment ${command}.`
@@ -140,12 +201,10 @@ export function waitingCheckRun(
     : "This pull request hasn't been reviewed yet.";
   const paused =
     settings.auto_pause_after !== undefined && automaticReviews >= settings.auto_pause_after
-      ? ` Automatic reviews are paused after ${automaticReviews}. Comment ${command}, or \`resume\`, to continue.`
+      ? ` Automatic reviews are paused after ${automaticReviews}. Comment ${command} to review it now. ${restarts}`
       : "";
   return {
-    // A required check mustn't pass on code nobody reviewed: action_required keeps the PR from
-    // merging until it is. An optional one is neutral.
-    conclusion: gate.check_run === "required" ? "action_required" : "neutral",
+    conclusion,
     title: "Waiting for a trigger",
     summary: `${what} This repository reviews pull requests when asked. ${ways}${paused}`,
   };
