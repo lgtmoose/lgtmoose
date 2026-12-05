@@ -9,7 +9,7 @@ import {
   type PreparedReview,
   type TicketReview,
 } from "@lgtmoose/pipeline";
-import { buildTicketCoveragePrompt } from "@lgtmoose/roles";
+import { buildTicketCoveragePrompt, type PlannedTicket } from "@lgtmoose/roles";
 import {
   TicketProviderError,
   findTicketKeys,
@@ -182,6 +182,8 @@ function errorMessage(error: unknown): string {
 /**
  * The PR's linked tickets for this run, with a checker batch (index and prompt) for each ticket
  * not checked at this head yet. Nothing when no provider is configured or the PR names none.
+ * `read` has the tickets' text for the verification planner (NIC-1242), only where the summary
+ * may show ticket text (`TicketsManifest.details`).
  */
 export async function prepareTickets(
   deps: {
@@ -196,7 +198,11 @@ export async function prepareTickets(
   repo: Repo,
   prepared: PreparedReview,
   firstIndex: number,
-): Promise<{ manifest?: TicketsManifest; batches: { index: number; prompt: string }[] }> {
+): Promise<{
+  manifest?: TicketsManifest;
+  batches: { index: number; prompt: string }[];
+  read?: PlannedTicket[];
+}> {
   const settings = deps.tickets;
   if (settings === undefined || settings.maxPerPullRequest <= 0) return { batches: [] };
   const { pr, target } = prepared;
@@ -231,6 +237,7 @@ export async function prepareTickets(
   const files = prepared.files.map((file) => ({ path: file.path, status: file.status }));
   const jobs: TicketJob[] = [];
   const batches: { index: number; prompt: string }[] = [];
+  const read: PlannedTicket[] = [];
   for (const ref of refs) {
     let ticket: Ticket | undefined;
     try {
@@ -247,6 +254,7 @@ export async function prepareTickets(
     // A key the provider doesn't know isn't a ticket (`ENG-1` in prose, say): left out.
     if (ticket === undefined) continue;
     const injected = injectedKinds(ticket);
+    read.push({ key: ticket.key, title: ticket.title, description: ticket.description });
     const job: TicketJob = {
       key: ticket.key,
       title: ticket.title,
@@ -288,7 +296,11 @@ export async function prepareTickets(
     reused: jobs.filter((job) => job.coverage !== undefined).length,
     flagged: jobs.filter((job) => job.injected !== undefined).length,
   });
-  return { manifest: { provider: settings.provider.name, tickets: jobs, details }, batches };
+  return {
+    manifest: { provider: settings.provider.name, tickets: jobs, details },
+    batches,
+    ...(details ? { read } : {}),
+  };
 }
 
 /**

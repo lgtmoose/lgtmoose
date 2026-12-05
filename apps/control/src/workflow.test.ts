@@ -2494,6 +2494,62 @@ describe("later runs", { timeout: 30_000 }, () => {
     headSha = await git(work, "rev-parse", "HEAD");
   }, HOOK_TIMEOUT);
 
+  it("shows the verification plan where the repo opted in, the same for the head (NIC-1242)", async () => {
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit({ ".lgtmoose.yaml": "verify_plan:\n  enabled: true\n" }, "opt in");
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    await git(work, "push", "--quiet", "--force", "--all", "origin");
+    headSha = await git(work, "rev-parse", "HEAD");
+    const h = harness();
+    const manifestOf = (runId: string) =>
+      readManifest(h.objects.get(runKeys(runId).prepared) ?? "");
+    const plan = {
+      scenarios: [
+        {
+          goal: "The total counts every item",
+          steps: ["Call total() with three items"],
+          expected: "The sum of all three prices",
+          test: "src/total.test.ts > sums every item",
+        },
+      ],
+    };
+
+    const first = await prepare(h.deps, JOB, exec(1), SETTINGS);
+    const index = manifestOf(first.runId).verifyPlan?.index;
+    expect(index).toBeDefined();
+    expect(first.batches.map((batch) => batch.index)).toContain(index);
+    const input = JSON.parse(h.objects.get(runKeys(first.runId).batchInput(index ?? -1)) ?? "{}");
+    expect(input).toMatchObject({ role: "plan", tier: "fast" });
+    expect(input.prompt).toContain('- modified "src/total.ts"');
+    for (const batch of first.batches) {
+      h.objects.set(
+        runKeys(first.runId).batchOutput(batch.index),
+        JSON.stringify(
+          batch.index === index
+            ? { version: 1, index, plan, transcriptKeys: [] }
+            : output({ index: batch.index, findings: [] }),
+        ),
+      );
+    }
+    // Advice only: the plan doesn't change the decision.
+    expect(await post(h.deps, first.runId)).toMatchObject({ event: "APPROVE" });
+    const summary = String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+    expect(summary).toContain("### How to verify (suggested plan)");
+    expect(summary).toContain("The total counts every item");
+
+    // A later run at this head reuses it, and has no planner batch; so does one only for replies.
+    for (const [n, job] of [
+      [2, JOB],
+      [3, { ...JOB, requested: "replies" as const }],
+    ] as const) {
+      const again = await prepare(h.deps, job, exec(n), SETTINGS);
+      expect(again.superseded).toBe(false);
+      expect(manifestOf(again.runId).verifyPlan).toEqual({ plan });
+      expect(again.batches.map((batch) => batch.index)).not.toContain(index);
+    }
+  });
+
   it("reviews only the files changed since the last review", async () => {
     const h = harness();
     await addOther();

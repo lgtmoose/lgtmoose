@@ -168,6 +168,7 @@ A one-hour prompt cache (`ENABLE_PROMPT_CACHING_1H_BEDROCK` on Claude Code 2.1.3
 - **`maxReplyJudgements`**: replies judged per run, 10 by default. 0 turns the reply judge off.
 - **`learnings.embeddings`**: `none` (the default) ranks learnings by keywords with no calls; `bedrock` or `openai` add an embeddings call per batch, and when a learning is first ranked.
 - **`tickets`**: off unless set. With Linear, each linked ticket (up to `maxPerPullRequest`, 3 by default) costs one fast-tier run per commit reviewed, plus a Linear API call. See [Ticket coverage](tickets.md).
+- **`verify_plan`** (in `.lgtmoose.yaml`): off unless a repository opts in. One fast-tier run per head commit reviewed; later runs at that head reuse its plan.
 - **`budgets`**: hard caps on model spend per PR, per repository and per month (above).
 - **`.lgtmoose.yaml`**: `skip` globs keep files out of the review, so they cost nothing; `budgets` lowers the repository's caps.
 - **`review.trigger` and `review.on_push`** in `.lgtmoose.yaml`: review only when a PR is ready (a label, a command or a trusted agent), and only once unless asked again. A PR with ten work-in-progress pushes then costs one or two reviews instead of ten. A run that waits costs one short control task and no model time. See [When reviews run](commands.md#when-reviews-run).

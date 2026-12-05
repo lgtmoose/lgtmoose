@@ -6,6 +6,7 @@ import {
   judgementSchema,
   ticketCoverageSchema,
   verifierOutputSchema,
+  verifyPlanSchema,
 } from "@lgtmoose/core";
 import { MODEL_TIERS, transcriptKey } from "@lgtmoose/harness";
 import { z } from "zod";
@@ -131,6 +132,11 @@ export function headKeys(repo: string, prNumber: number, headSha: string) {
       return `${root}tickets/${key}.json`;
     },
     /**
+     * The verification planner's plan for this head (NIC-1242): later runs at this head, those
+     * that only answer replies included, show it again instead of making a new one.
+     */
+    verifyPlan: `${root}verify-plan.json`,
+    /**
      * The explainer's answer for one finding at this head (or that it was flagged): later
      * `explain`s of the finding at this head reuse it, so the model runs at most once.
      */
@@ -201,10 +207,11 @@ export const batchInputSchema = z
      * (`buildBootstrapPrompt`, NIC-1080), whose output is `candidates`, the recheck on our open
      * findings the new commits may have fixed (`buildRecheckPrompt`, NIC-1120), or the verifier
      * on this run's new findings (`buildVerifierPrompt`, NIC-1239). Both of those return
-     * `verdicts`.
+     * `verdicts`. Or the verification planner on the pull request (`buildVerifyPlanPrompt`,
+     * NIC-1242), whose output is a `plan`.
      */
     role: z
-      .enum(["reviewer", "judge", "ticket", "explain", "bootstrap", "recheck", "verifier"])
+      .enum(["reviewer", "judge", "ticket", "explain", "bootstrap", "recheck", "verifier", "plan"])
       .optional(),
     /**
      * The model tier: the judge runs on `fast`. The sandbox then runs its provider's fast model
@@ -478,6 +485,11 @@ export const batchOutputSchema = z
      * means the finding still holds. Model output: plain code decides what closes.
      */
     verdicts: verifierOutputSchema.shape.verdicts.optional(),
+    /**
+     * The verification planner's plan, for a plan batch (`BatchInput.role`, NIC-1242). Model
+     * output: advice for the summary, never part of the decision.
+     */
+    plan: verifyPlanSchema.optional(),
     error: z.string().max(4000).optional(),
     transcriptKeys: z.array(z.string().max(300)).max(TRANSCRIPT_ATTEMPTS),
     usage: usageSchema.optional(),
@@ -492,11 +504,12 @@ export const batchOutputSchema = z
         output.explanation,
         output.candidates,
         output.verdicts,
+        output.plan,
         output.error,
       ].filter((part) => part !== undefined).length === 1,
     {
       message:
-        "a batch output has exactly one of findings, a judgement, a coverage, an explanation, candidates, verdicts or an error",
+        "a batch output has exactly one of findings, a judgement, a coverage, an explanation, candidates, verdicts, a plan or an error",
     },
   )
   .refine((output) => output.notes === undefined || output.findings !== undefined, {

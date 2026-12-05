@@ -13,6 +13,7 @@ import {
   runRecheck,
   runTicketCheck,
   runVerifier,
+  runVerifyPlan,
   type BatchOutput,
   type BatchUrls,
   type HandoffPayload,
@@ -332,6 +333,34 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
     deps.log("comments distilled", {
       index: input.index,
       candidates: output.candidates?.length,
+      error: output.error,
+    });
+    return output;
+  }
+  if (input.role === "plan") {
+    const planned = await runVerifyPlan(
+      harness,
+      { index: input.index, prompt: input.prompt },
+      {
+        cwd: checkout,
+        model: input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model),
+        timeoutMs: input.timeoutMs,
+        runId: batchRunId(input.runId, input.index),
+        ...thinkingCap(deps, input.tier),
+      },
+    );
+    const output: BatchOutput = batchOutputSchema.parse({
+      version: 1,
+      index: input.index,
+      ...(planned.plan === undefined ? {} : { plan: planned.plan }),
+      ...(planned.error === undefined ? {} : { error: planned.error.slice(0, 4000) }),
+      transcriptKeys: planned.transcriptKeys.slice(0, 3),
+      ...(planned.usage === undefined ? {} : { usage: planned.usage }),
+    });
+    await put(deps, urls.output, JSON.stringify(output));
+    deps.log("verification plan made", {
+      index: input.index,
+      scenarios: output.plan?.scenarios.length,
       error: output.error,
     });
     return output;

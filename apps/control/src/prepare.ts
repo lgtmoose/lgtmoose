@@ -17,6 +17,7 @@ import {
   type Tier,
 } from "@lgtmoose/config";
 import {
+  FINDING_LIMITS,
   SKIP_LABEL,
   findingSchema,
   type FindingBlocker,
@@ -37,6 +38,7 @@ import {
   RECHECK_TIER,
   REPLY_JUDGE_TIER,
   TICKET_CHECKER_TIER,
+  VERIFY_PLANNER_TIER,
   buildReplyJudgePrompt,
 } from "@lgtmoose/roles";
 import {
@@ -63,6 +65,7 @@ import {
   ticketsOfRun,
   type TicketsManifest,
 } from "./tickets.js";
+import { VERIFY_PLAN_TIMEOUT_MS, prepareVerifyPlan, type VerifyPlanJob } from "./verify-plan.js";
 import { reviewGate, waitingCheckRun } from "./trigger.js";
 import {
   checksGate,
@@ -239,6 +242,11 @@ export interface RunManifest {
   /** The `explain`s this run answers (NIC-1053); their batches follow the tickets'. */
   explanations?: ExplainJob[];
   /**
+   * The verification plan (NIC-1242), on a repository that opted in: the head's, reused, or this
+   * run's planner batch, which follows every other batch. Advice for the summary only.
+   */
+  verifyPlan?: VerifyPlanJob;
+  /**
    * Our open findings the new commits may have fixed, checked again in one batch after the
    * explains' (NIC-1120). The post step closes the ones it shows are fixed.
    */
@@ -369,7 +377,7 @@ export interface PrepareOutput {
 }
 
 /** What a batch does, for whether it may run on the PR author's own token. */
-export type PersonalBatchKind = "review" | "recheck" | "ticket" | "judge" | "explain";
+export type PersonalBatchKind = "review" | "recheck" | "ticket" | "judge" | "explain" | "plan";
 
 /**
  * Whether a batch runs on the PR author's own credentials (NIC-1230): the review, the recheck
@@ -452,6 +460,30 @@ export function capPersonalBatches<T extends { index: number; person?: PersonBat
   });
   const spent = personal * chain + waiting * (personWaitEvents(providers) - chain);
   return { batches: capped, notWaiting, notPersonal, exhausted, spent };
+}
+
+/**
+ * The verification planner's personal credentials (NIC-1242), on a run whose batches use its
+ * author's: the plan is advice, so it comes last. `left` is what every review and recheck batch
+ * left of the run's personal event budget. `verifierBatches` is the verifier's batches that run
+ * on the author's credentials (`authorOnly`, so 0 unless `waitWhenLimited`): their most, waits
+ * and all, is kept back first. The plan tries the author's credentials once and never waits
+ * (`onePass`), so it can't hold up the post; `events` is what it may spend. When what's left
+ * doesn't cover it, it goes to the shared providers the policy allows (no `person`, as
+ * `capPersonalBatches` does), or, kept off them (`waitWhenLimited`), it's dropped: undefined.
+ */
+export function planPersonalBatch(
+  person: PersonBatch,
+  left: number,
+  verifierBatches: number,
+): { person?: PersonBatch; events: number } | undefined {
+  const providers = person.providers.length;
+  const chain = personChainEvents(providers);
+  const verifier = personalBatchPlan(providers, verifierBatches, Number.MAX_SAFE_INTEGER).events;
+  if (providers > 0 && left - verifier >= chain) {
+    return { person: { ...person, onePass: true }, events: chain };
+  }
+  return person.waitWhenLimited ? undefined : { events: 0 };
 }
 
 /**
@@ -1810,9 +1842,31 @@ export async function prepare(
                 ),
               ) + 1,
           };
+    // The verification plan (NIC-1242), after every other batch. A conversation-only run has no
+    // summary to show it in; a claims-only recheck (NIC-1206), like a run for replies, reviews no
+    // code, so it shows the head's plan and never makes one.
+    const verifyPlan = conversationOnly
+      ? {}
+      : await prepareVerifyPlan(deps, repo, prepared, {
+          index:
+            Math.max(
+              -1,
+              ...prepared.jobs.map((batch) => batch.index),
+              ...judges.map((j) => j.index),
+              ...tickets.batches.map((ticket) => ticket.index),
+              ...explains.flatMap((explain) =>
+                explain.index === undefined ? [] : [explain.index],
+              ),
+              ...(recheck === undefined ? [] : [recheck.index]),
+            ) + 1,
+          answersOnly: answersOnly || claimsOnly,
+          ...(tickets.read === undefined ? {} : { tickets: tickets.read }),
+        });
+    const planBatch = verifyPlan.batch;
     // What the caps let run, reserved before anything is dispatched: people's replies and
     // explains first, then tickets, then the review's batches in plan order (riskiest first),
-    // then the recheck last (NIC-1120): near a cap, it's what's dropped, never a review batch.
+    // then the recheck (NIC-1120) and the verification plan last: near a cap, they're what's
+    // dropped, never a review batch.
     const wanted: PlannedBatch[] = [
       ...judges.map((judge) => ({
         index: judge.index,
@@ -1837,6 +1891,9 @@ export async function prepare(
       ...(recheck === undefined
         ? []
         : [{ index: recheck.index, kind: "recheck" as const, tier: RECHECK_TIER as Tier }]),
+      ...(planBatch === undefined
+        ? []
+        : [{ index: planBatch.index, kind: "plan" as const, tier: VERIFY_PLANNER_TIER as Tier }]),
     ];
     const spent =
       deps.spend === undefined
@@ -1853,19 +1910,25 @@ export async function prepare(
             (message, fields) => deps.log(message, fields),
           );
     const notRun = wanted.filter((batch) => !spent.runs(batch.index));
-    // A cap that left out only the recheck (NIC-1120) doesn't make the review a capped one: its
-    // carried findings stay open, as before the recheck, and the review says nothing about it.
-    const recheckOnly = notRun.length > 0 && notRun.every((batch) => batch.kind === "recheck");
-    if (recheckOnly) {
-      deps.log("recheck left out by a spend cap", { runId: run.runId, cap: spent.cap?.kind });
+    // A cap that left out only the recheck (NIC-1120) or the plan doesn't make the review a
+    // capped one: its carried findings stay open, as before the recheck, and the review says
+    // nothing about it.
+    const optional = (kind: PlannedBatch["kind"]) => kind === "recheck" || kind === "plan";
+    const optionalOnly = notRun.length > 0 && notRun.every((batch) => optional(batch.kind));
+    if (optionalOnly) {
+      deps.log("left out by a spend cap", {
+        runId: run.runId,
+        cap: spent.cap?.kind,
+        kinds: notRun.map((batch) => batch.kind),
+      });
     }
-    const cap = recheckOnly ? undefined : spent.cap;
-    // Counted without the recheck: a cheap recheck that still fit doesn't make a run that
-    // reviews nothing a new one.
-    const notRunBatches = notRun.filter((batch) => batch.kind !== "recheck").length;
+    const cap = optionalOnly ? undefined : spent.cap;
+    // Counted without the recheck and the plan: a cheap one that still fit doesn't make a run
+    // that reviews nothing a new one.
+    const notRunBatches = notRun.filter((batch) => !optional(batch.kind)).length;
     if (cap !== undefined && deps.spend !== undefined) {
       if (
-        notRunBatches === wanted.filter((batch) => batch.kind !== "recheck").length &&
+        notRunBatches === wanted.filter((batch) => !optional(batch.kind)).length &&
         (await quietlyCapped(deps.spend.store, run, job.requested, pr.headSha, cap))
       ) {
         await deps.runs.turnAwayRun(run.runId, "spend_cap");
@@ -2042,6 +2105,57 @@ export async function prepare(
         exhausted: capped.exhausted,
       });
     }
+    // The verification plan (NIC-1242), last of all: on the author's credentials, only with
+    // what every other batch, the verifier on them included, leaves of the budget
+    // (`planPersonalBatch`). It never waits on a limit.
+    let eventsLeft = Math.max(0, PERSON_EVENT_BUDGET - capped.spent);
+    let keptPlan = planBatch !== undefined && spent.runs(planBatch.index) ? planBatch : undefined;
+    let planPerson: PersonBatch | undefined;
+    if (keptPlan !== undefined) {
+      const who = personForBatch(person, pr.author, "plan", undefined, !access.legacy);
+      if (who !== undefined) {
+        // The verifier spends the author's budget only where it waits on them (`authorOnly`).
+        const reviewing = prepared.jobs.filter(
+          (job) => job.prompt !== undefined && spent.runs(job.index),
+        ).length;
+        const carried = prepared.carried.reduce((sum, batch) => sum + batch.findings.length, 0);
+        const verifierBatches = who.waitWhenLimited
+          ? reviewing * FINDING_LIMITS.findingsPerRun + carried
+          : 0;
+        const fits = planPersonalBatch(who, eventsLeft, verifierBatches);
+        if (fits === undefined) {
+          deps.log("verification plan left out: no room on the author's credentials", {
+            runId: run.runId,
+          });
+          keptPlan = undefined;
+        } else {
+          planPerson = fits.person;
+          eventsLeft -= fits.events;
+        }
+      }
+    }
+    if (keptPlan !== undefined) {
+      const input: BatchInput = batchInputSchema.parse({
+        version: 1,
+        runId: run.runId,
+        index: keptPlan.index,
+        prompt: keptPlan.prompt,
+        role: "plan",
+        tier: VERIFY_PLANNER_TIER,
+        model: settings.model,
+        timeoutMs: Math.min(settings.batchTimeoutMs, VERIFY_PLAN_TIMEOUT_MS),
+      });
+      await deps.store.putText(keys.batchInput(keptPlan.index), JSON.stringify(input));
+      // As `withPerson`: post bills and reads a batch kept off the shared providers as the author's.
+      if (planPerson?.waitWhenLimited === true) authorOnly.push(keptPlan.index);
+      batches.push(
+        planPerson === undefined
+          ? { index: keptPlan.index }
+          : { index: keptPlan.index, person: planPerson },
+      );
+    }
+    // A plan batch a cap or the author's budget kept back: no plan this run.
+    const planJob = planBatch !== undefined && keptPlan === undefined ? undefined : verifyPlan.job;
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
       installationId: job.installationId,
@@ -2059,6 +2173,7 @@ export async function prepare(
       ...(keptRecheck === undefined
         ? {}
         : { recheck: (({ prompt: _, ...rest }) => rest)(keptRecheck) }),
+      ...(planJob === undefined ? {} : { verifyPlan: planJob }),
       ...(waiting.size === 0
         ? {}
         : {
@@ -2089,7 +2204,7 @@ export async function prepare(
               author: pr.author,
               batches: authorOnly,
               person,
-              personalEventsLeft: Math.max(0, PERSON_EVENT_BUDGET - capped.spent),
+              personalEventsLeft: eventsLeft,
               ...(access.stored === undefined ? {} : { stored: access.stored }),
               ...(access.unchecked === true ? { unchecked: true as const } : {}),
             },
