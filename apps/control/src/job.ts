@@ -53,6 +53,12 @@ export const workflowJobSchema = z.object({
    * run would have.
    */
   answersConversation: z.literal(true).optional(),
+  /**
+   * The job runs beside another run on its head (NIC-1209): it only judges replies and answers
+   * explains, never reviews code, waits for CI or posts a check run. That run reviews the head as
+   * its trigger says, and each answers only what it claims (NIC-1210).
+   */
+  conversationOnly: z.literal(true).optional(),
 });
 
 export type WorkflowJob = z.infer<typeof workflowJobSchema>;

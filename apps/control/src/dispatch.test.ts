@@ -643,6 +643,55 @@ describe("dispatch: pause and requested reviews", () => {
       executionArn: arn(nameOf(NEW, "explain-901")),
     });
     expect(f.executions.get(nameOf(NEW, "explain-901"))?.input.requested).toBe("explain");
+    expect(f.executions.get(nameOf(NEW, "explain-901"))?.input).not.toHaveProperty(
+      "conversationOnly",
+    );
+  });
+
+  it("answers a reply beside a push run its trigger may turn away (NIC-1209)", async () => {
+    const f = fakeDeps();
+    // The push's run for NEW is preparing: `on_push: manual` will turn it away.
+    await dispatch(f.deps, job());
+    f.runs.set(arn(nameOf(NEW)), "preparing");
+    const replies = job({ requested: "replies", deliveryId: "r-1", eventAt: T3 });
+    expect(await dispatch(f.deps, replies)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "r-1")),
+      stopped: [],
+    });
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW))}`);
+    expect(f.executions.get(nameOf(NEW, "r-1"))?.input).toMatchObject({
+      requested: "replies",
+      conversationOnly: true,
+      debounceSeconds: 0,
+    });
+    // A redelivery is that run.
+    expect(await dispatch(f.deps, replies)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "r-1")),
+    });
+  });
+
+  it("answers an explain beside a review under way that may wait for CI (NIC-1209)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job({ requested: "review", actor: "author", deliveryId: "c-r" }));
+    f.runs.set(arn(nameOf(NEW)), "preparing");
+    const explain = job({ requested: "explain", deliveryId: "x-1", eventAt: T3 });
+    expect(await dispatch(f.deps, explain)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "x-1")),
+    });
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW))}`);
+    expect(f.executions.get(nameOf(NEW, "x-1"))?.input).toMatchObject({
+      requested: "explain",
+      conversationOnly: true,
+    });
+    // Neither carries the other's request.
+    expect(must(f.recorded.get(arn(nameOf(NEW)))).merged).toBeUndefined();
+    expect(must(f.recorded.get(arn(nameOf(NEW, "x-1")))).request).toEqual({
+      labels: [],
+      conversation: true,
+    });
   });
 
   it("doesn't start a full review while a requested review of the head is running", async () => {
@@ -1255,9 +1304,60 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     });
     // Another push event for NEW: it inherits the explain's duty, and nothing else.
     expect(await dispatch(f.deps, job({ eventAt: T3, deliveryId: "d-again" }))).toMatchObject({
-      action: "duplicate",
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "d-again")),
     });
     expect(f.calls).not.toContain(`stop ${arn(base)}`);
+    // The duty is answered beside the push now (NIC-1209): the push may be turned away.
+    const input = inputOf(f, nameOf(NEW, "d-again"));
+    expect(input).toMatchObject({
+      requested: "replies",
+      conversationOnly: true,
+      debounceSeconds: 0,
+    });
+    expect(must(f.recorded.get(arn(base))).merged).toBeUndefined();
+  });
+
+  it("answers a duty carried onto a command run that may wait for CI beside it (NIC-1209)", async () => {
+    const f = fakeDeps();
+    // A run for explain on OLD, NEW's push run turned away (`on_push: manual`), and a review
+    // command's run on NEW, still preparing.
+    await dispatch(
+      f.deps,
+      job({ requested: "explain", headSha: OLD, eventAt: T1, deliveryId: "x" }),
+    );
+    f.executions.set(nameOf(NEW), {
+      input: { ...job(), debounceSeconds: 60 },
+      status: "SUCCEEDED",
+    });
+    const command = nameOf(NEW, "c-r");
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-r" });
+    f.executions.set(command, { input: { ...asked, debounceSeconds: 0 }, status: "RUNNING" });
+    f.recorded.set(arn(command), {
+      executionArn: arn(command),
+      headSha: NEW,
+      eventAt: new Date(T2),
+      pr: "acme/shop#12",
+      stopped: false,
+      request: { command: { kind: "review", actor: "lead" }, labels: [] },
+    });
+    // A push event for NEW stops the explain run and takes its duty. The command's run is the
+    // head's review, so it's a duplicate of it: the command's run may wait for CI and never
+    // answer, so a run beside it answers the explain.
+    expect(await dispatch(f.deps, job({ eventAt: T3, deliveryId: "d-again" }))).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "d-again")),
+    });
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "c-r"))}`);
+    expect(inputOf(f, nameOf(NEW, "d-again"))).toMatchObject({
+      requested: "replies",
+      conversationOnly: true,
+    });
+    expect(must(f.recorded.get(arn(nameOf(NEW, "d-again")))).request).toEqual({
+      labels: [],
+      conversation: true,
+    });
+    expect(must(f.recorded.get(arn(nameOf(NEW, "c-r")))).merged).toBeUndefined();
   });
 
   it("stops the push it took over when a redelivery finds its own run already started", async () => {

@@ -2729,6 +2729,60 @@ describe("later runs", { timeout: 30_000 }, () => {
       });
     });
 
+    describe("a run for explain beside a review on its head (NIC-1209)", () => {
+      it("answers the explain while the review under way waits for CI, without waiting", async () => {
+        const h = harness({
+          commentIds: true,
+          config: "review:\n  wait_for_checks: [build]\n",
+          checks: () => ({
+            runs: [{ name: "build", status: "in_progress", conclusion: undefined }],
+            statuses: [],
+          }),
+        });
+        await review(h, 1, [finding()]);
+        const waits = memoryChecksWaits();
+        let waited = 0;
+        h.deps.checksWaits = {
+          ...waits.store,
+          wait: async (...args) => {
+            waited += 1;
+            return waits.store.wait(...args);
+          },
+        };
+        const x = withExplain(h, "explain");
+        // The review under way, asked by someone without write access: it waits for CI, and
+        // answers nothing.
+        const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev" };
+        const reviewing = await prepare(h.deps, asked, exec(2), {
+          ...SETTINGS,
+          maxExplanations: 5,
+        });
+        expect(reviewing.batches).toEqual([]);
+        expect(h.runs.runs.get(reviewing.runId)?.status).toBe("turned_away");
+        expect(x.marked).toEqual({});
+        expect(waited).toBe(1);
+        const checkRuns = shadowRecords(h.objects, "check-run").length;
+        // The explain's run, started beside it, answers now.
+        const { manifest } = await explainedRun(
+          h,
+          3,
+          { text: "The bound stops one short.", line: 3 },
+          { ...JOB, requested: "explain", conversationOnly: true },
+        );
+        expect(manifest.conversationOnly).toBe(true);
+        expect(x.writes[0]).toMatch(/^reply 1000: /);
+        expect(x.marked).toMatchObject({ judged: ["x1"] });
+        // It didn't wait for CI, and left the wait and the check run to the review.
+        expect(waited).toBe(1);
+        expect(waits.row?.request).toEqual({
+          command: { kind: "review", actor: "dev" },
+          labels: [],
+        });
+        expect(shadowRecords(h.objects, "check-run")).toHaveLength(checkRuns);
+        expect(h.runs.pr.lastReviewedSha).toBe(headSha);
+      });
+    });
+
     it("answers a pending explain in a review a command asked for (NIC-1204)", async () => {
       // A `review` that took over the explain's run before it prepared: the explain waits, and
       // the review's run answers it.
@@ -2914,8 +2968,9 @@ describe("later runs", { timeout: 30_000 }, () => {
       n: number,
       judgement: NonNullable<BatchOutput["judgement"]>,
       found: Finding[] = [],
+      job: WorkflowJob = { ...JOB, requested: "replies" },
     ) {
-      const prepared = await prepare(h.deps, { ...JOB, requested: "replies" }, exec(n), {
+      const prepared = await prepare(h.deps, job, exec(n), {
         ...SETTINGS,
         maxReplyJudgements: 10,
       });
@@ -3128,6 +3183,60 @@ describe("later runs", { timeout: 30_000 }, () => {
       );
       expect(waiting).toMatchObject([{ head_sha: headSha, conclusion: "action_required" }]);
       expect(shadowRecords(h.objects, "summary-comment")).toHaveLength(1);
+    });
+
+    it("answers a reply beside a push run that on_push: manual turns away (NIC-1209)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+        config: "review:\n  on_push: manual\n",
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      await touchTotal("items[i].price!");
+      // The push's run, running when the reply came: its trigger turns it away.
+      const pushed = await prepare(h.deps, { ...JOB, kind: "pr_updated", actor: "dev" }, exec(2), {
+        ...SETTINGS,
+        maxReplyJudgements: 10,
+      });
+      expect(h.runs.runs.get(pushed.runId)?.status).toBe("turned_away");
+      expect(r.marked).toEqual({});
+      const checkRuns = shadowRecords(h.objects, "check-run").length;
+      // The reply's run, started beside it, answers.
+      const { manifest } = await judgedRun(h, 3, { kind: "fixed", fixed_at_head: true }, [], {
+        ...JOB,
+        requested: "replies",
+        conversationOnly: true,
+      });
+      expect(manifest.conversationOnly).toBe(true);
+      expect(manifest.review.jobs).toEqual([]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+      expect(r.writes[0]).toMatch(/^reply 1000: /);
+      // The push's run said the commit waits; the run beside it posts no check run.
+      expect(shadowRecords(h.objects, "check-run")).toHaveLength(checkRuns);
+    });
+
+    it("only answers beside a run on its head, though its gate would review (NIC-1209)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      // A push the repo reviews: its own run reviews it, so the reply's run beside it doesn't.
+      await touchTotal("items[i].price!");
+      const { manifest, posted } = await judgedRun(
+        h,
+        2,
+        { kind: "fixed", fixed_at_head: true },
+        [],
+        { ...JOB, requested: "replies", conversationOnly: true },
+      );
+      expect(manifest.conversationOnly).toBe(true);
+      expect(manifest.review.jobs).toEqual([]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+      expect(posted).toMatchObject({ posted: false, reviewed: false });
+      expect(reviews(h)).toBe(1);
     });
 
     it("keeps a fix open when the same run's reviewer finds it again", async () => {

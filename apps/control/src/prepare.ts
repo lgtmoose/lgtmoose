@@ -1074,7 +1074,9 @@ async function dashboardOrigin(deps: ControlDeps, runId: string): Promise<string
  *   nothing.
  * - `conversation`: a run for replies or `explain` while the code waits for a trigger. It judges
  *   and explains, but reviews no code and doesn't move the PR's last reviewed head, so the new
- *   commits stay unreviewed. The check run says it waits, as a push's would.
+ *   commits stay unreviewed. The check run says it waits, as a push's would. A run started
+ *   beside another run on the head (`conversationOnly`, NIC-1209) is one too, without a check
+ *   run: the other run has the head's.
  *
  * Without a way to read the config (the CLI), every run reviews.
  */
@@ -1105,13 +1107,17 @@ async function triggered(
   gated?: WorkflowJob;
 }> {
   let job = queued;
-  if (github.reader.fileAt === undefined) {
-    return { mode: "review", gate: parseRepoConfigYaml(undefined).gate };
-  }
   const config = parseRepoConfigYaml(
-    await github.reader.fileAt(target, pr.baseSha, ".lgtmoose.yaml"),
+    await github.reader.fileAt?.(target, pr.baseSha, ".lgtmoose.yaml"),
   );
   const { gate: repoGate } = config;
+  // Beside another run on the head (NIC-1209): it only answers, so it neither reviews nor waits
+  // for CI, and leaves the head's check run to that run.
+  if (job.conversationOnly === true) {
+    deps.log("not triggered", { runId, reason: "answering beside a run on the head" });
+    return { mode: "conversation", gate: repoGate };
+  }
+  if (github.reader.fileAt === undefined) return { mode: "review", gate: repoGate };
   const conversation = job.requested === "replies" || job.requested === "explain";
   const pull = { owner: target.owner, repo: target.repo, pull: target.number };
   // A finished check is about the head, not a PR event: on a PR that isn't open, is a draft or

@@ -42,7 +42,8 @@ import type { ChecksWaitStore } from "./ports.js";
  * - A requested `full_review` starts a new execution for the head even when it was reviewed,
  *   unless one for the head is running. So does a run for `replies` waiting for the reply
  *   judge, except on a paused PR, and a `review` that rechecks only fix claims on a reviewed
- *   head (`claimsOnly`, NIC-1206).
+ *   head (`claimsOnly`, NIC-1206). A run for replies or `explain` while one for the head is
+ *   running starts beside it, and only answers (`conversationOnly`, NIC-1209).
  * - A review someone asked for isn't lost to a push (NIC-1204). When a push, open or ready job
  *   stops a running execution whose job was a request (`review` or `full review` from a person,
  *   or a label a person added), or supersedes a wait for CI that holds one, the new job carries
@@ -113,6 +114,8 @@ export interface WorkflowInput extends ReviewJob {
   carriedLabels?: WorkflowJob["carriedLabels"];
   /** It answers replies and explains if it can't review (`WorkflowJob.answersConversation`). */
   answersConversation?: true;
+  /** It only answers, beside another run on its head (`WorkflowJob.conversationOnly`). */
+  conversationOnly?: true;
 }
 
 /** A job as the dispatcher starts it: with its head, and any labels it carries. */
@@ -120,6 +123,7 @@ type StartJob = ReviewJob & {
   headSha: string;
   carriedLabels?: WorkflowJob["carriedLabels"];
   answersConversation?: true;
+  conversationOnly?: true;
 };
 
 /**
@@ -536,9 +540,23 @@ async function review(
       action = "retried";
     }
     // Still a duplicate: what it asked for goes on the executions running for the head (the one
-    // under way, say), so a push that stops them carries it on.
+    // under way, say), so a push that stops them carries it on. A run for replies' duty it
+    // carries is answered now, by a run beside them that only answers (NIC-1209): only a push
+    // that stops them would read it there.
     if (!started) {
-      for (const execution of running) await deps.store.carry(execution.executionArn, asked);
+      const answers = asked.conversation === true && running.length > 0;
+      const rest = answers ? withoutConversation(asked) : asked;
+      for (const execution of running) await deps.store.carry(execution.executionArn, rest);
+      if (answers) {
+        ({ started, executionArn } = await startExecution(deps, answering(job), retry, eventAt));
+        if (started) {
+          name = retry;
+          action = "retried";
+        } else {
+          // Its run ended already (an earlier delivery's): the duty stays with the runs.
+          for (const execution of running) await deps.store.carry(execution.executionArn, asked);
+        }
+      }
     }
   }
   // A wait for CI on another head is over: what it held is carried by this push's run, or by the
@@ -576,10 +594,21 @@ async function fullReview(
   // (waiting out their debounce, say): then the full review runs as asked, and they go. A
   // claims-only recheck (NIC-1206) does the same, so a run answering replies or explains on the
   // head doesn't drop it: it runs beside that run.
+  // A run for replies or `explain` runs beside a running execution for the head, only answering
+  // (NIC-1209): that run may never answer (its trigger turns it away, it waits for CI, a spend
+  // cap stops it, or it took its replies before these came). Each run answers only what it
+  // claims (NIC-1210), and the review is left to the run under way.
+  const conversation = job.requested === "replies" || job.requested === "explain";
+  const besideRunning = conversation && statuses.includes("RUNNING");
   const { blocked, pushes, alongside, running } =
     job.requested === "full_review" || job.claimsOnly === true
       ? await takeable(deps, job, unstopped, name)
-      : { blocked: statuses.includes("RUNNING"), pushes: [], alongside: [], running: [] };
+      : {
+          blocked: !conversation && statuses.includes("RUNNING"),
+          pushes: [],
+          alongside: [],
+          running: [],
+        };
   if (blocked) {
     // The full review goes on the executions running for the head, so a push that stops them
     // carries it on (NIC-1204).
@@ -589,10 +618,11 @@ async function fullReview(
     }
     return { action: "duplicate", name, stopped };
   }
-  const taking =
+  let taking: StartJob =
     pushes.length > 0 || alongside.length > 0
       ? takenOver(deps, job, carriedOf(job), pushes, alongside)
       : job;
+  if (besideRunning) taking = { ...taking, conversationOnly: true };
   const start = await startExecution(deps, taking, name, eventAt);
   const { executionArn } = start;
   let { started } = start;
@@ -673,6 +703,18 @@ function takenOver<T extends StartJob>(
   const taking = carrying(job, withoutConversation(carried));
   delete taking.answersConversation;
   return taking;
+}
+
+/**
+ * A run for replies made of `job`, that only answers the PR's replies and explains beside the
+ * runs on its head (NIC-1209). It carries no command or label: those stay with the runs.
+ */
+function answering(job: StartJob): StartJob {
+  const only: StartJob = { ...job, requested: "replies", conversationOnly: true };
+  delete only.carriedLabels;
+  delete only.answersConversation;
+  delete only.claimsOnly;
+  return only;
 }
 
 /** What `asked` comes to with what the executions it stops asked for (NIC-1204). */
