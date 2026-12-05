@@ -89,7 +89,6 @@ export class AgentSdkHarness implements Harness {
     const source = this.options.env ?? process.env;
     const auth = sdkAuth(source);
     const runId = options.runId ?? randomUUID();
-    const deadline = Date.now() + options.timeoutMs;
     // Loaded on first use, so importing the harness package doesn't load the SDK.
     const query = this.options.query ?? (await loadQuery());
     const home = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-agent-sdk-"));
@@ -108,6 +107,9 @@ export class AgentSdkHarness implements Harness {
       const outputFormat =
         json === undefined ? undefined : { type: "json_schema" as const, schema: json };
       const sessionId = randomUUID();
+      // From here, so loading the SDK and setting up the run's home don't count against the
+      // time limit.
+      const deadline = Date.now() + options.timeoutMs;
 
       const attempt = async (n: number, prompt: string): Promise<ClaudeAttempt<T>> => {
         const timeoutMs = deadline - Date.now();

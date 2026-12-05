@@ -2,11 +2,19 @@ import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import type * as Session from "../claude-code/session.js";
+import { prepareClaudeSession } from "../claude-code/session.js";
 import { HarnessError } from "../harness.js";
 import { MemoryTranscriptStore } from "../transcript.js";
 import { AgentSdkHarness, gitGuardHook, type AgentQuery } from "./adapter.js";
+
+// Passes through to the real setup unless a test delays it.
+vi.mock("../claude-code/session.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof Session>();
+  return { ...actual, prepareClaudeSession: vi.fn(actual.prepareClaudeSession) };
+});
 
 const schema = z.object({ findings: z.array(z.string()) });
 const KEY = "sk-ant-api03-SECRETKEY";
@@ -16,6 +24,7 @@ beforeEach(async () => {
   tmp = await mkdtemp(join(tmpdir(), "agent-sdk-test-"));
 });
 afterEach(async () => {
+  vi.useRealTimers();
   await rm(tmp, { recursive: true, force: true });
 });
 
@@ -212,17 +221,32 @@ describe("AgentSdkHarness", () => {
   });
 
   it("keeps an answer that arrived before the deadline", async () => {
+    // Only the run's timers are faked, so the deadline passes when the query says, however
+    // slow the machine is.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const query: AgentQuery = ({ options }) =>
       (async function* () {
         yield result({ structured_output: { findings: ["late"] } });
-        // The SDK is still shutting down when the deadline passes.
-        await new Promise((resolve) => {
-          options.abortController?.signal.addEventListener("abort", resolve);
-        });
+        // The SDK is still shutting down when the deadline passes, and the abort ends it.
+        vi.advanceTimersByTime(1000);
+        expect(options.abortController?.signal.aborted).toBe(true);
         throw new Error("aborted");
       })();
-    const out = await run(harness(query).harness, { timeoutMs: 50 });
+    const out = await run(harness(query).harness, { timeoutMs: 1000 });
     expect(out.output).toEqual({ findings: ["late"] });
+  });
+
+  it("starts the deadline after setup", async () => {
+    const prepare = vi.mocked(prepareClaudeSession);
+    const real = prepare.getMockImplementation()!;
+    // Setup takes longer than the whole time limit.
+    prepare.mockImplementationOnce(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return real(...args);
+    });
+    const { query } = fakeQuery([() => [result({ structured_output: { findings: [] } })]]);
+    const out = await run(harness(query).harness, { timeoutMs: 100 });
+    expect(out.output).toEqual({ findings: [] });
   });
 
   it("says what the CLI wrote to stderr when there's no result", async () => {

@@ -28,7 +28,10 @@ export interface HarnessRunOptions<T> {
   schema: z.ZodType<T>;
   /** Model name or alias, passed to the CLI as is. */
   model: string;
-  /** Deadline for the whole run, the repair retry included. */
+  /**
+   * Deadline for the whole run, the repair retry included. It starts once the run's directories
+   * are set up, so it covers the model's run, not the setup.
+   */
   timeoutMs: number;
   /** Groups the transcripts of this run. A random UUID when omitted. */
   runId?: string;

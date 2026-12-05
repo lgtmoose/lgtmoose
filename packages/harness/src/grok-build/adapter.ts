@@ -120,7 +120,6 @@ export class GrokBuildHarness implements Harness {
     const source = this.options.env ?? process.env;
     const auth = grokBuildAuth(source);
     const runId = options.runId ?? randomUUID();
-    const deadline = Date.now() + options.timeoutMs;
     const tier = options.tier ?? "standard";
     const model = options.model.trim() || this.options.models?.[tier];
     const secrets = auth.secrets;
@@ -146,6 +145,9 @@ export class GrokBuildHarness implements Harness {
         ...isolatedEnv(home),
         NO_COLOR: "1",
       };
+      // From here, so copying the checkout and setting up the run's home don't count against
+      // the time limit.
+      const deadline = Date.now() + options.timeoutMs;
 
       let sessionId: string | undefined;
       const attempt = async (n: number, prompt: string): Promise<Attempt<T>> => {

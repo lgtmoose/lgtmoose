@@ -174,7 +174,6 @@ export class CodexHarness implements Harness {
     const source = this.options.env ?? process.env;
     const auth = codexAuth(source);
     const runId = options.runId ?? randomUUID();
-    const deadline = Date.now() + options.timeoutMs;
     const tier = options.tier ?? "standard";
     const model = options.model.trim() || this.options.models?.[tier];
     const home = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-codex-"));
@@ -199,6 +198,8 @@ export class CodexHarness implements Harness {
       const schema = schemaFor(options.schema);
       const schemaPath = join(home, "schema.json");
       if (schema.strict !== undefined) await writeFile(schemaPath, JSON.stringify(schema.strict));
+      // From here, so setting up the run's directories doesn't count against the time limit.
+      const deadline = Date.now() + options.timeoutMs;
 
       /** Picks up tokens Codex refreshed, so they're redacted and checked for too. */
       const readAuth = async (): Promise<void> => {

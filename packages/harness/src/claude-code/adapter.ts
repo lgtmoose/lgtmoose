@@ -72,7 +72,6 @@ export class ClaudeCodeHarness implements Harness {
     const source = this.options.env ?? process.env;
     const auth = claudeAuthEnv(source);
     const runId = options.runId ?? randomUUID();
-    const deadline = Date.now() + options.timeoutMs;
     const home = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-claude-"));
     const keys: string[] = [];
     try {
@@ -94,6 +93,8 @@ export class ClaudeCodeHarness implements Harness {
       const schema = claudeSchemaFor(options.schema);
       const sessionId = randomUUID();
       const secrets = auth.secrets;
+      // From here, so setting up the run's directories doesn't count against the time limit.
+      const deadline = Date.now() + options.timeoutMs;
 
       const call = async (
         transcriptIndex: number,

@@ -1,10 +1,13 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import type * as FsPromises from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { HarnessError } from "../harness.js";
+import type * as Process from "../process.js";
+import { runProcess } from "../process.js";
 import { codexTurn, FakeCodex, type FakeCodexResponse } from "../testing/fake-codex.js";
 import { MemoryTranscriptStore } from "../transcript.js";
 import {
@@ -13,6 +16,17 @@ import {
   codexArgs,
   type CodexHarnessOptions,
 } from "./adapter.js";
+
+// Records each run's time limit; the real process still runs.
+vi.mock("../process.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof Process>();
+  return { ...actual, runProcess: vi.fn(actual.runProcess) };
+});
+// Passes through to the real one unless a test delays it.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return { ...actual, mkdir: vi.fn(actual.mkdir) };
+});
 
 const API_KEY = "sk-proj-test-key-0123456789abcdef";
 
@@ -78,6 +92,21 @@ async function failure(promise: Promise<unknown>): Promise<HarnessError> {
 const ANSWER = JSON.stringify({ findings: [{ title: "Off by one", suggestion: null }] });
 
 describe("CodexHarness", () => {
+  it("starts the deadline after setup", async () => {
+    const harness = await harnessFor([{ lines: codexTurn(ANSWER), lastMessage: ANSWER }]);
+    const setup = vi.mocked(mkdir);
+    const real = setup.getMockImplementation()!;
+    // Setting up the run's home is slow.
+    setup.mockImplementationOnce(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return real(...args);
+    });
+    const result = await run(harness);
+    expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });
+    // Without the setup's half second taken off.
+    expect(vi.mocked(runProcess).mock.lastCall![0].timeoutMs).toBeGreaterThan(9_600);
+  });
+
   it("returns the validated answer, usage and transcript, with optional nulls dropped", async () => {
     const harness = await harnessFor([{ lines: codexTurn(ANSWER), lastMessage: ANSWER }]);
     const result = await run(harness);
