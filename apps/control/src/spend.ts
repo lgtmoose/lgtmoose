@@ -503,13 +503,6 @@ export async function reserveSpend(
 export const SETTLE_BATCH = 50;
 
 /**
- * Settles reservations the post step never did (NIC-1079): runs a newer push stopped, and runs
- * that failed after their batches ran. Each is priced from its batches' outputs as post would,
- * with a batch that left no output kept at the run's estimate, so the ledger comes to what was
- * spent. Until then a reservation counts at its estimate. Runs from the reconciler; a failure
- * is logged, never thrown, and the rest wait for the next run. Returns how many it settled.
- */
-/**
  * Where a run's batches recorded their first shared attempt, from its manifest (`firstShared`):
  * undefined for a manifest from before, or one that can't be read, and the config's is used.
  */
@@ -529,6 +522,13 @@ export async function recordedFirstShared(
   }
 }
 
+/**
+ * Settles reservations the post step never did (NIC-1079): runs a newer push stopped, and runs
+ * that failed after their batches ran. Each is priced from its batches' outputs as post would,
+ * with a batch that left no output kept at the run's estimate, so the ledger comes to what was
+ * spent. Until then a reservation counts at its estimate. Runs from the reconciler; a failure
+ * is logged, never thrown, and the rest wait for the next run. Returns how many it settled.
+ */
 export async function settleStaleSpend(
   spend: {
     store: Pick<SpendStore, "unsettled" | "settle">;

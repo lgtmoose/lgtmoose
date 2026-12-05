@@ -176,14 +176,16 @@ function nextIndex(manifest: RunManifest): number {
 /**
  * The verifier's batches' person: the run's (`authorOnly.person`), but under `whenLimited: "wait"`
  * (`stayWhenLimited`) on the one credential the verifier waits on, the first of the author's
- * stored providers in `roles.verifier`'s order, not the reviewer's.
+ * stored providers (`authorOnly.stored`) in `roles.verifier`'s order, not the reviewer's.
  */
 export function verifierPerson(
-  person: PersonBatch | undefined,
+  authorOnly: Pick<NonNullable<RunManifest["authorOnly"]>, "person" | "stored"> | undefined,
   chain: ChainConfig | undefined,
 ): PersonBatch | undefined {
-  if (person?.stayWhenLimited !== true || chain === undefined) return person;
-  const stored = personalProviders(chain).filter((p) => person.providers.includes(p.id));
+  const person = authorOnly?.person;
+  const ids = authorOnly?.stored;
+  if (person?.stayWhenLimited !== true || chain === undefined || ids === undefined) return person;
+  const stored = personalProviders(chain).filter((p) => ids.includes(p.id));
   const [first] = personalChainForRole(chain, stored, "verifier");
   return first === undefined ? person : { ...person, providers: [first.id] };
 }
@@ -193,7 +195,7 @@ function outputOf(
   manifest: Pick<RunManifest, "authorOnly">,
   chain: ChainConfig | undefined,
 ): VerifyOutput {
-  const person = verifierPerson(manifest.authorOnly?.person, chain);
+  const person = verifierPerson(manifest.authorOnly, chain);
   const batches = verification.runs.map((run) =>
     person === undefined ? { index: run.index } : { index: run.index, person },
   );

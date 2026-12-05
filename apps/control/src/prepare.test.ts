@@ -26,6 +26,7 @@ import type { WorkflowJob } from "./job.js";
 import type { ControlDeps, FindingRecord, FindingStore, RunStore } from "./ports.js";
 import { prepare, type PrepareSettings, type RunManifest } from "./prepare.js";
 import { resumedAttempts } from "./post.js";
+import { verifierPerson } from "./verify.js";
 import type { PendingReply, ReplyStore } from "./replies.js";
 import type { SpendStore } from "./spend.js";
 
@@ -627,6 +628,36 @@ describe("the access gate in the prepare step", () => {
     });
   });
 
+  it("under whenLimited wait, keeps the author's stored list so the verifier waits on its own", async () => {
+    const wait = accessConfig({
+      providers: [claude, codex, bedrock],
+      access: { whenLimited: "wait" },
+      roles: { reviewer: "claude", verifier: "codex" },
+    });
+    const h = harness({ stored: ["codex", "claude"] });
+    await prepare(h.deps, job(), EXECUTION, settings(wait));
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    // The batches wait on the reviewer's alone; the author stored both.
+    expect(manifest.authorOnly?.person?.providers).toEqual(["claude"]);
+    expect(manifest.authorOnly?.stored).toEqual(["claude", "codex"]);
+    // The verifier waits on the verifier's.
+    expect(verifierPerson(manifest.authorOnly, wait)).toEqual({
+      ...manifest.authorOnly?.person,
+      providers: ["codex"],
+    });
+    // Only the reviewer's stored: the verifier waits on that.
+    const one = harness({ stored: ["claude"] });
+    await prepare(one.deps, job(), EXECUTION, settings(wait));
+    const only = JSON.parse(one.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    expect(verifierPerson(only.authorOnly, wait)?.providers).toEqual(["claude"]);
+    // Without "wait", no list: the verifier uses the run's person.
+    const next = harness({ stored: ["codex", "claude"] });
+    await prepare(next.deps, job(), EXECUTION, settings());
+    const plain = JSON.parse(next.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    expect(plain.authorOnly?.stored).toBeUndefined();
+    expect(verifierPerson(plain.authorOnly, PERSONAL)).toEqual(plain.authorOnly?.person);
+  });
+
   it("names the stored providers in config order, and only the first with whenLimited wait", async () => {
     const both = harness({ stored: ["codex", "claude"] });
     const output = await prepare(both.deps, job(), EXECUTION, settings());
@@ -688,7 +719,7 @@ describe("the access gate in the prepare step", () => {
       });
     }
     expect(h.logs.map((log) => log.message)).toContain(
-      "personal credentials cooling down: the batches wait for them",
+      "personal credentials cooling down: the broker answers for them",
     );
   });
 
@@ -825,11 +856,12 @@ describe("the access gate in the prepare step", () => {
     const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}");
     expect(manifest.authorOnly).toBeUndefined();
     expect(manifest.credentialsNotice).toBeUndefined();
-    // Cooling down: the shared providers review it, as before.
+    // Cooling down: the batches keep it, and the broker's `limited` answer sends them on to the
+    // shared providers at once (`moveOnWhenLimited`), as within a run.
     const cooling = harness({ cooling: [`person:${AUTHOR_ID}`] });
     const cooled = await prepare(cooling.deps, job(), EXECUTION, settings(legacy));
     expect(cooled.batches.length).toBeGreaterThan(0);
-    expect(cooled.batches.every((batch) => batch.person === undefined)).toBe(true);
+    expect(cooled.batches.every((batch) => batch.person?.moveOnWhenLimited === true)).toBe(true);
     // A bot's PR is still reviewed, on the providers.
     const bot = harness({ pr: { authorType: "bot" } });
     const botRun = await prepare(bot.deps, job(), EXECUTION, settings(legacy));

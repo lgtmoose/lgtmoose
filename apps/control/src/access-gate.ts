@@ -105,7 +105,17 @@ export async function accessDecision(
   lookup: AuthorCredentialLookup | undefined,
   pr: Pick<PullRequest, "authorId" | "authorType" | "fromFork">,
   log: (message: string, fields?: Record<string, unknown>) => void,
-): Promise<{ decision: ChainDecision; userId?: number; legacy: boolean; unknown?: true }> {
+): Promise<{
+  decision: ChainDecision;
+  userId?: number;
+  legacy: boolean;
+  unknown?: true;
+  /**
+   * The personal providers the author stored, as looked up (left out when it failed). Under
+   * `wait`, `decision.personal` is only the reviewer's: the verifier picks its own from these.
+   */
+  stored?: string[];
+}> {
   const config: ChainConfig = chain ?? {
     providers: [],
     personalCredentials: { claude: false, concurrency: 2 },
@@ -136,7 +146,12 @@ export async function accessDecision(
   const userId = known.kind === "person" ? known.userId : undefined;
   // Legacy: no notice (see above).
   const quiet = legacy && decision.kind === "review" ? { ...decision, notice: false } : decision;
-  return { decision: quiet, ...(userId === undefined ? {} : { userId }), legacy };
+  return {
+    decision: quiet,
+    ...(userId === undefined ? {} : { userId }),
+    legacy,
+    ...(known.kind === "person" ? { stored: [...known.stored] } : {}),
+  };
 }
 
 /** A person's name for what a personal provider accepts, by harness and auth method. */

@@ -805,6 +805,11 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
   return `${verb} ${label} in ${where}${first}.\n${off}${remove}`;
 }
 
+/** A stored harness tag, by today's name: `cursor-agent` was renamed `grok-build`. */
+function storedHarness(harness: string): string {
+  return harness === "cursor-agent" ? "grok-build" : harness;
+}
+
 /** The personal providers `list --mine` and `remove --mine` look at: the config's, or the old Claude one. */
 function minePersonalIds(config: DeployConfig): string[] {
   const ids = personalProviders(config).map((provider) => provider.id);
@@ -1536,7 +1541,7 @@ async function authList(deps: AuthDeps): Promise<string> {
       lines.push(`${head}  missing: run ${CLI} auth (see --help)`);
     } else if (
       (secret.auth !== undefined && secret.auth !== provider.auth) ||
-      (secret.harness !== undefined && secret.harness !== provider.harness)
+      (secret.harness !== undefined && storedHarness(secret.harness) !== provider.harness)
     ) {
       lines.push(
         `${head}  stored for ${secret.harness ?? "?"}/${secret.auth ?? "?"}, not ` +

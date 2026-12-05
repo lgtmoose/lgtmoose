@@ -420,13 +420,13 @@ export function attemptOutcome(
 
 /**
  * Whether a batch's model run was paid for by its PR author's own plan (NIC-1230): its last
- * recorded attempt ran on their token and didn't move on, whether it reviewed or failed there
- * (a timeout, say). Such a batch stays out of the deployment's spend. One that fell back was
- * paid for by the provider that took it.
+ * recorded attempt ran on their credential, whether it reviewed, failed there (a timeout, say),
+ * or fell back with no shared attempt after it (a batch the access gate keeps off the shared
+ * providers, whose last credential was limited). Such a batch stays out of the deployment's
+ * spend: no shared provider ran it. One that fell back to a shared provider was paid for by it.
  */
 export function paidByPerson(attempts: readonly BatchAttempt[]): boolean {
-  const last = attempts.at(-1);
-  return last !== undefined && last.credential.kind === "person" && last.outcome !== "fell_back";
+  return attempts.at(-1)?.credential.kind === "person";
 }
 
 const usageSchema = z

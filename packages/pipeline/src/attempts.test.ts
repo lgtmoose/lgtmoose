@@ -210,6 +210,10 @@ describe("batch attempts (NIC-1230)", () => {
     // A timeout on the author's token, with nothing after, was still their plan's run.
     expect(paidByPerson([person("failed")])).toBe(true);
     expect(paidByPerson([person("fell_back"), provider])).toBe(false);
+    // Kept off the shared providers (the access gate): the last one fell back with nothing
+    // after it, so no shared provider ran it.
+    expect(paidByPerson([person("fell_back")])).toBe(true);
+    expect(paidByPerson([person("fell_back"), person("fell_back")])).toBe(true);
     expect(paidByPerson([provider])).toBe(false);
     expect(paidByPerson([])).toBe(false);
   });

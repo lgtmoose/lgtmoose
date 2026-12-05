@@ -23,7 +23,9 @@ import {
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 
 /** A run whose batch 0 fell back from the author's token to Bedrock, and batch 3 ran on it. */
-function run(options: { recordFails?: boolean; cooldownFails?: boolean } = {}) {
+function run(
+  options: { recordFails?: boolean; cooldownFails?: boolean; strictLast?: boolean } = {},
+) {
   const at = new Date().toISOString();
   const objects = new Map<string, string>();
   const put = (index: number, attempt: BatchAttempt) =>
@@ -42,13 +44,25 @@ function run(options: { recordFails?: boolean; cooldownFails?: boolean } = {}) {
     reason: "reviewed",
     at,
   });
-  put(3, {
-    position: 0,
-    credential: { kind: "person", userId: 42 },
-    outcome: "reviewed",
-    reason: "reviewed",
-    at,
-  });
+  // Under strict, a batch's final limited attempt is recorded fell_back with nothing after it.
+  put(
+    3,
+    options.strictLast === true
+      ? {
+          position: 0,
+          credential: { kind: "person", userId: 42 },
+          outcome: "fell_back",
+          reason: "plan_limit",
+          at,
+        }
+      : {
+          position: 0,
+          credential: { kind: "person", userId: 42 },
+          outcome: "reviewed",
+          reason: "reviewed",
+          at,
+        },
+  );
   // Both batches report what they cost, as a provider batch would.
   for (const index of [0, 3]) {
     objects.set(
@@ -148,6 +162,22 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     store.getText = async (key) => (key.includes("/attempts/") ? undefined : read(key));
     await settleSpend(off.deps, RUN, off.manifest as never, "acme/shop");
     expect(off.settled[0]!).toBeGreaterThan(r.settled[0]!);
+  });
+
+  it("leaves a strict batch whose last attempt fell back on the author's plan out of the deployment's spend", async () => {
+    const r = run({ strictLast: true });
+    await settleSpend(r.deps, RUN, r.manifest as never, "acme/shop");
+    // Batch 3's only attempt is the author's, limited, with no shared attempt after it: the
+    // deployment paid nothing for it. Batch 0 fell back to Bedrock and still counts.
+    expect(r.settled).toHaveLength(1);
+    expect(
+      r.logs.find(
+        ([message]) => message === "spend leaves out batches on a PR author's own token",
+      )?.[1],
+    ).toMatchObject({ batches: 1 });
+    const loose = run();
+    await settleSpend(loose.deps, RUN, loose.manifest as never, "acme/shop");
+    expect(r.settled[0]).toBe(loose.settled[0]);
   });
 
   it("reads every personal provider's attempt before the shared ones, and cools each down by its own key", async () => {
@@ -706,13 +736,13 @@ describe("prepare with the author's credentials cooling down (NIC-1230)", () => 
   it("leaves none out when batches wait: a short cooldown may end within the wait", async () => {
     const d = deps(["person:42:codex"]);
     expect(await notCoolingDown(d.deps, RUN, person)).toEqual(person);
-    expect(d.logs).toEqual(["personal credentials cooling down: the batches wait for them"]);
+    expect(d.logs).toEqual(["personal credentials cooling down: the broker answers for them"]);
   });
 
   it("keeps the person, cooled providers and all, when every one is cooling down and batches wait", async () => {
     const d = deps(["person:42:codex", "person:42:claude"]);
     expect(await notCoolingDown(d.deps, RUN, person)).toEqual(person);
-    expect(d.logs).toEqual(["personal credentials cooling down: the batches wait for them"]);
+    expect(d.logs).toEqual(["personal credentials cooling down: the broker answers for them"]);
   });
 
   it("goes to the shared providers when every one is cooling down and batches don't wait", async () => {
@@ -726,5 +756,12 @@ describe("prepare with the author's credentials cooling down (NIC-1230)", () => 
     const d = deps(["person:42:codex"]);
     const staying = { ...person, stayWhenLimited: true as const };
     expect(await notCoolingDown(d.deps, RUN, staying)).toEqual(staying);
+  });
+
+  it("leaves none out with whenLimited shared, so a cooling first one sends the batch to the chain", async () => {
+    // Filtered, the next run would start on the author's next personal provider.
+    const d = deps(["person:42:codex"]);
+    const toShared = { ...person, waitWhenLimited: false, moveOnWhenLimited: true as const };
+    expect(await notCoolingDown(d.deps, RUN, toShared)).toEqual(toShared);
   });
 });

@@ -1124,7 +1124,7 @@ async function attemptedBatches(
 
 /**
  * The batches a PR author's own plan paid for (`paidByPerson`): reviewed on their token, or
- * failed there with nothing after. Not the deployment's spend.
+ * limited or failed there with no shared attempt after. Not the deployment's spend.
  */
 export function paidByPeople(batches: readonly AttemptedBatch[]): Set<number> {
   return new Set(batches.flatMap((batch) => (paidByPerson(batch.attempts) ? [batch.index] : [])));

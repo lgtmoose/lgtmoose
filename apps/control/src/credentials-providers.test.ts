@@ -29,6 +29,12 @@ const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 const EXEC = "arn:aws:states:us-east-1:1:execution:review:a";
 const USER = 583231;
 const REVIEWED = JSON.stringify({ version: 1, index: 0, findings: [], transcriptKeys: [] });
+const LIMITED = JSON.stringify({
+  version: 1,
+  index: 0,
+  error: "plan_limit: usage limit reached",
+  transcriptKeys: [],
+});
 const AUTH_JSON = (access: string, account = "acct-1") =>
   JSON.stringify({ tokens: { access_token: access, refresh_token: "r", account_id: account } });
 
@@ -334,7 +340,7 @@ describe("a person's credential per personal provider", () => {
     });
   });
 
-  it("fails a release whose refresh can't be stored, keeping both, so a retry stores it", async () => {
+  it("fails a release that falls back when its refresh can't be stored, keeping both, so a retry stores it", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
     const lease = await acquire(s.deps, "codex");
@@ -356,7 +362,7 @@ describe("a person's credential per personal provider", () => {
         throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
       },
     };
-    await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow("no answer");
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("no answer");
     // Flagged for this person at once, in case it's lost.
     expect(s.problems).toEqual([
       { userId: USER, providerId: "codex", reason: expect.stringContaining("sign in again") },
@@ -364,10 +370,54 @@ describe("a person's credential per personal provider", () => {
     expect(s.objects.has(left)).toBe(true);
     expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(true);
     s.deps.secrets = real;
-    expect((await releasePersonLease(s.deps, event, REVIEWED)).fallback).toBe(false);
+    expect((await releasePersonLease(s.deps, event, LIMITED)).fallback).toBe(true);
     expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
     expect(s.objects.has(left)).toBe(false);
     expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(false);
+  });
+
+  it("finishes a reviewed batch whose refresh can't be stored, and leaves the refresh to the next taker", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    // Not thrown: a throw reads as an unknown outcome, and the batch would be reviewed again.
+    expect(
+      await releasePersonLease(
+        s.deps,
+        {
+          action: "release-person",
+          userId: USER,
+          providerId: "codex",
+          runId: RUN,
+          index: 0,
+          lease: { slot: lease.slot, holder: lease.holder },
+        },
+        REVIEWED,
+      ),
+    ).toMatchObject({ fallback: false, reason: "reviewed" });
+    expect(parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(0, 0))?.text)).toMatchObject({
+      outcome: "reviewed",
+    });
+    expect(s.problems).toEqual([
+      { userId: USER, providerId: "codex", reason: expect.stringContaining("sign in again") },
+    ]);
+    // Kept, the lease marked expired: the run's next batch takes it over at once and stores it.
+    expect(s.objects.has(left)).toBe(true);
+    s.deps.secrets = real;
+    const next = await acquire(s.deps, "codex", 1);
+    expect(next).toMatchObject({ slot: lease.slot });
+    expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+    expect(s.objects.has(left)).toBe(false);
   });
 
   it("cools a limited credential down before a refresh store throws, and audits the outcome", async () => {

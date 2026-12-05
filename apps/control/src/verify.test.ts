@@ -400,16 +400,17 @@ describe("planVerification", () => {
       roles: { reviewer: "claude", verifier: "codex" },
       access: { whenLimited: "wait" },
     });
+    // As prepare builds it under "wait": the reviewer's provider alone, and what they stored.
     const person = {
       userId: 583231,
-      providers: ["claude", "codex"],
+      providers: ["claude"],
       waitWhenLimited: true,
       stayWhenLimited: true as const,
     };
     const strict = deps(
       ledger(snapshot, row),
       {},
-      { authorOnly: { author: "ada", batches: [0], person } },
+      { authorOnly: { author: "ada", batches: [0], person, stored: ["claude", "codex"] } },
     );
     const settings = { model: "sonnet", batchTimeoutMs: 1000, chain };
     const planned = await planVerification(strict, RUN, settings);
