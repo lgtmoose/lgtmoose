@@ -474,6 +474,9 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
     expect(removeConfirmText(7, key)).not.toContain("claude.ai");
     expect(revokeAdvice("claude-code", "oauth-token")).toContain("claude.ai");
     expect(revokeAdvice("codex", "api-key")).toContain("OpenAI");
+    // So is one for the Agent SDK.
+    expect(revokeAdvice("agent-sdk", "api-key")).toContain("Anthropic Console");
+    expect(revokeAdvice("agent-sdk", "api-key")).not.toContain("claude.ai");
     // The command to retry a removal names the provider.
     const command = "pnpm lgtmoose auth remove --mine --id codex";
     expect(

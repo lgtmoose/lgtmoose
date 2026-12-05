@@ -335,7 +335,11 @@ export function refillAfter(status: number): boolean {
 
 /** Where to revoke a credential LGTMoose no longer uses, by the provider's harness and auth. */
 export function revokeAdvice(harness: string | undefined, auth?: string): string {
-  if (auth === "api-key" && (harness === undefined || harness === "claude-code")) {
+  // Both Anthropic harnesses take an Anthropic API key.
+  if (
+    auth === "api-key" &&
+    (harness === undefined || harness === "claude-code" || harness === "agent-sdk")
+  ) {
     return "If the API key may have leaked, revoke it with Anthropic too, in the Anthropic Console.";
   }
   switch (harness) {
