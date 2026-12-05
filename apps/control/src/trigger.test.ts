@@ -66,6 +66,25 @@ describe("reviewGate", () => {
     }
   });
 
+  it("always turns away a credentials wait whose label came off, even with the label back", () => {
+    const gone = { kind: "pr_labeled" as const, actor: "dev", labelGone: true as const };
+    const waits = { review: false, reason: "the label is gone", waiting: true };
+    for (const review of [
+      { trigger: "label" },
+      { trigger: "label", label_once: true },
+      { trigger: "label", trusted_bots: [] },
+      { trigger: "auto" },
+    ]) {
+      expect(reviewGate(settings(review), gone, withLabel, true)).toEqual(waits);
+      expect(reviewGate(settings(review), gone, none, true)).toEqual(waits);
+    }
+    // Re-added by a bot that isn't trusted, past the pause: still only waiting.
+    const bot = { ...gone, actor: "some-bot", botActor: true as const };
+    expect(
+      reviewGate(settings({ trigger: "label", auto_pause_after: 1 }), bot, withLabel, true, 5),
+    ).toEqual(waits);
+  });
+
   it("gates a run for replies or explain as a push: the judge didn't ask for a code review", () => {
     for (const requested of ["replies", "explain"] as const) {
       const asked = { kind: "pr_updated" as const, actor: "dev", requested };

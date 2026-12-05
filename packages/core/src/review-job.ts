@@ -87,6 +87,13 @@ export interface ReviewJob {
    * restart the automatic-review count.
    */
   credentialsAdded?: true;
+  /**
+   * Queued by the reconciler for a run the access gate turned away under `review.trigger: label`
+   * whose label has since come off: its trigger gate always turns it away as waiting for the
+   * label, whatever the labels are by then, so its check run says so in place of the one asking
+   * for credentials. A label added again starts a review of its own, gated as any.
+   */
+  labelGone?: true;
   /** ISO 8601 time the gateway received the delivery. */
   receivedAt: string;
   /**

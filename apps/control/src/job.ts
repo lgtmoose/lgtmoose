@@ -32,6 +32,8 @@ export const workflowJobSchema = z.object({
   botActor: z.literal(true).optional(),
   /** Re-queued once the author stored a credential (`ReviewJob.credentialsAdded`). */
   credentialsAdded: z.literal(true).optional(),
+  /** A credentials wait whose review label came off (`ReviewJob.labelGone`). */
+  labelGone: z.literal(true).optional(),
   /**
    * Labels people added that this job inherited from runs a push superseded (NIC-1204), newest
    * first: if the job's own trigger turns it away, it's the first of them whose label run's gate

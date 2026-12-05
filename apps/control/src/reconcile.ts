@@ -821,14 +821,7 @@ async function queueCredentialsAdded(
         await deps.queue.send(
           {
             ...jobBase(context, pull),
-            // Only replies or explains waited: a run for them, gated as any. Else the review the
-            // turned-away run was (`asTurnedAway`).
-            ...(requested === undefined
-              ? asTurnedAway(wait)
-              : { kind: "pr_updated" as const, requested }),
-            // Its label came off: as a label job, which the dispatcher starts also on a paused
-            // PR (`runsWhenPaused`), so its trigger gate always gets to turn it away.
-            ...(gone ? { kind: "pr_labeled" as const } : {}),
+            ...requeuedAs(wait, requested, gone),
             deliveryId,
             // The review is still whoever's job was turned away (who commented `review`, say), so
             // it lifts the PR's caps only when they may.
@@ -900,6 +893,23 @@ async function labelGone(
   const settings = await github.reviewSettings(repo, pull.baseSha);
   if (settings.trigger !== "label" || settings.label_once) return false;
   return !pull.labels.some((name) => sameLabel(name, settings.label));
+}
+
+/**
+ * What a credentials wait is queued again as. Its label came off (`gone`): a label job, which the
+ * dispatcher starts also on a paused PR (`runsWhenPaused`), marked so its trigger gate always
+ * turns it away, never as a review that passed its gate (`credentialsAdded`). Only replies or
+ * explains waited: a run for them, gated as any. Else the review the turned-away run was
+ * (`asTurnedAway`).
+ */
+function requeuedAs(
+  wait: Pick<CredentialsWaitRow, "kind" | "requested">,
+  requested: "replies" | "explain" | undefined,
+  gone: boolean,
+): Pick<ReviewJob, "kind" | "requested" | "credentialsAdded" | "labelGone"> {
+  if (gone) return { kind: "pr_labeled", labelGone: true };
+  if (requested !== undefined) return { kind: "pr_updated", requested };
+  return asTurnedAway(wait);
 }
 
 /**

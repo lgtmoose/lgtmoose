@@ -42,13 +42,18 @@ export function reviewGate(
   settings: ReviewSettings,
   job: Pick<
     WorkflowJob,
-    "kind" | "requested" | "label" | "actor" | "botActor" | "credentialsAdded"
+    "kind" | "requested" | "label" | "actor" | "botActor" | "credentialsAdded" | "labelGone"
   >,
   pr: { labels: readonly string[] },
   reviewedBefore: boolean,
   /** Succeeded automatic reviews since the last `resume` or requested review. */
   automaticReviews = 0,
 ): GateDecision {
+  // A credentials wait whose label came off: it only says so, never reviews, even if the label
+  // is back (that's a label run of its own, gated as any).
+  if (job.labelGone === true) {
+    return { review: false, reason: "the label is gone", waiting: true };
+  }
   if (job.requested === "review" || job.requested === "full_review") return { review: true };
   const labelled = pr.labels.some((name) => same(name, settings.label));
   // Re-queued for a run the access gate turned away once the author stored a credential: that

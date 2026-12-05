@@ -196,6 +196,34 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     expect(leftOut(verifier)?.[1]).toMatchObject({ batches: 1 });
   });
 
+  it("records an author-only batch that ended failed as failed, and one that waited on its author as a fallback", async () => {
+    const ended = async (options: { output: boolean; waited: boolean; authorOnly: boolean }) => {
+      const r = run({ strictLast: true });
+      const store = r.deps.store as { getText: (key: string) => Promise<string | undefined> };
+      const read = store.getText;
+      store.getText = async (key) => {
+        if (key === runKeys(RUN).batchOutput(3) && !options.output) return undefined;
+        if (key === runKeys(RUN).batchWaitedOnAuthor(3)) {
+          return options.waited ? JSON.stringify({ waitedOnAuthor: true }) : undefined;
+        }
+        return read(key);
+      };
+      const manifest = options.authorOnly
+        ? { ...r.manifest, authorOnly: { author: "octo", batches: [3] } }
+        : r.manifest;
+      await settleSpend(r.deps, RUN, manifest as never, "acme/shop");
+      const batches = r.recorded[0] as { index: number; attempts: BatchAttempt[] }[];
+      return batches.find((batch) => batch.index === 3)?.attempts.at(-1)?.outcome;
+    };
+    // No output and no record of a wait: PersonalFailed (the later provider couldn't run).
+    expect(await ended({ output: false, waited: false, authorOnly: true })).toBe("failed");
+    // Ended waiting on its author: a limit, as recorded.
+    expect(await ended({ output: false, waited: true, authorOnly: true })).toBe("fell_back");
+    // Not author-only, or with output: as recorded.
+    expect(await ended({ output: false, waited: false, authorOnly: false })).toBe("fell_back");
+    expect(await ended({ output: true, waited: false, authorOnly: true })).toBe("fell_back");
+  });
+
   it("leaves an author-only batch with no attempt out of the spend in post, and charges any other", async () => {
     const leftOut = (r: ReturnType<typeof run>) =>
       r.logs.find(([message]) => message === "spend leaves out batches on a PR author's own token");

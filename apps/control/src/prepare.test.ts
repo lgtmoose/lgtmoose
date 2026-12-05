@@ -462,6 +462,30 @@ describe("the access gate in the prepare step", () => {
     expect(comment?.body).toContain(`<!-- ${CREDENTIALS_NOTICE_MARKER} -->`);
   });
 
+  it("never reviews a credentials wait whose label came off, even with the label back: it says it waits", async () => {
+    // The reconciler queued it as `labelGone` once the label was gone; the label was then added
+    // again (by anyone) before the run: that's a label run of its own, gated as any.
+    const h = harness({
+      stored: ["claude"],
+      pr: { labels: ["lgtmoose:review"] },
+      repoConfig: "review:\n  trigger: label\n",
+    });
+    const output = await prepare(
+      h.withSpend(),
+      job({ kind: "pr_labeled", actor: "some-bot", botActor: true, labelGone: true }),
+      EXECUTION,
+      settings(),
+    );
+    expect(output.batches).toEqual([]);
+    expect(h.turnedAway).toEqual(["trigger"]);
+    expect(h.clones.count).toBe(0);
+    expect(h.spendCalls).toEqual([]);
+    // Its check run says it waits for the label, in place of the one asking for credentials.
+    expect(h.checkRuns).toEqual([
+      expect.objectContaining({ headSha, title: expect.not.stringContaining("credential") }),
+    ]);
+  });
+
   it("doesn't tell the author to push where a push wouldn't start a review", async () => {
     // `label_once`: the turned-away run took the review label off, so the author's push after
     // adding a credential is turned away by its trigger. The reconciler queues this run again.

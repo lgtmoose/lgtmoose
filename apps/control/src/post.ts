@@ -1094,17 +1094,25 @@ async function attemptedBatches(
 ): Promise<AttemptedBatch[]> {
   try {
     const roles = batchRoles(manifest);
+    const authorOnly = authorOnlyBatches(manifest);
     const batches: AttemptedBatch[] = [];
     for (const batch of dispatchedBatches(manifest)) {
       const { index } = batch;
-      const attempts = await readAttempts(
-        (key) => deps.store.getText(key),
+      const getText = (key: string) => deps.store.getText(key);
+      const read = await readAttempts(
+        getText,
         runId,
         index,
         // As the run recorded them; an older manifest has none, so the current config's.
         manifest.firstShared ?? deps.firstShared,
       );
-      if (attempts.length === 0) continue;
+      if (read.length === 0) continue;
+      const attempts = authorOnly.has(index)
+        ? await endedFailed(read, async () => {
+            const output = await getText(runKeys(runId).batchOutput(index));
+            return output === undefined && !(await waitedOnAuthor(getText, runId, index));
+          })
+        : read;
       const usage = await batchUsage(deps.store, runId, batch, deps.spend?.budgets);
       batches.push({
         index,
@@ -1121,6 +1129,22 @@ async function attemptedBatches(
     });
     return [];
   }
+}
+
+/**
+ * An author-only batch's attempts as it ended. One whose last attempt fell back with nothing after
+ * it either ended waiting on its author (a limit, recorded as such) or failed (`PersonalFailed`:
+ * another of theirs fell back for something else, and the later one the broker judged would
+ * follow it couldn't run). The last is then recorded failed, as the batch ended.
+ */
+async function endedFailed(
+  attempts: BatchAttempt[],
+  failed: () => Promise<boolean>,
+): Promise<BatchAttempt[]> {
+  const last = attempts.at(-1);
+  if (last?.outcome !== "fell_back" || last.credential.kind !== "person") return attempts;
+  if (!(await failed())) return attempts;
+  return [...attempts.slice(0, -1), { ...last, outcome: "failed" }];
 }
 
 /**

@@ -682,7 +682,7 @@ describe("PRs turned away for their author's credentials", () => {
       // Whether or not the author stored one, or could be looked up.
       expect(await reconcile(gone.deps)).toMatchObject({ credentialsAdded: 0, unreviewed: 0 });
       expect(gone.sent.map((s) => s.job)).toEqual([
-        expect.objectContaining({ kind: "pr_labeled", credentialsAdded: true }),
+        expect.objectContaining({ kind: "pr_labeled", labelGone: true }),
       ]);
       expect(stamped).toEqual(["run-1"]);
       expect(gone.logs).toContain(
@@ -694,8 +694,10 @@ describe("PRs turned away for their author's credentials", () => {
     await reconcile(push.deps);
     // As a label job, so the dispatcher starts it on a paused PR too, for its gate to turn away.
     expect(push.sent.map((s) => s.job)).toEqual([
-      expect.objectContaining({ kind: "pr_labeled", credentialsAdded: true }),
+      expect.objectContaining({ kind: "pr_labeled", labelGone: true }),
     ]);
+    // Never as a review that passed its gate: a label added back before the run doesn't start one.
+    expect(push.sent[0]!.job).not.toHaveProperty("credentialsAdded");
     expect(runsWhenPaused(push.sent[0]!.job)).toBe(true);
     // The label check failing, for an author with nothing stored: still unreviewed, no error.
     const unread = gated([], rows(), bare, OLD, labelRepo);
