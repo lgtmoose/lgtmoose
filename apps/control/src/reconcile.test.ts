@@ -3,6 +3,7 @@ import type { ReviewJob } from "@lgtmoose/core";
 import { runsWhenPaused } from "./dispatch.js";
 import { describe, expect, it } from "vitest";
 import {
+  MAX_CLOSED_CHECKS,
   MAX_CREDENTIAL_LOOKUPS,
   labelDrifted,
   metricsLine,
@@ -62,6 +63,8 @@ interface Setup {
   syncOk?: boolean;
   /** The repo config's `review` settings; left out, the reconciler can't read them. */
   review?: RepoConfig["review"];
+  /** PRs open when read on their own (`pullOpen`); any other is closed. */
+  openNow?: number[];
 }
 
 function setup(options: Setup = {}) {
@@ -70,11 +73,16 @@ function setup(options: Setup = {}) {
   const restores: { id: string; recordedHead: string; run: PostedRun }[] = [];
   const logs: string[] = [];
   const configReads: string[] = [];
+  const stateReads: number[] = [];
   const github: InstallationGitHub = {
     repositories: async () => options.repos ?? ["acme/shop"],
     openPulls: async () => {
       if (options.failPulls) throw new Error("boom");
       return options.pulls ?? [pull()];
+    },
+    pullOpen: async (_repo, number) => {
+      stateReads.push(number);
+      return options.openNow?.includes(number) ?? false;
     },
     statusLabels: async (_repo, baseSha) => {
       configReads.push(baseSha);
@@ -113,7 +121,7 @@ function setup(options: Setup = {}) {
     log: (message) => logs.push(message),
     now: () => new Date("2026-11-14T12:00:00Z"),
   };
-  return { deps, github, sent, synced, restores, logs, configReads };
+  return { deps, github, sent, synced, restores, logs, configReads, stateReads };
 }
 
 describe("reconcile", () => {
@@ -944,26 +952,86 @@ describe("PRs out of review", () => {
     expect(reads).toEqual([[3, 5]]);
   });
 
-  it("records closed PRs in one write per repository, with the open numbers", async () => {
-    const calls: [string, readonly number[]][] = [];
-    const markClosed = async (repo: string, open: readonly number[]) => {
-      calls.push([repo, open]);
-      return 0;
+  it("records closed PRs in one write per repository, once each is read as closed", async () => {
+    const asked: [string, readonly number[], number][] = [];
+    const marks: number[][] = [];
+    const withClosed = (context: ReturnType<typeof setup>, candidates: number[]) => {
+      context.deps.store.closedCandidates = async (repo, open, limit) => {
+        asked.push([repo, open, limit]);
+        return candidates;
+      };
+      context.deps.store.markClosedOutOfReview = async (_repo, numbers) => {
+        marks.push([...numbers]);
+        return numbers.length;
+      };
     };
     const context = setup({ pulls: [pull({ number: 3 }), pull({ number: 4 })] });
-    context.deps.store.markClosedOutOfReview = markClosed;
+    withClosed(context, [1, 2]);
     await reconcile(context.deps);
+    expect(context.stateReads).toEqual([1, 2]);
     // With no PR open at all, still.
     const none = setup({ pulls: [] });
-    none.deps.store.markClosedOutOfReview = markClosed;
+    withClosed(none, [5]);
     expect(await reconcile(none.deps)).toMatchObject({ openPullRequests: 0, errors: 0 });
-    expect(calls.map(([, open]) => open)).toEqual([[3, 4], []]);
+    expect(asked).toEqual([
+      ["acme/shop", [3, 4], MAX_CLOSED_CHECKS],
+      ["acme/shop", [], MAX_CLOSED_CHECKS],
+    ]);
+    expect(marks).toEqual([[1, 2], [5]]);
+    // Nothing is written when no candidate is closed.
+    const reopened = setup({ pulls: [], openNow: [6] });
+    withClosed(reopened, [6]);
+    await reconcile(reopened.deps);
+    expect(marks).toHaveLength(2);
     // A failed write is counted, and the sweep goes on.
     const failing = setup({ pulls: [pull({ number: 3 })] });
+    withClosed(failing, [1]);
     failing.deps.store.markClosedOutOfReview = async () => {
       throw new Error("db down");
     };
     expect(await reconcile(failing.deps)).toMatchObject({ openPullRequests: 1, errors: 1 });
+  });
+
+  it("doesn't record a PR opened after the open list was read as closed", async () => {
+    // #8 opened mid-sweep: the list read before it has only #3, but #8 is recorded by then.
+    const context = setup({ pulls: [pull({ number: 3 })], openNow: [8] });
+    const marked: number[] = [];
+    context.deps.store.closedCandidates = async () => [8];
+    context.deps.store.markClosedOutOfReview = async (_repo, numbers) => {
+      marked.push(...numbers);
+      return numbers.length;
+    };
+    expect(await reconcile(context.deps)).toMatchObject({ errors: 0 });
+    expect(context.stateReads).toEqual([8]);
+    expect(marked).toEqual([]);
+  });
+
+  it("doesn't record an open PR a page boundary skipped as closed, but does the PR that closed", async () => {
+    // #50 closed between two pages, so the second page started one later and #150 was skipped.
+    // Only #50 is closed.
+    const context = setup({ pulls: [pull({ number: 3 })], openNow: [150] });
+    const marked: number[] = [];
+    context.deps.store.closedCandidates = async () => [50, 150];
+    context.deps.store.markClosedOutOfReview = async (_repo, numbers) => {
+      marked.push(...numbers);
+      return numbers.length;
+    };
+    await reconcile(context.deps);
+    expect(marked).toEqual([50]);
+    // A PR whose state can't be read isn't marked; the error is counted, the rest still are.
+    const failing = setup({ pulls: [] });
+    failing.github.pullOpen = async (_repo, number) => {
+      if (number === 150) throw new Error("timeout");
+      return false;
+    };
+    const failingMarked: number[] = [];
+    failing.deps.store.closedCandidates = async () => [50, 150];
+    failing.deps.store.markClosedOutOfReview = async (_repo, numbers) => {
+      failingMarked.push(...numbers);
+      return numbers.length;
+    };
+    expect(await reconcile(failing.deps)).toMatchObject({ errors: 1 });
+    expect(failingMarked).toEqual([50]);
   });
 
   it("puts a reopened PR back in review", async () => {

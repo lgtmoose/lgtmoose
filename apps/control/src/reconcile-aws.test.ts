@@ -294,11 +294,17 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     expect([...(await store.pullRequests("acme/drafts", [2])).keys()]).toEqual([]);
     expect([...(await store.pullRequests("acme/drafts", [1])).keys()]).toEqual([1]);
     expect((await store.pullRequests("acme/drafts", [])).size).toBe(0);
-    // Closed: marked in one write when it isn't among the open numbers, and only once.
-    expect(await store.markClosedOutOfReview?.("ACME/drafts", [1])).toBe(0);
-    expect(await store.markClosedOutOfReview?.("ACME/drafts", [])).toBe(1);
+    // Closed: a candidate when it isn't among the open numbers, up to the limit.
+    expect(await store.closedCandidates?.("ACME/drafts", [1], 5)).toEqual([]);
+    expect(await store.closedCandidates?.("ACME/drafts", [], 5)).toEqual([1]);
+    expect(await store.closedCandidates?.("ACME/drafts", [], 0)).toEqual([]);
+    // Marked in one write, only the numbers given, and only once.
+    expect(await store.markClosedOutOfReview?.("ACME/drafts", [])).toBe(0);
+    expect(await store.markClosedOutOfReview?.("ACME/drafts", [2])).toBe(0);
+    expect(await store.markClosedOutOfReview?.("ACME/drafts", [1])).toBe(1);
     expect((await store.pullRequests("acme/drafts")).get(1)).toMatchObject({ outOfReview: true });
-    expect(await store.markClosedOutOfReview?.("acme/drafts", [])).toBe(0);
+    expect(await store.markClosedOutOfReview?.("acme/drafts", [1])).toBe(0);
+    expect(await store.closedCandidates?.("acme/drafts", [], 5)).toEqual([]);
   });
 });
 
@@ -412,6 +418,19 @@ describe("installationGitHub", () => {
         updatedAt: "2026-11-14T10:00:00Z",
       },
     ]);
+  });
+
+  it("reads whether a PR is open on its own, and one GitHub doesn't find as closed", async () => {
+    const { fetchFn } = fakeFetch({
+      "/repos/acme/shop/pulls/4": { body: { number: 4, state: "open" } },
+      "/repos/acme/shop/pulls/5": { body: { number: 5, state: "closed" } },
+      "/repos/acme/shop/pulls/6": { status: 500, body: { message: "Server Error" } },
+    });
+    const github = installationGitHub(new GitHubClient({ token: async () => "t", fetch: fetchFn }));
+    expect(await github.pullOpen("acme/shop", 4)).toBe(true);
+    expect(await github.pullOpen("acme/shop", 5)).toBe(false);
+    expect(await github.pullOpen("acme/shop", 7)).toBe(false);
+    await expect(github.pullOpen("acme/shop", 6)).rejects.toThrow();
   });
 
   it("reads the status labels from the base's config, with defaults when it has none", async () => {

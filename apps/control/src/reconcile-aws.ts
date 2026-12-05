@@ -3,6 +3,7 @@ import { statusLabels, type RepoConfig } from "@lgtmoose/config";
 import { pendingReplies, pullRequestDispatches, pullRequests, reviewRuns } from "@lgtmoose/db";
 import {
   GitHubClient,
+  GitHubError,
   GitHubLabelClient,
   appJwt,
   installationTokenProvider,
@@ -246,10 +247,10 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
     async markOutOfReview(pullRequestId, outOfReview) {
       await db.update(pullRequests).set({ outOfReview }).where(eq(pullRequests.id, pullRequestId));
     },
-    async markClosedOutOfReview(repo, openNumbers) {
-      const marked = await db
-        .update(pullRequests)
-        .set({ outOfReview: true })
+    async closedCandidates(repo, openNumbers, limit) {
+      const rows = await db
+        .select({ number: pullRequests.number })
+        .from(pullRequests)
         .where(
           and(
             sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
@@ -257,6 +258,22 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
             openNumbers.length === 0
               ? undefined
               : notInArray(pullRequests.number, [...openNumbers]),
+          ),
+        )
+        .orderBy(asc(pullRequests.updatedAt), asc(pullRequests.number))
+        .limit(limit);
+      return rows.map((row) => row.number);
+    },
+    async markClosedOutOfReview(repo, numbers) {
+      if (numbers.length === 0) return 0;
+      const marked = await db
+        .update(pullRequests)
+        .set({ outOfReview: true })
+        .where(
+          and(
+            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+            eq(pullRequests.outOfReview, false),
+            inArray(pullRequests.number, [...numbers]),
           ),
         )
         .returning({ id: pullRequests.id });
@@ -336,6 +353,7 @@ const pullsReply = z.array(
     updated_at: z.string(),
   }),
 );
+const pullReply = z.object({ state: z.string() });
 const commentsReply = z.array(
   z.object({
     id: z.number().int().positive(),
@@ -427,6 +445,15 @@ export function installationGitHub(github: GitHubClient): InstallationGitHub {
         labels: row.labels.map((label) => label.name),
         updatedAt: row.updated_at,
       }));
+    },
+    async pullOpen(repo, number) {
+      try {
+        const reply = await github.request("GET", `${repoPath(split(repo))}/pulls/${number}`);
+        return pullReply.parse(reply).state === "open";
+      } catch (error) {
+        if (error instanceof GitHubError && error.status === 404) return false;
+        throw error;
+      }
     },
     async statusLabels(repo, baseSha) {
       return statusLabels(await config(repo, baseSha));
