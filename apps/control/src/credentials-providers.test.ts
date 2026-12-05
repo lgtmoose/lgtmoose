@@ -473,7 +473,7 @@ describe("a person's credential per personal provider", () => {
     expect(s.problems).toEqual([]);
   });
 
-  it("takes the slot and flags the refresh when neither give-back nor the read after answers", async () => {
+  it("never takes a slot it can't read back after a failed give-back, but flags the refresh", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
     const first = await acquire(s.deps, "codex");
@@ -503,10 +503,10 @@ describe("a person's credential per personal provider", () => {
         throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
       return read(key);
     };
-    // Its own lease may still be in the slot: taken, never left with the refresh orphaned.
-    const taken = await acquire(s.deps, "codex", 1);
-    expect(taken).toMatchObject({ slot: first.slot });
-    expect(s.objects.has(left)).toBe(false);
+    // The slot may hold the stopped holder's lease again: not taken, so no two tasks share the
+    // sign-in. The refresh is kept, and flagged, since nobody may be left to store it.
+    await expect(acquire(s.deps, "codex", 1)).rejects.toBeInstanceOf(CredentialBusyError);
+    expect(s.objects.has(left)).toBe(true);
     expect(s.problems).toEqual([
       { userId: USER, providerId: "codex", reason: expect.stringContaining("sign in again") },
     ]);
@@ -615,6 +615,48 @@ describe("a person's credential per personal provider", () => {
     expect(await acquire(s.deps, "codex", 1)).toMatchObject({ slot: lease.slot });
     expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
     expect(s.objects.has(left)).toBe(false);
+  });
+
+  it("leaves a handed-over refresh to the take-over when the release's retry runs during it", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder },
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("no answer");
+    s.objects.delete(personCooldownObject(USER, "codex"));
+    // The next batch takes it over; while it stores the refresh, the release is retried.
+    let retried: Promise<unknown> | undefined;
+    s.deps.secrets = {
+      ...real,
+      write: async (secretId, value, token) => {
+        retried = releasePersonLease(s.deps, event, LIMITED);
+        await retried;
+        return real.write(secretId, value, token);
+      },
+    };
+    expect(await acquire(s.deps, "codex", 1)).toMatchObject({ slot: lease.slot });
+    await retried;
+    expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+    expect(s.objects.has(left)).toBe(false);
+    // Only the first failure's flag: nothing dropped.
+    expect(s.problems).toHaveLength(1);
   });
 
   it("finishes a reviewed batch whose refresh can't be stored, and leaves the refresh to the next taker", async () => {

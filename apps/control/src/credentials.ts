@@ -212,6 +212,10 @@ const leaseSchema = z
      * takers tried (`MAX_REFRESH_TRIES`).
      */
     refreshTries: z.number().int().min(1).optional(),
+    /** Marked expired by its own release, which couldn't store its refresh: left for a take-over. */
+    handedOver: z.boolean().optional(),
+    /** The holder of a handed-over lease this one took over: its release leaves the refresh. */
+    from: z.string().optional(),
   })
   .strict();
 
@@ -549,6 +553,10 @@ export async function takeSlot(
     }
     const held = parseLease(current.text);
     if (!(await done(held))) continue;
+    // Taking over a lease its release handed over: said in this one, so a retry of that release
+    // leaves the refresh to this take-over.
+    if (held?.handedOver === true) lease.from = held.holder;
+    else delete lease.from;
     let etag = await deps.store.replaceText(key, body(), current.etag);
     if (etag === undefined) continue;
     if (afterTakeOver !== undefined) etag = await afterTakeOver(key, held, etag);
@@ -567,7 +575,7 @@ export async function takeSlot(
  * or when the slot can't be given back after one more try, the refresh is dropped (`drop`),
  * flagged (`flag`) and the slot taken, so one that keeps failing doesn't hold the slot for good;
  * but a give-back read as landed (the slot no longer as this take-over wrote it) tries the next
- * slot instead. A lease that can't be rewritten once the refresh is stored also tries the
+ * slot instead, and one that can't be read back is flagged and tries the next slot. A lease that can't be rewritten once the refresh is stored also tries the
  * next slot, which then records the stored version.
  */
 async function refreshOnTakeOver(
@@ -619,12 +627,21 @@ async function refreshOnTakeOver(
       }
     }
     // A rewrite that threw may still have landed: read as changed since this take-over wrote
-    // it, the next slot is tried and the refresh kept. Unread, the slot is taken, as before.
+    // it, the next slot is tried and the refresh kept. Unread, the slot may hold either lease:
+    // never taken (two tasks on one sign-in is worse than a lost refresh), but flagged, since
+    // the refresh may now be left behind with nobody to store it.
     const now = await deps.store.getTagged(key).then(
       (object) => ({ etag: object?.etag }),
       () => undefined,
     );
-    if (now !== undefined && now.etag !== etag) return undefined;
+    if (now === undefined) {
+      deps.audit("slot not read back after its give-back failed: trying the next slot", where);
+      flag(
+        "a refreshed ChatGPT sign-in couldn't be stored and may be lost: sign in again if reviews fail",
+      );
+      return undefined;
+    }
+    if (now.etag !== etag) return undefined;
     return giveUp(`storing it failed (${failure}) and its slot couldn't be given back`);
   }
   if (stored === undefined) return etag;
@@ -1417,7 +1434,11 @@ export async function releasePersonLease(
   const expireLease = async (): Promise<void> => {
     if (held === undefined || current === undefined) return;
     await deps.store
-      .replaceText(key, JSON.stringify({ ...held, expiresAt: deps.now() }), current.etag)
+      .replaceText(
+        key,
+        JSON.stringify({ ...held, expiresAt: deps.now(), handedOver: true }),
+        current.etag,
+      )
       .catch(() => undefined);
   };
   if (ours && held?.auth === "chatgpt-login") {
@@ -1460,6 +1481,16 @@ export async function releasePersonLease(
         throw error;
       }
     }
+  } else if (!ours && held?.from === lease.holder) {
+    // This batch handed its lease over after a failed store, and the slot's holder took it
+    // over: that take-over stores the refresh (or drops and flags it). Left to it.
+    deps.audit("refreshed credential left for the take-over", {
+      credential: "person",
+      userId,
+      providerId,
+      runId,
+      index,
+    });
   } else if (!ours) {
     const dropped = await dropRefresh(
       deps,
