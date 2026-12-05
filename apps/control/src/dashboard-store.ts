@@ -4,6 +4,7 @@ import {
   postgresSpend,
   providerCooldowns,
   providerUsage,
+  pullRequestDispatches,
   pullRequests,
   reviewRuns,
 } from "@lgtmoose/db";
@@ -323,6 +324,12 @@ export interface DashboardStore {
    * decided; `unknown` when the newest recorded a value this version can't read.
    */
   latestDecision(repo: string, number: number): Promise<LatestDecision>;
+  /**
+   * A pull request's head as LGTMoose last saw it (NIC-1244): the head of the newest event the
+   * dispatcher acted on, else the head its newest run started on. Undefined when neither is
+   * recorded. A push LGTMoose never hears of (on a draft, say) isn't in it.
+   */
+  prHead(repo: string, number: number): Promise<string | undefined>;
   /** Provider use by runs in `repos` since `since`, by provider. */
   providerUse(repos: readonly string[], since: Date): Promise<ProviderUse[]>;
   /** Providers cooling down at `now`. */
@@ -666,6 +673,23 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         shadow: row.shadow,
         ...(row.finishedAt === null ? {} : { finishedAt: row.finishedAt.toISOString() }),
       };
+    },
+    async prHead(repo, number) {
+      const [event] = await db
+        .select({ headSha: pullRequestDispatches.lastEventHead })
+        .from(pullRequestDispatches)
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, repo.toLowerCase()),
+            eq(pullRequestDispatches.number, number),
+          ),
+        );
+      if (event?.headSha != null) return event.headSha;
+      const [pull] = await db
+        .select({ headSha: pullRequests.headSha })
+        .from(pullRequests)
+        .where(and(inRepos([repo]), eq(pullRequests.number, number)));
+      return pull?.headSha;
     },
     async providerUse(repos, since) {
       if (repos.length === 0) return [];

@@ -1,6 +1,12 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { findingEvents, findings, pullRequests, reviewRuns } from "@lgtmoose/db";
+import {
+  findingEvents,
+  findings,
+  pullRequestDispatches,
+  pullRequests,
+  reviewRuns,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { eq, sql } from "drizzle-orm";
@@ -293,6 +299,38 @@ describe("a PR's decision and runs with a token (NIC-1145)", () => {
         holds: ["incomplete"],
       },
     });
+  });
+
+  it("gives the PR's head as LGTMoose last saw it, the dispatcher's newest event's first (NIC-1244)", async () => {
+    await db.delete(pullRequestDispatches);
+    await decidedRun("arn:h:1", "c".repeat(40), { outcome: "approve", blocking: 0 }, NOW);
+    const ask = async () =>
+      JSON.parse((await get("/api/findings", READER, { repo: "acme/api", pr: "232" })).body) as {
+        headSha?: string;
+        decision: { headSha: string };
+      };
+    // No event recorded: the head its newest run started on, the decision's own.
+    expect(await ask()).toMatchObject({
+      headSha: "c".repeat(40),
+      decision: { headSha: "c".repeat(40) },
+    });
+
+    // A push the dispatcher acted on, not reviewed yet: the decision is at an older commit.
+    await db.insert(pullRequestDispatches).values({
+      repo: "acme/api",
+      number: 232,
+      lastEventAt: NOW,
+      lastEventHead: "e".repeat(40),
+    });
+    expect(await ask()).toMatchObject({
+      headSha: "e".repeat(40),
+      decision: { headSha: "c".repeat(40) },
+    });
+
+    // A PR with nothing recorded has no head to give.
+    await db.delete(pullRequestDispatches);
+    const none = await get("/api/findings", READER, { repo: "acme/api", pr: "999" });
+    expect(JSON.parse(none.body)).not.toHaveProperty("headSha");
   });
 
   it("lists the PR's runs, newest first, each with what it decided", async () => {

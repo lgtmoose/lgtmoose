@@ -313,8 +313,10 @@ async function readablePr(
 }
 
 /**
- * `GET /api/findings?repo=owner/name&pr=N` with a token: one PR's open and outdated findings, and
- * its latest decision (NIC-1145), null when none is recorded.
+ * `GET /api/findings?repo=owner/name&pr=N` with a token: one PR's open and outdated findings, its
+ * latest decision (NIC-1145), null when none is recorded, and the PR's head as LGTMoose last saw
+ * it (`headSha`, NIC-1244), left out when none is recorded, so `findings --gate` can tell whether
+ * the decision is at the head.
  */
 async function listForToken(
   deps: DashboardDeps,
@@ -323,9 +325,11 @@ async function listForToken(
 ): Promise<DashboardResponse> {
   const pr = await readablePr(asker, query);
   if ("status" in pr) return pr;
+  const headSha = await deps.store.prHead(pr.repo, pr.number);
   return json(200, {
     findings: await deps.store.openFindings([pr.repo], PR_FINDINGS_LIMIT, pr.number),
     ...decisionReply(await deps.store.latestDecision(pr.repo, pr.number)),
+    ...(headSha === undefined ? {} : { headSha }),
   });
 }
 
