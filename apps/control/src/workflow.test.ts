@@ -1307,6 +1307,29 @@ describe("waiting for CI (NIC-1078)", () => {
     expect(author.clones.count).toBe(0);
   });
 
+  it("doesn't wait for CI on a claims-only recheck of a reviewed head (NIC-1206)", async () => {
+    const { h, waits } = waiting({ checks: () => running });
+    h.runs.pr.lastReviewedSha = headSha;
+    const asked = {
+      ...push,
+      requested: "review" as const,
+      actor: "dev",
+      claimsOnly: true as const,
+    };
+    expect(await prepare(h.deps, asked, EXECUTION, SETTINGS)).toMatchObject({ superseded: false });
+    // No waiting check run over the reviewed head's own, and no wait recorded.
+    expect(shadowRecords(h.objects, "check-run")).toEqual([]);
+    expect(waits.row).toBeUndefined();
+
+    // On a head not yet reviewed, it's the author's review it was asked as: it waits.
+    const { h: fresh } = waiting({ checks: () => running });
+    fresh.runs.pr.lastReviewedSha = "a".repeat(40);
+    expect(await prepare(fresh.deps, asked, EXECUTION, SETTINGS)).toMatchObject({
+      superseded: true,
+    });
+    expect(fresh.clones.count).toBe(0);
+  });
+
   it("waits for the base branch's required checks, never its own", async () => {
     const { h, waits } = waiting({
       config: "review:\n  wait_for_checks: required\n",
@@ -5206,6 +5229,88 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     await post(h.deps, prepared.runId);
     // The run never saw that claim: its reason stays as it was, for the next run to replace.
     expect(row.blocker).toEqual({ reason: "new" });
+  });
+
+  // NIC-1206: a claim made on a reviewed head is checked when someone asks for a review there.
+  it("rechecks only the claims on a reviewed head when a review is asked for, and closes a named fix", async () => {
+    const { h, writes } = rechecking();
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    // The fix's head is reviewed, and the recheck finds the problem still there.
+    await run(
+      h,
+      2,
+      [],
+      [{ id: "F1", confirmed: true, reason: "src/total.ts line 3 still stops one short." }],
+    );
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    expect(row.status).toBe("open");
+    // Marked fixed afterwards, at the same head: `@lgtmoose review` asks for a claims-only run.
+    row.fixClaimedAt = new Date().toISOString();
+    // Linked tickets are part of a code review: a claims-only run doesn't look for them.
+    const looked: string[] = [];
+    h.deps.tickets = {
+      provider: {
+        name: "Linear",
+        find: (texts) => {
+          looked.push(texts.branch);
+          return [];
+        },
+        fetch: async () => undefined,
+      },
+      maxPerPullRequest: 2,
+    };
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+    const named = "src/checkout.ts line 1 now adds the missing item.";
+    const { prepared, manifest, posted } = await run(
+      h,
+      3,
+      [],
+      [{ id: "F1", confirmed: false, reason: named }],
+      asked,
+    );
+    // No review batches, nor tickets: only the recheck, of the claimed finding.
+    expect(manifest.review.jobs).toEqual([]);
+    expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.recheck?.index]);
+    expect(manifest.recheck?.targets.map((target) => target.findingId)).toEqual([row.id]);
+    expect(manifest.recheck?.targets[0]?.fixClaimedAt).toBe(row.fixClaimedAt);
+    expect(looked).toEqual([]);
+    // The verdict names the file that holds the fix: closed, and the decision made again.
+    expect(row.status).toBe("fixed");
+    expect(posted).toMatchObject({ event: "APPROVE" });
+    expect(writes).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^reply 1000: This looks fixed/),
+        "resolve PRRT_1",
+      ]),
+    );
+  });
+
+  it("keeps a claim open when the claims-only recheck names no fix file (NIC-1206)", async () => {
+    const { h } = rechecking();
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    await run(
+      h,
+      2,
+      [],
+      [{ id: "F1", confirmed: true, reason: "src/total.ts line 3 still stops one short." }],
+    );
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    row.fixClaimedAt = new Date().toISOString();
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+    const { prepared, posted } = await run(
+      h,
+      3,
+      [],
+      [{ id: "F1", confirmed: false, reason: "This looks handled now." }],
+      asked,
+    );
+    expect(prepared.batches).toHaveLength(1);
+    expect(row.status).toBe("open");
+    expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
   });
 
   it("keeps a finding the recheck still finds, or gave no verdict for, open", async () => {

@@ -595,6 +595,27 @@ describe("dispatch: pause and requested reviews", () => {
     expect(f.executions.size).toBe(2);
   });
 
+  it("starts a claims-only recheck of a reviewed head, on a paused PR too (NIC-1206)", async () => {
+    const f = fakeDeps();
+    f.reviewedHeads.add(NEW);
+    expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.pausedPrs.add("acme/shop#12");
+    const asked = { requested: "review", actor: "author", deliveryId: "command-8-review" } as const;
+    // Without the flag, a review of the reviewed head is a duplicate, as before.
+    expect(await dispatch(f.deps, job(asked))).toMatchObject({ action: "duplicate" });
+    const recheck = job({ ...asked, deliveryId: "command-9-review", claimsOnly: true });
+    expect(await dispatch(f.deps, recheck)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "command-9-review")),
+    });
+    expect(f.executions.get(nameOf(NEW, "command-9-review"))?.input).toMatchObject({
+      requested: "review",
+      claimsOnly: true,
+      debounceSeconds: 0,
+    });
+  });
+
   it("starts a run for replies at a reviewed head, but not on a paused PR", async () => {
     const f = fakeDeps();
     f.reviewedHeads.add(NEW);

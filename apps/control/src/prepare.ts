@@ -1277,6 +1277,9 @@ async function waitForChecks(
     return { wait: false };
   };
   if (setting === "off" || waits === undefined || reader.checksAt === undefined) return clear();
+  // A claims-only recheck (NIC-1206) reviews no code on a head that was reviewed: no wait, and no
+  // waiting check run over the head's own.
+  if (job.claimsOnly === true) return { wait: false };
   if (job.requested === "review" || job.requested === "full_review") {
     const permission = github.permission;
     const actor = job.actor;
@@ -1380,6 +1383,13 @@ export async function prepare(
   }
 
   const lastReviewed = run.lastReviewedSha;
+  // A claims-only recheck (NIC-1206) is for a reviewed head: on another, it's the review it was
+  // asked as.
+  if (job.claimsOnly === true && lastReviewed !== pr.headSha) {
+    const asked = { ...job };
+    delete asked.claimsOnly;
+    job = asked;
+  }
   // A bot's or a fork's PR the access gate skips: before its trigger, which could post a check
   // run asking for a label or a command that would never review it.
   if (skipsBotOrFork(settings.chain, pr)) {
@@ -1409,6 +1419,10 @@ export async function prepare(
     ((job.requested === "replies" || job.requested === "explain") && reviewedHead);
   const askedAgain =
     (job.requested === "review" || job.requested === "full_review") && reviewedHead;
+  // A claims-only recheck (NIC-1206): `review` on a reviewed head with fix claims to check. Only
+  // the claimed findings are rechecked (the recheck's `noSince` build), with no review batches;
+  // post records what it found and makes the decision again.
+  const claimsOnly = job.claimsOnly === true && !conversationOnly;
   let posts: "all" | "comment" | "none" = "all";
   if (answersOnly) posts = "none";
   else if (askedAgain) posts = "comment";
@@ -1565,8 +1579,9 @@ export async function prepare(
         {
           github: github.reader,
           progress: (line) => deps.log(line),
-          // A conversation-only run builds no reviewer prompts, so it ranks no learnings.
-          ...(learnings === undefined || conversationOnly
+          // A conversation-only run or a claims-only recheck runs no reviewer prompts, so it
+          // ranks no learnings.
+          ...(learnings === undefined || conversationOnly || claimsOnly
             ? {}
             : {
                 learnings: (batch) =>
@@ -1588,15 +1603,16 @@ export async function prepare(
       );
     const planned = await review(recheckIds);
     // A conversation-only run keeps the plan (the post step reads the PR from it) but reviews
-    // none of it: no review batches.
-    let prepared: PreparedReview = conversationOnly ? { ...planned, jobs: [] } : planned;
+    // none of it: no review batches. Nor does a claims-only recheck.
+    let prepared: PreparedReview =
+      conversationOnly || claimsOnly ? { ...planned, jobs: [] } : planned;
     // Meant to be incremental, but every file is read again (NIC-1123): recheck as a full review
     // does, with the new targets' comments hidden from the reviewer instead. The plan doesn't
     // depend on comments, so only the prompts are taken from the rebuild; if it came out
     // differently after all, there's no recheck (and the first prompts, which hid only the
     // incremental targets, are rebuilt with every comment shown, below).
     // A full review asked for one already, above: nothing to recheck then means none here too.
-    if (canRecheck && !full && prepared.kind !== "incremental") {
+    if (canRecheck && !full && !claimsOnly && prepared.kind !== "incremental") {
       const fullBuild = await recheckFor("full");
       const fullJob = fullBuild.job;
       const fullIds = commentsOf(fullJob);
@@ -1653,19 +1669,20 @@ export async function prepare(
     const judges = await judgeJobs(deps, taken, repo, pr.headSha, prepared);
     // Linked tickets, read here with the provider's credential; their text goes to the sandbox
     // in the checker's prompt, the credential never does. They're part of a code review, so a
-    // conversation-only run has none.
-    const tickets: Awaited<ReturnType<typeof prepareTickets>> = conversationOnly
-      ? { batches: [] }
-      : await prepareTickets(
-          deps,
-          repo,
-          prepared,
-          Math.max(
-            -1,
-            ...prepared.jobs.map((batch) => batch.index),
-            ...judges.map((j) => j.index),
-          ) + 1,
-        );
+    // conversation-only run or a claims-only recheck has none.
+    const tickets: Awaited<ReturnType<typeof prepareTickets>> =
+      conversationOnly || claimsOnly
+        ? { batches: [] }
+        : await prepareTickets(
+            deps,
+            repo,
+            prepared,
+            Math.max(
+              -1,
+              ...prepared.jobs.map((batch) => batch.index),
+              ...judges.map((j) => j.index),
+            ) + 1,
+          );
     // Findings someone asked to have explained, after the tickets' batches.
     const explains = await explainJobs(deps, {
       pullRequestId: run.pullRequestId,
@@ -1685,7 +1702,10 @@ export async function prepare(
     // The recheck, after the explains: an incremental one only when the review came out
     // incremental, a full review's (NIC-1123) whatever its kind.
     const leftOut =
-      rechecking !== undefined && rechecking.mode !== "full" && prepared.kind !== "incremental";
+      rechecking !== undefined &&
+      rechecking.mode !== "full" &&
+      !claimsOnly &&
+      prepared.kind !== "incremental";
     if (leftOut) notRunNow(rechecking, "plan");
     const recheck =
       rechecking === undefined || leftOut

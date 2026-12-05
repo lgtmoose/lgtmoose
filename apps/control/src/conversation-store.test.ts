@@ -195,6 +195,27 @@ describe("drizzleConversationStore", () => {
     expect(await store.reviewedHead("Acme/Shop", 44, "h2")).toBe(false);
   });
 
+  // NIC-1206: a `review` of a reviewed head rechecks the claims no recheck has checked there.
+  it("says whether a fix claim waits for a recheck at the head", async () => {
+    const head = "c".repeat(40);
+    const pending = () => store.pendingFixClaims?.("acme/shop", 1206, head);
+    const id = await pull(1206);
+    await finding(id, 831);
+    await finding(id, 832, { status: "declined", fixClaimedAt: T1 });
+    await finding(id, 833, { source: "bot", fixClaimedAt: T1 });
+    await finding(id, 834, { fixClaimedAt: T1, fixClaimCheckedSha: head });
+    // Unclaimed, closed, another reviewer's, or checked at this head already: none waits.
+    expect(await pending()).toBe(false);
+    // Checked at an older head: a recheck at this one takes it again.
+    const stale = await finding(id, 835, { fixClaimedAt: T1, fixClaimCheckedSha: "b".repeat(40) });
+    expect(await pending()).toBe(true);
+    await db.delete(findings).where(eq(findings.id, stale));
+    expect(await pending()).toBe(false);
+    await finding(id, 836, { fixClaimedAt: T1 });
+    expect(await pending()).toBe(true);
+    expect(await store.pendingFixClaims?.("acme/shop", 1207, head)).toBe(false);
+  });
+
   it("claims a PR's handle hint once, also on one the dispatcher hasn't seen (NIC-1119)", async () => {
     const claim = (repo: string, number: number, claimant = "c1") => {
       if (store.claimHandleHint === undefined) throw new Error("no claimHandleHint");

@@ -9,7 +9,7 @@ import {
   pullRequests,
 } from "@lgtmoose/db";
 import { GitHubError, repoPath, type GitHubClient } from "@lgtmoose/poster";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./database.js";
 import { drizzleDispatchStore } from "./dispatch-aws.js";
@@ -251,6 +251,25 @@ export function drizzleConversationStore(
         });
     },
     reviewedHead: (repo, number, headSha) => dispatch.reviewed(repo, number, headSha),
+    async pendingFixClaims(repo, number, headSha) {
+      const [row] = await db
+        .select({ id: findings.id })
+        .from(findings)
+        .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
+        .where(
+          and(
+            ofPull(repo, number),
+            eq(findings.source, "self"),
+            inArray(findings.status, ["open", "outdated"]),
+            isNotNull(findings.fixClaimedAt),
+            // A claim checked at this head without settling waits for a push or a new claim
+            // (NIC-1201): a recheck now would only say the same.
+            or(isNull(findings.fixClaimCheckedSha), ne(findings.fixClaimCheckedSha, headSha)),
+          ),
+        )
+        .limit(1);
+      return row !== undefined;
+    },
     async findingByComment(repo, number, commentId) {
       const [row] = await db
         .select(findingColumns)

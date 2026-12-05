@@ -20,6 +20,8 @@ export const workflowJobSchema = z.object({
   eventAt: z.iso.datetime().optional(),
   /** Set when a person asked for the review (`ReviewJob.requested`). */
   requested: z.enum(REVIEW_REQUESTS).optional(),
+  /** Only the claimed findings are rechecked, on a reviewed head (`ReviewJob.claimsOnly`). */
+  claimsOnly: z.literal(true).optional(),
   /**
    * What the job is (`ReviewJob.kind`), who caused it and, for a label, which one: whether it
    * starts a review is decided against the repo's `review` config (`reviewGate`). Left out by

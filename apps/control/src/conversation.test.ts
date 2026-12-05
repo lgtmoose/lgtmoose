@@ -56,6 +56,8 @@ function fakeDeps(
     open?: boolean;
     findings?: Map<number, StoredFinding>;
     reviewed?: boolean;
+    /** What `pendingFixClaims` answers; left out, the store has no such method. */
+    pendingFixClaims?: boolean;
     shadow?: boolean;
     /** The submitted review is gone (its fetch 404s). */
     reviewGone?: boolean;
@@ -150,6 +152,14 @@ function fakeDeps(
         paused.set(`${repo}#${number}`, by);
       },
       reviewedHead: async () => options.reviewed ?? false,
+      ...(options.pendingFixClaims === undefined
+        ? {}
+        : {
+            pendingFixClaims: async (_repo: string, _number: number, headSha: string) => {
+              asked.push(`claims@${headSha}`);
+              return options.pendingFixClaims ?? false;
+            },
+          }),
       findingByComment: async (_repo, _number, id) => findings.get(id),
       findingsAt: async (_repo, _number, path, line) =>
         [...findings.values()].filter((row) => row.path === path && row.line === line),
@@ -547,6 +557,49 @@ describe("handleConversation", () => {
     expect(full.queued).toEqual([
       expect.objectContaining({ requested: "full_review", deliveryId: "command-500-full" }),
     ]);
+  });
+
+  it("rechecks only the fix claims on a reviewed head that has some waiting (NIC-1206)", async () => {
+    const claimed = fakeDeps(from("author", "@lgtmoose review"), {
+      reviewed: true,
+      pendingFixClaims: true,
+    });
+    expect(await handleConversation(claimed.deps, job())).toMatchObject({
+      ok: true,
+      replied: false,
+    });
+    expect(claimed.asked).toContain(`claims@${HEAD}`);
+    expect(claimed.replies).toEqual([]);
+    expect(claimed.queued).toEqual([
+      expect.objectContaining({
+        kind: "pr_updated",
+        requested: "review",
+        claimsOnly: true,
+        deliveryId: "command-500-review",
+        headSha: HEAD,
+        actor: "author",
+      }),
+    ]);
+    expect(claimed.reactions).toEqual(["500:+1"]);
+    // None waiting: already reviewed, as before.
+    const none = fakeDeps(from("author", "@lgtmoose review"), {
+      reviewed: true,
+      pendingFixClaims: false,
+    });
+    await handleConversation(none.deps, job());
+    expect(none.queued).toEqual([]);
+    expect(none.replies[0]?.body).toContain("already reviewed");
+    // A head not yet reviewed is reviewed as usual, without asking; so is a full review.
+    for (const [body, reviewed] of [
+      ["@lgtmoose review", false],
+      ["@lgtmoose full review", true],
+    ] as const) {
+      const f = fakeDeps(from("author", body), { reviewed, pendingFixClaims: true });
+      await handleConversation(f.deps, job());
+      expect(f.asked).not.toContain(`claims@${HEAD}`);
+      expect(f.queued).toHaveLength(1);
+      expect(f.queued[0]?.claimsOnly).toBeUndefined();
+    }
   });
 
   it("refuses a review from someone who is neither the author nor a writer, or on a closed PR", async () => {
