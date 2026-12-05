@@ -200,6 +200,7 @@ describe("explainJobs", () => {
   } as unknown as Repo;
   const input = {
     pullRequestId: "pr-1",
+    runId: "run-1",
     limit: 5,
     repo,
     repoName: REPO,

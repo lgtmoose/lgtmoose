@@ -121,20 +121,22 @@ export interface ReplyStore {
     kind?: PendingKind;
   }): Promise<boolean>;
   /**
-   * The PR's pending replies to judge (with `explain`: its pending `explain`s, of either kind),
-   * oldest first, at most `limit`. Only each finding's latest counts: older ones on the same
-   * finding are marked skipped here.
+   * Claims the PR's pending replies to judge (with `explain`: its pending `explain`s, of either
+   * kind) for the run `runId` (NIC-1210), oldest first, at most `limit`, and returns them. One
+   * update claims those unclaimed, claimed by a run that has ended, or claimed by this run (so a
+   * retried prepare gets its own back): two runs never both take one. Only each finding's latest
+   * counts: older ones on the same finding are marked skipped here.
    */
-  take(pullRequestId: string, limit: number, what?: "reply" | "explain"): Promise<PendingReply[]>;
-  /**
-   * What `take` would return, changing nothing: older replies on a finding aren't marked skipped
-   * (NIC-1204). For a run that reads the replies another run is answering.
-   */
-  pending?(
-    pullRequestId: string,
+  take(
+    pull: { pullRequestId: string; runId: string },
     limit: number,
     what?: "reply" | "explain",
   ): Promise<PendingReply[]>;
+  /**
+   * The findings with a pending reply that another run, not yet ended, has taken and not
+   * answered (NIC-1210). For a run's recheck to leave alone while that run's judge answers.
+   */
+  held?(pull: { pullRequestId: string; runId: string }): Promise<string[]>;
   /** Marks replies judged (acted on) or skipped. */
   finish(ids: readonly string[], status: "judged" | "skipped"): Promise<void>;
   /** Counts a failed judging; a reply past `MAX_JUDGE_ATTEMPTS` is skipped. */

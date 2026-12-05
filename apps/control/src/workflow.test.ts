@@ -2517,23 +2517,26 @@ describe("later runs", { timeout: 30_000 }, () => {
       const writes: string[] = [];
       const marked: Record<string, string[]> = {};
       let pending = true;
+      // The run that took it (NIC-1210): no other run takes it.
+      let claimedBy: string | undefined;
       h.deps.replies = {
         add: async () => true,
-        take: async (_id, _limit, what) => {
+        take: async ({ runId }, _limit, what) => {
           const row = h.findings.rows[0];
-          return what === "explain" && pending && row !== undefined
-            ? [
-                {
-                  id: "x1",
-                  findingId: row.id,
-                  commentId: 777,
-                  author: "dev",
-                  body: "@lgtmoose explain",
-                  attempts: 0,
-                  kind,
-                },
-              ]
-            : [];
+          if (what !== "explain" || !pending || row === undefined) return [];
+          if (claimedBy !== undefined && claimedBy !== runId) return [];
+          claimedBy = runId;
+          return [
+            {
+              id: "x1",
+              findingId: row.id,
+              commentId: 777,
+              author: "dev",
+              body: "@lgtmoose explain",
+              attempts: 0,
+              kind,
+            },
+          ];
         },
         finish: async (ids, status) => {
           if (ids.length > 0) pending = false;
@@ -2735,14 +2738,9 @@ describe("later runs", { timeout: 30_000 }, () => {
       const waiting = writes.filter((write) => write.startsWith(explain.runId));
       expect(waiting).toEqual([`${explain.runId} completeCheckRun`]);
 
-      // A `review` beside it on the same head: it takes no reply or explain, not even one the
-      // explain run hasn't answered yet.
-      const asked: WorkflowJob = {
-        ...JOB,
-        requested: "review",
-        actor: "lead",
-        leavesConversation: true,
-      };
+      // A `review` beside it on the same head: it can't take the explain the explain run took,
+      // though that run hasn't answered it yet (NIC-1210).
+      const asked: WorkflowJob = { ...JOB, requested: "review", actor: "lead" };
       const reviewing = await prepare(h.deps, asked, exec(3), {
         ...SETTINGS,
         maxExplanations: 5,
@@ -4897,51 +4895,28 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     );
   };
 
-  it("leaves a finding out of the recheck while a run beside it answers its reply (NIC-1204)", async () => {
+  it("leaves a finding out of the recheck while another run answers its reply (NIC-1210)", async () => {
     const { h, writes } = rechecking();
     await run(h, 1, [finding()]);
     await fixElsewhere();
-    // A reply on the finding, which a run for replies beside this review is answering.
+    // A reply on the finding, which a run for replies beside this review took first: this run
+    // can't take it, and is told its finding is held.
     const marked: Record<string, string[]> = {};
-    let takes = 0;
-    const waiting: NonNullable<NonNullable<typeof h.deps.replies>["pending"]> = async (
-      _id,
-      _limit,
-      what,
-    ) => {
-      const row = h.findings.rows[0];
-      return what !== "explain" && row !== undefined
-        ? [
-            {
-              id: "r1",
-              findingId: row.id,
-              commentId: 778,
-              author: "dev",
-              body: "Fixed in the caller.",
-              attempts: 0,
-            },
-          ]
-        : [];
-    };
+    const asks: string[] = [];
     h.deps.replies = {
       add: async () => true,
-      // `take` marks older replies on a finding skipped: a change this run mustn't make.
-      take: async (...args) => {
-        takes += 1;
-        return waiting(...args);
+      take: async () => [],
+      held: async ({ runId }) => {
+        asks.push(runId);
+        const row = h.findings.rows[0];
+        return row === undefined ? [] : [row.id];
       },
-      pending: waiting,
       finish: async (ids, status) => {
         marked[status] = [...(marked[status] ?? []), ...ids];
       },
       failed: async () => {},
     };
-    const asked: WorkflowJob = {
-      ...JOB,
-      requested: "review",
-      actor: "lead",
-      leavesConversation: true,
-    };
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "lead" };
     const prepared = await prepare(h.deps, asked, exec(2), {
       ...SETTINGS,
       maxReplyJudgements: 5,
@@ -4962,7 +4937,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     await post(h.deps, prepared.runId);
     expect(writes.filter((write) => write.startsWith("reply 1000: "))).toEqual([]);
     expect(marked).toEqual({});
-    expect(takes).toBe(0);
+    expect(asks).toEqual([prepared.runId]);
     expect(h.findings.rows[0]?.status).toBe("open");
   });
 

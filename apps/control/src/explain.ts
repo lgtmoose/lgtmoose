@@ -151,14 +151,16 @@ async function excerptAt(repo: Repo, record: FindingRecord) {
 
 /**
  * The explains this run answers: the PR's pending ones (each finding's latest, oldest first,
- * up to `limit`) on findings still open or outdated, each with a batch index from `firstIndex`
- * and its prompt, or an earlier run's answer at this head. One on a finding closed since is
- * skipped. Runs before the checkout is sealed: the excerpt needs the finding's commit.
+ * up to `limit`) that it claims (NIC-1210), on findings still open or outdated, each with a
+ * batch index from `firstIndex` and its prompt, or an earlier run's answer at this head. One on a
+ * finding closed since is skipped. Runs before the checkout is sealed: the excerpt needs the finding's commit.
  */
 export async function explainJobs(
   deps: Pick<ControlDeps, "findings" | "store" | "log"> & { replies?: ReplyStore },
   input: {
     pullRequestId: string;
+    /** The run that claims them (NIC-1210). */
+    runId: string;
     limit: number;
     repo: Repo;
     /** owner/name. */
@@ -170,7 +172,11 @@ export async function explainJobs(
 ): Promise<(ExplainJob & { prompt?: string })[]> {
   const { replies } = deps;
   if (replies === undefined || input.limit <= 0) return [];
-  const pending = await replies.take(input.pullRequestId, input.limit, "explain");
+  const pending = await replies.take(
+    { pullRequestId: input.pullRequestId, runId: input.runId },
+    input.limit,
+    "explain",
+  );
   if (pending.length === 0) return [];
   const open = new Map(
     (await deps.findings.trackedFindings(input.pullRequestId)).map((record) => [record.id, record]),

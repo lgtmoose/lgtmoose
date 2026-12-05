@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { findingEvents, findings, pendingReplies, pullRequests } from "@lgtmoose/db";
+import { findingEvents, findings, pendingReplies, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
@@ -62,6 +62,19 @@ async function finding(pullRequestId: string, commentId: number) {
   return row.id;
 }
 
+/** A run of the PR, to take replies (NIC-1210). */
+async function runOf(
+  pullRequestId: string,
+  status: (typeof reviewRuns.status.enumValues)[number] = "running",
+) {
+  const [row] = await db
+    .insert(reviewRuns)
+    .values({ pullRequestId, headSha: "h", kind: "comments", status })
+    .returning({ id: reviewRuns.id });
+  if (row === undefined) throw new Error("no run");
+  return { pullRequestId, runId: row.id };
+}
+
 describe("drizzleReplyStore", () => {
   it("records a reply once, redacted, and hands out each finding's latest", async () => {
     const prId = await pull(70);
@@ -82,7 +95,8 @@ describe("drizzleReplyStore", () => {
       await replies.add({ ...base, prNumber: 999, findingId: a, commentId: 4, body: "x" }),
     ).toBe(false);
 
-    const taken = await replies.take(prId, 10);
+    const run = await runOf(prId);
+    const taken = await replies.take(run, 10);
     expect(taken.map((reply) => reply.commentId).sort((a, b) => a - b)).toEqual([2, 3]);
     expect(taken.find((reply) => reply.commentId === 2)?.body).not.toContain("hunter22");
     const [first] = await db
@@ -90,26 +104,91 @@ describe("drizzleReplyStore", () => {
       .from(pendingReplies)
       .where(eq(pendingReplies.githubCommentId, 1));
     expect(first?.status).toBe("skipped");
-    expect(await replies.take(prId, 1)).toHaveLength(1);
+    expect(await replies.take(run, 1)).toHaveLength(1);
   });
 
-  it("reads what take hands out without marking older replies skipped (NIC-1204)", async () => {
+  it("lets two runs that take together answer each reply and explain once (NIC-1210)", async () => {
     const prId = await pull(76);
     const a = await finding(prId, 7601);
-    const base = { repo: "acme/shop", prNumber: 76, author: "dev", findingId: a };
-    await replies.add({ ...base, commentId: 761, body: "first" });
-    await replies.add({ ...base, commentId: 762, body: "second" });
-    await replies.add({ ...base, commentId: 763, body: "explain", kind: "explain" });
-    const read = await replies.pending?.(prId, 10);
-    expect(read?.map((reply) => reply.commentId)).toEqual([762]);
-    expect((await replies.pending?.(prId, 10, "explain"))?.map((x) => x.commentId)).toEqual([763]);
-    const statuses = await db
-      .select({ status: pendingReplies.status })
+    const b = await finding(prId, 7602);
+    const base = { repo: "acme/shop", prNumber: 76, author: "dev" };
+    await replies.add({ ...base, findingId: a, commentId: 761, body: "first" });
+    await replies.add({ ...base, findingId: a, commentId: 762, body: "second" });
+    await replies.add({ ...base, findingId: b, commentId: 763, body: "on b" });
+    await replies.add({ ...base, findingId: a, commentId: 764, body: "explain", kind: "explain" });
+    await replies.add({ ...base, findingId: b, commentId: 765, body: "why", kind: "explain_pr" });
+    const one = await runOf(prId);
+    const two = await runOf(prId);
+    const taken = await Promise.all([
+      replies.take(one, 10),
+      replies.take(two, 10),
+      replies.take(two, 10, "explain"),
+      replies.take(one, 10, "explain"),
+    ]);
+    const ids = taken.flat().map((reply) => reply.commentId);
+    expect(ids.sort((x, y) => x - y)).toEqual([762, 763, 764, 765]);
+    // Each by the run that took it.
+    const rows = await db
+      .select({
+        commentId: pendingReplies.githubCommentId,
+        status: pendingReplies.status,
+        claimedBy: pendingReplies.claimedBy,
+      })
       .from(pendingReplies)
       .where(eq(pendingReplies.pullRequestId, prId));
-    expect(statuses.map((row) => row.status)).toEqual(["pending", "pending", "pending"]);
-    // `take` hands out the same, and marks the older one skipped.
-    expect((await replies.take(prId, 10)).map((reply) => reply.commentId)).toEqual([762]);
+    const by = new Map(rows.map((row) => [row.commentId, row]));
+    expect(by.get(761)?.status).toBe("skipped");
+    for (const [index, run] of [one, two, two, one].entries()) {
+      for (const reply of taken[index] ?? []) {
+        expect(by.get(reply.commentId)?.claimedBy).toBe(run.runId);
+      }
+    }
+  });
+
+  it("takes what's unclaimed, its own again, and an ended run's, never a live run's (NIC-1210)", async () => {
+    const prId = await pull(77);
+    const a = await finding(prId, 7701);
+    const b = await finding(prId, 7702);
+    const base = { repo: "acme/shop", prNumber: 77, author: "dev" };
+    await replies.add({ ...base, findingId: a, commentId: 771, body: "on a" });
+    await replies.add({ ...base, findingId: b, commentId: 772, body: "on b" });
+    const first = await runOf(prId);
+    const second = await runOf(prId);
+    expect((await replies.take(first, 1)).map((reply) => reply.commentId)).toEqual([771]);
+    // The rest is still free.
+    expect((await replies.take(second, 10)).map((reply) => reply.commentId)).toEqual([772]);
+    // A retried prepare gets its own back; the other run's stay its own.
+    expect((await replies.take(first, 10)).map((reply) => reply.commentId)).toEqual([771]);
+    expect(await replies.held?.(second)).toEqual([a]);
+    expect(await replies.held?.(first)).toEqual([b]);
+
+    // A newer reply on a finding a live run holds: a new reply, so free; the older one stays
+    // the live run's, not skipped under it.
+    await replies.add({ ...base, findingId: a, commentId: 773, body: "and again" });
+    expect((await replies.take(second, 10)).map((reply) => reply.commentId)).toEqual([772, 773]);
+    const [older] = await db
+      .select({ status: pendingReplies.status })
+      .from(pendingReplies)
+      .where(eq(pendingReplies.githubCommentId, 771));
+    expect(older?.status).toBe("pending");
+
+    // A run that ended (stopped, crashed or finished) frees what it took and didn't answer.
+    await db.update(reviewRuns).set({ status: "failed" }).where(eq(reviewRuns.id, first.runId));
+    expect(await replies.held?.(second)).toEqual([]);
+    const third = await runOf(prId);
+    expect(await replies.take(third, 10)).toEqual([]);
+    expect((await replies.held?.(third))?.sort()).toEqual([a, b].sort());
+    await db
+      .update(reviewRuns)
+      .set({ status: "superseded" })
+      .where(eq(reviewRuns.id, second.runId));
+    expect((await replies.take(third, 10)).map((reply) => reply.commentId)).toEqual([772, 773]);
+    // The older one on `a`, freed, is skipped by the take of the newer.
+    const [skipped] = await db
+      .select({ status: pendingReplies.status })
+      .from(pendingReplies)
+      .where(eq(pendingReplies.githubCommentId, 771));
+    expect(skipped?.status).toBe("skipped");
   });
 
   it("marks replies judged, and skips one after too many failed runs", async () => {
@@ -119,14 +198,15 @@ describe("drizzleReplyStore", () => {
     const base = { repo: "acme/shop", prNumber: 71, author: "dev" };
     await replies.add({ ...base, findingId: a, commentId: 11, body: "is this right?" });
     await replies.add({ ...base, findingId: b, commentId: 12, body: "fixed" });
-    const [one, two] = await replies.take(prId, 10);
+    const run = await runOf(prId);
+    const [one, two] = await replies.take(run, 10);
     if (one === undefined || two === undefined) throw new Error("expected two replies");
     await replies.finish([one.id], "judged");
     await replies.failed([two.id]);
     await replies.failed([two.id]);
-    expect((await replies.take(prId, 10)).map((reply) => reply.attempts)).toEqual([2]);
+    expect((await replies.take(run, 10)).map((reply) => reply.attempts)).toEqual([2]);
     await replies.failed([two.id]);
-    expect(await replies.take(prId, 10)).toEqual([]);
+    expect(await replies.take(run, 10)).toEqual([]);
   });
 
   it("keeps explains apart from replies", async () => {
@@ -141,12 +221,13 @@ describe("drizzleReplyStore", () => {
       body: "@lgtmoose explain src/a.ts:1",
       kind: "explain_pr",
     });
-    expect((await replies.take(prId, 10)).map((reply) => [reply.commentId, reply.kind])).toEqual([
+    const run = await runOf(prId);
+    expect((await replies.take(run, 10)).map((reply) => [reply.commentId, reply.kind])).toEqual([
       [21, undefined],
     ]);
     // Each finding's latest explain, of either kind.
     expect(
-      (await replies.take(prId, 10, "explain")).map((reply) => [reply.commentId, reply.kind]),
+      (await replies.take(run, 10, "explain")).map((reply) => [reply.commentId, reply.kind]),
     ).toEqual([[23, "explain_pr"]]);
     const [skipped] = await db
       .select({ status: pendingReplies.status })
