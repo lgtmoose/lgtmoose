@@ -345,6 +345,39 @@ describe("a person's credential per personal provider", () => {
     expect(await acquire(s.deps, "codex", 3)).toMatchObject({ slot: 0 });
   });
 
+  it("records the version it read and handed over, not the one described before the slot", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    // Stored again between the description (v1) and the read.
+    s.deps.secrets = {
+      ...s.deps.secrets,
+      readCurrent: async () => ({ value: AUTH_JSON("SECRET-NEW"), versionId: "v2" }),
+    };
+    const lease = await acquire(s.deps, "codex");
+    expect(lease).toMatchObject({ versionId: "v2" });
+    if ("none" in lease) throw new Error("no lease");
+    expect(
+      JSON.parse(s.objects.get(personLeaseKey(USER, lease.slot, "codex"))!.text),
+    ).toMatchObject({ holder: lease.holder, versionId: "v2" });
+    expect(s.opened(0)).toMatchObject({ value: AUTH_JSON("SECRET-NEW") });
+    // A lease that can't record it is given back.
+    const t = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    t.deps.secrets = {
+      ...t.deps.secrets,
+      readCurrent: async () => ({ value: AUTH_JSON("SECRET-NEW"), versionId: "v2" }),
+    };
+    const replace = t.deps.store.replaceText.bind(t.deps.store);
+    t.deps.store.replaceText = async (key, body, etag) => {
+      if (body.includes('"versionId":"v2"'))
+        throw Object.assign(new Error("x"), { name: "SlowDown" });
+      return replace(key, body, etag);
+    };
+    expect(await acquire(t.deps, "codex")).toMatchObject({
+      none: "its lease couldn't record the version read",
+    });
+    expect([...t.objects.keys()].some((key) => key.includes("person-leases/"))).toBe(false);
+  });
+
   it("keeps a stopped holder's ChatGPT refresh and gives the slot back when storing it throws", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });

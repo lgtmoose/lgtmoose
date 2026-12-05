@@ -108,6 +108,8 @@ export interface CredentialSecrets {
   }>;
   /** The current value. Only read to check a refresh is for the same account. */
   read(secretId: string): Promise<string>;
+  /** The current value with its version, read together: what a person's batch is handed. */
+  readCurrent?(secretId: string): Promise<{ value: string; versionId?: string }>;
   /** Stores `value` as the new current version; `requestToken` makes a retry a no-op. */
   write(secretId: string, value: string, requestToken: string): Promise<string>;
 }
@@ -459,6 +461,10 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
     runId,
     index,
     executionArn,
+    // As described now: the task reads the secret itself, later, so an operator's store in
+    // between leaves this older than what it got. Its refresh is then refused at release as
+    // stale (`storeRefresh`) and dropped, without a flag (`refreshSuperseded`): the sign-in
+    // stored since is the one in use.
     versionId: state.currentVersion,
     takenAt: now,
     expiresAt: now + deps.leaseTtlMs,
@@ -1237,7 +1243,8 @@ export async function acquirePersonLease(
     reach,
   );
   if (got === undefined) throw new CredentialBusyError(`person ${userId} on ${providerId}`, limit);
-  const { slot, etag, previous } = got;
+  const { slot, previous } = got;
+  let { etag } = got;
   // Past here the author has one stored, unless it's a removal's tombstone.
   const giveBack = async (reason: string, stored = true): Promise<PersonLeaseResult> => {
     await deps.store.deleteIfMatch(personLeaseKey(userId, slot, providerId), etag);
@@ -1267,12 +1274,25 @@ export async function acquirePersonLease(
   }
 
   let value: string;
+  let readVersion: string | undefined;
   try {
-    value = (await deps.secrets.read(secretId)).trim();
+    if (deps.secrets.readCurrent === undefined) value = await deps.secrets.read(secretId);
+    else ({ value, versionId: readVersion } = await deps.secrets.readCurrent(secretId));
+    value = value.trim();
   } catch (error) {
     return giveBack(
       `its secret couldn't be read (${error instanceof Error ? error.name : "error"})`,
     );
+  }
+  // Described before the slot was taken: a store since then changed what's handed over. The lease
+  // records the version read, or its release would refuse the batch's refresh as stale.
+  if (readVersion !== undefined && readVersion !== lease.versionId) {
+    lease.versionId = readVersion;
+    const rewritten = await deps.store
+      .replaceText(personLeaseKey(userId, slot, providerId), JSON.stringify(lease), etag)
+      .catch(() => undefined);
+    if (rewritten === undefined) return giveBack("its lease couldn't record the version read");
+    etag = rewritten;
   }
   // A removal's tombstone (restored by a store that then failed): none, and nothing wrong.
   if (isPersonTokenTombstone(value)) return giveBack("none stored (removed)", false);
