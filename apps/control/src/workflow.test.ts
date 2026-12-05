@@ -306,6 +306,9 @@ function memoryRuns(): RunStore & {
     async automaticReviews() {
       return pause.reviews;
     },
+    async paused() {
+      return false;
+    },
     async resetAutomaticReviews() {
       pause.resets += 1;
       pause.head = undefined;

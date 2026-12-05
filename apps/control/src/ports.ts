@@ -451,6 +451,8 @@ export interface RunStore {
    * The run that fulfills the request is not one of them. A failed run is not one of them.
    */
   automaticReviews(repo: string, number: number): Promise<number>;
+  /** Whether automatic reviews of the pull request are paused now (`@lgtmoose pause`). */
+  paused(repo: string, number: number): Promise<boolean>;
   /** Starts that count over and forgets a review someone asked for that hadn't started. */
   resetAutomaticReviews(repo: string, number: number): Promise<void>;
   /**

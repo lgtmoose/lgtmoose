@@ -143,6 +143,8 @@ interface Setup {
   removedLabels?: string[];
   /** Earlier runs of the PR that didn't post, newest first. */
   unposted?: string[];
+  /** Automatic reviews of the PR are paused now. */
+  paused?: boolean;
 }
 
 function harness(setup: Setup = {}) {
@@ -238,6 +240,9 @@ function harness(setup: Setup = {}) {
     async noteRequestedRun() {},
     async automaticReviews() {
       return 0;
+    },
+    async paused() {
+      return setup.paused === true;
     },
     async turnAwayRun(_runId: string, reason: string, job?: object) {
       turnedAway.push(reason);
@@ -489,7 +494,11 @@ describe("the access gate in the prepare step", () => {
 
   it("waits as a push once a credentials wait whose label came off is let through by a changed trigger", async () => {
     // The trigger moved to auto since the reconciler queued it; the author has nothing stored.
-    const h = harness({ pr: { labels: [] }, repoConfig: "review:\n  trigger: auto\n" });
+    const h = harness({
+      pr: { labels: [] },
+      repoConfig: "review:\n  trigger: auto\n",
+      paused: true,
+    });
     await prepare(
       h.withSpend(),
       job({ kind: "pr_labeled", actor: "dev", labelGone: true, pausedPr: true }),
@@ -502,8 +511,36 @@ describe("the access gate in the prepare step", () => {
     expect(h.checkRuns).toHaveLength(1);
     expect(h.checkRuns[0]?.title).toBe("Automatic reviews are paused");
     expect(h.checkRuns[0]?.summary).toContain("Automatic reviews are paused on this pull request.");
-    expect(h.checkRuns[0]?.summary).toMatch(/`@[\w-]+ resume`/);
+    expect(h.checkRuns[0]?.summary).toMatch(/`@[\w-]+ review` to review it now\./);
+    expect(h.checkRuns[0]?.summary).toMatch(
+      /`@[\w-]+ resume` restarts automatic reviews from the next push\./,
+    );
     expect(h.checkRuns[0]?.summary).not.toContain("credential");
+    // Resumed after the dispatcher marked it: the pause read now wins, and it's gated as the push
+    // it stands for (turned away for credentials, as a push).
+    const resumed = harness({ pr: { labels: [] }, repoConfig: "review:\n  trigger: auto\n" });
+    await prepare(
+      resumed.withSpend(),
+      job({ kind: "pr_labeled", actor: "dev", labelGone: true, pausedPr: true }),
+      EXECUTION,
+      settings(),
+    );
+    expect(resumed.turnedAway).toEqual(["credentials_required"]);
+    expect(resumed.turnedAwayJobs).toEqual([{ kind: "pr_updated", actor: "dev" }]);
+    // Paused after it was dispatched unmarked: held all the same.
+    const pausedSince = harness({
+      pr: { labels: [] },
+      repoConfig: "review:\n  trigger: auto\n",
+      paused: true,
+    });
+    await prepare(
+      pausedSince.withSpend(),
+      job({ kind: "pr_labeled", actor: "dev", labelGone: true }),
+      EXECUTION,
+      settings(),
+    );
+    expect(pausedSince.turnedAway).toEqual(["trigger"]);
+    expect(pausedSince.checkRuns[0]?.title).toBe("Automatic reviews are paused");
     const free = harness({ pr: { labels: [] }, repoConfig: "review:\n  trigger: auto\n" });
     await prepare(
       free.withSpend(),

@@ -521,6 +521,18 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
         );
       return row?.reviews ?? 0;
     },
+    async paused(repo, number) {
+      const [row] = await db
+        .select({ pausedAt: pullRequestDispatches.pausedAt })
+        .from(pullRequestDispatches)
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, repo.toLowerCase()),
+            eq(pullRequestDispatches.number, number),
+          ),
+        );
+      return row?.pausedAt !== undefined && row.pausedAt !== null;
+    },
     async resetAutomaticReviews(repo, number) {
       await writeReviewCount(repo, number, {
         reviewCountResetAt: now(),

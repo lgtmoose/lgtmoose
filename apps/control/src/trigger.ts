@@ -67,8 +67,8 @@ export function reviewGate(
     if (settings.trigger === "label" && !settings.label_once) {
       return { review: false, reason: "the label is gone", waiting: true };
     }
-    // On a paused PR: waits for `resume` (or a `review` command), and its check run says so in
-    // place of the one asking for credentials.
+    // On a paused PR (as the prepare step read it): waits for a `review` command, and its check
+    // run says so in place of the one asking for credentials.
     if (job.pausedPr === true) {
       return { review: false, reason: "automatic reviews are paused", waiting: true, paused: true };
     }
@@ -180,11 +180,11 @@ export function waitingCheckRun(
   // merging until it is. An optional one is neutral.
   const conclusion = gate.check_run === "required" ? "action_required" : "neutral";
   if (prPaused) {
-    const resume = slug === undefined ? "the App's `resume` command" : `\`@${slug} resume\``;
+    const resume = slug === undefined ? "The App's `resume` command" : `\`@${slug} resume\``;
     return {
       conclusion,
       title: "Automatic reviews are paused",
-      summary: `Automatic reviews are paused on this pull request. Comment ${resume} to review it and resume them, or ${command} to review it once.`,
+      summary: `Automatic reviews are paused on this pull request. Comment ${command} to review it now. ${resume} restarts automatic reviews from the next push.`,
     };
   }
   const ways =

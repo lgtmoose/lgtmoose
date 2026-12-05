@@ -1118,6 +1118,18 @@ async function triggered(
     armedHead = undefined;
   }
   const automaticReviews = await deps.runs.automaticReviews(job.repo, job.prNumber);
+  // A credentials wait whose label came off is gated as a push once the trigger changed, and a
+  // push doesn't review a paused PR. The dispatcher's `pausedPr` is as the PR was then: it may
+  // have been paused or resumed since, so it's read again here.
+  if (job.labelGone === true) {
+    const paused = await deps.runs.paused(job.repo, job.prNumber);
+    if (paused !== (job.pausedPr === true)) {
+      const fresh: WorkflowJob = { ...job };
+      if (paused) fresh.pausedPr = true;
+      else delete fresh.pausedPr;
+      job = fresh;
+    }
+  }
   const labels = { labels: pr.labels ?? [] };
   let gate = reviewGate(config.review, job, labels, reviewedBefore, automaticReviews);
   // Labels a push carried from the runs it superseded (NIC-1204), newest first: if the push's

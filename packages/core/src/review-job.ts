@@ -97,7 +97,7 @@ export interface ReviewJob {
   /**
    * Set by the dispatcher on a `labelGone` job it starts on a paused PR (`@lgtmoose pause`): if
    * the repo's trigger has since changed, so the job is gated as the push it stands for, the
-   * pause still holds.
+   * pause still holds. The prepare step reads the pause again and sets or clears it to match.
    */
   pausedPr?: true;
   /** ISO 8601 time the gateway received the delivery. */

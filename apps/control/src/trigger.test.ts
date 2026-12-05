@@ -251,12 +251,13 @@ describe("waitingCheckRun", () => {
       conclusion: "action_required",
       title: "Automatic reviews are paused",
     });
-    expect(check?.summary).toContain("Automatic reviews are paused on this pull request.");
-    expect(check?.summary).toContain("`@moose resume`");
-    expect(check?.summary).toContain("`@moose review`");
-    expect(
-      waitingCheckRun(settings(), gate("optional"), undefined, true, 0, true)?.summary,
-    ).toContain("the App's `resume` command");
+    // `resume` reviews nothing: it only clears the pause, for the next push.
+    expect(check?.summary).toBe(
+      "Automatic reviews are paused on this pull request. Comment `@moose review` to review it now. `@moose resume` restarts automatic reviews from the next push.",
+    );
+    expect(waitingCheckRun(settings(), gate("optional"), undefined, true, 0, true)?.summary).toBe(
+      "Automatic reviews are paused on this pull request. Comment the App's `review` command to review it now. The App's `resume` command restarts automatic reviews from the next push.",
+    );
     expect(waitingCheckRun(settings(), gate("off"), "moose", true, 0, true)).toBeUndefined();
   });
 
