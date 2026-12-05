@@ -105,11 +105,12 @@ const lower = (repo: string) => repo.toLowerCase();
 function readRequest(stored: unknown): Carried | undefined {
   const parsed = carriedSchema.safeParse(stored);
   if (!parsed.success) return undefined;
-  const { command, labels, conversation } = parsed.data;
+  const { command, labels, conversation, answersOnly } = parsed.data;
   const carried: Carried = {
     ...(command === undefined ? {} : { command }),
     labels,
     ...(conversation === true ? { conversation } : {}),
+    ...(answersOnly === true ? { answersOnly } : {}),
   };
   return asksFor(carried) ? carried : undefined;
 }
@@ -221,14 +222,17 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         .from(reviewRuns)
         .where(eq(reviewRuns.executionArn, executionArn))
         .limit(1);
-      if (row === undefined) return "waiting";
+      if (row === undefined) return "preparing";
       if (row.status === "succeeded" || row.status === "covered") return "reviewing";
       // Not `failed`: the failure path (`fail`) marks the run failed and posts nothing after, so
       // an execution still RUNNING with a failed run is only ending. A running run once it's
       // planned: reviewing code (an empty plan still is), or only judging replies and answering
-      // explains. One still preparing may yet be turned away by its trigger: it doesn't count.
-      // A turned-away run (NIC-1221) is waiting, as a superseded one: it reviews nothing.
-      if (row.status !== "running" || row.reviewsCode === null) return "waiting";
+      // explains. One still preparing may yet be turned away by its trigger, or take the PR's
+      // replies (NIC-1209). A turned-away run (NIC-1221) is waiting, as a superseded one: it
+      // reviews nothing.
+      if (row.status === "queued") return "preparing";
+      if (row.status !== "running") return "waiting";
+      if (row.reviewsCode === null) return "preparing";
       return row.reviewsCode ? "reviewing" : "conversation";
     },
     async unstopped(repo, number) {

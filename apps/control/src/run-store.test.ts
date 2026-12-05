@@ -4,6 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import type { Finding } from "@lgtmoose/core";
 import {
+  dispatchedExecutions,
   findingEvents,
   findings,
   pullRequestDispatches,
@@ -57,6 +58,29 @@ async function runRow(runId: string) {
 }
 
 describe("drizzleRunStore", () => {
+  it("reads a run for replies' duty carried onto an execution (NIC-1209)", async () => {
+    expect(await store.carriesConversation?.("arn:carried")).toBe(false);
+    const row = {
+      executionArn: "arn:carried",
+      repo: "acme/shop",
+      number: 41,
+      headSha: "a".repeat(40),
+      eventAt: new Date(),
+    };
+    await db.insert(dispatchedExecutions).values(row);
+    expect(await store.carriesConversation?.("arn:carried")).toBe(false);
+    await db
+      .update(dispatchedExecutions)
+      .set({ mergedRequest: { command: { kind: "review", actor: "lead" }, labels: [] } })
+      .where(eq(dispatchedExecutions.executionArn, "arn:carried"));
+    expect(await store.carriesConversation?.("arn:carried")).toBe(false);
+    await db
+      .update(dispatchedExecutions)
+      .set({ mergedRequest: { labels: [], conversation: true } })
+      .where(eq(dispatchedExecutions.executionArn, "arn:carried"));
+    expect(await store.carriesConversation?.("arn:carried")).toBe(true);
+  });
+
   it("counts succeeded automatic reviews since the count was reset", async () => {
     const automatic = await start("arn:exec:auto-1", 90);
     const requested = await start("arn:exec:auto-full", 90, "c".repeat(40));

@@ -22,6 +22,7 @@ import {
   findings,
   DbCooldownStore,
   batchUsageRows,
+  dispatchedExecutions,
   replaceBatchUsage,
   postgresSpend,
   pullRequestDispatches,
@@ -62,6 +63,7 @@ import pg from "pg";
 import { z } from "zod";
 import { drizzleLearningStore, proposeLearning } from "@lgtmoose/learnings";
 import { drizzleReplyStore } from "./replies-aws.js";
+import { carriedSchema } from "./job.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { githubBootstrap } from "./bootstrap-github.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
@@ -597,6 +599,14 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             eq(pullRequestDispatches.number, number),
           ),
         );
+    },
+    async carriesConversation(executionArn) {
+      const [row] = await db
+        .select({ merged: dispatchedExecutions.mergedRequest })
+        .from(dispatchedExecutions)
+        .where(eq(dispatchedExecutions.executionArn, executionArn))
+        .limit(1);
+      return carriedSchema.safeParse(row?.merged).data?.conversation === true;
     },
   };
 }
