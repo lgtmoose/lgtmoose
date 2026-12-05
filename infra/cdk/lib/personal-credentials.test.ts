@@ -637,6 +637,28 @@ describe("personal providers (NIC-1230)", () => {
     );
   });
 
+  it("fails synth when the reconcile or dashboard Lambda's environment would pass 4 KB", () => {
+    // Personal providers only add to the broker's chain, so long ids and models pass 4 KB
+    // wherever the personal providers are read.
+    const providers = [
+      { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+      ...Array.from({ length: 60 }, (_, i) => ({
+        id: `mine-${"x".repeat(22)}-${String(i).padStart(2, "0")}`,
+        harness: "codex",
+        credentials: "personal",
+        auth: ["chatgpt-login", "access-token", "api-key"],
+      })),
+    ];
+    let message = "";
+    try {
+      synth({ providers } as Partial<DeployConfigInput>);
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toMatch(/reconcile Lambda's environment would be about \d+ bytes/);
+    expect(message).toMatch(/dashboard API's environment would be about \d+ bytes/);
+  });
+
   it("counts a broker environment's bytes, with values known only at deploy counted high", () => {
     expect(environmentBytes({ A: "abc" })).toBe(4);
     expect(environmentBytes({ B: { Ref: "Bucket" } })).toBe(1 + 256);

@@ -43,7 +43,7 @@ import {
   type DeployConfig,
 } from "@lgtmoose/config";
 import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
-import { lgtmooseFunction } from "./lambda.js";
+import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
 import { bedrockStatements, modelCheckStatements } from "./bedrock.js";
 import {
@@ -795,6 +795,8 @@ export class WorkflowStack extends Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
     });
+    // It reads the personal providers too: fails synth past Lambda's 4 KB, as the broker does.
+    checkEnvironmentSize(fn, "reconcile Lambda");
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
