@@ -294,6 +294,23 @@ describe("a person's credential per personal provider", () => {
     });
   });
 
+  it("counts leases taken under an API key against a ChatGPT sign-in's one slot", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const secrets = { [name]: { value: "sk-key", auth: "api-key" } };
+    const s = setup(secrets);
+    for (const index of [0, 1, 2]) await acquire(s.deps, "codex", index);
+    expect(s.objects.has(personLeaseKey(USER, 2, "codex"))).toBe(true);
+    // The first is done; the person signs in with ChatGPT while the others still run.
+    s.objects.delete(personLeaseKey(USER, 0, "codex"));
+    secrets[name] = { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" };
+    await expect(acquire(s.deps, "codex", 3)).rejects.toBeInstanceOf(CredentialBusyError);
+    s.objects.delete(personLeaseKey(USER, 1, "codex"));
+    await expect(acquire(s.deps, "codex", 3)).rejects.toBeInstanceOf(CredentialBusyError);
+    // Free once the last API-key batch is done.
+    s.objects.delete(personLeaseKey(USER, 2, "codex"));
+    expect(await acquire(s.deps, "codex", 3)).toMatchObject({ slot: 0 });
+  });
+
   it("keeps a stopped holder's ChatGPT refresh and gives the slot back when storing it throws", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });

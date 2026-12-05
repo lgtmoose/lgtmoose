@@ -472,10 +472,24 @@ async function takeSlot(
     previous: Lease | undefined,
     etag: string,
   ) => Promise<string | undefined>,
+  reach = limit,
 ): Promise<{ slot: number; etag: string; previous?: Lease } | undefined> {
   // Serialised at each write: `afterTakeOver` may change the lease (a stored refresh's version),
   // and a slot taken after that must record the change.
   const body = () => JSON.stringify(lease);
+  const done = async (held: Lease | undefined): Promise<boolean> =>
+    held === undefined ||
+    held.expiresAt <= deps.now() ||
+    (held.runId === lease.runId && held.index === lease.index) ||
+    !(await deps.executionRunning(held.executionArn));
+  // Slots past the limit up to `reach` were taken under a method with more of them (a person who
+  // switched from an API key to a ChatGPT sign-in): one still held counts against the limit.
+  let beyond = 0;
+  for (let slot = limit; slot < reach; slot += 1) {
+    const current = await deps.store.getTagged(keyOf(slot));
+    if (current !== undefined && !(await done(parseLease(current.text)))) beyond += 1;
+  }
+  if (beyond >= limit) return undefined;
   const first = Math.floor(deps.random() * limit) % limit;
   const slots = Array.from({ length: limit }, (_, i) => (first + i) % limit);
   const busy: number[] = [];
@@ -493,12 +507,7 @@ async function takeSlot(
       continue;
     }
     const held = parseLease(current.text);
-    const done =
-      held === undefined ||
-      held.expiresAt <= deps.now() ||
-      (held.runId === lease.runId && held.index === lease.index) ||
-      !(await deps.executionRunning(held.executionArn));
-    if (!done) continue;
+    if (!(await done(held))) continue;
     let etag = await deps.store.replaceText(key, body(), current.etag);
     if (etag === undefined) continue;
     if (afterTakeOver !== undefined) etag = await afterTakeOver(key, held, etag);
@@ -1075,6 +1084,12 @@ export async function acquirePersonLease(
     auth,
   };
   const limit = personalConcurrency(provider, auth as AuthMethod);
+  // Lease keys don't name the method, so leases taken under another of the provider's methods
+  // are counted too.
+  const reach = Math.max(
+    limit,
+    ...provider.authMethods.map((method) => personalConcurrency(provider, method)),
+  );
   const got = await takeSlot(
     deps,
     (slot) => personLeaseKey(userId, slot, providerId),
@@ -1104,6 +1119,7 @@ export async function acquirePersonLease(
         (reason) => personal.problem(userId, providerId, reason),
       );
     },
+    reach,
   );
   if (got === undefined) throw new CredentialBusyError(`person ${userId} on ${providerId}`, limit);
   const { slot, etag, previous } = got;
