@@ -847,6 +847,31 @@ describe("a person's credential per personal provider", () => {
     ]);
   });
 
+  it("doesn't flag a lost lease's refresh object that was already stored", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-B"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    s.objects.delete(personLeaseKey(USER, lease.slot, "codex"));
+    // Stored, but its object couldn't be deleted afterwards.
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    await releasePersonLease(
+      s.deps,
+      {
+        action: "release-person",
+        userId: USER,
+        providerId: "codex",
+        runId: RUN,
+        index: 0,
+        lease: { slot: lease.slot, holder: lease.holder },
+      },
+      REVIEWED,
+    );
+    expect(s.objects.has(left)).toBe(false);
+    expect(s.problems).toEqual([]);
+  });
+
   it("never stores a refresh for another ChatGPT account", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });

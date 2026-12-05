@@ -824,7 +824,22 @@ function refreshKey(runId: string, index: number, providerId: string, userId?: n
     : personRefreshKey(runId, index, providerId);
 }
 
-/** Deletes a batch's refresh that won't be stored. Whether there was one. */
+/** Whether a person's secret already holds `value`. Unread: no. */
+async function holdsAlready(
+  deps: BrokerDeps,
+  userId: number,
+  providerId: string,
+  value: string,
+): Promise<boolean> {
+  try {
+    const { secretId } = await describePersonSecret(deps, userId, providerId);
+    return (await deps.secrets.read(secretId)) === value;
+  } catch {
+    return false;
+  }
+}
+
+/** Deletes a batch's refresh that won't be stored. What it held, when there was one. */
 async function dropRefresh(
   deps: BrokerDeps,
   runId: string,
@@ -832,10 +847,10 @@ async function dropRefresh(
   providerId: string,
   reason: string,
   userId?: number,
-): Promise<boolean> {
+): Promise<string | undefined> {
   const key = refreshKey(runId, index, providerId, userId);
   const object = await deps.store.getTagged(key);
-  if (object === undefined) return false;
+  if (object === undefined) return undefined;
   await deps.store.deleteIfMatch(key, object.etag);
   deps.audit(`refreshed credential not stored: ${reason}`, {
     providerId,
@@ -843,7 +858,7 @@ async function dropRefresh(
     runId,
     index,
   });
-  return true;
+  return object.text;
 }
 
 /** `claude setup-token` tokens last a year; this long after storing one, it's flagged. */
@@ -1445,8 +1460,9 @@ export async function releasePersonLease(
       "the batch no longer holds its lease",
       userId,
     );
-    // Flagged as on a take-over that gives up: the refresh token they have may be spent.
-    if (dropped)
+    // Flagged as on a take-over that gives up: the refresh token they have may be spent. Not
+    // when it's what the secret holds: stored, and only its object left (`storeRefresh`).
+    if (dropped !== undefined && !(await holdsAlready(deps, userId, providerId, dropped)))
       personal.problem(
         userId,
         providerId,
