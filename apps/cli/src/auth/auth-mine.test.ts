@@ -452,6 +452,32 @@ describe("--mine for personal providers", () => {
     },
   ];
 
+  it("removes the others when one provider's remove fails, says which, and exits 1", async () => {
+    const tried: string[] = [];
+    const store: PersonCredentialStore = {
+      store: async () => {
+        throw new Error("not used");
+      },
+      describe: async () => undefined,
+      remove: async (_userId, providerId) => {
+        tried.push(providerId);
+        if (providerId === "grok") {
+          throw Object.assign(new Error("Secrets Manager timed out"), { name: "TimeoutError" });
+        }
+        return { status: "removed", deletionDate: new Date("2026-12-08T10:00:00Z") };
+      },
+    };
+    const result = await harness({ providers, store }).go(["remove", "--mine", "--yes"]);
+    expect(tried).toEqual(["codex-mine", "grok", "claude-mine"]);
+    expect(result.exitCode).toBe(1);
+    // What was removed is still said.
+    expect(result.stdout).toContain("lgtmoose/person/583231/codex-mine, with every version");
+    expect(result.stdout).toContain("lgtmoose/person/583231/claude-mine, with every version");
+    expect(result.stderr).toContain("lgtmoose/person/583231/grok wasn't removed");
+    expect(result.stderr).toContain("Secrets Manager timed out");
+    expect(result.stderr).toContain("pnpm lgtmoose auth remove --mine again");
+  });
+
   it("stores each under the caller's ID and the provider's own name", async () => {
     const h = harness({ providers, answers: ["sk-not-an-access-token", "SECRET-ACCESS"] });
     const codex = await h.go(["codex", "--mine", "--accept-vendor-terms"]);

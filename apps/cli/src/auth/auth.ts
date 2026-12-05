@@ -181,6 +181,16 @@ class UsageError extends Error {}
 /** Thrown for a problem the person can fix; shown as-is. */
 class AuthError extends Error {}
 
+/** Some of a command's work was done (`stdout`) and some failed (the message): exit 1. */
+class PartlyFailed extends Error {
+  constructor(
+    message: string,
+    readonly stdout: string,
+  ) {
+    super(message);
+  }
+}
+
 /** A harness and auth method a command can store a credential for. */
 interface Target {
   harness: Harness;
@@ -912,11 +922,20 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
   }
   const again = `${CLI} auth remove --mine${flags.id === undefined ? "" : ` --id ${flags.id}`}`;
   const lines: string[] = [];
+  const failed: string[] = [];
   let removed = false;
   for (const [i, id] of ids.entries()) {
     const name = names[i]!;
     const { noun, short } = mineNoun(id);
-    const result = await store.remove(me.id, id);
+    let result: Awaited<ReturnType<typeof store.remove>>;
+    try {
+      result = await store.remove(me.id, id);
+    } catch (error) {
+      // One --id: as before. Every provider: the others still go, and this one is reported.
+      if (flags.id !== undefined) throw error;
+      failed.push(`${name} wasn't removed: ${errorMessage(error)}`);
+      continue;
+    }
     switch (result.status) {
       case "missing":
         break;
@@ -957,10 +976,15 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
       }
     }
   }
+  const done =
+    lines.length === 0 ? "" : `${lines.join("\n")}${removed ? ` ${revokeAdvice(ids)}` : ""}\n`;
+  if (failed.length > 0) {
+    throw new PartlyFailed(`${failed.join("\n")}\nRun ${again} again to retry.`, done);
+  }
   if (lines.length === 0) {
     throw new AuthError(`You have no ${all} stored (${names.join(", ")}).`);
   }
-  return `${lines.join("\n")}${removed ? ` ${revokeAdvice(ids)}` : ""}\n`;
+  return done;
 }
 
 async function authClaude(flags: Flags, deps: AuthDeps): Promise<string> {
@@ -1640,6 +1664,9 @@ export async function runAuth(
     }
     if (error instanceof UsageError) {
       return { exitCode: 1, stdout: "", stderr: `${error.message}\n\n${AUTH_HELP}` };
+    }
+    if (error instanceof PartlyFailed) {
+      return { exitCode: 1, stdout: error.stdout, stderr: `${error.message}\n` };
     }
     const message = errorMessage(error);
     return { exitCode: 1, stdout: "", stderr: `auth ${method} failed: ${message}\n` };
