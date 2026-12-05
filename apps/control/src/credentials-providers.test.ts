@@ -1,4 +1,4 @@
-import { DEFAULT_COOLDOWN_MS, SECRET_NAMES } from "@lgtmoose/config";
+import { DEFAULT_COOLDOWN_MS, PERSON_TOKEN_TOMBSTONE, SECRET_NAMES } from "@lgtmoose/config";
 import {
   handoffKey,
   personRefreshKey,
@@ -343,6 +343,127 @@ describe("a person's credential per personal provider", () => {
     // Free once the last API-key batch is done.
     s.objects.delete(personLeaseKey(USER, 2, "codex"));
     expect(await acquire(s.deps, "codex", 3)).toMatchObject({ slot: 0 });
+  });
+
+  it("records the version it read and handed over, not the one described before the slot", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    // Stored again between the description (v1) and the read.
+    s.deps.secrets = {
+      ...s.deps.secrets,
+      readCurrent: async () => ({ value: AUTH_JSON("SECRET-NEW"), versionId: "v2" }),
+    };
+    const lease = await acquire(s.deps, "codex");
+    expect(lease).toMatchObject({ versionId: "v2" });
+    if ("none" in lease) throw new Error("no lease");
+    expect(
+      JSON.parse(s.objects.get(personLeaseKey(USER, lease.slot, "codex"))!.text),
+    ).toMatchObject({ holder: lease.holder, versionId: "v2" });
+    expect(s.opened(0)).toMatchObject({ value: AUTH_JSON("SECRET-NEW") });
+    // A lease that can't record it is given back.
+    const t = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    t.deps.secrets = {
+      ...t.deps.secrets,
+      readCurrent: async () => ({ value: AUTH_JSON("SECRET-NEW"), versionId: "v2" }),
+    };
+    const replace = t.deps.store.replaceText.bind(t.deps.store);
+    t.deps.store.replaceText = async (key, body, etag) => {
+      if (body.includes('"versionId":"v2"'))
+        throw Object.assign(new Error("x"), { name: "SlowDown" });
+      return replace(key, body, etag);
+    };
+    expect(await acquire(t.deps, "codex")).toMatchObject({
+      none: "its lease couldn't record the version read",
+    });
+    expect([...t.objects.keys()].some((key) => key.includes("person-leases/"))).toBe(false);
+  });
+
+  it("gives a slot back by what it reads when recording the version read throws", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const versioned = (t: ReturnType<typeof setup>) => {
+      t.deps.secrets = {
+        ...t.deps.secrets,
+        readCurrent: async () => ({ value: AUTH_JSON("SECRET-NEW"), versionId: "v2" }),
+      };
+      const replace = t.deps.store.replaceText.bind(t.deps.store);
+      // The rewrite lands, but its answer is lost.
+      t.deps.store.replaceText = async (key, body, etag) => {
+        const done = await replace(key, body, etag);
+        if (body.includes('"versionId":"v2"'))
+          throw Object.assign(new Error("x"), { name: "TimeoutError" });
+        return done;
+      };
+    };
+    const leases = (t: ReturnType<typeof setup>) =>
+      [...t.objects.entries()].filter(([key]) => key.startsWith("credentials/person-leases/"));
+    // Read back as ours: deleted with what was read.
+    const landed = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    versioned(landed);
+    expect(await acquire(landed.deps, "codex")).toMatchObject({
+      none: "its lease couldn't record the version read",
+    });
+    expect(leases(landed)).toEqual([]);
+    // Not read back: left alone (another acquire of this batch may hold it), held until it runs
+    // out.
+    const unread = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    versioned(unread);
+    const read = unread.deps.store.getTagged.bind(unread.deps.store);
+    let failReads = false;
+    unread.deps.store.getTagged = async (key) => {
+      if (failReads && key.startsWith("credentials/person-leases/"))
+        throw Object.assign(new Error("x"), { name: "TimeoutError" });
+      return read(key);
+    };
+    const replace = unread.deps.store.replaceText;
+    unread.deps.store.replaceText = async (key, body, etag) => {
+      if (body.includes('"versionId":"v2"')) failReads = true;
+      return replace(key, body, etag);
+    };
+    expect(await acquire(unread.deps, "codex")).toMatchObject({
+      none: "its lease couldn't record the version read",
+    });
+    failReads = false;
+    expect(leases(unread).map(([, object]) => JSON.parse(object.text).expiresAt)).toEqual([
+      2_060_000,
+    ]);
+    // Read back on a second try: deleted with what was read.
+    const second = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    versioned(second);
+    const readSecond = second.deps.store.getTagged.bind(second.deps.store);
+    let failOnce = false;
+    second.deps.store.getTagged = async (key) => {
+      if (failOnce && key.startsWith("credentials/person-leases/")) {
+        failOnce = false;
+        throw Object.assign(new Error("x"), { name: "TimeoutError" });
+      }
+      return readSecond(key);
+    };
+    const replaceSecond = second.deps.store.replaceText;
+    second.deps.store.replaceText = async (key, body, etag) => {
+      if (body.includes('"versionId":"v2"')) failOnce = true;
+      return replaceSecond(key, body, etag);
+    };
+    expect(await acquire(second.deps, "codex")).toMatchObject({
+      none: "its lease couldn't record the version read",
+    });
+    expect(leases(second)).toEqual([]);
+  });
+
+  it("reports a tombstone read after the slot as before, without recording its version", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    s.deps.secrets = {
+      ...s.deps.secrets,
+      readCurrent: async () => ({ value: PERSON_TOKEN_TOMBSTONE, versionId: "v2" }),
+    };
+    const writes: string[] = [];
+    const replace = s.deps.store.replaceText.bind(s.deps.store);
+    s.deps.store.replaceText = async (key, body, etag) => {
+      writes.push(body);
+      return replace(key, body, etag);
+    };
+    expect(await acquire(s.deps, "codex")).toMatchObject({ none: "none stored (removed)" });
+    expect(writes).toEqual([]);
   });
 
   it("keeps a stopped holder's ChatGPT refresh and gives the slot back when storing it throws", async () => {
@@ -748,6 +869,240 @@ describe("a person's credential per personal provider", () => {
     s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r2"' });
     await releasePersonLease(s.deps, event, REVIEWED);
     expect(s.problems).toHaveLength(1);
+  });
+
+  it("hands a reclaimed lease over again when the retry fails before storing, and reclaims it briefly", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    s.deps.leaseTtlMs = 600_000;
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const left = personRefreshKey(RUN, 0, "codex");
+    const leaseKey = personLeaseKey(USER, lease.slot, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("no answer");
+    s.deps.secrets = real;
+    s.objects.delete(personCooldownObject(USER, "codex"));
+    // The retry reclaims it, for a minute rather than a whole lease, then fails.
+    const reclaims: string[] = [];
+    const replace = s.deps.store.replaceText.bind(s.deps.store);
+    s.deps.store.replaceText = async (key, body, etag) => {
+      if (key === leaseKey) reclaims.push(body);
+      return replace(key, body, etag);
+    };
+    const remove = s.deps.store.delete!.bind(s.deps.store);
+    s.deps.store.delete = async (key) => {
+      if (key.startsWith("credentials/handoffs/"))
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return remove(key);
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("throttled");
+    expect(JSON.parse(reclaims[0]!)).toMatchObject({ expiresAt: 2_000_000 + 60_000 });
+    expect(JSON.parse(reclaims[0]!)).not.toHaveProperty("handedOver");
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
+      holder: lease.holder,
+      expiresAt: 2_000_000,
+      handedOver: true,
+    });
+    // Once the limit's cooldown (recorded again by the retry) is over: taken over at once, and
+    // the refresh stored.
+    s.deps.store.delete = remove;
+    s.objects.delete(personCooldownObject(USER, "codex"));
+    expect(await acquire(s.deps, "codex", 1)).toMatchObject({ slot: lease.slot });
+    expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+  });
+
+  it("hands a lease over when a release fails while it's still ours, reclaimed or not", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const leaseKey = personLeaseKey(USER, lease.slot, "codex");
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    const remove = s.deps.store.delete!.bind(s.deps.store);
+    s.deps.store.delete = async (key) => {
+      if (key.startsWith("credentials/handoffs/"))
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return remove(key);
+    };
+    // Never handed over: handed over now.
+    await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow("throttled");
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
+      expiresAt: 2_000_000,
+      handedOver: true,
+    });
+    // A reclaim that landed but whose answer was lost: handed over again.
+    const replace = s.deps.store.replaceText.bind(s.deps.store);
+    s.deps.store.replaceText = async (key, body, etag) => {
+      const done = await replace(key, body, etag);
+      if (key === leaseKey && !body.includes("handedOver"))
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      return done;
+    };
+    await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow();
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
+      expiresAt: 2_000_000,
+      handedOver: true,
+    });
+  });
+
+  it("hands a reclaimed lease over even when reading it back after the reclaim throws", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const leaseKey = personLeaseKey(USER, lease.slot, "codex");
+    s.objects.set(personRefreshKey(RUN, 0, "codex"), { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("no answer");
+    s.deps.secrets = real;
+    // The reclaim lands but loses its answer, and the read after it fails too.
+    const replace = s.deps.store.replaceText.bind(s.deps.store);
+    let failNextRead = false;
+    s.deps.store.replaceText = async (key, body, etag) => {
+      const done = await replace(key, body, etag);
+      if (key === leaseKey && !body.includes("handedOver")) {
+        failNextRead = true;
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      }
+      return done;
+    };
+    const read = s.deps.store.getTagged.bind(s.deps.store);
+    s.deps.store.getTagged = async (key) => {
+      if (key === leaseKey && failNextRead) {
+        failNextRead = false;
+        throw Object.assign(new Error("read failed"), { name: "TimeoutError" });
+      }
+      return read(key);
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("read failed");
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
+      holder: lease.holder,
+      expiresAt: 2_000_000,
+      handedOver: true,
+    });
+  });
+
+  it("records a limit's cooldown before a release can fail and hand its lease over", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const lease = await acquire(s.deps, "grok");
+    if ("none" in lease) throw new Error("no lease");
+    const remove = s.deps.store.delete!.bind(s.deps.store);
+    s.deps.store.delete = async (key) => {
+      if (key.startsWith("credentials/handoffs/"))
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return remove(key);
+    };
+    await expect(
+      releasePersonLease(
+        s.deps,
+        {
+          action: "release-person",
+          userId: USER,
+          providerId: "grok",
+          runId: RUN,
+          index: 0,
+          lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+        },
+        LIMITED,
+      ),
+    ).rejects.toThrow("throttled");
+    expect(JSON.parse(s.objects.get(personLeaseKey(USER, lease.slot, "grok"))!.text)).toMatchObject(
+      { handedOver: true },
+    );
+    // The handed-over slot isn't taken by a batch that would hit the same limit.
+    expect(s.objects.has(personCooldownObject(USER, "grok"))).toBe(true);
+    expect(await acquire(s.deps, "grok", 1)).toMatchObject({ limited: true });
+  });
+
+  it("hands over any method's lease when a release fails, and records a lost lease's version", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const audits: string[] = [];
+    s.deps.audit = (event) => audits.push(event);
+    const lease = await acquire(s.deps, "grok");
+    if ("none" in lease) throw new Error("no lease");
+    const leaseKey = personLeaseKey(USER, lease.slot, "grok");
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "grok",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    const remove = s.deps.store.delete!.bind(s.deps.store);
+    s.deps.store.delete = async (key) => {
+      if (key.startsWith("credentials/handoffs/"))
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return remove(key);
+    };
+    await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow("throttled");
+    // An API key's slot isn't held until the lease runs out either.
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
+      expiresAt: 2_000_000,
+      handedOver: true,
+    });
+    s.deps.store.delete = remove;
+    // Taken over (the slot it took is the only one that could be), then the release retried.
+    s.objects.set(personLeaseKey(USER, 1, "grok"), {
+      text: JSON.stringify({
+        holder: "holder-other-0000000",
+        runId: RUN,
+        index: 7,
+        executionArn: EXEC,
+        versionId: "v1",
+        takenAt: 0,
+        expiresAt: 3_000_000,
+      }),
+      etag: '"o"',
+    });
+    expect(await acquire(s.deps, "grok", 1)).toMatchObject({ slot: lease.slot });
+    await releasePersonLease(s.deps, event, REVIEWED);
+    // No refresh to speak of: said neutrally.
+    expect(audits).toContain("personal credential lease taken over after it was handed over");
+    expect(audits).not.toContain("refreshed credential left for the take-over");
+    // The attempt still records the version it was handed.
+    expect(parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(0, 0))?.text)).toMatchObject({
+      credential: { kind: "person", userId: USER, providerId: "grok", versionId: "v1" },
+    });
   });
 
   it("finishes a reviewed batch whose refresh can't be stored, and leaves the refresh to the next taker", async () => {

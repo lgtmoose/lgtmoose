@@ -76,6 +76,13 @@ export function secretsManagerCredentials(client: SecretsManagerClient): Credent
       if (SecretString === undefined) throw new Error(`Secret ${secretId} has no string value.`);
       return SecretString;
     },
+    async readCurrent(secretId) {
+      const { SecretString, VersionId } = await client.send(
+        new GetSecretValueCommand({ SecretId: secretId }),
+      );
+      if (SecretString === undefined) throw new Error(`Secret ${secretId} has no string value.`);
+      return { value: SecretString, ...(VersionId === undefined ? {} : { versionId: VersionId }) };
+    },
     async write(secretId, value, requestToken) {
       const reply = await client.send(
         new PutSecretValueCommand({

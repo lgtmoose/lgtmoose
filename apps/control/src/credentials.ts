@@ -108,6 +108,8 @@ export interface CredentialSecrets {
   }>;
   /** The current value. Only read to check a refresh is for the same account. */
   read(secretId: string): Promise<string>;
+  /** The current value with its version, read together: what a person's batch is handed. */
+  readCurrent?(secretId: string): Promise<{ value: string; versionId?: string }>;
   /** Stores `value` as the new current version; `requestToken` makes a retry a no-op. */
   write(secretId: string, value: string, requestToken: string): Promise<string>;
 }
@@ -212,7 +214,10 @@ const leaseSchema = z
      * takers tried (`MAX_REFRESH_TRIES`).
      */
     refreshTries: z.number().int().min(1).optional(),
-    /** Marked expired by its own release, which couldn't store its refresh: left for a take-over. */
+    /**
+     * Marked expired by its own release, which failed or couldn't store its refresh: taken over
+     * at once, and a sign-in's refresh left to that take-over. Any method's.
+     */
     handedOver: z.boolean().optional(),
     /** The holder of a handed-over lease this one took over: its release leaves the refresh. */
     from: z.string().optional(),
@@ -436,6 +441,10 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
     runId,
     index,
     executionArn,
+    // As described now: the task reads the secret itself, later, so an operator's store in
+    // between leaves this older than what it got. Its refresh is then refused at release as
+    // stale (`storeRefresh`) and dropped, without a flag (`refreshSuperseded`): the sign-in
+    // stored since is the one in use.
     versionId: state.currentVersion,
     takenAt: now,
     expiresAt: now + deps.leaseTtlMs,
@@ -1214,7 +1223,8 @@ export async function acquirePersonLease(
     reach,
   );
   if (got === undefined) throw new CredentialBusyError(`person ${userId} on ${providerId}`, limit);
-  const { slot, etag, previous } = got;
+  const { slot, previous } = got;
+  let { etag } = got;
   // Past here the author has one stored, unless it's a removal's tombstone.
   const giveBack = async (reason: string, stored = true): Promise<PersonLeaseResult> => {
     await deps.store.deleteIfMatch(personLeaseKey(userId, slot, providerId), etag);
@@ -1244,8 +1254,11 @@ export async function acquirePersonLease(
   }
 
   let value: string;
+  let readVersion: string | undefined;
   try {
-    value = (await deps.secrets.read(secretId)).trim();
+    if (deps.secrets.readCurrent === undefined) value = await deps.secrets.read(secretId);
+    else ({ value, versionId: readVersion } = await deps.secrets.readCurrent(secretId));
+    value = value.trim();
   } catch (error) {
     return giveBack(
       `its secret couldn't be read (${error instanceof Error ? error.name : "error"})`,
@@ -1293,6 +1306,39 @@ export async function acquirePersonLease(
       providerId,
       "their Claude token was stored nearly a year ago and expires soon",
     );
+  }
+  // Described before the slot was taken: a store since then changed what's handed over. The lease
+  // records the version read, or its release would refuse the batch's refresh as stale.
+  if (readVersion !== undefined && readVersion !== lease.versionId) {
+    const leaseKey = personLeaseKey(userId, slot, providerId);
+    lease.versionId = readVersion;
+    let rewritten: string | undefined;
+    try {
+      rewritten = await deps.store.replaceText(leaseKey, JSON.stringify(lease), etag);
+    } catch {
+      // It may have landed: given back by what's read back, as `refreshOnTakeOver` does.
+      // Read back up to three times before it's left alone.
+      let now: { object: Awaited<ReturnType<typeof deps.store.getTagged>> } | undefined;
+      for (let attempt = 0; attempt < 3 && now === undefined; attempt += 1) {
+        now = await deps.store.getTagged(leaseKey).then(
+          (object) => ({ object }),
+          () => undefined,
+        );
+      }
+      if (now === undefined) {
+        // Unread: left alone, as a take-over leaves a slot it can't read back. Another acquire of
+        // this batch may hold it; if it's this lease, it's held until it runs out.
+        deps.audit("lease not read back after recording its version failed: left to expire", {
+          ...fields,
+          slot,
+        });
+      } else if (now.object !== undefined && parseLease(now.object.text)?.holder === lease.holder) {
+        await deps.store.deleteIfMatch(leaseKey, now.object.etag).catch(() => undefined);
+      }
+      return notUsed("its lease couldn't record the version read", { stored: true });
+    }
+    if (rewritten === undefined) return giveBack("its lease couldn't record the version read");
+    etag = rewritten;
   }
   let sealed: { body: string; key?: string };
   try {
@@ -1345,6 +1391,9 @@ export async function sealWithFreshKey(
   return { body: sealHandoff(payload, key, batch), key };
 }
 
+/** How long a retried release holds the lease it reclaimed: past the broker Lambda's 30s. */
+const RECLAIM_MS = 60_000;
+
 /**
  * Gives a person's slot back after its batch's task, whatever the task did. The handoff object
  * is deleted if the task left it (it deletes it as soon as it reads it). A ChatGPT sign-in's
@@ -1373,208 +1422,231 @@ export async function releasePersonLease(
     lease_.holder === lease.holder &&
     lease_.runId === runId &&
     lease_.index === index;
-  // A retry after this release handed its lease over: reclaimed first, with a conditional write,
-  // so a take-over racing it fails its own write. Not reclaimed: lost, and left to the take-over.
-  if (current !== undefined && isOurs(held) && held.handedOver === true) {
-    const reclaimed: Lease = { ...held, expiresAt: deps.now() + deps.leaseTtlMs };
-    delete reclaimed.handedOver;
-    const etag = await deps.store
-      .replaceText(key, JSON.stringify(reclaimed), current.etag)
-      .catch(() => undefined);
-    if (etag !== undefined) {
-      current = { text: JSON.stringify(reclaimed), etag };
-      held = reclaimed;
-    } else {
-      current = await deps.store.getTagged(key);
-      held = current === undefined ? undefined : parseLease(current.text);
-      // Still handed over (the write threw and nobody took it): retried later.
-      if (isOurs(held) && held.handedOver === true)
-        throw new Error("its handed-over lease couldn't be reclaimed");
+  // Failing while the lease is still ours and not handed over (reclaimed, whether or not that
+  // write answered, or never handed over): handed over now, so the slot is taken over at once
+  // (and a sign-in's refresh stored) rather than held. The batch's task is done either way.
+  const release = async () => {
+    // Judged first as if something followed, for its reason; then by what does.
+    const judged =
+      failed === true
+        ? { fallback: true, outcome: "fell_back" as const, reason: "attempt failed" }
+        : attemptOutcome(output, true);
+    const result =
+      judged.fallback && !followsAttempt(follow, judged.reason)
+        ? { fallback: false, outcome: "failed" as const, reason: judged.reason }
+        : judged;
+    if (failed !== true && authFailed(output)) {
+      personal.problem(userId, providerId, "a review run on their credential was refused for auth");
     }
-  }
-  const ours = isOurs(held);
-  const blind = blindOf(deps);
-  // Gone already when the task read it; deleted here whatever happened.
-  await blind.delete(handoffKey(runId, index, providerId));
-  const versionId = ours ? held?.versionId : undefined;
-  // Judged first as if something followed, for its reason; then by what does.
-  const judged =
-    failed === true
-      ? { fallback: true, outcome: "fell_back" as const, reason: "attempt failed" }
-      : attemptOutcome(output, true);
-  const result =
-    judged.fallback && !followsAttempt(follow, judged.reason)
-      ? { fallback: false, outcome: "failed" as const, reason: judged.reason }
-      : judged;
-  if (failed !== true && authFailed(output)) {
-    personal.problem(userId, providerId, "a review run on their credential was refused for auth");
-  }
-  // A limit or a refusal: the credential sits out now, so the run's later batches skip it.
-  // Whatever follows: the credential is limited for the run's later batches all the same. Before
-  // the refresh is stored, so a store that throws still leaves it cooling down.
-  const coolMs =
-    judged.fallback && isCooldownReason(judged.reason)
-      ? DEFAULT_COOLDOWN_MS[judged.reason]
-      : undefined;
-  if (coolMs !== undefined) {
-    try {
-      const until = await extendCooldown(
-        deps,
-        personCooldownObject(userId, providerId),
-        deps.now() + coolMs,
-        result.reason,
-      );
-      deps.audit("personal credential cooling down", {
-        credential: "person",
-        userId,
-        providerId,
-        reason: result.reason,
-        until: new Date(until).toISOString(),
-      });
-    } catch (error) {
-      deps.audit("personal credential cooldown not stored", {
-        credential: "person",
-        userId,
-        providerId,
-        error: error instanceof Error ? error.name : "error",
-      });
-    }
-  }
-  let stored: string | undefined;
-  // Its refresh couldn't be stored, but the batch is done: left for a take-over.
-  let handOver = false;
-  const expireLease = async (): Promise<void> => {
-    if (held === undefined || current === undefined) return;
-    await deps.store
-      .replaceText(
-        key,
-        JSON.stringify({ ...held, expiresAt: deps.now(), handedOver: true }),
-        current.etag,
-      )
-      .catch(() => undefined);
-  };
-  if (ours && held?.auth === "chatgpt-login") {
-    try {
-      const { secretId } = await describePersonSecret(deps, userId, providerId);
-      stored = await storeRefresh(
-        deps,
-        providerId,
-        { secretId },
-        held,
-        (reason) => personal.problem(userId, providerId, reason),
-        userId,
-      );
-    } catch (error) {
-      // Whoever takes the slot over stores it (`refreshOnTakeOver`). Flagged for this person at
-      // once, so they know to sign in again if it's lost (the refresh token they have may be
-      // spent).
-      personal.problem(
-        userId,
-        providerId,
-        "their refreshed ChatGPT sign-in couldn't be stored: if reviews then fail, they sign in again",
-      );
-      deps.audit("refreshed credential not stored", {
-        userId,
-        providerId,
-        runId,
-        index,
-        outcome: result.outcome,
-        reason: result.reason,
-        error: error instanceof Error ? error.name : "error",
-      });
-      // A batch that falls back goes on either way: thrown, so the release step's retries can
-      // still store it. One that reviewed or failed here is done: a throw would be read as an
-      // unknown outcome, and the batch reviewed again. The lease is kept but marked expired, so
-      // the next batch on this credential takes it over and stores the refresh first. A batch
-      // that falls back marks it expired too, so if every retry fails it's still taken over.
-      handOver = true;
-      if (result.fallback) {
-        await expireLease();
-        throw error;
+    // A limit or a refusal: the credential sits out now, so the run's later batches skip it.
+    // Whatever follows: the credential is limited for the run's later batches all the same. First,
+    // before anything that can throw: a lease handed over on a failure (below) always has its
+    // cooldown on record, so its take-over never uses a just-limited credential.
+    const coolMs =
+      judged.fallback && isCooldownReason(judged.reason)
+        ? DEFAULT_COOLDOWN_MS[judged.reason]
+        : undefined;
+    if (coolMs !== undefined) {
+      try {
+        const until = await extendCooldown(
+          deps,
+          personCooldownObject(userId, providerId),
+          deps.now() + coolMs,
+          result.reason,
+        );
+        deps.audit("personal credential cooling down", {
+          credential: "person",
+          userId,
+          providerId,
+          reason: result.reason,
+          until: new Date(until).toISOString(),
+        });
+      } catch (error) {
+        deps.audit("personal credential cooldown not stored", {
+          credential: "person",
+          userId,
+          providerId,
+          error: error instanceof Error ? error.name : "error",
+        });
       }
     }
-  } else if (!ours && held?.from === lease.holder) {
-    // This batch handed its lease over after a failed store, and the slot's holder took it
-    // over: that take-over stores the refresh (or drops and flags it). Left to it.
-    deps.audit("refreshed credential left for the take-over", {
+    // A retry after this release handed its lease over: reclaimed first, with a conditional write,
+    // so a take-over racing it fails its own write. Not reclaimed: lost, and left to the take-over.
+    if (current !== undefined && isOurs(held) && held.handedOver === true) {
+      // Only for as long as a release can run: a release killed before handing it over again
+      // frees the slot soon, not after a whole lease.
+      const reclaimed: Lease = { ...held, expiresAt: deps.now() + RECLAIM_MS };
+      delete reclaimed.handedOver;
+      const etag = await deps.store
+        .replaceText(key, JSON.stringify(reclaimed), current.etag)
+        .catch(() => undefined);
+      if (etag !== undefined) {
+        current = { text: JSON.stringify(reclaimed), etag };
+        held = reclaimed;
+      } else {
+        current = await deps.store.getTagged(key);
+        held = current === undefined ? undefined : parseLease(current.text);
+        // Still handed over (the write threw and nobody took it): retried later.
+        if (isOurs(held) && held.handedOver === true)
+          throw new Error("its handed-over lease couldn't be reclaimed");
+      }
+    }
+    const ours = isOurs(held);
+    const blind = blindOf(deps);
+    // Gone already when the task read it; deleted here whatever happened.
+    await blind.delete(handoffKey(runId, index, providerId));
+    // Not ours: the version the batch was handed, as its lease said.
+    const versionId = ours ? held?.versionId : lease.versionId;
+    let stored: string | undefined;
+    // Its refresh couldn't be stored, but the batch is done: left for a take-over.
+    let handOver = false;
+    const expireLease = async (): Promise<void> => {
+      if (held === undefined || current === undefined) return;
+      await deps.store
+        .replaceText(
+          key,
+          JSON.stringify({ ...held, expiresAt: deps.now(), handedOver: true }),
+          current.etag,
+        )
+        .catch(() => undefined);
+    };
+    if (ours && held?.auth === "chatgpt-login") {
+      try {
+        const { secretId } = await describePersonSecret(deps, userId, providerId);
+        stored = await storeRefresh(
+          deps,
+          providerId,
+          { secretId },
+          held,
+          (reason) => personal.problem(userId, providerId, reason),
+          userId,
+        );
+      } catch (error) {
+        // Whoever takes the slot over stores it (`refreshOnTakeOver`). Flagged for this person at
+        // once, so they know to sign in again if it's lost (the refresh token they have may be
+        // spent).
+        personal.problem(
+          userId,
+          providerId,
+          "their refreshed ChatGPT sign-in couldn't be stored: if reviews then fail, they sign in again",
+        );
+        deps.audit("refreshed credential not stored", {
+          userId,
+          providerId,
+          runId,
+          index,
+          outcome: result.outcome,
+          reason: result.reason,
+          error: error instanceof Error ? error.name : "error",
+        });
+        // A batch that falls back goes on either way: thrown, so the release step's retries can
+        // still store it. One that reviewed or failed here is done: a throw would be read as an
+        // unknown outcome, and the batch reviewed again. The lease is kept but marked expired, so
+        // the next batch on this credential takes it over and stores the refresh first. A batch
+        // that falls back marks it expired too, so if every retry fails it's still taken over.
+        handOver = true;
+        if (result.fallback) {
+          await expireLease();
+          throw error;
+        }
+      }
+    } else if (!ours && held?.from === lease.holder) {
+      // This batch handed its lease over, and the slot's holder took it over: a sign-in's
+      // refresh is that take-over's to store (or drop and flag). Left to it.
+      deps.audit(
+        held.auth === "chatgpt-login"
+          ? "refreshed credential left for the take-over"
+          : "personal credential lease taken over after it was handed over",
+        { credential: "person", userId, providerId, runId, index },
+      );
+    } else if (!ours) {
+      const dropped = await dropRefresh(
+        deps,
+        runId,
+        index,
+        providerId,
+        "the batch no longer holds its lease",
+        userId,
+      );
+      // Flagged as on a take-over that gives up: the refresh token they have may be spent. Not
+      // when it's what the secret holds (stored, only its object left), or the secret was stored
+      // again after this lease began.
+      const secretId = async () => (await describePersonSecret(deps, userId, providerId)).secretId;
+      if (
+        dropped !== undefined &&
+        !(await refreshSuperseded(deps, secretId, dropped, lease.versionId))
+      )
+        personal.problem(
+          userId,
+          providerId,
+          "a refreshed ChatGPT sign-in couldn't be stored and was dropped: sign in again if reviews fail",
+        );
+    }
+    if (handOver) {
+      await expireLease();
+    } else if (ours && current !== undefined) {
+      await deps.store.deleteIfMatch(key, current.etag);
+    }
+    deps.audit("personal credential lease given back", {
       credential: "person",
       userId,
       providerId,
       runId,
       index,
-    });
-  } else if (!ours) {
-    const dropped = await dropRefresh(
-      deps,
-      runId,
-      index,
-      providerId,
-      "the batch no longer holds its lease",
-      userId,
-    );
-    // Flagged as on a take-over that gives up: the refresh token they have may be spent. Not
-    // when it's what the secret holds (stored, only its object left), or the secret was stored
-    // again after this lease began.
-    const secretId = async () => (await describePersonSecret(deps, userId, providerId)).secretId;
-    if (
-      dropped !== undefined &&
-      !(await refreshSuperseded(deps, secretId, dropped, lease.versionId))
-    )
-      personal.problem(
-        userId,
-        providerId,
-        "a refreshed ChatGPT sign-in couldn't be stored and was dropped: sign in again if reviews fail",
-      );
-  }
-  if (handOver) {
-    await expireLease();
-  } else if (ours && current !== undefined) {
-    await deps.store.deleteIfMatch(key, current.etag);
-  }
-  deps.audit("personal credential lease given back", {
-    credential: "person",
-    userId,
-    providerId,
-    runId,
-    index,
-    slot: lease.slot,
-    held: ours,
-    ...(versionId === undefined ? {} : { versionId }),
-    ...(stored === undefined ? {} : { storedVersionId: stored }),
-    ...(handOver ? { refreshLeftForTakeOver: true } : {}),
-    outcome: result.outcome,
-    reason: result.reason,
-  });
-  // Recorded last: a release that fails before this records nothing, so a batch the chain then
-  // reviews isn't read as one the author's plan paid for (`paidByPerson`).
-  await recordAttempt(
-    (key, body) => blind.putText(key, body),
-    runId,
-    index,
-    {
-      position,
-      credential: {
-        kind: "person",
-        userId,
-        providerId,
-        ...(versionId === undefined ? {} : { versionId }),
-      },
+      slot: lease.slot,
+      held: ours,
+      ...(versionId === undefined ? {} : { versionId }),
+      ...(stored === undefined ? {} : { storedVersionId: stored }),
+      ...(handOver ? { refreshLeftForTakeOver: true } : {}),
       outcome: result.outcome,
       reason: result.reason,
-    },
-    new Date(deps.now()),
-    (event, fields) => deps.audit(event, fields),
-  );
-  // `limited`: it hit a rate or plan limit, so a batch told to wait for a slot does. A refusal
-  // for auth cools down too, but waiting won't fix a revoked key: the batch moves on.
-  return {
-    fallback: result.fallback,
-    reason: result.reason,
-    limited: coolMs !== undefined && isLimit(result.reason),
-    // It wanted a fallback and nothing followed: the attempt failed there (the batch ends with
-    // no output). Not a failure that has no fallback, which is done, as on AWS (`BatchDone`).
-    ...(judged.fallback && !result.fallback ? { failed: true as const } : {}),
+    });
+    // Recorded last: a release that fails before this records nothing, so a batch the chain then
+    // reviews isn't read as one the author's plan paid for (`paidByPerson`).
+    await recordAttempt(
+      (key, body) => blind.putText(key, body),
+      runId,
+      index,
+      {
+        position,
+        credential: {
+          kind: "person",
+          userId,
+          providerId,
+          ...(versionId === undefined ? {} : { versionId }),
+        },
+        outcome: result.outcome,
+        reason: result.reason,
+      },
+      new Date(deps.now()),
+      (event, fields) => deps.audit(event, fields),
+    );
+    // `limited`: it hit a rate or plan limit, so a batch told to wait for a slot does. A refusal
+    // for auth cools down too, but waiting won't fix a revoked key: the batch moves on.
+    return {
+      fallback: result.fallback,
+      reason: result.reason,
+      limited: coolMs !== undefined && isLimit(result.reason),
+      // It wanted a fallback and nothing followed: the attempt failed there (the batch ends with
+      // no output). Not a failure that has no fallback, which is done, as on AWS (`BatchDone`).
+      ...(judged.fallback && !result.fallback ? { failed: true as const } : {}),
+    };
   };
+  try {
+    return await release();
+  } catch (error) {
+    const now = await deps.store.getTagged(key).catch(() => undefined);
+    const lease_ = now === undefined ? undefined : parseLease(now.text);
+    if (now !== undefined && isOurs(lease_) && lease_.handedOver !== true)
+      await deps.store
+        .replaceText(
+          key,
+          JSON.stringify({ ...lease_, expiresAt: deps.now(), handedOver: true }),
+          now.etag,
+        )
+        .catch(() => undefined);
+    throw error;
+  }
 }
 
 /**

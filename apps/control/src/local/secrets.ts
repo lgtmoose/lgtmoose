@@ -127,6 +127,11 @@ export function fileCredentialSecrets(
       if (value === undefined) throw new Error(`No secret ${secretId} in the secrets directory.`);
       return value;
     },
+    async readCurrent(secretId) {
+      const value = await readSecretFile(dirFor(secretId), secretId);
+      if (value === undefined) throw new Error(`No secret ${secretId} in the secrets directory.`);
+      return { value, versionId: version(value.trim()) };
+    },
     async write(secretId, value) {
       const file = secretFile(dirFor(secretId), secretId);
       const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
