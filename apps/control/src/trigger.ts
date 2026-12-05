@@ -58,6 +58,9 @@ export function reviewGate(
   /** Succeeded automatic reviews since the last `resume` or requested review. */
   automaticReviews = 0,
 ): GateDecision {
+  // A review someone asked for runs, also one a credentials wait whose label came off carried:
+  // as it would on a paused PR.
+  if (job.requested === "review" || job.requested === "full_review") return { review: true };
   // A credentials wait whose label came off: while the trigger is still a label that stays on,
   // it only says so, never reviews, even if the label is back (that's a label run of its own,
   // gated as any). Once the repo's trigger has changed (`auto`, `command`, `label_once`), it's
@@ -79,7 +82,6 @@ export function reviewGate(
     };
     return reviewGate(settings, push, pr, reviewedBefore, automaticReviews);
   }
-  if (job.requested === "review" || job.requested === "full_review") return { review: true };
   const labelled = pr.labels.some((name) => same(name, settings.label));
   // Re-queued for a run the access gate turned away once the author stored a credential: that
   // run passed this gate already, so the review goes on. Under `trigger: label`, only while the
@@ -179,8 +181,8 @@ export function waitingCheckRun(
   // A required check mustn't pass on code nobody reviewed: action_required keeps the PR from
   // merging until it is. An optional one is neutral.
   const conclusion = gate.check_run === "required" ? "action_required" : "neutral";
+  const resume = slug === undefined ? "The App's `resume` command" : `\`@${slug} resume\``;
   if (prPaused) {
-    const resume = slug === undefined ? "The App's `resume` command" : `\`@${slug} resume\``;
     return {
       conclusion,
       title: "Automatic reviews are paused",
@@ -196,7 +198,7 @@ export function waitingCheckRun(
     : "This pull request hasn't been reviewed yet.";
   const paused =
     settings.auto_pause_after !== undefined && automaticReviews >= settings.auto_pause_after
-      ? ` Automatic reviews are paused after ${automaticReviews}. Comment ${command}, or \`resume\`, to continue.`
+      ? ` Automatic reviews are paused after ${automaticReviews}. Comment ${command} to review it now. ${resume} restarts automatic reviews from the next push.`
       : "";
   return {
     conclusion,

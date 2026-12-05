@@ -1147,6 +1147,9 @@ async function triggered(
     delete labelRun.carriedLabels;
     delete labelRun.botActor;
     delete labelRun.requested;
+    // A real label run, gated as one: not the credentials wait it was carried by.
+    delete labelRun.labelGone;
+    delete labelRun.pausedPr;
     const asLabel = reviewGate(config.review, labelRun, labels, reviewedBefore, automaticReviews);
     if (asLabel.review) {
       job = labelRun;
@@ -1208,7 +1211,7 @@ async function triggered(
   const answers = conversation || queued.answersConversation === true;
   const waitMode = answers ? "conversation" : "skip";
   // Turned away by its gate, not superseded (NIC-1221): waiting for CI, waiting for a trigger
-  // (also `resume` on a paused PR, which its check run says), or an event that isn't one.
+  // (also a `review` command on a paused PR, which its check run says), or an event that isn't one.
   if (!answers) {
     let reason: TurnedAwayReason = "not_a_trigger";
     if (gate.review) reason = "checks";

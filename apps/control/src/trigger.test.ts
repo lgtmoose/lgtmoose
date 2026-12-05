@@ -112,6 +112,14 @@ describe("reviewGate", () => {
       waiting: true,
       paused: true,
     });
+    // A review command it carried runs, as it would on a paused PR, whatever the trigger.
+    for (const requested of ["review", "full_review"] as const) {
+      for (const review of [{ trigger: "label" }, { trigger: "auto" }, { trigger: "command" }]) {
+        expect(
+          reviewGate(settings(review), { ...gone, pausedPr: true as const, requested }, none, true),
+        ).toEqual({ review: true });
+      }
+    }
   });
 
   it("gates a run for replies or explain as a push: the judge didn't ask for a code review", () => {
@@ -270,7 +278,9 @@ describe("waitingCheckRun", () => {
       1,
     );
     expect(check?.summary).toContain("Comment the App's `review` command.");
-    expect(check?.summary).toContain("or `resume`, to continue");
+    expect(check?.summary).toContain(
+      "Comment the App's `review` command to review it now. The App's `resume` command restarts automatic reviews from the next push.",
+    );
     expect(check?.summary).not.toContain("@lgtmoose");
   });
 
@@ -300,8 +310,11 @@ describe("waitingCheckRun", () => {
       2,
     )?.summary;
     expect(summary).toContain("paused after 2");
-    expect(summary).toContain("`@moose review`");
-    expect(summary).toContain("`resume`");
+    // `resume` reviews nothing: it only clears the pause, for the next push.
+    expect(summary).toContain(
+      "Comment `@moose review` to review it now. `@moose resume` restarts automatic reviews from the next push.",
+    );
+    expect(summary).not.toContain("to continue");
   });
 
   it("says when commits since the last review wait", () => {

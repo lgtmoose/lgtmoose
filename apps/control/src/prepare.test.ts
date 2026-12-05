@@ -615,6 +615,47 @@ describe("the access gate in the prepare step", () => {
     expect(carried.turnedAwayJobs).toEqual([{ kind: "pr_labeled", actor: "lead" }]);
   });
 
+  it("gates a label a credentials wait carried as a label run, and runs a command it carried", async () => {
+    // Paused after the dispatcher started it unmarked, trigger auto: the carried label is a
+    // label run of its own, which labels don't start here. Nothing reviews.
+    const carried = harness({
+      pr: { labels: ["lgtmoose:review"] },
+      repoConfig: "review:\n  trigger: auto\n",
+      paused: true,
+    });
+    await prepare(
+      carried.withSpend(),
+      job({
+        kind: "pr_labeled",
+        actor: "dev",
+        labelGone: true,
+        carriedLabels: [{ label: "lgtmoose:review", actor: "lead" }],
+      }),
+      EXECUTION,
+      settings(),
+    );
+    expect(carried.turnedAway).toEqual(["trigger"]);
+    expect(carried.turnedAwayJobs).toEqual([]);
+    expect(carried.checkRuns[0]?.title).toBe("Automatic reviews are paused");
+    // A `review` command it carried runs, as on a paused PR (turned away here only for the
+    // author's credentials).
+    const asked = harness({
+      pr: { labels: [] },
+      repoConfig: "review:\n  trigger: label\n",
+      paused: true,
+    });
+    await prepare(
+      asked.withSpend(),
+      job({ kind: "pr_labeled", actor: "lead", labelGone: true, requested: "review" }),
+      EXECUTION,
+      settings(),
+    );
+    expect(asked.turnedAway).toEqual(["credentials_required"]);
+    expect(asked.turnedAwayJobs).toEqual([
+      { kind: "pr_updated", requested: "review", actor: "lead" },
+    ]);
+  });
+
   it("keeps a turned-away run's job, so the review queued once they store one is the same", async () => {
     const full = harness();
     await prepare(
