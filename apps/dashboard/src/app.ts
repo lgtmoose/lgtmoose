@@ -1291,7 +1291,16 @@ function credentialForm(
         // render ran meanwhile (a navigation away and back), and the page is the same.
         if (sameView(sent, { renders, hash: window.location.hash })) {
           main().prepend(
-            el("p", { role: "status" }, tokenChangeMessage(action, body, provider.harness)),
+            el(
+              "p",
+              { role: "status" },
+              tokenChangeMessage(action, body, {
+                harness: provider.harness,
+                auth:
+                  action === "store" && typeof payload.auth === "string" ? payload.auth : own?.auth,
+                removeCommand: provider.removeCommand,
+              }),
+            ),
           );
         }
         return undefined;
@@ -1384,7 +1393,11 @@ function credentialForm(
     section.append(el("div", {}, remove));
   }
   remove.addEventListener("click", () => {
-    const what = { name: `your ${provider.providerId} credential`, harness: provider.harness };
+    const what = {
+      name: `your ${provider.providerId} credential`,
+      harness: provider.harness,
+      ...(own?.auth === undefined ? {} : { auth: own.auth }),
+    };
     if (!window.confirm(removeConfirmText(data.recoveryDays, what))) return;
     void send("remove", removePath, {}, [remove]);
   });

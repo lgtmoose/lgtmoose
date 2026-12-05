@@ -260,10 +260,14 @@ export function authLabel(auth: string): string {
 export function tokenChangeMessage(
   action: "store" | "remove",
   reply: Record<string, unknown>,
-  /** The provider's harness, for where to revoke a removed one; a Claude token's by default. */
-  harness?: string,
+  /**
+   * The provider: its harness and auth, for where to revoke a removed one (a Claude token's by
+   * default), and its remove command, with its `--id`.
+   */
+  provider: { harness?: string; auth?: string | undefined; removeCommand?: string } = {},
 ): string {
-  const revoke = revokeAdvice(harness);
+  const revoke = revokeAdvice(provider.harness, provider.auth);
+  const cliRemove = provider.removeCommand ?? CLI_REMOVE;
   if (action === "store") {
     // The same token stored again keeps when it was first stored: said as that.
     const first = reply.firstStoredKept === true ? "first stored " : "";
@@ -285,7 +289,7 @@ export function tokenChangeMessage(
   // The token was overwritten, so LGTMoose no longer uses it. Its secret, earlier versions and
   // all, is only deleted after the recovery window, or not yet scheduled for deletion at all.
   if (reply.scheduled === false) {
-    return `LGTMoose no longer uses your token, but its secret couldn't be scheduled for deletion. Remove it again with ${CLI_REMOVE} to schedule it. ${revoke}`;
+    return `LGTMoose no longer uses your token, but its secret couldn't be scheduled for deletion. Remove it again with ${cliRemove} to schedule it. ${revoke}`;
   }
   return typeof reply.recoverableUntil === "string"
     ? `LGTMoose no longer uses your token. Its secret, with every version, is deleted on ${when(reply.recoverableUntil)}. ${keptAfterRestore("before then")} ${revoke}`
@@ -303,7 +307,10 @@ function keptAfterRestore(within: string): string {
 /** Removing a token from LGTMoose doesn't revoke it: only Anthropic can. */
 export const REVOKE_ADVICE =
   "If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.";
-/** How to remove one from the command line (also schedules a secret a removal left). */
+/**
+ * How to remove the legacy Claude token from the command line (also schedules a secret a removal
+ * left). A provider's own has its `--id` (`removeCommand`).
+ */
 const CLI_REMOVE = "pnpm lgtmoose auth remove --mine";
 
 /**
@@ -326,8 +333,11 @@ export function refillAfter(status: number): boolean {
   return status === 400;
 }
 
-/** Where to revoke a credential LGTMoose no longer uses, by the provider's harness. */
-export function revokeAdvice(harness: string | undefined): string {
+/** Where to revoke a credential LGTMoose no longer uses, by the provider's harness and auth. */
+export function revokeAdvice(harness: string | undefined, auth?: string): string {
+  if (auth === "api-key" && (harness === undefined || harness === "claude-code")) {
+    return "If the API key may have leaked, revoke it with Anthropic too, in the Anthropic Console.";
+  }
   switch (harness) {
     case "codex":
       return "If it may have leaked, revoke it with OpenAI too.";
@@ -344,10 +354,10 @@ export function revokeAdvice(harness: string | undefined): string {
  */
 export function removeConfirmText(
   recoveryDays: number | undefined,
-  what?: { name: string; harness: string },
+  what?: { name: string; harness: string; auth?: string },
 ): string {
   const name = what === undefined ? "your Claude token" : what.name;
-  const revoke = revokeAdvice(what?.harness);
+  const revoke = revokeAdvice(what?.harness, what?.auth);
   return recoveryDays === undefined
     ? `Remove ${name}? LGTMoose stops using it at once. ${revoke}`
     : `Remove ${name}? LGTMoose stops using it at once. Its secret, with every version, is deleted after ${recoveryDays} days. ${keptAfterRestore(`within those ${recoveryDays} days`)} ${revoke}`;
