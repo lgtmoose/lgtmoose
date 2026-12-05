@@ -228,6 +228,7 @@ async function postConversation(
                 }),
             }),
         replies,
+        runId,
         log: (message, fields) => deps.log(message, fields),
       });
       deps.log("replies written", { runId, closed: replyWrites.closed, replied: written });
@@ -492,8 +493,22 @@ async function settleRunReplies(
   if (saved !== undefined) {
     return { writes: replyWritesSchema.parse(JSON.parse(saved)), saved: true, fixes: [], close };
   }
+  // Only the replies this run still holds (NIC-1210): one another run took since (this run was
+  // stopped while its post ran, or its claim lapsed) is that run's to act on. Its verdict is
+  // dropped whole here, so no finding is closed, thread resolved or learning proposed for it.
+  const held = await deps.replies.stillHeld?.(
+    runId,
+    judged.map((job) => job.commentId),
+  );
+  const ours = held === undefined ? judged : judged.filter((job) => held.has(job.commentId));
+  if (ours.length < judged.length) {
+    deps.log("judged replies dropped: another run took them", {
+      runId,
+      count: judged.length - ours.length,
+    });
+  }
   const answered = findings.disputesAnswered.bind(findings);
-  const settled = await settleReplies(judged, {
+  const settled = await settleReplies(ours, {
     judgement: (index) => readJudgement(deps.store, runId, index),
     findings: await findings.trackedFindings(context.pullRequestId),
     threadId: context.threadId,
@@ -1843,6 +1858,27 @@ export async function post(
   runId: string,
   options: PostOptions = {},
 ): Promise<PostOutput> {
+  const output = await postRun(deps, runId, options);
+  // Ended, after every write: what this run took and left unanswered is free for the next run
+  // (NIC-1210). Until now a retry of this step could still answer it. Best effort: left held,
+  // the claim lapses (`CLAIM_LAPSES_AFTER_MS`).
+  try {
+    await deps.replies?.release?.({ runId });
+  } catch (error) {
+    deps.log("claimed replies not released", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return output;
+}
+
+/** `post`, up to freeing what the run took. */
+async function postRun(
+  deps: ControlDeps,
+  runId: string,
+  options: PostOptions,
+): Promise<PostOutput> {
   const running = options.running ?? (async () => true);
   const attempt = options.attempt ?? { id: randomUUID(), taskArn: undefined };
   const taskStatus = options.taskStatus ?? (async () => TASK_MISSING);
@@ -2995,6 +3031,7 @@ export async function post(
                   }),
               }),
           replies,
+          runId,
           log: (message, fields) => deps.log(message, fields),
         });
         deps.log("replies written", { runId, closed: replyWrites.closed, replied });
