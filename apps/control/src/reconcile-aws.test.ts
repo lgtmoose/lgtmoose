@@ -141,6 +141,14 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     await runs.turnAwayRun(nine.runId, "credentials_required");
     const push = await start(9, Y, "arn:gate-9b", "2026-11-14T11:00:00Z");
     await runs.turnAwayRun(push.runId, "trigger");
+    // PR 10: label_once, then a push its trigger turned away, then a run for replies the gate
+    // turned away on that head: still waiting, carried to the newest run's head.
+    const ten = await start(10, X, "arn:gate-10a", "2026-11-14T10:00:00Z");
+    await runs.turnAwayRun(ten.runId, "credentials_required");
+    const tenPush = await start(10, Y, "arn:gate-10b", "2026-11-14T11:00:00Z");
+    await runs.turnAwayRun(tenPush.runId, "trigger");
+    const tenReply = await start(10, Y, "arn:gate-10c", "2026-11-14T12:00:00Z");
+    await runs.turnAwayRun(tenReply.runId, "conversation_credentials");
     // PR 3: a bot's, skipped.
     const three = await start(3, X, "arn:gate-3", "2026-11-14T10:00:00Z");
     await runs.turnAwayRun(three.runId, "bot_or_fork");
@@ -168,8 +176,20 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     const seven = await start(7, X, "arn:gate-7", "2026-11-14T10:00:00Z");
     await runs.turnAwayRun(seven.runId, "credentials_required");
 
-    const waiting = await store.waitingOnCredentials?.("acme/gate", [1, 2, 3, 4, 5, 6, 8, 9]);
-    expect([...(waiting ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([1, 4, 5, 6, 8, 9]);
+    const waiting = await store.waitingOnCredentials?.("acme/gate", [1, 2, 3, 4, 5, 6, 8, 9, 10]);
+    expect([...(waiting ?? new Map()).keys()].sort((a, b) => a - b)).toEqual([
+      1, 4, 5, 6, 8, 9, 10,
+    ]);
+    expect(waiting?.get(10)).toMatchObject({
+      runId: ten.runId,
+      headSha: X,
+      carriedTo: Y,
+      waitsFor: "review",
+    });
+    // PR 6's newer run was superseded on another head: carried there too.
+    expect(waiting?.get(6)?.carriedTo).toBe(Y);
+    // PR 4's newer run is on the same head: nothing to carry.
+    expect(waiting?.get(4)?.carriedTo).toBeUndefined();
     expect(waiting?.get(9)).toMatchObject({
       runId: nine.runId,
       headSha: X,

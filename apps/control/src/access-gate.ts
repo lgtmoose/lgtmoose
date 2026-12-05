@@ -10,7 +10,7 @@ import {
 } from "@lgtmoose/config";
 import type { CheckConclusion } from "@lgtmoose/core";
 import type { BatchAttempt, PullRequest } from "@lgtmoose/pipeline";
-import { lookUpAuthor, type AuthorCredentialLookup } from "./author-credentials.js";
+import { lookUpAuthor, pullAuthorKind, type AuthorCredentialLookup } from "./author-credentials.js";
 import type { ControlDeps } from "./ports.js";
 import type { RunManifest } from "./prepare.js";
 
@@ -54,6 +54,22 @@ export const WAITING_ON_AUTHOR_TITLE = "Waiting on the author's credentials";
  */
 export const UNCHECKED_CREDENTIALS_NOTICE =
   "LGTMoose couldn't check which credentials the author has stored, so it tried each one. If they've added none, they can add one, then push or ask for a review.";
+
+/**
+ * Whether the access gate skips this PR as a bot's or a fork's (`access.bots: "skip"`), which
+ * needs no lookup: the prepare step decides it before the review's trigger, so a skipped PR gets
+ * no waiting or CI check run asking for a label or a command that would never review it.
+ */
+export function skipsBotOrFork(
+  chain: ChainConfig | undefined,
+  pr: Pick<PullRequest, "authorId" | "authorType" | "fromFork">,
+): boolean {
+  if (chain === undefined || legacyOnly(chain) || personalProviders(chain).length === 0) {
+    return false;
+  }
+  if (pullAuthorKind(pr).kind === "person") return false;
+  return chainFor(chain, { kind: "bot" }).kind === "skip";
+}
 
 /**
  * Whether the deployment uses only the deprecated `personalCredentials: { claude: true }`, not

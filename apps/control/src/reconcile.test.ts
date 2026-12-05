@@ -716,6 +716,26 @@ describe("PRs turned away for their author's credentials", () => {
     expect(await reconcile(moved.deps)).toMatchObject({ credentialsAdded: 0 });
   });
 
+  it("doesn't ask again every sweep for replies on a PR whose carried wait has nothing stored", async () => {
+    // label_once → a push its trigger turned away → a run for replies turned away on that head:
+    // the review still waits, carried to HEAD, and its replies wait with it.
+    for (let sweep = 0; sweep < 2; sweep += 1) {
+      const none = gated([], new Map([[7, waiting({ headSha: OLD, carriedTo: HEAD })]]));
+      none.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+      expect(await reconcile(none.deps)).toMatchObject({
+        pendingReplies: 0,
+        credentialsAdded: 0,
+        unreviewed: 1,
+      });
+      expect(none.sent).toEqual([]);
+    }
+    // Once they store one: the review, which answers them.
+    const stored = gated(["codex"], new Map([[7, waiting({ headSha: OLD, carriedTo: HEAD })]]));
+    stored.deps.store.pendingReply = async () => ({ id: "r-1", attempts: 0 });
+    expect(await reconcile(stored.deps)).toMatchObject({ credentialsAdded: 1, pendingReplies: 0 });
+    expect(stored.sent.map((sent) => sent.job.requested)).toEqual([undefined]);
+  });
+
   it("queues nothing while the author has none, or for another head", async () => {
     const none = gated([], new Map([[7, waiting()]]));
     expect(await reconcile(none.deps)).toMatchObject({ credentialsAdded: 0, unreviewed: 1 });

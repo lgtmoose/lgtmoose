@@ -1364,9 +1364,7 @@ export class ReviewWorkflow extends Construct {
     const leaseFailed = new Pass(this, `LeaseFailed${suffix}`, {
       result: Result.fromObject({ failed: true }),
       resultPath: "$.personLeaseFailed",
-    }).next(
-      new Choice(this, `LeaseFailed${suffix}?`).when(staying, waitChoice).otherwise(onward),
-    );
+    }).next(new Choice(this, `LeaseFailed${suffix}?`).when(staying, waitChoice).otherwise(onward));
     // The sandbox failed for good after the credential was handed over (its release recorded
     // why): as a fallback from it.
     attempt.addCatch(fellBack, { errors: [SANDBOX_FAILED], resultPath: "$.error" });

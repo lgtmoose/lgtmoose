@@ -1,4 +1,12 @@
-import { PERSON_EVENT_BUDGET, effectiveCaps, sharedProviders, tierPrices } from "@lgtmoose/config";
+import {
+  PERSON_EVENT_BUDGET,
+  effectiveCaps,
+  personalChainForRole,
+  personalProviders,
+  sharedProviders,
+  tierPrices,
+  type ChainConfig,
+} from "@lgtmoose/config";
 import type { Finding, Verdict } from "@lgtmoose/core";
 import {
   batchInputSchema,
@@ -165,11 +173,27 @@ function nextIndex(manifest: RunManifest): number {
   return Math.max(-1, ...used) + 1;
 }
 
+/**
+ * The verifier's batches' person: the run's (`authorOnly.person`), but under `whenLimited: "wait"`
+ * (`stayWhenLimited`) on the one credential the verifier waits on, the first of the author's
+ * stored providers in `roles.verifier`'s order, not the reviewer's.
+ */
+export function verifierPerson(
+  person: PersonBatch | undefined,
+  chain: ChainConfig | undefined,
+): PersonBatch | undefined {
+  if (person?.stayWhenLimited !== true || chain === undefined) return person;
+  const stored = personalProviders(chain).filter((p) => person.providers.includes(p.id));
+  const [first] = personalChainForRole(chain, stored, "verifier");
+  return first === undefined ? person : { ...person, providers: [first.id] };
+}
+
 function outputOf(
   verification: NonNullable<RunManifest["verification"]>,
   manifest: Pick<RunManifest, "authorOnly">,
+  chain: ChainConfig | undefined,
 ): VerifyOutput {
-  const person = manifest.authorOnly?.person;
+  const person = verifierPerson(manifest.authorOnly?.person, chain);
   const batches = verification.runs.map((run) =>
     person === undefined ? { index: run.index } : { index: run.index, person },
   );
@@ -202,7 +226,8 @@ export async function planVerification(
   const text = await deps.store.getText(keys.prepared);
   if (text === undefined) throw new Error(`Run ${runId} has no prepared review.`);
   const manifest = readManifest(text);
-  if (manifest.verification !== undefined) return outputOf(manifest.verification, manifest);
+  if (manifest.verification !== undefined)
+    return outputOf(manifest.verification, manifest, settings.chain);
   if (manifest.conversationOnly === true) return { run: false, batches: [] };
   // The verifier runs on the shared providers, or, for a run that waits on its author, on their
   // personal chain (`authorOnly.person`). A deployment with only personal providers has no
@@ -346,5 +371,5 @@ export async function planVerification(
     skipped: verification.skipped,
     ...(written.authorOnly?.person === undefined ? {} : { onTheAuthors: true }),
   });
-  return outputOf(verification, written);
+  return outputOf(verification, written, settings.chain);
 }

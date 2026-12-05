@@ -503,6 +503,24 @@ describe("the access gate in the prepare step", () => {
     expect([...auto.comments.values()][0]?.body).toContain("then push or comment");
   });
 
+  it("keeps the label run a push carried, as its trigger let it through", async () => {
+    // `on_push: manual` after a review: the push alone waits, but it carries the label someone
+    // added (NIC-1204), whose run's gate lets it through.
+    const carried = harness({
+      pr: { labels: ["lgtmoose:review"] },
+      lastReviewedSha: "c".repeat(40),
+      repoConfig: "review:\n  trigger: label\n  on_push: manual\n",
+    });
+    await prepare(
+      carried.withSpend(),
+      job({ actor: "dev", carriedLabels: [{ label: "lgtmoose:review", actor: "lead" }] }),
+      EXECUTION,
+      settings(),
+    );
+    expect(carried.turnedAway).toEqual(["credentials_required"]);
+    expect(carried.turnedAwayJobs).toEqual([{ kind: "pr_labeled", actor: "lead" }]);
+  });
+
   it("keeps a turned-away run's job, so the review queued once they store one is the same", async () => {
     const full = harness();
     await prepare(
@@ -572,6 +590,14 @@ describe("the access gate in the prepare step", () => {
       expect(h.clones.count).toBe(0);
       expect(h.spendCalls).toEqual([]);
       expect(h.lookups).toEqual([]);
+    }
+    // Where its trigger would wait (no review label yet): skipped before the trigger, so no
+    // check run asks for a label or a command that would never review it.
+    for (const pr of [{ authorType: "bot" as const }, { fromFork: true }]) {
+      const h = harness({ pr, repoConfig: "review:\n  trigger: label\n" });
+      await prepare(h.withSpend(), job(), EXECUTION, settings());
+      expect(h.turnedAway).toEqual(["bot_or_fork"]);
+      expect(h.checkRuns).toEqual([]);
     }
   });
 
@@ -826,23 +852,26 @@ describe("the access gate in the prepare step", () => {
     const ran = await prepare(first.deps, job(), EXECUTION, settings());
     const index = ran.batches[0]!.index;
     const objects = new Map<string, string>();
-    objects.set(runKeys(runId(9)).prepared, first.objects.get(runKeys(runId(1)).prepared)!);
+    // Its batches recorded their first shared attempt at 4: personal positions run below it.
+    const earlier = JSON.parse(first.objects.get(runKeys(runId(1)).prepared)!) as RunManifest;
+    objects.set(runKeys(runId(9)).prepared, JSON.stringify({ ...earlier, firstShared: 4 }));
     objects.set(
       runKeys(runId(9)).batchOutput(index),
       JSON.stringify({ version: 1, index, findings: [], transcriptKeys: [] }),
     );
+    // On its fourth personal provider: read only by that run's own `firstShared`.
     const attempt = {
-      position: 0,
+      position: 3,
       credential: { kind: "person" as const, userId: AUTHOR_ID, providerId: "claude" },
       outcome: "reviewed" as const,
       reason: "",
       at: new Date().toISOString(),
     };
-    objects.set(runKeys(runId(9)).batchAttempt(index, 0), JSON.stringify(attempt));
+    objects.set(runKeys(runId(9)).batchAttempt(index, 3), JSON.stringify(attempt));
     const later = harness({ stored: ["claude"], objects, unposted: [runId(9)] });
     await prepare(later.deps, job(), EXECUTION, settings());
     const manifest = JSON.parse(later.objects.get(runKeys(runId(1)).prepared) ?? "{}");
-    expect(manifest.resumedFrom).toEqual([{ runId: runId(9), index }]);
+    expect(manifest.resumedFrom).toEqual([{ runId: runId(9), index, firstShared: 4 }]);
     // The post step reads them, only for a PR with a notice.
     expect(await resumedAttempts(later.deps, runId(1), manifest)).toEqual([]);
     const withNotice = { ...manifest, credentialsNotice: { author: "dev" } };

@@ -196,14 +196,12 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         // A review queued again (`queued`) waits no more; a newer run for replies turned away,
         // set above, still does.
         if (!reviewWaitsOnCredentials(row)) continue;
-        // A newer run its trigger turned away (a push under `label_once`, say) leaves the PR
-        // waiting, on that run's head now.
+        // Every run after it decides nothing (`decidesCredentialsWait`): a push its trigger turned
+        // away (under `label_once`, say), a run for replies turned away, a superseded one. The
+        // PR still waits, on the newest one's head now.
         const newest = newestOf.get(row.number);
         const carried =
-          newest !== undefined &&
-          newest.runId !== row.runId &&
-          turnedAway(newest, "trigger") &&
-          newest.headSha !== row.headSha;
+          newest !== undefined && newest.runId !== row.runId && newest.headSha !== row.headSha;
         waiting.set(row.number, {
           ...rowOf(row, "review"),
           ...(carried ? { carriedTo: newest.headSha } : {}),

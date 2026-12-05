@@ -851,9 +851,9 @@ describe("personal providers (NIC-1230)", () => {
       Parameters: { action: "wait-check" },
       Next: "PersonalWaitCheckVerify?",
     });
-    expect(
-      nextOf(items["PersonalWaitCheckVerify?"], { personWaitCheck: { wait: false } }),
-    ).toBe("PersonalExhaustedVerify");
+    expect(nextOf(items["PersonalWaitCheckVerify?"], { personWaitCheck: { wait: false } })).toBe(
+      "PersonalExhaustedVerify",
+    );
     expect(nextOf(items["PersonalWaitCheckVerify?"], { personWaitCheck: { wait: true } })).toBe(
       "PersonalWaitVerify",
     );

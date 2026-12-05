@@ -46,6 +46,7 @@ import {
   credentialsNotice,
   credentialsNoticeKey,
   legacyOnly,
+  skipsBotOrFork,
 } from "./access-gate.js";
 import { EXPLAIN_TIMEOUT_MS, explainJobs, type ExplainJob } from "./explain.js";
 import {
@@ -319,8 +320,9 @@ export interface RunManifest {
    * The earlier, unposted runs' review batches whose work this run picked up (`resumableWork`):
    * files of theirs are `review.done` here. The post step reads their attempts too, so a review
    * resumed from a batch that ran on the author's credentials says so in the credentials notice.
+   * `firstShared` is that run's own (`RunManifest.firstShared`), when it recorded one.
    */
-  resumedFrom?: { runId: string; index: number }[];
+  resumedFrom?: { runId: string; index: number; firstShared?: number }[];
   /**
    * The PR's own spend caps were lifted for this run, a review command from someone with write
    * access (NIC-1079). The verifier, reserved after the review, uses the same lift.
@@ -572,15 +574,18 @@ async function resumableWork(
 }
 
 /** An earlier, unposted run's batch this run picks up, and where it ran. */
-type ResumedBatch = ResumedWork & { from: { runId: string; index: number } };
+type ResumedBatch = ResumedWork & {
+  from: { runId: string; index: number; firstShared?: number };
+};
 
 async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<ResumedBatch[]> {
   const text = await deps.store.getText(runKeys(earlierId).prepared);
   // A run stopped before its prepare step finished has nothing to pick up.
   if (text === undefined) return [];
   let review: PreparedReview;
+  let firstShared: number | undefined;
   try {
-    ({ review } = readManifest(text));
+    ({ review, firstShared } = readManifest(text));
   } catch (error) {
     // One unreadable earlier manifest mustn't stop every later run: its work is reviewed again.
     deps.log("skipped an unreadable earlier manifest", {
@@ -612,7 +617,12 @@ async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<R
       {
         files,
         findings: findings.filter((finding) => paths.has(finding.path)),
-        from: { runId: earlierId, index: job.index },
+        from: {
+          runId: earlierId,
+          index: job.index,
+          // Where that run's batches recorded their first shared attempt, to read them by.
+          ...(firstShared === undefined ? {} : { firstShared }),
+        },
       },
     ];
   });
@@ -1073,6 +1083,12 @@ async function triggered(
    * automatic reviews are paused. The access gate's notice tells the author to push only then.
    */
   pushReviews?: boolean;
+  /**
+   * For a run that reviews: the job its trigger let through. A push that carried a label from
+   * the runs it superseded (NIC-1204) is that label's run: a run the access gate turns away is
+   * queued again as it, by whoever added the label.
+   */
+  gated?: WorkflowJob;
 }> {
   let job = queued;
   if (github.reader.fileAt === undefined) {
@@ -1169,8 +1185,8 @@ async function triggered(
       automaticReviews,
     ).review;
     return ci?.notice === undefined
-      ? { mode: "review", gate: repoGate, pushReviews }
-      : { mode: "review", notices: [ci.notice], gate: repoGate, pushReviews };
+      ? { mode: "review", gate: repoGate, pushReviews, gated: job }
+      : { mode: "review", notices: [ci.notice], gate: repoGate, pushReviews, gated: job };
   }
   // A run that took over one for replies or `explain` (NIC-1204) answers in its place when it
   // can't review: as a conversation-only run, which reviews no code and moves nothing.
@@ -1344,11 +1360,20 @@ export async function prepare(
   }
 
   const lastReviewed = run.lastReviewedSha;
+  // A bot's or a fork's PR the access gate skips: before its trigger, which could post a check
+  // run asking for a label or a command that would never review it.
+  if (skipsBotOrFork(settings.chain, pr)) {
+    await skipPendingReplies(deps, run.runId, run.pullRequestId);
+    await deps.runs.turnAwayRun(run.runId, "bot_or_fork");
+    deps.log("not reviewed: a bot's or a fork's PR", { runId: run.runId });
+    return { runId: run.runId, superseded: true, batches: [] };
+  }
   const {
     mode,
     notices,
     gate: repoGate,
     pushReviews,
+    gated,
   } = await triggered(deps, github, job, target, pr, run.runId, lastReviewed !== undefined);
   if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
   const conversationOnly = mode === "conversation";
@@ -1377,7 +1402,9 @@ export async function prepare(
     repoGate,
     posts,
     run.pullRequestId,
-    job,
+    // The job its trigger let through (a carried label's run, say): turned away, it's queued
+    // again as that.
+    gated ?? job,
     pushReviews !== false,
   );
   if (access.turnedAway) return { runId: run.runId, superseded: true, batches: [] };

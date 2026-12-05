@@ -193,9 +193,9 @@ export interface CredentialsWaitRow {
   /** Who the turned-away run's job came from, when kept: the review queued again is theirs. */
   actor?: string;
   /**
-   * The head of the PR's newest run, when its trigger turned that run away after this one
-   * (`trigger`, which decides nothing for the wait): the wait carries to that head, so the
-   * review queued once the author stores a credential is of it.
+   * The head of the PR's newest run, when that's a later run that decides nothing for the wait
+   * (one its trigger turned away, one for replies turned away, a superseded one): the wait
+   * carries to that head, so the review queued once the author stores a credential is of it.
    */
   carriedTo?: string;
 }

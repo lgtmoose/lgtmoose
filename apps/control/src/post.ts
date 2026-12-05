@@ -1148,7 +1148,8 @@ export async function resumedAttempts(
           (key) => deps.store.getText(key),
           from.runId,
           from.index,
-          deps.firstShared,
+          // That run's own, as its post step would read them.
+          from.firstShared ?? deps.firstShared,
         );
       } catch (error) {
         deps.log("resumed batch attempts not read", {

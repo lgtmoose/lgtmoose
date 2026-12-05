@@ -383,6 +383,51 @@ describe("planVerification", () => {
     expect(await planVerification(none, RUN, settings)).toEqual(planned);
   });
 
+  it("under whenLimited wait, waits on the verifier role's provider, not the reviewer's", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    const chain = parseDeployConfig({
+      allowedOrgs: ["acme"],
+      providers: [
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+      ],
+      roles: { reviewer: "claude", verifier: "codex" },
+      access: { whenLimited: "wait" },
+    });
+    const person = {
+      userId: 583231,
+      providers: ["claude", "codex"],
+      waitWhenLimited: true,
+      stayWhenLimited: true as const,
+    };
+    const strict = deps(
+      ledger(snapshot, row),
+      {},
+      { authorOnly: { author: "ada", batches: [0], person } },
+    );
+    const settings = { model: "sonnet", batchTimeoutMs: 1000, chain };
+    const planned = await planVerification(strict, RUN, settings);
+    expect(planned.batches).toEqual([{ index: 1, person: { ...person, providers: ["codex"] } }]);
+    // A retried step plans the same.
+    expect(await planVerification(strict, RUN, settings)).toEqual(planned);
+    // Without "wait" (next-personal), the run's person as it is.
+    const next = { userId: 583231, providers: ["claude", "codex"], waitWhenLimited: true };
+    const nextDeps = deps(
+      ledger(snapshot, row),
+      {},
+      { authorOnly: { author: "ada", batches: [0], person: next } },
+    );
+    expect((await planVerification(nextDeps, RUN, settings)).batches).toEqual([
+      { index: 1, person: next },
+    ]);
+  });
+
   it("plans no verifier with only personal providers: there's no shared one to run it", async () => {
     const snapshot: SpendSnapshot = {
       prDayRuns: 0,
