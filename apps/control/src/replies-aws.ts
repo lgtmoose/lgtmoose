@@ -1,16 +1,16 @@
-import { pendingReplies, pullRequests, reviewRuns } from "@lgtmoose/db";
+import { STALE_RESERVATION_MS, pendingReplies, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { redactSensitive } from "@lgtmoose/learnings";
 import {
   and,
   asc,
   eq,
   exists,
-  gt,
   inArray,
   isNull,
+  lt,
   ne,
+  not,
   notExists,
-  notInArray,
   or,
   sql,
 } from "drizzle-orm";
@@ -33,34 +33,73 @@ const ENDED: (typeof reviewRuns.status.enumValues)[number][] = [
   "turned_away",
 ];
 
+/**
+ * How long after a run started its claims lapse though it never ended (NIC-1210): one whose
+ * execution died without its fail step stays `running`. The review workflow has no overall
+ * timeout (each task bounds its own, see infra/cdk/lib/review-workflow.ts), so this is the bound
+ * the reconciler already takes a run's batches to finish within (`STALE_RESERVATION_MS`).
+ */
+export const CLAIM_LAPSES_AFTER_MS = STALE_RESERVATION_MS;
+
+/** The columns of `pending_replies`, or of an alias of it, that a claim reads. */
+interface Row {
+  id: AnyPgColumn;
+  createdAt: AnyPgColumn;
+  claimedBy: AnyPgColumn;
+}
+
 /** `pending_replies` in Postgres. */
 export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): ReplyStore {
-  const finish: ReplyStore["finish"] = async (ids, status) => {
+  const finish: ReplyStore["finish"] = async (ids, status, runId) => {
     if (ids.length === 0) return;
     await db
       .update(pendingReplies)
       .set({ status, updatedAt: now() })
-      .where(and(inArray(pendingReplies.id, [...ids]), eq(pendingReplies.status, "pending")));
+      .where(
+        and(
+          inArray(pendingReplies.id, [...ids]),
+          eq(pendingReplies.status, "pending"),
+          runId === undefined ? undefined : eq(pendingReplies.claimedBy, runId),
+        ),
+      );
   };
   /** Rows of the PR's replies, or its explains of either kind. */
   const ofKind = (kind: AnyPgColumn, what: "reply" | "explain") =>
     what === "reply" ? eq(kind, "reply") : inArray(kind, ["explain", "explain_pr"]);
   /**
+   * Whether the run that took a row has ended (NIC-1210), or started longer ago than a run can
+   * last (`CLAIM_LAPSES_AFTER_MS`). False for a row no run took.
+   */
+  const ended = (table: Row, at: Date) =>
+    exists(
+      db
+        .select({ id: reviewRuns.id })
+        .from(reviewRuns)
+        .where(
+          and(
+            eq(reviewRuns.id, table.claimedBy),
+            or(
+              inArray(reviewRuns.status, ENDED),
+              lt(
+                sql`coalesce(${reviewRuns.startedAt}, ${reviewRuns.createdAt})`,
+                new Date(at.getTime() - CLAIM_LAPSES_AFTER_MS),
+              ),
+            ),
+          ),
+        ),
+    );
+  /**
    * Whether `runId` may take a row (NIC-1210): no run took it, the run that did has ended, or
    * this run did. Read on the row itself, so a concurrent update that waits on the row checks it
    * again against the row as the first one left it.
    */
-  const claimable = (table: typeof pendingReplies, runId: string) =>
-    or(
-      isNull(table.claimedBy),
-      eq(table.claimedBy, runId),
-      exists(
-        db
-          .select({ id: reviewRuns.id })
-          .from(reviewRuns)
-          .where(and(eq(reviewRuns.id, table.claimedBy), inArray(reviewRuns.status, ENDED))),
-      ),
-    );
+  const claimable = (table: Row, runId: string, at: Date) =>
+    or(isNull(table.claimedBy), eq(table.claimedBy, runId), ended(table, at));
+  /** Whether a run other than `runId`, not ended, holds a row. */
+  const heldElsewhere = (table: Row, runId: string, at: Date) =>
+    and(ne(table.claimedBy, runId), not(ended(table, at)));
+  /** `a`'s row came after `b`'s: by when it was made, then by ID, so a tie still orders. */
+  const after = (a: Row, b: Row) => sql`(${a.createdAt}, ${a.id}) > (${b.createdAt}, ${b.id})`;
   return {
     async add({ repo, prNumber, findingId, commentId, author, body, kind = "reply" }) {
       const [pull] = await db
@@ -92,9 +131,12 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
     },
     async take({ pullRequestId, runId }, limit, what = "reply") {
       if (limit <= 0) return [];
+      const at = now();
       const newer = alias(pendingReplies, "newer");
+      const others = alias(pendingReplies, "others");
       // Each finding's latest pending one, the oldest of those first: the earlier ones on a
-      // finding are answered by answering it.
+      // finding are answered by answering it. None on a finding with one another run holds:
+      // that run's judge is answering it, and this one waits until that run ends.
       const latest = db
         .select({ id: pendingReplies.id })
         .from(pendingReplies)
@@ -103,7 +145,7 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
             eq(pendingReplies.pullRequestId, pullRequestId),
             eq(pendingReplies.status, "pending"),
             ofKind(pendingReplies.kind, what),
-            claimable(pendingReplies, runId),
+            claimable(pendingReplies, runId, at),
             notExists(
               db
                 .select({ id: newer.id })
@@ -113,40 +155,53 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
                     eq(newer.findingId, pendingReplies.findingId),
                     eq(newer.status, "pending"),
                     ofKind(newer.kind, what),
-                    gt(newer.createdAt, pendingReplies.createdAt),
+                    after(newer, pendingReplies),
+                  ),
+                ),
+            ),
+            notExists(
+              db
+                .select({ id: others.id })
+                .from(others)
+                .where(
+                  and(
+                    eq(others.findingId, pendingReplies.findingId),
+                    eq(others.status, "pending"),
+                    ofKind(others.kind, what),
+                    heldElsewhere(others, runId, at),
                   ),
                 ),
             ),
           ),
         )
-        .orderBy(asc(pendingReplies.createdAt))
+        .orderBy(asc(pendingReplies.createdAt), asc(pendingReplies.id))
         .limit(limit);
       // One update claims them. A run taking them at the same time waits on the rows, then
       // finds them claimed by a run that hasn't ended, and leaves them.
       const rows = await db
         .update(pendingReplies)
-        .set({ claimedBy: runId, updatedAt: now() })
+        .set({ claimedBy: runId, updatedAt: at })
         .where(
           and(
             inArray(pendingReplies.id, latest),
             eq(pendingReplies.status, "pending"),
-            claimable(pendingReplies, runId),
+            claimable(pendingReplies, runId, at),
           ),
         )
         .returning();
       if (rows.length === 0) return [];
-      rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1));
       // The older ones on the findings it took, but those another run still holds.
       const taken = alias(pendingReplies, "taken");
       await db
         .update(pendingReplies)
-        .set({ status: "skipped", updatedAt: now() })
+        .set({ status: "skipped", updatedAt: at })
         .where(
           and(
             eq(pendingReplies.pullRequestId, pullRequestId),
             eq(pendingReplies.status, "pending"),
             ofKind(pendingReplies.kind, what),
-            claimable(pendingReplies, runId),
+            claimable(pendingReplies, runId, at),
             exists(
               db
                 .select({ id: taken.id })
@@ -158,7 +213,7 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
                       rows.map((row) => row.id),
                     ),
                     eq(taken.findingId, pendingReplies.findingId),
-                    gt(taken.createdAt, pendingReplies.createdAt),
+                    after(taken, pendingReplies),
                   ),
                 ),
             ),
@@ -178,17 +233,29 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
       const rows = await db
         .selectDistinct({ findingId: pendingReplies.findingId })
         .from(pendingReplies)
-        .innerJoin(reviewRuns, eq(reviewRuns.id, pendingReplies.claimedBy))
         .where(
           and(
             eq(pendingReplies.pullRequestId, pullRequestId),
             eq(pendingReplies.status, "pending"),
             eq(pendingReplies.kind, "reply"),
-            ne(pendingReplies.claimedBy, runId),
-            notInArray(reviewRuns.status, ENDED),
+            heldElsewhere(pendingReplies, runId, now()),
           ),
         );
       return rows.map((row) => row.findingId);
+    },
+    async stillHeld(runId, commentIds) {
+      if (commentIds.length === 0) return new Set();
+      const rows = await db
+        .select({ commentId: pendingReplies.githubCommentId })
+        .from(pendingReplies)
+        .where(
+          and(
+            inArray(pendingReplies.githubCommentId, [...commentIds]),
+            eq(pendingReplies.status, "pending"),
+            eq(pendingReplies.claimedBy, runId),
+          ),
+        );
+      return new Set(rows.map((row) => row.commentId));
     },
     finish,
     async failed(ids) {

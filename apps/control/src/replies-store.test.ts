@@ -8,7 +8,7 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleFindingStore } from "./aws.js";
 import { drizzleConversationStore } from "./conversation-aws.js";
-import { drizzleReplyStore } from "./replies-aws.js";
+import { CLAIM_LAPSES_AFTER_MS, drizzleReplyStore } from "./replies-aws.js";
 
 const client = new PGlite({ extensions: { vector } });
 const db = drizzle(client);
@@ -162,33 +162,110 @@ describe("drizzleReplyStore", () => {
     expect(await replies.held?.(second)).toEqual([a]);
     expect(await replies.held?.(first)).toEqual([b]);
 
-    // A newer reply on a finding a live run holds: a new reply, so free; the older one stays
-    // the live run's, not skipped under it.
+    // A newer reply on a finding a live run holds waits for that run to end: two judges never
+    // answer one finding at once. The older one stays the live run's, not skipped under it.
     await replies.add({ ...base, findingId: a, commentId: 773, body: "and again" });
-    expect((await replies.take(second, 10)).map((reply) => reply.commentId)).toEqual([772, 773]);
-    const [older] = await db
-      .select({ status: pendingReplies.status })
-      .from(pendingReplies)
-      .where(eq(pendingReplies.githubCommentId, 771));
-    expect(older?.status).toBe("pending");
+    expect((await replies.take(second, 10)).map((reply) => reply.commentId)).toEqual([772]);
+    const status = async (commentId: number) =>
+      (
+        await db
+          .select({ status: pendingReplies.status })
+          .from(pendingReplies)
+          .where(eq(pendingReplies.githubCommentId, commentId))
+      )[0]?.status;
+    expect(await status(771)).toBe("pending");
 
     // A run that ended (stopped, crashed or finished) frees what it took and didn't answer.
     await db.update(reviewRuns).set({ status: "failed" }).where(eq(reviewRuns.id, first.runId));
     expect(await replies.held?.(second)).toEqual([]);
     const third = await runOf(prId);
-    expect(await replies.take(third, 10)).toEqual([]);
-    expect((await replies.held?.(third))?.sort()).toEqual([a, b].sort());
+    expect((await replies.take(third, 10)).map((reply) => reply.commentId)).toEqual([773]);
+    // The older one on `a`, freed, is skipped by the take of the newer.
+    expect(await status(771)).toBe("skipped");
+    expect(await replies.held?.(third)).toEqual([b]);
     await db
       .update(reviewRuns)
       .set({ status: "superseded" })
       .where(eq(reviewRuns.id, second.runId));
     expect((await replies.take(third, 10)).map((reply) => reply.commentId)).toEqual([772, 773]);
-    // The older one on `a`, freed, is skipped by the take of the newer.
-    const [skipped] = await db
-      .select({ status: pendingReplies.status })
+  });
+
+  it("frees what a run took once it started longer ago than a run can last (NIC-1210)", async () => {
+    const prId = await pull(78);
+    const a = await finding(prId, 7801);
+    await replies.add({
+      repo: "acme/shop",
+      prNumber: 78,
+      author: "dev",
+      findingId: a,
+      commentId: 781,
+      body: "x",
+    });
+    const stuck = await runOf(prId);
+    expect(await replies.take(stuck, 10)).toHaveLength(1);
+    const other = await runOf(prId);
+    expect(await replies.take(other, 10)).toEqual([]);
+    // Its execution died without failing it: still `running`, started past the bound.
+    await db
+      .update(reviewRuns)
+      .set({ startedAt: new Date(Date.now() - CLAIM_LAPSES_AFTER_MS - 60_000) })
+      .where(eq(reviewRuns.id, stuck.runId));
+    expect(await replies.held?.(other)).toEqual([]);
+    expect((await replies.take(other, 10)).map((reply) => reply.commentId)).toEqual([781]);
+  });
+
+  it("answers and marks only what the run still holds (NIC-1210)", async () => {
+    const prId = await pull(80);
+    const a = await finding(prId, 8001);
+    const b = await finding(prId, 8002);
+    const base = { repo: "acme/shop", prNumber: 80, author: "dev" };
+    await replies.add({ ...base, findingId: a, commentId: 801, body: "on a" });
+    await replies.add({ ...base, findingId: b, commentId: 802, body: "on b" });
+    const first = await runOf(prId);
+    const taken = await replies.take(first, 10);
+    expect(await replies.stillHeld?.(first.runId, [801, 802])).toEqual(new Set([801, 802]));
+    // Taken for ended while its post still retries: another run takes them.
+    await db.update(reviewRuns).set({ status: "covered" }).where(eq(reviewRuns.id, first.runId));
+    const second = await runOf(prId);
+    expect(await replies.take(second, 1)).toHaveLength(1);
+    expect(await replies.stillHeld?.(first.runId, [801, 802])).toEqual(new Set([802]));
+    // The first run's finish marks only the one it still holds.
+    await replies.finish(
+      taken.map((reply) => reply.id),
+      "judged",
+      first.runId,
+    );
+    const rows = await db
+      .select({ commentId: pendingReplies.githubCommentId, status: pendingReplies.status })
       .from(pendingReplies)
-      .where(eq(pendingReplies.githubCommentId, 771));
-    expect(skipped?.status).toBe("skipped");
+      .where(eq(pendingReplies.pullRequestId, prId));
+    expect(new Map(rows.map((row) => [row.commentId, row.status]))).toEqual(
+      new Map([
+        [801, "pending"],
+        [802, "judged"],
+      ]),
+    );
+  });
+
+  it("orders replies made at the same moment by ID (NIC-1210)", async () => {
+    const prId = await pull(81);
+    const a = await finding(prId, 8101);
+    const base = { repo: "acme/shop", prNumber: 81, author: "dev", findingId: a };
+    await replies.add({ ...base, commentId: 811, body: "one" });
+    await replies.add({ ...base, commentId: 812, body: "two" });
+    const at = new Date("2026-12-01T00:00:00Z");
+    await db
+      .update(pendingReplies)
+      .set({ createdAt: at })
+      .where(eq(pendingReplies.pullRequestId, prId));
+    const rows = await db
+      .select({ id: pendingReplies.id, commentId: pendingReplies.githubCommentId })
+      .from(pendingReplies)
+      .where(eq(pendingReplies.pullRequestId, prId));
+    const last = rows.sort((x, y) => (x.id < y.id ? -1 : 1)).at(-1);
+    // One latest, the other skipped, rather than both taken.
+    const taken = await replies.take(await runOf(prId), 10);
+    expect(taken.map((reply) => reply.commentId)).toEqual([last?.commentId]);
   });
 
   it("marks replies judged, and skips one after too many failed runs", async () => {

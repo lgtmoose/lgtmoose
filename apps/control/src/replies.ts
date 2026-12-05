@@ -137,8 +137,17 @@ export interface ReplyStore {
    * answered (NIC-1210). For a run's recheck to leave alone while that run's judge answers.
    */
   held?(pull: { pullRequestId: string; runId: string }): Promise<string[]>;
-  /** Marks replies judged (acted on) or skipped. */
-  finish(ids: readonly string[], status: "judged" | "skipped"): Promise<void>;
+  /**
+   * Marks replies judged (acted on) or skipped, those still pending. With `runId`, only those
+   * that run still holds (NIC-1210): one another run took since is that run's to mark.
+   */
+  finish(ids: readonly string[], status: "judged" | "skipped", runId?: string): Promise<void>;
+  /**
+   * Of the replies and explains with these comment IDs, those still pending and held by `runId`
+   * (NIC-1210): what the run may still answer on GitHub. One another run took since (after this
+   * run was taken for ended while its post was still retrying, say) is that run's to answer.
+   */
+  stillHeld?(runId: string, commentIds: readonly number[]): Promise<Set<number>>;
   /** Counts a failed judging; a reply past `MAX_JUDGE_ATTEMPTS` is skipped. */
   failed(ids: readonly string[]): Promise<void>;
 }

@@ -228,6 +228,7 @@ async function postConversation(
                 }),
             }),
         replies,
+        runId,
         log: (message, fields) => deps.log(message, fields),
       });
       deps.log("replies written", { runId, closed: replyWrites.closed, replied: written });
@@ -2995,6 +2996,7 @@ export async function post(
                   }),
               }),
           replies,
+          runId,
           log: (message, fields) => deps.log(message, fields),
         });
         deps.log("replies written", { runId, closed: replyWrites.closed, replied });

@@ -98,6 +98,20 @@ function output(index: number, explanation: unknown) {
 }
 
 describe("answerExplanations", () => {
+  it("leaves an explain another run took since to that run (NIC-1210)", async () => {
+    const a = answerDeps(store());
+    const asked: { runId: string; commentIds: readonly number[] }[] = [];
+    a.deps.replies.stillHeld = async (runId, commentIds) => {
+      asked.push({ runId, commentIds });
+      return new Set();
+    };
+    expect(await answerExplanations([job()], run, a.deps)).toBe(0);
+    expect(asked).toEqual([{ runId: RUN_ID, commentIds: [job().commentId] }]);
+    expect(a.replies).toEqual([]);
+    expect(a.comments).toEqual([]);
+    expect(a.finished).toEqual([]);
+  });
+
   it("replies in the finding's thread with the answer escaped, and keeps it for the head", async () => {
     const s = store();
     s.objects.set(

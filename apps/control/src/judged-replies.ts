@@ -290,13 +290,22 @@ export interface WriteDeps {
     commentId: number,
   ): Promise<void>;
   proposeLearning?(write: ReplyWrites["writes"][number]): Promise<void>;
-  replies: Pick<ReplyStore, "finish" | "failed">;
+  replies: Pick<ReplyStore, "finish" | "failed" | "stillHeld">;
+  /** The run writing them: it answers and marks only the replies it still holds (NIC-1210). */
+  runId: string;
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
-/** Writes what `settleReplies` decided on GitHub, and marks the replies. */
+/**
+ * Writes what `settleReplies` decided on GitHub, and marks the replies. A reply another run took
+ * since this run's judge read it (NIC-1210) gets no answer from this run: that run answers it.
+ */
 export async function writeReplies(writes: ReplyWrites, deps: WriteDeps): Promise<number> {
   let replied = 0;
+  const held = await deps.replies.stillHeld?.(
+    deps.runId,
+    writes.writes.flatMap((write) => (write.reply === undefined ? [] : [write.commentId])),
+  );
   for (const write of writes.writes) {
     if (write.threadId !== undefined) {
       try {
@@ -309,7 +318,12 @@ export async function writeReplies(writes: ReplyWrites, deps: WriteDeps): Promis
         });
       }
     }
-    if (write.reply !== undefined && write.threadRootId !== undefined) {
+    if (write.reply !== undefined && held !== undefined && !held.has(write.commentId)) {
+      deps.log("reply not answered: another run took it", {
+        findingId: write.findingId,
+        commentId: write.commentId,
+      });
+    } else if (write.reply !== undefined && write.threadRootId !== undefined) {
       // To the thread's first comment: GitHub has no replies to replies.
       await deps.reply(write.threadRootId, `${write.reply}\n\n${JUDGE_REPLY_MARKER}`);
       await deps.recordReply(write.findingId, write.replyEvent ?? "replied", write.commentId);
@@ -326,8 +340,8 @@ export async function writeReplies(writes: ReplyWrites, deps: WriteDeps): Promis
       }
     }
   }
-  await deps.replies.finish(writes.judged, "judged");
-  await deps.replies.finish(writes.skipped, "skipped");
+  await deps.replies.finish(writes.judged, "judged", deps.runId);
+  await deps.replies.finish(writes.skipped, "skipped", deps.runId);
   await deps.replies.failed(writes.failed);
   return replied;
 }
