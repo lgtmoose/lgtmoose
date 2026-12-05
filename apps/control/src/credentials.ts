@@ -1226,7 +1226,9 @@ export async function sealWithFreshKey(
  * Gives a person's slot back after its batch's task, whatever the task did. The handoff object
  * is deleted if the task left it (it deletes it as soon as it reads it). A ChatGPT sign-in's
  * refreshed `auth.json` is stored in the person's own secret, as for a provider (`storeRefresh`:
- * only while the batch holds its lease, the secret is unchanged, and for the same account). The
+ * only while the batch holds its lease, the secret is unchanged, and for the same account). When
+ * storing it throws, a batch that falls back throws, for the release step's retries; one that's
+ * done keeps its lease, marked expired, for the next taker to store it (`refreshOnTakeOver`). The
  * batch's output says whether to go on (`attemptOutcome`): a plan limit, a rate limit or an auth
  * refusal does, as does no usable output. A limit or refusal also puts the credential in a
  * cooldown at once (`personCooldownObject`), and a refusal for auth is flagged for this person
@@ -1300,6 +1302,8 @@ export async function releasePersonLease(
     }
   }
   let stored: string | undefined;
+  // Its refresh couldn't be stored, but the batch is done: left for a take-over.
+  let handOver = false;
   if (ours && held?.auth === "chatgpt-login") {
     try {
       const { secretId } = await describePersonSecret(deps, userId, providerId);
@@ -1312,10 +1316,9 @@ export async function releasePersonLease(
         userId,
       );
     } catch (error) {
-      // Thrown, as `releaseLease` does: the release step's retries store it while the batch
-      // still holds its lease. Once they're spent, the lease expires and whoever takes the slot
-      // over stores it (`refreshOnTakeOver`). Flagged for this person at once, so they know to
-      // sign in again if it's lost (the refresh token they have may be spent).
+      // Whoever takes the slot over stores it (`refreshOnTakeOver`). Flagged for this person at
+      // once, so they know to sign in again if it's lost (the refresh token they have may be
+      // spent).
       personal.problem(
         userId,
         providerId,
@@ -1330,7 +1333,12 @@ export async function releasePersonLease(
         reason: result.reason,
         error: error instanceof Error ? error.name : "error",
       });
-      throw error;
+      // A batch that falls back goes on either way: thrown, so the release step's retries can
+      // still store it. One that reviewed or failed here is done: a throw would be read as an
+      // unknown outcome, and the batch reviewed again. The lease is kept but marked expired, so
+      // the next batch on this credential takes it over and stores the refresh first.
+      if (result.fallback) throw error;
+      handOver = true;
     }
   } else if (!ours) {
     await dropRefresh(
@@ -1342,7 +1350,13 @@ export async function releasePersonLease(
       userId,
     );
   }
-  if (ours && current !== undefined) await deps.store.deleteIfMatch(key, current.etag);
+  if (handOver && held !== undefined && current !== undefined) {
+    await deps.store
+      .replaceText(key, JSON.stringify({ ...held, expiresAt: deps.now() }), current.etag)
+      .catch(() => undefined);
+  } else if (ours && current !== undefined) {
+    await deps.store.deleteIfMatch(key, current.etag);
+  }
   deps.audit("personal credential lease given back", {
     credential: "person",
     userId,
@@ -1353,6 +1367,7 @@ export async function releasePersonLease(
     held: ours,
     ...(versionId === undefined ? {} : { versionId }),
     ...(stored === undefined ? {} : { storedVersionId: stored }),
+    ...(handOver ? { refreshLeftForTakeOver: true } : {}),
     outcome: result.outcome,
     reason: result.reason,
   });
