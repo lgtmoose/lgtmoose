@@ -210,6 +210,37 @@ describe("a person's credential per personal provider", () => {
     expect(settled.problems).toMatchObject([{ userId: USER, providerId: "codex" }]);
   });
 
+  it("judges the grace again from a fresh description before flagging a mismatch", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    // A ChatGPT sign-in stored long ago; a store of an API key starts after it's described, so
+    // the value read is the new key under the old method's tag.
+    const secrets = {
+      [name]: {
+        value: "sk-new-key",
+        auth: "chatgpt-login",
+        changedAt: new Date(2_000_000 - 10 * METHOD_CHANGE_GRACE_MS),
+      },
+    };
+    const s = setup(secrets);
+    const describe = s.deps.secrets.describe.bind(s.deps.secrets);
+    let described = 0;
+    s.deps.secrets = {
+      ...s.deps.secrets,
+      describe: async (secretId) => {
+        const state = await describe(secretId);
+        if (++described === 1)
+          secrets[name] = { ...secrets[name]!, changedAt: new Date(2_000_000 - 1_000) };
+        return state;
+      },
+    };
+    expect(await acquire(s.deps, "codex")).toMatchObject({
+      none: "not a chatgpt-login credential, but changed just now",
+      stored: true,
+    });
+    expect(described).toBe(2);
+    expect(s.problems).toEqual([]);
+  });
+
   it("refuses an auth method the provider doesn't take, and flags it for that provider", async () => {
     const s = setup({
       [SECRET_NAMES.personProvider(USER, "grok")]: { value: "x", auth: "service-account" },

@@ -1129,8 +1129,20 @@ export async function acquirePersonLease(
   if (checkPersonCredential(provider.harness, auth as AuthMethod, value) !== true) {
     // A store changes the method's tag, then the value: caught between the two, the value is
     // the old method's. Skipped for this batch, and not flagged, while the change is that recent.
-    const changed = state.changedAt ?? state.currentSince;
-    if (changed !== undefined && deps.now() - changed.getTime() < METHOD_CHANGE_GRACE_MS) {
+    const recent = (described: typeof state) => {
+      const changed = described.changedAt ?? described.currentSince;
+      return changed !== undefined && deps.now() - changed.getTime() < METHOD_CHANGE_GRACE_MS;
+    };
+    if (recent(state)) return giveBack(`not a ${auth} credential, but changed just now`);
+    // Described before the slot was taken: a store may have changed it since. Judged again by a
+    // fresh description before it's flagged.
+    let fresh: typeof state | undefined;
+    try {
+      fresh = (await describePersonSecret(deps, userId, providerId)).state;
+    } catch {
+      fresh = undefined;
+    }
+    if (fresh !== undefined && recent(fresh)) {
       return giveBack(`not a ${auth} credential, but changed just now`);
     }
     personal.problem(
