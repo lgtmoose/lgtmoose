@@ -31,6 +31,10 @@ on:
         description: "Run the recheck scenarios"
         type: boolean
         default: true
+      verify_plan:
+        description: "Run the verification plan scenarios"
+        type: boolean
+        default: true
       pr:
         description: "PR number to post the report on (empty: the run summary only)"
         type: string
@@ -95,6 +99,7 @@ jobs:
           ONLY: ${{ inputs.only }}
           LEARNING: ${{ inputs.learning }}
           RECHECK: ${{ inputs.recheck }}
+          VERIFY_PLAN: ${{ inputs.verify_plan }}
         run: |
           args=(--out "$RUNNER_TEMP/evals")
           # Split on whitespace without expanding globs, then check each name.
@@ -108,6 +113,7 @@ jobs:
           done
           if [ "$LEARNING" != "true" ]; then args+=(--no-learning); fi
           if [ "$RECHECK" != "true" ]; then args+=(--no-recheck); fi
+          if [ "$VERIFY_PLAN" != "true" ]; then args+=(--no-verify-plan); fi
           set +e
           pnpm --filter @lgtmoose/evals run eval "${args[@]}"
           echo "code=$?" >> "$GITHUB_OUTPUT"

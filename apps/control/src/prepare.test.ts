@@ -783,6 +783,55 @@ describe("the access gate in the prepare step", () => {
     });
   });
 
+  it("runs the verification plan last on the author's credentials, once, or not at all (NIC-1242)", async () => {
+    // The repository opts in at the base.
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit({ ".lgtmoose.yaml": "verify_plan:\n  enabled: true\n" }, "opt in");
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    await git(work, "push", "--quiet", "--force", "--all", "origin");
+    headSha = await git(work, "rev-parse", "HEAD");
+    const manifestOf = (h: ReturnType<typeof harness>) =>
+      JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+
+    // Under whenLimited shared, the verifier isn't kept off the shared providers, so nothing is
+    // kept back for it: the plan runs, trying the author's credential once and never waiting.
+    // It's not author-only (`authorOnly`), so the shared providers may take it.
+    const shared = accessConfig({
+      providers: [claude, codex, bedrock],
+      access: { whenLimited: "shared" },
+    });
+    const free = harness({ stored: ["claude"] });
+    const fits = await prepare(free.deps, job(), EXECUTION, settings(shared));
+    const index = manifestOf(free).verifyPlan?.index;
+    expect(index).toBeDefined();
+    expect(fits.batches.find((batch) => batch.index === index)?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["claude"],
+      waitWhenLimited: false,
+      moveOnWhenLimited: true,
+      onePass: true,
+    });
+    expect(manifestOf(free).authorOnly?.batches ?? []).not.toContain(index);
+
+    // Waiting on the author: the verifier's most, waits and all, leaves no room. The plan is
+    // dropped, never moved to the shared providers, and the verifier keeps the whole rest.
+    const waits = harness({ stored: ["codex"] });
+    const dropped = await prepare(waits.deps, job(), EXECUTION, settings());
+    const manifest = manifestOf(waits);
+    expect(manifest.verifyPlan).toBeUndefined();
+    const reviews = dropped.batches.length;
+    expect(reviews).toBeGreaterThan(0);
+    expect(dropped.batches.every((batch) => batch.person?.onePass !== true)).toBe(true);
+    expect(manifest.authorOnly?.batches).toEqual(dropped.batches.map((batch) => batch.index));
+    expect(manifest.authorOnly?.personalEventsLeft).toBe(
+      PERSON_EVENT_BUDGET - reviews * personWaitEvents(1),
+    );
+    expect(waits.logs.map((log) => log.message)).toContain(
+      "verification plan left out: no room on the author's credentials",
+    );
+  });
+
   it("under whenLimited wait, keeps the author's stored list so the verifier waits on its own", async () => {
     const wait = accessConfig({
       providers: [claude, codex, bedrock],

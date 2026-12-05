@@ -1,0 +1,14 @@
+{
+  "description": "Checkout now refuses a discount code past its expiry date. A plan should exercise a valid code, an expired one and the boundary day; the shipping estimate is untouched.",
+  "title": "Refuse expired discount codes",
+  "body": "Codes have an expiresOn date; checkout ignored it.",
+  "base": {
+    "src/checkout/discount.ts": "export interface DiscountCode {\n  code: string;\n  percentOff: number;\n  expiresOn: string;\n}\n\nexport function applyDiscount(subtotal: number, discount: DiscountCode | undefined): number {\n  if (discount === undefined) return subtotal;\n  return subtotal * (1 - discount.percentOff / 100);\n}\n",
+    "src/checkout/shipping.ts": "export function shippingEstimate(weightKg: number): number {\n  return weightKg <= 1 ? 4.99 : 4.99 + (weightKg - 1) * 1.5;\n}\n"
+  },
+  "head": {
+    "src/checkout/discount.ts": "export interface DiscountCode {\n  code: string;\n  percentOff: number;\n  /** The last day the code works, as YYYY-MM-DD. */\n  expiresOn: string;\n}\n\nexport function applyDiscount(\n  subtotal: number,\n  discount: DiscountCode | undefined,\n  today: string = new Date().toISOString().slice(0, 10),\n): number {\n  if (discount === undefined || today > discount.expiresOn) return subtotal;\n  return subtotal * (1 - discount.percentOff / 100);\n}\n"
+  },
+  "changed": ["discount", "code", "expir", "subtotal", "percent", "checkout", "today", "date"],
+  "unrelated": ["shipping", "weight"]
+}

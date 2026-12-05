@@ -18,6 +18,7 @@ import {
   notCoolingDown,
   personForBatch,
   personalCredentialFor,
+  planPersonalBatch,
 } from "./prepare.js";
 
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
@@ -162,6 +163,26 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     store.getText = async (key) => (key.includes("/attempts/") ? undefined : read(key));
     await settleSpend(off.deps, RUN, off.manifest as never, "acme/shop");
     expect(off.settled[0]!).toBeGreaterThan(r.settled[0]!);
+  });
+
+  it("bills a verification plan kept off the shared providers to its author (NIC-1242)", async () => {
+    const leftOut = (r: ReturnType<typeof run>) =>
+      r.logs.find(([message]) => message === "spend leaves out batches on a PR author's own token");
+    // Batch 3 is the plan, its only attempt the author's, limited. In `authorOnly`, as prepare
+    // lists it under whenLimited wait, it's the author's: left out of the deployment's spend.
+    const plan = (r: ReturnType<typeof run>, authorOnly: boolean) => ({
+      review: { jobs: [{ index: 0, prompt: "p" }], config: {} },
+      verifyPlan: { index: 3 },
+      ...(authorOnly ? { authorOnly: { author: "octo", batches: [3] } } : {}),
+    });
+    const author = run({ strictLast: true });
+    await settleSpend(author.deps, RUN, plan(author, true) as never, "acme/shop");
+    expect(leftOut(author)?.[1]).toMatchObject({ batches: 1 });
+    // Not author-only: a shared attempt may have run after it, so the deployment pays.
+    const shared = run({ strictLast: true });
+    await settleSpend(shared.deps, RUN, plan(shared, false) as never, "acme/shop");
+    expect(leftOut(shared)).toBeUndefined();
+    expect(shared.settled[0]!).toBeGreaterThan(author.settled[0]!);
   });
 
   it("leaves an author-only batch whose last attempt fell back on the author's plan out of the spend, and counts any other", async () => {
@@ -964,5 +985,41 @@ describe("prepare with the author's credentials cooling down (NIC-1230)", () => 
     const d = deps(["person:42:codex"]);
     const toShared = { ...person, waitWhenLimited: false, moveOnWhenLimited: true as const };
     expect(await notCoolingDown(d.deps, RUN, toShared)).toEqual(toShared);
+  });
+});
+
+describe("planPersonalBatch (NIC-1242)", () => {
+  const person = (waitWhenLimited: boolean) => ({
+    userId: 42,
+    providers: ["claude", "codex"],
+    waitWhenLimited,
+  });
+  const chain = personChainEvents(2);
+
+  it("runs the plan once on the author's credentials, never waiting, after the verifier's most", () => {
+    const verifier = personalBatchPlan(2, 10, Number.MAX_SAFE_INTEGER).events;
+    const fits = planPersonalBatch(person(true), verifier + chain, 10);
+    expect(fits).toEqual({ person: { ...person(true), onePass: true }, events: chain });
+    // What the verifier gets after it still covers its most, waits and all: the plan never cuts
+    // into it.
+    const left = personalBatchPlan(2, 10, verifier + chain - (fits?.events ?? 0));
+    expect(left).toMatchObject({ personal: 10, events: verifier });
+    // A verifier not on the author's credentials (0 batches) keeps nothing back.
+    expect(planPersonalBatch(person(false), chain, 0)).toEqual({
+      person: { ...person(false), onePass: true },
+      events: chain,
+    });
+  });
+
+  it("moves the plan to the shared providers when what's left doesn't cover it, unless it's kept off them", () => {
+    // whenLimited shared: as any other batch past the budget (`notPersonal`), it runs shared.
+    expect(planPersonalBatch(person(false), chain - 1, 0)).toEqual({ events: 0 });
+    expect(planPersonalBatch({ ...person(false), providers: [] }, PERSON_EVENT_BUDGET, 0)).toEqual({
+      events: 0,
+    });
+    // Waiting on the author: no shared provider may run it, so it's dropped.
+    const verifier = personalBatchPlan(2, 10, Number.MAX_SAFE_INTEGER).events;
+    expect(planPersonalBatch(person(true), verifier + chain - 1, 10)).toBeUndefined();
+    expect(planPersonalBatch(person(true), 0, 0)).toBeUndefined();
   });
 });

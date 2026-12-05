@@ -17,6 +17,14 @@ import {
   type RecheckScore,
 } from "./recheck.js";
 import {
+  loadVerifyPlanScenarios,
+  renderVerifyPlanMarkdown,
+  runVerifyPlanScenarios,
+  verifyPlanTotals,
+  type VerifyPlanScenario,
+  type VerifyPlanScore,
+} from "./verify-plan.js";
+import {
   matrixAssignments,
   matrixRan,
   modelsFrom,
@@ -50,22 +58,26 @@ Runs the review pipeline (the one behind \`lgtmoose review --dry-run\`) with Cla
 fixture, scores the findings and writes report.md and report.json. Then runs the learning-speed
 scenarios in learning/ on the fast model: a correction after each review, and the next PR shows
 whether it stuck. Then runs the recheck scenarios in recheck/ on the same fast model: a carried
-finding fixed in another file should close, one that still holds should stay open. Needs a model credential in the environment, as the dry run does. Exits 1 when
+finding fixed in another file should close, one that still holds should stay open. Then runs the
+verification plan scenarios in verify-plan/ on the same fast model: every step should refer to
+behaviour the PR changed. Needs a model credential in the environment, as the dry run does. Exits 1 when
 recall falls below the baseline or the learning gate fails (any collateral in a protected
 category, any untrusted learning in a prompt, or a repeat rate above the baseline's) or a
-recheck closes a finding that still holds, and 2 when
+recheck closes a finding that still holds or a plan has an off-topic step, and 2 when
 the evals couldn't run (bad fixtures or options, every fixture run failed, as without a model
-credential, or a recheck scenario errored or never picked its finding).
+credential, or a recheck scenario errored or never picked its finding, or a plan scenario
+errored).
 
 Options:
   --fixtures <dir>     Another fixture directory, run with this package's fixtures/
                        (repeatable). LGTMOOSE_EVAL_FIXTURES adds more, separated by "${delimiter}".
                        For private fixtures kept outside this repository.
   --no-public          Leave out this package's fixtures/ and run only the extra ones
-  --only <name>        Run only this fixture, learning or recheck scenario (repeatable); the baseline
+  --only <name>        Run only this fixture, learning, recheck or plan scenario (repeatable); the baseline
                        isn't checked (collateral still fails the run)
   --no-learning        Leave out the learning-speed scenarios
   --no-recheck         Leave out the recheck scenarios
+  --no-verify-plan     Leave out the verification plan scenarios
   --learning-model <name>
                        Reviewer model for the learning scenarios (default: haiku, the fast tier)
   --out <dir>          Where to write the report and transcripts (default: ./eval-report)
@@ -90,7 +102,7 @@ Provider matrix (instead of the single Claude Code run and its baseline gate):
                        (repeatable). Only roles the pipeline runs today can be set: reviewer
   --results <dir>      Also keep a timestamped copy of matrix.json here, to compare runs later
 
-A matrix run leaves out the learning and recheck scenarios. It writes matrix.md (the side-by-side table) and
+A matrix run leaves out the learning, recheck and plan scenarios. It writes matrix.md (the side-by-side table) and
 matrix.json to --out, and each configuration's report.md, report.json and transcripts to a
 folder of its own. A provider without a credential is skipped, and limit hits are counted, not
 fatal. It exits 2 when no configuration could run, and 0 otherwise.
@@ -122,6 +134,7 @@ async function main(argv: readonly string[]): Promise<number> {
       only: { type: "string", multiple: true },
       "no-learning": { type: "boolean" },
       "no-recheck": { type: "boolean" },
+      "no-verify-plan": { type: "boolean" },
       "learning-model": { type: "string" },
       out: { type: "string" },
       baseline: { type: "string" },
@@ -201,19 +214,27 @@ async function main(argv: readonly string[]): Promise<number> {
     matrix || values["no-learning"] ? [] : await loadScenarios(join(PACKAGE_DIR, "learning"));
   let rechecks: RecheckScenario[] =
     matrix || values["no-recheck"] ? [] : await loadRecheckScenarios(join(PACKAGE_DIR, "recheck"));
+  let plans: VerifyPlanScenario[] =
+    matrix || values["no-verify-plan"]
+      ? []
+      : await loadVerifyPlanScenarios(join(PACKAGE_DIR, "verify-plan"));
   if (values.only !== undefined) {
     const only = new Set(values.only);
     fixtures = fixtures.filter((fixture) => only.has(fixture.name));
     scenarios = scenarios.filter((scenario) => only.has(scenario.name));
     rechecks = rechecks.filter((scenario) => only.has(scenario.name));
+    plans = plans.filter((scenario) => only.has(scenario.name));
     const missing = [...only].filter(
       (name) =>
         !fixtures.some((f) => f.name === name) &&
         !scenarios.some((s) => s.name === name) &&
-        !rechecks.some((r) => r.name === name),
+        !rechecks.some((r) => r.name === name) &&
+        !plans.some((p) => p.name === name),
     );
     if (missing.length > 0) {
-      throw new Error(`No fixture, learning or recheck scenario named ${missing.join(", ")}.`);
+      throw new Error(
+        `No fixture, learning, recheck or plan scenario named ${missing.join(", ")}.`,
+      );
     }
   }
 
@@ -279,6 +300,26 @@ async function main(argv: readonly string[]): Promise<number> {
         }),
       };
     }
+    // Verification plans (NIC-1242), on the fast model the planner runs on.
+    let planned: { model: string; scores: VerifyPlanScore[] } | undefined;
+    if (plans.length > 0) {
+      const planModel = values["learning-model"] ?? "haiku";
+      planned = {
+        model: planModel,
+        scores: await runVerifyPlanScenarios(plans, {
+          harness,
+          model: planModel,
+          timeoutMs: Math.round(minutes * 60_000),
+          workRoot,
+          progress,
+        }),
+      };
+    }
+    const planTotals = planned === undefined ? undefined : verifyPlanTotals(planned.scores);
+    // An off-topic step fails the run; a plan that errored is a
+    // run that didn't happen.
+    const planOff = planTotals === undefined ? 0 : planTotals.scenarios - planTotals.onTopic;
+    const planBroken = planTotals?.failed ?? 0;
     const recheckFalseCloses =
       rechecked === undefined ? 0 : recheckTotals(rechecked.scores).falseCloses;
     // A recheck scenario that errored, or whose finding was never picked, says nothing about the
@@ -289,6 +330,11 @@ async function main(argv: readonly string[]): Promise<number> {
         : rechecked.scores.filter((score) => score.error !== undefined || !score.checked).length;
     const report: EvalReport & {
       recheck?: { model: string; totals: ReturnType<typeof recheckTotals>; scores: RecheckScore[] };
+      verifyPlan?: {
+        model: string;
+        totals: ReturnType<typeof verifyPlanTotals>;
+        scores: VerifyPlanScore[];
+      };
     } = {
       ...buildReport(scores, model, startedAt),
       ...(learning === undefined ? {} : { learning }),
@@ -301,6 +347,9 @@ async function main(argv: readonly string[]): Promise<number> {
               scores: rechecked.scores,
             },
           }),
+      ...(planned === undefined || planTotals === undefined
+        ? {}
+        : { verifyPlan: { model: planned.model, totals: planTotals, scores: planned.scores } }),
     };
     const baseline = await readBaseline(baselinePath);
     // Collateral and untrusted learnings fail any run; the repeat rate is compared with the
@@ -339,6 +388,7 @@ async function main(argv: readonly string[]): Promise<number> {
       ...(rechecked === undefined
         ? []
         : [renderRecheckMarkdown(rechecked.scores, rechecked.model)]),
+      ...(planned === undefined ? [] : [renderVerifyPlanMarkdown(planned.scores, planned.model)]),
     ].join("\n");
     await writeFile(join(out, "report.md"), markdown);
     let recheckMessage = "";
@@ -350,20 +400,30 @@ async function main(argv: readonly string[]): Promise<number> {
           ? `The recheck closed ${recheckFalseCloses} finding${recheckFalseCloses === 1 ? "" : "s"} that still hold.\n`
           : "The recheck closed no finding that still holds.\n";
     }
+    let planMessage = "";
+    if (planned !== undefined && planBroken > 0) {
+      planMessage = `${planBroken} of ${planned.scores.length} verification plan scenarios didn't run.\n`;
+    } else if (planned !== undefined) {
+      planMessage =
+        planOff > 0
+          ? `${planOff} verification plan${planOff === 1 ? " has" : "s have"} an off-topic step.\n`
+          : "Every verification plan step refers to behaviour the PR changed.\n";
+    }
     process.stderr.write(
-      `${gate.message}\n${learningGate === undefined ? "" : `${learningGate.message}\n`}${recheckMessage}Report: ${join(out, "report.md")}\n`,
+      `${gate.message}\n${learningGate === undefined ? "" : `${learningGate.message}\n`}${recheckMessage}${planMessage}Report: ${join(out, "report.md")}\n`,
     );
     if (failed > 0) return 2;
     if (learning !== undefined && learning.totals.failedRuns === learning.scenarios.length) {
       return 2;
     }
     // A recheck that couldn't run is a run that didn't happen: never a pass, never the baseline.
-    if (recheckBroken > 0) return 2;
+    if (recheckBroken > 0 || planBroken > 0) return 2;
     // A run with collateral never becomes the baseline.
-    if (values["update-baseline"] && learningGate?.ok !== false && recheckFalseCloses === 0) {
+    const extrasOk = recheckFalseCloses === 0 && planOff === 0;
+    if (values["update-baseline"] && learningGate?.ok !== false && extrasOk) {
       await writeFile(baselinePath, `${JSON.stringify(baselineFrom(report), null, 2)}\n`);
     }
-    return gate.ok && learningGate?.ok !== false && recheckFalseCloses === 0 ? 0 : 1;
+    return gate.ok && learningGate?.ok !== false && extrasOk ? 0 : 1;
   } finally {
     await rm(workRoot, { recursive: true, force: true });
   }

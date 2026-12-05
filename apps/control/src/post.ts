@@ -85,6 +85,7 @@ import {
 } from "./recheck.js";
 import { JUDGE_REPLY_MARKER } from "./replies.js";
 import { ticketReview } from "./tickets.js";
+import { verifyPlanFor } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { commandHandle, readManifest, type RunManifest } from "./prepare.js";
 import { applyVerification } from "./verify.js";
@@ -1027,6 +1028,9 @@ function dispatchedBatches(manifest: RunManifest): DispatchedBatch[] {
       index: run.index,
       tier: "deep" as const,
     })),
+    ...(manifest.verifyPlan?.index === undefined
+      ? []
+      : [{ index: manifest.verifyPlan.index, tier: "fast" as const }]),
   ];
 }
 
@@ -1043,6 +1047,9 @@ function batchRoles(manifest: RunManifest): Map<number, string> {
   }
   if (manifest.recheck !== undefined) roles.set(manifest.recheck.index, "recheck");
   for (const run of manifest.verification?.runs ?? []) roles.set(run.index, "verifier");
+  if (manifest.verifyPlan?.index !== undefined) {
+    roles.set(manifest.verifyPlan.index, "verifyPlanner");
+  }
   return roles;
 }
 
@@ -2202,11 +2209,18 @@ async function postRun(
       manifest.tickets === undefined
         ? undefined
         : await ticketReview(deps.store, runId, prepared, manifest.tickets);
+    // The head's verification plan (NIC-1242), on a repository that opted in: advice for the
+    // summary, never part of the decision.
+    const verifyPlan =
+      manifest.verifyPlan === undefined
+        ? undefined
+        : await verifyPlanFor(deps.store, runId, prepared, manifest.verifyPlan);
     // The handle the summary's footer names (NIC-1119): the slug, else the first alias, else none.
     const handle = await commandHandle(deps, github);
     const finish = (open: typeof earlier.open) =>
       finishReview(repo, reviewed, outcomes, latest.headSha, {
         ...(tickets === undefined ? {} : { tickets }),
+        ...(verifyPlan === undefined ? {} : { verifyPlan }),
         ...(manifest.reviewedBefore === undefined
           ? {}
           : { reviewedBefore: manifest.reviewedBefore }),

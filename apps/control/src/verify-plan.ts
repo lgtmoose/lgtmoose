@@ -1,0 +1,156 @@
+import { verifyPlanSchema, type VerifyPlan } from "@lgtmoose/core";
+import type { Repo } from "@lgtmoose/git";
+import { batchOutputSchema, headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
+import { buildVerifyPlanPrompt, readConventionFilesAt, type PlannedTicket } from "@lgtmoose/roles";
+import { z } from "zod";
+import type { ArtifactStore } from "./ports.js";
+
+/**
+ * The verification plan in the review workflow (NIC-1242), on a repository that opted in
+ * (`verify_plan.enabled` in `.lgtmoose.yaml` at the PR's base).
+ *
+ * - **Prepare** (`prepareVerifyPlan`), in the control task: a plan an earlier run made at this
+ *   head is reused. Otherwise a run that reviews code adds one planner batch, its prompt built
+ *   from the PR, the conventions and the linked tickets' text where the summary may show it. A
+ *   run that only answers replies never makes one: it shows the head's plan, if there is one.
+ * - **The sandbox** runs the planner on the fast tier, with the checkout, and writes a plan
+ *   (`verifyPlanSchema`).
+ * - **Post** (`verifyPlanFor`) reads the plan, keeps the first one made at this head for every
+ *   later run there, and hands it to `finishReview` for the summary. Nothing in the decision
+ *   reads it.
+ */
+
+/** The longest a planner run may take: it reads the PR's change and its tests. */
+export const VERIFY_PLAN_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * What a run's manifest records about its verification plan: the planner batch prepare wrote, or
+ * the head's plan it reused. That plan is model output, validated (`verifyPlanSchema`) when it was
+ * read back, and is only ever rendered as escaped text.
+ */
+export interface VerifyPlanJob {
+  /** Its planner batch in this run. Left out when the plan is reused. */
+  index?: number;
+  /** The plan an earlier run made at this head. */
+  plan?: VerifyPlan;
+}
+
+const cachedSchema = z.object({ version: z.literal(1), plan: verifyPlanSchema });
+
+/** The plan kept for this head, if any. A plan that doesn't validate counts as none. */
+async function cachedPlan(store: ArtifactStore, key: string): Promise<VerifyPlan | undefined> {
+  const text = await store.getText(key);
+  if (text === undefined) return undefined;
+  try {
+    const parsed = cachedSchema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data.plan : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The planner's prompt for a pull request, with the conventions read at its base as the
+ * reviewer reads them. The evals build it the same way.
+ */
+export async function verifyPlanPrompt(
+  repo: Repo,
+  prepared: {
+    pr: Pick<PreparedReview["pr"], "title" | "body" | "baseSha" | "headSha">;
+    mergeBase: string;
+    files: readonly { path: string; status: string }[];
+    config: Pick<PreparedReview["config"], "conventions">;
+  },
+  tickets?: readonly PlannedTicket[],
+): Promise<string> {
+  const conventions = await readConventionFilesAt(repo, prepared.pr.baseSha, {
+    globs: prepared.config.conventions,
+  });
+  return buildVerifyPlanPrompt({
+    prTitle: prepared.pr.title,
+    prBody: prepared.pr.body,
+    mergeBase: prepared.mergeBase,
+    headSha: prepared.pr.headSha,
+    files: prepared.files.map((file) => ({ path: file.path, status: file.status })),
+    conventions: conventions.files,
+    ...(tickets === undefined || tickets.length === 0 ? {} : { tickets }),
+  });
+}
+
+/**
+ * The run's verification plan: nothing when the repository didn't opt in, the head's plan when
+ * an earlier run made one, else a planner batch (index and prompt), unless `answersOnly`: a run
+ * that only answers replies reuses a plan and never makes one.
+ */
+export async function prepareVerifyPlan(
+  deps: { store: ArtifactStore; log(message: string, fields?: Record<string, unknown>): void },
+  repo: Repo,
+  prepared: PreparedReview,
+  options: { index: number; answersOnly: boolean; tickets?: readonly PlannedTicket[] },
+): Promise<{ job?: VerifyPlanJob; batch?: { index: number; prompt: string } }> {
+  if (!prepared.config.verify_plan.enabled) return {};
+  const { target, pr } = prepared;
+  const key = headKeys(`${target.owner}/${target.repo}`, target.number, pr.headSha).verifyPlan;
+  const cached = await cachedPlan(deps.store, key);
+  if (cached !== undefined) {
+    deps.log("verification plan reused", { scenarios: cached.scenarios.length });
+    return { job: { plan: cached } };
+  }
+  if (options.answersOnly) return {};
+  const prompt = await verifyPlanPrompt(repo, prepared, options.tickets);
+  return { job: { index: options.index }, batch: { index: options.index, prompt } };
+}
+
+/**
+ * A plan batch's plan from its output object: undefined when there's no output, it failed, or
+ * it doesn't validate. The sandbox ran a model on PR content, so it's checked like any model
+ * output.
+ */
+async function readPlan(
+  store: ArtifactStore,
+  runId: string,
+  index: number,
+): Promise<VerifyPlan | undefined> {
+  const text = await store.getText(runKeys(runId).batchOutput(index));
+  if (text === undefined) return undefined;
+  try {
+    const parsed = batchOutputSchema.safeParse(JSON.parse(text));
+    return parsed.success && parsed.data.index === index ? parsed.data.plan : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The run's verification plan for the summary: the head's, so every run at one head shows the
+ * same plan. A plan this run made is kept for later runs at this head, unless another run kept
+ * one first: then that one is shown.
+ */
+export async function verifyPlanFor(
+  store: ArtifactStore,
+  runId: string,
+  prepared: PreparedReview,
+  job: VerifyPlanJob,
+): Promise<VerifyPlan | undefined> {
+  if (job.plan !== undefined) return job.plan;
+  if (job.index === undefined) return undefined;
+  const { target, pr } = prepared;
+  const key = headKeys(`${target.owner}/${target.repo}`, target.number, pr.headSha).verifyPlan;
+  const kept = await cachedPlan(store, key);
+  if (kept !== undefined) return kept;
+  const plan = await readPlan(store, runId, job.index);
+  if (plan === undefined) return undefined;
+  try {
+    const created = await store.createText(key, JSON.stringify({ version: 1, plan }));
+    if (created !== undefined) return plan;
+  } catch {
+    // A write racing another run's (a conflict, say), or one that failed: if a plan is kept
+    // now, it's the head's. If none is, the next run at this head makes another.
+  }
+  try {
+    return (await cachedPlan(store, key)) ?? plan;
+  } catch {
+    // Advice never fails a post: this run's plan.
+    return plan;
+  }
+}
