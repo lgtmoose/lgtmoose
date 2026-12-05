@@ -1086,7 +1086,7 @@ async function triggered(
   queued: WorkflowJob,
   target: ReturnType<typeof jobTarget>,
   pr: PullRequest,
-  runId: string,
+  run: { runId: string; executionArn: string },
   reviewedBefore: boolean,
 ): Promise<{
   mode: "review" | "conversation" | "skip";
@@ -1106,6 +1106,7 @@ async function triggered(
    */
   gated?: WorkflowJob;
 }> {
+  const { runId, executionArn } = run;
   let job = queued;
   const config = parseRepoConfigYaml(
     await github.reader.fileAt?.(target, pr.baseSha, ".lgtmoose.yaml"),
@@ -1232,8 +1233,12 @@ async function triggered(
       : { mode: "review", notices: [ci.notice], gate: repoGate, pushReviews, gated: job };
   }
   // A run that took over one for replies or `explain` (NIC-1204) answers in its place when it
-  // can't review: as a conversation-only run, which reviews no code and moves nothing.
-  const answers = conversation || queued.answersConversation === true;
+  // can't review: as a conversation-only run, which reviews no code and moves nothing. So does
+  // one a run for replies or `explain` was a duplicate of while it prepared (NIC-1209).
+  const answers =
+    conversation ||
+    queued.answersConversation === true ||
+    (await deps.runs.carriesConversation?.(executionArn)) === true;
   const waitMode = answers ? "conversation" : "skip";
   // Turned away by its gate, not superseded (NIC-1221): waiting for CI, waiting for a trigger
   // (also waiting for a `review` command on a paused PR, which its check run says), or an event
@@ -1470,7 +1475,15 @@ export async function prepare(
     gate: repoGate,
     pushReviews,
     gated,
-  } = await triggered(deps, github, job, target, pr, run.runId, lastReviewed !== undefined);
+  } = await triggered(
+    deps,
+    github,
+    job,
+    target,
+    pr,
+    { runId: run.runId, executionArn },
+    lastReviewed !== undefined,
+  );
   if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
   const conversationOnly = mode === "conversation";
 

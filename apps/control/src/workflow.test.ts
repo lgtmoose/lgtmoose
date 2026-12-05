@@ -3216,6 +3216,40 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(shadowRecords(h.objects, "check-run")).toHaveLength(checkRuns);
     });
 
+    it("answers a reply carried onto a push run that on_push: manual turns away (NIC-1209)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+        config: "review:\n  on_push: manual\n",
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      await touchTotal("items[i].price!");
+      // The reply came while the push's run waited out its debounce: its duty is on that run.
+      const asked: string[] = [];
+      h.deps.runs.carriesConversation = async (executionArn) => {
+        asked.push(executionArn);
+        return true;
+      };
+      const pushed: WorkflowJob = { ...JOB, kind: "pr_updated", actor: "dev" };
+      const { prepared, manifest } = await judgedRun(
+        h,
+        2,
+        { kind: "fixed", fixed_at_head: true },
+        [],
+        pushed,
+      );
+      expect(asked).toEqual([exec(2)]);
+      expect(manifest.conversationOnly).toBe(true);
+      expect(manifest.review.jobs).toEqual([]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+      expect(h.runs.runs.get(prepared.runId)?.status).toBe("superseded");
+      // Without it, the push's run is turned away and answers nothing.
+      h.deps.runs.carriesConversation = async () => false;
+      const again = await prepare(h.deps, pushed, exec(3), { ...SETTINGS, maxReplyJudgements: 10 });
+      expect(h.runs.runs.get(again.runId)?.status).toBe("turned_away");
+    });
+
     it("only answers beside a run on its head, though its gate would review (NIC-1209)", async () => {
       const h = harness({
         commentIds: true,

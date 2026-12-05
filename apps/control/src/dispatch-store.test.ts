@@ -182,13 +182,14 @@ describe("drizzleDispatchStore", () => {
   });
 
   it("tells a run reviewing the head from one only answering the conversation (NIC-1204)", async () => {
-    expect(await store.runState("arn:none")).toBe("waiting");
+    // Not recorded yet: queued, or waiting out its debounce (NIC-1209).
+    expect(await store.runState("arn:none")).toBe("preparing");
     await run(11, "arn:u1", "h1", "running");
     const plan = (values: { filesTotal: number; reviewsCode: boolean | null }) =>
       db.update(reviewRuns).set(values).where(eq(reviewRuns.executionArn, "arn:u1"));
     // Still preparing: its trigger may yet turn it away, or keep it from the code.
     await plan({ filesTotal: 0, reviewsCode: null });
-    expect(await store.runState("arn:u1")).toBe("waiting");
+    expect(await store.runState("arn:u1")).toBe("preparing");
     // Only judging replies or answering explains, past its prepare: it reviews no code.
     await plan({ filesTotal: 0, reviewsCode: false });
     expect(await store.runState("arn:u1")).toBe("conversation");

@@ -476,6 +476,12 @@ export interface RunStore {
   forgetRequestedReview(repo: string, number: number): Promise<void>;
   /** `runId` is the review someone asked for, so it does not count as an automatic one. */
   noteRequestedRun(repo: string, number: number, runId: string): Promise<void>;
+  /**
+   * Whether a run for replies or `explain` that was a duplicate of the execution put its duty on
+   * it (`DispatchedExecution.merged`, NIC-1209): a run its trigger turns away then answers them.
+   * Optional: without it, only the job's own `answersConversation` counts.
+   */
+  carriesConversation?(executionArn: string): Promise<boolean>;
 }
 
 /** Step Functions task tokens, for the prepare step (`waitForTaskToken`). */

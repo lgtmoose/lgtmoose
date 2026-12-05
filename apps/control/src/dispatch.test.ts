@@ -131,9 +131,10 @@ function fakeDeps() {
       },
       async runState(executionArn) {
         // "running" is a run planned to review code, "conversation" one planned only to judge
-        // replies or answer explains; "preparing" one not planned yet.
-        const status = runs.get(executionArn) ?? "";
+        // replies or answer explains; "preparing" (or none yet) one not planned yet.
+        const status = runs.get(executionArn) ?? "preparing";
         if (["running", "succeeded", "covered"].includes(status)) return "reviewing";
+        if (status === "preparing") return "preparing";
         return status === "conversation" ? "conversation" : "waiting";
       },
       async unstopped(repo, n) {
@@ -648,11 +649,11 @@ describe("dispatch: pause and requested reviews", () => {
     );
   });
 
-  it("answers a reply beside a push run its trigger may turn away (NIC-1209)", async () => {
+  it("answers a reply beside a push run its trigger turned away (NIC-1209)", async () => {
     const f = fakeDeps();
-    // The push's run for NEW is preparing: `on_push: manual` will turn it away.
+    // The push's run for NEW, still running: `on_push: manual` turned it away.
     await dispatch(f.deps, job());
-    f.runs.set(arn(nameOf(NEW)), "preparing");
+    f.runs.set(arn(nameOf(NEW)), "turned_away");
     const replies = job({ requested: "replies", deliveryId: "r-1", eventAt: T3 });
     expect(await dispatch(f.deps, replies)).toMatchObject({
       action: "retried",
@@ -672,10 +673,30 @@ describe("dispatch: pause and requested reviews", () => {
     });
   });
 
-  it("answers an explain beside a review under way that may wait for CI (NIC-1209)", async () => {
+  it("leaves a reply to a push still debouncing: a duplicate, its duty on the push (NIC-1209)", async () => {
+    const f = fakeDeps();
+    // The push's run for NEW waits out its debounce: no run recorded yet.
+    await dispatch(f.deps, job());
+    const replies = job({ requested: "replies", deliveryId: "r-1", eventAt: T3 });
+    expect(await dispatch(f.deps, replies)).toMatchObject({ action: "duplicate" });
+    expect(f.executions.has(nameOf(NEW, "r-1"))).toBe(false);
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW))}`);
+    // It takes the reply when it prepares, or answers it if its trigger turns it away.
+    expect(must(f.recorded.get(arn(nameOf(NEW)))).merged).toEqual({
+      labels: [],
+      conversation: true,
+    });
+    // Still preparing, not planned: the same.
+    f.runs.set(arn(nameOf(NEW)), "preparing");
+    const again = job({ requested: "explain", deliveryId: "x-1", eventAt: T3 });
+    expect(await dispatch(f.deps, again)).toMatchObject({ action: "duplicate" });
+  });
+
+  it("answers an explain beside a review that waits for CI (NIC-1209)", async () => {
     const f = fakeDeps();
     await dispatch(f.deps, job({ requested: "review", actor: "author", deliveryId: "c-r" }));
-    f.runs.set(arn(nameOf(NEW)), "preparing");
+    // Its run, still running, was turned away to wait for CI.
+    f.runs.set(arn(nameOf(NEW)), "turned_away");
     const explain = job({ requested: "explain", deliveryId: "x-1", eventAt: T3 });
     expect(await dispatch(f.deps, explain)).toMatchObject({
       action: "retried",
@@ -691,6 +712,7 @@ describe("dispatch: pause and requested reviews", () => {
     expect(must(f.recorded.get(arn(nameOf(NEW, "x-1")))).request).toEqual({
       labels: [],
       conversation: true,
+      answersOnly: true,
     });
   });
 
@@ -1304,24 +1326,19 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     });
     // Another push event for NEW: it inherits the explain's duty, and nothing else.
     expect(await dispatch(f.deps, job({ eventAt: T3, deliveryId: "d-again" }))).toMatchObject({
-      action: "retried",
-      executionArn: arn(nameOf(NEW, "d-again")),
+      action: "duplicate",
     });
     expect(f.calls).not.toContain(`stop ${arn(base)}`);
-    // The duty is answered beside the push now (NIC-1209): the push may be turned away.
-    const input = inputOf(f, nameOf(NEW, "d-again"));
-    expect(input).toMatchObject({
-      requested: "replies",
-      conversationOnly: true,
-      debounceSeconds: 0,
-    });
-    expect(must(f.recorded.get(arn(base))).merged).toBeUndefined();
+    // The debouncing push takes the explain when it prepares, or answers it if its trigger turns
+    // it away (NIC-1209): the duty goes on it.
+    expect(f.executions.has(nameOf(NEW, "d-again"))).toBe(false);
+    expect(must(f.recorded.get(arn(base))).merged).toEqual({ labels: [], conversation: true });
   });
 
   it("answers a duty carried onto a command run that may wait for CI beside it (NIC-1209)", async () => {
     const f = fakeDeps();
     // A run for explain on OLD, NEW's push run turned away (`on_push: manual`), and a review
-    // command's run on NEW, still preparing.
+    // command's run on NEW, turned away to wait for CI.
     await dispatch(
       f.deps,
       job({ requested: "explain", headSha: OLD, eventAt: T1, deliveryId: "x" }),
@@ -1341,6 +1358,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
       stopped: false,
       request: { command: { kind: "review", actor: "lead" }, labels: [] },
     });
+    f.runs.set(arn(command), "turned_away");
     // A push event for NEW stops the explain run and takes its duty. The command's run is the
     // head's review, so it's a duplicate of it: the command's run may wait for CI and never
     // answer, so a run beside it answers the explain.
@@ -1356,6 +1374,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(must(f.recorded.get(arn(nameOf(NEW, "d-again")))).request).toEqual({
       labels: [],
       conversation: true,
+      answersOnly: true,
     });
     expect(must(f.recorded.get(arn(nameOf(NEW, "c-r")))).merged).toBeUndefined();
   });
@@ -1986,6 +2005,30 @@ describe("dispatch: checks finishing (NIC-1078)", () => {
     await dispatch(f.deps, job());
     expect(await dispatch(f.deps, checks())).toMatchObject({ action: "duplicate" });
     expect(f.calls.filter((call) => call.startsWith("stop"))).toEqual([]);
+  });
+
+  it("starts one beside a run that only answers: it never reads the checks (NIC-1209)", async () => {
+    const f = fakeDeps();
+    waitingOn(f, NEW);
+    // The push's run waited for CI and was turned away, while still running; a reply's run went
+    // beside it, only answering.
+    await dispatch(f.deps, job());
+    f.runs.set(arn(nameOf(NEW)), "turned_away");
+    await dispatch(f.deps, job({ requested: "replies", deliveryId: "r-1", eventAt: T3 }));
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    expect(must(f.recorded.get(arn(nameOf(NEW, "r-1")))).request).toMatchObject({
+      answersOnly: true,
+    });
+    expect(await dispatch(f.deps, checks())).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "d-check")),
+    });
+    // Nor does a run planned only to answer.
+    const g = fakeDeps();
+    waitingOn(g, NEW);
+    await dispatch(g.deps, job());
+    g.runs.set(arn(nameOf(NEW)), "conversation");
+    expect(await dispatch(g.deps, checks())).toMatchObject({ action: "retried" });
   });
 
   it("starts nothing for a reviewed head, a paused PR or a closed one", async () => {

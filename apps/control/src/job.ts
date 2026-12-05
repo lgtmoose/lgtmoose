@@ -74,6 +74,12 @@ export interface Carried {
   labels: { label: string; actor: string }[];
   /** A run for replies or `explain`'s duty: whatever takes it over answers them if it can't review. */
   conversation?: true;
+  /**
+   * The job only answers, beside other runs on its head (`WorkflowJob.conversationOnly`,
+   * NIC-1209): it never reads the head's checks. Kept only as an execution's own request:
+   * `combine` drops it, so whatever takes it over carries the duty alone.
+   */
+  answersOnly?: true;
 }
 
 /** Labels carried at most: a few people adding labels in a burst. */
@@ -90,6 +96,7 @@ export const carriedSchema = z.object({
     .optional(),
   labels: z.array(labelRequest).max(MAX_LABELS).default([]),
   conversation: z.literal(true).optional(),
+  answersOnly: z.literal(true).optional(),
 });
 
 export const NOTHING_CARRIED: Carried = { labels: [] };
@@ -125,7 +132,10 @@ export function carriedOf(job: WorkflowJob): Carried {
   const asked = merged({ labels: job.carriedLabels ?? [] }, { labels: own }, command);
   const conversation =
     job.requested === "replies" || job.requested === "explain" || job.answersConversation === true;
-  return conversation ? { ...asked, conversation: true } : asked;
+  if (!conversation) return asked;
+  return job.conversationOnly === true
+    ? { ...asked, conversation: true, answersOnly: true }
+    : { ...asked, conversation: true };
 }
 
 const strength = (kind: "review" | "full_review") => (kind === "full_review" ? 2 : 1);
