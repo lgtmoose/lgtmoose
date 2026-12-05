@@ -921,6 +921,12 @@ export async function acquirePersonLease(
   event: AcquirePersonEvent,
 ): Promise<PersonLeaseResult> {
   const { userId, providerId, runId, index, executionArn } = acquirePersonEventSchema.parse(event);
+  // A state machine from before per-provider keys sends no provider, and presigns the handoff at
+  // its legacy key: it's written there.
+  const handoffObject =
+    (event as { providerId?: unknown }).providerId === undefined
+      ? legacyHandoffKey(runId, index)
+      : handoffKey(runId, index, providerId);
   const personal = personalOf(deps);
   const provider = personalProviderOf(deps, providerId);
   const blind = blindOf(deps);
@@ -1075,10 +1081,10 @@ export async function acquirePersonLease(
       userId,
       providerId,
     });
-    await blind.putText(handoffKey(runId, index, providerId), sealed.body);
+    await blind.putText(handoffObject, sealed.body);
   } catch (error) {
     // Nothing handed over: the slot is free again, and the batch goes on.
-    await blind.delete(handoffKey(runId, index, providerId)).catch(() => undefined);
+    await blind.delete(handoffObject).catch(() => undefined);
     return giveBack(
       `its handoff couldn't be written (${error instanceof Error ? error.name : "error"})`,
     );

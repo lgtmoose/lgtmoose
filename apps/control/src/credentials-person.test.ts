@@ -192,7 +192,14 @@ function fakeKms() {
 }
 
 const acquire = (deps: BrokerDeps, runId = RUN, index = 0, executionArn = EXEC) =>
-  acquirePersonLease(deps, { action: "acquire-person", userId: USER, runId, index, executionArn });
+  acquirePersonLease(deps, {
+    action: "acquire-person",
+    userId: USER,
+    providerId: "claude-personal",
+    runId,
+    index,
+    executionArn,
+  });
 
 function held(result: PersonLeaseResult) {
   if ("none" in result) throw new Error(`no lease: ${result.none}`);
@@ -431,6 +438,35 @@ describe("a PR author's own token (NIC-1230)", () => {
     held(await acquire(deps));
     expect(store.objects.has(handoffKey(OTHER_RUN, 1, "claude-personal"))).toBe(false);
     expect(store.objects.has(handoffKey(RUN, 0, "claude-personal"))).toBe(true);
+  });
+
+  it("writes an execution's handoff at the legacy key when it names no provider", async () => {
+    // A state machine from before per-provider keys, in flight across a deploy: its presign asks
+    // for the legacy key, and its release names no provider either.
+    const { deps, store } = setup();
+    const lease = held(
+      await acquirePersonLease(deps, {
+        action: "acquire-person",
+        userId: USER,
+        runId: RUN,
+        index: 0,
+        executionArn: EXEC,
+      } as never),
+    );
+    expect(store.objects.has(legacyHandoffKey(RUN, 0))).toBe(true);
+    expect(store.objects.has(handoffKey(RUN, 0, "claude-personal"))).toBe(false);
+    await releasePersonLease(
+      deps,
+      {
+        action: "release-person",
+        userId: USER,
+        runId: RUN,
+        index: 0,
+        lease: slotOf(lease),
+      } as never,
+      output(),
+    );
+    expect(store.objects.has(legacyHandoffKey(RUN, 0))).toBe(false);
   });
 
   it("takes over a stale slot without deleting another provider's handoff for that batch", async () => {
