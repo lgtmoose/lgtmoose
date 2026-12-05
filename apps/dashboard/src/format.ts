@@ -347,6 +347,9 @@ export function revokeAdvice(harness: string | undefined, auth?: string): string
       return "If it may have leaked, revoke it with OpenAI too.";
     case "grok-build":
       return "If it may have leaked, revoke it with Grok Build too.";
+    // A provider the config no longer has: its harness isn't known.
+    case "unknown":
+      return "If it may have leaked, revoke it where it was issued too.";
     default:
       return REVOKE_ADVICE;
   }

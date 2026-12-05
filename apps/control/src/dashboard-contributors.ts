@@ -1,6 +1,7 @@
 import {
   CLI_COMMAND,
   LEGACY_PERSONAL_PROVIDER_ID,
+  SECRET_NAMES,
   personalProviders,
   type AuthMethod,
   type DeployConfig,
@@ -31,7 +32,7 @@ import {
 import { and, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./database.js";
-import { describerFor, LATE, untilDeadline } from "./token-describer.js";
+import { describerFor, LATE, untilDeadline, type TokenDescriber } from "./token-describer.js";
 import { json, type DashboardResponse } from "./dashboard-http.js";
 import type { DashboardSession } from "./dashboard-store.js";
 
@@ -110,6 +111,12 @@ export interface ContributorStore {
     /** The personal provider whose use and cooldown it is: the personal Claude one by default. */
     providerId?: string,
   ): Promise<Map<number, PersonUse>>;
+  /**
+   * The personal providers the person's own credentials were ever used on (`provider_usage`
+   * rows with their ID), sorted: where to look for one the config no longer has. The rows from
+   * before personal providers (`PERSON_USAGE_PROVIDER`) count for the personal Claude one.
+   */
+  personProviders?(userId: number): Promise<string[]>;
 }
 
 /** One batch attempt on a person's own token, as `personUse` reads it. */
@@ -243,6 +250,16 @@ export function drizzleContributorStore(db: Db): ContributorStore {
       return [...byId.values(), ...alone]
         .sort((a, b) => b.lastReviewedAt.getTime() - a.lastReviewedAt.getTime())
         .slice(0, limit);
+    },
+    async personProviders(userId) {
+      const rows = await db
+        .selectDistinct({ providerId: providerUsage.providerId })
+        .from(providerUsage)
+        .where(eq(providerUsage.personId, userId));
+      const ids = rows.map((row) =>
+        row.providerId === PERSON_USAGE_PROVIDER ? LEGACY_PERSONAL_PROVIDER_ID : row.providerId,
+      );
+      return [...new Set(ids)].sort();
     },
     async personUse(userIds, now, repos, providerId = LEGACY_PERSONAL_PROVIDER_ID) {
       const use = new Map<number, PersonUse>();
@@ -697,6 +714,10 @@ export async function listContributors(
       credentials: statuses,
     };
   });
+  const orphaned =
+    describer === undefined || selfId === undefined || tooLate
+      ? []
+      : await orphanedCredentials(deps, contributors.store, describer, selfId, providers, deadline);
   return json(200, {
     ...base,
     available: true,
@@ -710,7 +731,69 @@ export async function listContributors(
     canChange: credentials !== undefined && session.userId !== undefined,
     providers: providers.map((provider) => providerForm(provider, credentials === undefined)),
     rows,
+    // The viewer's own credentials for providers the config no longer has, to remove.
+    orphaned,
   });
+}
+
+/**
+ * The viewer's stored credentials for providers no longer in the config, so the page can offer
+ * to remove them. The dashboard may not list secrets (SECURITY.md rows 17 and 21), so the
+ * candidates are the providers their own credentials were used on (`personProviders`), each
+ * described. None when that fails or is late: the page still loads.
+ */
+async function orphanedCredentials(
+  deps: Deps,
+  store: ContributorStore,
+  describer: TokenDescriber,
+  userId: number,
+  providers: readonly PersonalProviderView[],
+  deadline: number,
+): Promise<{ providerId: string; auth?: AuthMethod; storedAt?: string; removeCommand: string }[]> {
+  if (store.personProviders === undefined) return [];
+  const configured = new Set(providers.map((provider) => provider.providerId));
+  try {
+    const candidates = (await store.personProviders(userId)).filter(
+      (providerId) => !configured.has(providerId) && validProviderId(userId, providerId),
+    );
+    const found = await Promise.all(
+      candidates.map(async (providerId) => {
+        const info = await untilDeadline(
+          describer.describe(userId, providerId, deadline),
+          deadline,
+        );
+        return { providerId, info: info === LATE ? undefined : info };
+      }),
+    );
+    return found.flatMap(({ providerId, info }) =>
+      info === undefined
+        ? []
+        : [
+            {
+              providerId,
+              ...(info.auth === undefined ? {} : { auth: info.auth }),
+              ...(info.storedAt === undefined ? {} : { storedAt: info.storedAt.toISOString() }),
+              removeCommand: `${CLI_COMMAND} auth remove --mine --id ${providerId}`,
+            },
+          ],
+    );
+  } catch (error) {
+    deps.log("dashboard orphaned credentials not listed", {
+      userId,
+      error: error instanceof Error ? error.name : "error",
+    });
+    return [];
+  }
+}
+
+/** Whether `providerId` can name a person's secret (`SECRET_NAMES.personProvider`). */
+function validProviderId(userId: number, providerId: string): boolean {
+  try {
+    SECRET_NAMES.personProvider(userId, providerId);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -900,9 +983,25 @@ export async function changeOwnToken(
   const userId = session.userId;
   if (userId === undefined) return json(409, { error: "sign-in-again" });
   const view = providerFor(contributors, request.providerId);
-  if (view === undefined) return json(404, { error: "unknown-provider" });
-  const providerId = view.providerId;
   if (action === "remove") {
+    // A provider the config no longer has can still be removed, when the person has one stored.
+    let providerId: string;
+    if (view !== undefined) {
+      providerId = view.providerId;
+    } else {
+      const asked = request.providerId;
+      if (asked === undefined || !validProviderId(userId, asked)) {
+        return json(404, { error: "unknown-provider" });
+      }
+      let stored;
+      try {
+        stored = await describerFor(credentials).describe(userId, asked, deadline);
+      } catch (error) {
+        return changeFailed(deps, userId, "removed", error);
+      }
+      if (stored === undefined || stored === LATE) return json(404, { error: "unknown-provider" });
+      providerId = asked;
+    }
     let removed;
     try {
       removed = await describerFor(credentials).remove(userId, providerId, { deadline });
@@ -931,6 +1030,8 @@ export async function changeOwnToken(
         : {}),
     });
   }
+  if (view === undefined) return json(404, { error: "unknown-provider" });
+  const providerId = view.providerId;
   let token: string;
   let auth: AuthMethod;
   try {

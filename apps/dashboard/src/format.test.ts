@@ -477,6 +477,10 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
     // So is one for the Agent SDK.
     expect(revokeAdvice("agent-sdk", "api-key")).toContain("Anthropic Console");
     expect(revokeAdvice("agent-sdk", "api-key")).not.toContain("claude.ai");
+    // One for a provider the config no longer has names no vendor.
+    expect(revokeAdvice("unknown", "api-key")).toBe(
+      "If it may have leaked, revoke it where it was issued too.",
+    );
     // The command to retry a removal names the provider.
     const command = "pnpm lgtmoose auth remove --mine --id codex";
     expect(

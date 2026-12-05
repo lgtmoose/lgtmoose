@@ -426,7 +426,8 @@ async function changeLearning(
 
 /**
  * `POST /api/me/credentials/<provider id>[/remove]`: the person's own credential for one personal
- * provider (NIC-1230). The id is only looked up among the deployment's personal providers.
+ * provider (NIC-1230). A store is only for one of the deployment's personal providers; a removal
+ * also for one the config no longer has, when the person has something stored under it.
  */
 const CREDENTIAL_ACTION = /^\/api\/me\/credentials\/([a-z0-9][a-z0-9-]{0,62})(\/remove)?$/;
 const BOOTSTRAP_ACTION = /^\/api\/bootstraps\/([0-9a-f-]{36})\/(approve|reject)$/;
