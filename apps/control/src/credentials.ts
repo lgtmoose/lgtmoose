@@ -324,7 +324,32 @@ export const skipPersonEventSchema = personRefSchema
   })
   .strict();
 
+/**
+ * Before a batch waits for a person's limited credentials (`whenLimited` waits): whether it
+ * should. A run waits about one wait period at most, however its batches are scheduled: the first
+ * batch to spend every round records that it waited them out (`personWaitedOutKey`, for each of
+ * its providers), and later batches of the run that find every credential limited again take
+ * their post-wait path at once, as if they had waited too.
+ */
+export const waitCheckEventSchema = z
+  .object({
+    action: z.literal("wait-check"),
+    userId: personRefSchema.shape.userId,
+    providers: z
+      .array(z.string().regex(/^[a-z][a-z0-9-]{0,31}$/))
+      .min(1)
+      .max(32),
+    runId: batchRefSchema.shape.runId,
+    index: z.number().int().min(0),
+    /** The round that just ended, from 0, of `rounds`. */
+    round: z.number().int().nonnegative(),
+    rounds: z.number().int().positive(),
+  })
+  .strict();
+export type WaitCheckEvent = z.infer<typeof waitCheckEventSchema>;
+
 export const brokerEventSchema = z.discriminatedUnion("action", [
+  waitCheckEventSchema,
   acquireEventSchema,
   releaseEventSchema,
   acquirePersonEventSchema,
@@ -785,6 +810,11 @@ function personPrefix(userId: number, providerId: string): string {
   return providerId === LEGACY_PERSONAL_PROVIDER_ID
     ? `${PERSON_LEASE_PREFIX}${userId}/`
     : `${PERSON_LEASE_PREFIX}${userId}/${providerId}/`;
+}
+
+/** Where a run records that its batches waited out a person's credential for a provider. */
+export function personWaitedOutKey(userId: number, providerId: string, runId: string): string {
+  return `${personPrefix(userId, providerId)}waited-${assertRunId(runId)}.json`;
 }
 
 export function personLeaseKey(
@@ -1339,6 +1369,46 @@ export async function releasePersonLease(
  * A batch that never got a slot on its author's credential for a provider (every one stayed
  * busy): recorded as falling back, so the run's record says why it moved on.
  */
+/**
+ * Whether a batch whose personal credentials are all limited waits for another round
+ * (`waitCheckEventSchema`). After its last round it records the wait as spent for the run and
+ * doesn't wait; one that finds the run already waited them out doesn't either. A marker that
+ * can't be read or written doesn't stop the wait: it only shortens the run.
+ */
+export async function personWaitCheck(
+  deps: BrokerDeps,
+  event: WaitCheckEvent,
+): Promise<{ wait: boolean }> {
+  const { userId, providers, runId, index, round, rounds } = waitCheckEventSchema.parse(event);
+  const fields = { credential: "person", userId, runId, index, round };
+  if (round >= rounds - 1) {
+    const blind = blindOf(deps);
+    for (const providerId of providers) {
+      await blind
+        .putText(
+          personWaitedOutKey(userId, providerId, runId),
+          JSON.stringify({ index, at: deps.now() }),
+        )
+        .catch(() => undefined);
+    }
+    deps.audit("personal credentials waited out for this run", fields);
+    return { wait: false };
+  }
+  for (const providerId of providers) {
+    const marker = await deps.store
+      .getTagged(personWaitedOutKey(userId, providerId, runId))
+      .catch(() => undefined);
+    if (marker !== undefined) {
+      deps.audit("personal credentials already waited out for this run: no wait", {
+        ...fields,
+        providerId,
+      });
+      return { wait: false };
+    }
+  }
+  return { wait: true };
+}
+
 export async function skipPerson(deps: BrokerDeps, event: SkipPersonEvent): Promise<void> {
   const { userId, providerId, position, runId, index, reason } = skipPersonEventSchema.parse(event);
   await recordAttempt(

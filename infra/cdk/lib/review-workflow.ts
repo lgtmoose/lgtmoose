@@ -839,6 +839,35 @@ export class ReviewWorkflow extends Construct {
     // in an inline map. Prepare caps the batches that get a personal chain, and those that wait
     // (`personalBatchPlan`); personal-credentials.test checks a round's longest path against
     // `PERSON_ATTEMPT_EVENTS`.
+    // Whether to wait at all: no wait after the last round, nor once the run waited them out
+    // (`personWaitCheck`), so a run waits about one wait period however its batches are
+    // scheduled. The broker records the wait spent after a batch's last round.
+    const lastRound = Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1);
+    const waitCheck = new LambdaInvoke(this, "PersonalWaitCheck", {
+      lambdaFunction: this.broker(props),
+      payload: TaskInput.fromObject({
+        action: "wait-check",
+        userId: JsonPath.numberAt("$.item.person.userId"),
+        providers: JsonPath.listAt("$.item.person.providers"),
+        runId: JsonPath.stringAt("$.runId"),
+        index: JsonPath.numberAt("$.index"),
+        round: JsonPath.numberAt("$.personRound.n"),
+        rounds: PERSON_LIMITED_ROUNDS,
+      }),
+      payloadResponseOnly: true,
+      resultPath: "$.personWaitCheck",
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
+    });
+    waitCheck.next(
+      new Choice(this, "PersonalWaitCheck?")
+        .when(Condition.booleanEquals("$.personWaitCheck.wait", true), wait)
+        .otherwise(chain),
+    );
+    // A check that failed: the rounds alone decide, as before the run-wide limit.
+    waitCheck.addCatch(
+      new Choice(this, "PersonalWaitCheckFailed?").when(lastRound, wait).otherwise(chain),
+      { errors: [Errors.ALL], resultPath: JsonPath.DISCARD },
+    );
     const waitChoice = new Choice(this, "PersonalWait?")
       .when(
         Condition.and(
@@ -846,9 +875,8 @@ export class ReviewWorkflow extends Construct {
           Condition.booleanEquals("$.personLimited.limited", true),
           // A credential that fell back for another reason won't do better after a wait.
           Condition.booleanEquals("$.personOther.fellBack", false),
-          Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1),
         ),
-        wait,
+        waitCheck,
       )
       .otherwise(chain);
     let onward: IChainable = waitChoice;

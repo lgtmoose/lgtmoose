@@ -21,6 +21,8 @@ import {
   personLeaseKey,
   releasePersonLease,
   skipPerson,
+  personWaitCheck,
+  personWaitedOutKey,
   type BrokerDeps,
   type CredentialSecrets,
   type PersonLeaseResult,
@@ -738,5 +740,41 @@ describe("a PR author's own token (NIC-1230)", () => {
     const off: BrokerDeps = { ...deps };
     delete off.personal;
     await expect(acquire(off)).rejects.toThrow("Personal credentials aren't on");
+  });
+});
+
+describe("the run-wide wait on a person's credentials", () => {
+  const check = (round: number, index = 0) => ({
+    action: "wait-check" as const,
+    userId: USER,
+    providers: ["claude-personal", "codex"],
+    runId: RUN,
+    index,
+    round,
+    rounds: 14,
+  });
+
+  it("lets a batch wait until its last round, then records the wait spent for the run", async () => {
+    const { deps, store, audit } = setup();
+    expect(await personWaitCheck(deps, check(0))).toEqual({ wait: true });
+    expect(await personWaitCheck(deps, check(12))).toEqual({ wait: true });
+    expect(await personWaitCheck(deps, check(13))).toEqual({ wait: false });
+    for (const providerId of ["claude-personal", "codex"]) {
+      expect(store.objects.has(personWaitedOutKey(USER, providerId, RUN))).toBe(true);
+    }
+    expect(audit.map((entry) => entry.event)).toContain(
+      "personal credentials waited out for this run",
+    );
+    // Later batches of the run don't wait, even in their first round.
+    expect(await personWaitCheck(deps, check(0, 5))).toEqual({ wait: false });
+    // Another run's batches still do.
+    expect(await personWaitCheck(deps, { ...check(0), runId: OTHER_RUN })).toEqual({ wait: true });
+  });
+
+  it("keeps the marker under the person's own prefix, which only the broker reaches", () => {
+    expect(personWaitedOutKey(USER, "codex", RUN)).toBe(
+      `${PERSON_LEASE_PREFIX}${USER}/codex/waited-${RUN}.json`,
+    );
+    expect(() => personWaitedOutKey(USER, "codex", "../x")).toThrow();
   });
 });

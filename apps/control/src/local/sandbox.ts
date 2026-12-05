@@ -20,6 +20,7 @@ import {
   releaseLease,
   releasePersonLease,
   skipPerson,
+  personWaitCheck,
   type BrokerDeps,
   type CredentialSecrets,
   type HeldLease,
@@ -456,7 +457,8 @@ export { PERSON_LIMITED_ROUNDS, PERSON_LIMITED_WAIT_MS };
  * most `limitedRounds` rounds. With `stayWhenLimited`, the first limited one ends the round, so
  * the batch waits on it. With `moveOnWhenLimited`, a limit or any other fallback from a credential
  * goes to the shared providers. One they stored nothing for is skipped. No credential at all, or the
- * rounds spent: the shared providers.
+ * rounds spent: the shared providers. A run waits about one wait period at most: once a batch has
+ * spent its rounds, the run's later batches don't wait (`personWaitCheck`).
  */
 async function personalChain(
   deps: DockerBatchDeps,
@@ -518,8 +520,17 @@ async function personalChain(
       }
     }
     if (batch.person.waitWhenLimited !== true || !ran || fellBack) return "fall back";
-    // No wait after the last round: the shared providers come next.
-    if (round === rounds - 1) return "fall back";
+    // No wait after the last round, or once the run waited them out: the shared providers.
+    const check = await personWaitCheck(broker, {
+      action: "wait-check",
+      userId: batch.person.userId,
+      providers: [...names],
+      runId: batch.runId,
+      index: batch.index,
+      round,
+      rounds,
+    }).catch(() => ({ wait: round < rounds - 1 }));
+    if (!check.wait) return "fall back";
     if (!(await broker.executionRunning(batch.executionArn))) return "done";
     deps.log("every personal credential is limited; waiting for a slot", {
       runId: batch.runId,

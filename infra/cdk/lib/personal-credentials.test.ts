@@ -641,20 +641,45 @@ describe("personal providers (NIC-1230)", () => {
             { Variable: "$.personLimited.limited", BooleanEquals: true },
             // Not when one fell back for another reason: it won't do better after a wait.
             { Variable: "$.personOther.fellBack", BooleanEquals: false },
-            { Variable: "$.personRound.n", NumericLessThan: PERSON_LIMITED_ROUNDS - 1 },
           ],
-          Next: "PersonalWait",
+          Next: "PersonalWaitCheck",
         },
       ],
       Default: "Attempt",
     });
+    // The broker says whether to wait: not after the last round, nor once the run waited the
+    // credentials out (`personWaitCheck`). A check that fails falls back on the rounds alone.
+    expect(items.PersonalWaitCheck).toMatchObject({
+      Type: "Task",
+      Parameters: {
+        action: "wait-check",
+        "userId.$": "$.item.person.userId",
+        "providers.$": "$.item.person.providers",
+        "runId.$": "$.runId",
+        "index.$": "$.index",
+        "round.$": "$.personRound.n",
+        rounds: PERSON_LIMITED_ROUNDS,
+      },
+      ResultPath: "$.personWaitCheck",
+      Next: "PersonalWaitCheck?",
+      Catch: [expect.objectContaining({ Next: "PersonalWaitCheckFailed?" })],
+    });
+    expect(nextOf(items["PersonalWaitCheck?"], { personWaitCheck: { wait: true } })).toBe(
+      "PersonalWait",
+    );
+    expect(nextOf(items["PersonalWaitCheck?"], { personWaitCheck: { wait: false } })).toBe(
+      "Attempt",
+    );
+    const failed = items["PersonalWaitCheckFailed?"];
+    expect(nextOf(failed, { personRound: { n: 0 } })).toBe("PersonalWait");
+    expect(nextOf(failed, { personRound: { n: PERSON_LIMITED_ROUNDS - 1 } })).toBe("Attempt");
     const round = (fellBack: boolean) => ({
       item: { person: { waitWhenLimited: true } },
       personLimited: { limited: true },
       personOther: { fellBack },
       personRound: { n: 0 },
     });
-    expect(nextOf(items["PersonalWait?"], round(false))).toBe("PersonalWait");
+    expect(nextOf(items["PersonalWait?"], round(false))).toBe("PersonalWaitCheck");
     // One limited, another fell back for another reason: no wait, the shared chain.
     expect(nextOf(items["PersonalWait?"], round(true))).toBe("Attempt");
     expect(items.PersonalWait).toMatchObject({ Seconds: 300, Next: "PersonalWaited" });
@@ -838,6 +863,8 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
       "PersonalRound",
       "PersonalRoundOther",
       "PersonalWait?",
+      "PersonalWaitCheck",
+      "PersonalWaitCheck?",
       "PersonalWait",
       "PersonalWaited",
     ];

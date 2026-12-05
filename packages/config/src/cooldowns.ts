@@ -58,8 +58,11 @@ export const SANDBOX_TRIES = 3;
  */
 export const PERSON_ATTEMPT_EVENTS = 100;
 
-/** At most how many events a round's own steps make: its start, the wait, and the count. */
-export const PERSON_ROUND_EVENTS = 12;
+/**
+ * At most how many events a round's own steps make: its start, the broker's wait check (every
+ * retry), the wait, and the count.
+ */
+export const PERSON_ROUND_EVENTS = 40;
 
 /** At most how many events one batch makes trying each of `providers` personal credentials once. */
 export function personChainEvents(providers: number): number {
