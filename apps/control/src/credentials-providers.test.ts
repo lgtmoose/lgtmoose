@@ -20,6 +20,7 @@ import {
   releasePersonLease,
   sealWithFreshKey,
   skipPerson,
+  takeSlot,
   type BrokerDeps,
   type CredentialSecrets,
 } from "./credentials.js";
@@ -295,6 +296,38 @@ describe("a person's credential per personal provider", () => {
     });
   });
 
+  it("counts every lease held up to the reach against the limit, in any slot", async () => {
+    const s = setup({});
+    const keyOf = (slot: number) => `slots/${slot}`;
+    const held = (holder: string) =>
+      JSON.stringify({
+        holder,
+        runId: RUN,
+        index: 9,
+        executionArn: EXEC,
+        versionId: "v1",
+        takenAt: 0,
+        expiresAt: 3_000_000,
+      });
+    const lease = {
+      holder: "holder-new-00000000",
+      runId: RUN,
+      index: 0,
+      executionArn: EXEC,
+      versionId: "v1",
+      takenAt: 2_000_000,
+      expiresAt: 2_060_000,
+    };
+    // Two of three slots held, one of them within the limit of two: no third.
+    s.objects.set(keyOf(0), { text: held("holder-a-0000000000"), etag: '"a"' });
+    s.objects.set(keyOf(2), { text: held("holder-b-0000000000"), etag: '"b"' });
+    expect(await takeSlot(s.deps, keyOf, 2, lease, undefined, 3)).toBeUndefined();
+    expect(s.objects.has(keyOf(1))).toBe(false);
+    // One held: a slot within the limit.
+    s.objects.delete(keyOf(0));
+    expect(await takeSlot(s.deps, keyOf, 2, lease, undefined, 3)).toMatchObject({ slot: 0 });
+  });
+
   it("counts leases taken under an API key against a ChatGPT sign-in's one slot", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const secrets = { [name]: { value: "sk-key", auth: "api-key" } };
@@ -440,6 +473,45 @@ describe("a person's credential per personal provider", () => {
     expect(s.problems).toEqual([]);
   });
 
+  it("never takes a slot it can't read back after a failed give-back, but flags the refresh", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const first = await acquire(s.deps, "codex");
+    if ("none" in first) throw new Error("no lease");
+    const slot = personLeaseKey(USER, first.slot, "codex");
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    s.deps.executionRunning = async () => false;
+    s.deps.secrets = {
+      ...s.deps.secrets,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const replace = s.deps.store.replaceText.bind(s.deps.store);
+    let tookOver = false;
+    s.deps.store.replaceText = async (key, body, etag) => {
+      if (key === slot && body.includes("refreshTries")) {
+        tookOver = true;
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      }
+      return replace(key, body, etag);
+    };
+    const read = s.deps.store.getTagged.bind(s.deps.store);
+    s.deps.store.getTagged = async (key) => {
+      if (key === slot && tookOver)
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      return read(key);
+    };
+    // The slot may hold the stopped holder's lease again: not taken, so no two tasks share the
+    // sign-in. The refresh is kept, and flagged, since nobody may be left to store it.
+    await expect(acquire(s.deps, "codex", 1)).rejects.toBeInstanceOf(CredentialBusyError);
+    expect(s.objects.has(left)).toBe(true);
+    expect(s.problems).toEqual([
+      { userId: USER, providerId: "codex", reason: expect.stringContaining("sign in again") },
+    ]);
+  });
+
   it("returns the stored version when the refresh object can't be deleted afterwards", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
@@ -543,6 +615,48 @@ describe("a person's credential per personal provider", () => {
     expect(await acquire(s.deps, "codex", 1)).toMatchObject({ slot: lease.slot });
     expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
     expect(s.objects.has(left)).toBe(false);
+  });
+
+  it("leaves a handed-over refresh to the take-over when the release's retry runs during it", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder },
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("no answer");
+    s.objects.delete(personCooldownObject(USER, "codex"));
+    // The next batch takes it over; while it stores the refresh, the release is retried.
+    let retried: Promise<unknown> | undefined;
+    s.deps.secrets = {
+      ...real,
+      write: async (secretId, value, token) => {
+        retried = releasePersonLease(s.deps, event, LIMITED);
+        await retried;
+        return real.write(secretId, value, token);
+      },
+    };
+    expect(await acquire(s.deps, "codex", 1)).toMatchObject({ slot: lease.slot });
+    await retried;
+    expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+    expect(s.objects.has(left)).toBe(false);
+    // Only the first failure's flag: nothing dropped.
+    expect(s.problems).toHaveLength(1);
   });
 
   it("finishes a reviewed batch whose refresh can't be stored, and leaves the refresh to the next taker", async () => {
@@ -854,6 +968,31 @@ describe("a person's credential per personal provider", () => {
     expect(s.problems).toEqual([
       { userId: USER, providerId: "codex", reason: expect.stringContaining("sign in again") },
     ]);
+  });
+
+  it("doesn't flag a lost lease's refresh object that was already stored", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-B"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    s.objects.delete(personLeaseKey(USER, lease.slot, "codex"));
+    // Stored, but its object couldn't be deleted afterwards.
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    await releasePersonLease(
+      s.deps,
+      {
+        action: "release-person",
+        userId: USER,
+        providerId: "codex",
+        runId: RUN,
+        index: 0,
+        lease: { slot: lease.slot, holder: lease.holder },
+      },
+      REVIEWED,
+    );
+    expect(s.objects.has(left)).toBe(false);
+    expect(s.problems).toEqual([]);
   });
 
   it("never stores a refresh for another ChatGPT account", async () => {

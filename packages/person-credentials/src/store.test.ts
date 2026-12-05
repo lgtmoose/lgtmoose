@@ -1023,6 +1023,44 @@ describe("a secret stored before auth tags", () => {
     expect(sm.secret.tags.has("lgtmoose:auth")).toBe(false);
     expect(sm.sent).toContain("UntagResourceCommand");
   });
+
+  it("keeps time back to take the tag off after checking whether the value landed", async () => {
+    vi.useFakeTimers();
+    try {
+      const sm = modelSecretsManager();
+      await secretsManagerPersonStore(sm.client, { warn: () => undefined }).store(
+        42,
+        "dev",
+        CLAUDE,
+        TOKEN,
+      );
+      sm.secret.tags.delete("lgtmoose:auth");
+      const API_KEY = { providerId: "claude", harness: "claude-code", auth: "api-key" } as const;
+      // Each call takes 900ms; the update is refused.
+      const slow = secretsManagerPersonStore(
+        {
+          send: async (command) => {
+            await new Promise((resolve) => setTimeout(resolve, 900));
+            if (command.constructor.name === "UpdateSecretCommand")
+              throw named("ValidationException");
+            return sm.client.send(command);
+          },
+        },
+        { warn: () => undefined, callTimeoutMs: 1000 },
+      );
+      sm.sent.length = 0;
+      const result = slow
+        .store(42, "dev", API_KEY, "sk-ant-api03-PERSONAL-KEY-abcdefghijklmnopqrstuvwxyz", {
+          deadline: Date.now() + 6100,
+        })
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await result).toMatchObject({ name: "ValidationException" });
+      expect(sm.secret.tags.has("lgtmoose:auth")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("tags the dashboard's role may write", () => {

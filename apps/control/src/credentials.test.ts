@@ -396,6 +396,26 @@ describe("releaseLease", () => {
     expect(JSON.stringify(audit)).not.toContain("r2");
   });
 
+  it("flags a refresh dropped because the batch lost its lease, unless it was stored", async () => {
+    const { deps, store, problems } = setup();
+    const lease = await acquire(deps);
+    store.objects.delete(leaseKey("codex", 0));
+    const key = runKeys(RUN).batchCredential(0);
+    // Already what the secret holds: only tidied up.
+    store.put(key, authJson("acct-1", "r1"));
+    await release(deps, lease);
+    expect(store.objects.has(key)).toBe(false);
+    expect(problems.filter((p) => p.value === 1)).toEqual([]);
+    store.put(key, authJson("acct-1", "r2"));
+    await release(deps, lease);
+    expect(store.objects.has(key)).toBe(false);
+    expect(problems).toContainEqual({
+      providerId: "codex",
+      value: 1,
+      reason: expect.stringContaining("sign in again"),
+    });
+  });
+
   it("keeps the refreshed auth.json, and the slot, when storing it throws, so a retry stores it", async () => {
     const { deps, store, state } = setup();
     const lease = await acquire(deps);

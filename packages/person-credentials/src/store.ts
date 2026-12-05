@@ -674,7 +674,7 @@ export function secretsManagerPersonStore(
         // Time is kept back for `undoRestore`, or for putting the method back.
         let reserve = 0;
         if (outcome === "restored") reserve = UNDO_CALLS;
-        else if (retag && previousAuth !== undefined) reserve = 1;
+        else if (retag) reserve = 1;
         const landed = await versionLanded(sender, name, versionId, sleep, deadline, call, reserve);
         if (landed !== true) {
           if (outcome === "restored") await undoRestore(sender, name, error);
