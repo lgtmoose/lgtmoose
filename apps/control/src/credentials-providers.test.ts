@@ -426,6 +426,27 @@ describe("a person's credential per personal provider", () => {
     expect(leases(unread).map(([, object]) => JSON.parse(object.text).expiresAt)).toEqual([
       2_060_000,
     ]);
+    // Read back on a second try: deleted with what was read.
+    const second = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    versioned(second);
+    const readSecond = second.deps.store.getTagged.bind(second.deps.store);
+    let failOnce = false;
+    second.deps.store.getTagged = async (key) => {
+      if (failOnce && key.startsWith("credentials/person-leases/")) {
+        failOnce = false;
+        throw Object.assign(new Error("x"), { name: "TimeoutError" });
+      }
+      return readSecond(key);
+    };
+    const replaceSecond = second.deps.store.replaceText;
+    second.deps.store.replaceText = async (key, body, etag) => {
+      if (body.includes('"versionId":"v2"')) failOnce = true;
+      return replaceSecond(key, body, etag);
+    };
+    expect(await acquire(second.deps, "codex")).toMatchObject({
+      none: "its lease couldn't record the version read",
+    });
+    expect(leases(second)).toEqual([]);
   });
 
   it("reports a tombstone read after the slot as before, without recording its version", async () => {
@@ -996,9 +1017,11 @@ describe("a person's credential per personal provider", () => {
     });
   });
 
-  it("hands over only a ChatGPT sign-in's lease when a release fails, and records a lost lease's version", async () => {
+  it("hands over any method's lease when a release fails, and records a lost lease's version", async () => {
     const name = SECRET_NAMES.personProvider(USER, "grok");
     const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const audits: string[] = [];
+    s.deps.audit = (event) => audits.push(event);
     const lease = await acquire(s.deps, "grok");
     if ("none" in lease) throw new Error("no lease");
     const leaseKey = personLeaseKey(USER, lease.slot, "grok");
@@ -1017,13 +1040,31 @@ describe("a person's credential per personal provider", () => {
       return remove(key);
     };
     await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow("throttled");
-    // No refresh to hand over: kept as it was.
-    expect(JSON.parse(s.objects.get(leaseKey)!.text)).not.toHaveProperty("handedOver");
-    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({ expiresAt: 2_060_000 });
-    // Lost since: the attempt still records the version it was handed.
+    // An API key's slot isn't held until the lease runs out either.
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
+      expiresAt: 2_000_000,
+      handedOver: true,
+    });
     s.deps.store.delete = remove;
-    s.objects.delete(leaseKey);
+    // Taken over (the slot it took is the only one that could be), then the release retried.
+    s.objects.set(personLeaseKey(USER, 1, "grok"), {
+      text: JSON.stringify({
+        holder: "holder-other-0000000",
+        runId: RUN,
+        index: 7,
+        executionArn: EXEC,
+        versionId: "v1",
+        takenAt: 0,
+        expiresAt: 3_000_000,
+      }),
+      etag: '"o"',
+    });
+    expect(await acquire(s.deps, "grok", 1)).toMatchObject({ slot: lease.slot });
     await releasePersonLease(s.deps, event, REVIEWED);
+    // No refresh to speak of: said neutrally.
+    expect(audits).toContain("personal credential lease taken over after it was handed over");
+    expect(audits).not.toContain("refreshed credential left for the take-over");
+    // The attempt still records the version it was handed.
     expect(parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(0, 0))?.text)).toMatchObject({
       credential: { kind: "person", userId: USER, providerId: "grok", versionId: "v1" },
     });

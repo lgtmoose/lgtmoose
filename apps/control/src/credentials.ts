@@ -1337,10 +1337,14 @@ export async function acquirePersonLease(
       rewritten = await deps.store.replaceText(leaseKey, JSON.stringify(lease), etag);
     } catch {
       // It may have landed: given back by what's read back, as `refreshOnTakeOver` does.
-      const now = await deps.store.getTagged(leaseKey).then(
-        (object) => ({ object }),
-        () => undefined,
-      );
+      // Read back up to three times before it's left alone.
+      let now: { object: Awaited<ReturnType<typeof deps.store.getTagged>> } | undefined;
+      for (let attempt = 0; attempt < 3 && now === undefined; attempt += 1) {
+        now = await deps.store.getTagged(leaseKey).then(
+          (object) => ({ object }),
+          () => undefined,
+        );
+      }
       if (now === undefined) {
         // Unread: left alone, as a take-over leaves a slot it can't read back. Another acquire of
         // this batch may hold it; if it's this lease, it's held until it runs out.
@@ -1438,9 +1442,9 @@ export async function releasePersonLease(
     lease_.holder === lease.holder &&
     lease_.runId === runId &&
     lease_.index === index;
-  // Failing while a ChatGPT sign-in's lease is still ours and not handed over (reclaimed,
-  // whether or not that write answered, or never handed over): handed over now, so the slot is
-  // taken over at once, and its refresh stored, rather than held. The batch's task is done.
+  // Failing while the lease is still ours and not handed over (reclaimed, whether or not that
+  // write answered, or never handed over): handed over now, so the slot is taken over at once
+  // (and a sign-in's refresh stored) rather than held. The batch's task is done either way.
   const release = async () => {
     // A retry after this release handed its lease over: reclaimed first, with a conditional write,
     // so a take-over racing it fails its own write. Not reclaimed: lost, and left to the take-over.
@@ -1571,15 +1575,14 @@ export async function releasePersonLease(
         }
       }
     } else if (!ours && held?.from === lease.holder) {
-      // This batch handed its lease over after a failed store, and the slot's holder took it
-      // over: that take-over stores the refresh (or drops and flags it). Left to it.
-      deps.audit("refreshed credential left for the take-over", {
-        credential: "person",
-        userId,
-        providerId,
-        runId,
-        index,
-      });
+      // This batch handed its lease over, and the slot's holder took it over: a sign-in's
+      // refresh is that take-over's to store (or drop and flag). Left to it.
+      deps.audit(
+        held.auth === "chatgpt-login"
+          ? "refreshed credential left for the take-over"
+          : "personal credential lease taken over after it was handed over",
+        { credential: "person", userId, providerId, runId, index },
+      );
     } else if (!ours) {
       const dropped = await dropRefresh(
         deps,
@@ -1655,12 +1658,7 @@ export async function releasePersonLease(
   } catch (error) {
     const now = await deps.store.getTagged(key).catch(() => undefined);
     const lease_ = now === undefined ? undefined : parseLease(now.text);
-    if (
-      now !== undefined &&
-      isOurs(lease_) &&
-      lease_.auth === "chatgpt-login" &&
-      lease_.handedOver !== true
-    )
+    if (now !== undefined && isOurs(lease_) && lease_.handedOver !== true)
       await deps.store
         .replaceText(
           key,
