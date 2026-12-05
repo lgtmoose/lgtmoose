@@ -1,11 +1,10 @@
-import { LEGACY_PERSONAL_PROVIDER_ID, MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
+import { MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import {
   HANDOFF_PREFIX,
   PERSON_REFRESH_PREFIX,
   handoffContext,
   handoffKey,
-  legacyHandoffKey,
   handoffPayload,
   kmsHandoffBody,
   newHandoffKey,
@@ -63,22 +62,19 @@ describe("credential handoff (NIC-1230)", () => {
     }
   });
 
-  it("reads a version 2 body only for the personal Claude provider", () => {
+  it("refuses a bare value, as a broker from before personal providers sealed it", () => {
+    expect(() => parseHandoffPayload(TOKEN)).toThrow("aren't a credential");
+  });
+
+  it("refuses a version 2 body, sealed by a broker from before personal providers", () => {
     const body = JSON.stringify({
       version: 2,
       context: { run: RUN, batch: "2", person: "7" },
       ciphertext: Buffer.from("blob").toString("base64"),
     });
-    const batch = { runId: RUN, index: 2 };
-    expect(parseKmsHandoff(body, batch, LEGACY_PERSONAL_PROVIDER_ID)).toMatchObject({
-      version: 2,
-      context: { run: RUN, batch: "2", person: "7" },
-    });
-    expect(() => parseKmsHandoff(body, batch, "codex")).toThrow("isn't a KMS-sealed handoff");
-    expect(() => parseKmsHandoff(body, batch)).toThrow("isn't a KMS-sealed handoff");
-    expect(() =>
-      parseKmsHandoff(body, { runId: RUN, index: 3 }, LEGACY_PERSONAL_PROVIDER_ID),
-    ).toThrow("another batch");
+    expect(() => parseKmsHandoff(body, { runId: RUN, index: 2 })).toThrow(
+      "isn't a KMS-sealed handoff",
+    );
   });
 
   it("carries the largest value a person may store, however much JSON escapes it", () => {
@@ -94,7 +90,7 @@ describe("credential handoff (NIC-1230)", () => {
       // And in a KMS-sealed body.
       const body = kmsHandoffBody(new Uint8Array(200), handoffContext(RUN, 2, 7, "codex"), sealed);
       const opened = parseKmsHandoff(body, { runId: RUN, index: 2 });
-      expect(opened.version === 3 && opened.sealed).toBe(sealed);
+      expect(opened.sealed).toBe(sealed);
     }
   });
 
@@ -128,7 +124,5 @@ describe("credential handoff (NIC-1230)", () => {
     expect(() => handoffKey("../x", 0, "codex")).toThrow();
     expect(() => handoffKey(RUN, -1, "codex")).toThrow();
     expect(() => handoffKey(RUN, 0, "../x")).toThrow("Not a provider ID");
-    // Where an older broker wrote it.
-    expect(legacyHandoffKey(RUN, 4)).toBe(`${HANDOFF_PREFIX}${RUN}/4.json`);
   });
 });

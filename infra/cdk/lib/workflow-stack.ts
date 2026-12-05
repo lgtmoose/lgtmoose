@@ -29,7 +29,6 @@ import type { Construct } from "constructs";
 import {
   credentialConcurrency,
   BOOTSTRAP_REQUEST_PREFIX,
-  LEGACY_PERSONAL_PROVIDER_ID,
   FEEDBACK_REPORT_KEY,
   CLI_COMMAND,
   modelFor,
@@ -50,7 +49,6 @@ import { bedrockStatements, modelCheckStatements } from "./bedrock.js";
 import {
   BATCH_TIMEOUT,
   handoffContextCondition,
-  legacyHandoffContextCondition,
   RUN_PREFIX,
   ReviewWorkflow,
   type PersonalReviewProvider,
@@ -485,18 +483,6 @@ export class WorkflowStack extends Stack {
           conditions: handoffContextCondition(provider.id),
         }),
       );
-      if (provider.id === LEGACY_PERSONAL_PROVIDER_ID) {
-        // A personal Claude token sealed before personal providers (version 2), for a batch in
-        // flight across the deploy. Only this provider's task opens one (`parseKmsHandoff`).
-        definition.taskRole.addToPrincipalPolicy(
-          new PolicyStatement({
-            effect: Effect.ALLOW,
-            actions: ["kms:Decrypt"],
-            resources: [handoffKey!.keyArn],
-            conditions: legacyHandoffContextCondition(),
-          }),
-        );
-      }
       personalDefinitions.set(provider.id, definition);
       personalSandboxes.push({
         providerId: provider.id,

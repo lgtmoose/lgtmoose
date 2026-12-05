@@ -17,7 +17,6 @@ import {
   attemptOutcome,
   recordAttempt,
   handoffKey,
-  legacyHandoffKey,
   personRefreshKey,
   handoffPayload,
   newHandoffKey,
@@ -252,16 +251,13 @@ export const releaseEventSchema = batchRefSchema
   .strict();
 /**
  * A PR author's own credential (NIC-1230): the batch, whose, by GitHub user ID, and for which
- * personal provider, with the attempt's position in the batch's chain. A state machine from
- * before personal providers sends neither: the personal Claude provider, at position 0.
+ * personal provider, with the attempt's position in the batch's chain.
  */
 const personRefSchema = z
   .object({
     userId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    providerId: z
-      .string()
-      .regex(/^[a-z][a-z0-9-]{0,31}$/)
-      .default(LEGACY_PERSONAL_PROVIDER_ID),
+    providerId: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+    /** The batch's first attempt when left out (a test or a one-off call). */
     position: z.number().int().min(0).max(MAX_ATTEMPT_POSITION).default(0),
     runId: batchRefSchema.shape.runId,
     index: z.number().int().min(0),
@@ -996,12 +992,7 @@ export async function acquirePersonLease(
   event: AcquirePersonEvent,
 ): Promise<PersonLeaseResult> {
   const { userId, providerId, runId, index, executionArn } = acquirePersonEventSchema.parse(event);
-  // A state machine from before per-provider keys sends no provider, and presigns the handoff at
-  // its legacy key: it's written there.
-  const handoffObject =
-    (event as { providerId?: unknown }).providerId === undefined
-      ? legacyHandoffKey(runId, index)
-      : handoffKey(runId, index, providerId);
+  const handoffObject = handoffKey(runId, index, providerId);
   const personal = personalOf(deps);
   const provider = personalProviderOf(deps, providerId);
   const blind = blindOf(deps);
@@ -1109,9 +1100,6 @@ export async function acquirePersonLease(
     try {
       // Only this provider's: another provider's lease on that batch keeps its own.
       await blind.delete(handoffKey(previous.runId, previous.index, providerId));
-      if (providerId === LEGACY_PERSONAL_PROVIDER_ID) {
-        await blind.delete(legacyHandoffKey(previous.runId, previous.index));
-      }
       deps.audit("credential handoff deleted: its lease expired or was taken over", stale);
     } catch (error) {
       deps.audit("stale credential handoff not deleted", {
@@ -1253,10 +1241,6 @@ export async function releasePersonLease(
   const blind = blindOf(deps);
   // Gone already when the task read it; deleted here whatever happened.
   await blind.delete(handoffKey(runId, index, providerId));
-  // One an older broker wrote before an upgrade.
-  if (providerId === LEGACY_PERSONAL_PROVIDER_ID) {
-    await blind.delete(legacyHandoffKey(runId, index));
-  }
   const versionId = ours ? held.versionId : undefined;
   // Judged first as if something followed, for its reason; then by what does.
   const judged =

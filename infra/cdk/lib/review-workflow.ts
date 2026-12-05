@@ -83,19 +83,6 @@ export function handoffContextCondition(
 }
 
 /**
- * The context a version 2 handoff was sealed under, before personal providers: `{ run, batch,
- * person }`, exactly. Only the personal Claude provider's task may decrypt one, so a batch in
- * flight across the deploy that brought version 3 still opens its handoff (they last a day).
- */
-export function legacyHandoffContextCondition(): Record<string, Record<string, unknown>> {
-  const keys = HANDOFF_CONTEXT_KEYS.filter((key) => key !== "provider");
-  return {
-    "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": keys },
-    Null: Object.fromEntries(keys.map((key) => [`kms:EncryptionContext:${key}`, "false"])),
-  };
-}
-
-/**
  * Listing the artifact bucket, with no condition: with it, S3 answers a read of a missing object
  * (a batch that wrote no output, a lease already given back) with NoSuchKey, which reads as
  * missing, instead of AccessDenied, which is a real error. It has to be unconditioned: a GetObject

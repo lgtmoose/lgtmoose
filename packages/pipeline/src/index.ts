@@ -86,7 +86,6 @@ export {
   PERSON_LEASE_PREFIX,
   handoffContext,
   handoffKey,
-  legacyHandoffKey,
   personRefreshKey,
   handoffPayload,
   parseHandoffPayload,

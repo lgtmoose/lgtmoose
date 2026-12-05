@@ -3,7 +3,6 @@ import { DEFAULT_COOLDOWN_MS, PERSON_TOKEN_TOMBSTONE } from "@lgtmoose/config";
 import {
   HANDOFF_PREFIX,
   handoffKey,
-  legacyHandoffKey,
   openHandoff,
   parseAttempt,
   parseHandoffPayload,
@@ -179,9 +178,7 @@ function fakeKms() {
     },
     /** The handed-over value: its key opened with KMS, then the payload with that key. */
     decrypt(body: string, batch: { runId: string; index: number }): string {
-      const handoff = parseKmsHandoff(body, batch);
-      if (handoff.version !== 3) throw new Error("not a version 3 handoff");
-      const { ciphertext, context, sealed: payload } = handoff;
+      const { ciphertext, context, sealed: payload } = parseKmsHandoff(body, batch);
       const entry = sealed.get(Buffer.from(ciphertext).toString("utf8"));
       if (entry === undefined || JSON.stringify(entry.context) !== JSON.stringify(context)) {
         throw new Error("InvalidCiphertextException");
@@ -295,7 +292,14 @@ describe("a PR author's own token (NIC-1230)", () => {
     const first = held(await acquire(deps, RUN, 0));
     const result = await releasePersonLease(
       deps,
-      { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(first) },
+      {
+        action: "release-person",
+        providerId: "claude-personal",
+        userId: USER,
+        runId: RUN,
+        index: 0,
+        lease: slotOf(first),
+      },
       output("plan_limit: usage limit reached"),
     );
     expect(result).toEqual({ fallback: true, reason: "plan_limit", limited: true });
@@ -443,46 +447,45 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(store.objects.has(handoffKey(RUN, 0, "claude-personal"))).toBe(true);
   });
 
-  it("writes an execution's handoff at the legacy key when it names no provider", async () => {
-    // A state machine from before per-provider keys, in flight across a deploy: its presign asks
-    // for the legacy key, and its release names no provider either.
+  it("refuses an acquire or a release that names no provider", async () => {
+    // A state machine from before per-provider keys, in flight across the upgrade: refused, and
+    // its batch falls back.
     const { deps, store } = setup();
-    const lease = held(
-      await acquirePersonLease(deps, {
+    await expect(
+      acquirePersonLease(deps, {
         action: "acquire-person",
         userId: USER,
         runId: RUN,
         index: 0,
         executionArn: EXEC,
       } as never),
-    );
-    expect(store.objects.has(legacyHandoffKey(RUN, 0))).toBe(true);
-    expect(store.objects.has(handoffKey(RUN, 0, "claude-personal"))).toBe(false);
-    await releasePersonLease(
-      deps,
-      {
-        action: "release-person",
-        userId: USER,
-        runId: RUN,
-        index: 0,
-        lease: slotOf(lease),
-      } as never,
-      output(),
-    );
-    expect(store.objects.has(legacyHandoffKey(RUN, 0))).toBe(false);
+    ).rejects.toThrow();
+    await expect(
+      releasePersonLease(
+        deps,
+        {
+          action: "release-person",
+          userId: USER,
+          runId: RUN,
+          index: 0,
+          lease: { slot: 0, holder: "h".repeat(16) },
+        } as never,
+        output(),
+      ),
+    ).rejects.toThrow();
+    expect(
+      [...store.objects.keys()].filter((key) => key.startsWith("credentials/handoffs/")),
+    ).toEqual([]);
   });
 
   it("takes over a stale slot without deleting another provider's handoff for that batch", async () => {
     const { deps, store, running } = setup();
     held(await acquire(deps, OTHER_RUN, 1, OTHER_EXEC));
-    // The stale batch also holds a lease on another personal provider, and an upgrade left a
-    // handoff where an older broker wrote it.
+    // The stale batch also holds a lease on another personal provider.
     store.objects.set(handoffKey(OTHER_RUN, 1, "codex"), { text: "codex's", etag: '"c"' });
-    store.objects.set(legacyHandoffKey(OTHER_RUN, 1), { text: "old", etag: '"o"' });
     running.delete(OTHER_EXEC);
     held(await acquire(deps));
     expect(store.objects.has(handoffKey(OTHER_RUN, 1, "claude-personal"))).toBe(false);
-    expect(store.objects.has(legacyHandoffKey(OTHER_RUN, 1))).toBe(false);
     expect(store.objects.get(handoffKey(OTHER_RUN, 1, "codex"))?.text).toBe("codex's");
   });
 
@@ -513,7 +516,14 @@ describe("a PR author's own token (NIC-1230)", () => {
     // The new lease isn't stuck: it gives back as usual, and the slot is free for the next run.
     await releasePersonLease(
       deps,
-      { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(lease) },
+      {
+        action: "release-person",
+        providerId: "claude-personal",
+        userId: USER,
+        runId: RUN,
+        index: 0,
+        lease: slotOf(lease),
+      },
       output(),
     );
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(false);
@@ -525,7 +535,14 @@ describe("a PR author's own token (NIC-1230)", () => {
     const lease = held(await acquire(deps));
     const result = await releasePersonLease(
       deps,
-      { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(lease) },
+      {
+        action: "release-person",
+        providerId: "claude-personal",
+        userId: USER,
+        runId: RUN,
+        index: 0,
+        lease: slotOf(lease),
+      },
       output(),
     );
     expect(result).toEqual({ fallback: false, reason: "reviewed", limited: false });
@@ -549,7 +566,14 @@ describe("a PR author's own token (NIC-1230)", () => {
       const lease = held(await acquire(deps));
       const result = await releasePersonLease(
         deps,
-        { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(lease) },
+        {
+          action: "release-person",
+          providerId: "claude-personal",
+          userId: USER,
+          runId: RUN,
+          index: 0,
+          lease: slotOf(lease),
+        },
         output(`${kind}: Claude said no`),
       );
       // A limit passes with time, so a batch told to wait does. A refused credential won't get
@@ -580,6 +604,7 @@ describe("a PR author's own token (NIC-1230)", () => {
         deps,
         {
           action: "release-person",
+          providerId: "claude-personal",
           userId: USER,
           runId: RUN,
           index: 0,
@@ -591,6 +616,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     ).toEqual({ fallback: true, reason: "attempt failed", limited: false });
     await skipPerson(deps, {
       action: "skip-person",
+      providerId: "claude-personal",
       userId: USER,
       runId: RUN,
       index: 1,
@@ -612,6 +638,7 @@ describe("a PR author's own token (NIC-1230)", () => {
         deps,
         {
           action: "release-person",
+          providerId: "claude-personal",
           userId: USER,
           runId: RUN,
           index,
@@ -655,7 +682,14 @@ describe("a PR author's own token (NIC-1230)", () => {
     });
     await releasePersonLease(
       deps,
-      { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(lease) },
+      {
+        action: "release-person",
+        providerId: "claude-personal",
+        userId: USER,
+        runId: RUN,
+        index: 0,
+        lease: slotOf(lease),
+      },
       output("auth: token revoked"),
     );
     expect(raced).toBe(true);
@@ -674,7 +708,14 @@ describe("a PR author's own token (NIC-1230)", () => {
     await expect(
       releasePersonLease(
         deps,
-        { action: "release-person", userId: USER, runId: RUN, index: 0, lease: slotOf(lease) },
+        {
+          action: "release-person",
+          providerId: "claude-personal",
+          userId: USER,
+          runId: RUN,
+          index: 0,
+          lease: slotOf(lease),
+        },
         output(),
       ),
     ).rejects.toThrow("throttled");
@@ -688,6 +729,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     const lease = held(await acquire(deps));
     const event = {
       action: "release-person" as const,
+      providerId: "claude-personal",
       userId: USER,
       runId: RUN,
       index: 0,
@@ -718,7 +760,14 @@ describe("a PR author's own token (NIC-1230)", () => {
     held(await acquire(deps));
     await releasePersonLease(
       deps,
-      { action: "release-person", userId: USER, runId: OTHER_RUN, index: 1, lease: slotOf(stale) },
+      {
+        action: "release-person",
+        providerId: "claude-personal",
+        userId: USER,
+        runId: OTHER_RUN,
+        index: 1,
+        lease: slotOf(stale),
+      },
       output(),
     );
     expect(store.objects.has(personLeaseKey(USER, 0))).toBe(true);
@@ -730,6 +779,7 @@ describe("a PR author's own token (NIC-1230)", () => {
       await expect(
         acquirePersonLease(deps, {
           action: "acquire-person",
+          providerId: "claude-personal",
           userId: userId as number,
           runId: RUN,
           index: 0,
