@@ -610,7 +610,11 @@ async function personAttempt(
       ? "fell back"
       : "none";
   }
-  const held = { slot: lease.slot, holder: lease.holder };
+  const held = {
+    slot: lease.slot,
+    holder: lease.holder,
+    ...(lease.versionId === undefined ? {} : { versionId: lease.versionId }),
+  };
   let output: string | undefined;
   let failed = false;
   try {

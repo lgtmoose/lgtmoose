@@ -989,6 +989,7 @@ export class ReviewWorkflow extends Construct {
     const leaseRef = {
       slot: JsonPath.numberAt("$.personLease.slot"),
       holder: JsonPath.stringAt("$.personLease.holder"),
+      versionId: JsonPath.stringAt("$.personLease.versionId"),
     };
     // What may follow this attempt, for the broker to judge a fallback by (`followsAttempt`).
     const follow = {
