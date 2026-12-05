@@ -180,11 +180,25 @@ export function personalProvidersOf(
   );
 }
 
+/** The error name of `PersonReleaseLimitedError`, which the workflow catches. */
+export const PERSON_RELEASE_LIMITED = "Lgtmoose.PersonReleaseLimited";
+
 /** No slot is free: the state machine waits and asks again. Its name is the error it matches. */
 export class CredentialBusyError extends Error {
   constructor(providerId: string, limit: number) {
     super(`All ${limit} of ${providerId}'s credential slots are in use.`);
     this.name = "Lgtmoose.CredentialBusy";
+  }
+}
+
+/**
+ * A personal release that failed after judging its attempt limited: if every retry fails, the
+ * workflow still reads it as a limit (so a batch that waits for a slot does), not just unknown.
+ */
+export class PersonReleaseLimitedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = PERSON_RELEASE_LIMITED;
   }
 }
 
@@ -216,11 +230,16 @@ const leaseSchema = z
     refreshTries: z.number().int().min(1).optional(),
     /**
      * Marked expired by its own release, which failed or couldn't store its refresh: taken over
-     * at once, and a sign-in's refresh left to that take-over. Any method's.
+     * at once, or once the credential's cooldown is over, and a sign-in's refresh left to that
+     * take-over. Any method's.
      */
     handedOver: z.boolean().optional(),
     /** The holder of a handed-over lease this one took over: its release leaves the refresh. */
     from: z.string().optional(),
+    /** That handed-over lease's auth method: whether it left a sign-in's refresh. */
+    fromAuth: z.string().optional(),
+    /** Handed over by a release that judged its attempt limited: its retries still say so. */
+    limited: z.boolean().optional(),
   })
   .strict();
 
@@ -549,8 +568,14 @@ export async function takeSlot(
     if (!(await done(held))) continue;
     // Taking over a lease its release handed over: said in this one, so a retry of that release
     // leaves the refresh to this take-over.
-    if (held?.handedOver === true) lease.from = held.holder;
-    else delete lease.from;
+    if (held?.handedOver === true) {
+      lease.from = held.holder;
+      if (held.auth === undefined) delete lease.fromAuth;
+      else lease.fromAuth = held.auth;
+    } else {
+      delete lease.from;
+      delete lease.fromAuth;
+    }
     let etag = await deps.store.replaceText(key, body(), current.etag);
     if (etag === undefined) continue;
     if (afterTakeOver !== undefined) etag = await afterTakeOver(key, held, etag);
@@ -590,7 +615,7 @@ async function refreshOnTakeOver(
     try {
       await drop(reason);
     } catch {
-      // The bucket drops it within a day.
+      // The bucket drops it with a run's objects (`ARTIFACT_RETENTION_DAYS`, the refresh prefix).
     }
     flag(
       "a refreshed ChatGPT sign-in couldn't be stored and was dropped: sign in again if reviews fail",
@@ -973,7 +998,14 @@ export function personCooldownObject(
   return `${personPrefix(userId, providerId)}cooldown.json`;
 }
 
-const cooldownSchema = z.object({ until: z.number(), reason: z.string().max(40) }).strict();
+const cooldownSchema = z
+  .object({
+    until: z.number(),
+    reason: z.string().max(40),
+    /** The lease holder whose release set it: its retries don't set it again. */
+    holder: z.string().optional(),
+  })
+  .strict();
 
 /** What the person's acquire step returns: a lease, or why the credential isn't used. */
 export type PersonLeaseResult =
@@ -1056,26 +1088,30 @@ const COOLDOWN_WRITE_TRIES = 5;
 /**
  * Puts the person's credential in a cooldown until `until`, never shortening one already there:
  * a later, shorter cooldown (a rate limit's minute) leaves an earlier, longer one (a plan limit's
- * hour) as it is. Each write is conditional on the object being what was read (its ETag, or
- * absent), and tried again when another release wrote first. Returns the cooldown's end as it
- * stands.
+ * hour) as it is. One this holder set (a retry of its release) is left as it is, even once it's
+ * over. Each write is conditional on the object being what was read (its ETag, or absent), and
+ * tried again when another release wrote first. Returns the cooldown's end as it stands, and
+ * whether this call wrote it.
  */
 async function extendCooldown(
   deps: BrokerDeps,
   key: string,
   until: number,
   reason: string,
-): Promise<number> {
-  const body = JSON.stringify({ until, reason });
+  holder: string,
+): Promise<{ until: number; wrote: boolean }> {
+  const body = JSON.stringify({ until, reason, holder });
   for (let attempt = 0; attempt < COOLDOWN_WRITE_TRIES; attempt += 1) {
     const current = await deps.store.getTagged(key);
     if (current === undefined) {
-      if ((await deps.store.createText(key, body)) !== undefined) return until;
+      if ((await deps.store.createText(key, body)) !== undefined) return { until, wrote: true };
       continue;
     }
     const existing = parseCooldown(current.text);
-    if (existing !== undefined && existing.until >= until) return existing.until;
-    if ((await deps.store.replaceText(key, body, current.etag)) !== undefined) return until;
+    const kept = existing?.holder === holder || (existing !== undefined && existing.until >= until);
+    if (existing !== undefined && kept) return { until: existing.until, wrote: false };
+    if ((await deps.store.replaceText(key, body, current.etag)) !== undefined)
+      return { until, wrote: true };
   }
   throw new Error("The cooldown kept changing while it was written.");
 }
@@ -1317,14 +1353,8 @@ export async function acquirePersonLease(
       rewritten = await deps.store.replaceText(leaseKey, JSON.stringify(lease), etag);
     } catch {
       // It may have landed: given back by what's read back, as `refreshOnTakeOver` does.
-      // Read back up to three times before it's left alone.
-      let now: { object: Awaited<ReturnType<typeof deps.store.getTagged>> } | undefined;
-      for (let attempt = 0; attempt < 3 && now === undefined; attempt += 1) {
-        now = await deps.store.getTagged(leaseKey).then(
-          (object) => ({ object }),
-          () => undefined,
-        );
-      }
+      // Read back, a few times, before it's left alone.
+      const now = await readBack(deps, leaseKey);
       if (now === undefined) {
         // Unread: left alone, as a take-over leaves a slot it can't read back. Another acquire of
         // this batch may hold it; if it's this lease, it's held until it runs out.
@@ -1391,8 +1421,37 @@ export async function sealWithFreshKey(
   return { body: sealHandoff(payload, key, batch), key };
 }
 
+/**
+ * Reads a lease back after a write whose answer was lost: up to three times, a short jittered
+ * wait apart (well inside the broker's 30s). Undefined when no read answered.
+ */
+async function readBack(
+  deps: BrokerDeps,
+  key: string,
+): Promise<{ object: Awaited<ReturnType<BrokerDeps["store"]["getTagged"]>> } | undefined> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) {
+      const ms = 100 + Math.floor(deps.random() * 200);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    }
+    try {
+      return { object: await deps.store.getTagged(key) };
+    } catch {
+      // Read again.
+    }
+  }
+  return undefined;
+}
+
 /** How long a retried release holds the lease it reclaimed: past the broker Lambda's 30s. */
 const RECLAIM_MS = 60_000;
+
+/**
+ * How long a release that failed before its cooldown step holds its lease: past the rest of the
+ * release step's retries (5 tries of up to 30 seconds each, with jittered waits of 5, 10, 20 and
+ * 40 seconds between them: about 225 seconds in all).
+ */
+export const PERSON_UNSETTLED_HOLD_MS = 4 * 60_000;
 
 /**
  * Gives a person's slot back after its batch's task, whatever the task did. The handoff object
@@ -1401,41 +1460,51 @@ const RECLAIM_MS = 60_000;
  * only while the batch holds its lease, the secret is unchanged, and for the same account). When
  * storing it throws, a batch that falls back throws, for the release step's retries; one that's
  * done keeps its lease, marked expired, for the next taker to store it (`refreshOnTakeOver`). The
- * batch's output says whether to go on (`attemptOutcome`): a plan limit, a rate limit or an auth
- * refusal does, as does no usable output. A limit or refusal also puts the credential in a
- * cooldown at once (`personCooldownObject`), and a refusal for auth is flagged for this person
- * and provider only. The attempt is recorded at the event's position, by user ID and provider.
+ * batch's output (read here, or given) says whether to go on (`attemptOutcome`): a plan limit, a
+ * rate limit or an auth refusal does, as does no usable output. A limit or refusal also puts the
+ * credential in a cooldown at once (`personCooldownObject`, naming this lease's holder), and a
+ * refusal for auth is flagged for this person and provider only. The attempt is recorded at the
+ * event's position, by user ID and provider.
+ *
+ * A release that throws hands any method's lease over once its cooldown step is done (see the
+ * catch below), and throws `PersonReleaseLimitedError` when it or an earlier try judged a limit.
  */
 export async function releasePersonLease(
   deps: BrokerDeps,
   event: ReleasePersonEvent,
-  output: string | undefined,
+  output: string | undefined | (() => Promise<string | undefined>),
 ): Promise<{ fallback: boolean; reason: string; limited: boolean; failed?: true }> {
   const { userId, providerId, position, runId, index, lease, failed, follow } =
     releasePersonEventSchema.parse(event);
   const personal = personalOf(deps);
   const key = personLeaseKey(userId, lease.slot, providerId);
-  let current = await deps.store.getTagged(key);
-  let held = current === undefined ? undefined : parseLease(current.text);
+  const cooldownKey = personCooldownObject(userId, providerId);
   const isOurs = (lease_: Lease | undefined): lease_ is Lease =>
     lease_ !== undefined &&
     lease_.holder === lease.holder &&
     lease_.runId === runId &&
     lease_.index === index;
-  // Failing while the lease is still ours and not handed over (reclaimed, whether or not that
-  // write answered, or never handed over): handed over now, so the slot is taken over at once
-  // (and a sign-in's refresh stored) rather than held. The batch's task is done either way.
+  // For the catch below: the cooldown step is done (stored, already this holder's, or none due),
+  // and a limit this try judged.
+  let cooldownSettled = false;
+  let limitedOutcome = false;
   const release = async () => {
+    // Read here, so a failed read is a failed release, handled by the catch.
+    let current = await deps.store.getTagged(key);
+    let held = current === undefined ? undefined : parseLease(current.text);
+    let text = typeof output === "function" ? undefined : output;
+    if (failed !== true && typeof output === "function") text = await output();
     // Judged first as if something followed, for its reason; then by what does.
     const judged =
       failed === true
         ? { fallback: true, outcome: "fell_back" as const, reason: "attempt failed" }
-        : attemptOutcome(output, true);
+        : attemptOutcome(text, true);
     const result =
       judged.fallback && !followsAttempt(follow, judged.reason)
         ? { fallback: false, outcome: "failed" as const, reason: judged.reason }
         : judged;
-    if (failed !== true && authFailed(output)) {
+    // Flagged on every try that sees it: the metric is a gauge set to 1, so a repeat is harmless.
+    if (failed !== true && authFailed(text)) {
       personal.problem(userId, providerId, "a review run on their credential was refused for auth");
     }
     // A limit or a refusal: the credential sits out now, so the run's later batches skip it.
@@ -1446,21 +1515,24 @@ export async function releasePersonLease(
       judged.fallback && isCooldownReason(judged.reason)
         ? DEFAULT_COOLDOWN_MS[judged.reason]
         : undefined;
+    limitedOutcome = coolMs !== undefined && isLimit(judged.reason);
     if (coolMs !== undefined) {
       try {
-        const until = await extendCooldown(
+        const cooldown = await extendCooldown(
           deps,
-          personCooldownObject(userId, providerId),
+          cooldownKey,
           deps.now() + coolMs,
           result.reason,
+          lease.holder,
         );
-        deps.audit("personal credential cooling down", {
-          credential: "person",
-          userId,
-          providerId,
-          reason: result.reason,
-          until: new Date(until).toISOString(),
-        });
+        if (cooldown.wrote)
+          deps.audit("personal credential cooling down", {
+            credential: "person",
+            userId,
+            providerId,
+            reason: result.reason,
+            until: new Date(cooldown.until).toISOString(),
+          });
       } catch (error) {
         deps.audit("personal credential cooldown not stored", {
           credential: "person",
@@ -1468,8 +1540,10 @@ export async function releasePersonLease(
           providerId,
           error: error instanceof Error ? error.name : "error",
         });
+        throw error;
       }
     }
+    cooldownSettled = true;
     // A retry after this release handed its lease over: reclaimed first, with a conditional write,
     // so a take-over racing it fails its own write. Not reclaimed: lost, and left to the take-over.
     if (current !== undefined && isOurs(held) && held.handedOver === true) {
@@ -1505,7 +1579,12 @@ export async function releasePersonLease(
       await deps.store
         .replaceText(
           key,
-          JSON.stringify({ ...held, expiresAt: deps.now(), handedOver: true }),
+          JSON.stringify({
+            ...held,
+            expiresAt: deps.now(),
+            handedOver: true,
+            ...(limitedOutcome ? { limited: true } : {}),
+          }),
           current.etag,
         )
         .catch(() => undefined);
@@ -1554,7 +1633,7 @@ export async function releasePersonLease(
       // This batch handed its lease over, and the slot's holder took it over: a sign-in's
       // refresh is that take-over's to store (or drop and flag). Left to it.
       deps.audit(
-        held.auth === "chatgpt-login"
+        held.fromAuth === "chatgpt-login"
           ? "refreshed credential left for the take-over"
           : "personal credential lease taken over after it was handed over",
         { credential: "person", userId, providerId, runId, index },
@@ -1632,21 +1711,52 @@ export async function releasePersonLease(
       ...(judged.fallback && !result.fallback ? { failed: true as const } : {}),
     };
   };
+  // On a failure once the cooldown step is done, the lease, if still ours and not handed over
+  // (reclaimed, whether or not that write answered, or never handed over), is handed over: any
+  // method's, so the slot is taken over at once, or once the credential's cooldown is over (and a
+  // sign-in's refresh stored), rather than held. The batch's task is done either way. So is a
+  // failed attempt's, which no cooldown can be due for.
+  // A failure before that (reading the lease or the output, judging, or storing a cooldown due)
+  // doesn't hand it over, so a lease is never taken over before its cooldown is on record. It's
+  // held for `PERSON_UNSETTLED_HOLD_MS` instead: still ours for the step's retries to judge
+  // again, and if they all fail, free in minutes rather than after `LEASE_TTL`. The cost: a
+  // cooldown that was due but never stored isn't kept, so a later batch may try the credential
+  // once more and be limited again.
+  // A limit judged by this try or an earlier one (marked on the lease, or the cooldown this
+  // holder set) throws `PersonReleaseLimitedError`, so a release that keeps failing still reads
+  // as a limit, whether or not its cooldown was stored. A last try killed by the Lambda's timeout
+  // runs no catch: the workflow reads it as `OutcomeUnknown`, and a cooldown an earlier try stored
+  // still applies.
   try {
     return await release();
   } catch (error) {
-    const now = await deps.store.getTagged(key).catch(() => undefined);
+    const now = (await readBack(deps, key))?.object;
     const lease_ = now === undefined ? undefined : parseLease(now.text);
-    if (now !== undefined && isOurs(lease_) && lease_.handedOver !== true)
-      await deps.store
-        .replaceText(
-          key,
-          JSON.stringify({ ...lease_, expiresAt: deps.now(), handedOver: true }),
-          now.etag,
-        )
-        .catch(() => undefined);
-    throw error;
+    if (now !== undefined && isOurs(lease_) && lease_.handedOver !== true) {
+      const settled = cooldownSettled || failed === true;
+      const next: Lease = settled
+        ? {
+            ...lease_,
+            expiresAt: deps.now(),
+            handedOver: true,
+            ...(limitedOutcome ? { limited: true } : {}),
+          }
+        : { ...lease_, expiresAt: deps.now() + PERSON_UNSETTLED_HOLD_MS };
+      await deps.store.replaceText(key, JSON.stringify(next), now.etag).catch(() => undefined);
+    }
+    const limited =
+      limitedOutcome ||
+      (isOurs(lease_) && lease_.limited === true) ||
+      (await limitSetBy(deps, cooldownKey, lease.holder));
+    throw limited ? new PersonReleaseLimitedError(error) : error;
   }
+}
+
+/** Whether the stored cooldown is a limit this holder set; false when it can't be read. */
+async function limitSetBy(deps: BrokerDeps, key: string, holder: string): Promise<boolean> {
+  const object = (await readBack(deps, key))?.object;
+  const cooldown = object === undefined ? undefined : parseCooldown(object.text);
+  return cooldown?.holder === holder && isLimit(cooldown.reason);
 }
 
 /**

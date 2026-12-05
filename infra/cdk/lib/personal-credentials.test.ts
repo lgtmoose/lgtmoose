@@ -248,6 +248,20 @@ describe("personal Claude tokens on", () => {
     expect(branch["Review-Person-claude-personal"]?.Catch?.[0]?.Next).toBe(
       "ReleaseAfterFailure-Person-claude-personal",
     );
+    // A release that keeps failing after it judged a limit still counts as a limit.
+    expect(
+      branch["Release-Person-claude-personal"]?.Catch?.map((c) => [c.ErrorEquals, c.Next]),
+    ).toEqual([
+      [["Lgtmoose.PersonReleaseLimited"], "OutcomeUnknownLimited-Person-claude-personal"],
+      [["States.ALL"], "OutcomeUnknown-Person-claude-personal"],
+    ]);
+    expect(branch["OutcomeUnknownLimited-Person-claude-personal"]).toMatchObject({
+      Result: { fallback: true, limited: true },
+      ResultPath: "$.personOutcome",
+    });
+    expect(branch["OutcomeUnknown-Person-claude-personal"]).toMatchObject({
+      Result: { fallback: true, limited: false },
+    });
   });
 
   it("tries the author's token first, and falls back to the provider chain", () => {

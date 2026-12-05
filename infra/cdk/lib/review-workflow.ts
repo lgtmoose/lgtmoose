@@ -121,6 +121,8 @@ export { PERSON_LIMITED_ROUNDS };
 
 /** Errors the broker throws on purpose (credentials.ts in @lgtmoose/control). */
 export const CREDENTIAL_BUSY = "Lgtmoose.CredentialBusy";
+/** A personal release that kept failing after judging a limit (`PersonReleaseLimitedError`). */
+export const PERSON_RELEASE_LIMITED = "Lgtmoose.PersonReleaseLimited";
 const CREDENTIAL_UNAVAILABLE = "Lgtmoose.CredentialUnavailable";
 /** A sandbox attempt that failed after taking its lease, once the lease is given back. */
 const SANDBOX_FAILED = "Lgtmoose.SandboxFailed";
@@ -1184,14 +1186,25 @@ export class ReviewWorkflow extends Construct {
       return step;
     };
     // A release that keeps failing: the outcome is unknown, so the batch goes on rather than end
-    // without a review. Each failed try hands its lease over (expired, so it's taken over at once,
-    // and a sign-in's refresh stored by the taker); one it couldn't reach expires (`LEASE_TTL`).
+    // without a review. Each failed try hands its lease over once any cooldown it was due is
+    // stored (expired, so it's taken over at once, or once the credential's cooldown is over, and
+    // a sign-in's refresh stored by the taker); one it couldn't reach expires (`LEASE_TTL`).
     // The bucket expires any handoff left.
     const unknown = new Pass(this, `OutcomeUnknown${suffix}`, {
       result: Result.fromObject({ fallback: true, limited: false }),
       resultPath: "$.personOutcome",
     });
+    // One that judged a limit, on this try or an earlier one, stays a limit whether or not its
+    // cooldown was stored, so a batch that waits for a slot does.
+    const unknownLimited = new Pass(this, `OutcomeUnknownLimited${suffix}`, {
+      result: Result.fromObject({ fallback: true, limited: true }),
+      resultPath: "$.personOutcome",
+    });
     const releaseAfterTask = release(`Release${suffix}`, false);
+    releaseAfterTask.addCatch(unknownLimited, {
+      errors: [PERSON_RELEASE_LIMITED],
+      resultPath: JsonPath.DISCARD,
+    });
     releaseAfterTask.addCatch(unknown, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
     const attemptFailed = new Fail(this, `AttemptFailed${suffix}`, {
       error: SANDBOX_FAILED,

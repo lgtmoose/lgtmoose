@@ -18,6 +18,7 @@ import {
   acquireLease,
   acquirePersonLease,
   CredentialBusyError,
+  PERSON_RELEASE_LIMITED,
   releaseLease,
   releasePersonLease,
   skipPerson,
@@ -502,7 +503,7 @@ const PERSON_LEASE_POLL_MS = 20_000;
  * A release that throws (a ChatGPT refresh that couldn't be stored, say) is tried this many
  * times, this long apart, as the state machine's release step is, while the lease is still held.
  */
-const PERSON_RELEASE_ATTEMPTS = 4;
+const PERSON_RELEASE_ATTEMPTS = 5;
 const PERSON_RELEASE_RETRY_MS = 5_000;
 /** When every personal credential is limited: how long between rounds, and how many, as on AWS. */
 export { PERSON_LIMITED_ROUNDS, PERSON_LIMITED_WAIT_MS };
@@ -751,8 +752,12 @@ async function personAttempt(
         attempt,
         error: error instanceof Error ? error.message : String(error),
       });
-      // Unknown: another credential reviews it rather than leave the batch without one.
-      if (attempt >= PERSON_RELEASE_ATTEMPTS) return "fell back";
+      // Unknown: another credential reviews it rather than leave the batch without one. One that
+      // judged a limit before failing stays a limit, as on AWS.
+      if (attempt >= PERSON_RELEASE_ATTEMPTS)
+        return error instanceof Error && error.name === PERSON_RELEASE_LIMITED
+          ? "limited"
+          : "fell back";
       await deps.sleep(PERSON_RELEASE_RETRY_MS);
     }
   }
