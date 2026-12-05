@@ -576,9 +576,11 @@ async function fullReview(
     keepHead: job.headSha,
   });
   // A running execution for the head is its review under way, unless they're all plain pushes'
-  // (waiting out their debounce, say): then the full review runs as asked, and they go.
+  // (waiting out their debounce, say): then the full review runs as asked, and they go. A
+  // claims-only recheck (NIC-1206) does the same, so a run answering replies or explains on the
+  // head doesn't drop it: it runs beside that run.
   const { blocked, pushes, alongside, running } =
-    job.requested === "full_review"
+    job.requested === "full_review" || job.claimsOnly === true
       ? await takeable(deps, job, unstopped, name)
       : { blocked: statuses.includes("RUNNING"), pushes: [], alongside: [], running: [] };
   if (blocked) {

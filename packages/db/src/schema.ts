@@ -206,7 +206,8 @@ export const reviewRuns = pgTable(
      * gate), `bot_or_fork` (the access gate skips those) or `conversation_credentials` (a run for
      * replies or `explain` the access gate turned away, which leaves its PR as it was) or
      * `credentials_reviewed_head` (a review command on a reviewed head the gate turned away, which
-     * leaves it as it was too). Plain text, so a new reason needs no
+     * leaves it as it was too) or `nothing_to_recheck` (a claims-only recheck with no fix claim it
+     * could check, NIC-1206, which leaves it as it was too). Plain text, so a new reason needs no
      * migration. Null for every other run, and for runs from before it was kept, which were
      * recorded as superseded.
      */

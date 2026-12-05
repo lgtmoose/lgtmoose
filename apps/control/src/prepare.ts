@@ -1279,7 +1279,7 @@ async function waitForChecks(
   if (setting === "off" || waits === undefined || reader.checksAt === undefined) return clear();
   // A claims-only recheck (NIC-1206) reviews no code on a head that was reviewed: no wait, and no
   // waiting check run over the head's own.
-  if (job.claimsOnly === true) return { wait: false };
+  if (job.claimsOnly === true) return clear();
   if (job.requested === "review" || job.requested === "full_review") {
     const permission = github.permission;
     const actor = job.actor;
@@ -1383,9 +1383,9 @@ export async function prepare(
   }
 
   const lastReviewed = run.lastReviewedSha;
-  // A claims-only recheck (NIC-1206) is for a reviewed head: on another, it's the review it was
-  // asked as.
-  if (job.claimsOnly === true && lastReviewed !== pr.headSha) {
+  // A claims-only recheck (NIC-1206) is a `review` of a reviewed head: on another head, it's the
+  // review it was asked as, and carrying a full review (NIC-1204), it's that full review.
+  if (job.claimsOnly === true && (lastReviewed !== pr.headSha || job.requested !== "review")) {
     const asked = { ...job };
     delete asked.claimsOnly;
     job = asked;
@@ -1814,9 +1814,36 @@ export async function prepare(
     if (recheck !== undefined && keptRecheck === undefined) {
       notRunNow(recheck, spent.runs(recheck.index) ? "review_capped" : "spend_cap");
     }
+    // A claims-only recheck (NIC-1206) with no recheck to run, and no reply or explain to answer,
+    // has nothing new to post: turned away here, not posting the same decision again. When no
+    // claim could be taken at all (its finding's file left the PR, say), the claims are marked
+    // checked at this head, so the next `review` says the head is reviewed instead of asking for
+    // another run like this one. One the spend cap left out stays unchecked, for later.
+    if (
+      claimsOnly &&
+      keptRecheck === undefined &&
+      keptJudges.length === 0 &&
+      keptExplains.length === 0
+    ) {
+      if (recheck === undefined) {
+        const skipped = new Set(replied.pending.map((reply) => reply.findingId));
+        const claims = (await deps.findings.trackedFindings(run.pullRequestId)).flatMap((record) =>
+          record.fixClaimedAt === undefined ||
+          record.fixClaimCheckedSha === pr.headSha ||
+          skipped.has(record.id)
+            ? []
+            : [{ findingId: record.id, fixClaimedAt: record.fixClaimedAt }],
+        );
+        if (claims.length > 0) await deps.findings.markFixClaimsChecked?.(claims, pr.headSha);
+      }
+      const reason = recheck === undefined ? "nothing_to_recheck" : "spend_cap";
+      await deps.runs.turnAwayRun(run.runId, reason);
+      deps.log("claims-only recheck: nothing to recheck", { runId: run.runId, reason });
+      return { runId: run.runId, superseded: true, batches: [] };
+    }
     // Its findings' comments were hidden from the reviewer for nothing: shown again. The plan
     // is the same (comments don't change it), so only the prompts are taken from the rebuild.
-    if (keptRecheck === undefined && recheckIds.length > 0 && !conversationOnly) {
+    if (keptRecheck === undefined && recheckIds.length > 0 && !conversationOnly && !claimsOnly) {
       const shown = await review([]);
       if (samePlan(shown, prepared)) {
         prepared = promptsFrom(shown, prepared);

@@ -9,7 +9,21 @@ import {
   pullRequests,
 } from "@lgtmoose/db";
 import { GitHubError, repoPath, type GitHubClient } from "@lgtmoose/poster";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  not,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./database.js";
 import { drizzleDispatchStore } from "./dispatch-aws.js";
@@ -22,6 +36,7 @@ import type {
 } from "./conversation.js";
 import { collaboratorPermission, orgRole } from "./github-access.js";
 import { declineListCache } from "./author-decline.js";
+import { unpostedShadow } from "./shadow-findings.js";
 import { repoConfigAt, repoConfigTextAt } from "./repo-config.js";
 
 type Log = (message: string, fields?: Record<string, unknown>) => void;
@@ -265,6 +280,26 @@ export function drizzleConversationStore(
             // A claim checked at this head without settling waits for a push or a new claim
             // (NIC-1201): a recheck now would only say the same.
             or(isNull(findings.fixClaimCheckedSha), ne(findings.fixClaimCheckedSha, headSha)),
+            // What the recheck can take, as prepare reads it: a placed finding raised at a full
+            // commit, posted (not an unanswered shadow one), with no reply waiting for the judge,
+            // which answers it instead. Prepare marks any other claim it can't take as checked.
+            isNotNull(findings.path),
+            isNotNull(findings.line),
+            isNotNull(findings.side),
+            sql`${findings.raisedAtSha} ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'`,
+            not(unpostedShadow()),
+            notExists(
+              db
+                .select({ one: sql`1` })
+                .from(pendingReplies)
+                .where(
+                  and(
+                    eq(pendingReplies.findingId, findings.id),
+                    eq(pendingReplies.kind, "reply"),
+                    eq(pendingReplies.status, "pending"),
+                  ),
+                ),
+            ),
           ),
         )
         .limit(1);

@@ -1181,6 +1181,32 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     });
   });
 
+  it("runs a claims-only recheck beside a run for replies answering it (NIC-1206)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.reviewedHeads.add(NEW);
+    await dispatch(f.deps, job({ requested: "replies", deliveryId: "r-1", eventAt: T2 }));
+    f.runs.set(arn(nameOf(NEW, "r-1")), "conversation");
+    const asked = job({
+      requested: "review",
+      actor: "dev",
+      claimsOnly: true,
+      deliveryId: "c-r",
+      eventAt: T3,
+    });
+    expect(await dispatch(f.deps, asked)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "c-r")),
+    });
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "r-1"))}`);
+    expect(inputOf(f, nameOf(NEW, "c-r"))).toMatchObject({
+      requested: "review",
+      claimsOnly: true,
+      leavesConversation: true,
+    });
+  });
+
   it("takes no duty to answer from a run it stops beside a run answering: the items stay waiting", async () => {
     // A label's run for NEW carrying an explain's duty, still preparing, beside a run for replies.
     const f = fakeDeps();
