@@ -197,12 +197,29 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
   });
 
   it("records an author-only batch that ended failed as failed, and one that waited on its author as a fallback", async () => {
-    const ended = async (options: { output: boolean; waited: boolean; authorOnly: boolean }) => {
+    const ended = async (options: {
+      output: boolean;
+      waited: boolean;
+      authorOnly: boolean;
+      error?: string;
+      raw?: string;
+    }) => {
       const r = run({ strictLast: true });
       const store = r.deps.store as { getText: (key: string) => Promise<string | undefined> };
       const read = store.getText;
       store.getText = async (key) => {
-        if (key === runKeys(RUN).batchOutput(3) && !options.output) return undefined;
+        if (key === runKeys(RUN).batchOutput(3)) {
+          if (!options.output) return undefined;
+          if (options.raw !== undefined) return options.raw;
+          if (options.error !== undefined) {
+            return JSON.stringify({
+              version: 1,
+              index: 3,
+              error: options.error,
+              transcriptKeys: [],
+            });
+          }
+        }
         if (key === runKeys(RUN).batchWaitedOnAuthor(3)) {
           return options.waited ? JSON.stringify({ waitedOnAuthor: true }) : undefined;
         }
@@ -219,8 +236,15 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     expect(await ended({ output: false, waited: false, authorOnly: true })).toBe("failed");
     // Ended waiting on its author: a limit, as recorded.
     expect(await ended({ output: false, waited: true, authorOnly: true })).toBe("fell_back");
-    // Whatever its output: a refused or unusable attempt wrote one before the batch failed.
-    expect(await ended({ output: true, waited: false, authorOnly: true })).toBe("failed");
+    // Its output is a review (the reviewing attempt's record lost): it didn't fail.
+    expect(await ended({ output: true, waited: false, authorOnly: true })).toBe("fell_back");
+    // Output that wants a fallback (a refusal, unusable output): failed all the same.
+    expect(
+      await ended({ output: true, waited: false, authorOnly: true, error: "auth: refused" }),
+    ).toBe("failed");
+    expect(await ended({ output: true, waited: false, authorOnly: true, raw: "not json" })).toBe(
+      "failed",
+    );
     expect(await ended({ output: true, waited: true, authorOnly: true })).toBe("fell_back");
     // Not author-only: as recorded.
     expect(await ended({ output: false, waited: false, authorOnly: false })).toBe("fell_back");

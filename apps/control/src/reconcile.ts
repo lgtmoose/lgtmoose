@@ -843,9 +843,11 @@ async function queueCredentialsAdded(
       // delivery ID (above), which the dispatcher starts no second run for.
       await stampRequeued(deps, counts, fields);
       if (gone) {
-        // Queued all the same, as a label job: its trigger gate turns it away (`reviewGate`),
-        // and its check run says the PR waits for the label, in place of the one asking for
-        // credentials. The wait ends with it.
+        // Queued all the same, as a label job (`reviewGate`): while the trigger is still a label
+        // without `label_once`, turned away, its check run saying the PR waits for the label in
+        // place of the one asking for credentials. Else gated as the push it stands for, never
+        // as credentials added: on a paused PR (`pausedPr`) turned away with no check run, and
+        // let through it goes on as that push. The wait ends with it.
         deps.log("reconcile: queued a credentials wait whose review label is gone", fields);
       } else if (requested === undefined) {
         counts.credentialsAdded += 1;
@@ -897,8 +899,10 @@ async function labelGone(
 
 /**
  * What a credentials wait is queued again as. Its label came off (`gone`): a label job, which the
- * dispatcher starts also on a paused PR (`runsWhenPaused`), marked so its trigger gate always
- * turns it away, never as a review that passed its gate (`credentialsAdded`). Only replies or
+ * dispatcher starts also on a paused PR (`runsWhenPaused`, marking it `pausedPr`), never as a
+ * review that passed its gate (`credentialsAdded`). Its trigger gate turns it away while the
+ * trigger is still a label without `label_once`, and on a paused PR; else it gates it as the push
+ * it stands for, by the turned-away run's actor, and a push it stays if let through. Only replies or
  * explains waited: a run for them, gated as any. Else the review the turned-away run was
  * (`asTurnedAway`).
  */

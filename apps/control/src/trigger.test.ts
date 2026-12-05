@@ -106,7 +106,7 @@ describe("reviewGate", () => {
     });
     expect(
       reviewGate(settings({ trigger: "auto" }), { ...gone, pausedPr: true as const }, none, true),
-    ).toMatchObject({ review: false, waiting: true });
+    ).toEqual({ review: false, reason: "automatic reviews are paused", waiting: false });
   });
 
   it("gates a run for replies or explain as a push: the judge didn't ask for a code review", () => {

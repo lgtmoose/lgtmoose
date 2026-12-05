@@ -65,8 +65,9 @@ export function reviewGate(
     if (settings.trigger === "label" && !settings.label_once) {
       return { review: false, reason: "the label is gone", waiting: true };
     }
+    // Not waiting for a trigger: no check run that wouldn't mention the pause.
     if (job.pausedPr === true) {
-      return { review: false, reason: "automatic reviews are paused", waiting: true };
+      return { review: false, reason: "automatic reviews are paused", waiting: false };
     }
     const push = {
       kind: "pr_updated" as const,

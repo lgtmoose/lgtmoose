@@ -1,3 +1,4 @@
+import { runsWhenPaused } from "./dispatch.js";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -484,6 +485,33 @@ describe("the access gate in the prepare step", () => {
     expect(h.checkRuns).toEqual([
       expect.objectContaining({ headSha, title: expect.not.stringContaining("credential") }),
     ]);
+  });
+
+  it("waits as a push once a credentials wait whose label came off is let through by a changed trigger", async () => {
+    // The trigger moved to auto since the reconciler queued it; the author has nothing stored.
+    const h = harness({ pr: { labels: [] }, repoConfig: "review:\n  trigger: auto\n" });
+    await prepare(
+      h.withSpend(),
+      job({ kind: "pr_labeled", actor: "dev", labelGone: true, pausedPr: true }),
+      EXECUTION,
+      settings(),
+    );
+    // pausedPr holds it: nothing reviewed, nothing turned away for credentials, and no check run
+    // that wouldn't mention the pause.
+    expect(h.turnedAway).toEqual(["not_a_trigger"]);
+    expect(h.checkRuns).toEqual([]);
+    const free = harness({ pr: { labels: [] }, repoConfig: "review:\n  trigger: auto\n" });
+    await prepare(
+      free.withSpend(),
+      job({ kind: "pr_labeled", actor: "dev", labelGone: true }),
+      EXECUTION,
+      settings(),
+    );
+    // Turned away for credentials as the push it stands for: queued again once they're stored,
+    // it's a push, which the dispatcher doesn't start on a paused PR.
+    expect(free.turnedAway).toEqual(["credentials_required"]);
+    expect(free.turnedAwayJobs).toEqual([{ kind: "pr_updated", actor: "dev" }]);
+    expect(runsWhenPaused({ kind: "pr_updated" })).toBe(false);
   });
 
   it("doesn't tell the author to push where a push wouldn't start a review", async () => {

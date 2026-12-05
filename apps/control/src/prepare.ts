@@ -1143,6 +1143,14 @@ async function triggered(
       break;
     }
   }
+  // A credentials wait whose label came off, let through as the push it stands for (the trigger
+  // changed): from here on it's that push, so turned away again it waits as one.
+  if (gate.review && job.labelGone === true) {
+    const push: WorkflowJob = { ...job, kind: "pr_updated" };
+    delete push.labelGone;
+    delete push.pausedPr;
+    job = push;
+  }
   // Its trigger says the review may start: it may still wait for the head's CI (NIC-1078).
   const ci = gate.review
     ? await waitForChecks(deps, github, job, target, pr, runId, config)

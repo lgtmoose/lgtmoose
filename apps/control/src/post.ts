@@ -29,6 +29,7 @@ import {
   readAttempts,
   runKeys,
   waitedOnAuthor,
+  wantsFallback,
   type BatchAttempt,
   type BatchOutcome,
   type EarlierFinding,
@@ -1108,9 +1109,15 @@ async function attemptedBatches(
         manifest.firstShared ?? deps.firstShared,
       );
       if (read.length === 0) continue;
-      // Whatever its output: a credential refused for auth, say, wrote one before it failed.
+      // Not when it reviewed (its reviewing attempt's record lost, say). Output that wants a
+      // fallback doesn't count: a credential refused for auth wrote some before it failed.
       const attempts = authorOnly.has(index)
-        ? await endedFailed(read, async () => !(await waitedOnAuthor(getText, runId, index)))
+        ? await endedFailed(
+            read,
+            async () =>
+              !(await waitedOnAuthor(getText, runId, index)) &&
+              wantsFallback(await getText(runKeys(runId).batchOutput(index))).fallback,
+          )
         : read;
       const usage = await batchUsage(deps.store, runId, batch, deps.spend?.budgets);
       batches.push({
@@ -1131,8 +1138,9 @@ async function attemptedBatches(
 }
 
 /**
- * An author-only batch's attempts as it ended. One whose last attempt that ran fell back either
- * ended waiting on its author (a limit, with its record: `waitedOnAuthor`) or failed
+ * An author-only batch's attempts as it ended. One whose last attempt that ran fell back, and that
+ * has no review in its output, either ended waiting on its author (a limit, with its record:
+ * `waitedOnAuthor`) or failed
  * (`PersonalFailed`: another of theirs fell back for something else, and the later one the broker
  * judged would follow it couldn't run). That attempt is then recorded failed, as the batch ended.
  * A trailing `busy` record (`skipPerson`) never ran, so it's left as it is.
