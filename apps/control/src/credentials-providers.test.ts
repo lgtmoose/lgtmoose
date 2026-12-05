@@ -750,6 +750,60 @@ describe("a person's credential per personal provider", () => {
     expect(s.problems).toHaveLength(1);
   });
 
+  it("hands a reclaimed lease over again when the retry fails before storing, and reclaims it briefly", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    s.deps.leaseTtlMs = 600_000;
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    const left = personRefreshKey(RUN, 0, "codex");
+    const leaseKey = personLeaseKey(USER, lease.slot, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    const real = s.deps.secrets;
+    s.deps.secrets = {
+      ...real,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("no answer");
+    s.deps.secrets = real;
+    s.objects.delete(personCooldownObject(USER, "codex"));
+    // The retry reclaims it, for a minute rather than a whole lease, then fails.
+    const reclaims: string[] = [];
+    const replace = s.deps.store.replaceText.bind(s.deps.store);
+    s.deps.store.replaceText = async (key, body, etag) => {
+      if (key === leaseKey) reclaims.push(body);
+      return replace(key, body, etag);
+    };
+    const remove = s.deps.store.delete!.bind(s.deps.store);
+    s.deps.store.delete = async (key) => {
+      if (key.startsWith("credentials/handoffs/"))
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return remove(key);
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("throttled");
+    expect(JSON.parse(reclaims[0]!)).toMatchObject({ expiresAt: 2_000_000 + 60_000 });
+    expect(JSON.parse(reclaims[0]!)).not.toHaveProperty("handedOver");
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
+      holder: lease.holder,
+      expiresAt: 2_000_000,
+      handedOver: true,
+    });
+    // Taken over at once, and the refresh stored.
+    s.deps.store.delete = remove;
+    expect(await acquire(s.deps, "codex", 1)).toMatchObject({ slot: lease.slot });
+    expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
+  });
+
   it("finishes a reviewed batch whose refresh can't be stored, and leaves the refresh to the next taker", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
