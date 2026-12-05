@@ -728,13 +728,7 @@ describe("the access gate in the prepare step", () => {
       providers: [claude, codex, bedrock],
       access: { whenLimited: "shared" },
     });
-    const h = harness({ stored: ["claude"], cooling: [`person:${AUTHOR_ID}:claude`] });
-    const output = await prepare(h.deps, job(), EXECUTION, settings(shared));
-    expect(output.batches.length).toBeGreaterThan(0);
-    expect(output.batches.every((batch) => batch.person === undefined)).toBe(true);
-    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}");
-    expect(manifest.authorOnly).toBeUndefined();
-    // Not cooling down: their credential first, then the shared providers (no wait).
+    // Their credential first, then the shared providers (no wait), never author-only.
     const free = harness({ stored: ["claude"] });
     const named = await prepare(free.deps, job(), EXECUTION, settings(shared));
     expect(named.batches[0]?.person).toEqual({
@@ -742,6 +736,16 @@ describe("the access gate in the prepare step", () => {
       providers: ["claude"],
       waitWhenLimited: false,
     });
+    // Cooling down: prepare leaves the chain as it is, and the broker answers for the cooled
+    // credential, so the batch moves to the shared providers there (`notCoolingDown`).
+    const h = harness({ stored: ["claude"], cooling: [`person:${AUTHOR_ID}:claude`] });
+    const output = await prepare(h.deps, job(), EXECUTION, settings(shared));
+    expect(output.batches.length).toBeGreaterThan(0);
+    expect(output.batches.map((batch) => batch.person)).toEqual(
+      output.batches.map(() => named.batches[0]?.person),
+    );
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}");
+    expect(manifest.authorOnly).toBeUndefined();
   });
 
   it("falls back to the broker's lookup, with no notice, when the lookup fails", async () => {

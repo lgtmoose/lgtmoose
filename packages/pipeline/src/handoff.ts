@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { LEGACY_PERSONAL_PROVIDER_ID, MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
+import { MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
 import { z } from "zod";
 import { assertRunId } from "./workflow.js";
 
@@ -35,6 +35,13 @@ export const HANDOFF_PREFIX = "credentials/handoffs/";
 export const PERSON_LEASE_PREFIX = "credentials/person-leases/";
 
 /**
+ * Where a run records that its batches waited out a person's credential, under the leases'
+ * prefix (so the broker's grants cover it) but apart from them: the bucket expires these after
+ * two days, and never a lease. No user ID is `waited`, so it can't name a person's leases.
+ */
+export const PERSON_WAITED_PREFIX = `${PERSON_LEASE_PREFIX}waited/`;
+
+/**
  * Where a PR author's own ChatGPT sign-in's refreshed `auth.json` is handed back: outside
  * `runs/`, so the control task (denied this prefix) never reads a person's tokens, and apart from
  * the shared providers' `batchCredential`, so a shared provider's release never reads it. Only
@@ -65,15 +72,6 @@ export function handoffKey(runId: string, index: number, providerId: string): st
     throw new Error(`Not a provider ID: ${providerId}`);
   }
   return `${HANDOFF_PREFIX}${assertRunId(runId)}/${index}-${providerId}`;
-}
-
-/**
- * Where a broker from before per-provider keys wrote a batch's handoff, for the legacy personal
- * provider only (`LEGACY_PERSONAL_PROVIDER_ID`). Only deleted now: one left over from an upgrade.
- */
-export function legacyHandoffKey(runId: string, index: number): string {
-  if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
-  return `${HANDOFF_PREFIX}${assertRunId(runId)}/${index}.json`;
 }
 
 /**
@@ -228,46 +226,19 @@ export function kmsHandoffBody(
   });
 }
 
-/**
- * A handoff a broker sealed before personal providers (version 2): the personal Claude token
- * itself, encrypted with KMS under `{ run, batch, person }`. Read so batches in flight across the
- * deploy that brought version 3 still open theirs; handoffs last a day at most.
- */
-const kmsSealedV2Schema = z
-  .object({
-    version: z.literal(2),
-    context: z
-      .object({
-        run: z.string(),
-        batch: z.string().regex(/^\d{1,6}$/),
-        person: z.string().regex(/^\d{1,16}$/),
-      })
-      .strict(),
-    ciphertext: z.string().regex(/^[A-Za-z0-9+/]{1,8192}={0,2}$/),
-  })
-  .strict();
-
-/** A KMS-sealed handoff, read: version 3's key and sealed payload, or version 2's token. */
-export type KmsHandoff =
-  | { version: 3; ciphertext: Uint8Array; context: HandoffContext; sealed: string }
-  | {
-      version: 2;
-      /** The token itself, encrypted with KMS: its plaintext is an `oauth-token`. */
-      ciphertext: Uint8Array;
-      context: Omit<HandoffContext, "provider">;
-    };
+/** A KMS-sealed handoff, read: the encrypted key, its context and the sealed payload. */
+export interface KmsHandoff {
+  ciphertext: Uint8Array;
+  context: HandoffContext;
+  sealed: string;
+}
 
 /**
  * Reads a KMS-sealed handoff for one batch: the encrypted key, its context, which must name this
- * run and batch (the sandbox never decrypts another batch's), and the sealed payload. A version 2
- * body is read only for the personal Claude provider's task (`providerId`), the only one a broker
- * sealed one for. Throws without quoting the body.
+ * run and batch (the sandbox never decrypts another batch's), and the sealed payload. Throws
+ * without quoting the body.
  */
-export function parseKmsHandoff(
-  body: string,
-  batch: { runId: string; index: number },
-  providerId?: string,
-): KmsHandoff {
+export function parseKmsHandoff(body: string, batch: { runId: string; index: number }): KmsHandoff {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
@@ -275,27 +246,15 @@ export function parseKmsHandoff(
     throw new Error("The credential handoff isn't a KMS-sealed handoff.");
   }
   const current = kmsSealedSchema.safeParse(parsed);
-  const old =
-    current.success || providerId !== LEGACY_PERSONAL_PROVIDER_ID
-      ? undefined
-      : kmsSealedV2Schema.safeParse(parsed);
-  const context = current.success ? current.data.context : old?.data?.context;
-  if (context === undefined) throw new Error("The credential handoff isn't a KMS-sealed handoff.");
+  if (!current.success) throw new Error("The credential handoff isn't a KMS-sealed handoff.");
+  const { context } = current.data;
   if (context.run !== batch.runId || context.batch !== String(batch.index)) {
     throw new Error("The credential handoff is for another batch.");
   }
-  if (current.success) {
-    return {
-      version: 3,
-      ciphertext: Buffer.from(current.data.ciphertext, "base64"),
-      context: current.data.context,
-      sealed: current.data.sealed,
-    };
-  }
   return {
-    version: 2,
-    ciphertext: Buffer.from(old!.data!.ciphertext, "base64"),
-    context: old!.data!.context,
+    ciphertext: Buffer.from(current.data.ciphertext, "base64"),
+    context,
+    sealed: current.data.sealed,
   };
 }
 
@@ -314,12 +273,8 @@ export function handoffPayload(payload: HandoffPayload): string {
   return JSON.stringify(payloadSchema.parse(payload));
 }
 
-/**
- * A handoff's opened text, as `{ auth, value }`. Never quotes it. A bare value (from a broker
- * before handoffs carried the auth) is the personal Claude token, an `oauth-token`.
- */
+/** A handoff's opened text, as `{ auth, value }`. Never quotes it. */
 export function parseHandoffPayload(text: string): HandoffPayload {
-  if (!text.trimStart().startsWith("{")) return { auth: "oauth-token", value: text };
   try {
     return payloadSchema.parse(JSON.parse(text));
   } catch {

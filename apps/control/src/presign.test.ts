@@ -3,7 +3,6 @@ import {
   batchTranscriptKeys,
   batchUrlsSchema,
   handoffKey,
-  legacyHandoffKey,
   personRefreshKey,
   runKeys,
 } from "@lgtmoose/pipeline";
@@ -232,11 +231,11 @@ describe("presignBatch for a PR author's own token (NIC-1230)", () => {
         (s) => s.method === "PUT" && s.key === handoffKey(RUN_ID, 3, "claude-personal"),
       ),
     ).toBe(false);
-    // An execution from before per-provider keys names no provider: the legacy key.
-    await presignBatch(d.deps, { runId: RUN_ID, index: 5, handoff: true }, 2700);
-    const legacy = batchUrlsSchema.parse(JSON.parse(d.objects.get(keys.batchUrls(5)) ?? ""));
-    expect(legacy.handoff?.get).toContain(`${legacyHandoffKey(RUN_ID, 5)}?method=GET`);
-    expect(legacy.handoff?.delete).toContain(`${legacyHandoffKey(RUN_ID, 5)}?method=DELETE`);
+    // A handoff that names no provider (an execution from before per-provider keys) is refused.
+    await expect(
+      presignBatch(d.deps, { runId: RUN_ID, index: 5, handoff: true }, 2700),
+    ).rejects.toThrow("a handoff needs its provider ID");
+    expect(d.objects.has(keys.batchUrls(5))).toBe(false);
     // A provider's batch gets none.
     await presignBatch(d.deps, { runId: RUN_ID, index: 4 }, 2700);
     expect(JSON.parse(d.objects.get(keys.batchUrls(4)) ?? "").handoff).toBeUndefined();

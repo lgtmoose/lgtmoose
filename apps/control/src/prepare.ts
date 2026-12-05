@@ -136,14 +136,12 @@ export interface PersonBatch {
 }
 
 /**
- * The author's personal chain without the providers whose credential sits out after a limit or
- * refusal (`personChainCooldownKey` in `provider_cooldowns`, which post sets); when every one
- * does, the run uses the shared providers from the start. When the batches wait when limited
- * (`waitWhenLimited`), nothing is left out: a cooldown may end within the wait loop, and the
- * broker answers `limited` for one still cooling down, so the loop waits for it. Nor when a limit
- * goes to the shared providers (`moveOnWhenLimited`): the broker's `limited` answer for the first
- * one sends the batch there, as within a run, not on to the next personal one. A cooldown store
- * that can't be read doesn't hold a run up.
+ * The author's personal chain, as it is: nothing is left out for a cooldown
+ * (`personChainCooldownKey` in `provider_cooldowns`, which post sets). Every `whenLimited` has
+ * the broker answer for one still cooling down: `next-personal` and `wait` wait for it (a
+ * cooldown may end within the wait loop), and `shared` sends the batch to the shared providers
+ * on the first one's `limited` answer, as within a run. A cooldown is logged; a store that can't
+ * be read doesn't hold a run up.
  */
 export async function notCoolingDown(
   deps: Pick<ControlDeps, "runs" | "log">,
@@ -152,46 +150,20 @@ export async function notCoolingDown(
 ): Promise<PersonBatch | undefined> {
   const cooldowns = deps.runs.personCooldowns;
   if (person === undefined || cooldowns === undefined) return person;
-  if (
-    person.waitWhenLimited ||
-    person.stayWhenLimited === true ||
-    person.moveOnWhenLimited === true
-  ) {
-    // Logged, for a run that waits on them.
-    try {
-      const keys = person.providers.map((id) => personChainCooldownKey(person.userId, id));
-      const cooled = await cooldowns.cooledUntil(keys, new Date());
-      if (cooled.size > 0) {
-        deps.log("personal credentials cooling down: the broker answers for them", {
-          runId,
-          personalUserId: person.userId,
-          until: [...cooled.values()].map((at) => at.toISOString()),
-        });
-      }
-    } catch {
-      // Only a log line.
-    }
-    return person;
-  }
   try {
     const keys = person.providers.map((id) => personChainCooldownKey(person.userId, id));
     const cooled = await cooldowns.cooledUntil(keys, new Date());
-    const providers = person.providers.filter((_, i) => !cooled.has(keys[i]!));
-    if (providers.length > 0) return { ...person, providers };
-    const until = [...cooled.values()].map((at) => at.toISOString());
-    deps.log("personal credentials cooling down: the shared providers review this run", {
-      runId,
-      personalUserId: person.userId,
-      until,
-    });
-    return undefined;
-  } catch (error) {
-    deps.log("personal token cooldown not read", {
-      runId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return person;
+    if (cooled.size > 0) {
+      deps.log("personal credentials cooling down: the broker answers for them", {
+        runId,
+        personalUserId: person.userId,
+        until: [...cooled.values()].map((at) => at.toISOString()),
+      });
+    }
+  } catch {
+    // Only a log line.
   }
+  return person;
 }
 
 /**

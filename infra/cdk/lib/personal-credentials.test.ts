@@ -16,7 +16,12 @@ import {
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { ARTIFACT_RETENTION_DAYS } from "./data-stack.js";
-import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
+import {
+  HANDOFF_PREFIX,
+  PERSON_LEASE_PREFIX,
+  PERSON_REFRESH_PREFIX,
+  PERSON_WAITED_PREFIX,
+} from "@lgtmoose/pipeline";
 import { appWithoutBundling } from "./test-utils.js";
 
 /** PR authors' own Claude tokens in the CDK app (NIC-1230). */
@@ -367,6 +372,19 @@ describe("personal Claude tokens on", () => {
         ExpirationInDays: ARTIFACT_RETENTION_DAYS,
       }),
     );
+    // A run's waited-out markers go after two days, under their own prefix: no rule but the
+    // bucket's own retention reaches a person's leases or cooldowns.
+    expect(rules).toContainEqual(
+      expect.objectContaining({ Prefix: PERSON_WAITED_PREFIX, ExpirationInDays: 2 }),
+    );
+    expect(PERSON_WAITED_PREFIX.startsWith(PERSON_LEASE_PREFIX)).toBe(true);
+    const short = rules.filter(
+      (rule) =>
+        rule.Prefix !== undefined && (rule.ExpirationInDays ?? Infinity) < ARTIFACT_RETENTION_DAYS,
+    );
+    for (const rule of short) {
+      expect(PERSON_LEASE_PREFIX.startsWith(rule.Prefix!)).toBe(false);
+    }
   });
 
   it("lets the presigner sign only a GET and a DELETE for handoffs, and denies them to the control task", () => {
@@ -464,19 +482,10 @@ describe("personal Claude tokens on", () => {
       g.actions.some((a) => a === "kms:Decrypt" || a === "kms:*"),
     );
     // Exactly one role may decrypt: the personal sandbox's task role. Not the control task,
-    // the state machine, the presigner, the broker, or any other sandbox. Its second grant is
-    // for a version 2 handoff, sealed before personal providers under `{ run, batch, person }`.
-    expect(new Set(decrypters.map((g) => g.id)).size).toBe(1);
-    expect(decrypters).toHaveLength(2);
+    // the state machine, the presigner, the broker, or any other sandbox. One grant, for the
+    // current context only: no handoff sealed before personal providers opens.
+    expect(decrypters).toHaveLength(1);
     expect(decrypters[0]?.id).toMatch(/^PersonalSandboxclaudepersonalTaskTaskRole/);
-    expect(decrypters[1]?.condition).toEqual({
-      "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": ["run", "batch", "person"] },
-      Null: {
-        "kms:EncryptionContext:run": "false",
-        "kms:EncryptionContext:batch": "false",
-        "kms:EncryptionContext:person": "false",
-      },
-    });
     const encrypters = kmsGrants.filter((g) => g.actions.includes("kms:Encrypt"));
     expect(encrypters.map((g) => g.id)).toHaveLength(1);
     expect(encrypters[0]?.id).toMatch(/BrokerFunction/);

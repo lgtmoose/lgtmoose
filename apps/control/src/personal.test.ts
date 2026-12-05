@@ -785,12 +785,6 @@ describe("prepare with the author's credentials cooling down (NIC-1230)", () => 
   };
   const person = { userId: 42, providers: ["codex", "claude"], waitWhenLimited: true };
 
-  it("leaves out the ones cooling down while any is left, when batches don't wait", async () => {
-    const d = deps(["person:42:codex"]);
-    const moving = { ...person, waitWhenLimited: false };
-    expect(await notCoolingDown(d.deps, RUN, moving)).toEqual({ ...moving, providers: ["claude"] });
-  });
-
   it("leaves none out when batches wait: a short cooldown may end within the wait", async () => {
     const d = deps(["person:42:codex"]);
     expect(await notCoolingDown(d.deps, RUN, person)).toEqual(person);
@@ -803,11 +797,19 @@ describe("prepare with the author's credentials cooling down (NIC-1230)", () => 
     expect(d.logs).toEqual(["personal credentials cooling down: the broker answers for them"]);
   });
 
-  it("goes to the shared providers when every one is cooling down and batches don't wait", async () => {
-    const d = deps(["person:42:codex", "person:42:claude"]);
-    expect(await notCoolingDown(d.deps, RUN, { ...person, waitWhenLimited: false })).toBe(
-      undefined,
-    );
+  it("keeps the person when the cooldowns can't be read", async () => {
+    const d = deps([]);
+    const failing = {
+      ...d.deps,
+      runs: {
+        personCooldowns: {
+          cooledUntil: async () => {
+            throw new Error("down");
+          },
+        },
+      },
+    } as unknown as Pick<ControlDeps, "runs" | "log">;
+    expect(await notCoolingDown(failing, RUN, person)).toEqual(person);
   });
 
   it("leaves none out with whenLimited wait, so the batch waits on the first the author has", async () => {
