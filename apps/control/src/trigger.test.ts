@@ -267,6 +267,19 @@ describe("waitingCheckRun", () => {
       "Automatic reviews are paused on this pull request. Comment the App's `review` command to review it now. The App's `resume` command restarts automatic reviews from the next push.",
     );
     expect(waitingCheckRun(settings(), gate("off"), "moose", true, 0, true)).toBeUndefined();
+    // Where a push doesn't review after a reset, no promise about the next push.
+    for (const review of [
+      { trigger: "command" },
+      { trigger: "auto", on_push: "manual" },
+      { trigger: "label", on_push: "manual" },
+    ]) {
+      const summary = waitingCheckRun(settings(review), gate(), "moose", true, 0, true)?.summary;
+      expect(summary).toContain("`@moose resume` restarts automatic reviews.");
+      expect(summary).not.toContain("next push");
+    }
+    expect(
+      waitingCheckRun(settings({ trigger: "label" }), gate(), "moose", true, 0, true)?.summary,
+    ).toContain("`@moose resume` restarts automatic reviews from the next push.");
   });
 
   it("names no guessed handle when the App's isn't known (NIC-1119)", () => {
@@ -279,7 +292,7 @@ describe("waitingCheckRun", () => {
     );
     expect(check?.summary).toContain("Comment the App's `review` command.");
     expect(check?.summary).toContain(
-      "Comment the App's `review` command to review it now. The App's `resume` command restarts automatic reviews from the next push.",
+      "Comment the App's `review` command to review it now. The App's `resume` command restarts automatic reviews.",
     );
     expect(check?.summary).not.toContain("@lgtmoose");
   });

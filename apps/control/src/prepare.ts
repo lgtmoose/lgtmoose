@@ -1211,7 +1211,8 @@ async function triggered(
   const answers = conversation || queued.answersConversation === true;
   const waitMode = answers ? "conversation" : "skip";
   // Turned away by its gate, not superseded (NIC-1221): waiting for CI, waiting for a trigger
-  // (also a `review` command on a paused PR, which its check run says), or an event that isn't one.
+  // (also waiting for a `review` command on a paused PR, which its check run says), or an event
+  // that isn't one.
   if (!answers) {
     let reason: TurnedAwayReason = "not_a_trigger";
     if (gate.review) reason = "checks";

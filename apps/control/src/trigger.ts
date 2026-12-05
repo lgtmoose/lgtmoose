@@ -182,11 +182,14 @@ export function waitingCheckRun(
   // merging until it is. An optional one is neutral.
   const conclusion = gate.check_run === "required" ? "action_required" : "neutral";
   const resume = slug === undefined ? "The App's `resume` command" : `\`@${slug} resume\``;
+  // Only where a push reviews once the pause is gone does `resume` mean the next push is reviewed.
+  const pushReviews = settings.trigger !== "command" && settings.on_push !== "manual";
+  const restarts = `${resume} restarts automatic reviews${pushReviews ? " from the next push" : ""}.`;
   if (prPaused) {
     return {
       conclusion,
       title: "Automatic reviews are paused",
-      summary: `Automatic reviews are paused on this pull request. Comment ${command} to review it now. ${resume} restarts automatic reviews from the next push.`,
+      summary: `Automatic reviews are paused on this pull request. Comment ${command} to review it now. ${restarts}`,
     };
   }
   const ways =
@@ -198,7 +201,7 @@ export function waitingCheckRun(
     : "This pull request hasn't been reviewed yet.";
   const paused =
     settings.auto_pause_after !== undefined && automaticReviews >= settings.auto_pause_after
-      ? ` Automatic reviews are paused after ${automaticReviews}. Comment ${command} to review it now. ${resume} restarts automatic reviews from the next push.`
+      ? ` Automatic reviews are paused after ${automaticReviews}. Comment ${command} to review it now. ${restarts}`
       : "";
   return {
     conclusion,
