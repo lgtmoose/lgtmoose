@@ -42,13 +42,6 @@ export const PERSON_LEASE_PREFIX = "credentials/person-leases/";
 export const PERSON_WAITED_PREFIX = `${PERSON_LEASE_PREFIX}waited/`;
 
 /**
- * Where a release records that it flagged its batch's auth refusal, once per lease holder, so a
- * retried release doesn't flag it again. Under the leases' prefix (the broker's grants cover it),
- * apart from them, and expired by the bucket after two days. No user ID is `flagged`.
- */
-export const PERSON_FLAGGED_PREFIX = `${PERSON_LEASE_PREFIX}flagged/`;
-
-/**
  * Where a PR author's own ChatGPT sign-in's refreshed `auth.json` is handed back: outside
  * `runs/`, so the control task (denied this prefix) never reads a person's tokens, and apart from
  * the shared providers' `batchCredential`, so a shared provider's release never reads it. Only

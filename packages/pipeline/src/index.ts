@@ -85,7 +85,6 @@ export {
   PERSON_REFRESH_PREFIX,
   PERSON_LEASE_PREFIX,
   PERSON_WAITED_PREFIX,
-  PERSON_FLAGGED_PREFIX,
   handoffContext,
   handoffKey,
   personRefreshKey,

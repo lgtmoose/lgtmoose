@@ -43,12 +43,7 @@ import {
 } from "@lgtmoose/config";
 import { lgtmooseFunction } from "./lambda.js";
 import { POSTGRES_PORT, type Profile } from "./network-stack.js";
-import {
-  HANDOFF_PREFIX,
-  PERSON_FLAGGED_PREFIX,
-  PERSON_REFRESH_PREFIX,
-  PERSON_WAITED_PREFIX,
-} from "@lgtmoose/pipeline";
+import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX, PERSON_WAITED_PREFIX } from "@lgtmoose/pipeline";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 export const MIGRATIONS_DIR = join(REPO_ROOT, "packages/db/migrations");
@@ -223,8 +218,6 @@ export class DataStack extends Stack {
         // A run's "waited out" markers on a person's credentials: read only while the run lasts
         // (a day at most). Their own prefix, so no lease or cooldown expires with them.
         { id: "PersonWaitMarkers", prefix: PERSON_WAITED_PREFIX, expiration: Duration.days(2) },
-        // A release's "refusal flagged" markers, one per lease: only read by its own retries.
-        { id: "PersonFlagMarkers", prefix: PERSON_FLAGGED_PREFIX, expiration: Duration.days(2) },
       ],
       removalPolicy: purge ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN,
       // CloudFormation can't delete a bucket with objects in it.
