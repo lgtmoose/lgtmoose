@@ -231,6 +231,13 @@ describe("DataStack", () => {
               ExpirationInDays: 2,
               Status: "Enabled",
             }),
+            // A release's refusal-flagged markers go after two days too.
+            Match.objectLike({
+              Id: "PersonFlagMarkers",
+              Prefix: "credentials/person-leases/flagged/",
+              ExpirationInDays: 2,
+              Status: "Enabled",
+            }),
           ],
         },
       }),

@@ -15,6 +15,7 @@ import {
   acquirePersonLease,
   followsAttempt,
   personCooldownObject,
+  personFlaggedKey,
   personLeaseKey,
   personWaitedOutKey,
   PERSON_RELEASE_LIMITED,
@@ -1225,6 +1226,157 @@ describe("a person's credential per personal provider", () => {
       name: PERSON_RELEASE_LIMITED,
       message: "y",
     });
+  });
+
+  it("leaves its lease as it is when a try fails before its cooldown step", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const lease = await acquire(s.deps, "grok");
+    if ("none" in lease) throw new Error("no lease");
+    const leaseKey = personLeaseKey(USER, lease.slot, "grok");
+    const before = s.objects.get(leaseKey);
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "grok",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    // The output can't be read: nothing judged, so the retry judges it.
+    await expect(
+      releasePersonLease(s.deps, event, async () => {
+        throw Object.assign(new Error("x"), { name: "TimeoutError" });
+      }),
+    ).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(s.objects.get(leaseKey)).toEqual(before);
+    // No cooldown due (reviewed): settled once judged, so a later failure hands it over.
+    s.deps.store.delete = async () => {
+      throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+    };
+    await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toMatchObject({
+      name: "SlowDown",
+    });
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({ handedOver: true });
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).not.toHaveProperty("limited");
+  });
+
+  it("flags an auth refusal once per lease, before its cooldown, and again only when unsure", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const lease = await acquire(s.deps, "grok");
+    if ("none" in lease) throw new Error("no lease");
+    const cooldownKey = personCooldownObject(USER, "grok");
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "grok",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    const refused = JSON.stringify({
+      version: 1,
+      index: 0,
+      error: "auth: invalid key",
+      transcriptKeys: [],
+    });
+    // The cooldown write fails: flagged first.
+    const create = s.deps.store.createText.bind(s.deps.store);
+    s.deps.store.createText = async (key, body) => {
+      if (key === cooldownKey) throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return create(key, body);
+    };
+    await expect(releasePersonLease(s.deps, event, refused)).rejects.toThrow("throttled");
+    expect(s.problems).toHaveLength(1);
+    expect(s.objects.has(personFlaggedKey(RUN, lease.holder))).toBe(true);
+    // Under the leases' prefix (the broker's grants), in its own expiring folder.
+    expect(personFlaggedKey(RUN, lease.holder)).toMatch(/^credentials\/person-leases\/flagged\//);
+    s.deps.store.createText = create;
+    // Retried with another holder's longer cooldown there: not flagged again.
+    s.objects.set(cooldownKey, {
+      text: JSON.stringify({
+        until: 9_000_000,
+        reason: "plan_limit",
+        holder: "another-holder-0123456789",
+      }),
+      etag: "other",
+    });
+    await releasePersonLease(s.deps, event, refused);
+    expect(s.problems).toHaveLength(1);
+    // A marker that can't be written: flagged anyway.
+    const other = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const otherLease = await acquire(other.deps, "grok");
+    if ("none" in otherLease) throw new Error("no lease");
+    const otherCreate = other.deps.store.createText.bind(other.deps.store);
+    other.deps.store.createText = async (key, body) => {
+      if (key.includes("/flagged/")) throw Object.assign(new Error("denied"), { name: "Denied" });
+      return otherCreate(key, body);
+    };
+    const otherEvent = {
+      ...event,
+      lease: { slot: otherLease.slot, holder: otherLease.holder, versionId: "v1" },
+    };
+    await releasePersonLease(other.deps, otherEvent, refused);
+    await releasePersonLease(other.deps, otherEvent, refused);
+    expect(other.problems).toHaveLength(2);
+  });
+
+  it("stops at its deadline through the same catch, and writes nothing after", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const lease = await acquire(s.deps, "grok");
+    if ("none" in lease) throw new Error("no lease");
+    const leaseKey = personLeaseKey(USER, lease.slot, "grok");
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "grok",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    // Stuck after its cooldown: a limit, handed over.
+    let unstick = () => undefined as void;
+    const remove = s.deps.store.delete!.bind(s.deps.store);
+    s.deps.store.delete = async (key) => {
+      await new Promise<void>((resolve) => (unstick = resolve));
+      return remove(key);
+    };
+    const deadline = new AbortController();
+    const releasing = releasePersonLease(s.deps, event, LIMITED, deadline.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    deadline.abort();
+    const error = await releasing.catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      name: PERSON_RELEASE_LIMITED,
+      cause: { name: "TimeoutError" },
+    });
+    const handed = s.objects.get(leaseKey);
+    expect(JSON.parse(handed!.text)).toMatchObject({ handedOver: true, limited: true });
+    // The stuck try goes on, but writes nothing more: the lease stays handed over, unrecorded.
+    const records = [...s.objects.keys()].filter((key) => key.startsWith("runs/"));
+    unstick();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(s.objects.get(leaseKey)).toEqual(handed);
+    expect([...s.objects.keys()].filter((key) => key.startsWith("runs/"))).toEqual(records);
+    // Stuck before it judged: no hand-over, and the error as it was.
+    const t = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const tLease = await acquire(t.deps, "grok");
+    if ("none" in tLease) throw new Error("no lease");
+    const tKey = personLeaseKey(USER, tLease.slot, "grok");
+    const before = t.objects.get(tKey);
+    const late = new AbortController();
+    late.abort();
+    await expect(
+      releasePersonLease(
+        t.deps,
+        { ...event, lease: { slot: tLease.slot, holder: tLease.holder, versionId: "v1" } },
+        () => new Promise<string | undefined>(() => undefined),
+        late.signal,
+      ),
+    ).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(t.objects.get(tKey)).toEqual(before);
   });
 
   it("doesn't set its own cooldown again on a retry, even once it's over, or flag a refusal twice", async () => {

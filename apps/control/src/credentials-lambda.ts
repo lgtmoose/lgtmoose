@@ -29,6 +29,9 @@ import {
 } from "./credentials-aws.js";
 import { s3ArtifactStore } from "./s3-store.js";
 
+/** How long before the Lambda's timeout a release stops, for its catch to run. */
+export const RELEASE_MARGIN_MS = 3_000;
+
 const s3 = new S3Client({});
 const secrets = new SecretsManagerClient({});
 const sfn = new SFNClient({});
@@ -76,6 +79,7 @@ function deps(): BrokerDeps {
  */
 export async function handler(
   event: unknown,
+  context?: { getRemainingTimeInMillis(): number },
 ): Promise<
   | HeldLease
   | PersonLeaseResult
@@ -98,10 +102,24 @@ export async function handler(
     case "release-person": {
       // A failed attempt left nothing to judge. A missing output is NoSuchKey (the broker may
       // list the bucket), and reads as no output, which falls back; any other error is real.
-      // Read by the release, so a read that fails is a failed release (its lease handed over).
+      // Read by the release, so a read that fails is a failed release.
       const output = async () =>
         (await broker.store.getTagged(runKeys(parsed.runId).batchOutput(parsed.index)))?.text;
-      return releasePersonLease(broker, parsed, output);
+      // Stopped short of the Lambda's own timeout, so a slow try still fails through the
+      // release's catch (a limit kept, no hand-over before its cooldown) rather than be killed.
+      const deadline = new AbortController();
+      const timer =
+        context === undefined
+          ? undefined
+          : setTimeout(
+              () => deadline.abort(),
+              Math.max(0, context.getRemainingTimeInMillis() - RELEASE_MARGIN_MS),
+            );
+      try {
+        return await releasePersonLease(broker, parsed, output, deadline.signal);
+      } finally {
+        clearTimeout(timer);
+      }
     }
     case "release": {
       const output = await broker.store.getTagged(runKeys(parsed.runId).batchOutput(parsed.index));

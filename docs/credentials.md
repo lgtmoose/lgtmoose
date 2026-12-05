@@ -213,7 +213,7 @@ After a limit or a refusal, the token sits out at once: for a minute after a rat
 ### Limits and health
 
 - Each person's token has 2 lease slots by default (`personalCredentials.concurrency`).
-- A refused token, a stored value that isn't a Claude token, or one stored 330 days ago or more is flagged for that person: the broker's log line `personal credential problem` with their user ID, and the `LGTMoose` `PersonalCredentialProblem` metric with `Person` and `Provider` dimensions. It doesn't touch any provider's `CredentialProblem`, so it never fires a provider's alarm. A value that doesn't match its auth method within 5 minutes of a change is taken for a store under way (the method is written first, then the value): that batch goes on without it, and nothing is flagged.
+- A refused token, a stored value that isn't a Claude token, or one stored 330 days ago or more is flagged for that person: the broker's log line `personal credential problem` with their user ID, and the `LGTMoose` `PersonalCredentialProblem` metric with `Person` and `Provider` dimensions. It doesn't touch any provider's `CredentialProblem`, so it never fires a provider's alarm. A value that doesn't match its auth method within 5 minutes of a change is taken for a store under way (the method is written first, then the value): that batch goes on without it, and nothing is flagged. A refusal is flagged once per batch, even when its release is retried: the broker marks it under `credentials/person-leases/flagged/`, which the bucket expires after two days.
 
 ### How the token reaches its review
 
