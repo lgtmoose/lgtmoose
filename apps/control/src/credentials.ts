@@ -445,6 +445,7 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
         { providerId },
         () => storeRefresh(deps, providerId, credential, held),
         (reason) => dropRefresh(deps, held.runId, held.index, providerId, reason),
+        (reason) => deps.problem(providerId, 1, reason),
       );
     },
   );
@@ -512,9 +513,9 @@ async function takeSlot(
  * (`store`), and `lease` records the version stored, which its task starts with, or that task's
  * own refresh would be refused at release. When storing throws (Secrets Manager or S3 didn't
  * answer), the slot goes back to the stopped holder's lease, with the tries counted, so the next
- * taker tries again, and this acquire tries its next slot: undefined. After `MAX_REFRESH_TRIES`
- * the refresh is dropped (`drop`) and the slot taken, so one that keeps failing doesn't hold the
- * slot for good. A lease that can't be rewritten once the refresh is stored also tries the next
+ * taker tries again, and this acquire tries its next slot: undefined. After `MAX_REFRESH_TRIES`,
+ * or when the slot can't be given back after one more try, the refresh is dropped (`drop`),
+ * flagged (`flag`) and the slot taken, so one that keeps failing doesn't hold the slot for good. A lease that can't be rewritten once the refresh is stored also tries the next
  * slot, which then records the stored version.
  */
 async function refreshOnTakeOver(
@@ -526,34 +527,46 @@ async function refreshOnTakeOver(
   fields: Record<string, unknown>,
   store: () => Promise<string | undefined>,
   drop: (reason: string) => Promise<void>,
+  /** Flags a refresh lost for good: the provider's `CredentialProblem`, or the person's. */
+  flag: (reason: string) => void,
 ): Promise<string | undefined> {
   const where = { ...fields, runId: held.runId, index: held.index };
+  // The refresh is lost: dropped, flagged, and the slot taken.
+  const giveUp = async (reason: string): Promise<string> => {
+    try {
+      await drop(reason);
+    } catch {
+      // The bucket drops it within a day.
+    }
+    flag(
+      "a refreshed ChatGPT sign-in couldn't be stored and was dropped: sign in again if reviews fail",
+    );
+    return etag;
+  };
   let stored: string | undefined;
   try {
     stored = await store();
   } catch (error) {
     const tries = (held.refreshTries ?? 0) + 1;
     const failure = error instanceof Error ? error.name : "error";
-    if (tries >= MAX_REFRESH_TRIES) {
-      try {
-        await drop(`storing it failed ${tries} times (${failure})`);
-      } catch {
-        // The bucket drops it within a day.
-      }
-      return etag;
-    }
+    if (tries >= MAX_REFRESH_TRIES) return giveUp(`storing it failed ${tries} times (${failure})`);
     deps.audit("refreshed credential not stored: the slot taken over is given back", {
       ...where,
       tries,
       error: failure,
     });
-    try {
-      await deps.store.replaceText(key, JSON.stringify({ ...held, refreshTries: tries }), etag);
-    } catch {
-      // Then free, at least: its refresh is the bucket's to drop.
-      await deps.store.deleteIfMatch(key, etag).catch(() => undefined);
+    // Given back with its run and batch, so the next taker finds the refresh: one more try
+    // when the rewrite throws. Never deleted, which would lose where the refresh is.
+    const back = JSON.stringify({ ...held, refreshTries: tries });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await deps.store.replaceText(key, back, etag);
+        return undefined;
+      } catch {
+        // Tried again once.
+      }
     }
-    return undefined;
+    return giveUp(`storing it failed (${failure}) and its slot couldn't be given back`);
   }
   if (stored === undefined) return etag;
   deps.audit("refreshed credential stored on take-over", { ...where, versionId: stored });
@@ -723,7 +736,14 @@ async function storeRefresh(
   // The batch's own holder is the request token: a retry after a write that landed anyway
   // makes no second version.
   const versionId = await deps.secrets.write(credential.secretId, refreshed, lease.holder);
-  await drop();
+  // Stored: a refresh object left behind is only tidiness (the bucket expires it), and a later
+  // take-over finds the secret changed and drops it.
+  await drop().catch((error: unknown) =>
+    deps.audit("stored refresh object not deleted", {
+      ...fields,
+      error: error instanceof Error ? error.name : "error",
+    }),
+  );
   deps.audit("refreshed credential stored", {
     ...fields,
     previousVersionId: lease.versionId,
@@ -1081,6 +1101,7 @@ export async function acquirePersonLease(
             userId,
           ),
         (reason) => dropRefresh(deps, held.runId, held.index, providerId, reason, userId),
+        (reason) => personal.problem(userId, providerId, reason),
       );
     },
   );
