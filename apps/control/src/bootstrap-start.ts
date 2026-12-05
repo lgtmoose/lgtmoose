@@ -1,4 +1,9 @@
-import { PERSONAL_PROVIDERS_ENV, bootstrapRefusal, readChainConfig } from "@lgtmoose/config";
+import {
+  PERSONAL_PROVIDERS_ENV,
+  bootstrapRefusal,
+  readChainConfig,
+  type ChainConfig,
+} from "@lgtmoose/config";
 import { z } from "zod";
 import { BOOTSTRAP_DEFAULTS, type BootstrapJob } from "./bootstrap.js";
 import type { BootstrapStore } from "./bootstrap-store.js";
@@ -103,14 +108,23 @@ export async function startBootstraps(
 }
 
 /**
- * `bootstrapRefusal` for the deployment the stack's environment describes
- * (`LGTMOOSE_PERSONAL_PROVIDERS`, set when it has personal providers), as `refusal`. None set:
- * every provider is shared.
+ * `bootstrapRefusal` for a deployment's providers (`chain`, its config or what
+ * `LGTMOOSE_PERSONAL_PROVIDERS` says of it), as `refusal`. None: every provider is shared.
+ */
+export function bootstrapRefusalFor(chain: Pick<ChainConfig, "providers"> | undefined): {
+  refusal?: string;
+} {
+  const refusal = chain === undefined ? undefined : bootstrapRefusal(chain);
+  return refusal === undefined ? {} : { refusal };
+}
+
+/**
+ * `bootstrapRefusalFor` the deployment the stack's environment describes
+ * (`LGTMOOSE_PERSONAL_PROVIDERS`, set when it has personal providers). None set: every provider
+ * is shared.
  */
 export function bootstrapRefusalOf(env: Readonly<Record<string, string | undefined>>): {
   refusal?: string;
 } {
-  const chain = readChainConfig(env[PERSONAL_PROVIDERS_ENV]);
-  const refusal = chain === undefined ? undefined : bootstrapRefusal(chain);
-  return refusal === undefined ? {} : { refusal };
+  return bootstrapRefusalFor(readChainConfig(env[PERSONAL_PROVIDERS_ENV]));
 }

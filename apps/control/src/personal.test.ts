@@ -209,8 +209,8 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
         }),
       ],
     ]);
-    const settleStale = async (manifest?: Record<string, unknown>) => {
-      const objects = new Map(limited);
+    const settleStale = async (manifest?: Record<string, unknown>, attempts = limited) => {
+      const objects = new Map(attempts);
       if (manifest !== undefined) objects.set(runKeys(RUN).prepared, JSON.stringify(manifest));
       const settled: number[] = [];
       await settleStaleSpend(
@@ -234,6 +234,11 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
       return settled;
     };
     expect(await settleStale({ authorOnly: { author: "octo", batches: [0] } })).toEqual([0]);
+    // Author-only with no attempt recorded (past the plan, or nothing stored): never the
+    // deployment's either. Any other batch with none is charged at the estimate, as before.
+    const none = new Map<string, string>();
+    expect(await settleStale({ authorOnly: { author: "octo", batches: [0] } }, none)).toEqual([0]);
+    expect((await settleStale({}, none))[0]).toBeGreaterThan(0);
     expect((await settleStale({}))[0]).toBeGreaterThan(0);
     expect((await settleStale())[0]).toBeGreaterThan(0);
   });

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { chainConfigEnv, parseDeployConfig, PERSONAL_PROVIDERS_ENV } from "@lgtmoose/config";
-import { bootstrapRefusalOf, startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
+import {
+  bootstrapRefusalFor,
+  bootstrapRefusalOf,
+  startBootstraps,
+  type BootstrapStarter,
+} from "./bootstrap-start.js";
 import type { Bootstrap, BootstrapRequest } from "./bootstrap-store.js";
 
 function row(id: string, repo: string): Bootstrap {
@@ -110,6 +115,24 @@ describe("startBootstraps", () => {
     expect(bootstrapRefusalOf(env([shared, mine]))).toEqual({});
     // No personal provider: the variable isn't set.
     expect(bootstrapRefusalOf({})).toEqual({});
+  });
+
+  it("works the refusal out from a deployment's config, as compose has it, with no environment", () => {
+    const config = (providers: object[]) =>
+      parseDeployConfig({ region: "eu-west-1", allowedOrgs: ["acme"], providers });
+    const mine = {
+      id: "mine",
+      harness: "claude-code",
+      auth: "oauth-token",
+      credentials: "personal",
+    };
+    const shared = { id: "claude", harness: "claude-code", auth: "oauth-token" };
+    expect(bootstrapRefusalFor(config([mine])).refusal).toContain(
+      'add a provider with credentials: "shared"',
+    );
+    expect(bootstrapRefusalFor(config([shared, mine]))).toEqual({});
+    expect(bootstrapRefusalFor(config([shared]))).toEqual({});
+    expect(bootstrapRefusalFor(undefined)).toEqual({});
   });
 
   it("fails one on a repository the App isn't installed on, but only when every installation was read", async () => {

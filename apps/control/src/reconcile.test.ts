@@ -664,32 +664,40 @@ describe("PRs turned away for their author's credentials", () => {
     }
   });
 
-  it("drops a label review's wait when the label came off, unless label_once took it", async () => {
+  it("hands a label review's wait to its trigger gate when the label came off, unless label_once took it", async () => {
     const labelRepo = parseRepoConfig({ review: { trigger: "label" } }).review;
     const once = parseRepoConfig({ review: { trigger: "label", label_once: true } }).review;
     const bare = [pull()];
     const labelled = [pull({ labels: ["lgtmoose:review"] })];
     const rows = () => new Map([[7, waiting({ kind: "pr_labeled" })]]);
-    // The label is gone: nothing queued, and the wait is stamped so it's never queued again.
-    const gone = gated(["codex"], rows(), bare, OLD, labelRepo);
-    const stamped: string[] = [];
-    gone.deps.store.credentialsRequeued = async (runId) => {
-      stamped.push(runId);
-    };
-    expect(await reconcile(gone.deps)).toMatchObject({ credentialsAdded: 0, errors: 0 });
-    expect(gone.sent).toEqual([]);
-    expect(stamped).toEqual(["run-1"]);
-    expect(gone.logs).toContain("reconcile: dropped a credentials wait whose review label is gone");
+    // The label is gone: the job is queued anyway, for its trigger gate to turn away with the
+    // waiting-for-label check run, and the wait is stamped so it's never queued again.
+    for (const stored of [["codex"], [], "fails"] as const) {
+      const gone = gated(stored === "fails" ? "fails" : [...stored], rows(), bare, OLD, labelRepo);
+      const stamped: string[] = [];
+      gone.deps.store.credentialsRequeued = async (runId) => {
+        stamped.push(runId);
+      };
+      // Whether or not the author stored one, or could be looked up.
+      expect(await reconcile(gone.deps)).toMatchObject({ credentialsAdded: 0, unreviewed: 0 });
+      expect(gone.sent.map((s) => s.job)).toEqual([
+        expect.objectContaining({ kind: "pr_labeled", credentialsAdded: true }),
+      ]);
+      expect(stamped).toEqual(["run-1"]);
+      expect(gone.logs).toContain(
+        "reconcile: queued a credentials wait whose review label is gone",
+      );
+    }
     // A push that ran while the PR carried it, likewise.
-    const push = gated(
-      ["codex"],
-      new Map([[7, waiting({ kind: "pr_updated" })]]),
-      bare,
-      OLD,
-      labelRepo,
-    );
+    const push = gated([], new Map([[7, waiting({ kind: "pr_updated" })]]), bare, OLD, labelRepo);
     await reconcile(push.deps);
-    expect(push.sent).toEqual([]);
+    expect(push.sent.map((s) => s.job)).toEqual([
+      expect.objectContaining({ kind: "pr_updated", credentialsAdded: true }),
+    ]);
+    // Still on, but nothing stored: it still waits on credentials.
+    const waits = gated([], rows(), labelled, OLD, labelRepo);
+    expect(await reconcile(waits.deps)).toMatchObject({ unreviewed: 1 });
+    expect(waits.sent).toEqual([]);
     // Still on: queued.
     const still = gated(["codex"], rows(), labelled, OLD, labelRepo);
     expect(await reconcile(still.deps)).toMatchObject({ credentialsAdded: 1 });

@@ -423,12 +423,15 @@ export function attemptOutcome(
  * recorded attempt ran on their credential and reviewed or failed there (a timeout, say). One
  * that fell back was paid for by whatever ran next, recorded or not. A batch the access gate keeps
  * off the shared providers (`authorOnly`: nothing shared runs after it) is the person's also when
- * its last attempt fell back, its last credential limited. Such a batch stays out of the
- * deployment's spend.
+ * its last attempt fell back, its last credential limited, or when it recorded no attempt at all.
+ * Such a batch stays out of the deployment's spend.
  */
 export function paidByPerson(attempts: readonly BatchAttempt[], authorOnly = false): boolean {
   const last = attempts.at(-1);
-  if (last === undefined || last.credential.kind !== "person") return false;
+  // Author-only with nothing recorded (past the plan, nothing stored, every slot busy): no shared
+  // provider could have run it either.
+  if (last === undefined) return authorOnly;
+  if (last.credential.kind !== "person") return false;
   return authorOnly || last.outcome !== "fell_back";
 }
 

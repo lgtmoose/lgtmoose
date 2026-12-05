@@ -219,7 +219,8 @@ describe("batch attempts (NIC-1230)", () => {
     expect(paidByPerson([person("fell_back"), person("fell_back")], true)).toBe(true);
     expect(paidByPerson([person("fell_back"), provider], true)).toBe(false);
     expect(paidByPerson([provider], true)).toBe(false);
-    expect(paidByPerson([], true)).toBe(false);
+    // Author-only with no attempt (past the plan, nothing stored, every slot busy): the person's.
+    expect(paidByPerson([], true)).toBe(true);
     expect(paidByPerson([provider])).toBe(false);
     expect(paidByPerson([])).toBe(false);
   });

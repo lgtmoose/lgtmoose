@@ -786,14 +786,10 @@ async function queueCredentialsAdded(
       }
     }
     for (const { context, pull, wait, requested } of pulls) {
-      if (stored.length === 0) {
-        // Only a review waiting is an unreviewed PR: replies alone aren't. Nor is one whose
-        // author couldn't be looked up, or wasn't (past the budget): it isn't known to wait.
-        if (requested === undefined && !notLookedUp) counts.unreviewed += 1;
-        continue;
-      }
       const { repo } = context;
       const fields = { repo, prNumber: pull.number, headSha: pull.headSha, runId: wait.runId };
+      // Whether or not the author has stored one: a review whose label came off waits on the
+      // label now, not on credentials.
       let gone: boolean;
       try {
         gone = requested === undefined && (await labelGone(context, pull, wait));
@@ -803,10 +799,10 @@ async function queueCredentialsAdded(
         deps.log("reconcile: pull request not checked", { ...fields, error: reason(error) });
         continue;
       }
-      if (gone) {
-        // Nothing to review: the wait is dropped, so it's never queued again.
-        await stampRequeued(deps, counts, fields);
-        deps.log("reconcile: dropped a credentials wait whose review label is gone", fields);
+      if (!gone && stored.length === 0) {
+        // Only a review waiting is an unreviewed PR: replies alone aren't. Nor is one whose
+        // author couldn't be looked up, or wasn't (past the budget): it isn't known to wait.
+        if (requested === undefined && !notLookedUp) counts.unreviewed += 1;
         continue;
       }
       // One per turned-away run, whatever the head: a job sent again for it (its record below
@@ -847,7 +843,12 @@ async function queueCredentialsAdded(
       // Unrecorded, the PR still waits, and the next reconcile sends it again with the same
       // delivery ID (above), which the dispatcher starts no second run for.
       await stampRequeued(deps, counts, fields);
-      if (requested === undefined) {
+      if (gone) {
+        // Queued all the same: its trigger gate turns it away (`reviewGate`), and its check run
+        // says the PR waits for the label, in place of the one asking for credentials. The wait
+        // ends with it.
+        deps.log("reconcile: queued a credentials wait whose review label is gone", fields);
+      } else if (requested === undefined) {
         counts.credentialsAdded += 1;
         deps.log("reconcile: queued a review for a PR whose author added credentials", fields);
       } else {

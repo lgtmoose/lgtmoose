@@ -10,7 +10,7 @@ import { drizzleDashboardStore } from "../dashboard-store.js";
 import { drizzleWaitingStore } from "../dashboard-waiting.js";
 import { drizzleContributorStore, providerViews } from "../dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "../bootstrap.js";
-import { bootstrapRefusalOf } from "../bootstrap-start.js";
+import { bootstrapRefusalFor } from "../bootstrap-start.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { log } from "../log.js";
 import { createDashboardServer, readSite } from "./dashboard-server.js";
@@ -99,7 +99,9 @@ async function main(): Promise<void> {
     bootstraps: {
       store: drizzleBootstrapStore(db),
       maxPrs: BOOTSTRAP_DEFAULTS.maxPrs,
-      ...bootstrapRefusalOf(process.env),
+      // From the config the runner mounts, or the environment without one: the compose
+      // dashboard has no LGTMOOSE_PERSONAL_PROVIDERS of its own.
+      ...bootstrapRefusalFor(chain),
     },
     waiting: drizzleWaitingStore(db),
     // The Contributors page (NIC-1231), from the database only. The dashboard never mounts

@@ -1,13 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import {
-  FEEDBACK_REPORT_KEY,
-  SECRET_NAMES,
-  bootstrapRefusal,
-  fetchStatus,
-  planModelChecks,
-} from "@lgtmoose/config";
+import { FEEDBACK_REPORT_KEY, SECRET_NAMES, fetchStatus, planModelChecks } from "@lgtmoose/config";
 import {
   ensureDashboardRole,
   ensureGatewayRole,
@@ -28,6 +22,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
 import { controlDepsFor } from "../aws.js";
+import { bootstrapRefusalFor } from "../bootstrap-start.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleConversationStore, githubConversation } from "../conversation-aws.js";
 import { conversationBatch } from "../conversation-lambda.js";
@@ -310,7 +305,6 @@ async function main(): Promise<void> {
 
   // The scheduled Lambdas.
   const credentialsAgain = reconcileCredentials(config, composeAuthorCredentials(personDir));
-  const refusal = bootstrapRefusal(config);
   const reconcileDeps = {
     github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
     store: drizzleReconcileStore(db),
@@ -336,7 +330,7 @@ async function main(): Promise<void> {
       },
       maxCostUsd: config.learnings.bootstrapMaxCostUsd,
       // Only personal providers: nothing to run a bootstrap's batches on.
-      ...(refusal === undefined ? {} : { refusal }),
+      ...bootstrapRefusalFor(config),
     },
   };
   const reconcileOnce = async () => {
