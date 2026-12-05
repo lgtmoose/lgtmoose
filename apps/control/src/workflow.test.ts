@@ -5448,13 +5448,42 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     await run(h, 1, [finding()]);
     const row = h.findings.rows[0];
     if (row === undefined) throw new Error("no finding");
-    // Raised at a commit this run can't read: its lines can't be followed.
-    row.raisedAtSha = "d".repeat(40);
+    // Its commit can't be fetched (the network, say): a later run may read it.
     row.fixClaimedAt = new Date().toISOString();
+    const clone = h.deps.clone.bind(h.deps);
+    h.deps.clone = async (options) => ({
+      ...(await clone(options)),
+      fetchCommits: () => Promise.reject(new Error("fatal: unable to access the remote")),
+    });
     const prepared = await prepare(h.deps, claimsOnlyJob, exec(2), SETTINGS);
     expect(h.runs.runs.get(prepared.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
     // A later run may read it: the claim is still waiting.
     expect(row.fixClaimCheckedSha).toBeUndefined();
+  });
+
+  it("marks a protected claim checked when its commit is known to be off head's history", async () => {
+    const authz = finding({
+      rule_category: "authz",
+      severity: "nit",
+      title: "Total is computed for any caller",
+    });
+    const { h } = rechecking();
+    await run(h, 1, [authz]);
+    // Rewrite the branch: the commit the finding was raised at is no longer in head's history,
+    // though another ref keeps it, so its lines are still followed to head.
+    await git(work, "push", "--quiet", "origin", "HEAD:refs/keep/raised");
+    await git(work, "reset", "--quiet", "--hard", baseSha);
+    headSha = await commit({ "src/total.ts": HEAD_TOTAL }, "rewritten");
+    await git(work, "push", "--quiet", "--force", "--all", "origin");
+    await run(h, 2);
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    expect(row.status).toBe("open");
+    row.fixClaimedAt = new Date().toISOString();
+    const prepared = await prepare(h.deps, claimsOnlyJob, exec(3), SETTINGS);
+    // No fix at this head can close it, and no later run reads more: the claim stops waiting.
+    expect(h.runs.runs.get(prepared.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
+    expect(row.fixClaimCheckedSha).toBe(headSha);
   });
 
   it("marks only the claims its build read, not one made while it ran", async () => {

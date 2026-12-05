@@ -1718,7 +1718,13 @@ export async function finishReview(
   const reasons = [
     ...(decision.outcome === "skipped" ? ["the PR's head moved during the run"] : []),
     ...(failedBatches > 0 ? [`${count(failedBatches, "batch", "batches")} failed`] : []),
-    ...(incompleteBefore
+    // Said only when nothing else says why it's incomplete.
+    ...(incompleteBefore &&
+    failedBatches === 0 &&
+    cappedBatches === 0 &&
+    waitingBatches === 0 &&
+    unreviewed.length === 0 &&
+    options.spendCap === undefined
       ? ["the review of this commit was incomplete, and this run only rechecked fix claims"]
       : []),
     ...(waitingBatches > 0

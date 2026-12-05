@@ -1364,12 +1364,18 @@ async function waitForChecks(
 }
 
 /** Why a claim a recheck build left out can't be taken at this head, whatever runs next. */
-const SETTLED_BLOCKERS: ReadonlySet<string> = new Set(["nit", "unplaced", "no_related_change"]);
+const SETTLED_BLOCKERS: ReadonlySet<string> = new Set([
+  "nit",
+  "unplaced",
+  "no_related_change",
+  "commit_not_in_history",
+]);
 
 /**
  * The fix claims a recheck build read and left out for a reason that holds at this head
- * (NIC-1206): a nit whose line is there, a finding it can't place (its file left the PR, say), or
- * no change since it was raised that could hold a fix. Not one whose history couldn't be read
+ * (NIC-1206): a nit whose line is there, a finding it can't place (its file left the PR, say), no
+ * change since it was raised that could hold a fix, or a protected claim whose commit is known to
+ * be gone from head's history (a force-push took it). Not one whose history couldn't be read
  * (`historyUnread`), one already checked here, or one left for another reason (a reply waiting,
  * the limit, an unreadable change). Each as the build saw it, so a claim made since stays.
  */
@@ -1383,7 +1389,10 @@ export function settledClaims(
 ): { findingId: string; fixClaimedAt: string }[] {
   return build.records.flatMap((record) => {
     const blocker = build.blockers.get(record.id);
-    const why = blocker?.reason === "not_rechecked" ? blocker.detail : blocker?.reason;
+    const why =
+      blocker?.reason === "not_rechecked" || blocker?.reason === "claim_unverifiable"
+        ? blocker.detail
+        : blocker?.reason;
     return record.fixClaimedAt === undefined ||
       record.fixClaimCheckedSha === headSha ||
       build.historyUnread.has(record.id) ||
