@@ -10,6 +10,7 @@ import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
 import { settleSpend } from "./post.js";
+import { settleStaleSpend } from "./spend.js";
 import {
   capWaitingBatches,
   notCoolingDown,
@@ -216,6 +217,108 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     expect(down.logs.map(([message]) => message)).toEqual(
       expect.arrayContaining(["personal token cooldown not stored", "batch credentials recorded"]),
     );
+  });
+});
+
+describe("a batch reviewed on a personal provider after a wait round", () => {
+  // Round 1: A (position 0) and B (position 1) both limited, so the batch waited. Round 2: A
+  // reviewed it. B's round 1 record is still at position 1.
+  const at = "2026-12-01T10:00:00.000Z";
+  const objects = new Map<string, string>();
+  const put = (attempt: BatchAttempt) =>
+    objects.set(runKeys(RUN).batchAttempt(0, attempt.position), JSON.stringify(attempt));
+  put({
+    position: 0,
+    credential: { kind: "person", userId: 42, providerId: "claude-personal" },
+    outcome: "reviewed",
+    reason: "reviewed",
+    at,
+  });
+  put({
+    position: 1,
+    credential: { kind: "person", userId: 42, providerId: "codex" },
+    outcome: "fell_back",
+    reason: "plan_limit",
+    at,
+  });
+  objects.set(
+    runKeys(RUN).batchOutput(0),
+    JSON.stringify({
+      version: 1,
+      index: 0,
+      findings: [],
+      transcriptKeys: [],
+      usage: { costUsd: 1 },
+    }),
+  );
+  const manifest = { review: { jobs: [{ index: 0, prompt: "p" }], config: {} } };
+
+  it("is A's in the usage rows, the dashboard's last use and the spend, not B's stale limit", async () => {
+    const recorded: unknown[] = [];
+    const cooled: string[] = [];
+    const settled: number[] = [];
+    const deps = {
+      store: { getText: async (key: string) => objects.get(key) },
+      firstShared: 2,
+      runs: {
+        recordBatchCredentials: async (_runId: string, batches: unknown) => {
+          recorded.push(batches);
+        },
+        personCooldowns: {
+          cooledUntil: async () => new Map(),
+          coolDown: async (key: string) => {
+            cooled.push(key);
+          },
+        },
+      },
+      spend: {
+        budgets: budgetsSchema.parse({}),
+        store: {
+          settle: async (_runId: string, costUsd: number) => {
+            settled.push(costUsd);
+            return { reservedUsd: 1, wasSettled: true };
+          },
+        },
+      },
+      log: () => undefined,
+    } as unknown as ControlDeps;
+    await settleSpend(deps, RUN, manifest as never, "acme/shop");
+    // The rows (and so the dashboard's last use) hold A's review alone.
+    expect(recorded).toEqual([
+      [
+        expect.objectContaining({
+          index: 0,
+          attempts: [expect.objectContaining({ position: 0, outcome: "reviewed" })],
+        }),
+      ],
+    ]);
+    // The author's plan paid: none of the deployment's spend, and no cooldown from B's old limit.
+    expect(settled).toEqual([0]);
+    expect(cooled).toEqual([]);
+  });
+
+  it("is paid by the author when a stale run is settled without a post", async () => {
+    const settled: [string, number][] = [];
+    await settleStaleSpend(
+      {
+        store: {
+          unsettled: async () => [
+            { runId: RUN, costUsd: 1, batches: 1, dispatched: [{ index: 0, tier: "standard" }] },
+          ],
+          settle: async (runId: string, costUsd: number) => {
+            settled.push([runId, costUsd]);
+            return undefined;
+          },
+        },
+        budgets: budgetsSchema.parse({}),
+        firstShared: 2,
+      },
+      { getText: async (key) => objects.get(key) },
+      new Date(),
+      () => undefined,
+      0,
+    );
+    expect(settled).toEqual([[RUN, 0]]);
   });
 });
 
