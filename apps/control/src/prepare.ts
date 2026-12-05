@@ -111,7 +111,9 @@ export interface PersonBatch {
  * refusal (`personChainCooldownKey` in `provider_cooldowns`, which post sets); when every one
  * does, the run uses the shared providers from the start. When the batches wait when limited
  * (`waitWhenLimited`), nothing is left out: a cooldown may end within the wait loop, and the
- * broker answers `limited` for one still cooling down, so the loop waits for it. A cooldown store
+ * broker answers `limited` for one still cooling down, so the loop waits for it. Nor when a limit
+ * goes to the shared providers (`moveOnWhenLimited`): the broker's `limited` answer for the first
+ * one sends the batch there, as within a run, not on to the next personal one. A cooldown store
  * that can't be read doesn't hold a run up.
  */
 export async function notCoolingDown(
@@ -121,13 +123,17 @@ export async function notCoolingDown(
 ): Promise<PersonBatch | undefined> {
   const cooldowns = deps.runs.personCooldowns;
   if (person === undefined || cooldowns === undefined) return person;
-  if (person.waitWhenLimited || person.stayWhenLimited === true) {
+  if (
+    person.waitWhenLimited ||
+    person.stayWhenLimited === true ||
+    person.moveOnWhenLimited === true
+  ) {
     // Logged, for a run that waits on them.
     try {
       const keys = person.providers.map((id) => personChainCooldownKey(person.userId, id));
       const cooled = await cooldowns.cooledUntil(keys, new Date());
       if (cooled.size > 0) {
-        deps.log("personal credentials cooling down: the batches wait for them", {
+        deps.log("personal credentials cooling down: the broker answers for them", {
           runId,
           personalUserId: person.userId,
           until: [...cooled.values()].map((at) => at.toISOString()),
