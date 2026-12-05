@@ -361,6 +361,10 @@ function checkFlags(method: string, flags: Flags): void {
   if (method === "remove" && !flags.mine && flags.id !== undefined) {
     throw new UsageError(`auth remove takes the provider id itself: ${CLI} auth remove <id>.`);
   }
+  // A shared API key has no vendor terms to accept: only a person's own one asks.
+  if (method === "api-key" && flags.acceptVendorTerms && !flags.mine) {
+    throw new UsageError("auth api-key takes --accept-vendor-terms only with --mine.");
+  }
   if (flags.secretsDir !== undefined && !flags.mine) {
     throw new UsageError("--secrets-dir goes with --mine.");
   }
