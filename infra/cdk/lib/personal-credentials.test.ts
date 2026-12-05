@@ -16,7 +16,12 @@ import {
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { ARTIFACT_RETENTION_DAYS } from "./data-stack.js";
-import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
+import {
+  HANDOFF_PREFIX,
+  PERSON_LEASE_PREFIX,
+  PERSON_REFRESH_PREFIX,
+  PERSON_WAITED_PREFIX,
+} from "@lgtmoose/pipeline";
 import { appWithoutBundling } from "./test-utils.js";
 
 /** PR authors' own Claude tokens in the CDK app (NIC-1230). */
@@ -347,6 +352,19 @@ describe("personal Claude tokens on", () => {
         ExpirationInDays: ARTIFACT_RETENTION_DAYS,
       }),
     );
+    // A run's waited-out markers go after two days, under their own prefix: no rule but the
+    // bucket's own retention reaches a person's leases or cooldowns.
+    expect(rules).toContainEqual(
+      expect.objectContaining({ Prefix: PERSON_WAITED_PREFIX, ExpirationInDays: 2 }),
+    );
+    expect(PERSON_WAITED_PREFIX.startsWith(PERSON_LEASE_PREFIX)).toBe(true);
+    const short = rules.filter(
+      (rule) =>
+        rule.Prefix !== undefined && (rule.ExpirationInDays ?? Infinity) < ARTIFACT_RETENTION_DAYS,
+    );
+    for (const rule of short) {
+      expect(PERSON_LEASE_PREFIX.startsWith(rule.Prefix!)).toBe(false);
+    }
   });
 
   it("lets the presigner sign only a GET and a DELETE for handoffs, and denies them to the control task", () => {

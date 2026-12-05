@@ -35,6 +35,13 @@ export const HANDOFF_PREFIX = "credentials/handoffs/";
 export const PERSON_LEASE_PREFIX = "credentials/person-leases/";
 
 /**
+ * Where a run records that its batches waited out a person's credential, under the leases'
+ * prefix (so the broker's grants cover it) but apart from them: the bucket expires these after
+ * two days, and never a lease. No user ID is `waited`, so it can't name a person's leases.
+ */
+export const PERSON_WAITED_PREFIX = `${PERSON_LEASE_PREFIX}waited/`;
+
+/**
  * Where a PR author's own ChatGPT sign-in's refreshed `auth.json` is handed back: outside
  * `runs/`, so the control task (denied this prefix) never reads a person's tokens, and apart from
  * the shared providers' `batchCredential`, so a shared provider's release never reads it. Only

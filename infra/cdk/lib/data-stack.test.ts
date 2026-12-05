@@ -224,6 +224,13 @@ describe("DataStack", () => {
               ExpirationInDays: ARTIFACT_RETENTION_DAYS,
               Status: "Enabled",
             }),
+            // A run's waited-out markers on people's credentials go after two days.
+            Match.objectLike({
+              Id: "PersonWaitMarkers",
+              Prefix: "credentials/person-leases/waited/",
+              ExpirationInDays: 2,
+              Status: "Enabled",
+            }),
           ],
         },
       }),

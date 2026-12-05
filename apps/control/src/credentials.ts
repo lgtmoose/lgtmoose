@@ -21,6 +21,7 @@ import {
   handoffPayload,
   newHandoffKey,
   PERSON_LEASE_PREFIX,
+  PERSON_WAITED_PREFIX,
   runKeys,
   sealHandoff,
 } from "@lgtmoose/pipeline";
@@ -813,9 +814,13 @@ function personPrefix(userId: number, providerId: string): string {
     : `${PERSON_LEASE_PREFIX}${userId}/${providerId}/`;
 }
 
-/** Where a run records that its batches waited out a person's credential for a provider. */
+/**
+ * Where a run records that its batches waited out a person's credential for a provider: under
+ * `PERSON_WAITED_PREFIX`, which the bucket expires, never beside the leases.
+ */
 export function personWaitedOutKey(userId: number, providerId: string, runId: string): string {
-  return `${personPrefix(userId, providerId)}waited-${assertRunId(runId)}.json`;
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(providerId)) throw new Error("Not a provider id.");
+  return `${PERSON_WAITED_PREFIX}${userId}/${providerId}/${assertRunId(runId)}.json`;
 }
 
 export function personLeaseKey(

@@ -2,6 +2,7 @@ import type { EncryptCommand } from "@aws-sdk/client-kms";
 import { DEFAULT_COOLDOWN_MS, PERSON_TOKEN_TOMBSTONE } from "@lgtmoose/config";
 import {
   HANDOFF_PREFIX,
+  PERSON_WAITED_PREFIX,
   handoffKey,
   openHandoff,
   parseAttempt,
@@ -821,10 +822,17 @@ describe("the run-wide wait on a person's credentials", () => {
     expect(await personWaitCheck(deps, { ...check(0), runId: OTHER_RUN })).toEqual({ wait: true });
   });
 
-  it("keeps the marker under the person's own prefix, which only the broker reaches", () => {
+  it("keeps the marker under its own prefix, which only the broker reaches and the bucket expires", () => {
     expect(personWaitedOutKey(USER, "codex", RUN)).toBe(
-      `${PERSON_LEASE_PREFIX}${USER}/codex/waited-${RUN}.json`,
+      `${PERSON_LEASE_PREFIX}waited/${USER}/codex/${RUN}.json`,
     );
+    expect(personWaitedOutKey(USER, "codex", RUN).startsWith(PERSON_WAITED_PREFIX)).toBe(true);
+    // Never beside a lease or a cooldown, which the expiry must not touch.
+    for (const key of [personLeaseKey(USER, 0, "codex"), personCooldownObject(USER, "codex")]) {
+      expect(key.startsWith(PERSON_WAITED_PREFIX)).toBe(false);
+    }
+    expect(personLeaseKey(USER, 0).startsWith(PERSON_WAITED_PREFIX)).toBe(false);
     expect(() => personWaitedOutKey(USER, "codex", "../x")).toThrow();
+    expect(() => personWaitedOutKey(USER, "../x", RUN)).toThrow();
   });
 });
