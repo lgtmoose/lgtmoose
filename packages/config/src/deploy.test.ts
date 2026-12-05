@@ -101,6 +101,9 @@ describe("parseDeployConfig", () => {
       const text = readFileSync(new URL(path, import.meta.url), "utf8");
       expect(text).toContain('access: { whenLimited: "shared" }');
       expect(text).toContain("65 minutes");
+      // In this release a batch that waits that long goes to the shared providers; none fails.
+      expect(text).not.toMatch(/before (it|the batch) fails/);
+      expect(text).toMatch(/then (it|the batch) goes to the shared providers/);
     }
   });
 
