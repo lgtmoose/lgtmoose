@@ -919,8 +919,10 @@ describe("a person's credential per personal provider", () => {
       expiresAt: 2_000_000,
       handedOver: true,
     });
-    // Taken over at once, and the refresh stored.
+    // Once the limit's cooldown (recorded again by the retry) is over: taken over at once, and
+    // the refresh stored.
     s.deps.store.delete = remove;
+    s.objects.delete(personCooldownObject(USER, "codex"));
     expect(await acquire(s.deps, "codex", 1)).toMatchObject({ slot: lease.slot });
     expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
   });
@@ -1015,6 +1017,39 @@ describe("a person's credential per personal provider", () => {
       expiresAt: 2_000_000,
       handedOver: true,
     });
+  });
+
+  it("records a limit's cooldown before a release can fail and hand its lease over", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const lease = await acquire(s.deps, "grok");
+    if ("none" in lease) throw new Error("no lease");
+    const remove = s.deps.store.delete!.bind(s.deps.store);
+    s.deps.store.delete = async (key) => {
+      if (key.startsWith("credentials/handoffs/"))
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return remove(key);
+    };
+    await expect(
+      releasePersonLease(
+        s.deps,
+        {
+          action: "release-person",
+          userId: USER,
+          providerId: "grok",
+          runId: RUN,
+          index: 0,
+          lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+        },
+        LIMITED,
+      ),
+    ).rejects.toThrow("throttled");
+    expect(JSON.parse(s.objects.get(personLeaseKey(USER, lease.slot, "grok"))!.text)).toMatchObject(
+      { handedOver: true },
+    );
+    // The handed-over slot isn't taken by a batch that would hit the same limit.
+    expect(s.objects.has(personCooldownObject(USER, "grok"))).toBe(true);
+    expect(await acquire(s.deps, "grok", 1)).toMatchObject({ limited: true });
   });
 
   it("hands over any method's lease when a release fails, and records a lost lease's version", async () => {

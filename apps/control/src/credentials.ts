@@ -214,7 +214,10 @@ const leaseSchema = z
      * takers tried (`MAX_REFRESH_TRIES`).
      */
     refreshTries: z.number().int().min(1).optional(),
-    /** Marked expired by its own release, which couldn't store its refresh: left for a take-over. */
+    /**
+     * Marked expired by its own release, which failed or couldn't store its refresh: taken over
+     * at once, and a sign-in's refresh left to that take-over. Any method's.
+     */
     handedOver: z.boolean().optional(),
     /** The holder of a handed-over lease this one took over: its release leaves the refresh. */
     from: z.string().optional(),
@@ -1446,33 +1449,6 @@ export async function releasePersonLease(
   // write answered, or never handed over): handed over now, so the slot is taken over at once
   // (and a sign-in's refresh stored) rather than held. The batch's task is done either way.
   const release = async () => {
-    // A retry after this release handed its lease over: reclaimed first, with a conditional write,
-    // so a take-over racing it fails its own write. Not reclaimed: lost, and left to the take-over.
-    if (current !== undefined && isOurs(held) && held.handedOver === true) {
-      // Only for as long as a release can run: a release killed before handing it over again
-      // frees the slot soon, not after a whole lease.
-      const reclaimed: Lease = { ...held, expiresAt: deps.now() + RECLAIM_MS };
-      delete reclaimed.handedOver;
-      const etag = await deps.store
-        .replaceText(key, JSON.stringify(reclaimed), current.etag)
-        .catch(() => undefined);
-      if (etag !== undefined) {
-        current = { text: JSON.stringify(reclaimed), etag };
-        held = reclaimed;
-      } else {
-        current = await deps.store.getTagged(key);
-        held = current === undefined ? undefined : parseLease(current.text);
-        // Still handed over (the write threw and nobody took it): retried later.
-        if (isOurs(held) && held.handedOver === true)
-          throw new Error("its handed-over lease couldn't be reclaimed");
-      }
-    }
-    const ours = isOurs(held);
-    const blind = blindOf(deps);
-    // Gone already when the task read it; deleted here whatever happened.
-    await blind.delete(handoffKey(runId, index, providerId));
-    // Not ours: the version the batch was handed, as its lease said.
-    const versionId = ours ? held?.versionId : lease.versionId;
     // Judged first as if something followed, for its reason; then by what does.
     const judged =
       failed === true
@@ -1491,8 +1467,9 @@ export async function releasePersonLease(
       personal.problem(userId, providerId, "a review run on their credential was refused for auth");
     }
     // A limit or a refusal: the credential sits out now, so the run's later batches skip it.
-    // Whatever follows: the credential is limited for the run's later batches all the same. Before
-    // the refresh is stored, so a store that throws still leaves it cooling down.
+    // Whatever follows: the credential is limited for the run's later batches all the same. First,
+    // before anything that can throw: a lease handed over on a failure (below) always has its
+    // cooldown on record, so its take-over never uses a just-limited credential.
     const coolMs =
       judged.fallback && isCooldownReason(judged.reason)
         ? DEFAULT_COOLDOWN_MS[judged.reason]
@@ -1521,6 +1498,33 @@ export async function releasePersonLease(
         });
       }
     }
+    // A retry after this release handed its lease over: reclaimed first, with a conditional write,
+    // so a take-over racing it fails its own write. Not reclaimed: lost, and left to the take-over.
+    if (current !== undefined && isOurs(held) && held.handedOver === true) {
+      // Only for as long as a release can run: a release killed before handing it over again
+      // frees the slot soon, not after a whole lease.
+      const reclaimed: Lease = { ...held, expiresAt: deps.now() + RECLAIM_MS };
+      delete reclaimed.handedOver;
+      const etag = await deps.store
+        .replaceText(key, JSON.stringify(reclaimed), current.etag)
+        .catch(() => undefined);
+      if (etag !== undefined) {
+        current = { text: JSON.stringify(reclaimed), etag };
+        held = reclaimed;
+      } else {
+        current = await deps.store.getTagged(key);
+        held = current === undefined ? undefined : parseLease(current.text);
+        // Still handed over (the write threw and nobody took it): retried later.
+        if (isOurs(held) && held.handedOver === true)
+          throw new Error("its handed-over lease couldn't be reclaimed");
+      }
+    }
+    const ours = isOurs(held);
+    const blind = blindOf(deps);
+    // Gone already when the task read it; deleted here whatever happened.
+    await blind.delete(handoffKey(runId, index, providerId));
+    // Not ours: the version the batch was handed, as its lease said.
+    const versionId = ours ? held?.versionId : lease.versionId;
     let stored: string | undefined;
     // Its refresh couldn't be stored, but the batch is done: left for a take-over.
     let handOver = false;
