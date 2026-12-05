@@ -55,6 +55,7 @@ import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
 import {
   SPEND_CAP_TITLE,
+  authorOnlyBatches,
   batchUsage,
   runCost,
   spendAlerts,
@@ -1123,11 +1124,19 @@ async function attemptedBatches(
 }
 
 /**
- * The batches a PR author's own plan paid for (`paidByPerson`): reviewed on their token, or
- * limited or failed there with no shared attempt after. Not the deployment's spend.
+ * The batches a PR author's own plan paid for (`paidByPerson`): reviewed or failed on their
+ * token, or, for a batch kept off the shared providers (`authorOnly`, from `authorOnlyBatches`),
+ * limited there too. Not the deployment's spend.
  */
-export function paidByPeople(batches: readonly AttemptedBatch[]): Set<number> {
-  return new Set(batches.flatMap((batch) => (paidByPerson(batch.attempts) ? [batch.index] : [])));
+export function paidByPeople(
+  batches: readonly AttemptedBatch[],
+  authorOnly: ReadonlySet<number> = new Set(),
+): Set<number> {
+  return new Set(
+    batches.flatMap((batch) =>
+      paidByPerson(batch.attempts, authorOnly.has(batch.index)) ? [batch.index] : [],
+    ),
+  );
 }
 
 /**
@@ -1247,7 +1256,7 @@ async function settleAttempted(
   const { spend } = deps;
   if (spend === undefined) return;
   try {
-    const personal = paidByPeople(attempted);
+    const personal = paidByPeople(attempted, authorOnlyBatches(manifest));
     const dispatched = dispatchedBatches(manifest).filter((batch) => !personal.has(batch.index));
     if (personal.size > 0) {
       deps.log("spend leaves out batches on a PR author's own token", {

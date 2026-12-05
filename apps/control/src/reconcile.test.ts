@@ -854,16 +854,57 @@ describe("PRs turned away for their author's credentials", () => {
 });
 
 describe("PRs out of review", () => {
-  it("reads no records for a repository with no open PR", async () => {
+  it("reads no records for a repository with no open PR, unless it records closed ones", async () => {
     const context = setup({ pulls: [] });
     let reads = 0;
     context.deps.store.pullRequests = async () => {
       reads += 1;
       return new Map();
     };
-    context.deps.store.markOutOfReview = async () => undefined;
     await reconcile(context.deps);
     expect(reads).toBe(0);
+    context.deps.store.markOutOfReview = async () => undefined;
+    await reconcile(context.deps);
+    expect(reads).toBe(1);
+  });
+
+  it("records a PR GitHub no longer lists as open as out of review, and back when it reopens", async () => {
+    // A lost close webhook, or a PR with no dispatch row: the sweep's open list is what counts.
+    const records = new Map([
+      [1, recorded({ id: "pr-1" })],
+      [2, recorded({ id: "pr-2", outOfReview: true })],
+      [3, recorded({ id: "pr-3" })],
+    ]);
+    const context = setup({ pulls: [pull({ number: 3 })], records });
+    const marked: [string, boolean][] = [];
+    context.deps.store.markOutOfReview = async (id, out) => {
+      marked.push([id, out]);
+    };
+    await reconcile(context.deps);
+    expect(marked).toEqual([["pr-1", true]]);
+    // With no PR open at all, still.
+    const none = setup({ pulls: [], records });
+    const closed: [string, boolean][] = [];
+    none.deps.store.markOutOfReview = async (id, out) => {
+      closed.push([id, out]);
+    };
+    expect(await reconcile(none.deps)).toMatchObject({ openPullRequests: 0, errors: 0 });
+    expect(closed).toEqual([
+      ["pr-1", true],
+      ["pr-3", true],
+    ]);
+    // Reopened: back in review.
+    const reopened = setup({ pulls: [pull({ number: 2 })], records });
+    const back: [string, boolean][] = [];
+    reopened.deps.store.markOutOfReview = async (id, out) => {
+      back.push([id, out]);
+    };
+    await reconcile(reopened.deps);
+    expect(back).toEqual([
+      ["pr-1", true],
+      ["pr-2", false],
+      ["pr-3", true],
+    ]);
   });
 
   it("records a draft or skip-labelled PR as out of review, and back, only when it changed", async () => {

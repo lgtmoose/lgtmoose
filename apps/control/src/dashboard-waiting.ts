@@ -112,7 +112,8 @@ export function drizzleWaitingStore(db: Db): WaitingStore {
           and(
             inArray(sql`lower(${pullRequests.repo})`, [...repos]),
             isNull(pullRequestDispatches.closedAt),
-            // Drafts and skip-labelled PRs, which the reconciler doesn't review either.
+            // Drafts, skip-labelled PRs and closed ones the reconciler no longer saw open, which
+            // it doesn't review either (`recordOutOfReview`).
             eq(pullRequests.outOfReview, false),
             decidesCredentialsWait,
           ),

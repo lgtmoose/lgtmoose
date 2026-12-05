@@ -104,7 +104,7 @@ export interface RecordedPull {
    * for a shadow run's, or when it isn't known.
    */
   reviewLive?: boolean;
-  /** The last sweep saw it as a PR LGTMoose doesn't review (`outOfReview`). */
+  /** The last sweep saw it as a PR LGTMoose doesn't review (`outOfReview`), or closed. */
   outOfReview?: boolean;
 }
 
@@ -172,8 +172,9 @@ export interface ReconcileStore {
    */
   credentialsRequeued?(runId: string): Promise<void>;
   /**
-   * Records whether the open PR is one LGTMoose doesn't review (`outOfReview`), for the
-   * dashboard's Waiting on credentials list, which leaves those out as the reconciler does.
+   * Records whether the PR is one LGTMoose doesn't review (`outOfReview`), or closed (no longer
+   * open on GitHub), for the dashboard's Waiting on credentials list, which leaves those out as
+   * the reconciler does.
    */
   markOutOfReview?(pullRequestId: string, outOfReview: boolean): Promise<void>;
 }
@@ -404,10 +405,10 @@ async function reconcileRepo(
   waiting: CredentialsCandidate[],
 ): Promise<void> {
   const open = await github.openPulls(repo);
-  // No open PR: nothing to read, record or review.
-  if (open.length === 0) return;
+  // No open PR and none to record as closed: nothing to read, record or review.
+  if (open.length === 0 && deps.store.markOutOfReview === undefined) return;
   const pulls = open.filter((pull) => !pull.authorIsBot && !outOfReview(pull));
-  // Read for the PRs to review, and for the drafts and skip-labelled ones to record.
+  // Read for the PRs to review, and for the drafts, skip-labelled and closed ones to record.
   const recorded =
     pulls.length > 0 || deps.store.markOutOfReview !== undefined
       ? await deps.store.pullRequests(repo)
@@ -468,9 +469,11 @@ export function outOfReview(pull: Pick<OpenPull, "draft" | "labels">): boolean {
 }
 
 /**
- * Records, for each open PR with a record whose state changed, whether it's out of review, so the
- * dashboard's Waiting on credentials list leaves the same PRs out. A write that fails is counted
- * and logged; the next sweep tries again.
+ * Records, for each PR with a record whose state changed, whether it's out of review, so the
+ * dashboard's Waiting on credentials list leaves the same PRs out. A recorded PR GitHub no longer
+ * lists as open is closed, so it's out of review too: the list leaves it out even when its close
+ * webhook was lost or it has no dispatch row. A write that fails is counted and logged; the next
+ * sweep tries again.
  */
 async function recordOutOfReview(
   deps: ReconcileDeps,
@@ -480,10 +483,10 @@ async function recordOutOfReview(
   recorded: Map<number, RecordedPull>,
 ): Promise<void> {
   if (deps.store.markOutOfReview === undefined) return;
-  for (const pull of open) {
-    const record = recorded.get(pull.number);
-    if (record === undefined) continue;
-    const out = outOfReview(pull);
+  const openNow = new Map(open.map((pull) => [pull.number, pull]));
+  for (const [number, record] of recorded) {
+    const pull = openNow.get(number);
+    const out = pull === undefined || outOfReview(pull);
     if ((record.outOfReview === true) === out) continue;
     try {
       await deps.store.markOutOfReview(record.id, out);
@@ -491,7 +494,7 @@ async function recordOutOfReview(
       counts.errors += 1;
       deps.log("reconcile: out of review not recorded", {
         repo,
-        prNumber: pull.number,
+        prNumber: number,
         error: reason(error),
       });
     }

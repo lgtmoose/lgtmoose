@@ -164,20 +164,78 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     expect(off.settled[0]!).toBeGreaterThan(r.settled[0]!);
   });
 
-  it("leaves a strict batch whose last attempt fell back on the author's plan out of the deployment's spend", async () => {
-    const r = run({ strictLast: true });
-    await settleSpend(r.deps, RUN, r.manifest as never, "acme/shop");
-    // Batch 3's only attempt is the author's, limited, with no shared attempt after it: the
-    // deployment paid nothing for it. Batch 0 fell back to Bedrock and still counts.
-    expect(r.settled).toHaveLength(1);
-    expect(
-      r.logs.find(
-        ([message]) => message === "spend leaves out batches on a PR author's own token",
-      )?.[1],
-    ).toMatchObject({ batches: 1 });
+  it("leaves an author-only batch whose last attempt fell back on the author's plan out of the spend, and counts any other", async () => {
+    const leftOut = (r: ReturnType<typeof run>) =>
+      r.logs.find(([message]) => message === "spend leaves out batches on a PR author's own token");
+    // Batch 3 is kept off the shared providers (`authorOnly`): its only attempt is the author's,
+    // limited, and nothing shared ran after it. Batch 0 fell back to Bedrock and still counts.
+    const strict = run({ strictLast: true });
+    const manifest = { ...strict.manifest, authorOnly: { author: "octo", batches: [3] } };
+    await settleSpend(strict.deps, RUN, manifest as never, "acme/shop");
+    expect(leftOut(strict)?.[1]).toMatchObject({ batches: 1 });
     const loose = run();
     await settleSpend(loose.deps, RUN, loose.manifest as never, "acme/shop");
-    expect(r.settled[0]).toBe(loose.settled[0]);
+    expect(strict.settled).toEqual(loose.settled);
+    // Not author-only: a shared attempt may have run after it unrecorded, so the deployment pays.
+    const shared = run({ strictLast: true });
+    await settleSpend(shared.deps, RUN, shared.manifest as never, "acme/shop");
+    expect(leftOut(shared)).toBeUndefined();
+    expect(shared.settled[0]!).toBeGreaterThan(loose.settled[0]!);
+    // The run's verifier batches are author-only too when they run on the author's credentials.
+    const verifier = run({ strictLast: true });
+    await settleSpend(
+      verifier.deps,
+      RUN,
+      {
+        review: verifier.manifest.review,
+        authorOnly: { author: "octo", batches: [], person: { userId: 42 } },
+        verification: { runs: [{ index: 3, ids: [] }], slots: [], skipped: 0 },
+      } as never,
+      "acme/shop",
+    );
+    expect(leftOut(verifier)?.[1]).toMatchObject({ batches: 1 });
+  });
+
+  it("leaves an author-only batch out when a stale run is settled too, and only then", async () => {
+    const limited = new Map<string, string>([
+      [
+        runKeys(RUN).batchAttempt(0, 0),
+        JSON.stringify({
+          position: 0,
+          credential: { kind: "person", userId: 42 },
+          outcome: "fell_back",
+          reason: "plan_limit",
+          at: new Date().toISOString(),
+        }),
+      ],
+    ]);
+    const settleStale = async (manifest?: Record<string, unknown>) => {
+      const objects = new Map(limited);
+      if (manifest !== undefined) objects.set(runKeys(RUN).prepared, JSON.stringify(manifest));
+      const settled: number[] = [];
+      await settleStaleSpend(
+        {
+          store: {
+            unsettled: async () => [
+              { runId: RUN, costUsd: 1, batches: 1, dispatched: [{ index: 0, tier: "standard" }] },
+            ],
+            settle: async (_runId: string, costUsd: number) => {
+              settled.push(costUsd);
+              return undefined;
+            },
+          },
+          budgets: budgetsSchema.parse({}),
+        },
+        { getText: async (key) => objects.get(key) },
+        new Date(),
+        () => undefined,
+        0,
+      );
+      return settled;
+    };
+    expect(await settleStale({ authorOnly: { author: "octo", batches: [0] } })).toEqual([0]);
+    expect((await settleStale({}))[0]).toBeGreaterThan(0);
+    expect((await settleStale())[0]).toBeGreaterThan(0);
   });
 
   it("reads every personal provider's attempt before the shared ones, and cools each down by its own key", async () => {

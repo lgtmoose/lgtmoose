@@ -556,8 +556,60 @@ describe("a person's credential per personal provider", () => {
       outcome: "failed",
       reason: "plan_limit",
     });
+    expect(released.failed).toBe(true);
     // Cooling down: the next batch finds it limited.
     expect(await acquire(s.deps, "grok", 1, 2)).toMatchObject({ limited: true });
+  });
+
+  it("marks only an attempt that wanted a fallback as failed, never one that has none", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const release = async (index: number, output: string, shared: boolean) => {
+      const lease = await acquire(s.deps, "grok", index, 2);
+      if ("none" in lease) throw new Error("no lease");
+      return releasePersonLease(
+        s.deps,
+        {
+          action: "release-person",
+          userId: USER,
+          providerId: "grok",
+          position: 2,
+          runId: RUN,
+          index,
+          lease: { slot: lease.slot, holder: lease.holder },
+          follow: { shared, later: [], person: { providers: ["grok"] }, round: 0, rounds: 14 },
+        },
+        output,
+      );
+    };
+    const noFallback = JSON.stringify({
+      version: 1,
+      index: 0,
+      error: "model refused the prompt",
+      transcriptKeys: [],
+    });
+    // A failure with no fallback is done, whatever could follow: the batch ends there, as on AWS.
+    for (const [index, shared] of [
+      [0, true],
+      [1, false],
+    ] as const) {
+      const released = await release(index, noFallback, shared);
+      expect(released).toEqual({
+        fallback: false,
+        reason: "failed (no fallback for this failure)",
+        limited: false,
+      });
+      expect(parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(index, 2))?.text)).toMatchObject({
+        outcome: "failed",
+      });
+    }
+    // One that wanted a fallback with nothing after it failed there.
+    expect(await release(2, "not json", false)).toEqual({
+      fallback: false,
+      reason: "output isn't JSON",
+      limited: false,
+      failed: true,
+    });
   });
 
   it("never stores a refresh for another ChatGPT account", async () => {

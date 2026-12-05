@@ -1401,8 +1401,9 @@ export async function releasePersonLease(
     fallback: result.fallback,
     reason: result.reason,
     limited: coolMs !== undefined && isLimit(result.reason),
-    // Nothing followed a fallback: the attempt failed there (the batch ends with no output).
-    ...(result.outcome === "failed" ? { failed: true as const } : {}),
+    // It wanted a fallback and nothing followed: the attempt failed there (the batch ends with
+    // no output). Not a failure that has no fallback, which is done, as on AWS (`BatchDone`).
+    ...(judged.fallback && !result.fallback ? { failed: true as const } : {}),
   };
 }
 

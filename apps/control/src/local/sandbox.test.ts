@@ -595,6 +595,17 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(none.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["codex"]);
   });
 
+  it("ends a failure with no fallback on the author's token there, never re-running it on the providers", async () => {
+    // As on AWS: the release says no fallback, so the batch is done (`BatchDone`).
+    const t = await personSetup(true, () => ({
+      [name(keys.batchOutput(0))]: output({ error: "model refused the prompt" }),
+    }));
+    await t.run();
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["claude-code"]);
+    expect(await t.store.getText(keys.batchAttempt(0, 0))).toContain('"outcome":"failed"');
+    expect(await t.store.getText(keys.batchAttempt(0, 1))).toBeUndefined();
+  });
+
   describe("a batch that waits on its author (access.whenLimited next-personal or wait)", () => {
     const strict = {
       person: { providers: ["claude-personal"], waitWhenLimited: true },

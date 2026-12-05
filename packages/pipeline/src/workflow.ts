@@ -420,13 +420,16 @@ export function attemptOutcome(
 
 /**
  * Whether a batch's model run was paid for by its PR author's own plan (NIC-1230): its last
- * recorded attempt ran on their credential, whether it reviewed, failed there (a timeout, say),
- * or fell back with no shared attempt after it (a batch the access gate keeps off the shared
- * providers, whose last credential was limited). Such a batch stays out of the deployment's
- * spend: no shared provider ran it. One that fell back to a shared provider was paid for by it.
+ * recorded attempt ran on their credential and reviewed or failed there (a timeout, say). One
+ * that fell back was paid for by whatever ran next, recorded or not. A batch the access gate keeps
+ * off the shared providers (`authorOnly`: nothing shared runs after it) is the person's also when
+ * its last attempt fell back, its last credential limited. Such a batch stays out of the
+ * deployment's spend.
  */
-export function paidByPerson(attempts: readonly BatchAttempt[]): boolean {
-  return attempts.at(-1)?.credential.kind === "person";
+export function paidByPerson(attempts: readonly BatchAttempt[], authorOnly = false): boolean {
+  const last = attempts.at(-1);
+  if (last === undefined || last.credential.kind !== "person") return false;
+  return authorOnly || last.outcome !== "fell_back";
 }
 
 const usageSchema = z
