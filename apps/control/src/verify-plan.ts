@@ -147,5 +147,10 @@ export async function verifyPlanFor(
     // A write racing another run's (a conflict, say), or one that failed: if a plan is kept
     // now, it's the head's. If none is, the next run at this head makes another.
   }
-  return (await cachedPlan(store, key)) ?? plan;
+  try {
+    return (await cachedPlan(store, key)) ?? plan;
+  } catch {
+    // Advice never fails a post: this run's plan.
+    return plan;
+  }
 }

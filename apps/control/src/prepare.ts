@@ -464,26 +464,26 @@ export function capPersonalBatches<T extends { index: number; person?: PersonBat
 
 /**
  * The verification planner's personal credentials (NIC-1242), on a run whose batches use its
- * author's: the plan is advice, so it comes last. It's counted after every review, recheck and
- * verifier batch: `left` is what the other batches left of the run's personal event budget, and
- * the verifier's most (`verifierBatches`, each waiting when its policy lets it) is kept back
- * first. The plan tries the author's credentials once and never waits (`onePass`), so it can't
- * hold up the post. Undefined when what's left doesn't cover it: the plan is dropped, never moved
- * to the shared providers. `events` is what it may spend, taken from the verifier's share only
- * past the verifier's most.
+ * author's: the plan is advice, so it comes last. `left` is what every review and recheck batch
+ * left of the run's personal event budget. `verifierBatches` is the verifier's batches that run
+ * on the author's credentials (`authorOnly`, so 0 unless `waitWhenLimited`): their most, waits
+ * and all, is kept back first. The plan tries the author's credentials once and never waits
+ * (`onePass`), so it can't hold up the post; `events` is what it may spend. When what's left
+ * doesn't cover it, it goes to the shared providers the policy allows (no `person`, as
+ * `capPersonalBatches` does), or, kept off them (`waitWhenLimited`), it's dropped: undefined.
  */
 export function planPersonalBatch(
   person: PersonBatch,
   left: number,
   verifierBatches: number,
-): { person: PersonBatch; events: number } | undefined {
+): { person?: PersonBatch; events: number } | undefined {
   const providers = person.providers.length;
   const chain = personChainEvents(providers);
-  const verifier = person.waitWhenLimited
-    ? personalBatchPlan(providers, verifierBatches, Number.MAX_SAFE_INTEGER).events
-    : verifierBatches * chain;
-  if (providers === 0 || left - verifier < chain) return undefined;
-  return { person: { ...person, onePass: true }, events: chain };
+  const verifier = personalBatchPlan(providers, verifierBatches, Number.MAX_SAFE_INTEGER).events;
+  if (providers > 0 && left - verifier >= chain) {
+    return { person: { ...person, onePass: true }, events: chain };
+  }
+  return person.waitWhenLimited ? undefined : { events: 0 };
 }
 
 /**
@@ -2106,23 +2106,23 @@ export async function prepare(
       });
     }
     // The verification plan (NIC-1242), last of all: on the author's credentials, only with
-    // what every other batch, the verifier included, leaves of the budget (`planPersonalBatch`).
-    // It's never one the run waits on the author for.
+    // what every other batch, the verifier on them included, leaves of the budget
+    // (`planPersonalBatch`). It never waits on a limit.
     let eventsLeft = Math.max(0, PERSON_EVENT_BUDGET - capped.spent);
     let keptPlan = planBatch !== undefined && spent.runs(planBatch.index) ? planBatch : undefined;
     let planPerson: PersonBatch | undefined;
     if (keptPlan !== undefined) {
       const who = personForBatch(person, pr.author, "plan", undefined, !access.legacy);
       if (who !== undefined) {
+        // The verifier spends the author's budget only where it waits on them (`authorOnly`).
         const reviewing = prepared.jobs.filter(
           (job) => job.prompt !== undefined && spent.runs(job.index),
         ).length;
         const carried = prepared.carried.reduce((sum, batch) => sum + batch.findings.length, 0);
-        const fits = planPersonalBatch(
-          who,
-          eventsLeft,
-          reviewing * FINDING_LIMITS.findingsPerRun + carried,
-        );
+        const verifierBatches = who.waitWhenLimited
+          ? reviewing * FINDING_LIMITS.findingsPerRun + carried
+          : 0;
+        const fits = planPersonalBatch(who, eventsLeft, verifierBatches);
         if (fits === undefined) {
           deps.log("verification plan left out: no room on the author's credentials", {
             runId: run.runId,
@@ -2146,6 +2146,8 @@ export async function prepare(
         timeoutMs: Math.min(settings.batchTimeoutMs, VERIFY_PLAN_TIMEOUT_MS),
       });
       await deps.store.putText(keys.batchInput(keptPlan.index), JSON.stringify(input));
+      // As `withPerson`: post bills and reads a batch kept off the shared providers as the author's.
+      if (planPerson?.waitWhenLimited === true) authorOnly.push(keptPlan.index);
       batches.push(
         planPerson === undefined
           ? { index: keptPlan.index }

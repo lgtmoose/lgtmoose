@@ -773,8 +773,9 @@ describe("the access gate in the prepare step", () => {
     const manifestOf = (h: ReturnType<typeof harness>) =>
       JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
 
-    // Under whenLimited shared, the verifier's most fits: the plan tries the author's credential
-    // once, never waits, and takes only what the verifier can't use.
+    // Under whenLimited shared, the verifier isn't kept off the shared providers, so nothing is
+    // kept back for it: the plan runs, trying the author's credential once and never waiting.
+    // It's not author-only (`authorOnly`), so the shared providers may take it.
     const shared = accessConfig({
       providers: [claude, codex, bedrock],
       access: { whenLimited: "shared" },
@@ -790,6 +791,7 @@ describe("the access gate in the prepare step", () => {
       moveOnWhenLimited: true,
       onePass: true,
     });
+    expect(manifestOf(free).authorOnly?.batches ?? []).not.toContain(index);
 
     // Waiting on the author: the verifier's most, waits and all, leaves no room. The plan is
     // dropped, never moved to the shared providers, and the verifier keeps the whole rest.

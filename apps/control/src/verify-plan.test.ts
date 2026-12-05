@@ -133,6 +133,20 @@ describe("verifyPlanFor", () => {
       throw new Error("S3 is down");
     };
     expect(await verifyPlanFor(t, RUN_ID, prepared(true), { index: 4 })).toEqual(plan);
+    // Nor can the head's be read again: still this run's plan, never a failed post.
+    const u = store();
+    u.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan }));
+    const read = u.getText.bind(u);
+    let failing = false;
+    u.getText = async (key: string) => {
+      if (failing && key.endsWith("verify-plan.json")) throw new Error("S3 is down");
+      return read(key);
+    };
+    u.createText = async () => {
+      failing = true;
+      throw new Error("S3 is down");
+    };
+    expect(await verifyPlanFor(u, RUN_ID, prepared(true), { index: 4 })).toEqual(plan);
   });
 
   it("has no plan when the batch failed or its output doesn't validate", async () => {
