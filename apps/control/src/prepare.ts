@@ -57,7 +57,12 @@ import {
   type RecheckMode,
 } from "./recheck.js";
 import { asksFor, carriedOf, jobTarget, withoutConversation, type WorkflowJob } from "./job.js";
-import { TICKET_TIMEOUT_MS, prepareTickets, type TicketsManifest } from "./tickets.js";
+import {
+  TICKET_TIMEOUT_MS,
+  prepareTickets,
+  ticketsOfRun,
+  type TicketsManifest,
+} from "./tickets.js";
 import { reviewGate, waitingCheckRun } from "./trigger.js";
 import {
   checksGate,
@@ -300,6 +305,12 @@ export interface RunManifest {
    * else. No review, check run, summary or label, and the PR's last reviewed head stays put.
    */
   conversationOnly?: true;
+  /**
+   * A claims-only recheck (NIC-1206): whether the head's review it rechecks claims after was
+   * complete (`RunStore.headReview`). It reviews no code, so post keeps that: an incomplete
+   * review stays incomplete. Its tickets are that review's (`ticketsOfRun`).
+   */
+  reviewedBefore?: { complete: boolean };
   /**
    * The earlier, unposted runs' review batches whose work this run picked up (`resumableWork`):
    * files of theirs are `review.done` here. The post step reads their attempts too, so a review
@@ -1278,8 +1289,9 @@ async function waitForChecks(
   };
   if (setting === "off" || waits === undefined || reader.checksAt === undefined) return clear();
   // A claims-only recheck (NIC-1206) reviews no code on a head that was reviewed: no wait, and no
-  // waiting check run over the head's own.
-  if (job.claimsOnly === true) return clear();
+  // waiting check run over the head's own. The PR's wait is left as it is, not cleared: it may
+  // hold a request (a full review waiting for CI, NIC-1204) that this run doesn't do.
+  if (job.claimsOnly === true) return { wait: false };
   if (job.requested === "review" || job.requested === "full_review") {
     const permission = github.permission;
     const actor = job.actor;
@@ -1349,6 +1361,37 @@ async function waitForChecks(
     });
   }
   return { wait: true };
+}
+
+/** Why a claim a recheck build left out can't be taken at this head, whatever runs next. */
+const SETTLED_BLOCKERS: ReadonlySet<string> = new Set(["nit", "unplaced", "no_related_change"]);
+
+/**
+ * The fix claims a recheck build read and left out for a reason that holds at this head
+ * (NIC-1206): a nit whose line is there, a finding it can't place (its file left the PR, say), or
+ * no change since it was raised that could hold a fix. Not one whose history couldn't be read
+ * (`historyUnread`), one already checked here, or one left for another reason (a reply waiting,
+ * the limit, an unreadable change). Each as the build saw it, so a claim made since stays.
+ */
+export function settledClaims(
+  build: {
+    records: readonly FindingRecord[];
+    blockers: ReadonlyMap<string, FindingBlocker>;
+    historyUnread: ReadonlySet<string>;
+  },
+  headSha: string,
+): { findingId: string; fixClaimedAt: string }[] {
+  return build.records.flatMap((record) => {
+    const blocker = build.blockers.get(record.id);
+    const why = blocker?.reason === "not_rechecked" ? blocker.detail : blocker?.reason;
+    return record.fixClaimedAt === undefined ||
+      record.fixClaimCheckedSha === headSha ||
+      build.historyUnread.has(record.id) ||
+      why === undefined ||
+      !SETTLED_BLOCKERS.has(why)
+      ? []
+      : [{ findingId: record.id, fixClaimedAt: record.fixClaimedAt }];
+  });
 }
 
 /**
@@ -1538,13 +1581,15 @@ export async function prepare(
       extra: { skipped?: ReadonlyMap<string, string> } = {},
     ) => {
       const blockers = new Map<string, FindingBlocker>();
+      const historyUnread = new Set<string>();
+      // A live run's post retires unanswered shadow findings (NIC-1141): not worth a recheck.
+      // One someone answered stays, so the recheck can still close it.
+      const records = (await deps.findings.trackedFindings(run.pullRequestId)).filter(
+        (record) => deps.shadow === true || record.unpostedShadow !== true,
+      );
       const job = await recheckJob({
         repo,
-        // A live run's post retires unanswered shadow findings (NIC-1141): not worth a recheck.
-        // One someone answered stays, so the recheck can still close it.
-        records: (await deps.findings.trackedFindings(run.pullRequestId)).filter(
-          (record) => deps.shadow === true || record.unpostedShadow !== true,
-        ),
+        records,
         skip: new Set(replied.pending.map((reply) => reply.findingId)),
         sinceSha: lastReviewed,
         headSha: pr.headSha,
@@ -1554,9 +1599,10 @@ export async function prepare(
         reviewedFiles: reviewed,
         ...(extra.skipped === undefined ? {} : { skipped: extra.skipped }),
         blockers,
+        historyUnread,
         log: (message, fields) => deps.log(message, fields),
       });
-      return { job, blockers };
+      return { job, blockers, records, historyUnread };
     };
     // When this run read the findings its reasons come from (NIC-1202), before the first read:
     // a finding marked fixed or given a reason after it keeps that.
@@ -1670,19 +1716,44 @@ export async function prepare(
     // Linked tickets, read here with the provider's credential; their text goes to the sandbox
     // in the checker's prompt, the credential never does. They're part of a code review, so a
     // conversation-only run or a claims-only recheck has none.
-    const tickets: Awaited<ReturnType<typeof prepareTickets>> =
-      conversationOnly || claimsOnly
-        ? { batches: [] }
-        : await prepareTickets(
-            deps,
-            repo,
-            prepared,
-            Math.max(
-              -1,
-              ...prepared.jobs.map((batch) => batch.index),
-              ...judges.map((j) => j.index),
-            ) + 1,
-          );
+    // A claims-only recheck (NIC-1206) changes only findings' states: it decides with the head's
+    // review's completeness and its tickets, as that review ended them, and checks none itself.
+    // With that review or its tickets unreadable, the head's review counts as incomplete.
+    let reviewedBefore: { complete: boolean } | undefined;
+    let ticketsBefore: Awaited<ReturnType<typeof prepareTickets>> = { batches: [] };
+    if (claimsOnly) {
+      const before = await deps.runs.headReview?.(run.pullRequestId, pr.headSha);
+      reviewedBefore = { complete: before?.complete === true };
+      if (before !== undefined) {
+        try {
+          const text = await deps.store.getText(runKeys(before.runId).prepared);
+          if (text === undefined) throw new Error("no prepared review");
+          const kept = readManifest(text).tickets;
+          if (kept !== undefined) {
+            ticketsBefore = {
+              batches: [],
+              manifest: await ticketsOfRun(deps.store, before.runId, kept),
+            };
+          }
+        } catch (error) {
+          reviewedBefore = { complete: false };
+          deps.log("the head's review unread: taken as incomplete", {
+            runId: run.runId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
+    let tickets: Awaited<ReturnType<typeof prepareTickets>> = ticketsBefore;
+    if (!conversationOnly && !claimsOnly) {
+      tickets = await prepareTickets(
+        deps,
+        repo,
+        prepared,
+        Math.max(-1, ...prepared.jobs.map((batch) => batch.index), ...judges.map((j) => j.index)) +
+          1,
+      );
+    }
     // Findings someone asked to have explained, after the tickets' batches.
     const explains = await explainJobs(deps, {
       pullRequestId: run.pullRequestId,
@@ -1815,25 +1886,19 @@ export async function prepare(
       notRunNow(recheck, spent.runs(recheck.index) ? "review_capped" : "spend_cap");
     }
     // A claims-only recheck (NIC-1206) with no recheck to run, and no reply or explain to answer,
-    // has nothing new to post: turned away here, not posting the same decision again. When no
-    // claim could be taken at all (its finding's file left the PR, say), the claims are marked
-    // checked at this head, so the next `review` says the head is reviewed instead of asking for
-    // another run like this one. One the spend cap left out stays unchecked, for later.
+    // has nothing new to post: turned away here, not posting the same decision again. When its
+    // build took no claim, the claims it read and left out for a reason that holds at this head
+    // (`settledClaims`) are marked checked here, so the next `review` says the head is reviewed
+    // instead of asking for another run like this one. One the spend cap left out stays
+    // unchecked, for later.
     if (
       claimsOnly &&
       keptRecheck === undefined &&
       keptJudges.length === 0 &&
       keptExplains.length === 0
     ) {
-      if (recheck === undefined) {
-        const skipped = new Set(replied.pending.map((reply) => reply.findingId));
-        const claims = (await deps.findings.trackedFindings(run.pullRequestId)).flatMap((record) =>
-          record.fixClaimedAt === undefined ||
-          record.fixClaimCheckedSha === pr.headSha ||
-          skipped.has(record.id)
-            ? []
-            : [{ findingId: record.id, fixClaimedAt: record.fixClaimedAt }],
-        );
+      if (recheck === undefined && firstBuild !== undefined) {
+        const claims = settledClaims(firstBuild, pr.headSha);
         if (claims.length > 0) await deps.findings.markFixClaimsChecked?.(claims, pr.headSha);
       }
       const reason = recheck === undefined ? "nothing_to_recheck" : "spend_cap";
@@ -1994,6 +2059,7 @@ export async function prepare(
             },
           }),
       ...(conversationOnly ? { conversationOnly: true as const } : {}),
+      ...(reviewedBefore === undefined ? {} : { reviewedBefore }),
       ...(resumedFrom.length === 0 ? {} : { resumedFrom }),
       ...(notices === undefined ? {} : { notices }),
       ...(hasNotice ? { credentialsNotice: { author: pr.author } } : {}),
@@ -2015,8 +2081,8 @@ export async function prepare(
     };
     await deps.store.putText(keys.prepared, JSON.stringify(manifest));
     await deps.runs.setPlan(run.runId, {
-      reviewsCode: !conversationOnly,
-      filesTotal: conversationOnly ? 0 : prepared.plan.files.length,
+      reviewsCode: !conversationOnly && !claimsOnly,
+      filesTotal: conversationOnly || claimsOnly ? 0 : prepared.plan.files.length,
       kind: runKind(prepared, lastReviewed),
       fromSha: prepared.kind === "incremental" ? lastReviewed : undefined,
     });

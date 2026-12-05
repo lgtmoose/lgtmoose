@@ -171,9 +171,16 @@ export interface ConversationStore {
   /**
    * Whether one of our open or outdated findings on the PR is marked fixed and no recheck has
    * checked that claim at `headSha` (NIC-1206): a `review` of a reviewed head rechecks those.
-   * Optional: without it, a reviewed head is only ever "already reviewed".
+   * Only claims the recheck can take count. In `shadow` mode an unanswered shadow finding does,
+   * as the recheck takes it there. Optional: without it, a reviewed head is only ever "already
+   * reviewed".
    */
-  pendingFixClaims?(repo: string, number: number, headSha: string): Promise<boolean>;
+  pendingFixClaims?(
+    repo: string,
+    number: number,
+    headSha: string,
+    shadow: boolean,
+  ): Promise<boolean>;
   /** Our finding whose inline comment is `commentId`. */
   findingByComment(
     repo: string,
@@ -468,7 +475,13 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
   // A reviewed head with findings marked fixed since: only those claims are rechecked (NIC-1206).
   let claimsOnly = false;
   if (!full && (await store.reviewedHead(repo, prNumber, pull.headSha))) {
-    claimsOnly = (await store.pendingFixClaims?.(repo, prNumber, pull.headSha)) === true;
+    claimsOnly =
+      (await store.pendingFixClaims?.(
+        repo,
+        prNumber,
+        pull.headSha,
+        context.deps.shadow === true,
+      )) === true;
     if (!claimsOnly) {
       return {
         ok: true,

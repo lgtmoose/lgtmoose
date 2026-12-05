@@ -2171,6 +2171,9 @@ export async function post(
     const finish = (open: typeof earlier.open) =>
       finishReview(repo, reviewed, outcomes, latest.headSha, {
         ...(tickets === undefined ? {} : { tickets }),
+        ...(manifest.reviewedBefore === undefined
+          ? {}
+          : { reviewedBefore: manifest.reviewedBefore }),
         ...(manifest.spendCap === undefined
           ? {}
           : {

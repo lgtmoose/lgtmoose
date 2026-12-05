@@ -266,7 +266,7 @@ export function drizzleConversationStore(
         });
     },
     reviewedHead: (repo, number, headSha) => dispatch.reviewed(repo, number, headSha),
-    async pendingFixClaims(repo, number, headSha) {
+    async pendingFixClaims(repo, number, headSha, shadow) {
       const [row] = await db
         .select({ id: findings.id })
         .from(findings)
@@ -287,7 +287,8 @@ export function drizzleConversationStore(
             isNotNull(findings.line),
             isNotNull(findings.side),
             sql`${findings.raisedAtSha} ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'`,
-            not(unpostedShadow()),
+            // In shadow mode the recheck takes those too.
+            ...(shadow ? [] : [not(unpostedShadow())]),
             notExists(
               db
                 .select({ one: sql`1` })

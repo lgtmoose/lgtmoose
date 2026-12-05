@@ -340,6 +340,8 @@ async function lineStates(
    */
   prFiles: ReadonlySet<string> | undefined,
   log: (message: string, fields?: Record<string, unknown>) => void,
+  /** Filled in with the commits whose lines couldn't be followed. */
+  unfollowed?: Set<string>,
 ): Promise<Map<string, "there" | "gone">> {
   const states = new Map<string, "there" | "gone">();
   const tracked = records.filter(
@@ -361,6 +363,7 @@ async function lineStates(
             );
     } catch (error) {
       // Not followed: these get no entry, and aren't rechecked.
+      unfollowed?.add(sha);
       log("findings not rechecked: their lines can't be followed", {
         sha,
         dropped: group.length,
@@ -708,6 +711,12 @@ async function checkedRecheckJob(input: {
    * run didn't consider (nothing new since the last review) gets none either, and keeps its own.
    */
   blockers?: Map<string, FindingBlocker>;
+  /**
+   * Filled in (NIC-1206) with the findings whose history couldn't be read on this run: their
+   * commit's fetch failed, or their lines couldn't be followed to head. What this build says of
+   * them may change at the same head, so nothing about them is settled.
+   */
+  historyUnread?: Set<string>;
   log(message: string, fields?: Record<string, unknown>): void;
 }): Promise<(RecheckJob & { prompt: string }) | undefined> {
   const { repo, headSha } = input;
@@ -798,9 +807,20 @@ async function checkedRecheckJob(input: {
   // that can't be followed (its commit is gone), or whose file the PR no longer changes, is left
   // out: the post step can't place it or review its file, so nothing could close it. A claimed
   // one (NIC-1201) stays in: its fix may be in another file, which the verdict must name.
-  const lines = await lineStates(repo, tracked, headSha, prFiles, (message, fields) =>
-    input.log(message, fields),
+  const unfollowed = new Set<string>();
+  const lines = await lineStates(
+    repo,
+    tracked,
+    headSha,
+    prFiles,
+    (message, fields) => input.log(message, fields),
+    unfollowed,
   );
+  for (const record of tracked) {
+    if (fetchFailedFor.has(record.raisedAtSha) || unfollowed.has(record.raisedAtSha)) {
+      input.historyUnread?.add(record.id);
+    }
+  }
   // A new-side claimed one needs its line followed too: one whose file the PR no longer changes
   // can't be placed by the post step, so nothing could close it. An old-side one has no place at
   // head to follow.

@@ -155,8 +155,13 @@ function fakeDeps(
       ...(options.pendingFixClaims === undefined
         ? {}
         : {
-            pendingFixClaims: async (_repo: string, _number: number, headSha: string) => {
-              asked.push(`claims@${headSha}`);
+            pendingFixClaims: async (
+              _repo: string,
+              _number: number,
+              headSha: string,
+              shadow: boolean,
+            ) => {
+              asked.push(`claims@${headSha}${shadow ? " shadow" : ""}`);
               return options.pendingFixClaims ?? false;
             },
           }),
@@ -581,6 +586,14 @@ describe("handleConversation", () => {
       }),
     ]);
     expect(claimed.reactions).toEqual(["500:+1"]);
+    // In shadow mode, the store is asked as the recheck reads there.
+    const shadow = fakeDeps(from("author", "@lgtmoose review"), {
+      reviewed: true,
+      pendingFixClaims: true,
+      shadow: true,
+    });
+    await handleConversation(shadow.deps, job());
+    expect(shadow.asked).toContain(`claims@${HEAD} shadow`);
     // None waiting: already reviewed, as before.
     const none = fakeDeps(from("author", "@lgtmoose review"), {
       reviewed: true,

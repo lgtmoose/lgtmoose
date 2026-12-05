@@ -200,7 +200,7 @@ describe("drizzleConversationStore", () => {
   // NIC-1206: a `review` of a reviewed head rechecks the claims no recheck has checked there.
   it("says whether a fix claim waits for a recheck at the head", async () => {
     const head = "c".repeat(40);
-    const pending = () => store.pendingFixClaims?.("acme/shop", 1206, head);
+    const pending = (shadow = false) => store.pendingFixClaims?.("acme/shop", 1206, head, shadow);
     const id = await pull(1206);
     // Raised at a full commit, as every run records it.
     const at = (commentId: number, options: Parameters<typeof finding>[2] = {}) =>
@@ -218,7 +218,7 @@ describe("drizzleConversationStore", () => {
     expect(await pending()).toBe(false);
     const live = await at(836, { fixClaimedAt: T1 });
     expect(await pending()).toBe(true);
-    expect(await store.pendingFixClaims?.("acme/shop", 1207, head)).toBe(false);
+    expect(await store.pendingFixClaims?.("acme/shop", 1207, head, false)).toBe(false);
 
     // Claims the recheck can't take don't count either: a reply waiting for the judge (which
     // answers it instead), an unplaced finding, one raised at no full commit, or an unanswered
@@ -254,6 +254,10 @@ describe("drizzleConversationStore", () => {
       .set({ runId: shadowRun?.id ?? null, githubCommentId: null })
       .where(eq(findings.id, shadow));
     expect(await pending()).toBe(false);
+    // In shadow mode the recheck takes an unanswered shadow finding: its claim counts.
+    expect(await pending(true)).toBe(true);
+    await db.delete(findings).where(eq(findings.id, shadow));
+    expect(await pending(true)).toBe(false);
     // The judge answered the reply: the claim waits for a recheck again.
     await db
       .update(pendingReplies)

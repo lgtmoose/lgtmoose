@@ -316,6 +316,12 @@ export interface FinishOptions {
    * findings list says so, and who can unblock it. Left out: it says nothing of the kind.
    */
   blockers?: ReadonlyMap<string, FindingBlocker>;
+  /**
+   * For a run that reviews no code at a head reviewed before (a claims-only recheck, NIC-1206):
+   * whether that head's review was complete. It changes only findings' states, so an incomplete
+   * review stays incomplete: the run neither approves past it nor calls itself complete.
+   */
+  reviewedBefore?: { complete: boolean };
 }
 
 /** What a batch a spend cap kept from running reports as its error. */
@@ -1678,8 +1684,13 @@ export async function finishReview(
   const waitingBatches = batches.filter((batch) => batch.error === AUTHOR_CREDENTIALS_ERROR).length;
   const failedBatches =
     batches.filter((batch) => batch.error !== undefined).length - cappedBatches - waitingBatches;
+  const incompleteBefore = options.reviewedBefore?.complete === false;
   const complete =
-    failedBatches === 0 && cappedBatches === 0 && waitingBatches === 0 && unreviewed.length === 0;
+    failedBatches === 0 &&
+    cappedBatches === 0 &&
+    waitingBatches === 0 &&
+    unreviewed.length === 0 &&
+    !incompleteBefore;
   // Retired from shadow mode and not raised again by this run (NIC-1141); none to mention on a
   // full review that reviewed everything: the one the note asks for. Post records the same test
   // as the run's `complete`.
@@ -1707,6 +1718,9 @@ export async function finishReview(
   const reasons = [
     ...(decision.outcome === "skipped" ? ["the PR's head moved during the run"] : []),
     ...(failedBatches > 0 ? [`${count(failedBatches, "batch", "batches")} failed`] : []),
+    ...(incompleteBefore
+      ? ["the review of this commit was incomplete, and this run only rechecked fix claims"]
+      : []),
     ...(waitingBatches > 0
       ? [
           `${count(waitingBatches, "batch", "batches")} waiting on the author's own credentials: every one they stored was limited or unavailable`,
