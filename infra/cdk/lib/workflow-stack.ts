@@ -883,8 +883,8 @@ export class WorkflowStack extends Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
     });
-    // It carries the personal providers' config too (`LGTMOOSE_PERSONAL_PROVIDERS`).
-    checkEnvironmentSize(fn, "reconciler");
+    // It reads the personal providers too: fails synth past Lambda's 4 KB, as the broker does.
+    checkEnvironmentSize(fn, "reconcile Lambda");
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);

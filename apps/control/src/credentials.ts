@@ -292,6 +292,8 @@ export const releasePersonEventSchema = personRefSchema
         }),
         round: z.number().int().nonnegative(),
         rounds: z.number().int().positive(),
+        /** Whether a credential used earlier in this round fell back for something else. */
+        fellBack: z.boolean().optional(),
       })
       .optional(),
   })
@@ -301,9 +303,13 @@ export const releasePersonEventSchema = personRefSchema
  * Whether anything follows a personal attempt that falls back for `reason`: the shared chain,
  * unless the batch waits on its author (`waitWhenLimited`: the access gate's policy keeps it off
  * the shared providers); else, unless the batch stays on its first credential or moves on to the
- * shared providers, a later personal provider it lists; else, for a limit the batch waits on,
- * another round or, past the last (or for a batch past the wait cap, `onePass`), the batch's end
- * as waiting on its author, which a limit is, not a failure. Nothing: the attempt failed there.
+ * shared providers, a later personal provider it lists. Else, for a batch that waits on its
+ * author, a limit is followed by another round or, past the last (or once the run waited them
+ * out, or for a batch past the wait cap, `onePass`), by the batch's end as waiting on its author,
+ * which a limit is, not a failure; unless one used earlier in the round fell back for something
+ * else (`fellBack`), which ends the batch failed. Nothing: the attempt failed there. A later
+ * provider in the round that then falls back for something else ends the batch failed too: this
+ * attempt was followed (by that one), and that one is recorded as failed.
  */
 export function followsAttempt(
   follow: z.infer<typeof releasePersonEventSchema>["follow"],
@@ -315,8 +321,12 @@ export function followsAttempt(
   if (follow.shared && !strict) return true;
   const onlyFirst = person.stayWhenLimited === true || person.moveOnWhenLimited === true;
   if (!onlyFirst && follow.later.some((id) => person.providers.includes(id))) return true;
-  return isLimit(reason) && strict;
+  // Only a batch that waits on its author waits for a limit (`waitWhenLimited`), however many
+  // rounds are left or the run waited them out: it then ends waiting on its author, which isn't
+  // a failure.
+  return strict && isLimit(reason) && follow.fellBack !== true;
 }
+
 export const skipPersonEventSchema = personRefSchema
   .extend({
     action: z.literal("skip-person"),
@@ -476,10 +486,24 @@ async function takeSlot(
     previous: Lease | undefined,
     etag: string,
   ) => Promise<string | undefined>,
+  reach = limit,
 ): Promise<{ slot: number; etag: string; previous?: Lease } | undefined> {
   // Serialised at each write: `afterTakeOver` may change the lease (a stored refresh's version),
   // and a slot taken after that must record the change.
   const body = () => JSON.stringify(lease);
+  const done = async (held: Lease | undefined): Promise<boolean> =>
+    held === undefined ||
+    held.expiresAt <= deps.now() ||
+    (held.runId === lease.runId && held.index === lease.index) ||
+    !(await deps.executionRunning(held.executionArn));
+  // Slots past the limit up to `reach` were taken under a method with more of them (a person who
+  // switched from an API key to a ChatGPT sign-in): one still held counts against the limit.
+  let beyond = 0;
+  for (let slot = limit; slot < reach; slot += 1) {
+    const current = await deps.store.getTagged(keyOf(slot));
+    if (current !== undefined && !(await done(parseLease(current.text)))) beyond += 1;
+  }
+  if (beyond >= limit) return undefined;
   const first = Math.floor(deps.random() * limit) % limit;
   const slots = Array.from({ length: limit }, (_, i) => (first + i) % limit);
   const busy: number[] = [];
@@ -497,12 +521,7 @@ async function takeSlot(
       continue;
     }
     const held = parseLease(current.text);
-    const done =
-      held === undefined ||
-      held.expiresAt <= deps.now() ||
-      (held.runId === lease.runId && held.index === lease.index) ||
-      !(await deps.executionRunning(held.executionArn));
-    if (!done) continue;
+    if (!(await done(held))) continue;
     let etag = await deps.store.replaceText(key, body(), current.etag);
     if (etag === undefined) continue;
     if (afterTakeOver !== undefined) etag = await afterTakeOver(key, held, etag);
@@ -519,8 +538,10 @@ async function takeSlot(
  * answer), the slot goes back to the stopped holder's lease, with the tries counted, so the next
  * taker tries again, and this acquire tries its next slot: undefined. After `MAX_REFRESH_TRIES`,
  * or when the slot can't be given back after one more try, the refresh is dropped (`drop`),
- * flagged (`flag`) and the slot taken, so one that keeps failing doesn't hold the slot for good. A lease that can't be rewritten once the refresh is stored also tries the next
- * slot, which then records the stored version.
+ * flagged (`flag`) and the slot taken, so one that keeps failing doesn't hold the slot for good;
+ * but a give-back that may have landed (the slot no longer as this take-over wrote it) tries the
+ * next slot instead. A lease that can't be rewritten once the refresh is stored also tries the
+ * next slot, which then records the stored version.
  */
 async function refreshOnTakeOver(
   deps: BrokerDeps,
@@ -530,7 +551,7 @@ async function refreshOnTakeOver(
   lease: Lease,
   fields: Record<string, unknown>,
   store: () => Promise<string | undefined>,
-  drop: (reason: string) => Promise<void>,
+  drop: (reason: string) => Promise<unknown>,
   /** Flags a refresh lost for good: the provider's `CredentialProblem`, or the person's. */
   flag: (reason: string) => void,
 ): Promise<string | undefined> {
@@ -570,6 +591,10 @@ async function refreshOnTakeOver(
         // Tried again once.
       }
     }
+    // A rewrite that threw may still have landed: the slot is taken only if it's still as this
+    // take-over wrote it. Otherwise, or unread, the next slot is tried.
+    const now = await deps.store.getTagged(key).catch(() => undefined);
+    if (now?.etag !== etag) return undefined;
     return giveUp(`storing it failed (${failure}) and its slot couldn't be given back`);
   }
   if (stored === undefined) return etag;
@@ -767,6 +792,7 @@ function refreshKey(runId: string, index: number, providerId: string, userId?: n
     : personRefreshKey(runId, index, providerId);
 }
 
+/** Deletes a batch's refresh that won't be stored. Whether there was one. */
 async function dropRefresh(
   deps: BrokerDeps,
   runId: string,
@@ -774,10 +800,10 @@ async function dropRefresh(
   providerId: string,
   reason: string,
   userId?: number,
-): Promise<void> {
+): Promise<boolean> {
   const key = refreshKey(runId, index, providerId, userId);
   const object = await deps.store.getTagged(key);
-  if (object === undefined) return;
+  if (object === undefined) return false;
   await deps.store.deleteIfMatch(key, object.etag);
   deps.audit(`refreshed credential not stored: ${reason}`, {
     providerId,
@@ -785,6 +811,7 @@ async function dropRefresh(
     runId,
     index,
   });
+  return true;
 }
 
 /** `claude setup-token` tokens last a year; this long after storing one, it's flagged. */
@@ -1079,6 +1106,12 @@ export async function acquirePersonLease(
     auth,
   };
   const limit = personalConcurrency(provider, auth as AuthMethod);
+  // Lease keys don't name the method, so leases taken under another of the provider's methods
+  // are counted too.
+  const reach = Math.max(
+    limit,
+    ...provider.authMethods.map((method) => personalConcurrency(provider, method)),
+  );
   const got = await takeSlot(
     deps,
     (slot) => personLeaseKey(userId, slot, providerId),
@@ -1108,6 +1141,7 @@ export async function acquirePersonLease(
         (reason) => personal.problem(userId, providerId, reason),
       );
     },
+    reach,
   );
   if (got === undefined) throw new CredentialBusyError(`person ${userId} on ${providerId}`, limit);
   const { slot, etag, previous } = got;
@@ -1318,6 +1352,12 @@ export async function releasePersonLease(
   let stored: string | undefined;
   // Its refresh couldn't be stored, but the batch is done: left for a take-over.
   let handOver = false;
+  const expireLease = async (): Promise<void> => {
+    if (held === undefined || current === undefined) return;
+    await deps.store
+      .replaceText(key, JSON.stringify({ ...held, expiresAt: deps.now() }), current.etag)
+      .catch(() => undefined);
+  };
   if (ours && held?.auth === "chatgpt-login") {
     try {
       const { secretId } = await describePersonSecret(deps, userId, providerId);
@@ -1350,12 +1390,16 @@ export async function releasePersonLease(
       // A batch that falls back goes on either way: thrown, so the release step's retries can
       // still store it. One that reviewed or failed here is done: a throw would be read as an
       // unknown outcome, and the batch reviewed again. The lease is kept but marked expired, so
-      // the next batch on this credential takes it over and stores the refresh first.
-      if (result.fallback) throw error;
+      // the next batch on this credential takes it over and stores the refresh first. A batch
+      // that falls back marks it expired too, so if every retry fails it's still taken over.
       handOver = true;
+      if (result.fallback) {
+        await expireLease();
+        throw error;
+      }
     }
   } else if (!ours) {
-    await dropRefresh(
+    const dropped = await dropRefresh(
       deps,
       runId,
       index,
@@ -1363,11 +1407,16 @@ export async function releasePersonLease(
       "the batch no longer holds its lease",
       userId,
     );
+    // Flagged as on a take-over that gives up: the refresh token they have may be spent.
+    if (dropped)
+      personal.problem(
+        userId,
+        providerId,
+        "a refreshed ChatGPT sign-in couldn't be stored and was dropped: sign in again if reviews fail",
+      );
   }
-  if (handOver && held !== undefined && current !== undefined) {
-    await deps.store
-      .replaceText(key, JSON.stringify({ ...held, expiresAt: deps.now() }), current.etag)
-      .catch(() => undefined);
+  if (handOver) {
+    await expireLease();
   } else if (ours && current !== undefined) {
     await deps.store.deleteIfMatch(key, current.etag);
   }

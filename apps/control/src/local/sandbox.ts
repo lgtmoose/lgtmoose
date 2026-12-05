@@ -584,6 +584,7 @@ async function personalChain(
         },
         round,
         rounds,
+        fellBack,
       };
       const result = await personAttempt(deps, broker, personal, provider, position, batch, follow);
       if (result === "done") return "done";

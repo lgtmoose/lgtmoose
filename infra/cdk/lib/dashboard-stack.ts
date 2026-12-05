@@ -172,7 +172,7 @@ export class DashboardStack extends Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
     });
-    // It carries the personal providers' config too (`LGTMOOSE_PERSONAL_PROVIDERS`).
+    // It reads the personal providers too: fails synth past Lambda's 4 KB, as the broker does.
     checkEnvironmentSize(this.apiFunction, "dashboard API");
     props.databaseSecret.grantRead(this.apiFunction);
     oauthSecret.grantRead(this.apiFunction);
@@ -215,6 +215,18 @@ export class DashboardStack extends Stack {
           StringEquals: {
             [`aws:RequestTag/${PERSON_CREDENTIAL_TAGS.kind}`]: PERSON_CREDENTIAL_KIND,
           },
+        },
+      }),
+    );
+    // A store that tagged a new auth method on a secret that had none, when its value then
+    // doesn't land, takes that tag off again: that tag only.
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["secretsmanager:UntagResource"],
+        resources: [personSecrets],
+        conditions: {
+          "ForAllValues:StringEquals": { "aws:TagKeys": [PERSON_CREDENTIAL_TAGS.auth] },
         },
       }),
     );

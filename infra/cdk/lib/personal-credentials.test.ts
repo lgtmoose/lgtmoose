@@ -234,6 +234,8 @@ describe("personal Claude tokens on", () => {
         "person.$": "$.item.person",
         "round.$": "$.personRound.n",
         rounds: PERSON_LIMITED_ROUNDS,
+        // Whether one used earlier in the round fell back for something else.
+        "fellBack.$": "$.personOther.fellBack",
       },
     });
     // A failed task gives the lease back too.
@@ -666,10 +668,28 @@ describe("personal providers (NIC-1230)", () => {
     expect(() => synth({ providers } as Partial<DeployConfigInput>)).toThrow(
       /credential broker's environment would be about \d+ bytes, past Lambda's 4096\. Largest: LGTMOOSE_/,
     );
-    // The reconciler carries the same config, and is checked too.
-    expect(() => synth({ providers } as Partial<DeployConfigInput>)).toThrow(
-      /reconciler's environment would be about \d+ bytes/,
-    );
+  });
+
+  it("fails synth when the reconcile or dashboard Lambda's environment would pass 4 KB", () => {
+    // Personal providers only add to the broker's chain, so long ids and models pass 4 KB
+    // wherever the personal providers are read.
+    const providers = [
+      { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+      ...Array.from({ length: 60 }, (_, i) => ({
+        id: `mine-${"x".repeat(22)}-${String(i).padStart(2, "0")}`,
+        harness: "codex",
+        credentials: "personal",
+        auth: ["chatgpt-login", "access-token", "api-key"],
+      })),
+    ];
+    let message = "";
+    try {
+      synth({ providers } as Partial<DeployConfigInput>);
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toMatch(/reconcile Lambda's environment would be about \d+ bytes/);
+    expect(message).toMatch(/dashboard API's environment would be about \d+ bytes/);
   });
 
   it("counts a broker environment's bytes, with values known only at deploy counted high", () => {

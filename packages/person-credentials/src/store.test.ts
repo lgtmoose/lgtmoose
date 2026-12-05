@@ -458,6 +458,9 @@ function modelSecretsManager() {
             secret.tags.set(tag.Key, tag.Value);
           }
           return {};
+        case "UntagResourceCommand":
+          for (const key of (input.TagKeys ?? []) as string[]) secret.tags.delete(key);
+          return {};
         case "ListSecretVersionIdsCommand":
           return {
             Versions: [...secret.versions].map(([id, version]) => ({
@@ -988,6 +991,37 @@ describe("removing leaves a tombstone, so a restore never brings a token back", 
       "UpdateSecretCommand",
       "TagResourceCommand",
     ]);
+  });
+});
+
+describe("a secret stored before auth tags", () => {
+  it("takes the new method's tag off again when its value doesn't land", async () => {
+    const sm = modelSecretsManager();
+    await secretsManagerPersonStore(sm.client, { warn: () => undefined }).store(
+      42,
+      "dev",
+      CLAUDE,
+      TOKEN,
+    );
+    // Stored before the method was tagged.
+    sm.secret.tags.delete("lgtmoose:auth");
+    const API_KEY = { providerId: "claude", harness: "claude-code", auth: "api-key" } as const;
+    const refused = secretsManagerPersonStore(
+      {
+        send: (command) =>
+          command.constructor.name === "UpdateSecretCommand"
+            ? Promise.reject(named("ValidationException"))
+            : sm.client.send(command),
+      },
+      { warn: () => undefined, sleep: async () => undefined },
+    );
+    sm.sent.length = 0;
+    await expect(
+      refused.store(42, "dev", API_KEY, "sk-ant-api03-PERSONAL-KEY-abcdefghijklmnopqrstuvwxyz"),
+    ).rejects.toThrow("ValidationException");
+    expect(sm.secret.value).toBe(TOKEN);
+    expect(sm.secret.tags.has("lgtmoose:auth")).toBe(false);
+    expect(sm.sent).toContain("UntagResourceCommand");
   });
 });
 

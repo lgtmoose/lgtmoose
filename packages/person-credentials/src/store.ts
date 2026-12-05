@@ -8,6 +8,7 @@ import {
   ListSecretVersionIdsCommand,
   RestoreSecretCommand,
   TagResourceCommand,
+  UntagResourceCommand,
   UpdateSecretCommand,
   UpdateSecretVersionStageCommand,
 } from "@aws-sdk/client-secrets-manager";
@@ -207,6 +208,7 @@ type Command =
   | ListSecretVersionIdsCommand
   | RestoreSecretCommand
   | TagResourceCommand
+  | UntagResourceCommand
   | UpdateSecretCommand
   | UpdateSecretVersionStageCommand;
 
@@ -598,16 +600,22 @@ export function secretsManagerPersonStore(
         kept = earlier.at;
       }
       // After a new method was tagged but its value didn't land: the old method's tag back, so the
-      // old value still reads. A restored secret goes back up for deletion instead.
+      // old value still reads, or none when it had none. A restored secret goes back up for
+      // deletion instead.
       const putBackAuth = async () => {
-        if (outcome !== "updated" || !retag || previousAuth === undefined) return;
+        if (outcome !== "updated" || !retag) return;
         if (!timeFor(deadline, 1)) return;
         try {
           await sender.send(
-            new TagResourceCommand({
-              SecretId: name,
-              Tags: authTags(previousAuth),
-            }),
+            previousAuth === undefined
+              ? new UntagResourceCommand({
+                  SecretId: name,
+                  TagKeys: [PERSON_CREDENTIAL_TAGS.auth],
+                })
+              : new TagResourceCommand({
+                  SecretId: name,
+                  Tags: authTags(previousAuth),
+                }),
           );
         } catch (error) {
           warn("Couldn't put back the auth method's tag after a failed store", {
