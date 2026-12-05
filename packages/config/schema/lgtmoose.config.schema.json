@@ -700,7 +700,7 @@
       "properties": {
         "whenMissing": {
           "default": "block",
-          "description": "An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers.",
+          "description": "An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers. Takes effect with the access gate.",
           "type": "string",
           "enum": [
             "block",
@@ -719,7 +719,7 @@
         },
         "bots": {
           "default": "skip",
-          "description": "PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers.",
+          "description": "PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers. Takes effect with the access gate.",
           "type": "string",
           "enum": [
             "skip",
