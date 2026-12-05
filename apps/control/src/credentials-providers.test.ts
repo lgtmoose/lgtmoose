@@ -7,7 +7,7 @@ import {
   parseHandoffPayload,
   runKeys,
 } from "@lgtmoose/pipeline";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CredentialBusyError,
   MAX_REFRESH_TRIES,
@@ -17,6 +17,7 @@ import {
   personCooldownObject,
   personLeaseKey,
   personWaitedOutKey,
+  PERSON_RELEASE_LIMITED,
   releasePersonLease,
   sealWithFreshKey,
   skipPerson,
@@ -443,9 +444,19 @@ describe("a person's credential per personal provider", () => {
       if (body.includes('"versionId":"v2"')) failOnce = true;
       return replaceSecond(key, body, etag);
     };
-    expect(await acquire(second.deps, "codex")).toMatchObject({
-      none: "its lease couldn't record the version read",
-    });
+    // A short jittered wait before reading again, well inside the broker's 30s.
+    second.deps.random = () => 0.5;
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    let waits: unknown[] = [];
+    try {
+      expect(await acquire(second.deps, "codex")).toMatchObject({
+        none: "its lease couldn't record the version read",
+      });
+      waits = timer.mock.calls.map((call) => call[1]);
+    } finally {
+      timer.mockRestore();
+    }
+    expect(waits).toContain(200);
     expect(leases(second)).toEqual([]);
   });
 
@@ -1084,6 +1095,58 @@ describe("a person's credential per personal provider", () => {
     expect(until().until).toBe(first);
   });
 
+  it("never hands a lease over without the cooldown it was due, and retries the read-back", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const lease = await acquire(s.deps, "grok");
+    if ("none" in lease) throw new Error("no lease");
+    const leaseKey = personLeaseKey(USER, lease.slot, "grok");
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "grok",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder, versionId: lease.versionId },
+    };
+    const create = s.deps.store.createText.bind(s.deps.store);
+    s.deps.store.createText = async (key, body) => {
+      if (key === personCooldownObject(USER, "grok"))
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return create(key, body);
+    };
+    // The cooldown can't be stored: thrown at once, and the lease kept, so no take-over uses a
+    // just-limited key before the retry records it.
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("throttled");
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).not.toHaveProperty("handedOver");
+    s.deps.store.createText = create;
+    // Stored on the retry, which then fails, and reads its lease back on a second try: handed
+    // over, and said to be a limit.
+    const remove = s.deps.store.delete!.bind(s.deps.store);
+    s.deps.store.delete = async (key) => {
+      if (key.startsWith("credentials/handoffs/"))
+        throw Object.assign(new Error("throttled"), { name: "SlowDown" });
+      return remove(key);
+    };
+    const read = s.deps.store.getTagged.bind(s.deps.store);
+    let reads = 0;
+    s.deps.store.getTagged = async (key) => {
+      if (key === leaseKey && ++reads === 2)
+        throw Object.assign(new Error("x"), { name: "TimeoutError" });
+      return read(key);
+    };
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toMatchObject({
+      name: PERSON_RELEASE_LIMITED,
+      message: "throttled",
+    });
+    expect(s.objects.has(personCooldownObject(USER, "grok"))).toBe(true);
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({ handedOver: true });
+    // Not a limit: the error as it was.
+    await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toMatchObject({
+      name: "SlowDown",
+    });
+  });
+
   it("hands over any method's lease when a release fails, and records a lost lease's version", async () => {
     const name = SECRET_NAMES.personProvider(USER, "grok");
     const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
@@ -1127,6 +1190,13 @@ describe("a person's credential per personal provider", () => {
       etag: '"o"',
     });
     expect(await acquire(s.deps, "grok", 1)).toMatchObject({ slot: lease.slot });
+    // The taker records the handed-over lease's method, whatever its own.
+    const taker = JSON.parse(s.objects.get(leaseKey)!.text) as Record<string, unknown>;
+    expect(taker).toMatchObject({ from: lease.holder, fromAuth: "api-key" });
+    s.objects.set(leaseKey, {
+      text: JSON.stringify({ ...taker, auth: "chatgpt-login" }),
+      etag: '"t"',
+    });
     await releasePersonLease(s.deps, event, REVIEWED);
     // No refresh to speak of: said neutrally.
     expect(audits).toContain("personal credential lease taken over after it was handed over");

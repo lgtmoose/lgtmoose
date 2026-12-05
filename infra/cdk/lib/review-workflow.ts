@@ -120,6 +120,8 @@ export { PERSON_LIMITED_ROUNDS };
 
 /** Errors the broker throws on purpose (credentials.ts in @lgtmoose/control). */
 export const CREDENTIAL_BUSY = "Lgtmoose.CredentialBusy";
+/** A personal release that kept failing after judging a limit (`PersonReleaseLimitedError`). */
+export const PERSON_RELEASE_LIMITED = "Lgtmoose.PersonReleaseLimited";
 const CREDENTIAL_UNAVAILABLE = "Lgtmoose.CredentialUnavailable";
 /** A sandbox attempt that failed after taking its lease, once the lease is given back. */
 const SANDBOX_FAILED = "Lgtmoose.SandboxFailed";
@@ -1031,7 +1033,17 @@ export class ReviewWorkflow extends Construct {
       result: Result.fromObject({ fallback: true, limited: false }),
       resultPath: "$.personOutcome",
     });
+    // One that judged a limit before it failed (its cooldown recorded first) stays a limit, so a
+    // batch that waits for a slot does.
+    const unknownLimited = new Pass(this, `OutcomeUnknownLimited${suffix}`, {
+      result: Result.fromObject({ fallback: true, limited: true }),
+      resultPath: "$.personOutcome",
+    });
     const releaseAfterTask = release(`Release${suffix}`, false);
+    releaseAfterTask.addCatch(unknownLimited, {
+      errors: [PERSON_RELEASE_LIMITED],
+      resultPath: JsonPath.DISCARD,
+    });
     releaseAfterTask.addCatch(unknown, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
     const attemptFailed = new Fail(this, `AttemptFailed${suffix}`, {
       error: SANDBOX_FAILED,
