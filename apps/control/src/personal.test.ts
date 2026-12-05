@@ -12,7 +12,7 @@ import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
 import { settleSpend } from "./post.js";
-import { settleStaleSpend } from "./spend.js";
+import { recordedFirstShared, settleStaleSpend } from "./spend.js";
 import {
   capPersonalBatches,
   notCoolingDown,
@@ -321,6 +321,104 @@ describe("a batch reviewed on a personal provider after a wait round", () => {
       0,
     );
     expect(settled).toEqual([[RUN, 0]]);
+  });
+});
+
+describe("reading a run's attempts as the run recorded them", () => {
+  // Recorded with three personal providers (shared attempts from position 3): the batch tried
+  // only the first personal one, then the shared provider at 3 reviewed it. The config now has
+  // one personal provider, so it says shared attempts start at 1.
+  const at = "2026-12-01T10:00:00.000Z";
+  const objects = new Map<string, string>();
+  const put = (attempt: BatchAttempt) =>
+    objects.set(runKeys(RUN).batchAttempt(0, attempt.position), JSON.stringify(attempt));
+  put({
+    position: 0,
+    credential: { kind: "person", userId: 42, providerId: "claude-personal" },
+    outcome: "fell_back",
+    reason: "plan_limit",
+    at,
+  });
+  put({
+    position: 3,
+    credential: { kind: "provider", providerId: "bedrock" },
+    outcome: "reviewed",
+    reason: "reviewed",
+    at,
+  });
+  const recordedBy = async (manifest: Record<string, unknown>) => {
+    const recorded: unknown[] = [];
+    const deps = {
+      store: { getText: async (key: string) => objects.get(key) },
+      firstShared: 1,
+      runs: {
+        recordBatchCredentials: async (_runId: string, batches: unknown) => {
+          recorded.push(batches);
+        },
+      },
+      log: () => undefined,
+    } as unknown as ControlDeps;
+    await settleSpend(deps, RUN, manifest as never, "acme/shop");
+    return recorded;
+  };
+  const jobs = { review: { jobs: [{ index: 0, prompt: "p" }], config: {} } };
+
+  it("uses the manifest's firstShared in post, not the config's", async () => {
+    expect(await recordedBy({ ...jobs, firstShared: 3 })).toEqual([
+      [
+        expect.objectContaining({
+          attempts: [
+            expect.objectContaining({ position: 0 }),
+            expect.objectContaining({ position: 3, outcome: "reviewed" }),
+          ],
+        }),
+      ],
+    ]);
+    // A manifest from before has none: the config's, which stops at the gap.
+    expect(await recordedBy(jobs)).toEqual([
+      [expect.objectContaining({ attempts: [expect.objectContaining({ position: 0 })] })],
+    ]);
+  });
+
+  it("uses it when a stale run is settled too", async () => {
+    const withManifest = new Map(objects);
+    withManifest.set(runKeys(RUN).prepared, JSON.stringify({ ...jobs, firstShared: 3 }));
+    expect(await recordedFirstShared({ getText: async (k) => withManifest.get(k) }, RUN)).toBe(3);
+    expect(
+      await recordedFirstShared({ getText: async (k) => objects.get(k) }, RUN),
+    ).toBeUndefined();
+    // Settled by what the shared provider cost, not left at the estimate as a person's batch.
+    withManifest.set(
+      runKeys(RUN).batchOutput(0),
+      JSON.stringify({
+        version: 1,
+        index: 0,
+        findings: [],
+        transcriptKeys: [],
+        usage: { costUsd: 2 },
+      }),
+    );
+    const settled: number[] = [];
+    await settleStaleSpend(
+      {
+        store: {
+          unsettled: async () => [
+            { runId: RUN, costUsd: 1, batches: 1, dispatched: [{ index: 0, tier: "standard" }] },
+          ],
+          settle: async (_runId: string, costUsd: number) => {
+            settled.push(costUsd);
+            return undefined;
+          },
+        },
+        budgets: budgetsSchema.parse({}),
+        firstShared: 1,
+      },
+      { getText: async (key) => withManifest.get(key) },
+      new Date(),
+      () => undefined,
+      0,
+    );
+    expect(settled).toEqual([2]);
   });
 });
 
