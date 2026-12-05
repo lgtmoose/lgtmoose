@@ -2031,6 +2031,23 @@ describe("dispatch: checks finishing (NIC-1078)", () => {
     expect(await dispatch(g.deps, checks())).toMatchObject({ action: "retried" });
   });
 
+  it("starts one beside a run ending turned away, superseded or failed: it won't read them", async () => {
+    for (const status of ["turned_away", "superseded", "failed"]) {
+      const f = fakeDeps();
+      waitingOn(f, NEW);
+      await dispatch(f.deps, job());
+      // Its execution still winding down.
+      f.runs.set(arn(nameOf(NEW)), status);
+      expect(await dispatch(f.deps, checks())).toMatchObject({ action: "retried" });
+    }
+    // One reviewing the head still reads them.
+    const f = fakeDeps();
+    waitingOn(f, NEW);
+    await dispatch(f.deps, job());
+    f.runs.set(arn(nameOf(NEW)), "running");
+    expect(await dispatch(f.deps, checks())).toMatchObject({ action: "duplicate" });
+  });
+
   it("starts nothing for a reviewed head, a paused PR or a closed one", async () => {
     const reviewed = fakeDeps();
     waitingOn(reviewed, NEW);

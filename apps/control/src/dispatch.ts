@@ -840,7 +840,8 @@ async function needsRetry(
  * push it's about. While a run for the head that will read its checks is running, a check
  * finishing meanwhile starts none: that run waits `CHECKS_DEBOUNCE_SECONDS` before it reads the
  * checks, and the reconciler catches a check that finished just after the read. A run that only
- * answers replies and explains (NIC-1209) doesn't count: it never reads them.
+ * answers replies and explains (NIC-1209), or is ending turned away, superseded or failed,
+ * doesn't count: it won't read them.
  */
 async function checksJob(deps: DispatchDeps, job: DispatchJob): Promise<DispatchResult> {
   const headSha = job.headSha;
@@ -863,16 +864,16 @@ async function checksJob(deps: DispatchDeps, job: DispatchJob): Promise<Dispatch
     forHead.map((execution) => deps.executions.status(execution.executionArn)),
   );
   const name = executionName(job.repo, job.prNumber, headSha, job.deliveryId);
-  // A run that only answers never reads the checks (NIC-1209): one started beside the head's
-  // runs (`answersOnly`), or one planned to answer only (`conversation`), which read them before
-  // these finished if it read them at all.
+  // Only a run still preparing or reviewing will read the checks. One that only answers never
+  // does (NIC-1209): started beside the head's runs (`answersOnly`), or planned to answer only
+  // (`conversation`). Nor does one ending turned away, superseded or failed (`waiting`).
   const running = forHead.filter((_, index) => statuses[index] === "RUNNING");
   const reads = await Promise.all(
-    running.map(
-      async (execution) =>
-        execution.request?.answersOnly !== true &&
-        (await deps.store.runState(execution.executionArn)) !== "conversation",
-    ),
+    running.map(async (execution) => {
+      if (execution.request?.answersOnly === true) return false;
+      const state = await deps.store.runState(execution.executionArn);
+      return state === "preparing" || state === "reviewing";
+    }),
   );
   if (reads.includes(true)) return { action: "duplicate", name, stopped: [] };
   // The review someone asked for that waited for CI on this head is this run's (NIC-1204).

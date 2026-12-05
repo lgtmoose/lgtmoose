@@ -917,6 +917,9 @@ async function gateOnCredentials(
     await deps.runs.turnAwayRun(runId, "conversation_credentials");
     return { turnedAway: true };
   }
+  // A run with a duty to answer replies and explains (`answersInstead`, NIC-1209) is turned away
+  // here too: as a conversation-only run, the same decision would turn it away
+  // (`conversation_credentials`). Once the author stores a credential, it's queued again.
   if (decision.kind === "missing") {
     deps.log("not reviewed: the author has no credential stored", {
       runId,
@@ -1232,13 +1235,9 @@ async function triggered(
       ? { mode: "review", gate: repoGate, pushReviews, gated: job }
       : { mode: "review", notices: [ci.notice], gate: repoGate, pushReviews, gated: job };
   }
-  // A run that took over one for replies or `explain` (NIC-1204) answers in its place when it
-  // can't review: as a conversation-only run, which reviews no code and moves nothing. So does
-  // one a run for replies or `explain` was a duplicate of while it prepared (NIC-1209).
-  const answers =
-    conversation ||
-    queued.answersConversation === true ||
-    (await deps.runs.carriesConversation?.(executionArn)) === true;
+  // A run with a duty to answer replies and explains (`answersInstead`) answers them when it
+  // can't review: as a conversation-only run, which reviews no code and moves nothing.
+  const answers = conversation || (await answersInstead(deps, queued, executionArn));
   const waitMode = answers ? "conversation" : "skip";
   // Turned away by its gate, not superseded (NIC-1221): waiting for CI, waiting for a trigger
   // (also waiting for a `review` command on a paused PR, which its check run says), or an event
@@ -1274,6 +1273,23 @@ async function triggered(
     });
   }
   return { mode: waitMode, gate: repoGate };
+}
+
+/**
+ * Whether a run turned away before it takes the PR's replies and explains answers them instead,
+ * as a conversation-only run: it took over a run for them (`answersConversation`, NIC-1204), or
+ * a run for them was a duplicate of it while it prepared (`carriesConversation`, NIC-1209).
+ * Every turn-away before the take asks this (the trigger, the spend-cap probe), and goes on as a
+ * conversation-only run when one may. The access gate needn't: its decision doesn't depend on
+ * what the run does, so a conversation-only run would be turned away by it all the same.
+ */
+async function answersInstead(
+  deps: ControlDeps,
+  job: WorkflowJob,
+  executionArn: string,
+): Promise<boolean> {
+  if (job.answersConversation === true) return true;
+  return (await deps.runs.carriesConversation?.(executionArn)) === true;
 }
 
 /** Permissions that let a person's review command start a review without waiting for CI. */
@@ -1485,7 +1501,7 @@ export async function prepare(
     lastReviewed !== undefined,
   );
   if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
-  const conversationOnly = mode === "conversation";
+  let conversationOnly = mode === "conversation";
 
   // The access gate, for a run its trigger let through: before the spend caps and the clone, so
   // a PR whose author stored no credential costs nothing.
@@ -1501,7 +1517,7 @@ export async function prepare(
   // A claims-only recheck (NIC-1206): `review` on a reviewed head with fix claims to check. Only
   // the claimed findings are rechecked (the recheck's `noSince` build), with no review batches;
   // post records what it found and makes the decision again.
-  const claimsOnly = job.claimsOnly === true && !conversationOnly;
+  let claimsOnly = job.claimsOnly === true && !conversationOnly;
   let posts: "all" | "comment" | "none" = "all";
   if (answersOnly) posts = "none";
   else if (askedAgain) posts = "comment";
@@ -1536,29 +1552,38 @@ export async function prepare(
           (message, fields) => deps.log(message, fields),
         );
   if (deps.spend !== undefined) {
-    const probe = planSpend({
-      caps: effectiveCaps(deps.spend.budgets),
-      snapshot: await deps.spend.store.snapshot(
-        { repo: job.repo, prNumber: job.prNumber },
-        spendAt,
-      ),
-      override: liftPr,
-      // A conversation-only run has judge and explainer batches only: probe with one of those.
-      wanted: [
-        conversationOnly
-          ? { index: 0, kind: "judge", tier: REPLY_JUDGE_TIER as Tier }
-          : { index: 0, kind: "review", tier: "standard" },
-      ],
-      prices: tierPrices(deps.spend.budgets),
-      now: spendAt,
-    });
-    if (
-      probe.cap !== undefined &&
-      (await quietlyCapped(deps.spend.store, run, job.requested, pr.headSha, probe.cap))
-    ) {
-      await deps.runs.turnAwayRun(run.runId, "spend_cap");
-      deps.log("spend capped, nothing new to post", { runId: run.runId, cap: probe.cap.kind });
-      return { runId: run.runId, superseded: true, batches: [] };
+    const { budgets, store } = deps.spend;
+    const snapshot = await store.snapshot({ repo: job.repo, prNumber: job.prNumber }, spendAt);
+    // A conversation-only run has judge and explainer batches only: probe with one of those.
+    const probe = (answering: boolean) =>
+      planSpend({
+        caps: effectiveCaps(budgets),
+        snapshot,
+        override: liftPr,
+        wanted: [
+          answering
+            ? { index: 0, kind: "judge", tier: REPLY_JUDGE_TIER as Tier }
+            : { index: 0, kind: "review", tier: "standard" },
+        ],
+        prices: tierPrices(budgets),
+        now: spendAt,
+      }).cap;
+    const cap = probe(conversationOnly);
+    if (cap !== undefined && (await quietlyCapped(store, run, job.requested, pr.headSha, cap))) {
+      // With a duty to answer, it answers when a judge batch still fits (NIC-1209).
+      if (
+        !conversationOnly &&
+        probe(true) === undefined &&
+        (await answersInstead(deps, job, executionArn))
+      ) {
+        conversationOnly = true;
+        claimsOnly = false;
+        deps.log("spend capped: only answering", { runId: run.runId, cap: cap.kind });
+      } else {
+        await deps.runs.turnAwayRun(run.runId, "spend_cap");
+        deps.log("spend capped, nothing new to post", { runId: run.runId, cap: cap.kind });
+        return { runId: run.runId, superseded: true, batches: [] };
+      }
     }
   }
 

@@ -436,6 +436,27 @@ describe("the access gate in the prepare step", () => {
     expect(h.commentWrites).toEqual([expect.objectContaining({ created: true })]);
   });
 
+  it("turns away a push with a duty to answer replies too: a conversation-only run would be (NIC-1209)", async () => {
+    // A reply was a duplicate of the push's run while it prepared: its duty is on the run.
+    const h = harness();
+    const asked: string[] = [];
+    h.deps.runs.carriesConversation = async (executionArn) => {
+      asked.push(executionArn);
+      return true;
+    };
+    const output = await prepare(h.withSpend(), job(), EXECUTION, settings());
+    expect(output).toEqual({ runId: runId(1), superseded: true, batches: [] });
+    // Turned away as the review it is, so it's queued again once the author stores one.
+    expect(h.turnedAway).toEqual(["credentials_required"]);
+    expect(h.clones.count).toBe(0);
+    expect(h.spendCalls).toEqual([]);
+    // As a run that took over a run for replies.
+    const took = harness();
+    await prepare(took.withSpend(), job({ answersConversation: true }), EXECUTION, settings());
+    expect(took.turnedAway).toEqual(["credentials_required"]);
+    expect(took.clones.count).toBe(0);
+  });
+
   it("turns away an author with nothing stored: one check run and one comment, no clone, no spend", async () => {
     const h = harness();
     const output = await prepare(h.withSpend(), job(), EXECUTION, settings());

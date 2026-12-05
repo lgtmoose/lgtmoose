@@ -3250,6 +3250,51 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(h.runs.runs.get(again.runId)?.status).toBe("turned_away");
     });
 
+    it("answers a reply carried onto a push run the spend cap turns away, when a judge fits (NIC-1209)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      await touchTotal("items[i].price!");
+      // Room for a judge batch, not a review batch; the head's last run said the cap already.
+      const spend = memorySpend({ monthUsd: 9.5 }, "monthly");
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 10 }) };
+      h.deps.runs.carriesConversation = async () => true;
+      const pushed: WorkflowJob = { ...JOB, kind: "pr_updated", actor: "dev" };
+      const { manifest } = await judgedRun(
+        h,
+        2,
+        { kind: "fixed", fixed_at_head: true },
+        [],
+        pushed,
+      );
+      expect(manifest.conversationOnly).toBe(true);
+      expect(manifest.review.jobs).toEqual([]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+      expect(reviews(h)).toBe(1);
+      // Without the duty, it's turned away for the cap.
+      h.deps.runs.carriesConversation = async () => false;
+      const again = await prepare(h.deps, pushed, exec(3), { ...SETTINGS, maxReplyJudgements: 10 });
+      expect(h.runs.runs.get(again.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "spend_cap",
+      });
+      // Nor does a duty help when no judge batch fits.
+      const full = harness({ commentIds: true });
+      full.deps.spend = {
+        store: memorySpend({ monthUsd: 10 }, "monthly").store,
+        budgets: budgetsSchema.parse({ monthlyUsd: 10 }),
+      };
+      full.deps.runs.carriesConversation = async () => true;
+      const capped = await prepare(full.deps, pushed, exec(4), SETTINGS);
+      expect(full.runs.runs.get(capped.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "spend_cap",
+      });
+    });
+
     it("only answers beside a run on its head, though its gate would review (NIC-1209)", async () => {
       const h = harness({
         commentIds: true,
