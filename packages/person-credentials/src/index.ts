@@ -1,12 +1,14 @@
 /**
- * @lgtmoose/person-credentials: PR authors' own Claude tokens (NIC-1230). Storing, removing and
- * describing one person's token, in Secrets Manager or the docker compose secrets directory,
- * with the token's checks and the vendor-terms warning. The CLI (`lgtmoose auth claude --mine`)
- * and the dashboard (NIC-1231) both use it. Nothing here reads a token back: only the credential
- * broker does, to hand it to a review.
+ * @lgtmoose/person-credentials: PR authors' own credentials, one per personal provider
+ * (NIC-1230). Storing, removing and describing one person's credential, in Secrets Manager or the
+ * docker compose secrets directory, with each auth method's checks and the vendor-terms warning.
+ * The CLI (`lgtmoose auth <harness> --mine`) and the dashboard (NIC-1231) both use it. Nothing
+ * here reads a credential back: only the credential broker does, to hand it to a review.
  */
 export {
   COMPOSE_RUNNER_UID,
+  personCredentialName,
+  personCredentialNames,
   personCredentialTags,
   personSecretFile,
   secretsDirPersonStore,
@@ -14,6 +16,7 @@ export {
   OldTokenMayBeLiveError,
   PersonSecretsTimeoutError,
   PersonStoreNoTimeError,
+  PersonLegacyNotRemovedError,
   PersonTokenStateUnknownError,
   secretsManagerPersonStore,
   type PersonCredentialInfo,
@@ -24,8 +27,24 @@ export {
   type SecretsDirOptions,
   type RemoveOutcome,
   type StoreOutcome,
+  type SecretsManagerPersonStore,
 } from "./store.js";
-export { PersonTokenError, checkPersonToken, normalizePersonToken } from "./token.js";
+export {
+  migratePersonSecretFiles,
+  migratePersonSecrets,
+  type MigrateReport,
+  type MigrateSender,
+} from "./migrate.js";
+export {
+  PERSONAL_AUTH,
+  PersonTokenError,
+  checkPersonCredential,
+  checkPersonToken,
+  normalizePersonCredential,
+  normalizePersonToken,
+  personTokenFingerprint,
+  type PersonCredential,
+} from "./token.js";
 // Kept in @lgtmoose/config, beside the other person constants, so the CDK needs only that.
 export { PERSON_RECOVERY_DAYS } from "@lgtmoose/config";
 export { personalTokenAdvice, personalTokenWarning } from "./terms.js";

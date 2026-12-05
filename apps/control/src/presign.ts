@@ -5,6 +5,7 @@ import {
   batchTranscriptKeys,
   batchUrlsSchema,
   handoffKey,
+  personRefreshKey,
   recordAttempt,
   runKeys,
   type BatchUrls,
@@ -30,8 +31,7 @@ export interface PresignDeps {
  */
 export const HANDOFF_URL_TTL_SECONDS = 15 * 60;
 
-/** What the map state passes for each batch. */
-export const presignEventSchema = z
+const presignEventFields = z
   .object({
     runId: z.string().refine((id) => {
       try {
@@ -49,8 +49,23 @@ export const presignEventSchema = z
      * credential handoff (`BatchUrls.handoff`), which the broker wrote when it took the lease.
      */
     handoff: z.boolean().optional(),
+    /**
+     * With a handoff, required: the person's provider. Its handoff has its own key
+     * (`handoffKey`), and so does a refreshed `auth.json` (`personRefreshKey`), never the shared
+     * providers' one.
+     */
+    providerId: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{0,31}$/)
+      .optional(),
   })
   .strict();
+
+/** What the map state passes for each batch. */
+export const presignEventSchema = presignEventFields.refine(
+  (event) => event.handoff !== true || event.providerId !== undefined,
+  "a handoff needs its provider ID",
+);
 
 export type PresignEvent = z.infer<typeof presignEventSchema>;
 
@@ -70,7 +85,7 @@ export async function presignBatch(
   event: PresignEvent,
   expiresInSeconds: number,
 ): Promise<PresignResult> {
-  const { runId, index, credentialRefresh, handoff } = presignEventSchema.parse(event);
+  const { runId, index, credentialRefresh, handoff, providerId } = presignEventSchema.parse(event);
   const handoffTtl = Math.min(expiresInSeconds, HANDOFF_URL_TTL_SECONDS);
   const keys = runKeys(runId);
   const transcripts: Record<string, string> = {};
@@ -81,19 +96,29 @@ export async function presignBatch(
       expiresInSeconds,
     );
   }
+  const handoffObject =
+    handoff === true && providerId !== undefined ? handoffKey(runId, index, providerId) : undefined;
   const urls: BatchUrls = batchUrlsSchema.parse({
     checkout: await deps.presign("GET", keys.checkout, expiresInSeconds),
     input: await deps.presign("GET", keys.batchInput(index), expiresInSeconds),
     output: await deps.presign("PUT", keys.batchOutput(index), expiresInSeconds),
     transcripts,
     ...(credentialRefresh === true
-      ? { credential: await deps.presign("PUT", keys.batchCredential(index), expiresInSeconds) }
+      ? {
+          credential: await deps.presign(
+            "PUT",
+            handoff === true && providerId !== undefined
+              ? personRefreshKey(runId, index, providerId)
+              : keys.batchCredential(index),
+            expiresInSeconds,
+          ),
+        }
       : {}),
-    ...(handoff === true
+    ...(handoffObject !== undefined
       ? {
           handoff: {
-            get: await deps.presign("GET", handoffKey(runId, index), handoffTtl),
-            delete: await deps.presign("DELETE", handoffKey(runId, index), handoffTtl),
+            get: await deps.presign("GET", handoffObject, handoffTtl),
+            delete: await deps.presign("DELETE", handoffObject, handoffTtl),
           },
         }
       : {}),
@@ -106,7 +131,7 @@ export async function presignBatch(
 export const outcomeEventSchema = z
   .object({
     action: z.literal("outcome"),
-    runId: presignEventSchema.shape.runId,
+    runId: presignEventFields.shape.runId,
     index: z.number().int().min(0),
     /** The provider the attempt ran on, for the log and the batch's record. */
     providerId: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),

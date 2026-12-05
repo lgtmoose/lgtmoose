@@ -1,8 +1,11 @@
 import { join } from "node:path";
 import {
   effectiveCaps,
+  personalBatchPlan,
   parseRepoConfigYaml,
-  personCooldownKey,
+  personChainCooldownKey,
+  personalChainOf,
+  type ChainConfig,
   tierPrices,
   type Tier,
 } from "@lgtmoose/config";
@@ -50,6 +53,7 @@ import {
 } from "./checks-gate.js";
 import { z } from "zod";
 import { readOutcome } from "./outcomes.js";
+import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord } from "./ports.js";
 import type { PendingReply } from "./replies.js";
 import {
@@ -73,61 +77,93 @@ export interface PrepareSettings {
   /** The most `explain`s the explainer answers in this run. Left out: none. */
   maxExplanations?: number;
   /**
-   * PR authors' own Claude tokens are on (`personalCredentials.claude`, NIC-1230): the output
-   * names an eligible author (`personalCredentialFor`). Left out: off.
+   * The config's personal providers, access and roles (`LGTMOOSE_PERSONAL_PROVIDERS`, NIC-1230):
+   * with any personal provider, the output names an eligible author and the providers their
+   * batches try (`personalCredentialFor`). Left out: none.
    */
-  personalClaude?: boolean;
+  chain?: ChainConfig;
 }
 
 /**
- * The author whose own token the run's batches try, unless their token sits out after a limit or
- * refusal (`person:<id>` in `provider_cooldowns`, which post sets): the run then uses the
- * provider chain from the start. A cooldown store that can't be read doesn't hold a run up.
+ * A batch's PR author and their personal chain (NIC-1230): their GitHub user ID, the personal
+ * providers the batch tries in order, and whether it waits for a slot when every one is limited
+ * rather than move on to the shared providers. Which of them the author stored a credential for
+ * is the broker's to find out; one they didn't is skipped.
  */
-async function notCoolingDown(
-  deps: ControlDeps,
+export interface PersonBatch {
+  userId: number;
+  providers: string[];
+  waitWhenLimited: boolean;
+  /**
+   * `whenLimited: "wait"`: a limit waits on the provider that hit it, the first the author
+   * stored, rather than trying the next. Left out otherwise.
+   */
+  stayWhenLimited?: true;
+  /**
+   * `whenLimited: "shared"`: a limit or refusal on any personal credential goes to the shared
+   * providers, never the next personal one. Left out otherwise.
+   */
+  moveOnWhenLimited?: true;
+}
+
+/**
+ * The author's personal chain, as it is: nothing is left out for a cooldown
+ * (`personChainCooldownKey` in `provider_cooldowns`, which post sets). Every `whenLimited` has
+ * the broker answer for one still cooling down: `next-personal` and `wait` wait for it (a
+ * cooldown may end within the wait loop), and `shared` sends the batch to the shared providers
+ * on the first one's `limited` answer, as within a run. A cooldown is logged; a store that can't
+ * be read doesn't hold a run up.
+ */
+export async function notCoolingDown(
+  deps: Pick<ControlDeps, "runs" | "log">,
   runId: string,
-  person: { userId: number } | undefined,
-): Promise<{ userId: number } | undefined> {
+  person: PersonBatch | undefined,
+): Promise<PersonBatch | undefined> {
   const cooldowns = deps.runs.personCooldowns;
   if (person === undefined || cooldowns === undefined) return person;
   try {
-    const key = personCooldownKey(person.userId);
-    const until = (await cooldowns.cooledUntil([key], new Date())).get(key);
-    if (until === undefined) return person;
-    deps.log("personal token cooling down: the provider chain reviews this run", {
-      runId,
-      personalUserId: person.userId,
-      until: until.toISOString(),
-    });
-    return undefined;
-  } catch (error) {
-    deps.log("personal token cooldown not read", {
-      runId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return person;
+    const keys = person.providers.map((id) => personChainCooldownKey(person.userId, id));
+    const cooled = await cooldowns.cooledUntil(keys, new Date());
+    if (cooled.size > 0) {
+      deps.log("personal credentials cooling down: the broker answers for them", {
+        runId,
+        personalUserId: person.userId,
+        until: [...cooled.values()].map((at) => at.toISOString()),
+      });
+    }
+  } catch {
+    // Only a log line.
   }
+  return person;
 }
 
 /**
- * Whose own Claude token a PR's batches try first (NIC-1230): its author's, by numeric GitHub
- * user ID, when personal tokens are on and the author is a person whose PR comes from the base
- * repository. A bot, a fork (or a deleted head repository), or anything GitHub didn't say
- * gets none, and the batches use the provider chain as before. Whether a token is stored is the
- * broker's to find out: it reads the secret, the control task can't.
+ * Whose own credentials a PR's batches try first (NIC-1230), and on which personal providers:
+ * its author's, by numeric GitHub user ID, when any provider is personal and the author is a
+ * person whose PR comes from the base repository. A bot, a fork (or a deleted head repository),
+ * or anything GitHub didn't say gets none, and the batches use the shared providers as before.
+ * The chain is `chainFor` as if the author stored a credential for every personal provider
+ * (`personalChainOf`): which they did is the broker's to find out, since it reads the secrets
+ * and the control task can't. (The access gate, which turns some PRs away, comes later.)
  */
 export function personalCredentialFor(
   pr: Pick<PullRequest, "authorId" | "authorType" | "fromFork">,
-  enabled: boolean,
-): { userId: number } | undefined {
-  if (!enabled) return undefined;
+  chain: ChainConfig | undefined,
+): PersonBatch | undefined {
+  const personal = chain === undefined ? undefined : personalChainOf(chain);
+  if (personal === undefined) return undefined;
   if (pr.authorId === undefined || !Number.isSafeInteger(pr.authorId) || pr.authorId <= 0) {
     return undefined;
   }
   if (pr.authorType !== "human") return undefined;
   if (pr.fromFork !== false) return undefined;
-  return { userId: pr.authorId };
+  return {
+    userId: pr.authorId,
+    providers: personal.providers,
+    waitWhenLimited: personal.waitWhenLimited,
+    ...(personal.stayWhenLimited ? { stayWhenLimited: true as const } : {}),
+    ...(personal.moveOnWhenLimited ? { moveOnWhenLimited: true as const } : {}),
+  };
 }
 
 /**
@@ -153,6 +189,12 @@ export interface RunManifest {
   version: typeof MANIFEST_VERSION;
   installationId: number;
   review: PreparedReview;
+  /**
+   * Where this run's batches recorded their first shared attempt (`firstSharedFor` of its
+   * config), so post and settlement read its attempts as they were written, whatever the config
+   * says later. Left out by manifests from before: the current config's.
+   */
+  firstShared?: number;
   /** Why the run was asked for, when it was (`WorkflowJob.requested`). */
   requested?: WorkflowJob["requested"];
   /** The replies the reply judge reads in this run (their batches follow the review's). */
@@ -238,7 +280,7 @@ export interface PrepareOutput {
    * `person` tries the PR author's own Claude token first (NIC-1230, `personForBatch`), by GitHub
    * user ID; the others use the provider chain.
    */
-  batches: { index: number; person?: { userId: number } }[];
+  batches: { index: number; person?: PersonBatch }[];
 }
 
 /** What a batch does, for whether it may run on the PR author's own token. */
@@ -251,11 +293,11 @@ export type PersonalBatchKind = "review" | "recheck" | "ticket" | "judge" | "exp
  * author's plan; theirs use the provider chain.
  */
 export function personForBatch(
-  person: { userId: number } | undefined,
+  person: PersonBatch | undefined,
   author: string,
   kind: PersonalBatchKind,
   triggeredBy?: string,
-): { userId: number } | undefined {
+): PersonBatch | undefined {
   if (person === undefined) return undefined;
   if (kind === "judge" || kind === "explain") {
     return triggeredBy !== undefined && triggeredBy.toLowerCase() === author.toLowerCase()
@@ -263,6 +305,47 @@ export function personForBatch(
       : undefined;
   }
   return person;
+}
+
+/**
+ * Keeps what a run's batches spend on personal credentials within the execution's event history
+ * (`personalBatchPlan`): in order, the first that many keep the author's personal chain, and the
+ * first of those that wait when limited may go on waiting; the others try each personal
+ * credential once (the first alone with `stayWhenLimited`), then the shared providers. The rest
+ * use the shared providers alone.
+ */
+export function capPersonalBatches<T extends { index: number; person?: PersonBatch }>(
+  batches: T[],
+): { batches: T[]; notWaiting: number; notPersonal: number } {
+  const first = batches.find((batch) => batch.person !== undefined)?.person;
+  if (first === undefined) return { batches, notWaiting: 0, notPersonal: 0 };
+  const plan = personalBatchPlan(
+    first.providers.length,
+    batches.filter((batch) => batch.person !== undefined).length,
+  );
+  let personal = 0;
+  let waiting = 0;
+  let notWaiting = 0;
+  let notPersonal = 0;
+  const capped = batches.map((batch): T => {
+    const person = batch.person;
+    if (person === undefined) return batch;
+    if (personal >= plan.personal) {
+      notPersonal += 1;
+      const rest: T = { ...batch };
+      delete rest.person;
+      return rest;
+    }
+    personal += 1;
+    if (!person.waitWhenLimited) return batch;
+    if (waiting < plan.waiting) {
+      waiting += 1;
+      return batch;
+    }
+    notWaiting += 1;
+    return { ...batch, person: { ...person, waitWhenLimited: false } };
+  });
+  return { batches: capped, notWaiting, notPersonal };
 }
 
 /**
@@ -904,11 +987,7 @@ export async function prepare(
   }
 
   const keys = runKeys(run.runId);
-  const person = await notCoolingDown(
-    deps,
-    run.runId,
-    personalCredentialFor(pr, settings.personalClaude === true),
-  );
+  const person = await notCoolingDown(deps, run.runId, personalCredentialFor(pr, settings.chain));
   // A full review someone asked for leaves earlier reviews out: every file is reviewed again,
   // as on a first review. Duplicates of what earlier reviews posted are still dropped. A
   // conversation-only run reviews nothing, so it picks up no earlier run's batches.
@@ -1328,10 +1407,20 @@ export async function prepare(
       await deps.store.putText(keys.batchInput(keptRecheck.index), JSON.stringify(input));
       batches.push(withPerson(keptRecheck.index, "recheck"));
     }
+    const capped = capPersonalBatches(batches);
+    batches.splice(0, batches.length, ...capped.batches);
+    if (capped.notWaiting > 0 || capped.notPersonal > 0) {
+      deps.log("personal credentials: some batches go to the shared providers sooner", {
+        runId: run.runId,
+        notWaiting: capped.notWaiting,
+        notPersonal: capped.notPersonal,
+      });
+    }
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
       installationId: job.installationId,
       review: prepared,
+      firstShared: deps.firstShared ?? firstSharedFor(settings.chain),
       ...(job.requested === undefined ? {} : { requested: job.requested }),
       ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0

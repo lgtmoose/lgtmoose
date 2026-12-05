@@ -424,6 +424,12 @@ async function changeLearning(
   });
 }
 
+/**
+ * `POST /api/me/credentials/<provider id>[/remove]`: the person's own credential for one personal
+ * provider (NIC-1230). A store is only for one of the deployment's personal providers; a removal
+ * also for one the config no longer has, when the person has something stored under it.
+ */
+const CREDENTIAL_ACTION = /^\/api\/me\/credentials\/([a-z0-9][a-z0-9-]{0,62})(\/remove)?$/;
 const BOOTSTRAP_ACTION = /^\/api\/bootstraps\/([0-9a-f-]{36})\/(approve|reject)$/;
 /** Bootstraps listed, newest first, and their items read for pending learnings. */
 const BOOTSTRAPS_LIMIT = 20;
@@ -626,6 +632,17 @@ export async function handleDashboardRequest(
   const bulk = request.method === "POST" ? BOOTSTRAP_ACTION.exec(request.path) : null;
   if (bulk?.[1] !== undefined && (bulk[2] === "approve" || bulk[2] === "reject")) {
     return changeBootstrap(deps, session, bulk[1], bulk[2]);
+  }
+  const credential = request.method === "POST" ? CREDENTIAL_ACTION.exec(request.path) : null;
+  if (credential?.[1] !== undefined) {
+    // Stored under the session's user ID, never one the request names, as below.
+    return changeOwnToken(
+      deps,
+      session,
+      credential[2] === undefined ? "store" : "remove",
+      request.body,
+      { ...request, providerId: credential[1] },
+    );
   }
   switch (route) {
     case "GET /api/bootstraps":

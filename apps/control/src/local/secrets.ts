@@ -50,6 +50,19 @@ function version(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 32);
 }
 
+/** A person's credential's auth method from its `.auth` file; undefined when there's none. */
+async function readAuthFile(file: string): Promise<string | undefined> {
+  try {
+    const auth = (await readFile(file, "utf8")).trim();
+    return auth === "" ? undefined : auth;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== undefined && UNREADABLE.has(code)) throw new SecretUnreadableError(file, code);
+    if (code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 /**
  * The credential broker's view of the secrets directory (`CredentialSecrets`). A secret's
  * version is a hash of its value, so the broker's "unchanged since the lease was taken" check
@@ -76,11 +89,26 @@ export function fileCredentialSecrets(
       const file = secretFile(dirFor(secretId), secretId);
       try {
         const [value, info] = await Promise.all([readFile(file, "utf8"), stat(file)]);
+        // A person's credential's auth method is beside it, in `<file>.auth` (the CLI and the
+        // dashboard write it), as a tag is on Secrets Manager.
+        const person = secretId.startsWith(PERSON_SECRET_PREFIX);
+        const auth = person ? await readAuthFile(`${file}.auth`) : undefined;
+        // The method's file is written before the value: the later of the two is the last change.
+        const authSince = person
+          ? await stat(`${file}.auth`).then(
+              (beside) => beside.mtime,
+              () => undefined,
+            )
+          : undefined;
+        const changedAt =
+          authSince !== undefined && authSince > info.mtime ? authSince : info.mtime;
         return {
           exists: true,
           deleting: false,
           currentVersion: version(value.trim()),
           currentSince: info.mtime,
+          changedAt,
+          ...(auth === undefined ? {} : { auth }),
         };
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -98,6 +126,11 @@ export function fileCredentialSecrets(
       const value = await readSecretFile(dirFor(secretId), secretId);
       if (value === undefined) throw new Error(`No secret ${secretId} in the secrets directory.`);
       return value;
+    },
+    async readCurrent(secretId) {
+      const value = await readSecretFile(dirFor(secretId), secretId);
+      if (value === undefined) throw new Error(`No secret ${secretId} in the secrets directory.`);
+      return { value, versionId: version(value.trim()) };
     },
     async write(secretId, value) {
       const file = secretFile(dirFor(secretId), secretId);

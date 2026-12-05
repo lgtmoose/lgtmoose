@@ -19,6 +19,87 @@ export const DEFAULT_COOLDOWN_MS: Readonly<Record<CooldownReason, number>> = {
   auth: 10 * 60_000,
 };
 
+/**
+ * When every personal credential a PR author has is limited and the batch waits for them
+ * (`access.whenLimited` of `next-personal` or `wait`): how long it waits between rounds, and how
+ * many rounds it tries, the last one included, before the shared providers. Sized so the wait
+ * outlasts the longest default cooldown for a limit (a used-up plan's hour), with a round to spare:
+ * a credential the broker still reads as limited gets at least one try once its cooldown ends.
+ * The state machine and the docker compose runner both use these.
+ */
+export const PERSON_LIMITED_WAIT_MS = 5 * 60_000;
+export const PERSON_LIMITED_ROUNDS =
+  Math.ceil(
+    Math.max(DEFAULT_COOLDOWN_MS.rate_limit, DEFAULT_COOLDOWN_MS.plan_limit) /
+      PERSON_LIMITED_WAIT_MS,
+  ) + 2;
+
+/**
+ * Step Functions keeps at most this many events in one execution's history. The review's
+ * batches run in an inline map, so their events count against it: what the batches spend on
+ * personal credentials is bounded below (`personalBatchPlan`).
+ */
+export const EXECUTION_HISTORY_LIMIT = 25_000;
+
+/**
+ * The events a run's batches may spend on personal credentials between them, waiting or not: a
+ * little over half the history, leaving the rest for prepare, the shared providers, verify and
+ * post.
+ */
+export const PERSON_EVENT_BUDGET = 15_000;
+
+/** How often a failed sandbox task is started (the first time included). */
+export const SANDBOX_TRIES = 3;
+
+/**
+ * At most how many events one personal provider's attempt makes: the steps around it, its lease
+ * waiting for a slot (every retry), presign, the sandbox task (every retry) and release.
+ * infra/cdk's tests check it against the state machine's longest such path.
+ */
+export const PERSON_ATTEMPT_EVENTS = 100;
+
+/**
+ * At most how many events a round's own steps make: its start, the broker's wait check (every
+ * retry), the wait, and the count.
+ */
+export const PERSON_ROUND_EVENTS = 40;
+
+/** At most how many events one batch makes trying each of `providers` personal credentials once. */
+export function personChainEvents(providers: number): number {
+  return providers * PERSON_ATTEMPT_EVENTS;
+}
+
+/**
+ * At most how many events one batch makes waiting on `providers` personal credentials: every
+ * round tries each, and a sandbox that fails is started again (`SANDBOX_TRIES`), which ends the
+ * wait, so once per provider.
+ */
+export function personWaitEvents(providers: number, rounds = PERSON_LIMITED_ROUNDS): number {
+  return (
+    rounds * (providers * PERSON_ATTEMPT_EVENTS + PERSON_ROUND_EVENTS) +
+    providers * PERSON_ATTEMPT_EVENTS * (SANDBOX_TRIES - 1)
+  );
+}
+
+/**
+ * Of a run's `batches` with a personal chain of `providers`, how many keep it (`personal`) and
+ * how many of those may wait when limited (`waiting`), so their events stay within
+ * `PERSON_EVENT_BUDGET`. Every batch that can gets a personal chain first; what's left of the
+ * budget lets some of them wait. The rest use the shared providers alone. Prepare decides, so
+ * AWS and docker compose agree.
+ */
+export function personalBatchPlan(
+  providers: number,
+  batches: number,
+): { personal: number; waiting: number } {
+  if (providers <= 0 || batches <= 0) return { personal: 0, waiting: 0 };
+  const chain = personChainEvents(providers);
+  const personal = Math.min(batches, Math.floor(PERSON_EVENT_BUDGET / chain));
+  const left = PERSON_EVENT_BUDGET - personal * chain;
+  const waiting = Math.min(personal, Math.floor(left / (personWaitEvents(providers) - chain)));
+  return { personal, waiting };
+}
+
 /** Whether a failure kind is one a credential cools down for. */
 export function isCooldownReason(kind: string): kind is CooldownReason {
   return (COOLDOWN_REASONS as readonly string[]).includes(kind);

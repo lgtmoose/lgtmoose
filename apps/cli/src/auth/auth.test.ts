@@ -35,7 +35,7 @@ const baseConfig = {
     { id: "claude", harness: "claude-code", auth: "oauth-token" },
     { id: "codex", harness: "codex", auth: "chatgpt-login" },
     { id: "anthropic", harness: "claude-code", auth: "api-key" },
-    { id: "cursor", harness: "cursor-agent", auth: "service-account" },
+    { id: "grok", harness: "grok-build", auth: "service-account" },
     { id: "bedrock", harness: "claude-code", auth: "bedrock" },
   ],
 };
@@ -199,8 +199,8 @@ describe("auth", () => {
     expect((await runAuth([], getDeps)).exitCode).toBe(1);
     const unknown = await runAuth(["azure"], getDeps);
     expect(unknown.stderr).toContain('Unknown auth method "azure"');
-    const stray = await runAuth(["cursor", "--paste"], getDeps);
-    expect(stray.stderr).toContain("auth cursor doesn't take --paste");
+    const stray = await runAuth(["grok-build", "--paste"], getDeps);
+    expect(stray.stderr).toContain("auth grok-build doesn't take --paste");
     const extra = await runAuth(["list", "more"], getDeps);
     expect(extra.stderr).toContain('Unexpected argument "more"');
     expect((await runAuth(["remove"], getDeps)).stderr).toContain(
@@ -208,23 +208,32 @@ describe("auth", () => {
     );
     // --mine never names anyone: no id, no provider.
     expect((await runAuth(["remove", "--mine", "123"], getDeps)).stderr).toContain(
-      "--mine takes no id",
+      "--mine names no person",
     );
-    expect((await runAuth(["claude", "--mine", "--id", "claude"], getDeps)).stderr).toContain(
-      "leave out --id",
-    );
-    expect((await runAuth(["codex", "--mine"], getDeps)).stderr).toContain(
-      "auth codex doesn't take --mine",
+    // A shared provider's remove takes the id itself, not --id.
+    expect((await runAuth(["remove", "x", "--id", "y"], getDeps)).exitCode).toBe(1);
+    expect((await runAuth(["bedrock", "--mine"], getDeps)).stderr).toContain(
+      "auth bedrock doesn't take --mine",
     );
     expect((await runAuth(["claude", "--secrets-dir", "s"], getDeps)).stderr).toContain(
       "--secrets-dir goes with --mine",
     );
     expect((await runAuth(["remove", "../x"], getDeps)).stderr).toContain("isn't a provider id");
-    expect((await runAuth(["cursor", "--id", "A"], getDeps)).stderr).toContain(
+    expect((await runAuth(["grok-build", "--id", "A"], getDeps)).stderr).toContain(
       "isn't a provider id",
     );
+    const renamed = await runAuth(["cursor"], getDeps);
+    expect(renamed.exitCode).toBe(1);
+    expect(renamed.stderr).toContain("auth grok-build");
     const vendor = await runAuth(["api-key", "--provider", "google"], getDeps);
     expect(vendor.stderr).toContain("--provider anthropic or --provider openai");
+    // A shared API key has no terms to accept: the flag goes with --mine.
+    const terms = await runAuth(
+      ["api-key", "--provider", "anthropic", "--accept-vendor-terms"],
+      getDeps,
+    );
+    expect(terms.exitCode).toBe(1);
+    expect(terms.stderr).toContain("--accept-vendor-terms only with --mine");
     expect(getDeps).not.toHaveBeenCalled();
   });
 
@@ -239,9 +248,9 @@ describe("auth", () => {
     const token = planCredentialWarning({ harness: "codex", auth: "access-token" });
     expect(token).toContain("acts as the workspace user who created it");
     expect(token).not.toContain("auth codex --access-token");
-    const cursor = planCredentialWarning({ harness: "cursor-agent", auth: "api-key" });
-    expect(cursor).toContain('"service-account"');
-    for (const text of [claude, login, token, cursor]) {
+    const grokBuild = planCredentialWarning({ harness: "grok-build", auth: "api-key" });
+    expect(grokBuild).toContain('"service-account"');
+    for (const text of [claude, login, token, grokBuild]) {
       expect(text).toContain("docs/providers.md");
       // Each says to redeploy after changing the provider's auth.
       expect(text).toContain(`${CLI} deploy`);
@@ -255,7 +264,7 @@ describe("auth", () => {
     // Each names a way out that needs no plan credential, by command or auth value.
     expect(claude).toContain('Bedrock (auth "bedrock"');
     expect(token).toContain("auth api-key --provider openai");
-    expect(cursor).toContain("auth api-key --provider anthropic");
+    expect(grokBuild).toContain("auth api-key --provider anthropic");
   });
 
   it("gives advice for every plan credential isPlanCredential recognises", () => {
@@ -364,12 +373,12 @@ describe("auth", () => {
     expect(h.puts[0]?.label.auth).toBe("access-token");
   });
 
-  it("cursor: stores a service-account key", async () => {
+  it("grok-build: stores a service-account key", async () => {
     const h = harness({ answers: ["SECRET-CURSOR"] });
-    const result = await h.go(["cursor"]);
+    const result = await h.go(["grok-build"]);
     expect(result.exitCode).toBe(0);
     expect(h.puts[0]).toEqual({
-      label: { providerId: "cursor", harness: "cursor-agent", auth: "service-account" },
+      label: { providerId: "grok", harness: "grok-build", auth: "service-account" },
       value: "SECRET-CURSOR",
     });
     // A service-account key belongs to the team, so no plan warning.
@@ -452,17 +461,17 @@ describe("auth", () => {
     expect(h.reruns).toEqual(["pnpm lgtmoose auth api-key --provider anthropic --id anthropic"]);
   });
 
-  it("cursor: a user API key bills to a personal plan, so it gets the warning", async () => {
+  it("grok-build: a user API key bills to a personal plan, so it gets the warning", async () => {
     const config = {
       ...baseConfig,
-      providers: [{ id: "cursor", harness: "cursor-agent", auth: "api-key" }],
+      providers: [{ id: "grok", harness: "grok-build", auth: "api-key" }],
     };
     const declined = harness({ config, confirm: false, answers: ["SECRET-CURSOR"] });
-    expect((await declined.go(["cursor"])).stderr).toContain("Nothing stored");
+    expect((await declined.go(["grok-build"])).stderr).toContain("Nothing stored");
     expect(declined.out.join("")).toContain(PLAN_CREDENTIAL_HEADER);
     expect(declined.puts).toEqual([]);
     const accepted = harness({ config, answers: ["SECRET-CURSOR"] });
-    expect((await accepted.go(["cursor", "--accept-vendor-terms"])).exitCode).toBe(0);
+    expect((await accepted.go(["grok-build", "--accept-vendor-terms"])).exitCode).toBe(0);
     expect(accepted.confirms).toEqual([]);
   });
 
@@ -494,9 +503,9 @@ describe("auth", () => {
     };
     const several = await harness({ config }).go(["api-key", "--provider", "anthropic"]);
     expect(several.stderr).toContain("claude-a, sdk");
-    const wrong = await harness({ config }).go(["cursor", "--id", "sdk"]);
+    const wrong = await harness({ config }).go(["grok-build", "--id", "sdk"]);
     expect(wrong.stderr).toContain('Provider "sdk" uses agent-sdk with api-key auth');
-    const unknown = await harness({ config }).go(["cursor", "--id", "nope"]);
+    const unknown = await harness({ config }).go(["grok-build", "--id", "nope"]);
     expect(unknown.stderr).toContain('no provider with id "nope"');
     const h = harness({ config, answers: [ANTHROPIC_KEY] });
     const named = await h.go(["api-key", "--provider", "anthropic", "--id", "sdk"]);
@@ -512,7 +521,7 @@ describe("auth", () => {
   it("treats Ctrl+C at a prompt as a cancel", async () => {
     const h = harness();
     const cancel = Object.assign(new Error("cancelled"), { name: "ExitPromptError" });
-    const result = await runAuth(["cursor"], async () => {
+    const result = await runAuth(["grok-build"], async () => {
       const deps = await Promise.resolve({
         configPath: CONFIG_PATH,
         files: { exists: async () => true, loadConfig: async () => baseConfig },
@@ -977,6 +986,38 @@ describe("auth", () => {
     expect(result.stdout).toContain("lgtmoose/provider/old (codex/api-key)");
   });
 
+  it("list: reads a secret tagged before Cursor became Grok Build as Grok Build's", async () => {
+    const stored: StoredCredential[] = [
+      {
+        name: "lgtmoose/provider/grok",
+        providerId: "grok",
+        harness: "cursor-agent",
+        auth: "service-account",
+        lastChanged: new Date("2026-11-01T10:00:00Z"),
+      },
+    ];
+    const result = await harness({ stored }).go(["list"]);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("grok-build/service-account  stored, changed 2026-11-01");
+    expect(result.stdout).not.toContain("stored for cursor-agent");
+  });
+
+  it("list: shows a personal provider as people's own, not as a missing secret", async () => {
+    const config = {
+      ...baseConfig,
+      providers: [
+        ...baseConfig.providers,
+        { id: "mine", harness: "codex", credentials: "personal", auth: "api-key" },
+      ],
+    };
+    const result = await harness({ config }).go(["list"]);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toMatch(/mine .*personal: each person stores their own/);
+    // The command that stores this provider's credential, by its id.
+    expect(result.stdout).toContain("auth api-key --provider openai --mine --id mine)");
+    expect(result.stdout).not.toMatch(/mine .*missing/);
+  });
+
   it("remove: confirms, warns when the provider is still configured, and schedules deletion", async () => {
     const h = harness();
     const result = await h.go(["remove", "claude"]);
@@ -992,7 +1033,7 @@ describe("auth", () => {
       answers: ["SECRET-CURSOR"],
       put: { outcome: "updated", tagError: "not allowed to tag" },
     });
-    const result = await h.go(["cursor"]);
+    const result = await h.go(["grok-build"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("Replaced the service-account credential");
     expect(result.stdout).toContain("tags couldn't be updated (not allowed to tag)");

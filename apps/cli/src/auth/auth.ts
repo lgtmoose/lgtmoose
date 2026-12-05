@@ -7,8 +7,11 @@ import {
   MODEL_ALIAS_FAMILIES,
   MODEL_MODIFIER,
   TIERS,
+  LEGACY_PERSONAL_PROVIDER_ID,
   claudeOauthTermsAdvice,
   isPlanCredential,
+  personalProviders,
+  sharedProviders,
   modelFor,
   providerNeedsSecret,
   type AuthMethod,
@@ -20,8 +23,10 @@ import {
 import {
   COMPOSE_RUNNER_UID,
   PERSON_RECOVERY_DAYS,
-  checkPersonToken,
+  checkPersonCredential,
+  personCredentialName,
   personalTokenWarning,
+  type PersonCredential,
   type PersonCredentialStore,
 } from "@lgtmoose/person-credentials";
 import { CLI, loadDeployConfig } from "../paths.js";
@@ -88,7 +93,7 @@ export { PLAN_CREDENTIAL_HEADER };
 
 /** A plan credential `isPlanCredential` recognises, as harness/auth. */
 type PlanCredentialKind =
-  "claude-code/oauth-token" | "codex/chatgpt-login" | "codex/access-token" | "cursor-agent/api-key";
+  "claude-code/oauth-token" | "codex/chatgpt-login" | "codex/access-token" | "grok-build/api-key";
 
 const PLAN_CREDENTIAL_ADVICE: Record<PlanCredentialKind, string> = {
   // Shared with the dashboard's token form (NIC-1231).
@@ -105,8 +110,8 @@ dedicated bot user in the workspace, not as a person, and keep the deployment pr
 An OpenAI API key avoids the question: set this provider's auth to "api-key", run the
 command below, then ${CLI} deploy:
   ${CLI} auth api-key --provider openai`,
-  "cursor-agent/api-key": `A user API key bills to that person's Cursor plan, and Cursor's terms appear to forbid
-sharing logins (see docs/providers.md). Cursor's service accounts (Enterprise) are made for automation: set this provider's
+  "grok-build/api-key": `A user API key bills to that person's Grok Build plan, and Grok Build's terms appear to forbid
+sharing logins (see docs/providers.md). Grok Build's service accounts (Enterprise) are made for automation: set this provider's
 auth to "service-account" in lgtmoose.config.ts, store a service-account key, then
 ${CLI} deploy. Without Enterprise, a claude-code provider on Bedrock, or one with an
 Anthropic API key (${CLI} auth api-key --provider anthropic), avoids the question.`,
@@ -136,7 +141,7 @@ and not kept on disk (codex's temporary sign-in directory is deleted straight af
 Methods:
   claude                    Run \`claude setup-token\`, then paste the token it prints
   codex                     Run \`codex login\` (ChatGPT sign-in) and upload its auth.json
-  cursor                    Paste a Cursor user or service-account API key
+  grok-build                Paste a Grok Build user or service-account API key
   bedrock                   Check the Bedrock models each tier pins can be called here. Aliases such
                             as sonnet are only hinted at; pin model ids to check them. Stores nothing
   api-key --provider <p>    Paste an API key: anthropic or openai
@@ -144,23 +149,27 @@ Methods:
   linear                    Paste a Linear API key for ticket coverage (tickets in
                             lgtmoose.config.ts), stored as lgtmoose/tickets/linear. Read by
                             the control task only, never by a sandbox
-  list                    Show every provider credential, and which providers lack one
+  list                      Show every provider credential, and which providers lack one
   remove <id>               Delete provider <id>'s credential (recoverable for 7 days)
-  claude --mine             Store your own Claude token, for reviews of the pull requests you
-                            open (personalCredentials in lgtmoose.config.ts). GitHub says who
-                            you are, from your GitHub token; it's stored under your numeric
-                            GitHub user ID as lgtmoose/person/<id>, never anyone else's
-  remove --mine             Stop LGTMoose using your own Claude token (on AWS its secret is
-                            deleted after 7 days)
+  claude --mine, codex --mine, grok-build --mine, api-key --mine
+                            Store your own credential for a personal provider (credentials:
+                            "personal" in lgtmoose.config.ts), for reviews of the pull requests
+                            you open. GitHub says who you are, from your GitHub token; it's
+                            stored under your numeric GitHub user ID as
+                            lgtmoose/person/<user id>/<provider id>, never anyone else's
+  list --mine               Show which personal providers you've stored a credential for
+  remove --mine             Stop LGTMoose using your own credentials: every personal provider's,
+                            or one with --id (on AWS each secret is deleted after 7 days)
 
 Options:
-  --id <id>                 The provider in lgtmoose.config.ts to store it for. Needed only
-                            when more than one provider uses this method
+  --id <id>                 The provider in lgtmoose.config.ts to store it for (with --mine, a
+                            personal provider). Needed only when more than one provider uses
+                            this method
   --paste                   claude: skip \`claude setup-token\` and paste a token you have
   --device-auth             codex: sign in with a device code instead of a browser
   --access-token            codex: paste a Codex access token instead of signing in
   --accept-vendor-terms     Don't ask before storing a subscription plan credential
-  --mine                    claude, remove: your own token, not a provider's
+  --mine                    Your own credential, for a personal provider, not a shared one
   --secrets-dir <dir>       With --mine: docker compose's people's secrets directory
                             (deploy/compose/secrets/person), not AWS
   -y, --yes                 remove: don't ask for confirmation
@@ -171,6 +180,16 @@ class UsageError extends Error {}
 
 /** Thrown for a problem the person can fix; shown as-is. */
 class AuthError extends Error {}
+
+/** Some of a command's work was done (`stdout`) and some failed (the message): exit 1. */
+class PartlyFailed extends Error {
+  constructor(
+    message: string,
+    readonly stdout: string,
+  ) {
+    super(message);
+  }
+}
 
 /** A harness and auth method a command can store a credential for. */
 interface Target {
@@ -239,7 +258,7 @@ const KINDS = {
     },
   },
   codexAccessToken: { label: "Codex access token", validate: noSpaces },
-  cursorKey: { label: "Cursor API key", validate: noSpaces },
+  grokBuildKey: { label: "Grok Build API key", validate: noSpaces },
 } satisfies Record<string, CredentialKind>;
 
 interface Flags {
@@ -299,14 +318,14 @@ function parseFlags(argv: readonly string[]): Flags {
 /** Flags only some methods take; any other method rejects them, so a typo isn't ignored. */
 const METHOD_FLAGS: Record<string, readonly (keyof Flags)[]> = {
   claude: ["id", "paste", "acceptVendorTerms", "mine", "secretsDir"],
-  codex: ["id", "deviceAuth", "accessToken", "acceptVendorTerms"],
-  cursor: ["id", "acceptVendorTerms"],
+  codex: ["id", "deviceAuth", "accessToken", "acceptVendorTerms", "mine", "secretsDir"],
+  "grok-build": ["id", "acceptVendorTerms", "mine", "secretsDir"],
   bedrock: ["id"],
-  "api-key": ["id", "provider"],
+  "api-key": ["id", "provider", "acceptVendorTerms", "mine", "secretsDir"],
   vertex: ["id"],
   linear: [],
-  list: [],
-  remove: ["yes", "mine", "secretsDir"],
+  list: ["mine", "secretsDir"],
+  remove: ["id", "yes", "mine", "secretsDir"],
 };
 
 const FLAG_NAMES: Partial<Record<keyof Flags, string>> = {
@@ -337,7 +356,7 @@ function checkFlags(method: string, flags: Flags): void {
     // There's no naming whose token: --mine is always the caller's own.
     throw new UsageError(
       flags.mine
-        ? `--mine takes no id: it's always your own token, as GitHub says who you are.`
+        ? `--mine names no person: it's always your own, as GitHub says who you are. To pick a provider, use --id.`
         : `Unexpected argument "${extra[0]}".`,
     );
   }
@@ -349,8 +368,12 @@ function checkFlags(method: string, flags: Flags): void {
       `auth remove needs the provider id: ${CLI} auth remove <id>, or --mine for your own token.`,
     );
   }
-  if (flags.mine && flags.id !== undefined) {
-    throw new UsageError("--mine is your own token, not a provider's: leave out --id.");
+  if (method === "remove" && !flags.mine && flags.id !== undefined) {
+    throw new UsageError(`auth remove takes the provider id itself: ${CLI} auth remove <id>.`);
+  }
+  // A shared API key has no vendor terms to accept: only a person's own one asks.
+  if (method === "api-key" && flags.acceptVendorTerms && !flags.mine) {
+    throw new UsageError("auth api-key takes --accept-vendor-terms only with --mine.");
   }
   if (flags.secretsDir !== undefined && !flags.mine) {
     throw new UsageError("--secrets-dir goes with --mine.");
@@ -393,6 +416,12 @@ function pickProvider(
     targets.some((t) => t.harness === provider.harness && t.auth === provider.auth);
   if (id !== undefined) {
     const named = config.providers.find((provider) => provider.id === id);
+    if (named !== undefined && named.credentials === "personal") {
+      throw new AuthError(
+        `Provider "${id}" is personal: each author stores their own with --mine ` +
+          `(${CLI} auth ${command.replace(/^auth /, "")} --mine --id ${id}).`,
+      );
+    }
     if (named === undefined) {
       throw new AuthError(
         `lgtmoose.config.ts has no provider with id "${id}". Known ids: ` +
@@ -407,7 +436,7 @@ function pickProvider(
     }
     return named;
   }
-  const matches = config.providers.filter(fits);
+  const matches = sharedProviders(config).filter(fits);
   const [only] = matches;
   if (only === undefined) {
     throw new AuthError(
@@ -527,137 +556,444 @@ async function whoAmI(
   }
 }
 
+/** What one `--mine` command stores, and how it gets the value. */
+interface MineKind {
+  /** The command, for messages: `auth claude`. */
+  command: string;
+  /** The harness and auth pairs it stores, in order of preference. */
+  targets: readonly Target[];
+  /** Gets the value: runs a sign-in, or asks for it without echo. */
+  obtain(
+    auth: AuthMethod,
+    flags: Flags,
+    deps: AuthDeps,
+    credential: PersonCredential,
+  ): Promise<string>;
+}
+
+/** Asks for a person's credential without echo, checked for its harness and auth. */
+async function askMine(label: string, deps: AuthDeps, credential: PersonCredential) {
+  const value = await deps.prompter.password({
+    message: `Paste the ${label}:`,
+    validate: (text) => checkPersonCredential(credential.harness, credential.auth, text),
+  });
+  return value.trim();
+}
+
+const MINE_KINDS = {
+  claude: {
+    command: "auth claude",
+    targets: [{ harness: "claude-code", auth: "oauth-token" }],
+    async obtain(_auth, flags, deps, credential) {
+      await runSetupToken(flags, deps);
+      return askMine("Claude Code OAuth token", deps, credential);
+    },
+  },
+  codex: {
+    command: "auth codex",
+    targets: [
+      { harness: "codex", auth: "chatgpt-login" },
+      { harness: "codex", auth: "access-token" },
+    ],
+    async obtain(auth, flags, deps, credential) {
+      if (auth === "access-token") return askMine("Codex access token", deps, credential);
+      const authJson = await signInWithCodex(flags, deps);
+      const check = checkPersonCredential(credential.harness, auth, authJson);
+      if (check !== true) throw new AuthError(`${check} Nothing stored.`);
+      return authJson;
+    },
+  },
+  "grok-build": {
+    command: "auth grok-build",
+    targets: [{ harness: "grok-build", auth: "api-key" }],
+    obtain: (_auth, _flags, deps, credential) => askMine("Grok Build API key", deps, credential),
+  },
+  anthropic: {
+    command: "auth api-key --provider anthropic",
+    targets: [
+      { harness: "claude-code", auth: "api-key" },
+      { harness: "agent-sdk", auth: "api-key" },
+    ],
+    obtain: (_auth, _flags, deps, credential) => askMine("Anthropic API key", deps, credential),
+  },
+  openai: {
+    command: "auth api-key --provider openai",
+    targets: [{ harness: "codex", auth: "api-key" }],
+    obtain: (_auth, _flags, deps, credential) => askMine("OpenAI API key", deps, credential),
+  },
+} satisfies Record<string, MineKind>;
+
+/** The deprecated personal Claude provider, for `auth claude --mine` with none in the config. */
+function legacyClaude(config: DeployConfig): ProviderConfig {
+  return {
+    id: LEGACY_PERSONAL_PROVIDER_ID,
+    harness: "claude-code",
+    credentials: "personal",
+    auth: "oauth-token",
+    authMethods: ["oauth-token"],
+    concurrency: config.personalCredentials.concurrency,
+  };
+}
+
 /**
- * `auth claude --mine` (NIC-1230): stores the caller's own Claude token for the PRs they open.
- * GitHub says who they are, from their GitHub token; the token is stored under their numeric
- * GitHub user ID and nobody else's: no option names another person.
+ * The personal provider a `--mine` command stores for, and the auth method: the one `--id`
+ * names, or the only personal provider that takes one of `targets`. With none in the config,
+ * `auth claude --mine` stores for the deprecated personal Claude provider, as before personal
+ * providers, and says nothing uses it yet (`configured: false`).
  */
-async function authClaudeMine(flags: Flags, deps: AuthDeps): Promise<string> {
+function pickPersonalProvider(
+  config: DeployConfig,
+  kind: MineKind,
+  id: string | undefined,
+): { provider: ProviderConfig; auth: AuthMethod; configured: boolean } {
+  const personal = personalProviders(config);
+  const authFor = (provider: ProviderConfig) =>
+    kind.targets.find(
+      (t) => t.harness === provider.harness && provider.authMethods.includes(t.auth),
+    )?.auth;
+  if (id !== undefined) {
+    const named = personal.find((provider) => provider.id === id);
+    if (named === undefined) {
+      const shared = config.providers.some((provider) => provider.id === id);
+      throw new AuthError(
+        shared
+          ? `Provider "${id}" is shared: store its credential without --mine.`
+          : `lgtmoose.config.ts has no personal provider "${id}". Personal providers: ` +
+              `${personal.map((p) => p.id).join(", ") || "none"}.`,
+      );
+    }
+    const auth = authFor(named);
+    if (auth === undefined) {
+      throw new AuthError(
+        `Provider "${id}" takes ${named.harness} with ${named.authMethods.join(" or ")}, which ` +
+          `${kind.command} --mine doesn't store. It stores ${describeTargets(kind.targets)}.`,
+      );
+    }
+    return { provider: named, auth, configured: true };
+  }
+  const matches = personal.filter((provider) => authFor(provider) !== undefined);
+  const [only] = matches;
+  if (only !== undefined && matches.length === 1) {
+    return { provider: only, auth: authFor(only)!, configured: true };
+  }
+  if (matches.length > 1) {
+    throw new AuthError(
+      `Several personal providers take this: ${matches.map((p) => p.id).join(", ")}. ` +
+        "Pick one with --id.",
+    );
+  }
+  if (kind === MINE_KINDS.claude && personal.length === 0) {
+    return { provider: legacyClaude(config), auth: "oauth-token", configured: false };
+  }
+  throw new AuthError(
+    `No personal provider in lgtmoose.config.ts takes ${describeTargets(kind.targets)}. Add one ` +
+      `with credentials: "personal", for example { id: "${kind.targets[0]?.harness}", harness: ` +
+      `"${kind.targets[0]?.harness}", credentials: "personal", auth: "${kind.targets[0]?.auth}" }, ` +
+      `then run ${CLI} deploy.`,
+  );
+}
+
+/** Where a person's credential is kept, for messages. */
+function mineWhere(config: DeployConfig, flags: Flags, userId: number, providerId: string) {
+  const name = personCredentialName(userId, providerId);
+  return flags.secretsDir === undefined
+    ? `${name} (${config.region})`
+    : `the secrets directory as ${name.replaceAll("/", "__")}`;
+}
+
+/**
+ * `auth <harness> --mine` (NIC-1230): stores the caller's own credential for one personal
+ * provider, for the PRs they open. GitHub says who they are, from their GitHub token; it's stored
+ * under their numeric GitHub user ID and nobody else's: no option names another person.
+ */
+async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<string> {
   const config = await loadConfig(deps);
+  // `--access-token` stores that and nothing else, even where a sign-in comes first.
+  const wanted: MineKind =
+    flags.accessToken && kind === MINE_KINDS.codex
+      ? { ...kind, targets: kind.targets.filter((target) => target.auth === "access-token") }
+      : kind;
+  const { provider, auth, configured } = pickPersonalProvider(config, wanted, flags.id);
   const me = await whoAmI(config.allowedOrgs, deps);
   deps.out(`GitHub says you're ${me.login} (user ID ${me.id}).\n`);
-  deps.out(personalTokenWarning(CLI));
+  // Hints name the provider, so they act on this credential alone: always, but for the old
+  // Claude one, which works without (and may not be configured to take `--id`).
+  const named = flags.id !== undefined || provider.id !== LEGACY_PERSONAL_PROVIDER_ID;
+  deps.out(
+    personalTokenWarning(CLI, {
+      harness: provider.harness,
+      auth,
+      ...(named ? { providerId: provider.id } : {}),
+    }),
+  );
+  const plan = isPlanCredential({ harness: provider.harness, auth });
+  const what =
+    provider.harness === "claude-code" && auth === "oauth-token" ? "token" : "credential";
   if (flags.acceptVendorTerms) {
     deps.out("Going on: --accept-vendor-terms was given.\n");
   } else {
     const go = await deps.prompter.confirm({
-      message: "Your plan's terms allow this use. Store your token?",
+      message: plan
+        ? `Your plan's terms allow this use. Store your ${what}?`
+        : `Store your ${what} for ${provider.id}?`,
       default: false,
     });
     if (!go) throw new AuthError("Nothing stored.");
   }
-  await runSetupToken(flags, deps);
-  const token = await deps.prompter.password({
-    message: "Paste the Claude Code OAuth token:",
-    validate: checkPersonToken,
-  });
+  const credential: PersonCredential = {
+    providerId: provider.id,
+    harness: provider.harness,
+    auth,
+  };
+  const value = await kind.obtain(auth, flags, deps, credential);
   const { outcome, runnerCannotRead, tagged, dateTagged, firstStoredAt } = await personStore(
     config,
     flags,
     deps,
-  ).store(me.id, me.login, token);
+  ).store(me.id, me.login, credential, value);
+  const { noun, short } =
+    provider.id === LEGACY_PERSONAL_PROVIDER_ID
+      ? mineNoun(provider.id)
+      : { noun: `${provider.id} ${what}`, short: what };
+  const yours = `your ${short}`;
   if (tagged === false) {
     // Stored all the same: only its tags may be out of date (the login, and when this token was
     // first stored, which then counts from now).
     deps.out(
-      `Warning: your token is stored, but its tags couldn't be updated (the login, ${me.login}, ` +
-        "and when this token was first stored, so its expiry counts from now). Storing the same " +
-        "token again retries, and keeps the date it was first stored.\n",
+      `Warning: ${yours} is stored, but its tags couldn't be updated (the login, ${me.login}, ` +
+        `and when this ${short} was first stored, so its expiry counts from now). Storing the ` +
+        `same ${short} again retries, and keeps the date it was first stored.\n`,
     );
   } else if (dateTagged === false) {
     // The login was tagged; only when it was first stored couldn't be read.
     deps.out(
-      "Warning: your token is stored, but when it was first stored couldn't be read, so its " +
-        "expiry counts from now. Storing the same token again retries, and keeps the date it " +
+      `Warning: ${yours} is stored, but when it was first stored couldn't be read, so its ` +
+        `expiry counts from now. Storing the same ${short} again retries, and keeps the date it ` +
         "was first stored.\n",
     );
   }
   const verb = { created: "Stored", updated: "Replaced", restored: "Restored and replaced" }[
     outcome
   ];
-  const where =
-    flags.secretsDir === undefined
-      ? `${SECRET_NAMES.person(me.id)} (${config.region})`
-      : `the secrets directory as ${SECRET_NAMES.person(me.id).replaceAll("/", "__")}`;
-  const remove = `Remove it with ${CLI} auth remove --mine.\n`;
+  const where = mineWhere(config, flags, me.id, provider.id);
+  const remove = `Remove it with ${CLI} auth remove --mine${named ? ` --id ${provider.id}` : ""}.\n`;
+  const label = `your ${noun}`;
   if (runnerCannotRead !== undefined && runnerCannotRead.length > 0) {
     // Compose: written as this user, mode 0600, so the runner (uid 10001) can't read it yet.
     return (
-      `${verb} your Claude token in ${where}, but the runner (uid ${COMPOSE_RUNNER_UID}) can't read it yet, ` +
+      `${verb} ${label} in ${where}, but the runner (uid ${COMPOSE_RUNNER_UID}) can't read it yet, ` +
       `so reviews don't use it. Give it to the runner:\n` +
       `  sudo chown ${COMPOSE_RUNNER_UID} ${runnerCannotRead.map(shellQuote).join(" ")}\n${remove}`
     );
   }
-  const off = config.personalCredentials.claude
-    ? "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them to the configured providers.\n"
-    : "personalCredentials.claude is off in lgtmoose.config.ts, so nothing uses it until it's turned on and deployed.\n";
+  let off =
+    "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them on to the next credential.\n";
+  if (!configured) {
+    off =
+      "personalCredentials.claude is off and lgtmoose.config.ts has no personal provider, so nothing uses it until one is added and deployed.\n";
+  } else if (provider.id === LEGACY_PERSONAL_PROVIDER_ID) {
+    off =
+      "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them to the configured providers.\n";
+  }
   // The same token stored again keeps when it was first stored, which its expiry counts from.
   const first =
     firstStoredAt === undefined
       ? ""
       : ` (first stored ${firstStoredAt.toISOString().slice(0, 16).replace("T", " ")} UTC)`;
-  return `${verb} your Claude token in ${where}${first}.\n${off}${remove}`;
+  return `${verb} ${label} in ${where}${first}.\n${off}${remove}`;
 }
 
+/** A stored harness tag, by today's name: `cursor-agent` was renamed `grok-build`. */
+function storedHarness(harness: string): string {
+  return harness === "cursor-agent" ? "grok-build" : harness;
+}
+
+/** The personal providers `list --mine` and `remove --mine` look at: the config's, or the old Claude one. */
+function minePersonalIds(config: DeployConfig): string[] {
+  const ids = personalProviders(config).map((provider) => provider.id);
+  return ids.length === 0 ? [LEGACY_PERSONAL_PROVIDER_ID] : ids;
+}
+
+/**
+ * Whether the person still has a credential under the deprecated personal Claude provider
+ * (`lgtmoose/person/<id>`, or its own name) while the config doesn't list it: then `--mine`
+ * lists and removes it too, so it's never left behind.
+ */
+async function strayLegacy(
+  config: DeployConfig,
+  store: PersonCredentialStore,
+  userId: number,
+): Promise<boolean> {
+  if (minePersonalIds(config).includes(LEGACY_PERSONAL_PROVIDER_ID)) return false;
+  return (await store.describe(userId, LEGACY_PERSONAL_PROVIDER_ID)) !== undefined;
+}
+
+/** The command that stores a personal provider's credential, for hints. */
+function mineCommand(provider: Pick<ProviderConfig, "harness" | "authMethods">): string {
+  if (provider.harness === "codex") {
+    return provider.authMethods.includes("api-key") && provider.authMethods.length === 1
+      ? "api-key --provider openai"
+      : "codex";
+  }
+  if (provider.harness === "grok-build") return "grok-build";
+  return provider.authMethods.includes("oauth-token") ? "claude" : "api-key --provider anthropic";
+}
+
+/** `auth list --mine`: which personal providers the caller has stored a credential for. */
+async function authListMine(flags: Flags, deps: AuthDeps): Promise<string> {
+  const config = await loadConfig(deps);
+  const me = await whoAmI(undefined, deps);
+  const store = personStore(config, flags, deps);
+  const providers = personalProviders(config);
+  const list =
+    providers.length === 0 || (await strayLegacy(config, store, me.id))
+      ? [...providers, legacyClaude(config)]
+      : providers;
+  const width = Math.max(...list.map((p) => p.id.length));
+  const lines = [`Your credentials (GitHub user ${me.login}, ${me.id}):`];
+  for (const provider of list) {
+    const info = await store.describe(me.id, provider.id);
+    const head = `  ${provider.id.padEnd(width)}`;
+    if (info === undefined) {
+      // The old Claude provider is stored without `--id`, which a config that doesn't list it
+      // would refuse.
+      const id = providers.includes(provider) ? ` --id ${provider.id}` : "";
+      lines.push(`${head}  nothing stored: ${CLI} auth ${mineCommand(provider)} --mine${id}`);
+      continue;
+    }
+    const when =
+      info.storedAt === undefined ? "" : `, stored ${info.storedAt.toISOString().slice(0, 10)}`;
+    const old =
+      info.legacy === true ? ` (the old name: ${CLI} migrate person-secrets moves it)` : "";
+    lines.push(`${head}  ${provider.harness}/${info.auth ?? "?"}${when}${old}`);
+  }
+  if (providers.length === 0) {
+    lines.push("", "No personal provider is in lgtmoose.config.ts, so nothing uses these.");
+  }
+  return `${lines.join("\n")}\n`;
+}
 /** A path as one shell word: as is when it's plain, else single-quoted. */
 function shellQuote(path: string): string {
   return /^[A-Za-z0-9_./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
 }
 
-/** Removing a token from LGTMoose doesn't revoke it: only Anthropic can. */
-const REVOKE_ADVICE =
-  "If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.";
+/** What a person's credential for `providerId` is called in messages. */
+function mineNoun(providerId: string): { noun: string; short: string } {
+  return providerId === LEGACY_PERSONAL_PROVIDER_ID
+    ? { noun: "Claude token", short: "token" }
+    : { noun: `${providerId} credential`, short: "credential" };
+}
+
+/** Removing a credential from LGTMoose doesn't revoke it: only its vendor can. */
+function revokeAdvice(ids: readonly string[]): string {
+  return ids.every((id) => id === LEGACY_PERSONAL_PROVIDER_ID)
+    ? "If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings."
+    : "If one may have leaked, revoke it with its vendor too (for a Claude token, in your claude.ai settings).";
+}
 
 /**
- * `auth remove --mine` (NIC-1230): removes the caller's own token, and only theirs. It needs
- * only who they are, not a membership: someone who left the org can still take theirs back.
+ * `auth remove --mine` (NIC-1230): removes the caller's own credentials, and only theirs: every
+ * personal provider's, or the one `--id` names. It needs only who they are, not a membership:
+ * someone who left the org can still take theirs back.
  */
 async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
   const config = await loadConfig(deps);
   const me = await whoAmI(undefined, deps);
-  const name = SECRET_NAMES.person(me.id);
+  const store = personStore(config, flags, deps);
+  let ids = flags.id === undefined ? minePersonalIds(config) : [flags.id];
+  if (flags.id === undefined && (await strayLegacy(config, store, me.id))) {
+    ids = [...ids, LEGACY_PERSONAL_PROVIDER_ID];
+  }
+  const names = ids.map((id) => personCredentialName(me.id, id));
+  if (
+    flags.id !== undefined &&
+    flags.id !== LEGACY_PERSONAL_PROVIDER_ID &&
+    !personalProviders(config).some((provider) => provider.id === flags.id) &&
+    (await store.describe(me.id, flags.id)) === undefined
+  ) {
+    // Not one in the config, and nothing stored for it (a provider since taken out still is).
+    throw new AuthError(
+      `lgtmoose.config.ts has no personal provider "${flags.id}", and you have nothing stored ` +
+        `for it. Personal providers: ${minePersonalIds(config).join(", ")}.`,
+    );
+  }
+  const all = ids.length === 1 ? mineNoun(ids[0]!).noun : "credentials";
   if (!flags.yes) {
     const go = await deps.prompter.confirm({
-      message: `Delete your Claude token (${name}, GitHub user ${me.login})?`,
+      message: `Delete your ${all} (${names.join(", ")}, GitHub user ${me.login})?`,
       default: false,
     });
     if (!go) throw new AuthError("Nothing deleted.");
   }
-  const result = await personStore(config, flags, deps).remove(me.id);
-  switch (result.status) {
-    case "missing":
-      throw new AuthError(`You have no Claude token stored (${name}).`);
-    case "already-removed":
-      return (
-        `${name} was already scheduled for deletion, so LGTMoose doesn't use it. If you store a ` +
-        "new token before it's deleted, the secret is kept for it, and the removed token's " +
-        "version stays in it, though LGTMoose never uses it.\n"
-      );
-    default: {
-      if (flags.secretsDir !== undefined) {
-        return `Deleted your Claude token from the secrets directory. ${REVOKE_ADVICE}\n`;
-      }
-      const stopped =
-        "LGTMoose no longer uses your Claude token: reviews of your pull requests use the " +
-        "configured providers from now on.";
-      // The tombstone landed, but the delete didn't.
-      if (result.scheduled === false) {
-        return (
-          `${stopped} ${name} couldn't be scheduled for deletion: run ${CLI} auth remove ` +
-          `--mine again to schedule it. ${REVOKE_ADVICE}\n`
+  const again = `${CLI} auth remove --mine${flags.id === undefined ? "" : ` --id ${flags.id}`}`;
+  const lines: string[] = [];
+  const failed: string[] = [];
+  let removed = false;
+  for (const [i, id] of ids.entries()) {
+    const name = names[i]!;
+    const { noun, short } = mineNoun(id);
+    let result: Awaited<ReturnType<typeof store.remove>>;
+    try {
+      result = await store.remove(me.id, id);
+    } catch (error) {
+      // One --id: as before. Every provider: the others still go, and this one is reported.
+      if (flags.id !== undefined) throw error;
+      failed.push(`${name} wasn't removed: ${errorMessage(error)}`);
+      continue;
+    }
+    switch (result.status) {
+      case "missing":
+        break;
+      case "already-removed":
+        lines.push(
+          `${name} was already scheduled for deletion, so LGTMoose doesn't use it. If you store ` +
+            `a new ${short} before it's deleted, the secret is kept for it, and the removed ` +
+            `${short}'s version stays in it, though LGTMoose never uses it.`,
+        );
+        break;
+      default: {
+        removed = true;
+        if (flags.secretsDir !== undefined) {
+          lines.push(`Deleted your ${noun} from the secrets directory.`);
+          break;
+        }
+        const legacy = id === LEGACY_PERSONAL_PROVIDER_ID;
+        const stopped =
+          `LGTMoose no longer uses your ${noun}: reviews of your pull requests use the ` +
+          `${legacy ? "configured providers" : "next credential"} from now on.`;
+        // The tombstone landed, but the delete didn't.
+        if (result.scheduled === false) {
+          lines.push(
+            `${stopped} ${name} couldn't be scheduled for deletion: run ${again} again to ` +
+              "schedule it.",
+          );
+          break;
+        }
+        const when =
+          result.deletionDate === undefined
+            ? `after ${PERSON_RECOVERY_DAYS} days`
+            : `on ${result.deletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+        lines.push(
+          `${stopped} ${name}, with every version, is deleted ${when}. If you store a new ` +
+            `${short} before then${legacy ? ` (${CLI} auth claude --mine)` : ""}, the secret is kept, and the removed ${short}'s version stays ` +
+            "in it, though LGTMoose never uses it.",
         );
       }
-      const when =
-        result.deletionDate === undefined
-          ? `after ${PERSON_RECOVERY_DAYS} days`
-          : `on ${result.deletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-      return `${stopped} ${name}, with every version, is deleted ${when}. If you store a new token before then (${CLI} auth claude --mine), the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it. ${REVOKE_ADVICE}\n`;
     }
   }
+  const done =
+    lines.length === 0 ? "" : `${lines.join("\n")}${removed ? ` ${revokeAdvice(ids)}` : ""}\n`;
+  if (failed.length > 0) {
+    throw new PartlyFailed(`${failed.join("\n")}\nRun ${again} again to retry.`, done);
+  }
+  if (lines.length === 0) {
+    throw new AuthError(`You have no ${all} stored (${names.join(", ")}).`);
+  }
+  return done;
 }
 
 async function authClaude(flags: Flags, deps: AuthDeps): Promise<string> {
-  if (flags.mine) return authClaudeMine(flags, deps);
+  if (flags.mine) return authMine(MINE_KINDS.claude, flags, deps);
   const config = await loadConfig(deps);
   const provider = pickProvider(
     config,
@@ -671,6 +1007,7 @@ async function authClaude(flags: Flags, deps: AuthDeps): Promise<string> {
 }
 
 async function authCodex(flags: Flags, deps: AuthDeps): Promise<string> {
+  if (flags.mine) return authMine(MINE_KINDS.codex, flags, deps);
   const config = await loadConfig(deps);
   const auth: AuthMethod = flags.accessToken ? "access-token" : "chatgpt-login";
   const provider = pickProvider(config, [{ harness: "codex", auth }], flags.id, "auth codex");
@@ -678,11 +1015,16 @@ async function authCodex(flags: Flags, deps: AuthDeps): Promise<string> {
   if (flags.accessToken) {
     return store(config, provider, await ask(KINDS.codexAccessToken, deps), deps, flags);
   }
+  return store(config, provider, await signInWithCodex(flags, deps), deps, flags);
+}
+
+/** Runs `codex login` in a temporary CODEX_HOME and returns its `auth.json`. */
+async function signInWithCodex(flags: Flags, deps: AuthDeps): Promise<string> {
   deps.out(
     "\nRunning codex login in a temporary CODEX_HOME. It's deleted as soon as codex " +
       "finishes, whatever happens; the sign-in is uploaded from memory.\n\n",
   );
-  const authJson = await codexLogin({
+  return codexLogin({
     run: deps.run,
     trapSignals: deps.trapSignals,
     deviceAuth: flags.deviceAuth,
@@ -692,27 +1034,28 @@ async function authCodex(flags: Flags, deps: AuthDeps): Promise<string> {
       ? new AuthError(`${error.message} Install the Codex CLI (npm install -g @openai/codex).`)
       : error;
   });
-  return store(config, provider, authJson, deps, flags);
 }
 
-async function authCursor(flags: Flags, deps: AuthDeps): Promise<string> {
+async function authGrokBuild(flags: Flags, deps: AuthDeps): Promise<string> {
+  if (flags.mine) return authMine(MINE_KINDS["grok-build"], flags, deps);
   const config = await loadConfig(deps);
   const provider = pickProvider(
     config,
     [
-      { harness: "cursor-agent", auth: "api-key" },
-      { harness: "cursor-agent", auth: "service-account" },
+      { harness: "grok-build", auth: "api-key" },
+      { harness: "grok-build", auth: "service-account" },
     ],
     flags.id,
-    "auth cursor",
+    "auth grok-build",
   );
   await confirmPlanCredential(provider, flags, deps);
-  return store(config, provider, await ask(KINDS.cursorKey, deps), deps, flags);
+  return store(config, provider, await ask(KINDS.grokBuildKey, deps), deps, flags);
 }
 
 async function authApiKey(flags: Flags, deps: AuthDeps): Promise<string> {
   // checkFlags allows only these two.
   const vendor = flags.provider === "openai" ? "openai" : "anthropic";
+  if (flags.mine) return authMine(MINE_KINDS[vendor], flags, deps);
   const config = await loadConfig(deps);
   const targets: Target[] =
     vendor === "anthropic"
@@ -1184,6 +1527,13 @@ async function authList(deps: AuthDeps): Promise<string> {
   const lines = [`Providers in lgtmoose.config.ts (${config.region}):`];
   for (const provider of config.providers) {
     const head = `  ${provider.id.padEnd(width)}  ${provider.harness}/${provider.auth}`;
+    if (provider.credentials === "personal") {
+      lines.push(
+        `${head}  personal: each person stores their own ` +
+          `(${CLI} auth ${mineCommand(provider)} --mine --id ${provider.id})`,
+      );
+      continue;
+    }
     if (!providerNeedsSecret(provider)) {
       lines.push(`${head}  no secret needed: uses the task's IAM role`);
       continue;
@@ -1193,7 +1543,7 @@ async function authList(deps: AuthDeps): Promise<string> {
       lines.push(`${head}  missing: run ${CLI} auth (see --help)`);
     } else if (
       (secret.auth !== undefined && secret.auth !== provider.auth) ||
-      (secret.harness !== undefined && secret.harness !== provider.harness)
+      (secret.harness !== undefined && storedHarness(secret.harness) !== provider.harness)
     ) {
       lines.push(
         `${head}  stored for ${secret.harness ?? "?"}/${secret.auth ?? "?"}, not ` +
@@ -1203,7 +1553,7 @@ async function authList(deps: AuthDeps): Promise<string> {
       lines.push(`${head}  stored${date(secret.lastChanged)}`);
     }
   }
-  const configured = new Set(config.providers.map((p) => SECRET_NAMES.provider(p.id)));
+  const configured = new Set(sharedProviders(config).map((p) => SECRET_NAMES.provider(p.id)));
   const orphans = stored.filter((secret) => !configured.has(secret.name));
   if (orphans.length > 0) {
     lines.push("", "Stored, but no provider in lgtmoose.config.ts uses them:");
@@ -1220,7 +1570,7 @@ async function authRemove(flags: Flags, deps: AuthDeps): Promise<string> {
   const id = flags.positionals[1] ?? "";
   const config = await loadConfig(deps);
   const name = SECRET_NAMES.provider(id);
-  const inUse = config.providers.some((p) => p.id === id && providerNeedsSecret(p));
+  const inUse = sharedProviders(config).some((p) => p.id === id && providerNeedsSecret(p));
   if (inUse) {
     deps.out(
       `Provider "${id}" is still in lgtmoose.config.ts. Its reviews fail until you store a new ` +
@@ -1268,6 +1618,14 @@ export async function runAuth(
     flags = parseFlags(argv);
     if (flags.help) return { exitCode: 0, stdout: AUTH_HELP, stderr: "" };
     if (flags.positionals[0] === undefined) return { exitCode: 1, stdout: "", stderr: AUTH_HELP };
+    if (flags.positionals[0] === "cursor") {
+      // Cursor is now Grok Build; the old method name points at the new one.
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: `auth cursor is now auth grok-build (Cursor is now Grok Build): run ${CLI} auth grok-build.\n`,
+      };
+    }
     checkFlags(flags.positionals[0], flags);
   } catch (error) {
     if (error instanceof UsageError) {
@@ -1290,8 +1648,8 @@ export async function runAuth(
         return ok(await authClaude(flags, deps));
       case "codex":
         return ok(await authCodex(flags, deps));
-      case "cursor":
-        return ok(await authCursor(flags, deps));
+      case "grok-build":
+        return ok(await authGrokBuild(flags, deps));
       case "api-key":
         return ok(await authApiKey(flags, deps));
       case "vertex":
@@ -1299,7 +1657,7 @@ export async function runAuth(
       case "linear":
         return ok(await authLinear(deps));
       case "list":
-        return ok(await authList(deps));
+        return ok(flags.mine ? await authListMine(flags, deps) : await authList(deps));
       default:
         return ok(await authRemove(flags, deps));
     }
@@ -1311,6 +1669,9 @@ export async function runAuth(
     }
     if (error instanceof UsageError) {
       return { exitCode: 1, stdout: "", stderr: `${error.message}\n\n${AUTH_HELP}` };
+    }
+    if (error instanceof PartlyFailed) {
+      return { exitCode: 1, stdout: error.stdout, stderr: `${error.message}\n` };
     }
     const message = errorMessage(error);
     return { exitCode: 1, stdout: "", stderr: `auth ${method} failed: ${message}\n` };

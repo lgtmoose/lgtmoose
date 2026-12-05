@@ -68,10 +68,10 @@ describe("egressAllowlist", () => {
     ]);
   });
 
-  it("allows Cursor's API and agent hosts for a cursor-agent provider", () => {
+  it("allows Grok Build's API and agent hosts for a grok-build provider", () => {
     const config = parseDeployConfig({
       ...base,
-      providers: [{ id: "c", harness: "cursor-agent", auth: "service-account" }],
+      providers: [{ id: "c", harness: "grok-build", auth: "service-account" }],
     });
     expect(egressAllowlist(config)).toEqual(["api2.cursor.sh", "api5.cursor.sh"]);
   });
@@ -82,7 +82,7 @@ describe("egressAllowlist", () => {
       providers: [
         { id: "a", harness: "claude-code", auth: "api-key" },
         { id: "b", harness: "codex", auth: "api-key" },
-        { id: "c", harness: "cursor-agent", auth: "api-key" },
+        { id: "c", harness: "grok-build", auth: "api-key" },
       ],
     });
     expect(egressAllowlist(config).some((host) => host.includes("github"))).toBe(false);

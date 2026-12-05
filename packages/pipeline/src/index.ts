@@ -62,6 +62,7 @@ export {
   MAX_ATTEMPT_POSITION,
   attemptOutcome,
   batchAttemptSchema,
+  firstSharedPosition,
   paidByPerson,
   parseAttempt,
   readAttempts,
@@ -81,15 +82,22 @@ export {
 } from "./workflow.js";
 export {
   HANDOFF_PREFIX,
+  PERSON_REFRESH_PREFIX,
   PERSON_LEASE_PREFIX,
+  PERSON_WAITED_PREFIX,
   handoffContext,
   handoffKey,
+  personRefreshKey,
+  handoffPayload,
+  parseHandoffPayload,
+  type HandoffPayload,
   kmsHandoffBody,
   newHandoffKey,
   openHandoff,
   parseKmsHandoff,
   sealHandoff,
   type HandoffContext,
+  type HandoffTarget,
 } from "./handoff.js";
 export { FileTranscriptStore } from "./transcripts.js";
 export {

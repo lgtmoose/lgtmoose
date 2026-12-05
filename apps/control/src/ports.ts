@@ -570,7 +570,12 @@ export interface ControlDeps {
    * Spend caps (NIC-1079): the ledger and the deploy config's `budgets`. Left out (tests, the
    * CLI), nothing is capped or recorded.
    */
-  spend?: { store: SpendStore; budgets: Budgets };
+  spend?: { store: SpendStore; budgets: Budgets; firstShared?: number };
+  /**
+   * The position a batch's first shared attempt is recorded at (`firstSharedFor`): the ones
+   * below are the author's personal providers. Left out, 1.
+   */
+  firstShared?: number;
   /**
    * Which head a PR's review waits for CI on (`review.wait_for_checks`, NIC-1078), kept with the
    * dispatcher's records so a check finishing on that head asks for a run again. Left out

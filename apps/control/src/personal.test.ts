@@ -1,9 +1,24 @@
-import { DEFAULT_COOLDOWN_MS, budgetsSchema } from "@lgtmoose/config";
+import {
+  DEFAULT_COOLDOWN_MS,
+  EXECUTION_HISTORY_LIMIT,
+  PERSON_EVENT_BUDGET,
+  budgetsSchema,
+  personChainEvents,
+  personalBatchPlan,
+  parseDeployConfig,
+  personWaitEvents,
+} from "@lgtmoose/config";
 import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
 import { settleSpend } from "./post.js";
-import { personForBatch, personalCredentialFor } from "./prepare.js";
+import { recordedFirstShared, settleStaleSpend } from "./spend.js";
+import {
+  capPersonalBatches,
+  notCoolingDown,
+  personForBatch,
+  personalCredentialFor,
+} from "./prepare.js";
 
 const RUN = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 
@@ -135,6 +150,55 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     expect(off.settled[0]!).toBeGreaterThan(r.settled[0]!);
   });
 
+  it("reads every personal provider's attempt before the shared ones, and cools each down by its own key", async () => {
+    const r = run();
+    const at = new Date().toISOString();
+    const objects = new Map<string, string>();
+    const put = (attempt: BatchAttempt) =>
+      objects.set(runKeys(RUN).batchAttempt(0, attempt.position), JSON.stringify(attempt));
+    // Three personal providers: the author stored none for the second, so position 1 is missing.
+    put({
+      position: 0,
+      credential: { kind: "person", userId: 42, providerId: "codex" },
+      outcome: "fell_back",
+      reason: "plan_limit",
+      at,
+    });
+    put({
+      position: 2,
+      credential: { kind: "person", userId: 42, providerId: "claude-personal" },
+      outcome: "fell_back",
+      reason: "rate_limit",
+      at,
+    });
+    put({
+      position: 3,
+      credential: { kind: "provider", providerId: "bedrock" },
+      outcome: "reviewed",
+      reason: "reviewed",
+      at,
+    });
+    const deps = {
+      ...r.deps,
+      firstShared: 3,
+      store: { getText: async (key: string) => objects.get(key) },
+    } as ControlDeps;
+    await settleSpend(
+      deps,
+      RUN,
+      { review: { jobs: [{ index: 0, prompt: "p" }], config: {} }, judgements: [] } as never,
+      "x/y",
+    );
+    expect(r.recorded).toEqual([
+      [
+        expect.objectContaining({
+          attempts: [0, 2, 3].map((position) => expect.objectContaining({ position })),
+        }),
+      ],
+    ]);
+    expect(r.cooled.map((entry) => entry.key)).toEqual(["person:42:codex", "person:42"]);
+  });
+
   it("logs a record that can't be written, and settles the spend anyway", async () => {
     const r = run({ recordFails: true });
     await expect(settleSpend(r.deps, RUN, r.manifest as never, "acme/shop")).resolves.toBe(
@@ -158,8 +222,208 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
   });
 });
 
+describe("a batch reviewed on a personal provider after a wait round", () => {
+  // Round 1: A (position 0) and B (position 1) both limited, so the batch waited. Round 2: A
+  // reviewed it. B's round 1 record is still at position 1.
+  const at = "2026-12-01T10:00:00.000Z";
+  const objects = new Map<string, string>();
+  const put = (attempt: BatchAttempt) =>
+    objects.set(runKeys(RUN).batchAttempt(0, attempt.position), JSON.stringify(attempt));
+  put({
+    position: 0,
+    credential: { kind: "person", userId: 42, providerId: "claude-personal" },
+    outcome: "reviewed",
+    reason: "reviewed",
+    at,
+  });
+  put({
+    position: 1,
+    credential: { kind: "person", userId: 42, providerId: "codex" },
+    outcome: "fell_back",
+    reason: "plan_limit",
+    at,
+  });
+  objects.set(
+    runKeys(RUN).batchOutput(0),
+    JSON.stringify({
+      version: 1,
+      index: 0,
+      findings: [],
+      transcriptKeys: [],
+      usage: { costUsd: 1 },
+    }),
+  );
+  const manifest = { review: { jobs: [{ index: 0, prompt: "p" }], config: {} } };
+
+  it("is A's in the usage rows, the dashboard's last use and the spend, not B's stale limit", async () => {
+    const recorded: unknown[] = [];
+    const cooled: string[] = [];
+    const settled: number[] = [];
+    const deps = {
+      store: { getText: async (key: string) => objects.get(key) },
+      firstShared: 2,
+      runs: {
+        recordBatchCredentials: async (_runId: string, batches: unknown) => {
+          recorded.push(batches);
+        },
+        personCooldowns: {
+          cooledUntil: async () => new Map(),
+          coolDown: async (key: string) => {
+            cooled.push(key);
+          },
+        },
+      },
+      spend: {
+        budgets: budgetsSchema.parse({}),
+        store: {
+          settle: async (_runId: string, costUsd: number) => {
+            settled.push(costUsd);
+            return { reservedUsd: 1, wasSettled: true };
+          },
+        },
+      },
+      log: () => undefined,
+    } as unknown as ControlDeps;
+    await settleSpend(deps, RUN, manifest as never, "acme/shop");
+    // The rows (and so the dashboard's last use) hold A's review alone.
+    expect(recorded).toEqual([
+      [
+        expect.objectContaining({
+          index: 0,
+          attempts: [expect.objectContaining({ position: 0, outcome: "reviewed" })],
+        }),
+      ],
+    ]);
+    // The author's plan paid: none of the deployment's spend, and no cooldown from B's old limit.
+    expect(settled).toEqual([0]);
+    expect(cooled).toEqual([]);
+  });
+
+  it("is paid by the author when a stale run is settled without a post", async () => {
+    const settled: [string, number][] = [];
+    await settleStaleSpend(
+      {
+        store: {
+          unsettled: async () => [
+            { runId: RUN, costUsd: 1, batches: 1, dispatched: [{ index: 0, tier: "standard" }] },
+          ],
+          settle: async (runId: string, costUsd: number) => {
+            settled.push([runId, costUsd]);
+            return undefined;
+          },
+        },
+        budgets: budgetsSchema.parse({}),
+        firstShared: 2,
+      },
+      { getText: async (key) => objects.get(key) },
+      new Date(),
+      () => undefined,
+      0,
+    );
+    expect(settled).toEqual([[RUN, 0]]);
+  });
+});
+
+describe("reading a run's attempts as the run recorded them", () => {
+  // Recorded with three personal providers (shared attempts from position 3): the batch tried
+  // only the first personal one, then the shared provider at 3 reviewed it. The config now has
+  // one personal provider, so it says shared attempts start at 1.
+  const at = "2026-12-01T10:00:00.000Z";
+  const objects = new Map<string, string>();
+  const put = (attempt: BatchAttempt) =>
+    objects.set(runKeys(RUN).batchAttempt(0, attempt.position), JSON.stringify(attempt));
+  put({
+    position: 0,
+    credential: { kind: "person", userId: 42, providerId: "claude-personal" },
+    outcome: "fell_back",
+    reason: "plan_limit",
+    at,
+  });
+  put({
+    position: 3,
+    credential: { kind: "provider", providerId: "bedrock" },
+    outcome: "reviewed",
+    reason: "reviewed",
+    at,
+  });
+  const recordedBy = async (manifest: Record<string, unknown>) => {
+    const recorded: unknown[] = [];
+    const deps = {
+      store: { getText: async (key: string) => objects.get(key) },
+      firstShared: 1,
+      runs: {
+        recordBatchCredentials: async (_runId: string, batches: unknown) => {
+          recorded.push(batches);
+        },
+      },
+      log: () => undefined,
+    } as unknown as ControlDeps;
+    await settleSpend(deps, RUN, manifest as never, "acme/shop");
+    return recorded;
+  };
+  const jobs = { review: { jobs: [{ index: 0, prompt: "p" }], config: {} } };
+
+  it("uses the manifest's firstShared in post, not the config's", async () => {
+    expect(await recordedBy({ ...jobs, firstShared: 3 })).toEqual([
+      [
+        expect.objectContaining({
+          attempts: [
+            expect.objectContaining({ position: 0 }),
+            expect.objectContaining({ position: 3, outcome: "reviewed" }),
+          ],
+        }),
+      ],
+    ]);
+    // A manifest from before has none: the config's, which stops at the gap.
+    expect(await recordedBy(jobs)).toEqual([
+      [expect.objectContaining({ attempts: [expect.objectContaining({ position: 0 })] })],
+    ]);
+  });
+
+  it("uses it when a stale run is settled too", async () => {
+    const withManifest = new Map(objects);
+    withManifest.set(runKeys(RUN).prepared, JSON.stringify({ ...jobs, firstShared: 3 }));
+    expect(await recordedFirstShared({ getText: async (k) => withManifest.get(k) }, RUN)).toBe(3);
+    expect(
+      await recordedFirstShared({ getText: async (k) => objects.get(k) }, RUN),
+    ).toBeUndefined();
+    // Settled by what the shared provider cost, not left at the estimate as a person's batch.
+    withManifest.set(
+      runKeys(RUN).batchOutput(0),
+      JSON.stringify({
+        version: 1,
+        index: 0,
+        findings: [],
+        transcriptKeys: [],
+        usage: { costUsd: 2 },
+      }),
+    );
+    const settled: number[] = [];
+    await settleStaleSpend(
+      {
+        store: {
+          unsettled: async () => [
+            { runId: RUN, costUsd: 1, batches: 1, dispatched: [{ index: 0, tier: "standard" }] },
+          ],
+          settle: async (_runId: string, costUsd: number) => {
+            settled.push(costUsd);
+            return undefined;
+          },
+        },
+        budgets: budgetsSchema.parse({}),
+        firstShared: 1,
+      },
+      { getText: async (key) => withManifest.get(key) },
+      new Date(),
+      () => undefined,
+      0,
+    );
+    expect(settled).toEqual([2]);
+  });
+});
+
 describe("personForBatch (NIC-1230)", () => {
-  const person = { userId: 42 };
+  const person = { userId: 42, providers: ["claude-personal"], waitWhenLimited: false };
 
   it("runs the author's own PR work on their token: review, recheck and ticket checks", () => {
     for (const kind of ["review", "recheck", "ticket"] as const) {
@@ -181,15 +445,141 @@ describe("personForBatch (NIC-1230)", () => {
   });
 });
 
+describe("capPersonalBatches", () => {
+  const waits = (providers: string[], extra: Record<string, unknown> = {}) => ({
+    userId: 42,
+    providers,
+    waitWhenLimited: true,
+    ...extra,
+  });
+  /** The most events the batches can spend on personal credentials, as capped. */
+  const worstCase = (batches: { person?: { providers: string[]; waitWhenLimited: boolean } }[]) =>
+    batches.reduce((sum, { person }) => {
+      if (person === undefined) return sum;
+      const providers = person.providers.length;
+      return (
+        sum + (person.waitWhenLimited ? personWaitEvents(providers) : personChainEvents(providers))
+      );
+    }, 0);
+
+  it("keeps the worst case within the budget, under the history limit, for any run", () => {
+    for (const providers of [1, 2, 3, 5]) {
+      const person = waits(Array.from({ length: providers }, (_, i) => `p${i}`));
+      for (const count of [1, 4, 8, 20, 60, 200, 1000]) {
+        const batches = Array.from({ length: count }, (_, index) => ({ index, person }));
+        const out = capPersonalBatches(batches);
+        expect(worstCase(out.batches)).toBeLessThanOrEqual(PERSON_EVENT_BUDGET);
+        const plan = personalBatchPlan(providers, count);
+        expect(out.batches.filter((b) => b.person !== undefined)).toHaveLength(plan.personal);
+        expect(out.notPersonal).toBe(count - plan.personal);
+      }
+    }
+    // What's left is for prepare, the shared providers, verify and post.
+    expect(EXECUTION_HISTORY_LIMIT - PERSON_EVENT_BUDGET).toBeGreaterThanOrEqual(10_000);
+  });
+
+  it("gives every batch a personal chain first, and lets as many wait as what's left allows", () => {
+    const person = waits(["claude-personal"]);
+    // A small run: every batch waits.
+    const small = capPersonalBatches(Array.from({ length: 4 }, (_, index) => ({ index, person })));
+    expect(small.batches.every((b) => b.person?.waitWhenLimited === true)).toBe(true);
+    // A big one: every batch keeps its chain, the first few wait, the others don't.
+    const { waiting } = personalBatchPlan(1, 40);
+    expect(waiting).toBeGreaterThan(0);
+    const big = capPersonalBatches(Array.from({ length: 40 }, (_, index) => ({ index, person })));
+    expect(big.notPersonal).toBe(0);
+    expect(big.notWaiting).toBe(40 - waiting);
+    expect(big.batches.slice(0, waiting).every((b) => b.person?.waitWhenLimited)).toBe(true);
+    // Only the wait changes.
+    expect(big.batches[waiting]!.person).toEqual({ ...person, waitWhenLimited: false });
+    // Past what the budget holds, the rest use the shared providers alone.
+    const { personal } = personalBatchPlan(1, 1000);
+    const huge = capPersonalBatches(
+      Array.from({ length: personal + 2 }, (_, index) => ({ index, person })),
+    );
+    expect(huge.notPersonal).toBe(2);
+    expect(huge.batches.at(-1)).toEqual({ index: personal + 1 });
+  });
+
+  it("keeps stayWhenLimited on a batch that no longer waits", () => {
+    const person = waits(["claude-personal"], { stayWhenLimited: true });
+    const batches = Array.from({ length: 40 }, (_, index) => ({ index, person }));
+    const last = capPersonalBatches(batches).batches.at(-1)!;
+    expect(last.person).toEqual({ ...person, waitWhenLimited: false });
+  });
+
+  it("leaves a run that fits, or has no person, alone", () => {
+    const moving = { userId: 42, providers: ["claude-personal"], waitWhenLimited: false };
+    const batches = [
+      ...Array.from({ length: 20 }, (_, index) => ({ index, person: moving })),
+      { index: 20 },
+    ];
+    expect(capPersonalBatches(batches)).toEqual({ batches, notWaiting: 0, notPersonal: 0 });
+    const none = [{ index: 0 }, { index: 1 }];
+    expect(capPersonalBatches(none)).toEqual({ batches: none, notWaiting: 0, notPersonal: 0 });
+  });
+});
+
 describe("personalCredentialFor (NIC-1230)", () => {
   const author = { authorId: 583231, authorType: "human" as const, fromFork: false };
 
+  const config = (input: Record<string, unknown>) =>
+    parseDeployConfig({
+      region: "eu-west-2",
+      allowedOrgs: ["acme"],
+      providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+      ...input,
+    });
+  const legacy = config({ personalCredentials: { claude: true } });
+
   it("names a person's PR from the base repository, by numeric user ID", () => {
-    expect(personalCredentialFor(author, true)).toEqual({ userId: 583231 });
+    // The deprecated personal Claude token: its provider, then the shared providers.
+    expect(personalCredentialFor(author, legacy)).toEqual({
+      userId: 583231,
+      providers: ["claude-personal"],
+      waitWhenLimited: false,
+      moveOnWhenLimited: true,
+    });
   });
 
-  it("names nobody when personal tokens are off", () => {
-    expect(personalCredentialFor(author, false)).toBeUndefined();
+  it("lists every personal provider, in the order a batch tries them", () => {
+    const personal = config({
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+      roles: { reviewer: "claude" },
+      access: { whenLimited: "next-personal" },
+    });
+    expect(personalCredentialFor(author, personal)).toEqual({
+      userId: 583231,
+      providers: ["claude", "codex"],
+      waitWhenLimited: true,
+    });
+  });
+
+  it("lists every personal provider with whenLimited wait, and says to wait on a limited one", () => {
+    const waiting = config({
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        { id: "claude", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+      access: { whenLimited: "wait" },
+    });
+    // Every one: the broker skips those the author didn't store, so the first they did runs.
+    expect(personalCredentialFor(author, waiting)).toEqual({
+      userId: 583231,
+      providers: ["codex", "claude"],
+      waitWhenLimited: true,
+      stayWhenLimited: true,
+    });
+  });
+
+  it("names nobody with no personal provider", () => {
+    expect(personalCredentialFor(author, undefined)).toBeUndefined();
+    expect(personalCredentialFor(author, config({}))).toBeUndefined();
   });
 
   it("names nobody for a bot, a fork, or anything GitHub didn't say", () => {
@@ -202,7 +592,68 @@ describe("personalCredentialFor (NIC-1230)", () => {
       { ...author, authorId: 0 },
       { ...author, authorId: 1.5 },
     ]) {
-      expect(personalCredentialFor(pr, true)).toBeUndefined();
+      expect(personalCredentialFor(pr, legacy)).toBeUndefined();
     }
+  });
+});
+
+describe("prepare with the author's credentials cooling down (NIC-1230)", () => {
+  const later = new Date(Date.now() + 60_000);
+  const deps = (cooledKeys: string[]) => {
+    const logs: string[] = [];
+    return {
+      logs,
+      deps: {
+        runs: {
+          personCooldowns: {
+            cooledUntil: async (keys: readonly string[]) =>
+              new Map(keys.filter((k) => cooledKeys.includes(k)).map((k) => [k, later])),
+            coolDown: async () => undefined,
+          },
+        },
+        log: (message: string) => logs.push(message),
+      } as unknown as Pick<ControlDeps, "runs" | "log">,
+    };
+  };
+  const person = { userId: 42, providers: ["codex", "claude"], waitWhenLimited: true };
+
+  it("leaves none out when batches wait: a short cooldown may end within the wait", async () => {
+    const d = deps(["person:42:codex"]);
+    expect(await notCoolingDown(d.deps, RUN, person)).toEqual(person);
+    expect(d.logs).toEqual(["personal credentials cooling down: the broker answers for them"]);
+  });
+
+  it("keeps the person, cooled providers and all, when every one is cooling down and batches wait", async () => {
+    const d = deps(["person:42:codex", "person:42:claude"]);
+    expect(await notCoolingDown(d.deps, RUN, person)).toEqual(person);
+    expect(d.logs).toEqual(["personal credentials cooling down: the broker answers for them"]);
+  });
+
+  it("keeps the person when the cooldowns can't be read", async () => {
+    const d = deps([]);
+    const failing = {
+      ...d.deps,
+      runs: {
+        personCooldowns: {
+          cooledUntil: async () => {
+            throw new Error("down");
+          },
+        },
+      },
+    } as unknown as Pick<ControlDeps, "runs" | "log">;
+    expect(await notCoolingDown(failing, RUN, person)).toEqual(person);
+  });
+
+  it("leaves none out with whenLimited wait, so the batch waits on the first the author has", async () => {
+    const d = deps(["person:42:codex"]);
+    const staying = { ...person, stayWhenLimited: true as const };
+    expect(await notCoolingDown(d.deps, RUN, staying)).toEqual(staying);
+  });
+
+  it("leaves none out with whenLimited shared, so a cooling first one sends the batch to the chain", async () => {
+    // Filtered, the next run would start on the author's next personal provider.
+    const d = deps(["person:42:codex"]);
+    const toShared = { ...person, waitWhenLimited: false, moveOnWhenLimited: true as const };
+    expect(await notCoolingDown(d.deps, RUN, toShared)).toEqual(toShared);
   });
 });

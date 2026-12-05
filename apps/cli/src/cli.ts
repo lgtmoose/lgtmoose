@@ -4,6 +4,7 @@ import type { DeployDeps } from "./deploy/deploy.js";
 import type { FeedbackDeps } from "./feedback/feedback.js";
 import type { FindingsDeps } from "./findings/findings.js";
 import type { LearningsDeps } from "./learnings/learnings.js";
+import type { MigrateDeps } from "./migrate/migrate.js";
 import type { ReviewEnvironmentFactory } from "./review/review.js";
 import type { SetupDeps } from "./setup/setup.js";
 
@@ -12,7 +13,7 @@ export const VERSION = "0.0.0";
 /** Every command, with the one-line summary help shows. */
 export const COMMANDS = {
   setup: "Create the GitHub App and write lgtmoose.config.ts",
-  auth: "Store a model provider's credential: claude, codex, cursor, bedrock, api-key, linear, list, remove",
+  auth: "Store a model provider's credential: claude, codex, grok-build, bedrock, api-key, linear, list, remove",
   deploy: "Deploy every CDK stack and point the App's webhook at it",
   destroy: "Remove the stacks; keeps the database snapshot and bucket unless --purge",
   review: "Review one PR on this machine and print the result: review owner/repo#123 --dry-run",
@@ -20,6 +21,7 @@ export const COMMANDS = {
   findings: "A PR's open findings for an agent, and answers: owner/repo#123, ack <id> fixed",
   runs: "A PR's review runs and what each decided: owner/repo#123",
   learnings: "Learn from a repository's review history: bootstrap --repo owner/name",
+  migrate: "Move people's Claude tokens to the personal provider's name: person-secrets",
 } as const;
 
 export type Command = keyof typeof COMMANDS;
@@ -53,6 +55,8 @@ export interface RunOptions {
   findingsDeps?: () => Promise<FindingsDeps>;
   /** Builds learnings' I/O: the deploy config, CloudFormation and S3 by default. */
   learningsDeps?: () => Promise<LearningsDeps>;
+  /** Builds migrate's I/O: the deploy config and Secrets Manager by default. */
+  migrateDeps?: () => Promise<MigrateDeps>;
 }
 
 export async function run(argv: readonly string[], options: RunOptions = {}): Promise<RunResult> {
@@ -115,6 +119,13 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       options.learningsDeps ??
       (async () => (await import("./learnings/deps.js")).defaultLearningsDeps());
     return runLearnings(argv.slice(1), getDeps);
+  }
+
+  if (argv[0] === "migrate") {
+    const { runMigrate } = await import("./migrate/migrate.js");
+    const getDeps =
+      options.migrateDeps ?? (async () => (await import("./migrate/deps.js")).defaultMigrateDeps());
+    return runMigrate(argv.slice(1), getDeps);
   }
 
   const { values, positionals } = parseArgs({

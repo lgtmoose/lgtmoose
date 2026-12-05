@@ -1,14 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import {
-  FEEDBACK_REPORT_KEY,
-  SECRET_NAMES,
-  fetchStatus,
-  personalClaude,
-  personalModelFor,
-  planModelChecks,
-} from "@lgtmoose/config";
+import { FEEDBACK_REPORT_KEY, SECRET_NAMES, fetchStatus, planModelChecks } from "@lgtmoose/config";
 import {
   ensureDashboardRole,
   ensureGatewayRole,
@@ -30,7 +23,7 @@ import { controlDepsFor } from "../aws.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleConversationStore, githubConversation } from "../conversation-aws.js";
 import { conversationBatch } from "../conversation-lambda.js";
-import { checkCredentials, sealWithFreshKey } from "../credentials.js";
+import { checkCredentials, personalProvidersOf, sealWithFreshKey } from "../credentials.js";
 import { reportModel, reportProblem } from "../credentials-aws.js";
 import { healthCheck } from "../model-health.js";
 import { drizzleChecksWaits, drizzleDispatchStore } from "../dispatch-aws.js";
@@ -43,6 +36,7 @@ import { log } from "../log.js";
 import { metricsLine, reconcile } from "../reconcile.js";
 import { drizzleReconcileStore, githubReconcile } from "../reconcile-aws.js";
 import { settleStaleSpend } from "../spend.js";
+import { firstSharedFor } from "../env.js";
 import { drizzleReplyStore } from "../replies-aws.js";
 import { ticketSourceFor } from "../tickets.js";
 import { Docker, socketTransport } from "./docker.js";
@@ -157,6 +151,7 @@ async function main(): Promise<void> {
     repeatThreshold: config.learnings.repeatThreshold,
     budgets: config.budgets,
     commandAliases: config.commandAliases,
+    firstShared: firstSharedFor(config),
   });
 
   const docker = new Docker(
@@ -178,7 +173,7 @@ async function main(): Promise<void> {
   // its token form (NIC-1231): `<secrets dir>/person` unless set.
   const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
   const secrets = fileCredentialSecrets(secretsDir, { personDir });
-  const personal = personalClaude(config);
+  const personal = personalProvidersOf(config);
   const runBatch = dockerBatchRunner({
     docker,
     store,
@@ -196,13 +191,7 @@ async function main(): Promise<void> {
     // PR authors' own tokens (NIC-1230), from the secrets directory, as on AWS.
     ...(personal === undefined
       ? {}
-      : {
-          personal: {
-            model: personalModelFor(personal, "standard"),
-            fastModel: personalModelFor(personal, "fast"),
-            leaseWaitMs: 5 * 60_000,
-          },
-        }),
+      : { personal: { providers: settings.personalProviders, leaseWaitMs: 5 * 60_000 } }),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     log,
     broker: {
@@ -210,9 +199,9 @@ async function main(): Promise<void> {
         ? {}
         : {
             personal: {
-              limit: personal.limit,
-              problem: (userId: number, reason: string) =>
-                log("personal credential problem", { audit: true, userId, reason }),
+              providers: personal,
+              problem: (userId: number, providerId: string, reason: string) =>
+                log("personal credential problem", { audit: true, userId, providerId, reason }),
               // No KMS here: a fresh AES key per lease, which the runner gives the container.
               seal: sealWithFreshKey,
             },
@@ -244,7 +233,7 @@ async function main(): Promise<void> {
         batchTimeoutMs: 20 * 60_000,
         maxReplyJudgements: config.maxReplyJudgements,
         maxExplanations: config.maxExplanations,
-        personalClaude: config.personalCredentials.claude,
+        chain: config,
       },
       maxConcurrency: config.maxConcurrency,
       runnerAlive: async (id) => (await runners.live(staleMs)).has(id),
@@ -364,7 +353,7 @@ async function main(): Promise<void> {
     }
     // Spend caps (NIC-1079): settle runs post never reached, from their batches' outputs.
     await settleStaleSpend(
-      { store: postgresSpend(db), budgets: config.budgets },
+      { store: postgresSpend(db), budgets: config.budgets, firstShared: firstSharedFor(config) },
       store,
       new Date(),
       log,

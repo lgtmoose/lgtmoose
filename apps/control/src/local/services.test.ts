@@ -115,6 +115,34 @@ describe("the runner's settings", () => {
     expect(settings.tickets).toEqual({ provider: "none" });
   });
 
+  it("runs a config with only personal providers: no shared chain, the reviewer's model from a personal one", () => {
+    // The config refuses this until the access gate ships (`PERSONAL_ONLY_ALLOWED`); the runner
+    // already handles one.
+    const parsed = parseDeployConfig({
+      ...base,
+      providers: [
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        {
+          id: "claude",
+          harness: "claude-code",
+          credentials: "personal",
+          auth: "oauth-token",
+          models: { standard: "sonnet" },
+        },
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+      ],
+      roles: { reviewer: "claude" },
+    });
+    const settings = localSettings({
+      ...parsed,
+      providers: parsed.providers.filter((p) => p.credentials === "personal"),
+    });
+    expect(settings.providers).toEqual([]);
+    expect(settings.verifierProviders).toEqual([]);
+    expect(settings.personalProviders.map((provider) => provider.id)).toEqual(["claude", "codex"]);
+    expect(settings.reviewerModel).toBe("sonnet");
+  });
+
   it("checks the proxy's allowlist against the config", () => {
     const config = parseDeployConfig(base);
     const want = egressAllowlist(config);

@@ -11,6 +11,7 @@ import {
   releaseLease,
   releasePersonLease,
   skipPerson,
+  personWaitCheck,
   type BrokerDeps,
   type HeldLease,
   type PersonLeaseResult,
@@ -21,7 +22,7 @@ import {
   handoffKmsKeyFromEnv,
   kmsSeal,
   logLine,
-  personalLimitFromEnv,
+  personalProvidersFromEnv,
   reportPersonProblem,
   reportProblem,
   secretsManagerCredentials,
@@ -40,7 +41,7 @@ function deps(): BrokerDeps {
   if (!Number.isSafeInteger(ttl) || ttl <= 0) {
     throw new Error("LGTMOOSE_LEASE_TTL_SECONDS must be a whole number of seconds.");
   }
-  const personalLimit = personalLimitFromEnv(process.env);
+  const personalProviders = personalProvidersFromEnv(process.env);
   return {
     store: s3ArtifactStore(s3, bucket),
     secrets: secretsManagerCredentials(secrets),
@@ -52,11 +53,11 @@ function deps(): BrokerDeps {
     random: Math.random,
     audit: (event, fields) => logLine(event, { audit: true, ...fields }),
     problem: reportProblem,
-    ...(personalLimit === undefined
+    ...(personalProviders === undefined
       ? {}
       : {
           personal: {
-            limit: personalLimit,
+            providers: personalProviders,
             problem: reportPersonProblem,
             // KMS, so nothing that opens the handoff travels with the task (NIC-1230).
             seal: kmsSeal(kms, handoffKmsKeyFromEnv(process.env)),
@@ -70,12 +71,17 @@ function deps(): BrokerDeps {
  * `acquire` before it (a lease, or `Lgtmoose.CredentialBusy` to wait), `release` after it,
  * whether it worked or not. For a PR author's own token (NIC-1230): `acquire-person` (a lease,
  * its token sealed with KMS into the batch's handoff, or `none`), `release-person` (whether to fall back to the provider chain)
- * and `skip-person` (no slot came free). See credentials.ts.
+ * `skip-person` (no slot came free) and `wait-check` (whether a batch waits for another round).
+ * See credentials.ts.
  */
 export async function handler(
   event: unknown,
 ): Promise<
-  HeldLease | PersonLeaseResult | { released: true } | { fallback: boolean; reason: string }
+  | HeldLease
+  | PersonLeaseResult
+  | { released: true }
+  | { fallback: boolean; reason: string }
+  | { wait: boolean }
 > {
   const parsed = brokerEventSchema.parse(event);
   const broker = deps();
@@ -87,13 +93,14 @@ export async function handler(
     case "skip-person":
       await skipPerson(broker, parsed);
       return { released: true };
+    case "wait-check":
+      return personWaitCheck(broker, parsed);
     case "release-person": {
       // A failed attempt left nothing to judge. A missing output is NoSuchKey (the broker may
       // list the bucket), and reads as no output, which falls back; any other error is real.
-      const output =
-        parsed.failed === true
-          ? undefined
-          : (await broker.store.getTagged(runKeys(parsed.runId).batchOutput(parsed.index)))?.text;
+      // Read by the release, so a read that fails is a failed release (its lease handed over).
+      const output = async () =>
+        (await broker.store.getTagged(runKeys(parsed.runId).batchOutput(parsed.index)))?.text;
       return releasePersonLease(broker, parsed, output);
     }
     case "release": {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /** What the fake `agent` does on one invocation. */
-export interface FakeCursorResponse {
+export interface FakeGrokBuildResponse {
   /** Written to stdout as is. */
   stdout?: string;
   stderr?: string;
@@ -15,7 +15,7 @@ export interface FakeCursorResponse {
   touch?: string;
 }
 
-export interface FakeCursorCall {
+export interface FakeGrokBuildCall {
   argv: string[];
   env: Record<string, string>;
   cwd: string;
@@ -31,14 +31,14 @@ export interface FakeCursorCall {
  * A stand-in `agent` binary: a Node script that records how it was called and replies with
  * canned output. Invocation n gets `responses[n]`, or the last one once they run out.
  */
-export class FakeCursor {
+export class FakeGrokBuild {
   private constructor(
     readonly dir: string,
     readonly binaryPath: string,
   ) {}
 
-  static async create(responses: readonly FakeCursorResponse[]): Promise<FakeCursor> {
-    const dir = await mkdtemp(join(tmpdir(), "lgtmoose-fake-cursor-"));
+  static async create(responses: readonly FakeGrokBuildResponse[]): Promise<FakeGrokBuild> {
+    const dir = await mkdtemp(join(tmpdir(), "lgtmoose-fake-grok-build-"));
     const binaryPath = join(dir, "agent");
     const script = `#!${process.execPath}
 const fs = require("node:fs");
@@ -80,16 +80,16 @@ if (r.hang) {
 `;
     await writeFile(binaryPath, script);
     await chmod(binaryPath, 0o755);
-    return new FakeCursor(dir, binaryPath);
+    return new FakeGrokBuild(dir, binaryPath);
   }
 
-  async calls(): Promise<FakeCursorCall[]> {
+  async calls(): Promise<FakeGrokBuildCall[]> {
     const file = join(this.dir, "calls.jsonl");
     if (!existsSync(file)) return [];
     return (await readFile(file, "utf8"))
       .split("\n")
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as FakeCursorCall);
+      .map((line) => JSON.parse(line) as FakeGrokBuildCall);
   }
 
   async destroy(): Promise<void> {
@@ -98,7 +98,7 @@ if (r.hang) {
 }
 
 /** The JSON a successful `agent -p --output-format json` run prints. */
-export function cursorResult(answer: string, sessionId = "chat-1"): string {
+export function grokBuildResult(answer: string, sessionId = "chat-1"): string {
   return `${JSON.stringify({
     type: "result",
     subtype: "success",
