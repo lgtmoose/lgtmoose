@@ -86,7 +86,16 @@ export async function runMigrate(
     } else {
       where = { secretsDir };
     }
-    return { exitCode: 0, stdout: report(await deps.migrate(where)), stderr: "" };
+    const result = await deps.migrate(where);
+    // Someone not moved (skipped) needs a look: exit 1. A superseded old token isn't skipped.
+    return {
+      exitCode: result.skipped.length > 0 ? 1 : 0,
+      stdout: report(result),
+      stderr:
+        result.skipped.length > 0
+          ? `${result.skipped.length} not moved: see above, then run ${CLI} migrate person-secrets again.\n`
+          : "",
+    };
   } catch (error) {
     return {
       exitCode: 1,

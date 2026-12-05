@@ -26,7 +26,9 @@ describe("migrate person-secrets", () => {
   it("moves the secrets in the config's region, and says per person what it did", async () => {
     const d = deps();
     const result = await runMigrate(["person-secrets"], async () => d);
-    expect(result.exitCode).toBe(0);
+    // Someone was skipped: the report, and exit 1.
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("1 not moved");
     expect(d.migrate).toHaveBeenCalledWith({ region: "eu-west-2" });
     expect(result.stdout).toContain("Moved 1: 42.");
     expect(result.stdout).toContain("old token removed): 7.");
@@ -36,6 +38,15 @@ describe("migrate person-secrets", () => {
       "Moved user 42, with a warning: copied, but its deletion isn't scheduled.",
     );
     expect(result.stdout).not.toContain("Skipped user 42");
+  });
+
+  it("exits 0 when nobody was skipped, a superseded old token included", async () => {
+    const d = deps();
+    d.migrate.mockResolvedValueOnce({ migrated: [42], superseded: [7], skipped: [], warnings: [] });
+    const result = await runMigrate(["person-secrets"], async () => d);
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("Moved 1: 42.");
   });
 
   it("moves compose files with --secrets-dir, and refuses anything else", async () => {
