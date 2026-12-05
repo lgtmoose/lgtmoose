@@ -68,6 +68,7 @@ import {
 } from "./checks-gate.js";
 import { z } from "zod";
 import { readOutcome } from "./outcomes.js";
+import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord } from "./ports.js";
 import type { PendingReply } from "./replies.js";
 import {
@@ -239,6 +240,12 @@ export interface RunManifest {
   version: typeof MANIFEST_VERSION;
   installationId: number;
   review: PreparedReview;
+  /**
+   * Where this run's batches recorded their first shared attempt (`firstSharedFor` of its
+   * config), so post and settlement read its attempts as they were written, whatever the config
+   * says later. Left out by manifests from before: the current config's.
+   */
+  firstShared?: number;
   /** Why the run was asked for, when it was (`WorkflowJob.requested`). */
   requested?: WorkflowJob["requested"];
   /** The replies the reply judge reads in this run (their batches follow the review's). */
@@ -1864,6 +1871,7 @@ export async function prepare(
       version: MANIFEST_VERSION,
       installationId: job.installationId,
       review: prepared,
+      firstShared: deps.firstShared ?? firstSharedFor(settings.chain),
       ...(job.requested === undefined ? {} : { requested: job.requested }),
       ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0

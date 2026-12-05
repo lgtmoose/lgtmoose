@@ -1,4 +1,4 @@
-import { SECRET_NAMES } from "@lgtmoose/config";
+import { DEFAULT_COOLDOWN_MS, SECRET_NAMES } from "@lgtmoose/config";
 import {
   handoffKey,
   personRefreshKey,
@@ -14,6 +14,7 @@ import {
   METHOD_CHANGE_GRACE_MS,
   acquirePersonLease,
   followsAttempt,
+  personCooldownObject,
   personLeaseKey,
   releasePersonLease,
   sealWithFreshKey,
@@ -209,6 +210,37 @@ describe("a person's credential per personal provider", () => {
     expect(settled.problems).toMatchObject([{ userId: USER, providerId: "codex" }]);
   });
 
+  it("judges the grace again from a fresh description before flagging a mismatch", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    // A ChatGPT sign-in stored long ago; a store of an API key starts after it's described, so
+    // the value read is the new key under the old method's tag.
+    const secrets = {
+      [name]: {
+        value: "sk-new-key",
+        auth: "chatgpt-login",
+        changedAt: new Date(2_000_000 - 10 * METHOD_CHANGE_GRACE_MS),
+      },
+    };
+    const s = setup(secrets);
+    const describe = s.deps.secrets.describe.bind(s.deps.secrets);
+    let described = 0;
+    s.deps.secrets = {
+      ...s.deps.secrets,
+      describe: async (secretId) => {
+        const state = await describe(secretId);
+        if (++described === 1)
+          secrets[name] = { ...secrets[name]!, changedAt: new Date(2_000_000 - 1_000) };
+        return state;
+      },
+    };
+    expect(await acquire(s.deps, "codex")).toMatchObject({
+      none: "not a chatgpt-login credential, but changed just now",
+      stored: true,
+    });
+    expect(described).toBe(2);
+    expect(s.problems).toEqual([]);
+  });
+
   it("refuses an auth method the provider doesn't take, and flags it for that provider", async () => {
     const s = setup({
       [SECRET_NAMES.personProvider(USER, "grok")]: { value: "x", auth: "service-account" },
@@ -325,6 +357,10 @@ describe("a person's credential per personal provider", () => {
       },
     };
     await expect(releasePersonLease(s.deps, event, REVIEWED)).rejects.toThrow("no answer");
+    // Flagged for this person at once, in case it's lost.
+    expect(s.problems).toEqual([
+      { userId: USER, providerId: "codex", reason: expect.stringContaining("sign in again") },
+    ]);
     expect(s.objects.has(left)).toBe(true);
     expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(true);
     s.deps.secrets = real;
@@ -332,6 +368,82 @@ describe("a person's credential per personal provider", () => {
     expect(s.written).toEqual([{ secretId: name, value: AUTH_JSON("SECRET-B") }]);
     expect(s.objects.has(left)).toBe(false);
     expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(false);
+  });
+
+  it("cools a limited credential down before a refresh store throws, and audits the outcome", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const audits: { event: string; fields: Record<string, unknown> }[] = [];
+    s.deps.audit = (event, fields) => audits.push({ event, fields: fields ?? {} });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    s.objects.set(personRefreshKey(RUN, 0, "codex"), { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    s.deps.secrets = {
+      ...s.deps.secrets,
+      write: async () => {
+        throw Object.assign(new Error("no answer"), { name: "TimeoutError" });
+      },
+    };
+    const limited = JSON.stringify({
+      version: 1,
+      index: 0,
+      error: "plan_limit: usage limit reached",
+      transcriptKeys: [],
+    });
+    await expect(
+      releasePersonLease(
+        s.deps,
+        {
+          action: "release-person",
+          userId: USER,
+          providerId: "codex",
+          runId: RUN,
+          index: 0,
+          lease: { slot: lease.slot, holder: lease.holder },
+        },
+        limited,
+      ),
+    ).rejects.toThrow("no answer");
+    // The run's later batches skip it while the release step retries.
+    expect(JSON.parse(s.objects.get(personCooldownObject(USER, "codex"))!.text)).toEqual({
+      until: 2_000_000 + DEFAULT_COOLDOWN_MS.plan_limit,
+      reason: "plan_limit",
+    });
+    expect(audits).toContainEqual({
+      event: "refreshed credential not stored",
+      fields: expect.objectContaining({ outcome: "fell_back", reason: "plan_limit" }),
+    });
+  });
+
+  it("tells a person whose sign-in has no account ID to sign in again with their own command", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const secrets = { [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } };
+    const s = setup(secrets);
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    // The stored sign-in, as read at release, has no account ID.
+    secrets[name]!.value = JSON.stringify({ tokens: { access_token: "a", refresh_token: "r" } });
+    s.objects.set(personRefreshKey(RUN, 0, "codex"), { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    await releasePersonLease(
+      s.deps,
+      {
+        action: "release-person",
+        userId: USER,
+        providerId: "codex",
+        runId: RUN,
+        index: 0,
+        lease: { slot: lease.slot, holder: lease.holder },
+      },
+      REVIEWED,
+    );
+    expect(s.written).toEqual([]);
+    expect(s.problems).toEqual([
+      {
+        userId: USER,
+        providerId: "codex",
+        reason: expect.stringContaining("run lgtmoose auth codex --mine --id codex again"),
+      },
+    ]);
   });
 
   it("judges a fallback by what follows the attempt", () => {

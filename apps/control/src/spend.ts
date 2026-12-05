@@ -509,6 +509,26 @@ export const SETTLE_BATCH = 50;
  * spent. Until then a reservation counts at its estimate. Runs from the reconciler; a failure
  * is logged, never thrown, and the rest wait for the next run. Returns how many it settled.
  */
+/**
+ * Where a run's batches recorded their first shared attempt, from its manifest (`firstShared`):
+ * undefined for a manifest from before, or one that can't be read, and the config's is used.
+ */
+export async function recordedFirstShared(
+  artifacts: Pick<ArtifactStore, "getText">,
+  runId: string,
+): Promise<number | undefined> {
+  try {
+    const text = await artifacts.getText(runKeys(runId).prepared);
+    if (text === undefined) return undefined;
+    const value = (JSON.parse(text) as { firstShared?: unknown }).firstShared;
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 1
+      ? value
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function settleStaleSpend(
   spend: {
     store: Pick<SpendStore, "unsettled" | "settle">;
@@ -529,12 +549,13 @@ export async function settleStaleSpend(
         const perBatch = run.batches > 0 ? run.costUsd / run.batches : 0;
         // Batches a PR author's own plan paid for (NIC-1230) aren't the deployment's spend.
         const ours: DispatchedBatch[] = [];
+        const firstShared = (await recordedFirstShared(artifacts, run.runId)) ?? spend.firstShared;
         for (const batch of run.dispatched) {
           const attempts = await readAttempts(
             (key) => artifacts.getText(key),
             run.runId,
             batch.index,
-            spend.firstShared,
+            firstShared,
           );
           if (!paidByPerson(attempts)) ours.push(batch);
         }

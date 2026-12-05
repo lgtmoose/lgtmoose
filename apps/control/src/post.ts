@@ -1100,7 +1100,8 @@ async function attemptedBatches(
         (key) => deps.store.getText(key),
         runId,
         index,
-        deps.firstShared,
+        // As the run recorded them; an older manifest has none, so the current config's.
+        manifest.firstShared ?? deps.firstShared,
       );
       if (attempts.length === 0) continue;
       const usage = await batchUsage(deps.store, runId, batch, deps.spend?.budgets);

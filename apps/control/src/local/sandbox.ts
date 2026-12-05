@@ -21,6 +21,7 @@ import {
   releaseLease,
   releasePersonLease,
   skipPerson,
+  personWaitCheck,
   type BrokerDeps,
   type CredentialSecrets,
   type HeldLease,
@@ -521,9 +522,11 @@ export { PERSON_LIMITED_ROUNDS, PERSON_LIMITED_WAIT_MS };
  * another reason (a crash, no usable output, an auth refusal), or when every lease step that
  * ran failed and nothing else waits on the author. With `onePass` (past prepare's wait cap,
  * `capPersonalBatches`), it doesn't wait: one pass, then the same ends. With `exhausted` (past
- * prepare's cap on personal chains), a batch that waits ends waiting on its author at once. With `moveOnWhenLimited`
- * (`whenLimited: "shared"`), a limit or any other fallback from a credential goes to the shared
- * providers at once.
+ * prepare's cap on personal chains), a batch that waits ends waiting on its author at once. With
+ * `moveOnWhenLimited` (`whenLimited: "shared"`), a limit or any other fallback from a credential
+ * goes to the shared providers at once. A run waits about one wait period at most: once a batch
+ * has spent its rounds, the run's later batches don't wait (`personWaitCheck`), and end the same
+ * way.
  */
 async function personalChain(
   deps: DockerBatchDeps,
@@ -592,8 +595,12 @@ async function personalChain(
       }
       if (result === "unusable" && stay) return end(false);
       if (result === "unusable" || result === "none") waits = true;
-      // The lease step failed: on to the next, as on AWS (`LeaseFailed`).
-      if (result === "lease failed") leaseFailed = true;
+      // The lease step failed: on to the next, as on AWS (`LeaseFailed`). Under "wait", which
+      // uses only the first the author has, the round ends there.
+      if (result === "lease failed") {
+        leaseFailed = true;
+        if (stay) return end(!waits);
+      }
       // `whenLimited: "shared"`: a limit or refusal goes to the shared providers at once, as on
       // AWS (`movingOn`).
       if (
@@ -612,7 +619,19 @@ async function personalChain(
     // every lease step that ran failed and nothing else waits on the author, the batch failed.
     if (!strict || !ran || fellBack) return end(fellBack || (leaseFailed && !ran && !waits));
     // Past the wait cap: one pass, then it ends waiting on its author, as on AWS.
-    if (round === rounds - 1 || batch.person.onePass === true) break;
+    if (batch.person.onePass === true) break;
+    // No wait after the last round, or once the run waited them out: it ends waiting on its
+    // author, as on AWS.
+    const check = await personWaitCheck(broker, {
+      action: "wait-check",
+      userId: batch.person.userId,
+      providers: [...names],
+      runId: batch.runId,
+      index: batch.index,
+      round,
+      rounds,
+    }).catch(() => ({ wait: round < rounds - 1 }));
+    if (!check.wait) break;
     if (!(await broker.executionRunning(batch.executionArn))) return "done";
     deps.log("every personal credential is limited; waiting for a slot", {
       runId: batch.runId,

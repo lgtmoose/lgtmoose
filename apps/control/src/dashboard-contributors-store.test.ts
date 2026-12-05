@@ -1,4 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
+import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
@@ -228,6 +229,34 @@ describe("the contributor store (NIC-1231)", () => {
       coolingDownReason: undefined,
     });
     expect((await store.personUse([202], NOW, [])).size).toBe(0);
+  });
+});
+
+describe("the providers a person's credentials were used on", () => {
+  it("lists each once, the old `person` rows as the personal Claude one, never another person's", async () => {
+    const [run] = await pull("acme/api", "lou", 951, [{ status: "succeeded", at: at(3) }]);
+    if (run === undefined) throw new Error("no run");
+    const row = (providerId: string, personId: number | null) => ({
+      runId: run,
+      providerId,
+      role: "reviewer",
+      personId,
+      createdAt: at(2),
+      details: { outcome: "fell_back", batchIndex: 0 },
+    });
+    await db
+      .insert(providerUsage)
+      .values([
+        row("old-codex", 951),
+        row("old-codex", 951),
+        row("person", 951),
+        row("grok", 202),
+        row("bedrock", null),
+      ]);
+    expect(await store.personProviders!(951)).toEqual(
+      [LEGACY_PERSONAL_PROVIDER_ID, "old-codex"].sort(),
+    );
+    expect(await store.personProviders!(1234)).toEqual([]);
   });
 });
 

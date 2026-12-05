@@ -1314,6 +1314,78 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
     expect(calls).toContain(`remove:${BOB}:codex`);
   });
 
+  it("lists the viewer's credentials for providers the config no longer has, and removes them", async () => {
+    const { store, calls } = perProvider();
+    await store.store(
+      BOB,
+      "bob",
+      { providerId: "old-grok", harness: "grok-build", auth: "api-key" },
+      "xai-SECRET-abcdefghijklmnop",
+    );
+    const { deps, contributors } = setup({ credentials: store });
+    // Bob's credentials were used on these; "gone" no longer holds one.
+    const asked: number[] = [];
+    deps.contributors = {
+      ...deps.contributors!,
+      providers: PROVIDERS,
+      store: {
+        ...contributors,
+        personProviders: async (userId) => {
+          asked.push(userId);
+          return ["codex", "gone", "old-grok"];
+        },
+      },
+    };
+    const body = await rows(deps, "member");
+    // Only the viewer's own, and only the ones the config doesn't name.
+    expect(asked).toEqual([BOB]);
+    expect(body.orphaned).toEqual([
+      {
+        providerId: "old-grok",
+        auth: "api-key",
+        storedAt: NOW.toISOString(),
+        removeCommand: "pnpm lgtmoose auth remove --mine --id old-grok",
+      },
+    ]);
+    const post = (path: string) =>
+      handleDashboardRequest(deps, request("member", "POST", path, { body: "{}" }));
+    // Nothing stored under it, or not a provider id at all: unknown.
+    expect((await post("/api/me/credentials/gone/remove")).status).toBe(404);
+    expect((await post("/api/me/credentials/9bad/remove")).status).toBe(404);
+    // Never stored for a provider the config doesn't have.
+    const stored = await handleDashboardRequest(
+      deps,
+      request("member", "POST", "/api/me/credentials/old-grok", {
+        body: JSON.stringify({ token: "xai-x", confirm: true, auth: "api-key" }),
+      }),
+    );
+    expect(stored.status).toBe(404);
+    const removed = await post("/api/me/credentials/old-grok/remove");
+    expect(removed.status).toBe(200);
+    expect(calls).toContain(`remove:${BOB}:old-grok`);
+    expect((await rows(deps, "member")).orphaned).toEqual([]);
+  });
+
+  it("still loads the page when the orphaned credentials can't be listed", async () => {
+    const { store } = perProvider();
+    const { deps, contributors, logs } = setup({ credentials: store });
+    deps.contributors = {
+      ...deps.contributors!,
+      providers: PROVIDERS,
+      store: {
+        ...contributors,
+        personProviders: async () => {
+          throw Object.assign(new Error("gone"), { name: "ConnectionError" });
+        },
+      },
+    };
+    expect((await rows(deps, "member")).orphaned).toEqual([]);
+    expect(logs).toContainEqual({
+      message: "dashboard orphaned credentials not listed",
+      fields: { userId: BOB, error: "ConnectionError" },
+    });
+  });
+
   it("refuses a ChatGPT sign-in, a method the provider doesn't take, an unknown provider and a wrong key", async () => {
     const { deps, calls } = withProviders();
     const post = (path: string, body: Record<string, unknown>) =>

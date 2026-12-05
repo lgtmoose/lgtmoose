@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { personLeaseKey, sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
 import {
+  PERSON_LIMITED_ROUNDS,
   PERSON_LIMITED_WAIT_MS,
   dockerBatchRunner,
   LOCAL_BATCH_ORIGIN,
@@ -368,7 +369,9 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         store.objects.delete(key);
       },
     });
-    for (const index of [0, 1, 2]) await store.putText(keys.batchInput(index), '{"input":true}');
+    for (let index = 0; index < 8; index += 1) {
+      await store.putText(keys.batchInput(index), '{"input":true}');
+    }
     // A verifier batch (NIC-1239).
     await store.putText(keys.batchInput(3), JSON.stringify({ role: "verifier" }));
     await store.putText(keys.checkout, "tarball");
@@ -904,6 +907,30 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(undescribed.fake.created).toEqual([]);
     expect(await undescribed.store.getText(keys.batchWaitedOnAuthor(0))).toBeDefined();
 
+    // Both stored, the first's lease can't be taken (the broker threw): nothing was used, but
+    // "wait" uses only the first, so the round ends there: failed, never the second nor the
+    // shared providers.
+    const leaseThrew = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      { second: true, person, leaseFails: ["claude-personal"] },
+    );
+    await leaseThrew.run();
+    expect(leaseThrew.fake.created).toEqual([]);
+    expect(leaseThrew.logs).toContain("batch failed on the author's credentials");
+    // Without "wait", the next personal provider.
+    const nextAfterThrow = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      {
+        second: true,
+        person: { providers: person.providers, waitWhenLimited: true },
+        leaseFails: ["claude-personal"],
+      },
+    );
+    await nextAfterThrow.run();
+    expect(nextAfterThrow.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toEqual(["opus"]);
+
     // next-personal: the second is tried after the first's limit.
     const next = await personSetup(true, limitedFirst, {
       second: true,
@@ -911,6 +938,38 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     });
     await next.run();
     expect(next.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toContain("opus");
+  });
+
+  it("waits about one wait period for a whole run, not once per batch, one batch at a time", async () => {
+    const slept: number[] = [];
+    const t = await personSetup(
+      true,
+      (_files, env) => ({
+        [name(keys.batchOutput(0))]:
+          env.LGTMOOSE_HARNESS === "claude-code"
+            ? output({ error: "plan_limit: usage limit reached" })
+            : output({ findings: [] }),
+      }),
+      {
+        person: { providers: ["claude-personal"], waitWhenLimited: true },
+        slept,
+        rounds: PERSON_LIMITED_ROUNDS,
+      },
+    );
+    // Eight waiting batches, one at a time (a map concurrency of 1).
+    for (let index = 0; index < 8; index += 1) await t.run(index);
+    const waited =
+      slept.filter((ms) => ms === PERSON_LIMITED_WAIT_MS).length * PERSON_LIMITED_WAIT_MS;
+    // The first batch spends its rounds (about 65 minutes); the others don't wait again.
+    expect(waited).toBe((PERSON_LIMITED_ROUNDS - 1) * PERSON_LIMITED_WAIT_MS);
+    expect(waited).toBeLessThanOrEqual(70 * 60_000);
+    // Each batch still tried the person's credential, then ended waiting on the author, never on
+    // the shared provider.
+    expect(t.fake.created.filter((c) => c.spec.env.LGTMOOSE_HARNESS === "codex")).toHaveLength(0);
+    for (let index = 0; index < 8; index += 1) {
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(index))).toBeDefined();
+    }
+    expect(t.audit.some((line) => line.startsWith("personal credentials waited out"))).toBe(true);
   });
 
   it("tries a release that throws again, while the lease is held, before falling back", async () => {

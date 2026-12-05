@@ -15,6 +15,7 @@ import {
 } from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
+import { ARTIFACT_RETENTION_DAYS } from "./data-stack.js";
 import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
 import { appWithoutBundling } from "./test-utils.js";
 
@@ -313,12 +314,15 @@ describe("personal Claude tokens on", () => {
       [["Lgtmoose.SandboxFailed"], "FellBack-Person-claude-personal"],
       [["States.ALL"], "LeaseFailed-Person-claude-personal"],
     ]);
-    // The lease step failed for good: noted, then on.
+    // The lease step failed for good: noted, then on (the only one: the wait choice).
     expect(items["LeaseFailed-Person-claude-personal"]).toMatchObject({
       Result: { failed: true },
       ResultPath: "$.personLeaseFailed",
-      Next: "PersonalWait?",
+      Next: "LeaseFailed-Person-claude-personal?",
     });
+    expect(follow(items, "LeaseFailed-Person-claude-personal", { item: { person: {} } })).toBe(
+      "PersonalWait?",
+    );
     expect(items["FellBack-Person-claude-personal"]).toMatchObject({
       Result: { fellBack: true },
       ResultPath: "$.personOther",
@@ -352,12 +356,17 @@ describe("personal Claude tokens on", () => {
               { Rules?: { Prefix?: string; ExpirationInDays?: number }[] } | undefined
           )?.Rules ?? [],
       );
-    // Handoffs and refreshed sign-ins both expire after a day, whoever forgot to delete them.
-    for (const prefix of [HANDOFF_PREFIX, PERSON_REFRESH_PREFIX]) {
-      expect(rules).toContainEqual(
-        expect.objectContaining({ Prefix: prefix, ExpirationInDays: 1 }),
-      );
-    }
+    // A handoff nobody deleted goes after a day. A refreshed sign-in is kept as long as a run's
+    // objects, so the next lease can still store one the release couldn't.
+    expect(rules).toContainEqual(
+      expect.objectContaining({ Prefix: HANDOFF_PREFIX, ExpirationInDays: 1 }),
+    );
+    expect(rules).toContainEqual(
+      expect.objectContaining({
+        Prefix: PERSON_REFRESH_PREFIX,
+        ExpirationInDays: ARTIFACT_RETENTION_DAYS,
+      }),
+    );
   });
 
   it("lets the presigner sign only a GET and a DELETE for handoffs, and denies them to the control task", () => {
@@ -669,7 +678,6 @@ describe("personal providers (NIC-1230)", () => {
             { Variable: "$.personLimited.limited", BooleanEquals: true },
             // Not when one fell back for another reason: it won't do better after a wait.
             { Variable: "$.personOther.fellBack", BooleanEquals: false },
-            { Variable: "$.personRound.n", NumericLessThan: PERSON_LIMITED_ROUNDS - 1 },
             // Not past prepare's wait cap (`onePass`): that batch tries once.
             {
               Not: {
@@ -680,7 +688,7 @@ describe("personal providers (NIC-1230)", () => {
               },
             },
           ],
-          Next: "PersonalWait",
+          Next: "PersonalWaitCheck",
         },
         // One of theirs was used and failed for another reason: failed, never the shared ones.
         {
@@ -704,6 +712,36 @@ describe("personal providers (NIC-1230)", () => {
       // Only a batch that doesn't wait (`whenLimited: "shared"`, the deprecated config) goes on.
       Default: "Attempt",
     });
+    // The broker says whether to wait: not after the last round, nor once the run waited the
+    // credentials out (`personWaitCheck`). A check that fails falls back on the rounds alone.
+    expect(items.PersonalWaitCheck).toMatchObject({
+      Type: "Task",
+      Parameters: {
+        action: "wait-check",
+        "userId.$": "$.item.person.userId",
+        "providers.$": "$.item.person.providers",
+        "runId.$": "$.runId",
+        "index.$": "$.index",
+        "round.$": "$.personRound.n",
+        rounds: PERSON_LIMITED_ROUNDS,
+      },
+      ResultPath: "$.personWaitCheck",
+      Next: "PersonalWaitCheck?",
+      Catch: [expect.objectContaining({ Next: "PersonalWaitCheckFailed?" })],
+    });
+    expect(nextOf(items["PersonalWaitCheck?"], { personWaitCheck: { wait: true } })).toBe(
+      "PersonalWait",
+    );
+    // No wait (the rounds spent, or the run waited them out): waiting on the author, never
+    // the shared chain.
+    expect(nextOf(items["PersonalWaitCheck?"], { personWaitCheck: { wait: false } })).toBe(
+      "PersonalExhausted",
+    );
+    const checkFailed = items["PersonalWaitCheckFailed?"];
+    expect(nextOf(checkFailed, { personRound: { n: 0 } })).toBe("PersonalWait");
+    expect(nextOf(checkFailed, { personRound: { n: PERSON_LIMITED_ROUNDS - 1 } })).toBe(
+      "PersonalExhausted",
+    );
     const round = (fellBack: boolean, waitWhenLimited = true, n = 0) => ({
       item: { person: { waitWhenLimited } },
       personLimited: { limited: true },
@@ -712,7 +750,7 @@ describe("personal providers (NIC-1230)", () => {
       personLeaseFailed: { failed: false },
       personRound: { n },
     });
-    expect(nextOf(items["PersonalWait?"], round(false))).toBe("PersonalWait");
+    expect(nextOf(items["PersonalWait?"], round(false))).toBe("PersonalWaitCheck");
     // One limited, another fell back for another reason: no wait. Failed, not waiting on the
     // author, and never the shared chain.
     expect(nextOf(items["PersonalWait?"], round(true))).toBe("PersonalFailed");
@@ -721,9 +759,9 @@ describe("personal providers (NIC-1230)", () => {
     const capped = round(false);
     capped.item.person = { waitWhenLimited: true, onePass: true } as typeof capped.item.person;
     expect(nextOf(items["PersonalWait?"], capped)).toBe("PersonalExhausted");
-    // The rounds spent with only limits: waiting on the author.
+    // The last round with only limits: the check, which records the wait spent and doesn't wait.
     expect(nextOf(items["PersonalWait?"], round(false, true, PERSON_LIMITED_ROUNDS - 1))).toBe(
-      "PersonalExhausted",
+      "PersonalWaitCheck",
     );
     // A batch that doesn't wait (`whenLimited: "shared"`): the shared chain.
     expect(nextOf(items["PersonalWait?"], round(true, false))).toBe("Attempt");
@@ -737,7 +775,7 @@ describe("personal providers (NIC-1230)", () => {
     });
     expect(nextOf(items["PersonalWait?"], leaseFailed(false, false))).toBe("PersonalFailed");
     // One lease step failed and another was limited: the wait, as for a limit.
-    expect(nextOf(items["PersonalWait?"], leaseFailed(true, false))).toBe("PersonalWait");
+    expect(nextOf(items["PersonalWait?"], leaseFailed(true, false))).toBe("PersonalWaitCheck");
     // One failed and another isn't stored or usable now: waiting on the author.
     expect(nextOf(items["PersonalWait?"], leaseFailed(false, true))).toBe("PersonalExhausted");
     // Past prepare's cap on personal chains (`exhausted`), a batch that waits on its author ends
@@ -796,7 +834,7 @@ describe("personal providers (NIC-1230)", () => {
     // Out of the author's credentials: skipped, no output, never the shared chain.
     expect(items["PersonalWaitVerify?"]).toMatchObject({
       Choices: [
-        { Next: "PersonalWaitVerify" },
+        { Next: "PersonalWaitCheckVerify" },
         { Next: "PersonalFailedVerify" },
         { Next: "PersonalFailedVerify" },
         { Next: "PersonalExhaustedVerify" },
@@ -808,6 +846,17 @@ describe("personal providers (NIC-1230)", () => {
       End: true,
       Parameters: { action: "waited-on-author", "runId.$": "$.runId", "index.$": "$.index" },
     });
+    // The run-wide wait check, as the review batches have: no wait ends waiting on the author.
+    expect(items.PersonalWaitCheckVerify).toMatchObject({
+      Parameters: { action: "wait-check" },
+      Next: "PersonalWaitCheckVerify?",
+    });
+    expect(
+      nextOf(items["PersonalWaitCheckVerify?"], { personWaitCheck: { wait: false } }),
+    ).toBe("PersonalExhaustedVerify");
+    expect(nextOf(items["PersonalWaitCheckVerify?"], { personWaitCheck: { wait: true } })).toBe(
+      "PersonalWaitVerify",
+    );
   });
 
   it("ends a batch that waits on its author with no output, recorded, not on the shared providers", () => {
@@ -943,13 +992,18 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
       }),
     ).toBe("Listed-Person-claude");
     // A sandbox that failed after the handover is a fallback from it; a lease step that failed
-    // used nothing, so the next provider, as under docker compose.
+    // used nothing, so the next provider, as under docker compose, but under "wait", which uses
+    // only the first the author has, the round ends there.
     expect(items["Attempt-Person-codex"]?.Catch?.map((c) => [c.ErrorEquals, c.Next])).toEqual([
       [["Lgtmoose.CredentialBusy"], "Busy-Person-codex"],
       [["Lgtmoose.SandboxFailed"], "FellBack-Person-codex"],
       [["States.ALL"], "LeaseFailed-Person-codex"],
     ]);
-    expect(follow(items, "LeaseFailed-Person-codex", staying)).toBe("Listed-Person-claude");
+    // Under "wait" the round ends there (failed, never the shared chain); else the next.
+    expect(follow(items, "LeaseFailed-Person-codex", staying)).toBe("PersonalWait?");
+    expect(follow(items, "LeaseFailed-Person-codex", { item: { person: {} } })).toBe(
+      "Listed-Person-claude",
+    );
     expect(follow(items, "FellBack-Person-codex", staying)).toBe("PersonalWait?");
   });
 
@@ -1046,6 +1100,8 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
       "PersonalRound",
       "PersonalRoundOther",
       "PersonalWait?",
+      "PersonalWaitCheck",
+      "PersonalWaitCheck?",
       "PersonalWait",
       "PersonalWaited",
     ];
@@ -1225,7 +1281,7 @@ describe("a personal-only deployment whose verifier waits on the author (NIC-123
     });
     expect(items["PersonalWaitVerify?"]).toMatchObject({
       Choices: [
-        { Next: "PersonalWaitVerify" },
+        { Next: "PersonalWaitCheckVerify" },
         { Next: "PersonalFailedVerify" },
         { Next: "PersonalFailedVerify" },
         { Next: "PersonalExhaustedVerify" },

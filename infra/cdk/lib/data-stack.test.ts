@@ -217,11 +217,11 @@ describe("DataStack", () => {
               ExpirationInDays: 1,
               Status: "Enabled",
             }),
-            // And their refreshed sign-ins.
+            // Their refreshed sign-ins are kept as long as a run's objects, for the next lease.
             Match.objectLike({
               Id: "CredentialRefreshes",
               Prefix: "credentials/refresh/",
-              ExpirationInDays: 1,
+              ExpirationInDays: ARTIFACT_RETENTION_DAYS,
               Status: "Enabled",
             }),
           ],

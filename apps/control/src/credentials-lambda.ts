@@ -11,6 +11,7 @@ import {
   releaseLease,
   releasePersonLease,
   skipPerson,
+  personWaitCheck,
   type BrokerDeps,
   type HeldLease,
   type PersonLeaseResult,
@@ -70,12 +71,17 @@ function deps(): BrokerDeps {
  * `acquire` before it (a lease, or `Lgtmoose.CredentialBusy` to wait), `release` after it,
  * whether it worked or not. For a PR author's own token (NIC-1230): `acquire-person` (a lease,
  * its token sealed with KMS into the batch's handoff, or `none`), `release-person` (whether to fall back to the provider chain)
- * and `skip-person` (no slot came free). See credentials.ts.
+ * `skip-person` (no slot came free) and `wait-check` (whether a batch waits for another round).
+ * See credentials.ts.
  */
 export async function handler(
   event: unknown,
 ): Promise<
-  HeldLease | PersonLeaseResult | { released: true } | { fallback: boolean; reason: string }
+  | HeldLease
+  | PersonLeaseResult
+  | { released: true }
+  | { fallback: boolean; reason: string }
+  | { wait: boolean }
 > {
   const parsed = brokerEventSchema.parse(event);
   const broker = deps();
@@ -87,6 +93,8 @@ export async function handler(
     case "skip-person":
       await skipPerson(broker, parsed);
       return { released: true };
+    case "wait-check":
+      return personWaitCheck(broker, parsed);
     case "release-person": {
       // A failed attempt left nothing to judge. A missing output is NoSuchKey (the broker may
       // list the bucket), and reads as no output, which falls back; any other error is real.

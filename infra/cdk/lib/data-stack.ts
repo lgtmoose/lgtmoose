@@ -207,8 +207,14 @@ export class DataStack extends Stack {
         // A PR author's sealed token (NIC-1230) is deleted when its task reads it and when its
         // lease ends; this is the backstop for one nobody deleted (S3's shortest expiry).
         { id: "CredentialHandoffs", prefix: HANDOFF_PREFIX, expiration: Duration.days(1) },
-        // A person's refreshed sign-in, likewise: the broker reads and deletes it at release.
-        { id: "CredentialRefreshes", prefix: PERSON_REFRESH_PREFIX, expiration: Duration.days(1) },
+        // A person's refreshed sign-in is kept as long as a run's own objects (the shared
+        // providers' refreshes included): one the broker couldn't store at release waits for
+        // the next lease on that slot, maybe days later. Only the broker may read it.
+        {
+          id: "CredentialRefreshes",
+          prefix: PERSON_REFRESH_PREFIX,
+          expiration: Duration.days(ARTIFACT_RETENTION_DAYS),
+        },
       ],
       removalPolicy: purge ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN,
       // CloudFormation can't delete a bucket with objects in it.

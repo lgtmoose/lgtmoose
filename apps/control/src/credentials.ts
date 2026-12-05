@@ -328,7 +328,32 @@ export const skipPersonEventSchema = personRefSchema
   })
   .strict();
 
+/**
+ * Before a batch waits for a person's limited credentials (`whenLimited` waits): whether it
+ * should. A run waits about one wait period at most, however its batches are scheduled: the first
+ * batch to spend every round records that it waited them out (`personWaitedOutKey`, for each of
+ * its providers), and later batches of the run that find every credential limited again take
+ * their post-wait path at once, as if they had waited too.
+ */
+export const waitCheckEventSchema = z
+  .object({
+    action: z.literal("wait-check"),
+    userId: personRefSchema.shape.userId,
+    providers: z
+      .array(z.string().regex(/^[a-z][a-z0-9-]{0,31}$/))
+      .min(1)
+      .max(32),
+    runId: batchRefSchema.shape.runId,
+    index: z.number().int().min(0),
+    /** The round that just ended, from 0, of `rounds`. */
+    round: z.number().int().nonnegative(),
+    rounds: z.number().int().positive(),
+  })
+  .strict();
+export type WaitCheckEvent = z.infer<typeof waitCheckEventSchema>;
+
 export const brokerEventSchema = z.discriminatedUnion("action", [
+  waitCheckEventSchema,
   acquireEventSchema,
   releaseEventSchema,
   acquirePersonEventSchema,
@@ -686,8 +711,13 @@ async function storeRefresh(
   if (stored === undefined) {
     await drop();
     deps.audit("refreshed credential not stored: the stored sign-in has no account ID", fields);
+    // A person signs in again with their own command, for this provider.
+    const command =
+      userId === undefined
+        ? "lgtmoose auth codex"
+        : `lgtmoose auth codex --mine --id ${providerId}`;
     flag(
-      "the stored ChatGPT sign-in has no account ID, so refreshed tokens can't be stored; run lgtmoose auth codex again",
+      `the stored ChatGPT sign-in has no account ID, so refreshed tokens can't be stored; run ${command} again`,
     );
     return undefined;
   }
@@ -789,6 +819,11 @@ function personPrefix(userId: number, providerId: string): string {
   return providerId === LEGACY_PERSONAL_PROVIDER_ID
     ? `${PERSON_LEASE_PREFIX}${userId}/`
     : `${PERSON_LEASE_PREFIX}${userId}/${providerId}/`;
+}
+
+/** Where a run records that its batches waited out a person's credential for a provider. */
+export function personWaitedOutKey(userId: number, providerId: string, runId: string): string {
+  return `${personPrefix(userId, providerId)}waited-${assertRunId(runId)}.json`;
 }
 
 export function personLeaseKey(
@@ -1103,8 +1138,20 @@ export async function acquirePersonLease(
   if (checkPersonCredential(provider.harness, auth as AuthMethod, value) !== true) {
     // A store changes the method's tag, then the value: caught between the two, the value is
     // the old method's. Skipped for this batch, and not flagged, while the change is that recent.
-    const changed = state.changedAt ?? state.currentSince;
-    if (changed !== undefined && deps.now() - changed.getTime() < METHOD_CHANGE_GRACE_MS) {
+    const recent = (described: typeof state) => {
+      const changed = described.changedAt ?? described.currentSince;
+      return changed !== undefined && deps.now() - changed.getTime() < METHOD_CHANGE_GRACE_MS;
+    };
+    if (recent(state)) return giveBack(`not a ${auth} credential, but changed just now`);
+    // Described before the slot was taken: a store may have changed it since. Judged again by a
+    // fresh description before it's flagged.
+    let fresh: typeof state | undefined;
+    try {
+      fresh = (await describePersonSecret(deps, userId, providerId)).state;
+    } catch {
+      fresh = undefined;
+    }
+    if (fresh !== undefined && recent(fresh)) {
       return giveBack(`not a ${auth} credential, but changed just now`);
     }
     personal.problem(
@@ -1212,41 +1259,6 @@ export async function releasePersonLease(
   if (providerId === LEGACY_PERSONAL_PROVIDER_ID) {
     await blind.delete(legacyHandoffKey(runId, index));
   }
-  let stored: string | undefined;
-  if (ours && held?.auth === "chatgpt-login") {
-    try {
-      const { secretId } = await describePersonSecret(deps, userId, providerId);
-      stored = await storeRefresh(
-        deps,
-        providerId,
-        { secretId },
-        held,
-        (reason) => personal.problem(userId, providerId, reason),
-        userId,
-      );
-    } catch (error) {
-      // Thrown, as `releaseLease` does: the release step's retries store it while the batch
-      // still holds its lease. Once they're spent, the lease expires and whoever takes the slot
-      // over stores it (`refreshOnTakeOver`).
-      deps.audit("refreshed credential not stored", {
-        userId,
-        providerId,
-        runId,
-        index,
-        error: error instanceof Error ? error.name : "error",
-      });
-      throw error;
-    }
-  } else if (!ours) {
-    await dropRefresh(
-      deps,
-      runId,
-      index,
-      providerId,
-      "the batch no longer holds its lease",
-      userId,
-    );
-  }
   const versionId = ours ? held.versionId : undefined;
   // Judged first as if something followed, for its reason; then by what does.
   const judged =
@@ -1261,7 +1273,8 @@ export async function releasePersonLease(
     personal.problem(userId, providerId, "a review run on their credential was refused for auth");
   }
   // A limit or a refusal: the credential sits out now, so the run's later batches skip it.
-  // Whatever follows: the credential is limited for the run's later batches all the same.
+  // Whatever follows: the credential is limited for the run's later batches all the same. Before
+  // the refresh is stored, so a store that throws still leaves it cooling down.
   const coolMs =
     judged.fallback && isCooldownReason(judged.reason)
       ? DEFAULT_COOLDOWN_MS[judged.reason]
@@ -1289,6 +1302,49 @@ export async function releasePersonLease(
         error: error instanceof Error ? error.name : "error",
       });
     }
+  }
+  let stored: string | undefined;
+  if (ours && held?.auth === "chatgpt-login") {
+    try {
+      const { secretId } = await describePersonSecret(deps, userId, providerId);
+      stored = await storeRefresh(
+        deps,
+        providerId,
+        { secretId },
+        held,
+        (reason) => personal.problem(userId, providerId, reason),
+        userId,
+      );
+    } catch (error) {
+      // Thrown, as `releaseLease` does: the release step's retries store it while the batch
+      // still holds its lease. Once they're spent, the lease expires and whoever takes the slot
+      // over stores it (`refreshOnTakeOver`). Flagged for this person at once, so they know to
+      // sign in again if it's lost (the refresh token they have may be spent).
+      personal.problem(
+        userId,
+        providerId,
+        "their refreshed ChatGPT sign-in couldn't be stored: if reviews then fail, they sign in again",
+      );
+      deps.audit("refreshed credential not stored", {
+        userId,
+        providerId,
+        runId,
+        index,
+        outcome: result.outcome,
+        reason: result.reason,
+        error: error instanceof Error ? error.name : "error",
+      });
+      throw error;
+    }
+  } else if (!ours) {
+    await dropRefresh(
+      deps,
+      runId,
+      index,
+      providerId,
+      "the batch no longer holds its lease",
+      userId,
+    );
   }
   if (ours && current !== undefined) await deps.store.deleteIfMatch(key, current.etag);
   deps.audit("personal credential lease given back", {
@@ -1333,6 +1389,46 @@ export async function releasePersonLease(
     // Nothing followed a fallback: the attempt failed there (the batch ends with no output).
     ...(result.outcome === "failed" ? { failed: true as const } : {}),
   };
+}
+
+/**
+ * Whether a batch whose personal credentials are all limited waits for another round
+ * (`waitCheckEventSchema`). After its last round it records the wait as spent for the run and
+ * doesn't wait; one that finds the run already waited them out doesn't either. A marker that
+ * can't be read or written doesn't stop the wait: it only shortens the run.
+ */
+export async function personWaitCheck(
+  deps: BrokerDeps,
+  event: WaitCheckEvent,
+): Promise<{ wait: boolean }> {
+  const { userId, providers, runId, index, round, rounds } = waitCheckEventSchema.parse(event);
+  const fields = { credential: "person", userId, runId, index, round };
+  if (round >= rounds - 1) {
+    const blind = blindOf(deps);
+    for (const providerId of providers) {
+      await blind
+        .putText(
+          personWaitedOutKey(userId, providerId, runId),
+          JSON.stringify({ index, at: deps.now() }),
+        )
+        .catch(() => undefined);
+    }
+    deps.audit("personal credentials waited out for this run", fields);
+    return { wait: false };
+  }
+  for (const providerId of providers) {
+    const marker = await deps.store
+      .getTagged(personWaitedOutKey(userId, providerId, runId))
+      .catch(() => undefined);
+    if (marker !== undefined) {
+      deps.audit("personal credentials already waited out for this run: no wait", {
+        ...fields,
+        providerId,
+      });
+      return { wait: false };
+    }
+  }
+  return { wait: true };
 }
 
 /**

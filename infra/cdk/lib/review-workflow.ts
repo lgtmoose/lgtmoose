@@ -845,7 +845,8 @@ export class ReviewWorkflow extends Construct {
    * attempt, its lease given back each time; one that never gets a slot within
    * `PERSON_LEASE_WAIT` is recorded as busy and goes on. When every one the author has was
    * limited or busy and prepare said to wait (`item.person.waitWhenLimited`), the batch waits
-   * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times. With
+   * `PERSON_LIMITED_WAIT` and tries them again, up to `PERSON_LIMITED_ROUNDS` times, unless the
+   * run already waited them out (`PersonalWaitCheck`, the broker's `wait-check`). With
    * `item.person.stayWhenLimited` (`whenLimited: "wait"`), the first limited one ends the round,
    * so the batch waits on the first credential the author has. With `item.person.onePass` (past
    * prepare's wait cap, `capPersonalBatches`), it tries them once and doesn't wait; with
@@ -942,6 +943,38 @@ export class ReviewWorkflow extends Construct {
       comment:
         "The author's credentials failed for something other than a limit (after the hand-over, or in the lease step): no output, reported as failed.",
     });
+    // Whether to wait at all: no wait after the last round, nor once the run waited them out
+    // (`personWaitCheck`), so a run waits about one wait period however its batches are
+    // scheduled. The broker records the wait spent after a batch's last round. A batch that
+    // doesn't wait then ends waiting on its author, never on the chain.
+    const notLastRound = Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1);
+    const waitCheck = new LambdaInvoke(this, `PersonalWaitCheck${label}`, {
+      lambdaFunction: this.broker(props),
+      payload: TaskInput.fromObject({
+        action: "wait-check",
+        userId: JsonPath.numberAt("$.item.person.userId"),
+        providers: JsonPath.listAt("$.item.person.providers"),
+        runId: JsonPath.stringAt("$.runId"),
+        index: JsonPath.numberAt("$.index"),
+        round: JsonPath.numberAt("$.personRound.n"),
+        rounds: PERSON_LIMITED_ROUNDS,
+      }),
+      payloadResponseOnly: true,
+      resultPath: "$.personWaitCheck",
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
+    });
+    waitCheck.next(
+      new Choice(this, `PersonalWaitCheck${label}?`)
+        .when(Condition.booleanEquals("$.personWaitCheck.wait", true), wait)
+        .otherwise(waitsOnAuthor),
+    );
+    // A check that failed: the rounds alone decide, as before the run-wide limit.
+    waitCheck.addCatch(
+      new Choice(this, `PersonalWaitCheckFailed${label}?`)
+        .when(notLastRound, wait)
+        .otherwise(waitsOnAuthor),
+      { errors: [Errors.ALL], resultPath: JsonPath.DISCARD },
+    );
     const waitChoice = new Choice(this, `PersonalWait${label}?`)
       .when(
         Condition.and(
@@ -949,7 +982,6 @@ export class ReviewWorkflow extends Construct {
           Condition.booleanEquals("$.personLimited.limited", true),
           // A credential that fell back for another reason won't do better after a wait.
           Condition.booleanEquals("$.personOther.fellBack", false),
-          Condition.numberLessThan("$.personRound.n", PERSON_LIMITED_ROUNDS - 1),
           // Past prepare's wait cap (`capPersonalBatches`): one pass, then it ends waiting on its
           // author (`PersonalExhausted`), still never on the chain.
           Condition.not(
@@ -959,7 +991,7 @@ export class ReviewWorkflow extends Construct {
             ),
           ),
         ),
-        wait,
+        waitCheck,
       )
       // One of theirs was handed over and failed for something other than a limit (a crash, no
       // usable output, an auth refusal): the batch failed, and says so, with no record.
@@ -1332,11 +1364,15 @@ export class ReviewWorkflow extends Construct {
     const leaseFailed = new Pass(this, `LeaseFailed${suffix}`, {
       result: Result.fromObject({ failed: true }),
       resultPath: "$.personLeaseFailed",
-    }).next(onward);
+    }).next(
+      new Choice(this, `LeaseFailed${suffix}?`).when(staying, waitChoice).otherwise(onward),
+    );
     // The sandbox failed for good after the credential was handed over (its release recorded
     // why): as a fallback from it.
     attempt.addCatch(fellBack, { errors: [SANDBOX_FAILED], resultPath: "$.error" });
-    // Anything else (the lease step itself failed): nothing was used, so the next provider.
+    // Anything else (the lease step itself failed): nothing was used, so the next provider;
+    // under "wait", which uses only the first the author has, the round ends there
+    // (`PersonalWait?`: failed, never the shared chain).
     attempt.addCatch(leaseFailed, { errors: [Errors.ALL], resultPath: "$.error" });
     attempt.next(
       new Choice(this, `FallBack${suffix}?`)

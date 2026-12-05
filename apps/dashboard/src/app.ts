@@ -1201,6 +1201,90 @@ interface Contributors {
   recoveryDays?: number;
   providers?: ProviderForms[];
   rows: ContributorRow[];
+  /** Your credentials for providers the config no longer has, to remove. */
+  orphaned?: OrphanedCredential[];
+}
+
+/** A credential you stored for a provider the config no longer has. */
+interface OrphanedCredential {
+  providerId: string;
+  auth?: string;
+  storedAt?: string;
+  removeCommand: string;
+}
+
+/**
+ * Your credentials for providers the config no longer has: no longer used, each with a Remove
+ * button (`POST /api/me/credentials/<provider id>/remove`).
+ */
+function orphanedSection(data: Contributors, orphaned: readonly OrphanedCredential[]): HTMLElement {
+  const status = el("p", { role: "status", class: "muted" });
+  const items = orphaned.map((credential) => {
+    const remove = el("button", { type: "button" }, "Remove");
+    const what = {
+      name: `your ${credential.providerId} credential`,
+      harness: "unknown",
+      ...(credential.auth === undefined ? {} : { auth: credential.auth }),
+    };
+    remove.addEventListener("click", () => {
+      if (!window.confirm(removeConfirmText(data.recoveryDays, what))) return;
+      void (async () => {
+        remove.disabled = true;
+        try {
+          const sent = { renders, hash: window.location.hash };
+          const path = `/api/me/credentials/${encodeURIComponent(credential.providerId)}/remove`;
+          const { status: code, body } = await post(path, {});
+          if (code === 200) {
+            await render();
+            if (sameView(sent, { renders, hash: window.location.hash })) {
+              main().prepend(
+                el(
+                  "p",
+                  { role: "status" },
+                  tokenChangeMessage("remove", body, {
+                    harness: what.harness,
+                    auth: credential.auth,
+                    removeCommand: credential.removeCommand,
+                  }),
+                ),
+              );
+            }
+            return;
+          }
+          replace(
+            status,
+            tokenRefusal(code, typeof body.error === "string" ? body.error : undefined),
+          );
+        } catch (error) {
+          if (error instanceof SignedOut) {
+            await render();
+            return;
+          }
+          replace(status, error instanceof Error ? error.message : "Something went wrong.");
+        } finally {
+          remove.disabled = false;
+        }
+      })();
+    });
+    const label =
+      credential.auth === undefined
+        ? credential.providerId
+        : `${credential.providerId} (${authLabel(credential.auth)})`;
+    const stored = credential.storedAt === undefined ? "" : `, stored ${when(credential.storedAt)}`;
+    return el("li", {}, `${label}${stored} `, remove);
+  });
+  return el(
+    "section",
+    { class: "token-form" },
+    el("h2", {}, "Credentials for providers no longer configured"),
+    el(
+      "p",
+      { class: "muted" },
+      "LGTMoose no longer uses these: their providers aren't in the deployment's config. Remove them unless the provider is coming back.",
+    ),
+    el("ul", {}, ...items),
+    status,
+  );
 }
 
 /**
@@ -1492,6 +1576,9 @@ async function renderContributors(): Promise<void> {
         own?.credentials.find((credential) => credential.providerId === provider.providerId),
       ),
     ),
+    data.orphaned === undefined || data.orphaned.length === 0 || !data.canChange
+      ? undefined
+      : orphanedSection(data, data.orphaned),
     // Owners: PRs turned away for their author's credentials (the access gate).
     waiting === undefined ? undefined : waitingSection(waiting),
   );
