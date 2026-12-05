@@ -36,6 +36,24 @@ export const decidesCredentialsWait = sql`(${reviewRuns.status} <> 'superseded' 
   sql`, `,
 )})))`;
 
+/**
+ * Whether a PR's newest run that decides its wait (`decidesCredentialsWait`) leaves its review
+ * waiting on the author's credentials: turned away for them (`credentials_required`), and not yet
+ * queued again by the reconciler (`credentials_requeued_at`), which does that once per run. The
+ * reconciler (`waitingOnCredentials`) and this list both go by it.
+ */
+export function reviewWaitsOnCredentials(run: {
+  status: string;
+  turnedAway: string | null;
+  requeuedAt: Date | null;
+}): boolean {
+  return (
+    run.status === "turned_away" &&
+    run.turnedAway === "credentials_required" &&
+    run.requeuedAt === null
+  );
+}
+
 /** The most pull requests the list shows, longest waiting first. */
 export const WAITING_LIMIT = 200;
 
@@ -74,6 +92,7 @@ export function drizzleWaitingStore(db: Db): WaitingStore {
           authorId: pullRequests.authorId,
           status: reviewRuns.status,
           turnedAway: reviewRuns.turnedAway,
+          requeuedAt: reviewRuns.credentialsRequeuedAt,
         })
         .from(reviewRuns)
         .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
@@ -89,13 +108,13 @@ export function drizzleWaitingStore(db: Db): WaitingStore {
           and(
             inArray(sql`lower(${pullRequests.repo})`, [...repos]),
             isNull(pullRequestDispatches.closedAt),
+            // Drafts and skip-labelled PRs, which the reconciler doesn't review either.
+            eq(pullRequests.outOfReview, false),
             decidesCredentialsWait,
           ),
         )
         .orderBy(reviewRuns.pullRequestId, desc(runOrder));
-      const waiting = newest.filter(
-        (row) => row.status === "turned_away" && row.turnedAway === "credentials_required",
-      );
+      const waiting = newest.filter(reviewWaitsOnCredentials);
       if (waiting.length === 0) return [];
       // Since the first of the PR's turned-away runs after its last run that wasn't one.
       const runs = await db

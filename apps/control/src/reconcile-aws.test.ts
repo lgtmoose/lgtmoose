@@ -223,6 +223,30 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     await store.credentialsRequeued?.(reply.runId);
     const done = await store.waitingOnCredentials?.("acme/requeue", [1, 2, 3]);
     expect([...(done ?? new Map()).keys()]).toEqual([1]);
+    // Stamped at the store's own clock.
+    const at = new Date("2026-11-20T08:00:00Z");
+    await drizzleReconcileStore(db, () => at).credentialsRequeued?.(one.runId);
+    const [row] = await db.select().from(reviewRuns).where(eq(reviewRuns.id, one.runId));
+    expect(row?.credentialsRequeuedAt).toEqual(at);
+  });
+
+  it("records whether a PR is out of review, and reads it back", async () => {
+    const run = await runs.startRun({
+      installationId: 5,
+      repo: "Acme/Drafts",
+      number: 1,
+      author: "dev",
+      authorId: 583231,
+      headSha: X,
+      baseSha: "b".repeat(40),
+      executionArn: "arn:draft-1",
+      eventAt: new Date("2026-11-14T10:00:00Z"),
+    });
+    expect((await store.pullRequests("acme/drafts")).get(1)).not.toHaveProperty("outOfReview");
+    await store.markOutOfReview?.(run.pullRequestId, true);
+    expect((await store.pullRequests("acme/drafts")).get(1)).toMatchObject({ outOfReview: true });
+    await store.markOutOfReview?.(run.pullRequestId, false);
+    expect((await store.pullRequests("acme/drafts")).get(1)).not.toHaveProperty("outOfReview");
   });
 });
 

@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleRunStore } from "./aws.js";
 import type { DashboardSession } from "./dashboard-store.js";
 import { drizzleWaitingStore, listWaiting } from "./dashboard-waiting.js";
+import { drizzleReconcileStore } from "./reconcile-aws.js";
 
 const client = new PGlite({ extensions: { vector } });
 const db = drizzle(client);
@@ -101,6 +102,15 @@ describe("waiting on credentials", () => {
     await db
       .insert(pullRequestDispatches)
       .values({ repo: "acme/app", number: 3, lastEventAt: new Date(), closedAt: new Date() });
+    // #8 waited, but the reconciler queued its review once the author stored a credential: as
+    // the reconciler, the list goes by that.
+    const requeued = await turnedAway("Acme/App", 8, X, "2026-11-14T10:00:00Z");
+    const reconciler = drizzleReconcileStore(db);
+    await reconciler.credentialsRequeued?.(requeued.runId);
+    // #9 waits, but the reconciler last saw it as a draft (or skip-labelled): left out, as the
+    // reconciler leaves it.
+    const draft = await turnedAway("Acme/App", 9, X, "2026-11-14T10:00:00Z");
+    await reconciler.markOutOfReview?.(draft.pullRequestId, true);
     // In a repository of an org the viewer doesn't own.
     await turnedAway("other/lib", 4, X, "2026-11-14T10:00:00Z");
   });

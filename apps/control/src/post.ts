@@ -1809,8 +1809,13 @@ export async function post(
         ),
       )
     ).flat();
+  // Only the review's own batches: a judge, explain, ticket or recheck batch that waited reviews
+  // no code, so it neither makes the review wait nor says the lookup failed.
+  const reviewIndexes = new Set(prepared.jobs.map((job) => job.index));
   const waitedBatches =
-    manifest.authorOnly === undefined ? [] : await waited(manifest.authorOnly.batches);
+    manifest.authorOnly === undefined
+      ? []
+      : await waited(manifest.authorOnly.batches.filter((index) => reviewIndexes.has(index)));
   // The lookup of the author's credentials failed (`authorOnly.unchecked`): a review that waits
   // on them says so, since they may have stored none.
   const uncheckedNotice =
@@ -2528,10 +2533,15 @@ export async function post(
     else progress.checkRunAnnotations = checkRunAnnotations;
     await save();
   };
-  // A batch that ran out of its author's own credentials says so first (`authorOnly`).
+  // A review whose unreviewed batches all ran out of their author's own credentials says so
+  // (`authorOnly`); one with any other failure doesn't, since a push alone may not fix it.
   const checkTitle = () => {
     if (manifest.spendCap !== undefined) return SPEND_CAP_TITLE;
-    if (report.batches.some((batch) => batch.error === AUTHOR_CREDENTIALS_ERROR)) {
+    const unreviewed = report.batches.filter((batch) => batch.error !== undefined);
+    if (
+      unreviewed.length > 0 &&
+      unreviewed.every((batch) => batch.error === AUTHOR_CREDENTIALS_ERROR)
+    ) {
       return WAITING_ON_AUTHOR_TITLE;
     }
     return CHECK_TITLE[decision.event];

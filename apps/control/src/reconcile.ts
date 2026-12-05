@@ -104,6 +104,8 @@ export interface RecordedPull {
    * for a shadow run's, or when it isn't known.
    */
   reviewLive?: boolean;
+  /** The last sweep saw it as a PR LGTMoose doesn't review (`outOfReview`). */
+  outOfReview?: boolean;
 }
 
 /** A run that wrote a PR's state (it posted, or it was covered and wrote the PR's outputs). */
@@ -162,6 +164,11 @@ export interface ReconcileStore {
    * credential: one per turned-away run, whatever becomes of it.
    */
   credentialsRequeued?(runId: string): Promise<void>;
+  /**
+   * Records whether the open PR is one LGTMoose doesn't review (`outOfReview`), for the
+   * dashboard's Waiting on credentials list, which leaves those out as the reconciler does.
+   */
+  markOutOfReview?(pullRequestId: string, outOfReview: boolean): Promise<void>;
 }
 
 /** A PR turned away for its author's credentials (the access gate). */
@@ -245,6 +252,11 @@ export interface ReconcileCounts {
    * whose author has stored one since.
    */
   credentialsAdded: number;
+  /**
+   * Runs for replies or explains queued for PRs whose only wait on their author's credentials was
+   * those (no review waited), once the author stored one.
+   */
+  credentialsRepliesQueued: number;
   /** Status labels synced back to the recorded one. */
   labelsResynced: number;
   /** PRs whose record was put back to their head's posted run. */
@@ -274,6 +286,7 @@ function emptyCounts(): ReconcileCounts {
     checksRechecked: 0,
     pendingReplies: 0,
     credentialsAdded: 0,
+    credentialsRepliesQueued: 0,
     labelsResynced: 0,
     statesResynced: 0,
     unreviewed: 0,
@@ -370,11 +383,14 @@ async function reconcileRepo(
   counts: ReconcileCounts,
   waiting: CredentialsCandidate[],
 ): Promise<void> {
-  const pulls = (await github.openPulls(repo)).filter(
-    (pull) => !pull.draft && !pull.authorIsBot && !pull.labels.includes(SKIP_LABEL),
-  );
+  const open = await github.openPulls(repo);
+  const pulls = open.filter((pull) => !pull.authorIsBot && !outOfReview(pull));
+  const recorded =
+    pulls.length > 0 || deps.store.markOutOfReview !== undefined
+      ? await deps.store.pullRequests(repo)
+      : new Map<number, RecordedPull>();
+  await recordOutOfReview(deps, counts, repo, open, recorded);
   if (pulls.length === 0) return;
-  const recorded = await deps.store.pullRequests(repo);
   const waits = (await deps.store.checksWaits?.(repo)) ?? new Map<number, ChecksWaitRow>();
   const credentials =
     deps.credentials === undefined
@@ -407,6 +423,42 @@ async function reconcileRepo(
     } catch (error) {
       counts.errors += 1;
       deps.log("reconcile: pull request not checked", {
+        repo,
+        prNumber: pull.number,
+        error: reason(error),
+      });
+    }
+  }
+}
+
+/** Whether an open PR is one LGTMoose doesn't review: a draft, or labelled `skip-lgtmoose`. */
+export function outOfReview(pull: Pick<OpenPull, "draft" | "labels">): boolean {
+  return pull.draft || pull.labels.includes(SKIP_LABEL);
+}
+
+/**
+ * Records, for each open PR with a record whose state changed, whether it's out of review, so the
+ * dashboard's Waiting on credentials list leaves the same PRs out. A write that fails is counted
+ * and logged; the next sweep tries again.
+ */
+async function recordOutOfReview(
+  deps: ReconcileDeps,
+  counts: ReconcileCounts,
+  repo: string,
+  open: readonly OpenPull[],
+  recorded: Map<number, RecordedPull>,
+): Promise<void> {
+  if (deps.store.markOutOfReview === undefined) return;
+  for (const pull of open) {
+    const record = recorded.get(pull.number);
+    if (record === undefined) continue;
+    const out = outOfReview(pull);
+    if ((record.outOfReview === true) === out) continue;
+    try {
+      await deps.store.markOutOfReview(record.id, out);
+    } catch (error) {
+      counts.errors += 1;
+      deps.log("reconcile: out of review not recorded", {
         repo,
         prNumber: pull.number,
         error: reason(error),
@@ -727,14 +779,17 @@ async function queueCredentialsAdded(
         });
         continue;
       }
-      counts.credentialsAdded += 1;
-      deps.log("reconcile: queued a review for a PR whose author added credentials", {
-        repo,
-        prNumber: pull.number,
-        headSha: pull.headSha,
-        runId: wait.runId,
-        ...(requested === undefined ? {} : { requested }),
-      });
+      const fields = { repo, prNumber: pull.number, headSha: pull.headSha, runId: wait.runId };
+      if (requested === undefined) {
+        counts.credentialsAdded += 1;
+        deps.log("reconcile: queued a review for a PR whose author added credentials", fields);
+      } else {
+        counts.credentialsRepliesQueued += 1;
+        deps.log("reconcile: queued a run for replies whose author added credentials", {
+          ...fields,
+          requested,
+        });
+      }
     }
   }
 }
@@ -828,6 +883,7 @@ export function metricsLine(counts: ReconcileCounts, at: Date): string {
     checksRechecked: "ChecksRechecked",
     pendingReplies: "PendingReplies",
     credentialsAdded: "CredentialsAdded",
+    credentialsRepliesQueued: "CredentialsRepliesQueued",
     labelsResynced: "LabelsResynced",
     statesResynced: "StatesResynced",
     unreviewed: "Unreviewed",

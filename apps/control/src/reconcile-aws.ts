@@ -11,7 +11,7 @@ import {
 import { syncStatusLabel } from "@lgtmoose/summary";
 import { and, asc, desc, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
-import { decidesCredentialsWait } from "./dashboard-waiting.js";
+import { decidesCredentialsWait, reviewWaitsOnCredentials } from "./dashboard-waiting.js";
 import type { Db } from "./database.js";
 import { repoConfigAt } from "./repo-config.js";
 
@@ -42,6 +42,7 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
           statusLabel: pullRequests.statusLabel,
           commentsThrough: pullRequests.commentsThrough,
           reviewShadow: pullRequests.reviewShadow,
+          outOfReview: pullRequests.outOfReview,
         })
         .from(pullRequests)
         // GitHub names are case-insensitive; rows keep the spelling a job had.
@@ -56,6 +57,7 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
             statusLabel: row.statusLabel ?? undefined,
             commentsThrough: row.commentsThrough ?? undefined,
             ...(row.reviewShadow === false ? { reviewLive: true } : {}),
+            ...(row.outOfReview ? { outOfReview: true } : {}),
           },
         ]),
       );
@@ -188,16 +190,19 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         }
       }
       for (const row of decided) {
-        // Its review was queued: a newer run for replies turned away still waits.
-        if (queued(row)) continue;
-        if (turnedAway(row, "credentials_required")) waiting.set(row.number, rowOf(row, "review"));
+        // A review queued again (`queued`) waits no more; a newer run for replies turned away,
+        // set above, still does.
+        if (reviewWaitsOnCredentials(row)) waiting.set(row.number, rowOf(row, "review"));
       }
       return waiting;
+    },
+    async markOutOfReview(pullRequestId, outOfReview) {
+      await db.update(pullRequests).set({ outOfReview }).where(eq(pullRequests.id, pullRequestId));
     },
     async credentialsRequeued(runId) {
       await db
         .update(reviewRuns)
-        .set({ credentialsRequeuedAt: new Date() })
+        .set({ credentialsRequeuedAt: now() })
         .where(eq(reviewRuns.id, runId));
     },
     async checksWaits(repo) {

@@ -572,7 +572,14 @@ describe("PRs turned away for their author's credentials", () => {
         attempts: 0,
         ...(kind === undefined ? {} : { kind }),
       });
-      expect(await reconcile(stored.deps)).toMatchObject({ credentialsAdded: 1 });
+      // Its own count: no review was queued.
+      expect(await reconcile(stored.deps)).toMatchObject({
+        credentialsAdded: 0,
+        credentialsRepliesQueued: 1,
+      });
+      expect(stored.logs).toContain(
+        "reconcile: queued a run for replies whose author added credentials",
+      );
       const requested = kind === undefined ? "replies" : "explain";
       const deliveryId = reconcileDeliveryId(`acme/shop#7@${HEAD}:credentials:run-1:${requested}`);
       expect(stored.sent).toEqual([
@@ -747,6 +754,44 @@ describe("PRs turned away for their author's credentials", () => {
   });
 });
 
+describe("PRs out of review", () => {
+  it("records a draft or skip-labelled PR as out of review, and back, only when it changed", async () => {
+    const pulls = [
+      pull({ number: 1, draft: true }),
+      pull({ number: 2, labels: ["skip-lgtmoose"] }),
+      pull({ number: 3 }),
+      pull({ number: 4, draft: true }),
+    ];
+    const context = setup({
+      pulls,
+      records: new Map([
+        [1, recorded({ id: "pr-1" })],
+        [2, recorded({ id: "pr-2" })],
+        [3, recorded({ id: "pr-3", outOfReview: true })],
+        [4, recorded({ id: "pr-4", outOfReview: true })],
+      ]),
+    });
+    const marked: [string, boolean][] = [];
+    context.deps.store.markOutOfReview = async (id, out) => {
+      marked.push([id, out]);
+    };
+    await reconcile(context.deps);
+    expect(marked).toEqual([
+      ["pr-1", true],
+      ["pr-2", true],
+      ["pr-3", false],
+    ]);
+    // Even when no PR is left to review.
+    const drafts = setup({ pulls: [pull({ draft: true })], records: new Map([[7, recorded()]]) });
+    const only: string[] = [];
+    drafts.deps.store.markOutOfReview = async (id) => {
+      only.push(id);
+    };
+    expect(await reconcile(drafts.deps)).toMatchObject({ openPullRequests: 0, errors: 0 });
+    expect(only).toEqual(["pr-1"]);
+  });
+});
+
 describe("metricsLine", () => {
   it("is one embedded-metric-format line with every count", () => {
     const line = JSON.parse(
@@ -759,6 +804,7 @@ describe("metricsLine", () => {
           checksRechecked: 0,
           pendingReplies: 0,
           credentialsAdded: 2,
+          credentialsRepliesQueued: 1,
           labelsResynced: 2,
           statesResynced: 0,
           unreviewed: 1,
@@ -776,10 +822,11 @@ describe("metricsLine", () => {
     };
     expect(line._aws.Timestamp).toBe(1000);
     expect(line._aws.CloudWatchMetrics[0]?.Namespace).toBe("LGTMoose");
-    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(16);
+    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(17);
     expect(line).toMatchObject({
       BootstrapsStarted: 1,
       CredentialsAdded: 2,
+      CredentialsRepliesQueued: 1,
       MissedLabels: 6,
       LearningsRetired: 5,
       FeedbackCommentsRead: 7,

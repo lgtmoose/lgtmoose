@@ -141,6 +141,12 @@ export const pullRequests = pgTable(
      * not trusted either.
      */
     reviewShadow: boolean("review_shadow"),
+    /**
+     * Whether the reconciler last saw the open PR as one LGTMoose doesn't review: a draft, or
+     * labelled `skip-lgtmoose` (`outOfReview`). The dashboard's Waiting on credentials list leaves
+     * such PRs out, as the reconciler does. False until a sweep sees it so.
+     */
+    outOfReview: boolean("out_of_review").notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

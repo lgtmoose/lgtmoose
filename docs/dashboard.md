@@ -102,7 +102,7 @@ You can only change your own credentials. The API (`POST /api/me/credentials/<pr
 - **Stored** and **Expires** say "Not available here", and so does **Reviews run on** while personal credentials are on (with them off, it says **Shared provider**, as everywhere; bots always do). **Last used**, **Last use** and **Cooling down** come from the database, as on AWS.
 - There's no form. Each provider's section shows the commands to run on the host instead, such as `pnpm lgtmoose auth claude --mine --id <provider id> --secrets-dir deploy/compose/secrets/person` to store yours, and `pnpm lgtmoose auth remove --mine --id <provider id> --secrets-dir deploy/compose/secrets/person` to remove it. The credential endpoints answer 409 with the same advice.
 
-**Waiting on credentials**, for owners of an org in `allowedOrgs`: the open pull requests in their orgs' repositories that LGTMoose turned away because their author hasn't stored a personal credential, who opened each, and since when, longest waiting first. See [Access](access.md#waiting-on-credentials).
+**Waiting on credentials**, for owners of an org in `allowedOrgs`: the open pull requests in their orgs' repositories that LGTMoose turned away because their author hasn't stored a personal credential, who opened each, and since when, longest waiting first. Drafts, `skip-lgtmoose` pull requests and ones whose review the reconciler already queued are left out. See [Access](access.md#waiting-on-credentials).
 
 ## How sign-in works
 

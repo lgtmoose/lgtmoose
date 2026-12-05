@@ -4659,6 +4659,86 @@ describe("spend caps (NIC-1079)", () => {
     expect(shadowRecords(conversation.objects, "marked-comment-edit")).toEqual([]);
   });
 
+  it("titles the check run waiting only when every unreviewed batch waits on the author", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    const key = runKeys(RUN_ID).prepared;
+    const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+    const indexes = manifest.review.jobs
+      .filter((job) => job.prompt !== undefined)
+      .map((job) => job.index);
+    // Two batches on the author's credentials, neither with output.
+    const extra = { ...manifest.review.jobs[0], index: 1 } as (typeof manifest.review.jobs)[number];
+    const jobs = indexes.length >= 2 ? manifest.review.jobs : [...manifest.review.jobs, extra];
+    h.objects.set(
+      key,
+      JSON.stringify({
+        ...manifest,
+        review: { ...manifest.review, jobs },
+        authorOnly: { author: "dev", batches: [0, 1] },
+      }),
+    );
+    // Only the first ran out of their credentials; the other crashed.
+    await recordWaitedOnAuthor(
+      async (k, body) => void h.objects.set(k, body),
+      RUN_ID,
+      0,
+      new Date(),
+    );
+    expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true, complete: false });
+    const [check] = shadowRecords(h.objects, "check-run");
+    expect(check).not.toMatchObject({ title: "Waiting on the author's credentials" });
+    const [summary] = shadowRecords(h.objects, "summary-comment");
+    expect(String(summary?.body)).toContain("1 batch waiting on the author");
+    expect(String(summary?.body)).toContain("1 batch failed");
+  });
+
+  it("says the lookup failed only when a review batch waits, not a judge or explain batch", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    const key = runKeys(RUN_ID).prepared;
+    const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+    // Index 90 isn't one of the review's batches: a judge's, say.
+    h.objects.set(
+      key,
+      JSON.stringify({
+        ...manifest,
+        authorOnly: { author: "dev", batches: [0, 90], unchecked: true },
+      }),
+    );
+    await recordWaitedOnAuthor(
+      async (k, body) => void h.objects.set(k, body),
+      RUN_ID,
+      90,
+      new Date(),
+    );
+    await post(h.deps, RUN_ID);
+    const [check] = shadowRecords(h.objects, "check-run");
+    expect(check).not.toMatchObject({ title: "Waiting on the author's credentials" });
+    const [summary] = shadowRecords(h.objects, "summary-comment");
+    expect(String(summary?.body)).not.toContain("check which credentials the author has stored");
+    expect(String(summary?.body)).not.toContain("waiting on the author");
+    // A review batch that waited: it says so.
+    const review = harness();
+    await prepare(review.deps, JOB, EXECUTION, SETTINGS);
+    review.objects.set(
+      key,
+      JSON.stringify({
+        ...manifest,
+        authorOnly: { author: "dev", batches: [0, 90], unchecked: true },
+      }),
+    );
+    await recordWaitedOnAuthor(
+      async (k, body) => void review.objects.set(k, body),
+      RUN_ID,
+      0,
+      new Date(),
+    );
+    await post(review.deps, RUN_ID);
+    const [said] = shadowRecords(review.objects, "summary-comment");
+    expect(String(said?.body)).toContain("check which credentials the author has stored");
+  });
+
   it("keeps a failed batch failed when it didn't run out of its author's credentials", async () => {
     const h = harness();
     await prepare(h.deps, JOB, EXECUTION, SETTINGS);
