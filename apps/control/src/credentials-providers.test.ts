@@ -415,6 +415,37 @@ describe("a person's credential per personal provider", () => {
     });
   });
 
+  it("tells a person whose sign-in has no account ID to sign in again with their own command", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const secrets = { [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } };
+    const s = setup(secrets);
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    // The stored sign-in, as read at release, has no account ID.
+    secrets[name]!.value = JSON.stringify({ tokens: { access_token: "a", refresh_token: "r" } });
+    s.objects.set(personRefreshKey(RUN, 0, "codex"), { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    await releasePersonLease(
+      s.deps,
+      {
+        action: "release-person",
+        userId: USER,
+        providerId: "codex",
+        runId: RUN,
+        index: 0,
+        lease: { slot: lease.slot, holder: lease.holder },
+      },
+      REVIEWED,
+    );
+    expect(s.written).toEqual([]);
+    expect(s.problems).toEqual([
+      {
+        userId: USER,
+        providerId: "codex",
+        reason: expect.stringContaining("run lgtmoose auth codex --mine --id codex again"),
+      },
+    ]);
+  });
+
   it("judges a fallback by what follows the attempt", () => {
     const person = { providers: ["a", "b"], waitWhenLimited: true };
     const follow = { shared: false, later: ["b"], person, round: 0, rounds: 3 };

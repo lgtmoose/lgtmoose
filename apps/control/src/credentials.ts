@@ -707,8 +707,13 @@ async function storeRefresh(
   if (stored === undefined) {
     await drop();
     deps.audit("refreshed credential not stored: the stored sign-in has no account ID", fields);
+    // A person signs in again with their own command, for this provider.
+    const command =
+      userId === undefined
+        ? "lgtmoose auth codex"
+        : `lgtmoose auth codex --mine --id ${providerId}`;
     flag(
-      "the stored ChatGPT sign-in has no account ID, so refreshed tokens can't be stored; run lgtmoose auth codex again",
+      `the stored ChatGPT sign-in has no account ID, so refreshed tokens can't be stored; run ${command} again`,
     );
     return undefined;
   }
