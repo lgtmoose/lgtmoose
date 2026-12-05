@@ -10,6 +10,7 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   CredentialBusyError,
+  MAX_REFRESH_TRIES,
   METHOD_CHANGE_GRACE_MS,
   acquirePersonLease,
   followsAttempt,
@@ -273,8 +274,23 @@ describe("a person's credential per personal provider", () => {
       },
     };
     await expect(acquire(s.deps, "codex")).rejects.toBeInstanceOf(CredentialBusyError);
-    expect(s.objects.get(slot)?.text).toBe(stale);
+    // The stopped holder's lease, with the try counted.
+    expect(JSON.parse(s.objects.get(slot)!.text)).toEqual({
+      ...JSON.parse(stale!),
+      refreshTries: 1,
+    });
     expect(s.objects.has(left)).toBe(true);
+    // The tries run out: the refresh is dropped and the slot taken, for this person too.
+    for (let tries = 2; tries < MAX_REFRESH_TRIES; tries += 1) {
+      await expect(acquire(s.deps, "codex")).rejects.toBeInstanceOf(CredentialBusyError);
+    }
+    const dropped = await acquire(s.deps, "codex");
+    if ("none" in dropped) throw new Error("no lease");
+    expect(s.objects.has(left)).toBe(false);
+    expect(s.written).toEqual([]);
+    // Set up again for a refresh that stores.
+    s.objects.set(slot, { text: stale!, etag: '"s"' });
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
     s.deps.secrets = real;
     const next = await acquire(s.deps, "codex");
     if ("none" in next) throw new Error("no lease");
