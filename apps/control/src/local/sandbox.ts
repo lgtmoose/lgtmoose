@@ -635,6 +635,8 @@ async function personAttempt(
           lease: held,
           follow,
           ...(failed ? { failed: true } : {}),
+          retry: attempt - 1,
+          retries: PERSON_RELEASE_ATTEMPTS - 1,
         },
         output,
       );

@@ -275,6 +275,12 @@ export const releasePersonEventSchema = personRefSchema
     /** The attempt failed after taking its lease (no output to judge): it's retried, or falls back. */
     failed: z.boolean().optional(),
     /**
+     * This release's retry, from 0, of `retries` (the release step's). On the last, a refresh
+     * that can't be stored is left for a take-over; before it, the next retry stores it.
+     */
+    retry: z.number().int().nonnegative().optional(),
+    retries: z.number().int().nonnegative().optional(),
+    /**
      * What may follow this attempt, to judge a fallback by (`followsAttempt`): whether the
      * shared chain does, the personal providers after this one in config order, the batch's
      * person (which it lists, and whether it waits), and its wait round of how many. Left out:
@@ -1317,7 +1323,7 @@ export async function releasePersonLease(
   event: ReleasePersonEvent,
   output: string | undefined,
 ): Promise<{ fallback: boolean; reason: string; limited: boolean }> {
-  const { userId, providerId, position, runId, index, lease, failed, follow } =
+  const { userId, providerId, position, runId, index, lease, failed, follow, retry, retries } =
     releasePersonEventSchema.parse(event);
   const personal = personalOf(deps);
   const key = personLeaseKey(userId, lease.slot, providerId);
@@ -1422,12 +1428,13 @@ export async function releasePersonLease(
       // still store it. One that reviewed or failed here is done: a throw would be read as an
       // unknown outcome, and the batch reviewed again. The lease is kept but marked expired, so
       // the next batch on this credential takes it over and stores the refresh first. A batch
-      // that falls back marks it expired too, so if every retry fails it's still taken over.
-      handOver = true;
+      // that falls back marks it expired only on its last retry: earlier, a take-over would race
+      // its own retries.
       if (result.fallback) {
-        await expireLease();
+        if (retry !== undefined && retries !== undefined && retry >= retries) await expireLease();
         throw error;
       }
+      handOver = true;
     }
   } else if (!ours) {
     const dropped = await dropRefresh(

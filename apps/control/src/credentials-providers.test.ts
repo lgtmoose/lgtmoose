@@ -548,7 +548,7 @@ describe("a person's credential per personal provider", () => {
     expect(s.objects.has(personLeaseKey(USER, lease.slot, "codex"))).toBe(false);
   });
 
-  it("marks a falling-back batch's lease expired when its refresh can't be stored, so it's taken over if every retry fails", async () => {
+  it("marks a falling-back batch's lease expired only on its last retry, so it's taken over if every retry fails", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
     const lease = await acquire(s.deps, "codex");
@@ -570,11 +570,25 @@ describe("a person's credential per personal provider", () => {
       index: 0,
       lease: { slot: lease.slot, holder: lease.holder },
     };
-    // Every release retry fails.
-    for (let i = 0; i < 3; i += 1)
-      await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("no answer");
+    const leaseKey = personLeaseKey(USER, lease.slot, "codex");
+    // Before the last retry the lease is kept as it is, so no take-over races the next retry.
+    for (let retry = 0; retry < 4; retry += 1) {
+      await expect(
+        releasePersonLease(s.deps, { ...event, retry, retries: 4 }, LIMITED),
+      ).rejects.toThrow("no answer");
+      expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({
+        expiresAt: 2_000_000 + 60_000,
+      });
+    }
+    // Without the retry count too.
+    await expect(releasePersonLease(s.deps, event, LIMITED)).rejects.toThrow("no answer");
+    expect(JSON.parse(s.objects.get(leaseKey)!.text)).toMatchObject({ expiresAt: 2_060_000 });
+    // The last fails too: expired.
+    await expect(
+      releasePersonLease(s.deps, { ...event, retry: 4, retries: 4 }, LIMITED),
+    ).rejects.toThrow("no answer");
     s.deps.secrets = real;
-    const kept = s.objects.get(personLeaseKey(USER, lease.slot, "codex"));
+    const kept = s.objects.get(leaseKey);
     expect(JSON.parse(kept!.text)).toMatchObject({ holder: lease.holder, expiresAt: 2_000_000 });
     // Once the limit's cooldown is over, the next batch doesn't wait out the lease: it takes it
     // over at once and stores the refresh.

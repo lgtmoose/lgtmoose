@@ -294,6 +294,9 @@ function staggeredStart(scope: Construct, batch: IChainable, seconds: number): I
     .otherwise(batch);
 }
 
+/** How many times a personal release step is retried (`releasePersonLease` reads it). */
+const PERSON_RELEASE_RETRIES = 4;
+
 export class ReviewWorkflow extends Construct {
   readonly stateMachine: StateMachine;
 
@@ -1009,20 +1012,25 @@ export class ReviewWorkflow extends Construct {
           lease: leaseRef,
           follow,
           ...(failed ? { failed: true } : {}),
+          // Which retry this is: on the last, a refresh that can't be stored is left for a
+          // take-over.
+          retry: JsonPath.numberAt("$$.State.RetryCount"),
+          retries: PERSON_RELEASE_RETRIES,
         },
         failed ? JsonPath.DISCARD : "$.personOutcome",
       );
       step.addRetry({
         errors: [Errors.ALL],
         interval: Duration.seconds(5),
-        maxAttempts: 4,
+        maxAttempts: PERSON_RELEASE_RETRIES,
         backoffRate: 2,
         jitterStrategy: JitterType.FULL,
       });
       return step;
     };
     // A release that keeps failing: the outcome is unknown, so the batch goes on rather than end
-    // without a review. The lease expires (`LEASE_TTL`), and the bucket expires any handoff left.
+    // without a review. The lease expires (`LEASE_TTL`), or at once when the last retry couldn't
+    // store a refresh, and the bucket expires any handoff left.
     const unknown = new Pass(this, `OutcomeUnknown${suffix}`, {
       result: Result.fromObject({ fallback: true, limited: false }),
       resultPath: "$.personOutcome",
