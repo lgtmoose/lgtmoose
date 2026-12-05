@@ -836,8 +836,9 @@ export class ReviewWorkflow extends Construct {
     });
     wait.next(waited);
     // Every round adds events to the execution's history (25,000 at most), and the batches run
-    // in an inline map. Prepare lets only `maxWaitingBatches` batches wait; personal-credentials.test checks
-    // a round's longest path against `PERSON_ATTEMPT_EVENTS`.
+    // in an inline map. Prepare caps the batches that get a personal chain, and those that wait
+    // (`personalBatchPlan`); personal-credentials.test checks a round's longest path against
+    // `PERSON_ATTEMPT_EVENTS`.
     const waitChoice = new Choice(this, "PersonalWait?")
       .when(
         Condition.and(

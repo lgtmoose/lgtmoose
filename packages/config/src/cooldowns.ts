@@ -36,30 +36,35 @@ export const PERSON_LIMITED_ROUNDS =
 
 /**
  * Step Functions keeps at most this many events in one execution's history. The review's
- * batches run in an inline map, so their events count against it: the personal wait loop is
- * bounded below (`maxWaitingBatches`).
+ * batches run in an inline map, so their events count against it: what the batches spend on
+ * personal credentials is bounded below (`personalBatchPlan`).
  */
 export const EXECUTION_HISTORY_LIMIT = 25_000;
 
 /**
- * The events the batches that wait on personal credentials may use between them: a little over
- * half the history, leaving the rest for prepare, the batches that don't wait, the shared
- * providers, verify and post.
+ * The events a run's batches may spend on personal credentials between them, waiting or not: a
+ * little over half the history, leaving the rest for prepare, the shared providers, verify and
+ * post.
  */
-export const PERSON_WAIT_EVENT_BUDGET = 15_000;
+export const PERSON_EVENT_BUDGET = 15_000;
 
 /** How often a failed sandbox task is started (the first time included). */
 export const SANDBOX_TRIES = 3;
 
 /**
- * At most how many events one personal provider's attempt makes in a round that goes on waiting:
- * the steps around it, its lease waiting for a slot (every retry), presign, the sandbox task and
- * release. infra/cdk's tests check it against the state machine's longest such path.
+ * At most how many events one personal provider's attempt makes: the steps around it, its lease
+ * waiting for a slot (every retry), presign, the sandbox task (every retry) and release.
+ * infra/cdk's tests check it against the state machine's longest such path.
  */
 export const PERSON_ATTEMPT_EVENTS = 100;
 
 /** At most how many events a round's own steps make: its start, the wait, and the count. */
 export const PERSON_ROUND_EVENTS = 12;
+
+/** At most how many events one batch makes trying each of `providers` personal credentials once. */
+export function personChainEvents(providers: number): number {
+  return providers * PERSON_ATTEMPT_EVENTS;
+}
 
 /**
  * At most how many events one batch makes waiting on `providers` personal credentials: every
@@ -74,13 +79,22 @@ export function personWaitEvents(providers: number, rounds = PERSON_LIMITED_ROUN
 }
 
 /**
- * How many of a run's batches may wait on personal credentials (`waitWhenLimited`) without their
- * events passing `PERSON_WAIT_EVENT_BUDGET`; at least one. The rest try each personal credential
- * once, then the shared providers. Prepare decides, so AWS and docker compose agree.
+ * Of a run's `batches` with a personal chain of `providers`, how many keep it (`personal`) and
+ * how many of those may wait when limited (`waiting`), so their events stay within
+ * `PERSON_EVENT_BUDGET`. Every batch that can gets a personal chain first; what's left of the
+ * budget lets some of them wait. The rest use the shared providers alone. Prepare decides, so
+ * AWS and docker compose agree.
  */
-export function maxWaitingBatches(providers: number): number {
-  if (providers <= 0) return 0;
-  return Math.max(1, Math.floor(PERSON_WAIT_EVENT_BUDGET / personWaitEvents(providers)));
+export function personalBatchPlan(
+  providers: number,
+  batches: number,
+): { personal: number; waiting: number } {
+  if (providers <= 0 || batches <= 0) return { personal: 0, waiting: 0 };
+  const chain = personChainEvents(providers);
+  const personal = Math.min(batches, Math.floor(PERSON_EVENT_BUDGET / chain));
+  const left = PERSON_EVENT_BUDGET - personal * chain;
+  const waiting = Math.min(personal, Math.floor(left / (personWaitEvents(providers) - chain)));
+  return { personal, waiting };
 }
 
 /** Whether a failure kind is one a credential cools down for. */

@@ -1,8 +1,10 @@
 import {
   DEFAULT_COOLDOWN_MS,
-  PERSON_WAIT_EVENT_BUDGET,
+  EXECUTION_HISTORY_LIMIT,
+  PERSON_EVENT_BUDGET,
   budgetsSchema,
-  maxWaitingBatches,
+  personChainEvents,
+  personalBatchPlan,
   parseDeployConfig,
   personWaitEvents,
 } from "@lgtmoose/config";
@@ -12,7 +14,7 @@ import type { ControlDeps } from "./ports.js";
 import { settleSpend } from "./post.js";
 import { settleStaleSpend } from "./spend.js";
 import {
-  capWaitingBatches,
+  capPersonalBatches,
   notCoolingDown,
   personForBatch,
   personalCredentialFor,
@@ -345,55 +347,78 @@ describe("personForBatch (NIC-1230)", () => {
   });
 });
 
-describe("capWaitingBatches", () => {
+describe("capPersonalBatches", () => {
   const waits = (providers: string[], extra: Record<string, unknown> = {}) => ({
     userId: 42,
     providers,
     waitWhenLimited: true,
     ...extra,
   });
+  /** The most events the batches can spend on personal credentials, as capped. */
+  const worstCase = (batches: { person?: { providers: string[]; waitWhenLimited: boolean } }[]) =>
+    batches.reduce((sum, { person }) => {
+      if (person === undefined) return sum;
+      const providers = person.providers.length;
+      return (
+        sum + (person.waitWhenLimited ? personWaitEvents(providers) : personChainEvents(providers))
+      );
+    }, 0);
 
-  it("lets as many batches wait as the history allows, and the rest go to the shared providers", () => {
-    const person = waits(["claude-personal"]);
-    const cap = maxWaitingBatches(1);
-    const batches = Array.from({ length: cap + 3 }, (_, index) => ({ index, person }));
-    const out = capWaitingBatches(batches);
-    expect(out.notWaiting).toBe(3);
-    expect(out.batches.filter((b) => b.person.waitWhenLimited)).toHaveLength(cap);
-    expect(out.batches.slice(cap).every((b) => !b.person.waitWhenLimited)).toBe(true);
-    // Only the wait changes.
-    expect(out.batches[cap]!.person).toEqual({ ...person, waitWhenLimited: false });
-    // Waiting batches stay within the budget.
-    expect(cap * personWaitEvents(1)).toBeLessThanOrEqual(PERSON_WAIT_EVENT_BUDGET);
+  it("keeps the worst case within the budget, under the history limit, for any run", () => {
+    for (const providers of [1, 2, 3, 5]) {
+      const person = waits(Array.from({ length: providers }, (_, i) => `p${i}`));
+      for (const count of [1, 4, 8, 20, 60, 200, 1000]) {
+        const batches = Array.from({ length: count }, (_, index) => ({ index, person }));
+        const out = capPersonalBatches(batches);
+        expect(worstCase(out.batches)).toBeLessThanOrEqual(PERSON_EVENT_BUDGET);
+        const plan = personalBatchPlan(providers, count);
+        expect(out.batches.filter((b) => b.person !== undefined)).toHaveLength(plan.personal);
+        expect(out.notPersonal).toBe(count - plan.personal);
+      }
+    }
+    // What's left is for prepare, the shared providers, verify and post.
+    expect(EXECUTION_HISTORY_LIMIT - PERSON_EVENT_BUDGET).toBeGreaterThanOrEqual(10_000);
   });
 
-  it("allows fewer waiting batches with more personal providers, but always one", () => {
-    expect(maxWaitingBatches(2)).toBeLessThan(maxWaitingBatches(1));
-    expect(maxWaitingBatches(50)).toBe(1);
-    for (const providers of [1, 2, 3]) {
-      expect(maxWaitingBatches(providers) * personWaitEvents(providers)).toBeLessThanOrEqual(
-        PERSON_WAIT_EVENT_BUDGET,
-      );
-    }
+  it("gives every batch a personal chain first, and lets as many wait as what's left allows", () => {
+    const person = waits(["claude-personal"]);
+    // A small run: every batch waits.
+    const small = capPersonalBatches(Array.from({ length: 4 }, (_, index) => ({ index, person })));
+    expect(small.batches.every((b) => b.person?.waitWhenLimited === true)).toBe(true);
+    // A big one: every batch keeps its chain, the first few wait, the others don't.
+    const { waiting } = personalBatchPlan(1, 40);
+    expect(waiting).toBeGreaterThan(0);
+    const big = capPersonalBatches(Array.from({ length: 40 }, (_, index) => ({ index, person })));
+    expect(big.notPersonal).toBe(0);
+    expect(big.notWaiting).toBe(40 - waiting);
+    expect(big.batches.slice(0, waiting).every((b) => b.person?.waitWhenLimited)).toBe(true);
+    // Only the wait changes.
+    expect(big.batches[waiting]!.person).toEqual({ ...person, waitWhenLimited: false });
+    // Past what the budget holds, the rest use the shared providers alone.
+    const { personal } = personalBatchPlan(1, 1000);
+    const huge = capPersonalBatches(
+      Array.from({ length: personal + 2 }, (_, index) => ({ index, person })),
+    );
+    expect(huge.notPersonal).toBe(2);
+    expect(huge.batches.at(-1)).toEqual({ index: personal + 1 });
   });
 
   it("keeps stayWhenLimited on a batch that no longer waits", () => {
     const person = waits(["claude-personal"], { stayWhenLimited: true });
-    const batches = Array.from({ length: maxWaitingBatches(1) + 1 }, (_, index) => ({
-      index,
-      person,
-    }));
-    const last = capWaitingBatches(batches).batches.at(-1)!;
+    const batches = Array.from({ length: 40 }, (_, index) => ({ index, person }));
+    const last = capPersonalBatches(batches).batches.at(-1)!;
     expect(last.person).toEqual({ ...person, waitWhenLimited: false });
   });
 
-  it("leaves batches that never wait, or have no person, alone", () => {
+  it("leaves a run that fits, or has no person, alone", () => {
     const moving = { userId: 42, providers: ["claude-personal"], waitWhenLimited: false };
     const batches = [
       ...Array.from({ length: 20 }, (_, index) => ({ index, person: moving })),
       { index: 20 },
     ];
-    expect(capWaitingBatches(batches)).toEqual({ batches, notWaiting: 0 });
+    expect(capPersonalBatches(batches)).toEqual({ batches, notWaiting: 0, notPersonal: 0 });
+    const none = [{ index: 0 }, { index: 1 }];
+    expect(capPersonalBatches(none)).toEqual({ batches: none, notWaiting: 0, notPersonal: 0 });
   });
 });
 

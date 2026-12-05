@@ -5,8 +5,9 @@ import {
   PERSON_ATTEMPT_EVENTS,
   PERSON_LIMITED_ROUNDS,
   PERSON_ROUND_EVENTS,
-  PERSON_WAIT_EVENT_BUDGET,
-  maxWaitingBatches,
+  PERSON_EVENT_BUDGET,
+  personChainEvents,
+  personalBatchPlan,
   personWaitEvents,
   PERSON_SECRET_PREFIX,
   parseDeployConfig,
@@ -794,7 +795,8 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
       // The longest path through one provider's attempt in a round that goes on waiting: its
       // lease waits for a slot (every retry), then the credential runs and is limited. A path
       // that fails or retries the sandbox falls back, which ends the wait (`personWaitEvents`
-      // adds those once).
+      // adds those once). The sandbox's own retries are in it, so one try of each provider
+      // without a wait is at most this too (`personChainEvents`).
       const branch = items[`Attempt-Person-${id}`]!.Branches![0]!.States;
       const outer = (name: string) => items[`${name}-Person-${id}`]!;
       const inner = (name: string) => branch[`${name}-Person-${id}`]!;
@@ -828,15 +830,18 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
     expect(round.reduce((sum, name) => sum + eventsOf(items[name]!), 0)).toBeLessThanOrEqual(
       PERSON_ROUND_EVENTS,
     );
-    // The batches prepare lets wait stay within the budget, under the history limit.
+    // The batches prepare keeps personal, and those it lets wait, stay within the budget, under
+    // the history limit.
     for (const providers of [1, 2, 3, 8]) {
-      const waiting = maxWaitingBatches(providers);
-      expect(waiting).toBeGreaterThanOrEqual(1);
-      if (personWaitEvents(providers) <= PERSON_WAIT_EVENT_BUDGET) {
-        expect(waiting * personWaitEvents(providers)).toBeLessThanOrEqual(PERSON_WAIT_EVENT_BUDGET);
+      for (const batches of [1, 10, 100, 1000]) {
+        const plan = personalBatchPlan(providers, batches);
+        const worst =
+          plan.waiting * personWaitEvents(providers) +
+          (plan.personal - plan.waiting) * personChainEvents(providers);
+        expect(worst).toBeLessThanOrEqual(PERSON_EVENT_BUDGET);
       }
     }
-    expect(PERSON_WAIT_EVENT_BUDGET).toBeLessThan(EXECUTION_HISTORY_LIMIT);
+    expect(PERSON_EVENT_BUDGET).toBeLessThan(EXECUTION_HISTORY_LIMIT);
   });
 
   it("sends a limit or refusal straight to the shared chain under whenLimited shared", () => {

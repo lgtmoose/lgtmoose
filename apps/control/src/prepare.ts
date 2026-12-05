@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import {
   effectiveCaps,
-  maxWaitingBatches,
+  personalBatchPlan,
   parseRepoConfigYaml,
   personChainCooldownKey,
   personalChainOf,
@@ -323,26 +323,43 @@ export function personForBatch(
 }
 
 /**
- * Keeps the batches that wait on personal credentials within the execution's event history
- * (`maxWaitingBatches`): the first that many wait, in order, and the rest try each personal
- * credential once (the first alone with `stayWhenLimited`), then the shared providers.
+ * Keeps what a run's batches spend on personal credentials within the execution's event history
+ * (`personalBatchPlan`): in order, the first that many keep the author's personal chain, and the
+ * first of those that wait when limited may go on waiting; the others try each personal
+ * credential once (the first alone with `stayWhenLimited`), then the shared providers. The rest
+ * use the shared providers alone.
  */
-export function capWaitingBatches<T extends { index: number; person?: PersonBatch }>(
+export function capPersonalBatches<T extends { index: number; person?: PersonBatch }>(
   batches: T[],
-): { batches: T[]; notWaiting: number } {
+): { batches: T[]; notWaiting: number; notPersonal: number } {
+  const first = batches.find((batch) => batch.person !== undefined)?.person;
+  if (first === undefined) return { batches, notWaiting: 0, notPersonal: 0 };
+  const plan = personalBatchPlan(
+    first.providers.length,
+    batches.filter((batch) => batch.person !== undefined).length,
+  );
+  let personal = 0;
   let waiting = 0;
   let notWaiting = 0;
-  const capped = batches.map((batch) => {
+  let notPersonal = 0;
+  const capped = batches.map((batch): T => {
     const person = batch.person;
-    if (person === undefined || !person.waitWhenLimited) return batch;
-    if (waiting < maxWaitingBatches(person.providers.length)) {
+    if (person === undefined) return batch;
+    if (personal >= plan.personal) {
+      notPersonal += 1;
+      const { person: _, ...rest } = batch;
+      return rest as T;
+    }
+    personal += 1;
+    if (!person.waitWhenLimited) return batch;
+    if (waiting < plan.waiting) {
       waiting += 1;
       return batch;
     }
     notWaiting += 1;
     return { ...batch, person: { ...person, waitWhenLimited: false } };
   });
-  return { batches: capped, notWaiting };
+  return { batches: capped, notWaiting, notPersonal };
 }
 
 /**
@@ -1404,12 +1421,13 @@ export async function prepare(
       await deps.store.putText(keys.batchInput(keptRecheck.index), JSON.stringify(input));
       batches.push(withPerson(keptRecheck.index, "recheck"));
     }
-    const waitCap = capWaitingBatches(batches);
-    batches.splice(0, batches.length, ...waitCap.batches);
-    if (waitCap.notWaiting > 0) {
-      deps.log("personal credentials: some batches go to the shared providers rather than wait", {
+    const capped = capPersonalBatches(batches);
+    batches.splice(0, batches.length, ...capped.batches);
+    if (capped.notWaiting > 0 || capped.notPersonal > 0) {
+      deps.log("personal credentials: some batches go to the shared providers sooner", {
         runId: run.runId,
-        notWaiting: waitCap.notWaiting,
+        notWaiting: capped.notWaiting,
+        notPersonal: capped.notPersonal,
       });
     }
     const manifest: RunManifest = {
