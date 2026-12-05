@@ -90,21 +90,22 @@ export class AgentSdkHarness implements Harness {
     const source = this.options.env ?? process.env;
     const auth = sdkAuth(source);
     const runId = options.runId ?? randomUUID();
-    // Loaded on first use, so importing the harness package doesn't load the SDK.
-    const query = this.options.query ?? (await loadQuery());
     const home = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-agent-sdk-"));
     const keys: string[] = [];
     const secrets = auth.secrets;
     try {
-      const session = await withinSetupLimit(() =>
-        prepareClaudeSession(
-          home,
-          source,
-          auth,
-          this.options.scrubSubprocessEnv === undefined
-            ? {}
-            : { scrubSubprocessEnv: this.options.scrubSubprocessEnv },
-        ),
+      const { query, session } = await withinSetupLimit(
+        async (signal) => ({
+          // Loaded on first use, so importing the harness package doesn't load the SDK.
+          query: this.options.query ?? (await loadQuery()),
+          session: await prepareClaudeSession(home, source, auth, {
+            signal,
+            ...(this.options.scrubSubprocessEnv === undefined
+              ? {}
+              : { scrubSubprocessEnv: this.options.scrubSubprocessEnv }),
+          }),
+        }),
+        () => removeRunHome(home),
       );
       const { json, promptSuffix } = claudeSchemaFor(options.schema);
       const outputFormat =

@@ -154,11 +154,21 @@ export class HarnessError extends Error {
  * Runs a harness's setup, failing as `timeout` once it takes longer than
  * `HARNESS_SETUP_TIMEOUT_MS`, so a slow setup can't outlast the sandbox's outer limits. The run's
  * own time limit starts after it.
+ *
+ * A setup can't be stopped, so one past the limit runs on while the run cleans up. `setup` gets a
+ * signal that's aborted at the limit: check it before writing a credential. `cleanUp` runs again
+ * once an abandoned setup settles, for anything it wrote after the run's own cleanup; it must
+ * not throw.
  */
-export async function withinSetupLimit<T>(setup: () => Promise<T>): Promise<T> {
+export async function withinSetupLimit<T>(
+  setup: (signal: AbortSignal) => Promise<T>,
+  cleanUp: () => Promise<void>,
+): Promise<T> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
+      controller.abort();
       reject(
         new HarnessError(
           "timeout",
@@ -167,9 +177,14 @@ export async function withinSetupLimit<T>(setup: () => Promise<T>): Promise<T> {
       );
     }, HARNESS_SETUP_TIMEOUT_MS);
   });
+  const running = setup(controller.signal);
   try {
-    return await Promise.race([setup(), limit]);
+    return await Promise.race([running, limit]);
   } finally {
     clearTimeout(timer);
+    if (controller.signal.aborted) {
+      const again = (): Promise<void> => cleanUp();
+      void running.then(again, again);
+    }
   }
 }

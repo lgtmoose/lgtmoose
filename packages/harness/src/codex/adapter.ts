@@ -186,17 +186,24 @@ export class CodexHarness implements Harness {
     const execute = async (): Promise<HarnessResult<T>> => {
       const schema = schemaFor(options.schema);
       const schemaPath = join(home, "schema.json");
-      await withinSetupLimit(async () => {
-        await mkdir(codexHome, { recursive: true });
-        await mkdir(join(home, "tmp"));
-        if (auth.authJson !== undefined) {
-          await writeFile(authPath, auth.authJson, { mode: 0o600 });
-          await chmod(authPath, 0o600);
-        }
-        if (schema.strict !== undefined) {
-          await writeFile(schemaPath, JSON.stringify(schema.strict));
-        }
-      });
+      await withinSetupLimit(
+        async (signal) => {
+          // Not recursive: `home` exists, and a setup past its limit mustn't make it again
+          // after the run removed it.
+          await mkdir(codexHome);
+          await mkdir(join(home, "tmp"));
+          if (auth.authJson !== undefined) {
+            // Nor write the credential once the run may have cleaned up.
+            signal.throwIfAborted();
+            await writeFile(authPath, auth.authJson, { mode: 0o600 });
+            await chmod(authPath, 0o600);
+          }
+          if (schema.strict !== undefined) {
+            await writeFile(schemaPath, JSON.stringify(schema.strict));
+          }
+        },
+        () => removeHome(home),
+      );
       const env: Record<string, string> = {
         PATH: source.PATH ?? "/usr/local/bin:/usr/bin:/bin",
         ...networkEnv(source),
@@ -332,7 +339,7 @@ export class CodexHarness implements Harness {
     try {
       await this.handBackAuth(original, current);
     } finally {
-      await rm(home, { recursive: true, force: true });
+      await removeHome(home);
     }
   }
 
@@ -431,4 +438,14 @@ function withHandBackError(error: unknown, handBackError: unknown): HarnessError
     cause: error,
     authHandBackError: handBackError,
   });
+}
+
+/**
+ * Deletes a run's home, `auth.json` included. Never throws, as `removeRunHome` in claude-code: a
+ * cleanup error mustn't replace the run's own failure.
+ */
+async function removeHome(home: string): Promise<void> {
+  await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(
+    () => undefined,
+  );
 }

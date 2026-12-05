@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import type * as FsPromises from "node:fs/promises";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HARNESS_SETUP_TIMEOUT_MS } from "@lgtmoose/config";
@@ -26,7 +26,7 @@ vi.mock("../process.js", async (importOriginal) => {
 // Passes through to the real one unless a test delays it.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof FsPromises>();
-  return { ...actual, mkdir: vi.fn(actual.mkdir) };
+  return { ...actual, mkdir: vi.fn(actual.mkdir), writeFile: vi.fn(actual.writeFile) };
 });
 
 const API_KEY = "sk-proj-test-key-0123456789abcdef";
@@ -49,6 +49,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   vi.mocked(mkdir).mockReset();
+  vi.mocked(writeFile).mockReset();
   vi.mocked(runProcess).mockReset();
   await fake?.destroy();
   fake = undefined;
@@ -326,6 +327,35 @@ describe("CodexHarness", () => {
       expect(call?.authJson).toBe(AUTH);
       expect(call?.env.CODEX_API_KEY).toBeUndefined();
       expect(handed).toEqual([REFRESHED]);
+    });
+
+    it("leaves no auth.json behind when setup passes its limit", async () => {
+      const harness = await harnessFor([{ lines: codexTurn(ANSWER), lastMessage: ANSWER }], {
+        env: { PATH: process.env.PATH, CODEX_AUTH_JSON: AUTH },
+      });
+      const real = vi.mocked(mkdir).getMockImplementation()!;
+      let release = (): void => undefined;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let stalled: Promise<unknown> = Promise.resolve();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      // Making CODEX_HOME stalls past the limit, and finishes once the run has cleaned up.
+      vi.mocked(mkdir).mockImplementationOnce((...args: Parameters<typeof mkdir>) => {
+        vi.advanceTimersByTime(HARNESS_SETUP_TIMEOUT_MS);
+        stalled = released.then(() => real(...args));
+        return stalled as ReturnType<typeof mkdir>;
+      });
+      expect((await failure(run(harness))).kind).toBe("timeout");
+      vi.useRealTimers();
+      release();
+      await stalled.catch(() => undefined);
+      // Nothing of the run's home is left, and the credential was never written.
+      await vi.waitFor(async () => expect(await readdir(tmpRoot)).toEqual([]));
+      const written = vi.mocked(writeFile).mock.calls.map(([path]) => path);
+      expect(
+        written.filter((path) => typeof path === "string" && path.endsWith("auth.json")),
+      ).toEqual([]);
     });
 
     it("doesn't call back when the tokens didn't change", async () => {

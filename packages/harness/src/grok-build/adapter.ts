@@ -132,16 +132,23 @@ export class GrokBuildHarness implements Harness {
     const root = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-grok-build-"));
     try {
       const home = join(root, "home");
-      const { workspace, firstPrompt, taskDir } = await withinSetupLimit(async () => {
-        const { dir: workspace, copy } = await copyCheckout(options.cwd, root, keys);
-        const firstPrompt = fullPrompt(options) + copyNote(copy) + schemaSuffix;
-        checkPromptSize(firstPrompt, keys);
-        const taskDir = await freeTaskDir(workspace);
-        await mkdir(join(home, ".cursor"), { recursive: true });
-        await mkdir(join(home, "tmp"));
-        await writeFile(join(home, ".cursor", "cli-config.json"), grokBuildCliConfig(workspace));
-        return { workspace, firstPrompt, taskDir };
-      });
+      const { workspace, firstPrompt, taskDir } = await withinSetupLimit(
+        async (signal) => {
+          const { dir: workspace, copy } = await copyCheckout(options.cwd, root, keys);
+          const firstPrompt = fullPrompt(options) + copyNote(copy) + schemaSuffix;
+          checkPromptSize(firstPrompt, keys);
+          const taskDir = await freeTaskDir(workspace);
+          // A copy past the setup limit stops here, and nothing is made recursively, so none of
+          // this reappears once the run removed `root`.
+          signal.throwIfAborted();
+          await mkdir(home);
+          await mkdir(join(home, ".cursor"));
+          await mkdir(join(home, "tmp"));
+          await writeFile(join(home, ".cursor", "cli-config.json"), grokBuildCliConfig(workspace));
+          return { workspace, firstPrompt, taskDir };
+        },
+        () => removeRoot(root),
+      );
       const env: Record<string, string> = {
         PATH: source.PATH ?? "/usr/local/bin:/usr/bin:/bin",
         ...networkEnv(source),
@@ -215,12 +222,20 @@ export class GrokBuildHarness implements Harness {
         { transcriptKeys: keys },
       );
     } finally {
-      // Best effort: a copy that outlasted the setup limit may still be writing into it.
-      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(
-        () => undefined,
-      );
+      await removeRoot(root);
     }
   }
+}
+
+/**
+ * Deletes a run's directory: the copy of the checkout and the CLI's home. Never throws: a copy
+ * that outlasted the setup limit may still be writing into it, and a cleanup error mustn't
+ * replace the run's own failure.
+ */
+async function removeRoot(root: string): Promise<void> {
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(
+    () => undefined,
+  );
 }
 
 /**

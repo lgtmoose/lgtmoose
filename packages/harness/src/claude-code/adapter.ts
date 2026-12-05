@@ -76,15 +76,15 @@ export class ClaudeCodeHarness implements Harness {
     const home = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-claude-"));
     const keys: string[] = [];
     try {
-      const session = await withinSetupLimit(() =>
-        prepareClaudeSession(
-          home,
-          source,
-          auth,
-          this.options.scrubSubprocessEnv === undefined
-            ? {}
-            : { scrubSubprocessEnv: this.options.scrubSubprocessEnv },
-        ),
+      const session = await withinSetupLimit(
+        (signal) =>
+          prepareClaudeSession(home, source, auth, {
+            signal,
+            ...(this.options.scrubSubprocessEnv === undefined
+              ? {}
+              : { scrubSubprocessEnv: this.options.scrubSubprocessEnv }),
+          }),
+        () => removeRunHome(home),
       );
       const settings = JSON.stringify(session.settings);
       // The same on every turn, including the repair, so it doesn't change the cached prefix.
