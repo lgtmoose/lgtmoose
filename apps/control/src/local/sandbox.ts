@@ -561,7 +561,7 @@ async function personAttempt(
     runId: string;
     index: number;
     executionArn: string;
-    person: { userId: number; stayWhenLimited?: boolean };
+    person: { userId: number; stayWhenLimited?: boolean; moveOnWhenLimited?: boolean };
   },
   follow: ReleasePersonEvent["follow"],
 ): Promise<"done" | "limited" | "fell back" | "none"> {
