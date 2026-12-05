@@ -175,9 +175,9 @@ export interface ReconcileStore {
    */
   credentialsRequeued?(runId: string): Promise<void>;
   /**
-   * Records whether the PR is one LGTMoose doesn't review (`outOfReview`), or closed (no longer
-   * open on GitHub), for the dashboard's Waiting on credentials list, which leaves those out as
-   * the reconciler does.
+   * Records whether an open PR is one LGTMoose doesn't review (`outOfReview`), for the dashboard's
+   * Waiting on credentials list, which leaves those out as the reconciler does. Closed PRs are
+   * recorded by `markClosedOutOfReview`.
    */
   markOutOfReview?(pullRequestId: string, outOfReview: boolean): Promise<void>;
   /**
@@ -527,10 +527,11 @@ async function recordClosedOutOfReview(
 ): Promise<void> {
   if (deps.store.markClosedOutOfReview === undefined) return;
   try {
-    await deps.store.markClosedOutOfReview(
+    const marked = await deps.store.markClosedOutOfReview(
       repo,
       open.map((pull) => pull.number),
     );
+    if (marked > 0) deps.log("reconcile: closed PRs recorded out of review", { repo, marked });
   } catch (error) {
     counts.errors += 1;
     deps.log("reconcile: closed PRs not recorded out of review", { repo, error: reason(error) });

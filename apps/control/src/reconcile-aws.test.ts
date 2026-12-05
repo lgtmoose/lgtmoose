@@ -289,7 +289,8 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     await store.markOutOfReview?.(run.pullRequestId, true);
     expect((await store.pullRequests("acme/drafts")).get(1)).toMatchObject({ outOfReview: true });
     await store.markOutOfReview?.(run.pullRequestId, false);
-    expect((await store.pullRequests("acme/drafts")).get(1)).not.toHaveProperty("outOfReview"); // Only the numbers asked for are read, and none for an empty list.
+    expect((await store.pullRequests("acme/drafts")).get(1)).not.toHaveProperty("outOfReview");
+    // Only the numbers asked for are read, and none for an empty list.
     expect([...(await store.pullRequests("acme/drafts", [2])).keys()]).toEqual([]);
     expect([...(await store.pullRequests("acme/drafts", [1])).keys()]).toEqual([1]);
     expect((await store.pullRequests("acme/drafts", [])).size).toBe(0);
