@@ -986,6 +986,22 @@ describe("auth", () => {
     expect(result.stdout).toContain("lgtmoose/provider/old (codex/api-key)");
   });
 
+  it("list: reads a secret tagged before Cursor became Grok Build as Grok Build's", async () => {
+    const stored: StoredCredential[] = [
+      {
+        name: "lgtmoose/provider/grok",
+        providerId: "grok",
+        harness: "cursor-agent",
+        auth: "service-account",
+        lastChanged: new Date("2026-11-01T10:00:00Z"),
+      },
+    ];
+    const result = await harness({ stored }).go(["list"]);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("grok-build/service-account  stored, changed 2026-11-01");
+    expect(result.stdout).not.toContain("stored for cursor-agent");
+  });
+
   it("list: shows a personal provider as people's own, not as a missing secret", async () => {
     const config = {
       ...baseConfig,
