@@ -50,9 +50,17 @@ export function reviewGate(
   automaticReviews = 0,
 ): GateDecision {
   if (job.requested === "review" || job.requested === "full_review") return { review: true };
+  const labelled = pr.labels.some((name) => same(name, settings.label));
   // Re-queued for a run the access gate turned away once the author stored a credential: that
-  // run passed this gate already (and `label_once` took its label off), so the review goes on.
-  if (job.credentialsAdded === true) return { review: true };
+  // run passed this gate already, so the review goes on. Under `trigger: label`, only while the
+  // PR still carries the label: someone may have taken it off since. Unless `label_once`, which
+  // took it off when that run passed.
+  if (job.credentialsAdded === true) {
+    if (settings.trigger === "label" && !settings.label_once && !labelled) {
+      return { review: false, reason: "the label is gone", waiting: true };
+    }
+    return { review: true };
+  }
   // A run for replies or an `explain` isn't anyone asking for a code review: the reply judge and
   // the explainer queue it. It's gated as a push would be; when that waits, the run only judges
   // and explains (`conversationOnly` in the prepare step).
@@ -64,7 +72,6 @@ export function reviewGate(
     };
     return reviewGate(settings, push, pr, reviewedBefore, automaticReviews);
   }
-  const labelled = pr.labels.some((name) => same(name, settings.label));
   const removeLabel =
     settings.label_once && settings.trigger === "label" ? settings.label : undefined;
   const pass = (): GateDecision =>

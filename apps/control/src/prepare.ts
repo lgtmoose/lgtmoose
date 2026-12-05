@@ -956,6 +956,9 @@ async function gateOnCredentials(
     ...(accessPolicy(chain).whenLimited === "wait" && unknown !== true
       ? { stayWhenLimited: true as const }
       : {}),
+    // `whenLimited: "shared"`: a limit goes to the shared providers at once, never the next
+    // personal one, as `personalChainOf` says. Also when the lookup failed.
+    ...(accessPolicy(chain).whenLimited === "shared" ? { moveOnWhenLimited: true as const } : {}),
   });
   return {
     turnedAway: false,

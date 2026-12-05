@@ -1,7 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { FEEDBACK_REPORT_KEY, SECRET_NAMES, fetchStatus, planModelChecks } from "@lgtmoose/config";
+import {
+  FEEDBACK_REPORT_KEY,
+  SECRET_NAMES,
+  bootstrapRefusal,
+  fetchStatus,
+  planModelChecks,
+} from "@lgtmoose/config";
 import {
   ensureDashboardRole,
   ensureGatewayRole,
@@ -304,6 +310,7 @@ async function main(): Promise<void> {
 
   // The scheduled Lambdas.
   const credentialsAgain = reconcileCredentials(config, composeAuthorCredentials(personDir));
+  const refusal = bootstrapRefusal(config);
   const reconcileDeps = {
     github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
     store: drizzleReconcileStore(db),
@@ -328,6 +335,8 @@ async function main(): Promise<void> {
         return executions.arnOf(name);
       },
       maxCostUsd: config.learnings.bootstrapMaxCostUsd,
+      // Only personal providers: nothing to run a bootstrap's batches on.
+      ...(refusal === undefined ? {} : { refusal }),
     },
   };
   const reconcileOnce = async () => {

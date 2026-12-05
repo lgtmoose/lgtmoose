@@ -95,6 +95,11 @@ export interface DashboardDeps {
     store: BootstrapStore;
     /** Merged PRs a request reads unless it says otherwise. */
     maxPrs: number;
+    /**
+     * Why none can start here (`bootstrapRefusal`: only personal providers, so nothing to run its
+     * batches on). The page says so, and a request is refused with it.
+     */
+    refusal?: string;
   };
   /**
    * The Contributors page and people's own Claude tokens (NIC-1231). Left out, the page lists no
@@ -493,6 +498,7 @@ async function listBootstraps(
     items: pending,
     writeRepos: session.writeRepos,
     defaults: { maxPrs: bootstraps.maxPrs },
+    ...(bootstraps.refusal === undefined ? {} : { refusal: bootstraps.refusal }),
   });
 }
 
@@ -512,6 +518,7 @@ async function requestBootstrap(
   if (!session.writeRepos.includes(repo)) {
     return json(403, { error: `needs write access on ${repo}` });
   }
+  if (bootstraps.refusal !== undefined) return json(409, { error: bootstraps.refusal });
   const prs = query.prs === undefined ? bootstraps.maxPrs : Number(query.prs);
   if (!Number.isSafeInteger(prs) || prs < 1 || prs > BOOTSTRAP_DEFAULTS.maxPrsLimit) {
     return json(400, {

@@ -511,8 +511,10 @@ describe("PRs turned away for their author's credentials", () => {
     rows: Map<number, CredentialsWaitRow>,
     pulls?: OpenPull[],
     lastReviewedSha = OLD,
+    review?: RepoConfig["review"],
   ) {
     const context = setup({
+      ...(review === undefined ? {} : { review }),
       records: new Map(
         (pulls ?? [pull()]).map((p) => [
           p.number,
@@ -660,6 +662,49 @@ describe("PRs turned away for their author's credentials", () => {
       expect(sent[0]?.job).toMatchObject({ ...job, credentialsAdded: true });
       if (job.requested === undefined) expect(sent[0]?.job).not.toHaveProperty("requested");
     }
+  });
+
+  it("drops a label review's wait when the label came off, unless label_once took it", async () => {
+    const labelRepo = parseRepoConfig({ review: { trigger: "label" } }).review;
+    const once = parseRepoConfig({ review: { trigger: "label", label_once: true } }).review;
+    const bare = [pull()];
+    const labelled = [pull({ labels: ["lgtmoose:review"] })];
+    const rows = () => new Map([[7, waiting({ kind: "pr_labeled" })]]);
+    // The label is gone: nothing queued, and the wait is stamped so it's never queued again.
+    const gone = gated(["codex"], rows(), bare, OLD, labelRepo);
+    const stamped: string[] = [];
+    gone.deps.store.credentialsRequeued = async (runId) => {
+      stamped.push(runId);
+    };
+    expect(await reconcile(gone.deps)).toMatchObject({ credentialsAdded: 0, errors: 0 });
+    expect(gone.sent).toEqual([]);
+    expect(stamped).toEqual(["run-1"]);
+    expect(gone.logs).toContain("reconcile: dropped a credentials wait whose review label is gone");
+    // A push that ran while the PR carried it, likewise.
+    const push = gated(
+      ["codex"],
+      new Map([[7, waiting({ kind: "pr_updated" })]]),
+      bare,
+      OLD,
+      labelRepo,
+    );
+    await reconcile(push.deps);
+    expect(push.sent).toEqual([]);
+    // Still on: queued.
+    const still = gated(["codex"], rows(), labelled, OLD, labelRepo);
+    expect(await reconcile(still.deps)).toMatchObject({ credentialsAdded: 1 });
+    // label_once took it off when the run passed its trigger: queued all the same.
+    const used = gated(["codex"], rows(), bare, OLD, once);
+    expect(await reconcile(used.deps)).toMatchObject({ credentialsAdded: 1 });
+    // A review command needs no label.
+    const asked = gated(
+      ["codex"],
+      new Map([[7, waiting({ kind: "pr_updated", requested: "review" })]]),
+      bare,
+      OLD,
+      labelRepo,
+    );
+    expect(await reconcile(asked.deps)).toMatchObject({ credentialsAdded: 1 });
   });
 
   it("queues a requested review as whoever asked, and a run for replies as the author", async () => {

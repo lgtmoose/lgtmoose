@@ -793,6 +793,22 @@ async function queueCredentialsAdded(
         continue;
       }
       const { repo } = context;
+      const fields = { repo, prNumber: pull.number, headSha: pull.headSha, runId: wait.runId };
+      let gone: boolean;
+      try {
+        gone = requested === undefined && (await labelGone(context, pull, wait));
+      } catch (error) {
+        // Left waiting for the next reconcile.
+        counts.errors += 1;
+        deps.log("reconcile: pull request not checked", { ...fields, error: reason(error) });
+        continue;
+      }
+      if (gone) {
+        // Nothing to review: the wait is dropped, so it's never queued again.
+        await stampRequeued(deps, counts, fields);
+        deps.log("reconcile: dropped a credentials wait whose review label is gone", fields);
+        continue;
+      }
       // One per turned-away run, whatever the head: a job sent again for it (its record below
       // not written, say) carries the same delivery ID, and the dispatcher names a retry's
       // execution after it (`executionName`), so no second run starts on that head. One sent
@@ -827,17 +843,10 @@ async function queueCredentialsAdded(
         });
         continue;
       }
-      const fields = { repo, prNumber: pull.number, headSha: pull.headSha, runId: wait.runId };
-      try {
-        // Once per turned-away run: a job the dispatcher drops isn't queued every reconcile.
-        await deps.store.credentialsRequeued?.(wait.runId);
-      } catch (error) {
-        // The job was queued all the same. Unrecorded, the PR still waits, and the next
-        // reconcile sends it again with the same delivery ID (above), which the dispatcher
-        // starts no second run for.
-        counts.errors += 1;
-        deps.log("reconcile: queued run not recorded", { ...fields, error: reason(error) });
-      }
+      // Once per turned-away run: a job the dispatcher drops isn't queued every reconcile.
+      // Unrecorded, the PR still waits, and the next reconcile sends it again with the same
+      // delivery ID (above), which the dispatcher starts no second run for.
+      await stampRequeued(deps, counts, fields);
       if (requested === undefined) {
         counts.credentialsAdded += 1;
         deps.log("reconcile: queued a review for a PR whose author added credentials", fields);
@@ -850,6 +859,40 @@ async function queueCredentialsAdded(
       }
     }
   }
+}
+
+/** Records a turned-away run as queued again (`credentialsRequeued`); a failure is logged. */
+async function stampRequeued(
+  deps: ReconcileDeps,
+  counts: ReconcileCounts,
+  fields: { repo: string; prNumber: number; headSha: string; runId: string },
+): Promise<void> {
+  try {
+    await deps.store.credentialsRequeued?.(fields.runId);
+  } catch (error) {
+    counts.errors += 1;
+    deps.log("reconcile: queued run not recorded", { ...fields, error: reason(error) });
+  }
+}
+
+/**
+ * Whether a turned-away review that a label started, or that ran while the PR carried it
+ * (`review.trigger: label`, from the config at its base), has lost it: someone took it off since.
+ * Not under `label_once`, which took it off when that run passed its trigger, nor for a `review`
+ * command, which needs no label. Without the repo's settings, not known: the job's trigger gate
+ * checks again (`reviewGate`).
+ */
+async function labelGone(
+  context: RepoContext,
+  pull: OpenPull,
+  wait: Pick<CredentialsWaitRow, "kind" | "requested">,
+): Promise<boolean> {
+  if (asTurnedAway(wait).requested !== undefined) return false;
+  const { github, repo } = context;
+  if (github.reviewSettings === undefined) return false;
+  const settings = await github.reviewSettings(repo, pull.baseSha);
+  if (settings.trigger !== "label" || settings.label_once) return false;
+  return !pull.labels.some((name) => sameLabel(name, settings.label));
 }
 
 /**

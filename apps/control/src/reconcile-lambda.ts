@@ -17,6 +17,7 @@ import { reconcileCredentials } from "./access-gate.js";
 import { awsAuthorCredentials } from "./author-credentials.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import {
+  bootstrapRefusalOf,
   bootstrapRequestFileSchema,
   type BootstrapRequestFile,
   type BootstrapStarter,
@@ -205,6 +206,7 @@ function reconcileDeps(): Promise<LambdaDeps> {
               ? {}
               : { incoming: () => takeBootstrapRequests(s3, bucket, log) }),
             maxCostUsd: readBootstrapMaxCost(process.env) ?? BOOTSTRAP_DEFAULTS.maxCostUsd,
+            ...bootstrapRefusalOf(process.env),
           };
     return {
       feedback,

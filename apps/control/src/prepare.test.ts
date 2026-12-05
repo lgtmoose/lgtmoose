@@ -735,7 +735,27 @@ describe("the access gate in the prepare step", () => {
       userId: AUTHOR_ID,
       providers: ["claude"],
       waitWhenLimited: false,
+      moveOnWhenLimited: true,
     });
+    // With two of theirs stored, a limit on the first still goes to the shared providers.
+    const two = harness({ stored: ["claude", "codex"] });
+    const both = await prepare(two.deps, job(), EXECUTION, settings(shared));
+    expect(both.batches.every((batch) => batch.person?.moveOnWhenLimited === true)).toBe(true);
+    expect(both.batches[0]?.person?.providers).toEqual(["claude", "codex"]);
+    // A failed lookup under "shared" tries every personal provider, and moves on all the same.
+    const lookupFailed = harness({ stored: "fails" });
+    const unknown = await prepare(lookupFailed.deps, job(), EXECUTION, settings(shared));
+    expect(unknown.batches.length).toBeGreaterThan(0);
+    expect(
+      unknown.batches.every(
+        (batch) =>
+          batch.person?.moveOnWhenLimited === true && batch.person.waitWhenLimited === false,
+      ),
+    ).toBe(true);
+    // Not under the other policies.
+    const waits = harness({ stored: ["claude"] });
+    const next = await prepare(waits.deps, job(), EXECUTION, settings());
+    expect(next.batches[0]?.person).not.toHaveProperty("moveOnWhenLimited");
     // Cooling down: prepare leaves the chain as it is, and the broker answers for the cooled
     // credential, so the batch moves to the shared providers there (`notCoolingDown`).
     const h = harness({ stored: ["claude"], cooling: [`person:${AUTHOR_ID}:claude`] });

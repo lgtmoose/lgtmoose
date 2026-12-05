@@ -878,6 +878,8 @@ async function renderBootstrap(): Promise<void> {
     items: BootstrapItem[];
     writeRepos?: string[];
     defaults?: { maxPrs: number };
+    /** Why none can start in this deployment (only personal providers). */
+    refusal?: string;
   }>("/api/bootstraps");
   if (!data.enabled) {
     replace(
@@ -893,6 +895,34 @@ async function renderBootstrap(): Promise<void> {
     byBootstrap.set(item.bootstrapId, [...(byBootstrap.get(item.bootstrapId) ?? []), item]);
   }
   const repoOf = new Map(data.bootstraps.map((bootstrap) => [bootstrap.id, bootstrap.repo]));
+  // Where to start one: nowhere in a deployment that can't run them, else your writable repos.
+  let starts: HTMLElement;
+  if (data.refusal !== undefined) starts = el("p", { class: "muted" }, data.refusal);
+  else
+    starts =
+      (data.writeRepos ?? []).length === 0
+        ? el("p", { class: "muted" }, "You need write access to a repository to start one.")
+        : table(
+            ["Repository", ""],
+            (data.writeRepos ?? []).map((repo) => [
+              repo,
+              el(
+                "span",
+                {},
+                actionButton(
+                  "Learn from history",
+                  `/api/bootstraps?repo=${encodeURIComponent(repo)}`,
+                  status,
+                ),
+                " ",
+                actionButton(
+                  "Read older PRs",
+                  `/api/bootstraps?repo=${encodeURIComponent(repo)}&resume=1`,
+                  status,
+                ),
+              ),
+            ]),
+          );
   replace(
     main(),
     el("h1", {}, "Learn from history"),
@@ -902,29 +932,7 @@ async function renderBootstrap(): Promise<void> {
       `Reads the review comments of a repository's last ${data.defaults?.maxPrs ?? 200} merged pull requests, by people with write access, and proposes the team's rules as learnings. Nothing is used until someone with write access approves it. It spends model time, up to the deployment's cap.`,
     ),
     status,
-    (data.writeRepos ?? []).length === 0
-      ? el("p", { class: "muted" }, "You need write access to a repository to start one.")
-      : table(
-          ["Repository", ""],
-          (data.writeRepos ?? []).map((repo) => [
-            repo,
-            el(
-              "span",
-              {},
-              actionButton(
-                "Learn from history",
-                `/api/bootstraps?repo=${encodeURIComponent(repo)}`,
-                status,
-              ),
-              " ",
-              actionButton(
-                "Read older PRs",
-                `/api/bootstraps?repo=${encodeURIComponent(repo)}&resume=1`,
-                status,
-              ),
-            ),
-          ]),
-        ),
+    starts,
     el("h2", {}, "Bootstraps"),
     data.bootstraps.length === 0
       ? el("p", { class: "muted" }, "None yet. The reconciler starts one within its interval.")

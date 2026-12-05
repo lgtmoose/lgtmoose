@@ -17,6 +17,7 @@ import {
   type PersonalProviderView,
 } from "./dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
+import { bootstrapRefusalOf } from "./bootstrap-start.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { readBudgets } from "./spend.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
@@ -145,7 +146,11 @@ function dashboardDeps(): Promise<DashboardDeps> {
     return {
       store: drizzleDashboardStore(db, { live: !env.shadow }),
       learnings: drizzleLearningStore(db),
-      bootstraps: { store: drizzleBootstrapStore(db), maxPrs: BOOTSTRAP_DEFAULTS.maxPrs },
+      bootstraps: {
+        store: drizzleBootstrapStore(db),
+        maxPrs: BOOTSTRAP_DEFAULTS.maxPrs,
+        ...bootstrapRefusalOf(process.env),
+      },
       waiting: drizzleWaitingStore(db),
       // People's own Claude tokens (NIC-1231): this role may write and describe
       // `lgtmoose/person/*`, never read one; whose is decided from the session.

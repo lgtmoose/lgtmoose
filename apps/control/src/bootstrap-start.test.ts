@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
+import { chainConfigEnv, parseDeployConfig, PERSONAL_PROVIDERS_ENV } from "@lgtmoose/config";
+import { bootstrapRefusalOf, startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
 import type { Bootstrap, BootstrapRequest } from "./bootstrap-store.js";
 
 function row(id: string, repo: string): Bootstrap {
@@ -68,6 +69,47 @@ describe("startBootstraps", () => {
         input: { bootstrapId: "b1", installationId: 42, repo: "acme/shop", debounceSeconds: 0 },
       },
     ]);
+  });
+
+  it("fails each requested one, unstarted, in a deployment with only personal providers", async () => {
+    const t = starter([row("b1", "acme/shop"), row("b2", "acme/web")]);
+    const count = await startBootstraps(
+      { ...t.deps, refusal: "only personal providers" },
+      new Map([
+        ["acme/shop", 42],
+        ["acme/web", 42],
+      ]),
+      true,
+      new Date(),
+      () => undefined,
+    );
+    expect(count).toBe(0);
+    expect(t.started).toEqual([]);
+    expect(t.failed).toEqual([
+      { id: "b1", error: "only personal providers" },
+      { id: "b2", error: "only personal providers" },
+    ]);
+  });
+
+  it("reads the refusal from the stack's environment: only personal providers, nothing shared", () => {
+    const env = (providers: object[]) => ({
+      [PERSONAL_PROVIDERS_ENV]: chainConfigEnv(
+        parseDeployConfig({ region: "eu-west-1", allowedOrgs: ["acme"], providers }),
+      ),
+    });
+    const mine = {
+      id: "mine",
+      harness: "claude-code",
+      auth: "oauth-token",
+      credentials: "personal",
+    };
+    const shared = { id: "claude", harness: "claude-code", auth: "oauth-token" };
+    expect(bootstrapRefusalOf(env([mine])).refusal).toContain(
+      'add a provider with credentials: "shared"',
+    );
+    expect(bootstrapRefusalOf(env([shared, mine]))).toEqual({});
+    // No personal provider: the variable isn't set.
+    expect(bootstrapRefusalOf({})).toEqual({});
   });
 
   it("fails one on a repository the App isn't installed on, but only when every installation was read", async () => {

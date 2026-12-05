@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import {
   BOOTSTRAP_REQUEST_PREFIX,
+  bootstrapRefusal,
   STACK_NAMES,
   STACK_OUTPUTS,
   type DeployConfig,
@@ -96,6 +97,9 @@ export async function runLearnings(
     const deps = await getDeps();
     const config = await deps.loadConfig();
     if (config === undefined) return fail(`No config found. Run ${CLI} setup first.`);
+    // Its batches carry no PR author's credentials: with only personal providers, nothing runs them.
+    const refused = bootstrapRefusal(config);
+    if (refused !== undefined) return fail(refused);
     const data = await deps.stacks(config.region).describe(STACK_NAMES.data);
     const bucket = data?.outputs[STACK_OUTPUTS.data.artifactBucketName];
     if (bucket === undefined) {

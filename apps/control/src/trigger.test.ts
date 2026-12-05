@@ -50,6 +50,22 @@ describe("reviewGate", () => {
     }
   });
 
+  it("turns away a re-queued label review whose label came off, unless label_once took it", () => {
+    const label = settings({ trigger: "label" });
+    for (const job of [labelled(), push]) {
+      const requeued = { ...job, credentialsAdded: true as const };
+      expect(reviewGate(label, requeued, none, true)).toEqual({
+        review: false,
+        reason: "the label is gone",
+        waiting: true,
+      });
+      expect(reviewGate(label, requeued, withLabel, true)).toEqual({ review: true });
+      expect(
+        reviewGate(settings({ trigger: "label", label_once: true }), requeued, none, true),
+      ).toEqual({ review: true });
+    }
+  });
+
   it("gates a run for replies or explain as a push: the judge didn't ask for a code review", () => {
     for (const requested of ["replies", "explain"] as const) {
       const asked = { kind: "pr_updated" as const, actor: "dev", requested };

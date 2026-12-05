@@ -57,6 +57,7 @@ export {
   personalChainForRole,
   personalProviders,
   sharedProviders,
+  bootstrapRefusal,
   type AccessPolicy,
   type ChainDecision,
   type CredentialScope,

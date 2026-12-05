@@ -949,6 +949,18 @@ export function sharedProviders(config: Pick<DeployConfig, "providers">): Provid
 }
 
 /**
+ * Why a deployment can't learn from review history, or undefined when it can. A bootstrap's
+ * batches read merged PRs by anyone, so they carry no PR author's credentials: they run on the
+ * shared providers, and a deployment with only personal providers has none. Its personal
+ * providers alone (`credentials: "personal"`) say so: the deprecated `personalCredentials` always
+ * sits beside shared ones.
+ */
+export function bootstrapRefusal(config: Pick<DeployConfig, "providers">): string | undefined {
+  if (config.providers.length === 0 || sharedProviders(config).length > 0) return undefined;
+  return 'Learning from review history runs on the shared providers, and this deployment has only personal ones: add a provider with credentials: "shared" to lgtmoose.config.ts to use it.';
+}
+
+/**
  * Providers each PR author brings their own credential for (`credentials: "personal"`), in config
  * order. The deprecated `personalCredentials: { claude: true }` is one personal Claude provider
  * (`LEGACY_PERSONAL_PROVIDER_ID`, `claude-code`, `oauth-token`), with its concurrency and models.
