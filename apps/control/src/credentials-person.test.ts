@@ -308,6 +308,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toEqual({
       until: clock.now + DEFAULT_COOLDOWN_MS.plan_limit,
       reason: "plan_limit",
+      holder: expect.any(String),
     });
     // Batches 1 to 3 of the same run don't try it: straight to the chain, no secret read.
     for (const index of [1, 2, 3]) {
@@ -655,6 +656,7 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toEqual({
       until: planUntil,
       reason: "plan_limit",
+      holder: expect.any(String),
     });
   });
 
