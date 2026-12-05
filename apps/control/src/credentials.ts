@@ -537,7 +537,7 @@ async function refreshOnTakeOver(
   lease: Lease,
   fields: Record<string, unknown>,
   store: () => Promise<string | undefined>,
-  drop: (reason: string) => Promise<void>,
+  drop: (reason: string) => Promise<unknown>,
   /** Flags a refresh lost for good: the provider's `CredentialProblem`, or the person's. */
   flag: (reason: string) => void,
 ): Promise<string | undefined> {
@@ -778,6 +778,7 @@ function refreshKey(runId: string, index: number, providerId: string, userId?: n
     : personRefreshKey(runId, index, providerId);
 }
 
+/** Deletes a batch's refresh that won't be stored. Whether there was one. */
 async function dropRefresh(
   deps: BrokerDeps,
   runId: string,
@@ -785,10 +786,10 @@ async function dropRefresh(
   providerId: string,
   reason: string,
   userId?: number,
-): Promise<void> {
+): Promise<boolean> {
   const key = refreshKey(runId, index, providerId, userId);
   const object = await deps.store.getTagged(key);
-  if (object === undefined) return;
+  if (object === undefined) return false;
   await deps.store.deleteIfMatch(key, object.etag);
   deps.audit(`refreshed credential not stored: ${reason}`, {
     providerId,
@@ -796,6 +797,7 @@ async function dropRefresh(
     runId,
     index,
   });
+  return true;
 }
 
 /** `claude setup-token` tokens last a year; this long after storing one, it's flagged. */
@@ -1383,7 +1385,7 @@ export async function releasePersonLease(
       }
     }
   } else if (!ours) {
-    await dropRefresh(
+    const dropped = await dropRefresh(
       deps,
       runId,
       index,
@@ -1391,6 +1393,13 @@ export async function releasePersonLease(
       "the batch no longer holds its lease",
       userId,
     );
+    // Flagged as on a take-over that gives up: the refresh token they have may be spent.
+    if (dropped)
+      personal.problem(
+        userId,
+        providerId,
+        "a refreshed ChatGPT sign-in couldn't be stored and was dropped: sign in again if reviews fail",
+      );
   }
   if (handOver) {
     await expireLease();

@@ -721,6 +721,33 @@ describe("a person's credential per personal provider", () => {
     expect(await acquire(s.deps, "grok", 1, 2)).toMatchObject({ limited: true });
   });
 
+  it("flags a refresh dropped because the batch lost its lease, and only when there was one", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "codex");
+    const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
+    const lease = await acquire(s.deps, "codex");
+    if ("none" in lease) throw new Error("no lease");
+    // It ran past its lease, and another batch took the slot over.
+    s.objects.delete(personLeaseKey(USER, lease.slot, "codex"));
+    const event = {
+      action: "release-person" as const,
+      userId: USER,
+      providerId: "codex",
+      runId: RUN,
+      index: 0,
+      lease: { slot: lease.slot, holder: lease.holder },
+    };
+    await releasePersonLease(s.deps, event, REVIEWED);
+    expect(s.problems).toEqual([]);
+    const left = personRefreshKey(RUN, 0, "codex");
+    s.objects.set(left, { text: AUTH_JSON("SECRET-B"), etag: '"r"' });
+    await releasePersonLease(s.deps, event, REVIEWED);
+    expect(s.written).toEqual([]);
+    expect(s.objects.has(left)).toBe(false);
+    expect(s.problems).toEqual([
+      { userId: USER, providerId: "codex", reason: expect.stringContaining("sign in again") },
+    ]);
+  });
+
   it("never stores a refresh for another ChatGPT account", async () => {
     const name = SECRET_NAMES.personProvider(USER, "codex");
     const s = setup({ [name]: { value: AUTH_JSON("SECRET-A"), auth: "chatgpt-login" } });
