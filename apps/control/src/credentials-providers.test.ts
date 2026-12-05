@@ -16,6 +16,7 @@ import {
   followsAttempt,
   personCooldownObject,
   personLeaseKey,
+  personWaitedOutKey,
   releasePersonLease,
   sealWithFreshKey,
   skipPerson,
@@ -685,6 +686,51 @@ describe("a person's credential per personal provider", () => {
     expect(followsAttempt({ ...last, round: 2 }, "plan_limit")).toBe(false);
     expect(followsAttempt({ ...last, person: { providers: ["a"] } }, "rate_limit")).toBe(false);
     expect(followsAttempt(last, "auth")).toBe(false);
+    // No round follows when one used earlier in it fell back for something else, or the run
+    // already waited them out.
+    expect(followsAttempt({ ...last, fellBack: true }, "plan_limit")).toBe(false);
+    expect(followsAttempt({ ...last, fellBack: false }, "plan_limit")).toBe(true);
+    expect(followsAttempt(last, "plan_limit", true)).toBe(false);
+    expect(followsAttempt({ ...follow, shared: true }, "plan_limit", true)).toBe(true);
+  });
+
+  it("records a limit as failed once the run waited the credentials out", async () => {
+    const name = SECRET_NAMES.personProvider(USER, "grok");
+    const s = setup({ [name]: { value: "xai-key", auth: "api-key" } });
+    const release = async (index: number) => {
+      const lease = await acquire(s.deps, "grok", index, 2);
+      if ("none" in lease) throw new Error("no lease");
+      return releasePersonLease(
+        s.deps,
+        {
+          action: "release-person",
+          userId: USER,
+          providerId: "grok",
+          position: 2,
+          runId: RUN,
+          index,
+          lease: { slot: lease.slot, holder: lease.holder },
+          follow: {
+            shared: false,
+            later: [],
+            person: { providers: ["grok"], waitWhenLimited: true },
+            round: 0,
+            rounds: 14,
+            fellBack: false,
+          },
+        },
+        JSON.stringify({ version: 1, index, error: "rate_limit: slow down", transcriptKeys: [] }),
+      );
+    };
+    // Another round follows: a fallback.
+    expect(await release(0)).toMatchObject({ fallback: true, reason: "rate_limit" });
+    s.objects.delete(personCooldownObject(USER, "grok"));
+    // Once another batch spent the run's wait, none does.
+    s.objects.set(personWaitedOutKey(USER, "grok", RUN), { text: "{}", etag: '"w"' });
+    expect(await release(1)).toMatchObject({ fallback: false, reason: "rate_limit" });
+    expect(parseAttempt(s.objects.get(runKeys(RUN).batchAttempt(1, 2))?.text)).toMatchObject({
+      outcome: "failed",
+    });
   });
 
   it("records an attempt with nothing after it as failed, and still cools its credential", async () => {

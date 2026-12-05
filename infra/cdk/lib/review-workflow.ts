@@ -997,6 +997,8 @@ export class ReviewWorkflow extends Construct {
       person: JsonPath.objectAt("$.item.person"),
       round: JsonPath.numberAt("$.personRound.n"),
       rounds: PERSON_LIMITED_ROUNDS,
+      // Set at each round's start (`PersonalRoundOther`). A path only: the value stays a boolean.
+      fellBack: JsonPath.stringAt("$.personOther.fellBack"),
     };
     const release = (id: string, failed: boolean) => {
       const step = invoke(

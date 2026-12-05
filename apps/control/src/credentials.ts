@@ -292,6 +292,8 @@ export const releasePersonEventSchema = personRefSchema
         }),
         round: z.number().int().nonnegative(),
         rounds: z.number().int().positive(),
+        /** Whether a credential used earlier in this round fell back for something else. */
+        fellBack: z.boolean().optional(),
       })
       .optional(),
   })
@@ -301,17 +303,52 @@ export const releasePersonEventSchema = personRefSchema
  * Whether anything follows a personal attempt that falls back for `reason`: the shared chain;
  * else, unless the batch stays on its first credential or moves on to the shared providers, a
  * later personal provider it lists;
- * else, for a limit the batch waits on, another round. Nothing: the attempt failed there.
+ * else, for a limit the batch waits on, another round, unless one used earlier in the round fell
+ * back for something else or the run already waited them out (`waitedOut`). Nothing: the
+ * attempt failed there. A later provider in the round that then falls back for something else
+ * also ends the wait; this attempt is still judged as followed then.
  */
 export function followsAttempt(
   follow: z.infer<typeof releasePersonEventSchema>["follow"],
   reason: string,
+  waitedOut = false,
 ): boolean {
   if (follow === undefined || follow.shared) return true;
   const { person } = follow;
   const onlyFirst = person.stayWhenLimited === true || person.moveOnWhenLimited === true;
   if (!onlyFirst && follow.later.some((id) => person.providers.includes(id))) return true;
-  return isLimit(reason) && person.waitWhenLimited === true && follow.round < follow.rounds - 1;
+  return waitsAgain(follow, reason) && follow.fellBack !== true && !waitedOut;
+}
+
+/** Whether a limit could wait for another round, before the round's state and the run's. */
+function waitsAgain(
+  follow: NonNullable<z.infer<typeof releasePersonEventSchema>["follow"]>,
+  reason: string,
+): boolean {
+  return (
+    isLimit(reason) && follow.person.waitWhenLimited === true && follow.round < follow.rounds - 1
+  );
+}
+
+/**
+ * Whether the run already waited out this batch's personal credentials (`personWaitCheck`), so
+ * a limit gets no other round. Read only when it decides a fallback; unreadable: not waited out.
+ */
+async function waitedOutFor(
+  deps: BrokerDeps,
+  follow: z.infer<typeof releasePersonEventSchema>["follow"],
+  reason: string,
+  userId: number,
+  runId: string,
+): Promise<boolean> {
+  if (follow === undefined || follow.shared || !waitsAgain(follow, reason)) return false;
+  for (const providerId of follow.person.providers) {
+    const marker = await deps.store
+      .getTagged(personWaitedOutKey(userId, providerId, runId))
+      .catch(() => undefined);
+    if (marker !== undefined) return true;
+  }
+  return false;
 }
 export const skipPersonEventSchema = personRefSchema
   .extend({
@@ -1298,7 +1335,12 @@ export async function releasePersonLease(
       ? { fallback: true, outcome: "fell_back" as const, reason: "attempt failed" }
       : attemptOutcome(output, true);
   const result =
-    judged.fallback && !followsAttempt(follow, judged.reason)
+    judged.fallback &&
+    !followsAttempt(
+      follow,
+      judged.reason,
+      await waitedOutFor(deps, follow, judged.reason, userId, runId),
+    )
       ? { fallback: false, outcome: "failed" as const, reason: judged.reason }
       : judged;
   if (failed !== true && authFailed(output)) {

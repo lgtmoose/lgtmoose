@@ -234,6 +234,8 @@ describe("personal Claude tokens on", () => {
         "person.$": "$.item.person",
         "round.$": "$.personRound.n",
         rounds: PERSON_LIMITED_ROUNDS,
+        // Whether one used earlier in the round fell back for something else.
+        "fellBack.$": "$.personOther.fellBack",
       },
     });
     // A failed task gives the lease back too.
