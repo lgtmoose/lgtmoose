@@ -347,8 +347,9 @@ export function capPersonalBatches<T extends { index: number; person?: PersonBat
     if (person === undefined) return batch;
     if (personal >= plan.personal) {
       notPersonal += 1;
-      const { person: _, ...rest } = batch;
-      return rest as T;
+      const rest: T = { ...batch };
+      delete rest.person;
+      return rest;
     }
     personal += 1;
     if (!person.waitWhenLimited) return batch;
