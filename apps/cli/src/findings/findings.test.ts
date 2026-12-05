@@ -192,10 +192,32 @@ describe("lgtmoose findings --gate (NIC-1244)", () => {
     expect(held.stderr).toBe("Gate 2: 1 blocking and 2 should-fix findings hold it at abc1234.\n");
     // Should-fix alone holds it too, on a comment.
     const comment = { ...LIVE, decision: "comment", blocking: 0, shouldFix: 1 };
-    expect((await gate({ findings: [], decision: comment, headSha: HEAD })).exitCode).toBe(2);
-    // A run from before counts were kept that requested changes.
-    const older = { runId: LIVE.runId, headSha: HEAD, decision: "request_changes", shadow: false };
-    expect((await gate({ findings: [], decision: older, headSha: HEAD })).exitCode).toBe(2);
+    expect((await gate({ findings: [finding], decision: comment, headSha: HEAD })).exitCode).toBe(
+      2,
+    );
+    // A run from before counts and holds were kept, that requested changes or commented.
+    for (const outcome of ["request_changes", "comment"]) {
+      const older = { runId: LIVE.runId, headSha: HEAD, decision: outcome, shadow: false };
+      const result = await gate({ findings: [finding], decision: older, headSha: HEAD });
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toBe(
+        "Gate 2: 1 open blocking or should-fix finding holds it at abc1234.\n",
+      );
+    }
+  });
+
+  it("exits 1 once no blocking or should-fix finding is left open, until the next review", async () => {
+    // Every one declined since the run counted them: the counts still say 1 and 2.
+    const nit = { ...finding, severity: "nit" };
+    for (const findings of [[], [nit]]) {
+      const answered = await gate({ findings, decision: LIVE, headSha: HEAD });
+      expect(answered.exitCode).toBe(1);
+      expect(answered.stderr).toBe(
+        "Gate 1: no open finding is left to fix at abc1234; the next review will decide.\n",
+      );
+    }
+    const older = { runId: LIVE.runId, headSha: HEAD, decision: "comment", shadow: false };
+    expect((await gate({ findings: [], decision: older, headSha: HEAD })).exitCode).toBe(1);
   });
 
   it("exits 1 with no decision, or one the dashboard didn't give", async () => {
@@ -226,7 +248,7 @@ describe("lgtmoose findings --gate (NIC-1244)", () => {
 
   it("exits 2 for an incomplete review that counted findings to fix, else 1", async () => {
     const incomplete = { ...LIVE, decision: "comment", blocking: 1, holds: ["incomplete"] };
-    const held = await gate({ findings: [], decision: incomplete, headSha: HEAD });
+    const held = await gate({ findings: [finding], decision: incomplete, headSha: HEAD });
     expect(held.exitCode).toBe(2);
     expect(held.stderr).toBe("Gate 2: 1 blocking and 2 should-fix findings hold it at abc1234.\n");
     const clean = { ...incomplete, blocking: 0, shouldFix: 0 };

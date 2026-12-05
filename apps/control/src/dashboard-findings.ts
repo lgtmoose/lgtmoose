@@ -339,10 +339,15 @@ async function listForToken(
 ): Promise<DashboardResponse> {
   const pr = await readablePr(asker, query);
   if ("status" in pr) return pr;
-  const headSha = await currentHead(deps, asker, pr);
+  // GitHub's head alongside the store's reads, so a slow GitHub costs no more than it must.
+  const [headSha, findings, decision] = await Promise.all([
+    currentHead(deps, asker, pr),
+    deps.store.openFindings([pr.repo], PR_FINDINGS_LIMIT, pr.number),
+    deps.store.latestDecision(pr.repo, pr.number),
+  ]);
   return json(200, {
-    findings: await deps.store.openFindings([pr.repo], PR_FINDINGS_LIMIT, pr.number),
-    ...decisionReply(await deps.store.latestDecision(pr.repo, pr.number)),
+    findings,
+    ...decisionReply(decision),
     ...(headSha === undefined ? {} : { headSha }),
   });
 }

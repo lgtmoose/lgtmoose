@@ -277,8 +277,15 @@ const short = (sha: string) => sha.slice(0, 7);
  * decision the reply doesn't show to be at the PR's head (none, an older commit, no head given)
  * never gives 0, nor does one in shadow mode or from a review that didn't finish. A review that
  * didn't finish but counted findings to fix still gives 2: fixing them is the next step either way.
+ * The counts are the run's, so 2 also needs an open blocking or should-fix finding in `findings`:
+ * once every one is answered (declined, say), nothing is left to fix and it gives 1 until the next
+ * review decides, rather than hold a loop at 2 for good.
  */
-function gateResult(decision: ReplyDecision, head: string | undefined): GateResult {
+function gateResult(
+  decision: ReplyDecision,
+  head: string | undefined,
+  findings: readonly AgentFinding[],
+): GateResult {
   const latest = decision.decision;
   if (!decision.known) return { exitCode: 1, reason: "the dashboard gave no decision" };
   if (latest === undefined) return { exitCode: 1, reason: "no decision recorded yet" };
@@ -296,10 +303,22 @@ function gateResult(decision: ReplyDecision, head: string | undefined): GateResu
   }
   if (latest.shadow) return { exitCode: 1, reason: "the latest decision was in shadow mode" };
   const { blocking, shouldFix } = latest;
-  if (latest.decision !== "approve" && ((blocking ?? 0) > 0 || (shouldFix ?? 0) > 0)) {
+  const counted = (blocking ?? 0) > 0 || (shouldFix ?? 0) > 0;
+  // A run from before counts were kept that didn't approve: findings were what held it.
+  const older = blocking === undefined && latest.holds === undefined;
+  if (latest.decision !== "approve" && (counted || older)) {
+    const open = findings.filter((finding) => finding.severity !== "nit").length;
+    if (open === 0) {
+      return {
+        exitCode: 1,
+        reason: `no open finding is left to fix at ${short(head)}; the next review will decide`,
+      };
+    }
     return {
       exitCode: 2,
-      reason: `${blocking ?? 0} blocking and ${shouldFix ?? 0} should-fix findings hold it at ${short(head)}`,
+      reason: counted
+        ? `${blocking ?? 0} blocking and ${shouldFix ?? 0} should-fix findings hold it at ${short(head)}`
+        : `${open} open blocking or should-fix ${open === 1 ? "finding holds" : "findings hold"} it at ${short(head)}`,
     };
   }
   if (latest.holds?.includes("incomplete") === true) {
@@ -307,10 +326,6 @@ function gateResult(decision: ReplyDecision, head: string | undefined): GateResu
   }
   if (latest.decision === "approve") {
     return { exitCode: 0, reason: `approved at ${short(head)}` };
-  }
-  // A run from before counts were kept: requesting changes means blocking findings.
-  if (blocking === undefined && latest.decision === "request_changes") {
-    return { exitCode: 2, reason: `changes requested at ${short(head)}` };
   }
   return {
     exitCode: 1,
@@ -364,7 +379,7 @@ async function list(
   };
   const stdout = formats[format]();
   if (!gate) return { exitCode: 0, stdout, stderr: "" };
-  const { exitCode, reason } = gateResult(decision, reply.headSha);
+  const { exitCode, reason } = gateResult(decision, reply.headSha, findings);
   return { exitCode, stdout, stderr: `Gate ${exitCode}: ${reason}.\n` };
 }
 
