@@ -106,7 +106,12 @@ describe("reviewGate", () => {
     });
     expect(
       reviewGate(settings({ trigger: "auto" }), { ...gone, pausedPr: true as const }, none, true),
-    ).toEqual({ review: false, reason: "automatic reviews are paused", waiting: false });
+    ).toEqual({
+      review: false,
+      reason: "automatic reviews are paused",
+      waiting: true,
+      paused: true,
+    });
   });
 
   it("gates a run for replies or explain as a push: the judge didn't ask for a code review", () => {
@@ -238,6 +243,21 @@ describe("waitingCheckRun", () => {
       waitingCheckRun(settings({ trigger: "command" }), gate("optional"), undefined, true),
     ).toMatchObject({ conclusion: "neutral" });
     expect(waitingCheckRun(settings(), gate("off"), "moose", true)).toBeUndefined();
+  });
+
+  it("says the PR is paused, and how to resume it, when it waits on a pause", () => {
+    const check = waitingCheckRun(settings({ trigger: "auto" }), gate(), "moose", true, 0, true);
+    expect(check).toMatchObject({
+      conclusion: "action_required",
+      title: "Automatic reviews are paused",
+    });
+    expect(check?.summary).toContain("Automatic reviews are paused on this pull request.");
+    expect(check?.summary).toContain("`@moose resume`");
+    expect(check?.summary).toContain("`@moose review`");
+    expect(
+      waitingCheckRun(settings(), gate("optional"), undefined, true, 0, true)?.summary,
+    ).toContain("the App's `resume` command");
+    expect(waitingCheckRun(settings(), gate("off"), "moose", true, 0, true)).toBeUndefined();
   });
 
   it("names no guessed handle when the App's isn't known (NIC-1119)", () => {

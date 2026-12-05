@@ -24,7 +24,9 @@ import type { WorkflowJob } from "./job.js";
 export type ReviewSettings = RepoConfig["review"];
 
 export type GateDecision =
-  { review: true; removeLabel?: string } | { review: false; reason: string; waiting: boolean };
+  | { review: true; removeLabel?: string }
+  /** `paused`: waiting because automatic reviews are paused on the PR (`@<bot> pause`). */
+  | { review: false; reason: string; waiting: boolean; paused?: true };
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -65,9 +67,10 @@ export function reviewGate(
     if (settings.trigger === "label" && !settings.label_once) {
       return { review: false, reason: "the label is gone", waiting: true };
     }
-    // Not waiting for a trigger: no check run that wouldn't mention the pause.
+    // On a paused PR: waits for `resume` (or a `review` command), and its check run says so in
+    // place of the one asking for credentials.
     if (job.pausedPr === true) {
-      return { review: false, reason: "automatic reviews are paused", waiting: false };
+      return { review: false, reason: "automatic reviews are paused", waiting: true, paused: true };
     }
     const push = {
       kind: "pr_updated" as const,
@@ -167,10 +170,23 @@ export function waitingCheckRun(
   reviewedBefore: boolean,
   /** Succeeded automatic reviews since the last reset, for the pause message. */
   automaticReviews = 0,
+  /** Automatic reviews are paused on the PR (`@<bot> pause`): the check run says that instead. */
+  prPaused = false,
 ): { conclusion: CheckConclusion; title: string; summary: string } | undefined {
   if (gate.check_run === "off") return undefined;
   // The handle that works here (NIC-1119); without one, name the command, not a guessed handle.
   const command = slug === undefined ? "the App's `review` command" : `\`@${slug} review\``;
+  // A required check mustn't pass on code nobody reviewed: action_required keeps the PR from
+  // merging until it is. An optional one is neutral.
+  const conclusion = gate.check_run === "required" ? "action_required" : "neutral";
+  if (prPaused) {
+    const resume = slug === undefined ? "the App's `resume` command" : `\`@${slug} resume\``;
+    return {
+      conclusion,
+      title: "Automatic reviews are paused",
+      summary: `Automatic reviews are paused on this pull request. Comment ${resume} to review it and resume them, or ${command} to review it once.`,
+    };
+  }
   const ways =
     settings.trigger === "label"
       ? `Add the ${inline(settings.label)} label, or comment ${command}.`
@@ -183,9 +199,7 @@ export function waitingCheckRun(
       ? ` Automatic reviews are paused after ${automaticReviews}. Comment ${command}, or \`resume\`, to continue.`
       : "";
   return {
-    // A required check mustn't pass on code nobody reviewed: action_required keeps the PR from
-    // merging until it is. An optional one is neutral.
-    conclusion: gate.check_run === "required" ? "action_required" : "neutral",
+    conclusion,
     title: "Waiting for a trigger",
     summary: `${what} This repository reviews pull requests when asked. ${ways}${paused}`,
   };

@@ -1195,8 +1195,8 @@ async function triggered(
   // can't review: as a conversation-only run, which reviews no code and moves nothing.
   const answers = conversation || queued.answersConversation === true;
   const waitMode = answers ? "conversation" : "skip";
-  // Turned away by its gate, not superseded (NIC-1221): waiting for CI, waiting for a trigger,
-  // or an event that isn't one.
+  // Turned away by its gate, not superseded (NIC-1221): waiting for CI, waiting for a trigger
+  // (also `resume` on a paused PR, which its check run says), or an event that isn't one.
   if (!answers) {
     let reason: TurnedAwayReason = "not_a_trigger";
     if (gate.review) reason = "checks";
@@ -1216,6 +1216,7 @@ async function triggered(
     await commandHandle(deps, github),
     reviewedBefore,
     automaticReviews,
+    gate.paused === true,
   );
   if (check !== undefined) {
     await github.poster(runId, pull).completeCheckRun(pull, {

@@ -238,13 +238,17 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     expect(await ended({ output: false, waited: true, authorOnly: true })).toBe("fell_back");
     // Its output is a review (the reviewing attempt's record lost): it didn't fail.
     expect(await ended({ output: true, waited: false, authorOnly: true })).toBe("fell_back");
-    // Output that wants a fallback (a refusal, unusable output): failed all the same.
+    // Output that isn't a review (a refusal, unusable output): failed all the same.
     expect(
       await ended({ output: true, waited: false, authorOnly: true, error: "auth: refused" }),
     ).toBe("failed");
     expect(await ended({ output: true, waited: false, authorOnly: true, raw: "not json" })).toBe(
       "failed",
     );
+    // An error with no fallback for it (a timeout) isn't a review either.
+    expect(
+      await ended({ output: true, waited: false, authorOnly: true, error: "timeout: ran out" }),
+    ).toBe("failed");
     expect(await ended({ output: true, waited: true, authorOnly: true })).toBe("fell_back");
     // Not author-only: as recorded.
     expect(await ended({ output: false, waited: false, authorOnly: false })).toBe("fell_back");

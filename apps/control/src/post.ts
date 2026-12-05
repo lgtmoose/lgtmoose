@@ -1109,14 +1109,14 @@ async function attemptedBatches(
         manifest.firstShared ?? deps.firstShared,
       );
       if (read.length === 0) continue;
-      // Not when it reviewed (its reviewing attempt's record lost, say). Output that wants a
-      // fallback doesn't count: a credential refused for auth wrote some before it failed.
+      // Not when it reviewed (its reviewing attempt's record lost, say). Output that isn't a
+      // review doesn't count: a credential refused for auth, or a timeout, wrote some as it failed.
       const attempts = authorOnly.has(index)
         ? await endedFailed(
             read,
             async () =>
               !(await waitedOnAuthor(getText, runId, index)) &&
-              wantsFallback(await getText(runKeys(runId).batchOutput(index))).fallback,
+              wantsFallback(await getText(runKeys(runId).batchOutput(index))).reason !== "reviewed",
           )
         : read;
       const usage = await batchUsage(deps.store, runId, batch, deps.spend?.budgets);

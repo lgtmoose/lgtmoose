@@ -496,10 +496,14 @@ describe("the access gate in the prepare step", () => {
       EXECUTION,
       settings(),
     );
-    // pausedPr holds it: nothing reviewed, nothing turned away for credentials, and no check run
-    // that wouldn't mention the pause.
-    expect(h.turnedAway).toEqual(["not_a_trigger"]);
-    expect(h.checkRuns).toEqual([]);
+    // pausedPr holds it: nothing reviewed, nothing turned away for credentials. It waits for
+    // `resume`, and its check run (in place of the credentials one) says the PR is paused.
+    expect(h.turnedAway).toEqual(["trigger"]);
+    expect(h.checkRuns).toHaveLength(1);
+    expect(h.checkRuns[0]?.title).toBe("Automatic reviews are paused");
+    expect(h.checkRuns[0]?.summary).toContain("Automatic reviews are paused on this pull request.");
+    expect(h.checkRuns[0]?.summary).toMatch(/`@[\w-]+ resume`/);
+    expect(h.checkRuns[0]?.summary).not.toContain("credential");
     const free = harness({ pr: { labels: [] }, repoConfig: "review:\n  trigger: auto\n" });
     await prepare(
       free.withSpend(),
