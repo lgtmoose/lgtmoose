@@ -647,28 +647,26 @@ async function fileChangedSince(
 
 /**
  * The replies the reply judge reads in this run: the PR's pending ones (each finding's latest,
- * oldest first, up to the limit), on findings still open or outdated, each with its prompt and
- * a batch index after the review's. A reply on a finding closed since is skipped.
+ * oldest first, up to the limit) that it claims (NIC-1210), on findings still open or outdated,
+ * each with its prompt and a batch index after the review's. A reply on a finding closed since is
+ * skipped. `held` is the findings whose replies another run, not yet ended, took and hasn't
+ * answered.
  */
 async function takeReplies(
   deps: ControlDeps,
-  pullRequestId: string,
+  pull: { pullRequestId: string; runId: string },
   settings: PrepareSettings,
-  readOnly = false,
-): Promise<{ pending: PendingReply[]; open: Map<string, FindingRecord> }> {
+): Promise<{ pending: PendingReply[]; open: Map<string, FindingRecord>; held: Set<string> }> {
   const limit = settings.maxReplyJudgements ?? 0;
   const { replies } = deps;
-  if (replies === undefined || limit <= 0) return { pending: [], open: new Map() };
-  // Read only: a store that can't read without changing anything gives nothing.
-  if (readOnly && replies.pending === undefined) return { pending: [], open: new Map() };
-  const pending = readOnly
-    ? await (replies.pending?.(pullRequestId, limit) ?? [])
-    : await replies.take(pullRequestId, limit);
-  if (pending.length === 0) return { pending, open: new Map() };
+  if (replies === undefined) return { pending: [], open: new Map(), held: new Set() };
+  const pending = limit > 0 ? await replies.take(pull, limit) : [];
+  const held = new Set((await replies.held?.(pull)) ?? []);
+  if (pending.length === 0 && held.size === 0) return { pending, open: new Map(), held };
   const open = new Map(
-    (await deps.findings.trackedFindings(pullRequestId)).map((record) => [record.id, record]),
+    (await deps.findings.trackedFindings(pull.pullRequestId)).map((record) => [record.id, record]),
   );
-  return { pending, open };
+  return { pending, open, held };
 }
 
 /**
@@ -677,11 +675,20 @@ async function takeReplies(
  */
 function repliedThreads(taken: Awaited<ReturnType<typeof takeReplies>>): Set<number> {
   return new Set(
-    taken.pending.flatMap((reply) => {
-      const id = taken.open.get(reply.findingId)?.githubCommentId;
+    repliedFindings(taken).flatMap((findingId) => {
+      const id = taken.open.get(findingId)?.githubCommentId;
       return id === undefined ? [] : [id];
     }),
   );
+}
+
+/**
+ * The findings with a reply this run judges, or another run is judging (NIC-1210): the recheck
+ * leaves them alone, since it could close one while a judge answers its reply, and the reviewer
+ * isn't shown their threads.
+ */
+function repliedFindings(taken: Awaited<ReturnType<typeof takeReplies>>): string[] {
+  return [...new Set([...taken.pending.map((reply) => reply.findingId), ...taken.held])];
 }
 
 async function judgeJobs(
@@ -997,9 +1004,10 @@ async function skipPendingReplies(
   if (replies === undefined) return;
   try {
     for (const what of ["reply", "explain"] as const) {
-      // `take` marks older replies on a finding skipped, and gives each finding's latest.
+      // `take` marks older replies on a finding skipped, and gives each finding's latest. One
+      // another run took is that run's to answer.
       for (let pass = 0; pass < 10; pass += 1) {
-        const pending = await replies.take(pullRequestId, SKIP_BATCH, what);
+        const pending = await replies.take({ pullRequestId, runId }, SKIP_BATCH, what);
         if (pending.length === 0) break;
         await replies.finish(
           pending.map((reply) => reply.id),
@@ -1559,16 +1567,14 @@ export async function prepare(
       token: await github.token(),
     });
     const { learnings } = deps;
-    // A review running beside a run that's answering the PR's replies and explains (NIC-1204)
-    // judges and answers none of them, so none is answered twice: that run answers them. It
-    // still reads the replies waiting (`replied`), so its recheck leaves their findings alone
-    // and its reviewer isn't shown their threads, as when it judges them: the recheck can't
-    // close a finding while the other run's judge answers its reply.
-    const leaves = job.leavesConversation === true;
-    // Read only: marking older replies skipped is a change, and could skip one the other run is
-    // judging.
-    const replied = await takeReplies(deps, run.pullRequestId, settings, leaves);
-    const taken = leaves ? { pending: [], open: replied.open } : replied;
+    // The replies this run claims to judge (NIC-1210). One another run took first is that run's
+    // to answer, so none is answered twice; its finding is still left out of the recheck and its
+    // thread hidden from the reviewer (`held`), as for one this run judges.
+    const replied = await takeReplies(
+      deps,
+      { pullRequestId: run.pullRequestId, runId: run.runId },
+      settings,
+    );
     // Carried findings the new commits may have fixed (NIC-1120). A reply the judge reads this
     // run already covers its finding. Chosen before the review is prepared, so the reviewer
     // isn't shown their comments (`hiddenThreads`, as for a claimed fix): "not raised again"
@@ -1599,7 +1605,7 @@ export async function prepare(
       const job = await recheckJob({
         repo,
         records,
-        skip: new Set(replied.pending.map((reply) => reply.findingId)),
+        skip: new Set(repliedFindings(replied)),
         sinceSha: lastReviewed,
         headSha: pr.headSha,
         baseSha: pr.baseSha,
@@ -1721,7 +1727,7 @@ export async function prepare(
       }
     }
     // Before the checkout is sealed: whether a finding's file changed needs its commit.
-    const judges = await judgeJobs(deps, taken, repo, pr.headSha, prepared);
+    const judges = await judgeJobs(deps, replied, repo, pr.headSha, prepared);
     // Linked tickets, read here with the provider's credential; their text goes to the sandbox
     // in the checker's prompt, the credential never does. They're part of a code review, so a
     // conversation-only run or a claims-only recheck has none.
@@ -1766,7 +1772,8 @@ export async function prepare(
     // Findings someone asked to have explained, after the tickets' batches.
     const explains = await explainJobs(deps, {
       pullRequestId: run.pullRequestId,
-      limit: leaves ? 0 : (settings.maxExplanations ?? 0),
+      runId: run.runId,
+      limit: settings.maxExplanations ?? 0,
       repo,
       repoName: `${target.owner}/${target.repo}`,
       prNumber: target.number,

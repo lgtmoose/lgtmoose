@@ -290,14 +290,28 @@ export interface WriteDeps {
     commentId: number,
   ): Promise<void>;
   proposeLearning?(write: ReplyWrites["writes"][number]): Promise<void>;
-  replies: Pick<ReplyStore, "finish" | "failed">;
+  replies: Pick<ReplyStore, "finish" | "failed" | "stillHeld">;
+  /** The run writing them: it writes and marks only for the replies it still holds (NIC-1210). */
+  runId: string;
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
-/** Writes what `settleReplies` decided on GitHub, and marks the replies. */
+/**
+ * Writes what `settleReplies` decided on GitHub, and marks the replies. Each write is checked
+ * right before it's made (NIC-1210): one for a reply another run took since (this run was
+ * superseded while its post ran, say) is that run's to write, so this run writes none of it.
+ */
 export async function writeReplies(writes: ReplyWrites, deps: WriteDeps): Promise<number> {
   let replied = 0;
   for (const write of writes.writes) {
+    const held = await deps.replies.stillHeld?.(deps.runId, [write.commentId]);
+    if (held !== undefined && !held.has(write.commentId)) {
+      deps.log("reply not written: another run took it", {
+        findingId: write.findingId,
+        commentId: write.commentId,
+      });
+      continue;
+    }
     if (write.threadId !== undefined) {
       try {
         await deps.resolveThread(write.threadId);
@@ -326,8 +340,8 @@ export async function writeReplies(writes: ReplyWrites, deps: WriteDeps): Promis
       }
     }
   }
-  await deps.replies.finish(writes.judged, "judged");
-  await deps.replies.finish(writes.skipped, "skipped");
-  await deps.replies.failed(writes.failed);
+  await deps.replies.finish(writes.judged, "judged", deps.runId);
+  await deps.replies.finish(writes.skipped, "skipped", deps.runId);
+  await deps.replies.failed(writes.failed, deps.runId);
   return replied;
 }

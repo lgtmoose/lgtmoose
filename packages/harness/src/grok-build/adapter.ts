@@ -14,6 +14,7 @@ import {
   type HarnessRunOptions,
   type HarnessUsage,
   type ModelTier,
+  withinSetupLimit,
 } from "../harness.js";
 import { runProcess, type ProcessResult } from "../process.js";
 import { redact, valueContainsSecret } from "../redact.js";
@@ -120,7 +121,6 @@ export class GrokBuildHarness implements Harness {
     const source = this.options.env ?? process.env;
     const auth = grokBuildAuth(source);
     const runId = options.runId ?? randomUUID();
-    const deadline = Date.now() + options.timeoutMs;
     const tier = options.tier ?? "standard";
     const model = options.model.trim() || this.options.models?.[tier];
     const secrets = auth.secrets;
@@ -131,14 +131,24 @@ export class GrokBuildHarness implements Harness {
     checkPromptSize(fullPrompt(options) + schemaSuffix, keys);
     const root = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-grok-build-"));
     try {
-      const { dir: workspace, copy } = await copyCheckout(options.cwd, root, keys);
-      const firstPrompt = fullPrompt(options) + copyNote(copy) + schemaSuffix;
-      checkPromptSize(firstPrompt, keys);
-      const taskDir = await freeTaskDir(workspace);
       const home = join(root, "home");
-      await mkdir(join(home, ".cursor"), { recursive: true });
-      await mkdir(join(home, "tmp"));
-      await writeFile(join(home, ".cursor", "cli-config.json"), grokBuildCliConfig(workspace));
+      const { workspace, firstPrompt, taskDir } = await withinSetupLimit(
+        async (signal) => {
+          const { dir: workspace, copy } = await copyCheckout(options.cwd, root, keys);
+          const firstPrompt = fullPrompt(options) + copyNote(copy) + schemaSuffix;
+          checkPromptSize(firstPrompt, keys);
+          const taskDir = await freeTaskDir(workspace);
+          // A copy past the setup limit stops here, and nothing is made recursively, so none of
+          // this reappears once the run removed `root`.
+          signal.throwIfAborted();
+          await mkdir(home);
+          await mkdir(join(home, ".cursor"));
+          await mkdir(join(home, "tmp"));
+          await writeFile(join(home, ".cursor", "cli-config.json"), grokBuildCliConfig(workspace));
+          return { workspace, firstPrompt, taskDir };
+        },
+        () => removeRoot(root),
+      );
       const env: Record<string, string> = {
         PATH: source.PATH ?? "/usr/local/bin:/usr/bin:/bin",
         ...networkEnv(source),
@@ -146,6 +156,9 @@ export class GrokBuildHarness implements Harness {
         ...isolatedEnv(home),
         NO_COLOR: "1",
       };
+      // From here, so copying the checkout and setting up the run's home don't count against
+      // the time limit; setup has its own (`withinSetupLimit`).
+      const deadline = Date.now() + options.timeoutMs;
 
       let sessionId: string | undefined;
       const attempt = async (n: number, prompt: string): Promise<Attempt<T>> => {
@@ -209,9 +222,20 @@ export class GrokBuildHarness implements Harness {
         { transcriptKeys: keys },
       );
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await removeRoot(root);
     }
   }
+}
+
+/**
+ * Deletes a run's directory: the copy of the checkout and the CLI's home. Never throws: a copy
+ * that outlasted the setup limit may still be writing into it, and a cleanup error mustn't
+ * replace the run's own failure.
+ */
+async function removeRoot(root: string): Promise<void> {
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(
+    () => undefined,
+  );
 }
 
 /**

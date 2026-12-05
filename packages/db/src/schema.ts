@@ -463,6 +463,11 @@ export const pendingReplies = pgTable(
     status: pendingReplyStatus("status").notNull().default("pending"),
     /** Runs that tried to judge it and got no judgement. */
     attempts: integer("attempts").notNull().default(0),
+    /**
+     * The run that took it to answer (NIC-1210). Another run takes it only once that run has
+     * ended. Null until a run takes it.
+     */
+    claimedBy: uuid("claimed_by").references(() => reviewRuns.id, { onDelete: "set null" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

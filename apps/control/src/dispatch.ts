@@ -113,8 +113,6 @@ export interface WorkflowInput extends ReviewJob {
   carriedLabels?: WorkflowJob["carriedLabels"];
   /** It answers replies and explains if it can't review (`WorkflowJob.answersConversation`). */
   answersConversation?: true;
-  /** It leaves replies and explains to a run answering them (`WorkflowJob.leavesConversation`). */
-  leavesConversation?: true;
 }
 
 /** A job as the dispatcher starts it: with its head, and any labels it carries. */
@@ -122,7 +120,6 @@ type StartJob = ReviewJob & {
   headSha: string;
   carriedLabels?: WorkflowJob["carriedLabels"];
   answersConversation?: true;
-  leavesConversation?: true;
 };
 
 /**
@@ -658,10 +655,11 @@ async function takeable(
 
 /**
  * The job a requested review starts to take over `stopping` (NIC-1204), carrying what they asked
- * for. Beside runs answering replies and explains (`alongside`) it leaves those to them
- * (`leavesConversation`): it answers none, so none is answered twice, and carries no duty to
- * answer them. A duty it would have taken from a run it stops is the PR's replies and explains
- * still waiting: they stay waiting, for the next run that answers them or the reconciler.
+ * for. Beside runs answering replies and explains (`alongside`) it carries no duty to answer
+ * them: those runs have it. It still takes any they haven't taken, and none is answered twice,
+ * since a run claims what it answers (NIC-1210). A duty it would have taken from a run it stops
+ * is the PR's replies and explains still waiting: they stay waiting, for the next run that
+ * answers them or the reconciler.
  */
 function takenOver<T extends StartJob>(
   deps: DispatchDeps,
@@ -674,7 +672,6 @@ function takenOver<T extends StartJob>(
   if (alongside.length === 0) return carrying(job, carried);
   const taking = carrying(job, withoutConversation(carried));
   delete taking.answersConversation;
-  taking.leavesConversation = true;
   return taking;
 }
 

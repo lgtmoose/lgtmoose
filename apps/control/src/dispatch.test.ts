@@ -1100,9 +1100,9 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
       stopped: [],
     });
     expect(f.calls).not.toContain(`stop ${replies}`);
-    // It reviews the head, and takes no reply or explain: the replies run answers them.
+    // It reviews the head, without the replies run's duty: each run answers what it claims.
     const input = inputOf(f, nameOf(NEW, "c-r"));
-    expect(input).toMatchObject({ requested: "review", actor: "lead", leavesConversation: true });
+    expect(input).toMatchObject({ requested: "review", actor: "lead" });
     expect(input).not.toHaveProperty("answersConversation");
     // It carries none of that run's duty, and the replies run carries nothing of the command.
     expect(must(f.recorded.get(arn(nameOf(NEW, "c-r")))).request).toEqual({
@@ -1136,7 +1136,6 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     // The replies run may not have finished answering: the push's run answers what's left.
     const input = inputOf(f, nameOf(THIRD));
     expect(input).toMatchObject({ requested: "review", actor: "lead", answersConversation: true });
-    expect(input).not.toHaveProperty("leavesConversation");
   });
 
   it("keeps a command a duplicate of a run reviewing the head", async () => {
@@ -1162,7 +1161,6 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(f.calls).toContain(`stop ${arn(nameOf(NEW, "r-1"))}`);
     const input = inputOf(f, nameOf(NEW, "c-r"));
     expect(input).toMatchObject({ requested: "review", answersConversation: true });
-    expect(input).not.toHaveProperty("leavesConversation");
   });
 
   it("runs a full review beside a run for explain answering it", async () => {
@@ -1175,10 +1173,8 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     const asked = job({ requested: "full_review", actor: "lead", deliveryId: "c-f", eventAt: T3 });
     expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
     expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "x-1"))}`);
-    expect(inputOf(f, nameOf(NEW, "c-f"))).toMatchObject({
-      requested: "full_review",
-      leavesConversation: true,
-    });
+    expect(inputOf(f, nameOf(NEW, "c-f"))).toMatchObject({ requested: "full_review" });
+    expect(inputOf(f, nameOf(NEW, "c-f"))).not.toHaveProperty("answersConversation");
   });
 
   it("runs a claims-only recheck beside a run for replies answering it (NIC-1206)", async () => {
@@ -1203,8 +1199,8 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(inputOf(f, nameOf(NEW, "c-r"))).toMatchObject({
       requested: "review",
       claimsOnly: true,
-      leavesConversation: true,
     });
+    expect(inputOf(f, nameOf(NEW, "c-r"))).not.toHaveProperty("answersConversation");
   });
 
   it("takes no duty to answer from a run it stops beside a run answering: the items stay waiting", async () => {
@@ -1231,10 +1227,7 @@ describe("dispatch: a review someone asked for, carried across pushes (NIC-1204)
     expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
     expect(f.calls).toContain(`stop ${arn(label)}`);
     const input = inputOf(f, nameOf(NEW, "c-r"));
-    expect(input).toMatchObject({
-      leavesConversation: true,
-      carriedLabels: [{ label: "bug", actor: "dev" }],
-    });
+    expect(input).toMatchObject({ carriedLabels: [{ label: "bug", actor: "dev" }] });
     expect(input).not.toHaveProperty("answersConversation");
     // Nor is it put on the run beside it, past its prepare: the replies and explains stay
     // waiting, for the next run that answers them or the reconciler.

@@ -105,8 +105,12 @@ void [sameKeys, parsedIsFinding, findingIsParsed];
 /** What a review run decided (NIC-1145). */
 export const runOutcomes = ["approve", "request_changes", "comment"] as const;
 
-/** A commit SHA: hex only, so it can't carry anything else into the output. */
-const commitSha = z.string().regex(/^[0-9a-f]{7,40}$/);
+/**
+ * A commit SHA: hex only, so it can't carry anything else into the output. Also the PR head the
+ * findings reply gives (NIC-1244), so the two compare alike.
+ */
+export const commitShaSchema = z.string().regex(/^[0-9a-f]{7,40}$/);
+const commitSha = commitShaSchema;
 const count = z.number().int().nonnegative();
 
 /** A pull request's latest decision, as the findings API gives it (NIC-1145). */

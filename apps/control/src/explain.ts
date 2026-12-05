@@ -151,14 +151,17 @@ async function excerptAt(repo: Repo, record: FindingRecord) {
 
 /**
  * The explains this run answers: the PR's pending ones (each finding's latest, oldest first,
- * up to `limit`) on findings still open or outdated, each with a batch index from `firstIndex`
- * and its prompt, or an earlier run's answer at this head. One on a finding closed since is
- * skipped. Runs before the checkout is sealed: the excerpt needs the finding's commit.
+ * up to `limit`) that it claims (NIC-1210), on findings still open or outdated, each with a
+ * batch index from `firstIndex` and its prompt, or an earlier run's answer at this head. One on a
+ * finding closed since is skipped. Runs before the checkout is sealed: the excerpt needs the
+ * finding's commit.
  */
 export async function explainJobs(
   deps: Pick<ControlDeps, "findings" | "store" | "log"> & { replies?: ReplyStore },
   input: {
     pullRequestId: string;
+    /** The run that claims them (NIC-1210). */
+    runId: string;
     limit: number;
     repo: Repo;
     /** owner/name. */
@@ -170,7 +173,11 @@ export async function explainJobs(
 ): Promise<(ExplainJob & { prompt?: string })[]> {
   const { replies } = deps;
   if (replies === undefined || input.limit <= 0) return [];
-  const pending = await replies.take(input.pullRequestId, input.limit, "explain");
+  const pending = await replies.take(
+    { pullRequestId: input.pullRequestId, runId: input.runId },
+    input.limit,
+    "explain",
+  );
   if (pending.length === 0) return [];
   const open = new Map(
     (await deps.findings.trackedFindings(input.pullRequestId)).map((record) => [record.id, record]),
@@ -270,15 +277,16 @@ export interface AnswerDeps {
   reply(threadRootId: number, body: string): Promise<void>;
   /** On the PR. */
   comment(body: string): Promise<void>;
-  replies: Pick<ReplyStore, "finish">;
+  replies: Pick<ReplyStore, "finish" | "stillHeld">;
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
 /**
  * Answers the run's explains: each with the explainer's answer, escaped, when there is one and
  * the injection detector passes it, or else with the finding as it's stored. An answer made
- * this run (or flagged) is kept for later runs at this head. Returns how many the model
- * answered.
+ * this run (or flagged) is kept for later runs at this head. One another run took since this run
+ * prepared (NIC-1210) gets no answer from this run: that run answers it. Returns how many the
+ * model answered.
  */
 export async function answerExplanations(
   jobs: readonly ExplainJob[],
@@ -287,7 +295,18 @@ export async function answerExplanations(
 ): Promise<number> {
   const keys = headKeys(run.repo, run.prNumber, run.headSha);
   let answered = 0;
+  const held = await deps.replies.stillHeld?.(
+    run.runId,
+    jobs.map((job) => job.commentId),
+  );
   for (const job of jobs) {
+    if (held !== undefined && !held.has(job.commentId)) {
+      deps.log("explain not answered: another run took it", {
+        findingId: job.findingId,
+        commentId: job.commentId,
+      });
+      continue;
+    }
     let explanation = job.cached?.explanation;
     let flagged: readonly string[] | undefined = job.cached?.flagged;
     if (job.cached === undefined && job.index !== undefined) {
@@ -331,7 +350,7 @@ export async function answerExplanations(
       await deps.comment(body);
     }
     if (explanation !== undefined) answered += 1;
-    await deps.replies.finish([job.replyId], "judged");
+    await deps.replies.finish([job.replyId], "judged", run.runId);
   }
   return answered;
 }
