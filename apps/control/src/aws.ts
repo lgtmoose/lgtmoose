@@ -322,6 +322,23 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
       return recorded;
     },
     getRun: record,
+    async headReview(pullRequestId, headSha) {
+      const [row] = await db
+        .select({ id: reviewRuns.id, complete: reviewRuns.complete })
+        .from(reviewRuns)
+        .where(
+          and(
+            eq(reviewRuns.pullRequestId, pullRequestId),
+            eq(reviewRuns.headSha, headSha),
+            eq(reviewRuns.status, "succeeded"),
+            // Runs from before it was kept reviewed code.
+            sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+          ),
+        )
+        .orderBy(desc(reviewRuns.createdAt))
+        .limit(1);
+      return row === undefined ? undefined : { runId: row.id, complete: row.complete === true };
+    },
     async setPlan(runId, plan) {
       await db
         .update(reviewRuns)

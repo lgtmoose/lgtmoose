@@ -168,6 +168,19 @@ export interface ConversationStore {
   setPaused(repo: string, number: number, by: string | undefined): Promise<void>;
   /** Whether a run posted for the PR at this head (it was reviewed). */
   reviewedHead(repo: string, number: number, headSha: string): Promise<boolean>;
+  /**
+   * Whether one of our open or outdated findings on the PR is marked fixed and no recheck has
+   * checked that claim at `headSha` (NIC-1206): a `review` of a reviewed head rechecks those.
+   * Only claims the recheck can take count. In `shadow` mode an unanswered shadow finding does,
+   * as the recheck takes it there. Optional: without it, a reviewed head is only ever "already
+   * reviewed".
+   */
+  pendingFixClaims?(
+    repo: string,
+    number: number,
+    headSha: string,
+    shadow: boolean,
+  ): Promise<boolean>;
   /** Our finding whose inline comment is `commentId`. */
   findingByComment(
     repo: string,
@@ -457,14 +470,24 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
       reply: "Only the pull request's author or someone with write access can ask for a review.",
     };
   }
-  if (
-    !full &&
-    (await context.deps.store.reviewedHead(context.job.repo, context.job.prNumber, pull.headSha))
-  ) {
-    return {
-      ok: true,
-      reply: `${short(pull.headSha)} is already reviewed. \`@${context.slug} full review\` reviews the whole PR again.`,
-    };
+  const { store } = context.deps;
+  const { repo, prNumber } = context.job;
+  // A reviewed head with findings marked fixed since: only those claims are rechecked (NIC-1206).
+  let claimsOnly = false;
+  if (!full && (await store.reviewedHead(repo, prNumber, pull.headSha))) {
+    claimsOnly =
+      (await store.pendingFixClaims?.(
+        repo,
+        prNumber,
+        pull.headSha,
+        context.deps.shadow === true,
+      )) === true;
+    if (!claimsOnly) {
+      return {
+        ok: true,
+        reply: `${short(pull.headSha)} is already reviewed. \`@${context.slug} full review\` reviews the whole PR again.`,
+      };
+    }
   }
   await queueRequestedReview(
     context.deps,
@@ -472,7 +495,11 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
     pull.headSha,
     context.comment.author,
     context.sourceKey,
-    { full, ...(context.commentId === undefined ? {} : { commentId: context.commentId }) },
+    {
+      full,
+      ...(claimsOnly ? { claimsOnly } : {}),
+      ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
+    },
   );
   return { ok: true };
 }
@@ -484,12 +511,13 @@ async function queueRequestedReview(
   headSha: string,
   actor: string,
   sourceKey: string,
-  options: { full: boolean; commentId?: number },
+  options: { full: boolean; claimsOnly?: boolean; commentId?: number },
 ): Promise<void> {
   const now = deps.now?.() ?? new Date();
   await deps.queue.send({
     kind: "pr_updated",
     requested: options.full ? "full_review" : "review",
+    ...(options.claimsOnly === true ? { claimsOnly: true as const } : {}),
     // A redelivery dedupes on the queue and in the dispatcher.
     deliveryId: `command-${sourceKey}-${options.full ? "full" : "review"}`,
     installationId: job.installationId,

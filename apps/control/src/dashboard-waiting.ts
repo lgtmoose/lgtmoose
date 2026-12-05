@@ -21,7 +21,8 @@ import type { DashboardSession } from "./dashboard-store.js";
  * after adding a credential is one, as the turned-away run used up the label or request), and
  * one for replies or `explain` the access gate turned away (`conversation_credentials`), which
  * reviews no new code, and a review command on a head that was reviewed, turned away with the
- * comment only (`credentials_reviewed_head`). The reconciler queues a PR still waiting again as
+ * comment only (`credentials_reviewed_head`), or a claims-only recheck with nothing to check
+ * (`nothing_to_recheck`). The reconciler queues a PR still waiting again as
  * the run turned away for credentials was, on its head now.
  */
 const DECIDE_NOTHING: readonly TurnedAwayReason[] = [
@@ -29,6 +30,7 @@ const DECIDE_NOTHING: readonly TurnedAwayReason[] = [
   "trigger",
   "conversation_credentials",
   "credentials_reviewed_head",
+  "nothing_to_recheck",
 ];
 
 /**

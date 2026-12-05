@@ -340,6 +340,8 @@ async function lineStates(
    */
   prFiles: ReadonlySet<string> | undefined,
   log: (message: string, fields?: Record<string, unknown>) => void,
+  /** Filled in with the commits whose lines couldn't be followed. */
+  unfollowed?: Set<string>,
 ): Promise<Map<string, "there" | "gone">> {
   const states = new Map<string, "there" | "gone">();
   const tracked = records.filter(
@@ -361,6 +363,7 @@ async function lineStates(
             );
     } catch (error) {
       // Not followed: these get no entry, and aren't rechecked.
+      unfollowed?.add(sha);
       log("findings not rechecked: their lines can't be followed", {
         sha,
         dropped: group.length,
@@ -708,6 +711,13 @@ async function checkedRecheckJob(input: {
    * run didn't consider (nothing new since the last review) gets none either, and keeps its own.
    */
   blockers?: Map<string, FindingBlocker>;
+  /**
+   * Filled in (NIC-1206) with the findings whose history couldn't be read on this run: their
+   * commit's fetch failed, or their lines couldn't be followed to head, or a protected claim
+   * couldn't be dated, and their commit isn't known to be gone. What this build says of them may
+   * change at the same head, so nothing about them is settled.
+   */
+  historyUnread?: Set<string>;
   log(message: string, fields?: Record<string, unknown>): void;
 }): Promise<(RecheckJob & { prompt: string }) | undefined> {
   const { repo, headSha } = input;
@@ -798,8 +808,14 @@ async function checkedRecheckJob(input: {
   // that can't be followed (its commit is gone), or whose file the PR no longer changes, is left
   // out: the post step can't place it or review its file, so nothing could close it. A claimed
   // one (NIC-1201) stays in: its fix may be in another file, which the verdict must name.
-  const lines = await lineStates(repo, tracked, headSha, prFiles, (message, fields) =>
-    input.log(message, fields),
+  const unfollowed = new Set<string>();
+  const lines = await lineStates(
+    repo,
+    tracked,
+    headSha,
+    prFiles,
+    (message, fields) => input.log(message, fields),
+    unfollowed,
   );
   // A new-side claimed one needs its line followed too: one whose file the PR no longer changes
   // can't be placed by the post step, so nothing could close it. An old-side one has no place at
@@ -825,12 +841,14 @@ async function checkedRecheckJob(input: {
   // Known only when the commit is here and git answered: one it couldn't (a fetch failure, a
   // shallow clone) has no entry, and its claim is kept.
   const inHistory = new Map<string, boolean>();
+  // Also those whose lines couldn't be followed: whether their commit is gone (NIC-1206).
   const historyShas = [
-    ...new Set(
-      candidates
+    ...new Set([
+      ...candidates
         .filter((record) => mode === "full" || claimed(record) || waited(record))
         .map((record) => record.raisedAtSha),
-    ),
+      ...unfollowed,
+    ]),
   ];
   // When git can't say which commits are here, nothing is known about them: their claims are
   // checked against the merge base, and not marked checked (`historyUnread`).
@@ -911,6 +929,19 @@ async function checkedRecheckJob(input: {
   // threw): a later run may (NIC-1202).
   const historyUnread = (record: FindingRecord) =>
     record.raisedAtSha !== headSha && !inHistory.has(record.raisedAtSha) && !commitGone(record);
+  // What this build couldn't read (NIC-1206): a failed fetch, lines not followed to head, or a
+  // claim it couldn't date, unless its commit is known to be gone, which no later run at this
+  // head reads otherwise.
+  for (const record of tracked) {
+    const sha = record.raisedAtSha;
+    const undated = claimed(record) && strict(record) && inHistory.get(sha) !== true;
+    if (
+      fetchFailedFor.has(sha) ||
+      ((unfollowed.has(sha) || undated) && !commitGone(record) && sha !== headSha)
+    ) {
+      input.historyUnread?.add(record.id);
+    }
+  }
   if (open.length === 0) return undefined;
   const raisedAt = await commitTimes(repo, [
     ...new Set([

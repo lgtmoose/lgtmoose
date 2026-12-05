@@ -275,6 +275,33 @@ describe("drizzleRunStore", () => {
   const prRow = async (id: string) =>
     (await db.select().from(pullRequests).where(eq(pullRequests.id, id)))[0];
 
+  // NIC-1206: a claims-only recheck decides with the head's review's completeness.
+  it("finds the head's latest posted review of the code, with its completeness", async () => {
+    const head = "e".repeat(40);
+    const first = await start("arn:exec:1206a", 1206, head);
+    expect(await store.headReview?.(first.pullRequestId, head)).toBeUndefined();
+    await store.setPlan(first.runId, { filesTotal: 2, kind: "first", fromSha: undefined });
+    await store.succeedRun(first.runId, { ...posted(head, 12), complete: false });
+    expect(await store.headReview?.(first.pullRequestId, head)).toEqual({
+      runId: first.runId,
+      complete: false,
+    });
+    // A later run that reviewed no code (a claims-only recheck) doesn't count.
+    const recheck = await start("arn:exec:1206b", 1206, head);
+    await store.setPlan(recheck.runId, {
+      filesTotal: 0,
+      kind: "incremental",
+      fromSha: head,
+      reviewsCode: false,
+    });
+    await store.succeedRun(recheck.runId, { ...posted(head, 12), complete: true });
+    expect(await store.headReview?.(first.pullRequestId, head)).toEqual({
+      runId: first.runId,
+      complete: false,
+    });
+    expect(await store.headReview?.(first.pullRequestId, "f".repeat(40))).toBeUndefined();
+  });
+
   it("records a run that posted even if it was superseded while posting", async () => {
     const run = await start("arn:exec:9", 9);
     await store.supersedeRun(run.runId);

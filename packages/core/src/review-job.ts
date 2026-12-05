@@ -79,6 +79,12 @@ export interface ReviewJob {
    */
   requested?: ReviewRequest;
   /**
+   * Set with `requested: "review"` when the head was reviewed already and the PR has fix claims
+   * no recheck has checked at it (NIC-1206): the run rechecks only the claimed findings, with no
+   * review batches, and posts the outcome. A run of its own, like a full review.
+   */
+  claimsOnly?: true;
+  /**
    * Queued by the reconciler for a run the access gate turned away (`credentials_required`)
    * once the author stored a credential. That run had already passed its trigger, so this one
    * isn't gated again by `review.trigger`, `on_push` or `auto_pause_after`. It carries that run's

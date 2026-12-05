@@ -520,6 +520,31 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(report.reviewedFiles.map((file) => file.path).toSorted()).toEqual(ALL.toSorted());
   });
 
+  // NIC-1206: a claims-only recheck keeps the head's review's completeness, said once.
+  it("keeps an incomplete earlier review incomplete, giving its reason only when none other is", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const index = prepared.jobs[0]?.index ?? 0;
+    const said = "the review of this commit was incomplete";
+    const ran = [{ index, findings: [], transcriptKeys: [] }];
+    const before = await finishReview(repo, prepared, ran, headSha, {
+      reviewedBefore: { complete: false },
+    });
+    expect(before.complete).toBe(false);
+    expect(before.decision.event).not.toBe("APPROVE");
+    expect(before.summary).toContain(said);
+    expect(
+      (await finishReview(repo, prepared, ran, headSha, { reviewedBefore: { complete: true } }))
+        .complete,
+    ).toBe(true);
+    // A failed batch says why already.
+    const failed = await finishReview(repo, prepared, [], headSha, {
+      reviewedBefore: { complete: false },
+    });
+    expect(failed.summary).toContain("1 batch failed");
+    expect(failed.summary).not.toContain(said);
+  });
+
   it("says a batch that ran out of its author's own credentials waits on them, not that it failed", async () => {
     const { repo, prepare } = await setUp();
     const prepared = await prepare({});

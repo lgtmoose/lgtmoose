@@ -2221,6 +2221,9 @@ async function postRun(
       finishReview(repo, reviewed, outcomes, latest.headSha, {
         ...(tickets === undefined ? {} : { tickets }),
         ...(verifyPlan === undefined ? {} : { verifyPlan }),
+        ...(manifest.reviewedBefore === undefined
+          ? {}
+          : { reviewedBefore: manifest.reviewedBefore }),
         ...(manifest.spendCap === undefined
           ? {}
           : {
