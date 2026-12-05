@@ -577,7 +577,9 @@ async function personAttempt(
           ...ref,
           error: error instanceof Error ? error.message : "unknown error",
         });
-        return "none";
+        // Nothing was used: the next provider. Under "wait", which uses only the first the
+        // author has, the shared providers, as on AWS.
+        return batch.person.stayWhenLimited === true ? "fell back" : "none";
       }
     }
     if (!(await broker.executionRunning(batch.executionArn))) return "done";

@@ -1,6 +1,6 @@
 import { personRefreshKey, runKeys, type BatchOutput } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
-import { sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
+import { personLeaseKey, sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
 import {
   PERSON_LIMITED_WAIT_MS,
@@ -353,6 +353,8 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
       refresh?: boolean;
       /** A secret whose describe fails, as a passing error would. */
       describeFails?: string;
+      /** A lease object that can't be written: the acquire throws. */
+      leaseFails?: string;
     } = {},
   ) {
     const store = Object.assign(memoryStore(), {
@@ -360,6 +362,11 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
         store.objects.delete(key);
       },
     });
+    const create = store.createText.bind(store);
+    store.createText = async (key: string, body: string) => {
+      if (key === options.leaseFails) throw Object.assign(new Error("S3 down"), { name: "EIO" });
+      return create(key, body);
+    };
     for (const index of [0, 1, 2]) await store.putText(keys.batchInput(index), '{"input":true}');
     await store.putText(keys.checkout, "tarball");
     const fake = fakeDocker(behave);
@@ -635,6 +642,28 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     );
     await undescribed.run();
     expect(undescribed.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["codex"]);
+
+    // Both stored, the first's lease can't be taken (the broker threw): nothing was used, but
+    // "wait" uses only the first, so the shared providers, never the second.
+    const leaseThrew = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      { second: true, person, leaseFails: personLeaseKey(USER, 0, "claude-personal") },
+    );
+    await leaseThrew.run();
+    expect(leaseThrew.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["codex"]);
+    // Without "wait", the next personal provider.
+    const nextAfterThrow = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      {
+        second: true,
+        person: { providers: person.providers, waitWhenLimited: true },
+        leaseFails: personLeaseKey(USER, 0, "claude-personal"),
+      },
+    );
+    await nextAfterThrow.run();
+    expect(nextAfterThrow.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toEqual(["opus"]);
 
     // next-personal: the second is tried after the first's limit.
     const next = await personSetup(true, limitedFirst, {

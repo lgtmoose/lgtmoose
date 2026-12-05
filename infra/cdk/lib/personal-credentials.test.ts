@@ -298,8 +298,11 @@ describe("personal Claude tokens on", () => {
     ).toEqual([
       [["Lgtmoose.CredentialBusy"], "Busy-Person-claude-personal"],
       [["Lgtmoose.SandboxFailed"], "FellBack-Person-claude-personal"],
-      [["States.ALL"], "PersonalWait?"],
+      [["States.ALL"], "LeaseFailed-Person-claude-personal?"],
     ]);
+    expect(follow(items, "LeaseFailed-Person-claude-personal?", { item: { person: {} } })).toBe(
+      "PersonalWait?",
+    );
     expect(items["FellBack-Person-claude-personal"]).toMatchObject({
       Result: { fellBack: true },
       ResultPath: "$.personOther",
@@ -745,12 +748,17 @@ describe("personal providers with whenLimited wait (NIC-1230)", () => {
       }),
     ).toBe("Listed-Person-claude");
     // A sandbox that failed after the handover is a fallback from it; a lease step that failed
-    // used nothing, so the next provider, as under docker compose.
+    // used nothing, so the next provider, as under docker compose, but under "wait", which uses
+    // only the first the author has, the shared chain.
     expect(items["Attempt-Person-codex"]?.Catch?.map((c) => [c.ErrorEquals, c.Next])).toEqual([
       [["Lgtmoose.CredentialBusy"], "Busy-Person-codex"],
       [["Lgtmoose.SandboxFailed"], "FellBack-Person-codex"],
-      [["States.ALL"], "Listed-Person-claude"],
+      [["States.ALL"], "LeaseFailed-Person-codex?"],
     ]);
+    expect(follow(items, "LeaseFailed-Person-codex?", staying)).toBe("Attempt");
+    expect(follow(items, "LeaseFailed-Person-codex?", { item: { person: {} } })).toBe(
+      "Listed-Person-claude",
+    );
     expect(follow(items, "FellBack-Person-codex", staying)).toBe("Attempt");
   });
 

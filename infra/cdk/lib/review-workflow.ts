@@ -1153,8 +1153,12 @@ export class ReviewWorkflow extends Construct {
     // The sandbox failed for good after the credential was handed over (its release recorded
     // why): as a fallback from it.
     attempt.addCatch(fellBack, { errors: [SANDBOX_FAILED], resultPath: "$.error" });
-    // Anything else (the lease step itself failed): nothing was used, so the next provider.
-    attempt.addCatch(onward, { errors: [Errors.ALL], resultPath: "$.error" });
+    // Anything else (the lease step itself failed): nothing was used, so the next provider;
+    // under "wait", which uses only the first the author has, the shared chain.
+    attempt.addCatch(
+      new Choice(this, `LeaseFailed${suffix}?`).when(staying, chain).otherwise(onward),
+      { errors: [Errors.ALL], resultPath: "$.error" },
+    );
     attempt.next(
       new Choice(this, `FallBack${suffix}?`)
         .when(
