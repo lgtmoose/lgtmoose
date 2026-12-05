@@ -1256,7 +1256,12 @@ async function settleAttempted(
   const { spend } = deps;
   if (spend === undefined) return;
   try {
-    const personal = paidByPeople(attempted, authorOnlyBatches(manifest));
+    const authorOnly = authorOnlyBatches(manifest);
+    const personal = paidByPeople(attempted, authorOnly);
+    // An author-only batch that recorded no attempt (past the plan, or nothing stored) isn't in
+    // `attempted`: no shared provider could have run it either (`paidByPerson`).
+    const recorded = new Set(attempted.map((batch) => batch.index));
+    for (const index of authorOnly) if (!recorded.has(index)) personal.add(index);
     const dispatched = dispatchedBatches(manifest).filter((batch) => !personal.has(batch.index));
     if (personal.size > 0) {
       deps.log("spend leaves out batches on a PR author's own token", {

@@ -196,6 +196,33 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
     expect(leftOut(verifier)?.[1]).toMatchObject({ batches: 1 });
   });
 
+  it("leaves an author-only batch with no attempt out of the spend in post, and charges any other", async () => {
+    const leftOut = (r: ReturnType<typeof run>) =>
+      r.logs.find(([message]) => message === "spend leaves out batches on a PR author's own token");
+    // Review batch 1 is dispatched too (its job has a prompt) but recorded no attempt.
+    const review = {
+      jobs: [
+        { index: 0, prompt: "p" },
+        { index: 1, prompt: "p" },
+      ],
+      config: {},
+    };
+    const base = run();
+    await settleSpend(base.deps, RUN, { ...base.manifest, review } as never, "acme/shop");
+    // Author-only: past the plan, or nothing stored. Never the deployment's.
+    const gated = run();
+    await settleSpend(
+      gated.deps,
+      RUN,
+      { ...gated.manifest, review, authorOnly: { author: "octo", batches: [1] } } as never,
+      "acme/shop",
+    );
+    expect(leftOut(gated)?.[1]).toMatchObject({ batches: 2 });
+    expect(gated.settled[0]!).toBeLessThan(base.settled[0]!);
+    // Without authorOnly, it's charged (at the estimate), as before.
+    expect(leftOut(base)?.[1]).toMatchObject({ batches: 1 });
+  });
+
   it("leaves an author-only batch out when a stale run is settled too, and only then", async () => {
     const limited = new Map<string, string>([
       [

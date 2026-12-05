@@ -1,5 +1,6 @@
 import { parseRepoConfig, type RepoConfig } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
+import { runsWhenPaused } from "./dispatch.js";
 import { describe, expect, it } from "vitest";
 import {
   MAX_CREDENTIAL_LOOKUPS,
@@ -112,7 +113,7 @@ function setup(options: Setup = {}) {
     log: (message) => logs.push(message),
     now: () => new Date("2026-11-14T12:00:00Z"),
   };
-  return { deps, sent, synced, restores, logs, configReads };
+  return { deps, github, sent, synced, restores, logs, configReads };
 }
 
 describe("reconcile", () => {
@@ -691,9 +692,25 @@ describe("PRs turned away for their author's credentials", () => {
     // A push that ran while the PR carried it, likewise.
     const push = gated([], new Map([[7, waiting({ kind: "pr_updated" })]]), bare, OLD, labelRepo);
     await reconcile(push.deps);
+    // As a label job, so the dispatcher starts it on a paused PR too, for its gate to turn away.
     expect(push.sent.map((s) => s.job)).toEqual([
-      expect.objectContaining({ kind: "pr_updated", credentialsAdded: true }),
+      expect.objectContaining({ kind: "pr_labeled", credentialsAdded: true }),
     ]);
+    expect(runsWhenPaused(push.sent[0]!.job)).toBe(true);
+    // The label check failing, for an author with nothing stored: still unreviewed, no error.
+    const unread = gated([], rows(), bare, OLD, labelRepo);
+    unread.github.reviewSettings = async () => {
+      throw new Error("config not read");
+    };
+    expect(await reconcile(unread.deps)).toMatchObject({ unreviewed: 1, errors: 0 });
+    expect(unread.sent).toEqual([]);
+    // With one stored, an error: left for the next reconcile.
+    const stored = gated(["codex"], rows(), bare, OLD, labelRepo);
+    stored.github.reviewSettings = async () => {
+      throw new Error("config not read");
+    };
+    expect(await reconcile(stored.deps)).toMatchObject({ credentialsAdded: 0, errors: 1 });
+    expect(stored.sent).toEqual([]);
     // Still on, but nothing stored: it still waits on credentials.
     const waits = gated([], rows(), labelled, OLD, labelRepo);
     expect(await reconcile(waits.deps)).toMatchObject({ unreviewed: 1 });
