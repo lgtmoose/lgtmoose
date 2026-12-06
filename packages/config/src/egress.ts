@@ -1,4 +1,4 @@
-import type { DeployConfig, ProviderConfig } from "./deploy.js";
+import { personalProviders, type DeployConfig, type ProviderConfig } from "./deploy.js";
 import { vertexHost } from "./models.js";
 
 /**
@@ -34,26 +34,32 @@ const PROVIDER_HOSTS: Record<
     "access-token": ["chatgpt.com", "auth.openai.com"],
     "api-key": ["api.openai.com"],
   },
-  // Cursor's network configuration docs (https://cursor.com/docs/enterprise/network-configuration)
+  // The hosts the CLI used before it became Grok Build; whether they changed is not confirmed yet.
+  // Its network configuration docs (https://cursor.com/docs/enterprise/network-configuration)
   // name api2.cursor.sh for most API traffic and api5.cursor.sh for agent requests. Its Tab
   // (api3, api4, gcpp) and codebase-search (repo42) hosts aren't used by a headless review.
-  // Not yet seen in real cursor-agent traffic: confirm with the AWS smoke test (NIC-853).
-  "cursor-agent": {
+  // Not yet seen in real grok-build traffic: confirm with the AWS smoke test (NIC-853).
+  "grok-build": {
     "api-key": ["api2.cursor.sh", "api5.cursor.sh"],
     "service-account": ["api2.cursor.sh", "api5.cursor.sh"],
   },
 };
 
-/** The hosts one provider needs, with the region filled in. */
+/**
+ * The hosts one provider needs, with the region filled in. A personal provider needs those of
+ * every auth method its people may store (`authMethods`).
+ */
 export function providerEgressHosts(provider: ProviderConfig, region: string): string[] {
-  const hosts = PROVIDER_HOSTS[provider.harness][provider.auth] ?? [];
+  const auths = provider.credentials === "personal" ? provider.authMethods : [provider.auth];
+  const hosts = auths.flatMap((auth) => PROVIDER_HOSTS[provider.harness][auth] ?? []);
   const vertex = vertexHost(provider.vertex?.region ?? "global");
   return hosts.map((host) => host.replace("{region}", region).replace("{vertex}", vertex));
 }
 
 /**
  * Every host sandbox tasks may reach through the egress proxy: the model APIs of the enabled
- * providers, Claude's API when PR authors' own Claude tokens are on (`personalCredentials`), and
+ * providers, those of the personal providers (`credentials: "personal"`, or the deprecated
+ * `personalCredentials`) for every auth method they allow, and
  * the config's `extraEgressHosts`, deduplicated and sorted. GitHub and everything else is refused.
  */
 export function egressAllowlist(
@@ -61,11 +67,16 @@ export function egressAllowlist(
     Partial<Pick<DeployConfig, "personalCredentials">>,
 ): string[] {
   const hosts = new Set<string>();
-  for (const provider of config.providers) {
+  // The deployment's providers and its personal ones, the deprecated personal Claude one too.
+  const providers =
+    config.personalCredentials === undefined
+      ? config.providers
+      : [
+          ...config.providers,
+          ...personalProviders({ ...config, personalCredentials: config.personalCredentials }),
+        ];
+  for (const provider of providers) {
     for (const host of providerEgressHosts(provider, config.region)) hosts.add(host);
-  }
-  if (config.personalCredentials?.claude === true) {
-    for (const host of PROVIDER_HOSTS["claude-code"]["oauth-token"] ?? []) hosts.add(host);
   }
   for (const host of config.extraEgressHosts) hosts.add(host);
   return [...hosts].sort();

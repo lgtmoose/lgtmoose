@@ -18,7 +18,7 @@ import { handleDashboardRequest, type DashboardDeps } from "../dashboard.js";
 import { SESSION_COOKIE, sha256Hex, type DashboardRequest } from "../dashboard-http.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleDashboardStore } from "../dashboard-store.js";
-import { viewFeedbackReport } from "./dashboard-setup.js";
+import { viewFeedbackReport, viewVerifyPlan } from "./dashboard-setup.js";
 
 /**
  * The compose dashboard's database login (NIC-1056) on real Postgres: every request the
@@ -35,6 +35,8 @@ function onError(error: Error & { code?: string }): void {
 }
 
 const ORIGIN = "https://dashboard.test";
+/** A head's verification plan (NIC-1284), as `headKeys` names it. */
+const PLAN_KEY = `runs/heads/acme/shop/7/${"a".repeat(40)}/verify-plan.json`;
 
 describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => {
   const database = `lgtmoose_dashboard_${randomBytes(4).toString("hex")}`;
@@ -158,6 +160,7 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       }),
     );
     await artifacts.putText("runs/r1/transcripts/claude.jsonl", "a transcript");
+    await artifacts.putText(PLAN_KEY, '{"version":1}');
 
     dashboard = new pg.Pool({ connectionString: url({ name: role, password }), max: 4 });
     dashboard.on("error", onError);
@@ -366,6 +369,13 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
     );
     await expect(decline(blocking, "erin", " ")).rejects.toThrow(/reason/);
     await expect(claim(blocking, "")).rejects.toThrow(/login/);
+  });
+
+  it("reads a head's verification plan through its view, and no other artifact (NIC-1284)", async () => {
+    const read = viewVerifyPlan(dashboard);
+    expect(await read(PLAN_KEY)).toBe('{"version":1}');
+    expect(await read("runs/r1/transcripts/claude.jsonl")).toBeUndefined();
+    expect(await read(FEEDBACK_REPORT_KEY)).toBeUndefined();
   });
 
   it("is refused everything else", async () => {

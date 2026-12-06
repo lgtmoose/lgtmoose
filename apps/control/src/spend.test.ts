@@ -75,6 +75,31 @@ describe("planSpend", () => {
     expect(plan.reserveUsd).toBe(1);
   });
 
+  it("drops the verification plan, however cheap, when a review batch is cut (NIC-1242)", () => {
+    const plan: PlannedBatch = { index: 9, kind: "plan", tier: "fast" };
+    const capped = planSpend({
+      caps: { prCostPerDayUsd: 1.5 },
+      snapshot: nothingSpent,
+      override: false,
+      wanted: [review(0), review(1), plan],
+      prices,
+      now: NOW,
+    });
+    expect([...capped.keep]).toEqual([0]);
+    expect(capped.dropped.map((batch) => batch.index)).toEqual([1, 9]);
+    expect(capped.reserveUsd).toBe(1);
+    // With every review batch kept, a plan that fits runs.
+    const kept = planSpend({
+      caps: { prCostPerDayUsd: 3 },
+      snapshot: nothingSpent,
+      override: false,
+      wanted: [review(0), plan],
+      prices,
+      now: NOW,
+    });
+    expect([...kept.keep]).toEqual([0, 9]);
+  });
+
   it("stops a PR at its runs per day", () => {
     const plan = planSpend({
       caps: { runsPerPrPerDay: 3 },

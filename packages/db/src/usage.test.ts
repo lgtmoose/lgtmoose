@@ -172,6 +172,35 @@ describe("batch attempts in provider_usage (NIC-1230)", () => {
     expect(rows[2]?.details).not.toHaveProperty("personFallback");
   });
 
+  it("names a person's personal provider, with fell_back_to naming the next one", () => {
+    const rows = batchUsageRows("run", [
+      {
+        index: 0,
+        role: "reviewer",
+        attempts: [
+          {
+            position: 0,
+            credential: { kind: "person" as const, userId: 583231, providerId: "codex" },
+            outcome: "fell_back" as const,
+            reason: "plan_limit",
+            at,
+          },
+          {
+            position: 1,
+            credential: { kind: "person" as const, userId: 583231, providerId: "claude" },
+            outcome: "reviewed" as const,
+            reason: "reviewed",
+            at,
+          },
+        ],
+      },
+    ]);
+    expect(rows.map((r) => [r.providerId, r.personId, r.limitHit, r.fellBackTo])).toEqual([
+      ["codex", 583231, true, "claude"],
+      ["claude", 583231, false, null],
+    ]);
+  });
+
   it("puts a batch's tokens and cost on the attempt that produced its output, and none on one that fell back", () => {
     const usage = {
       inputTokens: 1200,

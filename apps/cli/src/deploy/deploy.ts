@@ -9,6 +9,7 @@ import {
   describeModelProblem,
   planModelChecks,
   providerNeedsSecret,
+  sharedProviders,
   type BedrockModelApi,
   type DeployConfig,
   type ModelCheckResult,
@@ -131,7 +132,8 @@ async function checkSecrets(config: DeployConfig, store: SetupSecretStore) {
   const webhookSecret = webhook.secret;
   /** Each provider's stored credential, for the model checks. Never printed. */
   const credentials = new Map<string, string>();
-  for (const provider of config.providers.filter(providerNeedsSecret)) {
+  // Personal providers have no deployment secret: each person stores their own.
+  for (const provider of sharedProviders(config).filter(providerNeedsSecret)) {
     let value: string | undefined;
     try {
       value = await store.read(SECRET_NAMES.provider(provider.id));
@@ -168,7 +170,8 @@ export async function modelWarnings(
   calls: { bedrock: BedrockModelApi; get: StatusGet },
 ): Promise<string | undefined> {
   const results: ModelCheckResult[] = [];
-  const plan = planModelChecks(config);
+  // A personal provider's models run on people's own credentials, which deploy can't read.
+  const plan = planModelChecks({ providers: sharedProviders(config) });
   // One at a time: Bedrock's control plane throttles bursts.
   for (const check of plan.checks) {
     if (check.kind === "bedrock") {

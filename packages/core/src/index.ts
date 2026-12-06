@@ -116,6 +116,13 @@ export {
   type TicketCoverageResult,
 } from "./ticket-coverage.js";
 export {
+  VERIFY_PLAN_LIMITS,
+  verifyPlanSchema,
+  verifyScenarioSchema,
+  type VerifyPlan,
+  type VerifyScenario,
+} from "./verify-plan.js";
+export {
   MAX_FINDINGS_PER_VERIFIER_RUN,
   recheckOutputSchema,
   recheckVerdictSchema,
@@ -164,6 +171,7 @@ export {
   TURNED_AWAY_REASONS,
   answerOutcomes,
   answerRequestSchema,
+  commitShaSchema,
   runDecisionSchema,
   runOutcomes,
   type AgentFinding,

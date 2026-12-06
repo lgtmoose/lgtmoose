@@ -140,8 +140,8 @@ describe("credential broker", () => {
       limit: 2,
       secretId: SECRET_NAMES.provider("claude"),
     });
-    // An attempt may run 30 minutes.
-    expect(Number(env.LGTMOOSE_LEASE_TTL_SECONDS)).toBeGreaterThan(30 * 60);
+    // An attempt may run 35 minutes: the model's 20, the harness's 5 of setup and 10 of overhead.
+    expect(Number(env.LGTMOOSE_LEASE_TTL_SECONDS)).toBeGreaterThan(35 * 60);
   });
 
   it("reaches only leases and batch objects, and never a credential's value", () => {

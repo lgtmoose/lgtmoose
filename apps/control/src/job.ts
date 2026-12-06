@@ -20,6 +20,8 @@ export const workflowJobSchema = z.object({
   eventAt: z.iso.datetime().optional(),
   /** Set when a person asked for the review (`ReviewJob.requested`). */
   requested: z.enum(REVIEW_REQUESTS).optional(),
+  /** Only the claimed findings are rechecked, on a reviewed head (`ReviewJob.claimsOnly`). */
+  claimsOnly: z.literal(true).optional(),
   /**
    * What the job is (`ReviewJob.kind`), who caused it and, for a label, which one: whether it
    * starts a review is decided against the repo's `review` config (`reviewGate`). Left out by
@@ -30,6 +32,12 @@ export const workflowJobSchema = z.object({
   actor: z.string().min(1).max(100).optional(),
   label: z.string().min(1).max(100).optional(),
   botActor: z.literal(true).optional(),
+  /** Re-queued once the author stored a credential (`ReviewJob.credentialsAdded`). */
+  credentialsAdded: z.literal(true).optional(),
+  /** A credentials wait whose review label came off (`ReviewJob.labelGone`). */
+  labelGone: z.literal(true).optional(),
+  /** A `labelGone` job started on a paused PR (`ReviewJob.pausedPr`). */
+  pausedPr: z.literal(true).optional(),
   /**
    * Labels people added that this job inherited from runs a push superseded (NIC-1204), newest
    * first: if the job's own trigger turns it away, it's the first of them whose label run's gate
@@ -46,11 +54,11 @@ export const workflowJobSchema = z.object({
    */
   answersConversation: z.literal(true).optional(),
   /**
-   * The job runs alongside a run for replies or `explain` on its head that's already answering
-   * them (NIC-1204): it reviews as usual, but takes no replies or explains, so none is answered
-   * twice.
+   * The job runs beside another run on its head (NIC-1209): it only judges replies and answers
+   * explains, never reviews code, waits for CI or posts a check run. That run reviews the head as
+   * its trigger says, and each answers only what it claims (NIC-1210).
    */
-  leavesConversation: z.literal(true).optional(),
+  conversationOnly: z.literal(true).optional(),
 });
 
 export type WorkflowJob = z.infer<typeof workflowJobSchema>;
@@ -66,6 +74,12 @@ export interface Carried {
   labels: { label: string; actor: string }[];
   /** A run for replies or `explain`'s duty: whatever takes it over answers them if it can't review. */
   conversation?: true;
+  /**
+   * The job only answers, beside other runs on its head (`WorkflowJob.conversationOnly`,
+   * NIC-1209): it never reads the head's checks. Kept only as an execution's own request:
+   * `combine` drops it, so whatever takes it over carries the duty alone.
+   */
+  answersOnly?: true;
 }
 
 /** Labels carried at most: a few people adding labels in a burst. */
@@ -82,6 +96,7 @@ export const carriedSchema = z.object({
     .optional(),
   labels: z.array(labelRequest).max(MAX_LABELS).default([]),
   conversation: z.literal(true).optional(),
+  answersOnly: z.literal(true).optional(),
 });
 
 export const NOTHING_CARRIED: Carried = { labels: [] };
@@ -117,7 +132,10 @@ export function carriedOf(job: WorkflowJob): Carried {
   const asked = merged({ labels: job.carriedLabels ?? [] }, { labels: own }, command);
   const conversation =
     job.requested === "replies" || job.requested === "explain" || job.answersConversation === true;
-  return conversation ? { ...asked, conversation: true } : asked;
+  if (!conversation) return asked;
+  return job.conversationOnly === true
+    ? { ...asked, conversation: true, answersOnly: true }
+    : { ...asked, conversation: true };
 }
 
 const strength = (kind: "review" | "full_review") => (kind === "full_review" ? 2 : 1);

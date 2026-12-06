@@ -8,6 +8,7 @@ import {
   readCommand,
   readCommandAliases,
   readControlEnv,
+  firstSharedFor,
   readEmbeddingsSettings,
   readMaxPendingLearnings,
   readRepeatThreshold,
@@ -72,6 +73,10 @@ async function main(): Promise<void> {
     tickets: readTicketSettings(process.env),
     budgets: readBudgets(process.env),
     commandAliases: readCommandAliases(process.env),
+    ...(process.env.LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER?.trim()
+      ? { dashboardOriginParameter: process.env.LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER.trim() }
+      : {}),
+    firstShared: firstSharedFor(settings.chain),
     ...maxPending(),
   });
   const ecs = new ECSClient({});

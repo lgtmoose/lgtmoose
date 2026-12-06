@@ -2,10 +2,10 @@ import {
   AgentSdkHarness,
   ClaudeCodeHarness,
   CodexHarness,
-  CursorHarness,
+  GrokBuildHarness,
   claudeAuthEnv,
   codexAuth,
-  cursorAuth,
+  grokBuildAuth,
   type Harness,
   type TranscriptStore,
 } from "@lgtmoose/harness";
@@ -90,13 +90,13 @@ export const EVAL_PROVIDERS: Readonly<Record<string, EvalProvider>> = {
         ...(setup.binaryPath === undefined ? {} : { binaryPath: setup.binaryPath }),
       }),
   },
-  cursor: {
-    id: "cursor",
-    description: "the Cursor CLI (`agent`)",
+  "grok-build": {
+    id: "grok-build",
+    description: "the Grok Build CLI (`agent`)",
     defaultModel: "",
-    unavailable: (env) => credentialProblem(() => cursorAuth(env)),
+    unavailable: (env) => credentialProblem(() => grokBuildAuth(env)),
     create: (setup) =>
-      new CursorHarness({
+      new GrokBuildHarness({
         transcripts: setup.transcripts,
         env: setup.env,
         ...(setup.binaryPath === undefined ? {} : { binaryPath: setup.binaryPath }),

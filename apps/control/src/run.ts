@@ -8,9 +8,11 @@ import type { ControlDeps } from "./ports.js";
 import { countAttempt, post } from "./post.js";
 import { prepare } from "./prepare.js";
 import { isDeadToken } from "./sfn.js";
+import { planVerification } from "./verify.js";
 
 /** The task-token error for a prepare step that failed, as the state machine's catch sees it. */
 export const PREPARE_FAILED = "Lgtmoose.PrepareFailed";
+export const VERIFY_FAILED = "Lgtmoose.VerifyFailed";
 /** The task-token error for a post step that failed. */
 export const POST_FAILED = "Lgtmoose.PostFailed";
 
@@ -287,6 +289,33 @@ export async function runCommand(
         // A finished post recorded its run; a failed one leaves it for this to fail.
         () =>
           failure === undefined ? Promise.resolve() : deps.runs.failRun(executionArn, POST_FAILED),
+      );
+      return;
+    }
+    case "verify": {
+      let output;
+      let failure: unknown;
+      try {
+        output = await withHeartbeat(deps, executionArn, command.taskToken, () =>
+          planVerification(deps, command.runId, settings),
+        );
+      } catch (error) {
+        if (error instanceof StepAbandoned) return gaveUp(deps, executionArn);
+        failure = error;
+        deps.log("verify failed", { executionArn, error: causeOf(error) });
+      }
+      const planned = output;
+      await report(
+        deps,
+        executionArn,
+        () =>
+          planned === undefined
+            ? deps.tokens.fail(command.taskToken, VERIFY_FAILED, causeOf(failure))
+            : deps.tokens.succeed(command.taskToken, planned),
+        () =>
+          planned === undefined
+            ? deps.runs.failRun(executionArn, VERIFY_FAILED)
+            : deps.runs.supersedeRun(command.runId),
       );
       return;
     }

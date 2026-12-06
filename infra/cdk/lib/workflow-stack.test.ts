@@ -5,6 +5,7 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import {
   BOOTSTRAP_REQUEST_PREFIX,
   FEEDBACK_REPORT_KEY,
+  VERIFY_PLAN_KEY_PATTERN,
   SECRET_NAMES,
   STACK_OUTPUTS,
   parseDeployConfig,
@@ -303,7 +304,14 @@ describe("review state machine", () => {
       Default: "Batches",
     });
     expect(States.Batches).toMatchObject({ Type: "Map", ItemsPath: "$.prepared.batches" });
-    expect(States.Batches?.Next).toBe("Post");
+    expect(States.Batches?.Next).toBe("PlanVerification");
+    expect(States.PlanVerification?.Next).toBe("Verify?");
+    expect(States["Verify?"]).toMatchObject({
+      Choices: [{ Variable: "$.verification.run", BooleanEquals: true, Next: "Verify" }],
+      Default: "Post",
+    });
+    expect(States.Verify).toMatchObject({ Type: "Map", ItemsPath: "$.verification.batches" });
+    expect(States.Verify?.Next).toBe("Post");
     expect(States.Post).toMatchObject({ End: true });
     // A stop mustn't cut a post short: post reports on a task token instead of `.sync`.
     expect(States.Post?.Resource).toContain("ecs:runTask.waitForTaskToken");
@@ -502,11 +510,18 @@ describe("review state machine", () => {
     // CDK leaves AssignPublicIp out for `assignPublicIp: false`; RunTask defaults it to DISABLED.
     expect(network.AssignPublicIp ?? "DISABLED").toBe("DISABLED");
     expect(network.Subnets.length).toBeGreaterThan(0);
-    // Every task the machine starts: no public addresses anywhere.
-    const all = [...Object.values(definition().States), ...Object.values(batchStates())].filter(
-      (s) => s.Resource?.includes("ecs:runTask"),
-    );
-    expect(all).toHaveLength(4);
+    // Every task the machine starts: no public addresses anywhere. The verifier's sandbox is
+    // the second map (NIC-1239); plan verification is the extra control task.
+    const verifyStates =
+      definition().States.Verify?.ItemProcessor?.States.AttemptVerify?.Branches?.[0]?.States ?? {};
+    const all = [
+      ...Object.values(definition().States),
+      ...Object.values(batchStates()),
+      ...Object.values(verifyStates),
+    ].filter((s) => s.Resource?.includes("ecs:runTask"));
+    expect(all).toHaveLength(6);
+    // The verifier's task runs the provider's deep-tier model.
+    expect(overrides(verifyStates.ReviewVerify).LGTMOOSE_MODEL).toBe("opus");
     for (const state of all) {
       expect(JSON.stringify(state.Parameters?.NetworkConfiguration)).not.toContain("ENABLED");
     }
@@ -534,7 +549,8 @@ describe("review state machine", () => {
       MaxAttempts: 0,
     });
     expect(attempt?.Retry?.[1]).toMatchObject({ ErrorEquals: ["States.ALL"], BackoffRate: 2 });
-    expect(review?.TimeoutSeconds).toBe(30 * 60);
+    // The model's 20 minutes, the harness's 5 of setup and 10 of overhead.
+    expect(review?.TimeoutSeconds).toBe(35 * 60);
     // The attempt retries as a whole, so the sandbox task itself doesn't.
     expect(review?.Retry).toBeUndefined();
     expect(States.Post?.Retry?.flatMap((r) => r.ErrorEquals)).not.toContain("States.ALL");
@@ -543,7 +559,7 @@ describe("review state machine", () => {
 
   it("marks the run failed and posts nothing when a step fails", () => {
     const { States } = definition();
-    for (const name of ["Prepare", "Batches", "Post"]) {
+    for (const name of ["Prepare", "Batches", "PlanVerification", "Verify", "Post"]) {
       expect(States[name]?.Catch).toEqual([
         expect.objectContaining({ ErrorEquals: ["States.ALL"], Next: "MarkFailed" }),
       ]);
@@ -587,8 +603,8 @@ describe("review state machine", () => {
     const env =
       (fn?.[1].Properties.Environment as { Variables?: Record<string, unknown> } | undefined)
         ?.Variables ?? {};
-    // One attempt (30 minutes) plus room to start, inside the one-hour session.
-    expect(env.LGTMOOSE_URL_TTL_SECONDS).toBe("2700");
+    // One attempt (35 minutes) plus room to start, inside the one-hour session.
+    expect(env.LGTMOOSE_URL_TTL_SECONDS).toBe("3000");
     expect(env.LGTMOOSE_PRESIGNER_SESSION_SECONDS).toBe("3600");
     const presignerId = getAttId(env.LGTMOOSE_PRESIGNER_ROLE_ARN);
     expect(resources[presignerId]?.Properties.MaxSessionDuration).toBe(3600);
@@ -787,7 +803,7 @@ describe("conversation", () => {
     expect(env).toMatchObject({ LGTMOOSE_SHADOW: "true" });
   });
 
-  it("may send to the job queue and read the database and App secrets, and nothing else", () => {
+  it("may send to the job queue, read the database and App secrets and the heads' plans, and nothing else", () => {
     const [, fn] = conversation();
     const granted = statements(getAttId(fn.Properties.Role));
     const sends = granted.filter((s) => actions([s]).includes("sqs:SendMessage"));
@@ -796,9 +812,23 @@ describe("conversation", () => {
     ]);
     const secrets = granted.filter((s) => actions([s]).includes("secretsmanager:GetSecretValue"));
     expect(secrets).toHaveLength(2);
-    expect(actions(granted).some((a) => a.startsWith("s3:") || a.startsWith("states:"))).toBe(
-      false,
-    );
+    expect(actions(granted).some((a) => a.startsWith("states:"))).toBe(false);
+    // In the artifact bucket, it reads the heads' verification plans (NIC-1284) and nothing else.
+    const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
+    expect(s3).toHaveLength(2);
+    // A listing under `runs/heads/` only, so a missing plan is NoSuchKey; it reads no object.
+    const list = s3.find((statement) => actions([statement]).includes("s3:ListBucket"));
+    const get = s3.find((statement) => statement !== list);
+    if (list === undefined || get === undefined) throw new Error("no listing or no read");
+    expect(actions([list])).toEqual(["s3:ListBucket"]);
+    expect(list.Condition).toEqual({ StringLike: { "s3:prefix": ["runs/heads/*"] } });
+    // GetObject on the plans and nothing else.
+    expect(actions([get])).toEqual(["s3:GetObject"]);
+    const objects = JSON.stringify(get.Resource);
+    expect(objects).toContain(`/${VERIFY_PLAN_KEY_PATTERN}`);
+    expect(objects.replaceAll(`/${VERIFY_PLAN_KEY_PATTERN}`, "")).not.toMatch(/\/\*"|\/runs\//);
+    const env = (fn.Properties.Environment as { Variables: Record<string, unknown> }).Variables;
+    expect(env).toHaveProperty("ARTIFACT_BUCKET");
     expect(actions(granted).some((a) => a.startsWith("bedrock:"))).toBe(false);
   });
 });

@@ -560,6 +560,22 @@ describe("lgtmoose deploy", () => {
     expect((await run(runDeploy, [], present)).exitCode).toBe(0);
   });
 
+  it("needs no deployment secret for a personal provider: each person stores their own", async () => {
+    const h = harness({
+      config: {
+        ...bedrockConfig,
+        providers: [
+          ...bedrockConfig.providers,
+          { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        ],
+      },
+    });
+    const result = await run(runDeploy, [], h);
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.all).not.toContain(SECRET_NAMES.provider("codex"));
+  });
+
   it("reports an invalid config by key", async () => {
     const h = harness({ config: { ...bedrockConfig, profile: "huge" } });
     const result = await run(runDeploy, [], h);

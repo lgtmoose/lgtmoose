@@ -19,7 +19,8 @@
     "fixtures",
     "baseline.json",
     "learning",
-    "recheck"
+    "recheck",
+    "verify-plan"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

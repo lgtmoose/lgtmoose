@@ -1,3 +1,5 @@
+import type { CiSignal } from "./ci.js";
+
 /** One pull request to review. */
 export interface PullTarget {
   owner: string;
@@ -36,6 +38,12 @@ export interface PullReader {
    * and its classic branch protection, as far as they can be read without `administration`.
    */
   requiredChecks?(target: PullTarget, branch: string): Promise<string[]>;
+  /**
+   * Failing checks, and required checks that have not passed, at a commit, with the output a
+   * reviewer can cite (NIC-1240): title, summary and annotations, and a failed commit status's
+   * description. Not used while waiting for CI. Optional: without it, a review has no CI evidence.
+   */
+  ciEvidence?(target: PullTarget, sha: string, required: readonly string[]): Promise<CiSignal[]>;
 }
 
 /** A commit's CI as `checksAt` reads it. */

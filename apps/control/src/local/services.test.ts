@@ -107,8 +107,64 @@ describe("the runner's settings", () => {
       ["chatgpt", { secretId: "lgtmoose/provider/chatgpt", limit: 1 }],
       ["claude", { secretId: "lgtmoose/provider/claude", limit: 2 }],
     ]);
+    expect(settings.verifierProviders.map((provider) => [provider.id, provider.model])).toEqual([
+      ["claude", "opus"],
+      ["chatgpt", "default"],
+    ]);
     expect(settings.embeddings).toEqual({ provider: "none" });
     expect(settings.tickets).toEqual({ provider: "none" });
+  });
+
+  it("gives the verifier a personal chain of its own: roles.verifier first, deep-tier models", () => {
+    const settings = localSettings(
+      parseDeployConfig({
+        ...base,
+        providers: [
+          ...base.providers,
+          { id: "mine", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+          { id: "my-codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        ],
+        roles: { verifier: "my-codex" },
+      }),
+    );
+    expect(settings.personalProviders.map((provider) => provider.id)).toEqual(["mine", "my-codex"]);
+    expect(settings.personalVerifierProviders.map((provider) => provider.id)).toEqual([
+      "my-codex",
+      "mine",
+    ]);
+    expect(settings.personalVerifierProviders[1]?.model).toBe("opus");
+    // A person's credential comes from the broker, never a provider's secret.
+    expect(settings.personalVerifierProviders.every((p) => p.credential === undefined)).toBe(true);
+    expect(localSettings(parseDeployConfig(base)).personalVerifierProviders).toEqual([]);
+  });
+
+  it("runs a config with only personal providers: no shared chain, the reviewer's model from a personal one", () => {
+    const parsed = parseDeployConfig({
+      ...base,
+      providers: [
+        { id: "codex", harness: "codex", credentials: "personal", auth: "api-key" },
+        {
+          id: "claude",
+          harness: "claude-code",
+          credentials: "personal",
+          auth: "oauth-token",
+          models: { standard: "sonnet" },
+        },
+      ],
+      roles: { reviewer: "claude" },
+    });
+    const settings = localSettings(parsed);
+    expect(settings.providers).toEqual([]);
+    expect(settings.verifierProviders).toEqual([]);
+    expect(settings.personalProviders.map((provider) => provider.id)).toEqual(["claude", "codex"]);
+    expect(settings.reviewerModel).toBe("sonnet");
+    // The verifier still has the author's chain, for runs that wait on them.
+    expect(
+      settings.personalVerifierProviders.map((provider) => [provider.id, provider.model]),
+    ).toEqual([
+      ["codex", "default"],
+      ["claude", "opus"],
+    ]);
   });
 
   it("checks the proxy's allowlist against the config", () => {

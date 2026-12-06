@@ -3,7 +3,8 @@ import {
   DEFAULT_COOLDOWN_MS,
   effectiveCaps,
   isCooldownReason,
-  personCooldownKey,
+  LEGACY_PERSONAL_PROVIDER_ID,
+  personChainCooldownKey,
   statusLabels,
 } from "@lgtmoose/config";
 import type { Finding, FindingBlocker, FindingPlace, ReviewEvent, Verdict } from "@lgtmoose/core";
@@ -20,12 +21,15 @@ import {
   type Repo,
 } from "@lgtmoose/git";
 import {
+  AUTHOR_CREDENTIALS_ERROR,
   finishReview,
   headKeys,
   otherReviewerFindings,
   paidByPerson,
   readAttempts,
   runKeys,
+  waitedOnAuthor,
+  wantsFallback,
   type BatchAttempt,
   type BatchOutcome,
   type EarlierFinding,
@@ -43,10 +47,16 @@ import {
 } from "@lgtmoose/poster";
 import { syncStatusLabel } from "@lgtmoose/summary";
 import { z } from "zod";
+import {
+  UNCHECKED_CREDENTIALS_NOTICE,
+  WAITING_ON_AUTHOR_TITLE,
+  noteCredentialsAdded,
+} from "./access-gate.js";
 import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
 import {
   SPEND_CAP_TITLE,
+  authorOnlyBatches,
   batchUsage,
   runCost,
   spendAlerts,
@@ -75,8 +85,15 @@ import {
 } from "./recheck.js";
 import { JUDGE_REPLY_MARKER } from "./replies.js";
 import { ticketReview } from "./tickets.js";
+import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
-import { commandHandle, readManifest, type RunManifest } from "./prepare.js";
+import {
+  commandHandle,
+  readManifest,
+  type RunManifest,
+  type VerifyPlanSkipped,
+} from "./prepare.js";
+import { applyVerification } from "./verify.js";
 import {
   authorMayDeclineBlocking,
   readerDeclineSource,
@@ -105,7 +122,7 @@ async function learnFromOutcomes(
   deps: ControlDeps,
   installationId: number,
   repo: string,
-  writes: ReplyWrites,
+  writes: Pick<ReplyWrites, "fixed" | "rejected">,
 ): Promise<void> {
   const { outcomes } = deps;
   if (outcomes === undefined) return;
@@ -121,10 +138,18 @@ async function learnFromOutcomes(
   }
 }
 
+/** Why a run for `verify-plan` (NIC-1284) ran no planner, by `RunManifest.verifyPlanSkipped`. */
+const PLAN_SKIPPED: Record<VerifyPlanSkipped | "unknown", string> = {
+  spend_cap: "a spend cap was reached",
+  author_budget: "the author's model credentials had no room left for the planner this run",
+  unknown: "the planner wasn't run this time",
+};
+
 /**
  * The post step of a conversation-only run (`RunManifest.conversationOnly`, NIC-1077): a run for
- * replies or `explain` while the PR's code waits for a review trigger. It writes what the reply
- * judge and the explainer came to, and nothing else: no review, check run (the prepare step
+ * replies or `explain` while the PR's code waits for a review trigger, or for `verify-plan`
+ * (NIC-1284). It writes what the reply judge and the explainer came to, and a `verify-plan`
+ * run's plan, and nothing else: no review, check run (the prepare step
  * posted "Waiting for a trigger"), summary or label. A fix the judge saw isn't closed, since no
  * review of this run read its file: it gets the "wasn't reviewed again" reply. The run ends
  * superseded, so the PR's last reviewed head stays put and its new commits stay unreviewed.
@@ -217,14 +242,15 @@ async function postConversation(
                 }),
             }),
         replies,
+        runId,
         log: (message, fields) => deps.log(message, fields),
       });
-      deps.log("replies written", { runId, closed: replyWrites.closed, replied: written });
+      deps.log("replies written", { runId, closed: replyWrites.closed, replied: written.replied });
       await learnFromOutcomes(
         deps,
         manifest.installationId,
         `${target.owner}/${target.repo}`,
-        replyWrites,
+        written.outcomes,
       );
     }
     progress.replies = true;
@@ -254,6 +280,33 @@ async function postConversation(
     progress.explanations = true;
     await save();
   }
+  // `verify-plan` (NIC-1284): the head's plan, kept for later runs at this head if this run made
+  // it, posted as a comment on the PR. Nothing else reads it: no decision, summary or check run.
+  if (manifest.requested === "verify_plan" && !progress.verifyPlan) {
+    if (writer !== undefined) {
+      const plan =
+        manifest.verifyPlan === undefined
+          ? undefined
+          : await verifyPlanFor(deps.store, runId, manifest.review, manifest.verifyPlan);
+      // No planner batch: why, as prepare recorded it, when it did.
+      const reply = verifyPlanReply(
+        pr.headSha,
+        plan,
+        manifest.review.config.verify_plan?.enabled === true,
+        manifest.verifyPlan === undefined
+          ? PLAN_SKIPPED[manifest.verifyPlanSkipped ?? "unknown"]
+          : undefined,
+      );
+      await writer.comment(target, `${reply}\n\n${JUDGE_REPLY_MARKER}`);
+      deps.log("verification plan posted", {
+        runId,
+        planned: plan !== undefined,
+        reused: manifest.verifyPlan?.plan !== undefined,
+      });
+    }
+    progress.verifyPlan = true;
+    await save();
+  }
   await deps.runs.supersedeRun(runId);
   await deps.store.deleteIfMatch(keys.reviewClaim, claim.etag).catch((release: unknown) => {
     deps.log("releasing a claim failed", {
@@ -271,7 +324,8 @@ export interface PostOutput {
   runId: string;
   /**
    * False when the run stopped counting before it posted: its execution was stopped, the PR's
-   * head moved on or the PR closed. Nothing was posted or recorded then.
+   * head moved on or the PR closed. No review, check run, summary or label was posted then, and
+   * nothing recorded; only the replies it settled were answered.
    */
   posted: boolean;
   /**
@@ -334,6 +388,8 @@ interface PostProgress {
   replies?: boolean;
   /** The run's `explain`s are answered (`answerExplanations`). */
   explanations?: boolean;
+  /** A `verify-plan` run's comment is posted (NIC-1284). */
+  verifyPlan?: boolean;
   /** The recheck's fixed findings all got their thread replies (NIC-1120). */
   rechecks?: boolean;
   /** The recheck's fixed findings whose thread reply is written (or can't ever be). */
@@ -363,6 +419,7 @@ const postProgressSchema = z.object({
   findings: z.boolean().optional(),
   replies: z.boolean().optional(),
   explanations: z.boolean().optional(),
+  verifyPlan: z.boolean().optional(),
   rechecks: z.boolean().optional(),
   rechecksReplied: z.array(z.string()).optional(),
   rechecksResolved: z.array(z.string()).optional(),
@@ -481,8 +538,22 @@ async function settleRunReplies(
   if (saved !== undefined) {
     return { writes: replyWritesSchema.parse(JSON.parse(saved)), saved: true, fixes: [], close };
   }
+  // Only the replies this run still holds (NIC-1210): one another run took since (this run was
+  // stopped while its post ran, or its claim lapsed) is that run's to act on. Its verdict is
+  // dropped whole here, so no finding is closed, thread resolved or learning proposed for it.
+  const held = await deps.replies.stillHeld?.(
+    runId,
+    judged.map((job) => job.commentId),
+  );
+  const ours = held === undefined ? judged : judged.filter((job) => held.has(job.commentId));
+  if (ours.length < judged.length) {
+    deps.log("judged replies dropped: another run took them", {
+      runId,
+      count: judged.length - ours.length,
+    });
+  }
   const answered = findings.disputesAnswered.bind(findings);
-  const settled = await settleReplies(judged, {
+  const settled = await settleReplies(ours, {
     judgement: (index) => readJudgement(deps.store, runId, index),
     findings: await findings.trackedFindings(context.pullRequestId),
     threadId: context.threadId,
@@ -997,6 +1068,13 @@ function dispatchedBatches(manifest: RunManifest): DispatchedBatch[] {
     ...(manifest.recheck === undefined
       ? []
       : [{ index: manifest.recheck.index, tier: "fast" as const }]),
+    ...(manifest.verification?.runs ?? []).map((run) => ({
+      index: run.index,
+      tier: "deep" as const,
+    })),
+    ...(manifest.verifyPlan?.index === undefined
+      ? []
+      : [{ index: manifest.verifyPlan.index, tier: "fast" as const }]),
   ];
 }
 
@@ -1012,12 +1090,16 @@ function batchRoles(manifest: RunManifest): Map<number, string> {
     if (explain.index !== undefined) roles.set(explain.index, "explainer");
   }
   if (manifest.recheck !== undefined) roles.set(manifest.recheck.index, "recheck");
+  for (const run of manifest.verification?.runs ?? []) roles.set(run.index, "verifier");
+  if (manifest.verifyPlan?.index !== undefined) {
+    roles.set(manifest.verifyPlan.index, "verifyPlanner");
+  }
   return roles;
 }
 
 /**
  * Puts a PR author's own token in a cooldown (`person:<id>` in `provider_cooldowns`) when one of
- * the run's batches fell back from it for a limit or refusal, so the author's next runs start on
+ * the run's batches hit a limit or a refusal on it (fell back, or failed there), so the author's next runs start on
  * the provider chain until it's over (NIC-1230). Logged, never thrown.
  */
 export async function coolDownPeople(
@@ -1031,7 +1113,8 @@ export async function coolDownPeople(
   for (const attempt of attempts) {
     if (
       attempt.credential.kind !== "person" ||
-      attempt.outcome !== "fell_back" ||
+      // By its reason, whatever its outcome: a refused token in a batch that then failed is
+      // recorded failed, and still sits out.
       !isCooldownReason(attempt.reason)
     ) {
       continue;
@@ -1040,7 +1123,10 @@ export async function coolDownPeople(
     try {
       const at = Date.parse(attempt.at);
       await cooldowns.coolDown(
-        personCooldownKey(attempt.credential.userId),
+        personChainCooldownKey(
+          attempt.credential.userId,
+          attempt.credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID,
+        ),
         new Date((Number.isFinite(at) ? Math.min(at, now) : now) + ms),
         attempt.reason,
       );
@@ -1076,11 +1162,29 @@ async function attemptedBatches(
 ): Promise<AttemptedBatch[]> {
   try {
     const roles = batchRoles(manifest);
+    const authorOnly = authorOnlyBatches(manifest);
     const batches: AttemptedBatch[] = [];
     for (const batch of dispatchedBatches(manifest)) {
       const { index } = batch;
-      const attempts = await readAttempts((key) => deps.store.getText(key), runId, index);
-      if (attempts.length === 0) continue;
+      const getText = (key: string) => deps.store.getText(key);
+      const read = await readAttempts(
+        getText,
+        runId,
+        index,
+        // As the run recorded them; an older manifest has none, so the current config's.
+        manifest.firstShared ?? deps.firstShared,
+      );
+      if (read.length === 0) continue;
+      // Not when it reviewed (its reviewing attempt's record lost, say). Output that isn't a
+      // review doesn't count: a credential refused for auth, or a timeout, wrote some as it failed.
+      const attempts = authorOnly.has(index)
+        ? await endedFailed(
+            read,
+            async () =>
+              !(await waitedOnAuthor(getText, runId, index)) &&
+              wantsFallback(await getText(runKeys(runId).batchOutput(index))).reason !== "reviewed",
+          )
+        : read;
       const usage = await batchUsage(deps.store, runId, batch, deps.spend?.budgets);
       batches.push({
         index,
@@ -1100,11 +1204,72 @@ async function attemptedBatches(
 }
 
 /**
- * The batches a PR author's own plan paid for (`paidByPerson`): reviewed on their token, or
- * failed there with nothing after. Not the deployment's spend.
+ * An author-only batch's attempts as it ended. One whose last attempt that ran fell back, and that
+ * has no review in its output, either ended waiting on its author (a limit, with its record:
+ * `waitedOnAuthor`) or failed
+ * (`PersonalFailed`: another of theirs fell back for something else, and the later one the broker
+ * judged would follow it couldn't run). That attempt is then recorded failed, as the batch ended.
+ * A trailing `busy` record (`skipPerson`) never ran, so it's left as it is.
  */
-export function paidByPeople(batches: readonly AttemptedBatch[]): Set<number> {
-  return new Set(batches.flatMap((batch) => (paidByPerson(batch.attempts) ? [batch.index] : [])));
+async function endedFailed(
+  attempts: BatchAttempt[],
+  failed: () => Promise<boolean>,
+): Promise<BatchAttempt[]> {
+  const at = attempts.findLastIndex((attempt) => attempt.reason !== "busy");
+  const last = attempts[at];
+  if (last?.outcome !== "fell_back" || last.credential.kind !== "person") return attempts;
+  if (!(await failed())) return attempts;
+  return attempts.map((attempt, n) => (n === at ? { ...attempt, outcome: "failed" } : attempt));
+}
+
+/**
+ * The batches a PR author's own plan paid for (`paidByPerson`): reviewed or failed on their
+ * token, or, for a batch kept off the shared providers (`authorOnly`, from `authorOnlyBatches`),
+ * limited there too. Not the deployment's spend.
+ */
+export function paidByPeople(
+  batches: readonly AttemptedBatch[],
+  authorOnly: ReadonlySet<number> = new Set(),
+): Set<number> {
+  return new Set(
+    batches.flatMap((batch) =>
+      paidByPerson(batch.attempts, authorOnly.has(batch.index)) ? [batch.index] : [],
+    ),
+  );
+}
+
+/**
+ * The attempts of the earlier runs' review batches this run resumed (`RunManifest.resumedFrom`),
+ * for the credentials notice: read only when the PR has one. One that can't be read counts as
+ * none: the notice is only edited, never needed.
+ */
+export async function resumedAttempts(
+  deps: ControlDeps,
+  runId: string,
+  manifest: Pick<RunManifest, "credentialsNotice" | "resumedFrom">,
+): Promise<BatchAttempt[]> {
+  if (manifest.credentialsNotice === undefined) return [];
+  const read = await Promise.all(
+    (manifest.resumedFrom ?? []).map(async (from) => {
+      try {
+        return await readAttempts(
+          (key) => deps.store.getText(key),
+          from.runId,
+          from.index,
+          // That run's own, as its post step would read them.
+          from.firstShared ?? deps.firstShared,
+        );
+      } catch (error) {
+        deps.log("resumed batch attempts not read", {
+          runId,
+          from,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return [];
+      }
+    }),
+  );
+  return read.flat();
 }
 
 /**
@@ -1163,13 +1328,39 @@ export async function settleSpend(
   manifest: RunManifest,
   repo: string,
 ): Promise<void> {
+  await settleRun(deps, runId, manifest, repo);
+}
+
+/** `settleSpend`, returning which credential each batch ran on, for the post step. */
+async function settleRun(
+  deps: ControlDeps,
+  runId: string,
+  manifest: RunManifest,
+  repo: string,
+): Promise<AttemptedBatch[]> {
   // Which credential each batch ran on (NIC-1230): recorded whatever the spend ledger does.
   const attempted = await attemptedBatches(deps, runId, manifest);
   await recordCredentialUse(deps, runId, attempted);
+  await settleAttempted(deps, runId, manifest, repo, attempted);
+  return attempted;
+}
+
+async function settleAttempted(
+  deps: ControlDeps,
+  runId: string,
+  manifest: RunManifest,
+  repo: string,
+  attempted: readonly AttemptedBatch[],
+): Promise<void> {
   const { spend } = deps;
   if (spend === undefined) return;
   try {
-    const personal = paidByPeople(attempted);
+    const authorOnly = authorOnlyBatches(manifest);
+    const personal = paidByPeople(attempted, authorOnly);
+    // An author-only batch that recorded no attempt (past the plan, or nothing stored) isn't in
+    // `attempted`: no shared provider could have run it either (`paidByPerson`).
+    const recorded = new Set(attempted.map((batch) => batch.index));
+    for (const index of authorOnly) if (!recorded.has(index)) personal.add(index);
     const dispatched = dispatchedBatches(manifest).filter((batch) => !personal.has(batch.index));
     if (personal.size > 0) {
       deps.log("spend leaves out batches on a PR author's own token", {
@@ -1704,8 +1895,10 @@ async function approvalStands(
  * A stopped execution's post task keeps running (it waits for a task token, so a stop can't
  * cut it short). So before its first write to GitHub it checks that the run still counts:
  * `running()` (its execution isn't stopped), and the PR still open at the run's head. If not,
- * it posts nothing and marks the run superseded. Once it has written anything it records what
- * it posted; `succeedRun` leaves the PR's record to a newer run that has already posted.
+ * it posts no review, check run, summary or label and marks the run superseded. It still
+ * answers the replies it settled, whose findings settling may have closed. Once it has written
+ * anything it records what it posted; `succeedRun` leaves the PR's record to a newer run that
+ * has already posted.
  *
  * Our findings from earlier runs that are still open count towards the decision; those whose
  * lines are gone are marked outdated, and outdated ones whose lines are back are reopened. An
@@ -1717,6 +1910,27 @@ export async function post(
   deps: ControlDeps,
   runId: string,
   options: PostOptions = {},
+): Promise<PostOutput> {
+  const output = await postRun(deps, runId, options);
+  // Ended, after every write: what this run took and left unanswered is free for the next run
+  // (NIC-1210). Until now a retry of this step could still answer it. Best effort: left held,
+  // the claim lapses (`CLAIM_LAPSES_AFTER_MS`).
+  try {
+    await deps.replies?.release?.({ runId });
+  } catch (error) {
+    deps.log("claimed replies not released", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return output;
+}
+
+/** `post`, up to freeing what the run took. */
+async function postRun(
+  deps: ControlDeps,
+  runId: string,
+  options: PostOptions,
 ): Promise<PostOutput> {
   const running = options.running ?? (async () => true);
   const attempt = options.attempt ?? { id: randomUUID(), taskArn: undefined };
@@ -1748,13 +1962,66 @@ export async function post(
     return postConversation(deps, runId, run, manifest, { attempt, taskStatus });
   }
   const prepared = manifest.review;
-  const outcomes = (
+  const readOutcomes = (
     await Promise.all(
       prepared.jobs
         .filter((job) => job.prompt !== undefined)
         .map((job) => readOutcome(deps.store, runId, job.index)),
     )
   ).filter((outcome): outcome is BatchOutcome => outcome !== undefined);
+  let outcomes = readOutcomes;
+  // The batches, verifier runs included, that ended on their author's credentials as the
+  // workflow recorded (`recordWaitedOnAuthor`): only these say they wait on the author.
+  const waited = async (indexes: readonly number[]) =>
+    (
+      await Promise.all(
+        indexes.map(async (index) =>
+          (await waitedOnAuthor((key) => deps.store.getText(key), runId, index)) ? [index] : [],
+        ),
+      )
+    ).flat();
+  // Only the review's own batches: a judge, explain, ticket or recheck batch that waited reviews
+  // no code, so it neither makes the review wait nor says the lookup failed.
+  const reviewIndexes = new Set(prepared.jobs.map((job) => job.index));
+  const waitedBatches =
+    manifest.authorOnly === undefined
+      ? []
+      : await waited(manifest.authorOnly.batches.filter((index) => reviewIndexes.has(index)));
+  // The lookup of the author's credentials failed (`authorOnly.unchecked`): a review that waits
+  // on them says so, since they may have stored none.
+  const uncheckedNotice =
+    manifest.authorOnly?.unchecked === true && waitedBatches.length > 0
+      ? UNCHECKED_CREDENTIALS_NOTICE
+      : undefined;
+  let verifiedCarried = prepared.carried;
+  let verificationNotice: string | undefined;
+  if (manifest.verification !== undefined) {
+    const verdicts = new Map(
+      await Promise.all(
+        manifest.verification.runs.map(
+          async (run) => [run.index, await readVerdicts(deps.store, runId, run.index)] as const,
+        ),
+      ),
+    );
+    const applied = applyVerification(
+      outcomes,
+      prepared.carried,
+      manifest.verification,
+      verdicts,
+      new Set(
+        manifest.authorOnly?.person === undefined
+          ? []
+          : await waited(manifest.verification.runs.map((run) => run.index)),
+      ),
+    );
+    if (applied === undefined) {
+      deps.log("verifier not applied: findings moved", { runId });
+    } else {
+      outcomes = applied.outcomes;
+      verifiedCarried = applied.carried;
+      verificationNotice = applied.notice;
+    }
+  }
 
   const { target, pr, config } = prepared;
   const pull: PullRef = { owner: target.owner, repo: target.repo, pull: target.number };
@@ -1974,9 +2241,10 @@ export async function post(
     const fixedThreads = new Set((await deps.findings.fixedCommentIds?.(run.pullRequestId)) ?? []);
     const reviewed: PreparedReview =
       fixedThreads.size === 0
-        ? prepared
+        ? { ...prepared, carried: verifiedCarried }
         : {
             ...prepared,
+            carried: verifiedCarried,
             comments: prepared.comments.filter((comment) => {
               const root = comment.inReplyTo ?? comment.id;
               return root === undefined || !fixedThreads.has(root);
@@ -1987,17 +2255,40 @@ export async function post(
       manifest.tickets === undefined
         ? undefined
         : await ticketReview(deps.store, runId, prepared, manifest.tickets);
+    // The head's verification plan (NIC-1242), on a repository that opted in: advice for the
+    // summary, never part of the decision.
+    const verifyPlan =
+      manifest.verifyPlan === undefined
+        ? undefined
+        : await verifyPlanFor(deps.store, runId, prepared, manifest.verifyPlan);
     // The handle the summary's footer names (NIC-1119): the slug, else the first alias, else none.
     const handle = await commandHandle(deps, github);
     const finish = (open: typeof earlier.open) =>
       finishReview(repo, reviewed, outcomes, latest.headSha, {
         ...(tickets === undefined ? {} : { tickets }),
+        ...(verifyPlan === undefined ? {} : { verifyPlan }),
+        ...(manifest.reviewedBefore === undefined
+          ? {}
+          : { reviewedBefore: manifest.reviewedBefore }),
         ...(manifest.spendCap === undefined
           ? {}
           : {
               spendCap: { batches: manifest.spendCap.batches, reason: manifest.spendCap.reason },
             }),
-        ...(manifest.notices === undefined ? {} : { notices: manifest.notices }),
+        // Batches recorded as having run out of their author's credentials; any other batch
+        // with no output keeps its own error.
+        ...(waitedBatches.length === 0 ? {} : { waitedOnAuthor: { batches: waitedBatches } }),
+        ...(manifest.notices === undefined &&
+        verificationNotice === undefined &&
+        uncheckedNotice === undefined
+          ? {}
+          : {
+              notices: [
+                ...(manifest.notices ?? []),
+                ...(verificationNotice === undefined ? [] : [verificationNotice]),
+                ...(uncheckedNotice === undefined ? [] : [uncheckedNotice]),
+              ],
+            }),
         ...(shadowRetired.length > 0 ? { shadowRetired } : {}),
         ...(handle === undefined ? {} : { commandHandle: handle }),
         earlier: open.map(withoutId),
@@ -2226,7 +2517,72 @@ export async function post(
   }
 
   // What the run's batches cost, settled in the spend ledger whether it posts or not: they ran.
-  await settleSpend(deps, runId, manifest, `${target.owner}/${target.repo}`);
+  const attempted = await settleRun(deps, runId, manifest, `${target.owner}/${target.repo}`);
+
+  /**
+   * Writes what the judged replies led to, once per run: the replies, thread resolutions and
+   * learnings, then the outcomes. Settling closed their findings already, so a run that no longer
+   * counts writes them too: otherwise those findings stay closed and the replies unanswered.
+   * Such a run posts no review, so a reply that cites it (`citesReview`) isn't written or marked:
+   * its finding is still open, and the next run answers it.
+   */
+  const writeRunReplies = async (reviewed: boolean) => {
+    if (replyWrites !== undefined && !progress.replies) {
+      let toWrite = replyWrites;
+      if (!reviewed) {
+        const left = new Set(
+          replyWrites.writes.flatMap((write) =>
+            write.citesReview === true ? [write.commentId] : [],
+          ),
+        );
+        const leftIds = new Set(
+          (manifest.judgements ?? []).flatMap((job) =>
+            left.has(job.commentId) ? [job.replyId] : [],
+          ),
+        );
+        toWrite = {
+          ...replyWrites,
+          judged: replyWrites.judged.filter((id) => !leftIds.has(id)),
+          writes: replyWrites.writes.filter((write) => write.citesReview !== true),
+        };
+      }
+      const writer = github.conversation;
+      const replies = deps.replies;
+      const recordReply = deps.findings.recordReply?.bind(deps.findings);
+      if (writer !== undefined && replies !== undefined && recordReply !== undefined) {
+        const propose = deps.proposeLearning;
+        const written = await writeReplies(toWrite, {
+          reply: (root, body) => writer.reply(target, root, body),
+          resolveThread: (id) => writer.resolveThread(id),
+          recordReply: (id, type, commentId) => recordReply(id, type, commentId, pr.headSha),
+          ...(propose === undefined
+            ? {}
+            : {
+                proposeLearning: (write) =>
+                  propose(manifest.installationId, {
+                    text: write.learning ?? "",
+                    repo: `${target.owner}/${target.repo}`,
+                    prNumber: target.number,
+                    commentId: write.commentId,
+                    author: write.author,
+                  }),
+              }),
+          replies,
+          runId,
+          log: (message, fields) => deps.log(message, fields),
+        });
+        deps.log("replies written", { runId, closed: toWrite.closed, replied: written.replied });
+        await learnFromOutcomes(
+          deps,
+          manifest.installationId,
+          `${target.owner}/${target.repo}`,
+          written.outcomes,
+        );
+      }
+      progress.replies = true;
+      await save();
+    }
+  };
 
   // Why the run no longer counts, if it doesn't. Marked superseded here, since the dispatcher
   // may never stop this execution (it may not have seen the event that made it stale).
@@ -2235,8 +2591,15 @@ export async function post(
     stale = (await running()) ? staleReason(latest, pr.headSha) : "its execution was stopped";
   }
   if (stale !== undefined) {
-    await deps.runs.supersedeRun(runId);
-    await releaseLogged(headClaim, head.etag);
+    // Its replies' findings are closed already (settled above), so the replies still go out.
+    // Superseded and its head let go whatever: a write that fails fails the step, and its
+    // retry, stale too, writes them.
+    try {
+      await writeRunReplies(false);
+    } finally {
+      await deps.runs.supersedeRun(runId);
+      await releaseLogged(headClaim, head.etag);
+    }
     deps.log("not posted", { runId, reason: stale });
     const findings = report.inline.length + report.body.length;
     return {
@@ -2423,13 +2786,26 @@ export async function post(
     else progress.checkRunAnnotations = checkRunAnnotations;
     await save();
   };
+  // A review whose unreviewed batches all ran out of their author's own credentials says so
+  // (`authorOnly`); one with any other failure doesn't, since a push alone may not fix it.
+  const checkTitle = () => {
+    if (manifest.spendCap !== undefined) return SPEND_CAP_TITLE;
+    const unreviewed = report.batches.filter((batch) => batch.error !== undefined);
+    if (
+      unreviewed.length > 0 &&
+      unreviewed.every((batch) => batch.error === AUTHOR_CREDENTIALS_ERROR)
+    ) {
+      return WAITING_ON_AUTHOR_TITLE;
+    }
+    return CHECK_TITLE[decision.event];
+  };
   const writeCheckRun = async () => {
     if (decision.conclusion === undefined || progress.checkRun) return;
     await saveIntent();
     await poster.completeCheckRun(pull, {
       headSha: pr.headSha,
       conclusion: decision.conclusion,
-      title: manifest.spendCap === undefined ? CHECK_TITLE[decision.event] : SPEND_CAP_TITLE,
+      title: checkTitle(),
       summary: report.summary,
       annotations,
       // A retry finds the run an earlier attempt created, instead of adding another.
@@ -2767,42 +3143,7 @@ export async function post(
       await clearFixClaims(deps, runId, manifest, recheckPlan.writes);
     }
     // What the judged replies led to, now that this attempt holds the run's claim.
-    if (replyWrites !== undefined && !progress.replies) {
-      const writer = github.conversation;
-      const replies = deps.replies;
-      const recordReply = deps.findings.recordReply?.bind(deps.findings);
-      if (writer !== undefined && replies !== undefined && recordReply !== undefined) {
-        const propose = deps.proposeLearning;
-        const replied = await writeReplies(replyWrites, {
-          reply: (root, body) => writer.reply(target, root, body),
-          resolveThread: (id) => writer.resolveThread(id),
-          recordReply: (id, type, commentId) => recordReply(id, type, commentId, pr.headSha),
-          ...(propose === undefined
-            ? {}
-            : {
-                proposeLearning: (write) =>
-                  propose(manifest.installationId, {
-                    text: write.learning ?? "",
-                    repo: `${target.owner}/${target.repo}`,
-                    prNumber: target.number,
-                    commentId: write.commentId,
-                    author: write.author,
-                  }),
-              }),
-          replies,
-          log: (message, fields) => deps.log(message, fields),
-        });
-        deps.log("replies written", { runId, closed: replyWrites.closed, replied });
-        await learnFromOutcomes(
-          deps,
-          manifest.installationId,
-          `${target.owner}/${target.repo}`,
-          replyWrites,
-        );
-      }
-      progress.replies = true;
-      await save();
-    }
+    await writeRunReplies(true);
     // The `explain`s someone asked for: answered whatever the review came to.
     const explained = manifest.explanations ?? [];
     if (explained.length > 0 && !progress.explanations) {
@@ -2877,6 +3218,13 @@ export async function post(
 
   await record();
   await releaseLogged(headClaim, head.etag);
+  // A PR turned away for its author's credentials, now reviewed on them: its notice says so.
+  // Only once the review is posted (not for a conversation-only or superseded run), and only
+  // for the code review's own batches, those it resumed from earlier runs included.
+  await noteCredentialsAdded(deps, runId, manifest, [
+    ...attempted.filter((batch) => batch.role === "reviewer").flatMap((batch) => batch.attempts),
+    ...(await resumedAttempts(deps, runId, manifest)),
+  ]);
   deps.log("posted", {
     runId,
     event: decision.event,

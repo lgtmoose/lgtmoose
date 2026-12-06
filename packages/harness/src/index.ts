@@ -78,18 +78,26 @@ export {
 export { HeadTail } from "./headtail.js";
 export { StreamRedactor } from "./redact.js";
 export {
-  CursorHarness,
-  cursorArgs,
-  MAX_CURSOR_ARG_PROMPT_BYTES,
-  MAX_CURSOR_PROMPT_BYTES,
-  type CursorArgsOptions,
-  type CursorHarnessOptions,
-} from "./cursor/adapter.js";
-export { cursorAuth, type CursorAuth, type CursorAuthMethod } from "./cursor/auth.js";
-export { CURSOR_DENIED_TOOLS, cursorPermissions, DENIED_ROOTS } from "./cursor/policy.js";
-export { classifyCursorFailure } from "./cursor/result.js";
+  GrokBuildHarness,
+  grokBuildArgs,
+  MAX_GROK_BUILD_ARG_PROMPT_BYTES,
+  MAX_GROK_BUILD_PROMPT_BYTES,
+  type GrokBuildArgsOptions,
+  type GrokBuildHarnessOptions,
+} from "./grok-build/adapter.js";
+export { grokBuildAuth, type GrokBuildAuth, type GrokBuildAuthMethod } from "./grok-build/auth.js";
+export {
+  GROK_BUILD_DENIED_TOOLS,
+  grokBuildPermissions,
+  DENIED_ROOTS,
+} from "./grok-build/policy.js";
+export { classifyGrokBuildFailure } from "./grok-build/result.js";
 export { statusesIn } from "./status.js";
-export { CURSOR_SKIPPED_DIRS, CURSOR_SKIPPED_FILES, copyWorkspace } from "./cursor/workspace.js";
+export {
+  GROK_BUILD_SKIPPED_DIRS,
+  GROK_BUILD_SKIPPED_FILES,
+  copyWorkspace,
+} from "./grok-build/workspace.js";
 export { isInside } from "./paths.js";
 export {
   isGone,
@@ -102,6 +110,6 @@ export {
 export {
   CLAUDE_CODE_VERSION,
   CODEX_VERSION,
-  CURSOR_AGENT_SHA256,
-  CURSOR_AGENT_VERSION,
+  GROK_BUILD_SHA256,
+  GROK_BUILD_VERSION,
 } from "./version.js";

@@ -25,10 +25,10 @@ const resultSchema = z.object({
     .optional(),
 });
 
-export type CursorResult = z.infer<typeof resultSchema>;
+export type GrokBuildResult = z.infer<typeof resultSchema>;
 
 /** The result object, from the last stdout line that holds one. */
-export function findCursorResult(stdout: string): CursorResult | undefined {
+export function findGrokBuildResult(stdout: string): GrokBuildResult | undefined {
   const lines = stdout.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]?.trim();
@@ -45,7 +45,7 @@ export function findCursorResult(stdout: string): CursorResult | undefined {
   return undefined;
 }
 
-export function cursorUsage(result: CursorResult | undefined): HarnessUsage {
+export function grokBuildUsage(result: GrokBuildResult | undefined): HarnessUsage {
   const usage = result?.usage;
   const out: HarnessUsage = {};
   if (usage?.inputTokens !== undefined) out.inputTokens = usage.inputTokens;
@@ -59,7 +59,7 @@ export function cursorUsage(result: CursorResult | undefined): HarnessUsage {
 const LIMIT = String.raw`(?:usage|spend(?:ing)?|monthly|team|plan)\s+limit`;
 const HIT = String.raw`(?:reached|exceeded|hit|met)`;
 /**
- * A Cursor plan's included usage or spend limit is used up: a limit that was hit, not a mention
+ * A Grok Build plan's included usage or spend limit is used up: a limit that was hit, not a mention
  * of one. Matches "You've hit your usage limit", "Your spend limit has been reached", "Spending
  * limit exceeded", "You've used up your included usage for this month", "You're out of fast
  * requests"; not "Upgrade to Pro for higher usage limits", "Check your spend limit in settings"
@@ -86,12 +86,12 @@ const AUTH_FAILURE =
 const RESOURCE_EXHAUSTED = /\bresource[_ ]exhausted\b/i;
 
 /**
- * Whether a Cursor failure is a plan limit, a rate limit or a refused key, so the fallback chain
- * can move on. Cursor's plan-limit wording wins, since such messages may carry a 429 or
+ * Whether a Grok Build failure is a plan limit, a rate limit or a refused key, so the fallback chain
+ * can move on. Grok Build's plan-limit wording wins, since such messages may carry a 429 or
  * `resource_exhausted` too; then the statuses and wording shared with Codex (`classifyFailure`);
- * then `resource_exhausted` and Cursor's auth wording. Undefined for any other failure.
+ * then `resource_exhausted` and Grok Build's auth wording. Undefined for any other failure.
  */
-export function classifyCursorFailure(whole: string): LimitFailure | undefined {
+export function classifyGrokBuildFailure(whole: string): LimitFailure | undefined {
   // Cut down the way stderr is kept; cutting is idempotent, so the shared classifier's own cut
   // below does nothing more.
   const message = HeadTail.of(whole);

@@ -210,6 +210,37 @@ describe("postgresSpend", () => {
     expect(await spend.lastCapped(older.pullRequestId, sha, third.runId)).toBeUndefined();
   });
 
+  it("adds a verifier reservation onto the run, and ignores one already settled", async () => {
+    const target = { repo: "acme/verify", prNumber: 11 };
+    const { runId } = await newRun("acme/verify", 11);
+    await spend.reserve(runId, target, NOW, () => ({
+      costUsd: 1,
+      batches: 1,
+      dispatched: [{ index: 0, tier: "standard" }],
+    }));
+    const extra = { costUsd: 0.5, batches: 1, dispatched: [{ index: 4, tier: "deep" }] };
+    const extended = await spend.extend(runId, target, NOW, () => extra);
+    expect(extended).toMatchObject({ settled: false, added: extra });
+    expect((await spend.snapshot(target, NOW)).prDayUsd).toBeCloseTo(1.5);
+    // The same batches again add nothing.
+    const again = await spend.extend(runId, target, NOW, (_snapshot, existing) => {
+      const have = new Set((existing?.dispatched ?? []).map((batch) => batch.index));
+      return have.has(4) ? undefined : extra;
+    });
+    expect(again).toMatchObject({
+      settled: false,
+      dispatched: [
+        { index: 0, tier: "standard" },
+        { index: 4, tier: "deep" },
+      ],
+    });
+    expect((await spend.snapshot(target, NOW)).prDayUsd).toBeCloseTo(1.5);
+    await spend.settle(runId, 1.1);
+    const after = await spend.extend(runId, target, NOW, () => extra);
+    expect(after.settled).toBe(true);
+    expect((await spend.snapshot(target, NOW)).prDayUsd).toBeCloseTo(1.1);
+  });
+
   it("totals the month for the deployment and the repositories asked about", async () => {
     const totals = await spend.monthTotals(["ACME/WEB", "acme/nothing"], NOW);
     expect(totals.repos.get("acme/web")).toBe(1.25);

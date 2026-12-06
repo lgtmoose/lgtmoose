@@ -1,0 +1,1 @@
+ALTER TABLE "review_runs" ADD COLUMN "replies_taken_at" timestamp with time zone;

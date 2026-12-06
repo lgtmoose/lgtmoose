@@ -56,6 +56,11 @@ export const replyWritesSchema = z.object({
       commentId: z.number().int().positive(),
       learning: z.string().optional(),
       author: z.string(),
+      /**
+       * The reply cites this run's review (`confirmFixes`): a run that posts no review leaves
+       * the person's reply unanswered, for the next run.
+       */
+      citesReview: z.literal(true).optional(),
     }),
   ),
   closed: z.number().int().min(0),
@@ -260,6 +265,7 @@ export async function confirmFixes(
         ...base,
         reply: `The review of this commit found this again in ${inline(fix.path)}, so it still counts.`,
         replyEvent: "replied",
+        citesReview: true,
       });
       continue;
     }
@@ -268,6 +274,7 @@ export async function confirmFixes(
         ...base,
         reply: `${inline(fix.path)} wasn't reviewed again in this run, so this still counts. It's checked when the file next changes, or someone with write access can resolve this thread.`,
         replyEvent: "replied",
+        citesReview: true,
       });
       continue;
     }
@@ -290,14 +297,33 @@ export interface WriteDeps {
     commentId: number,
   ): Promise<void>;
   proposeLearning?(write: ReplyWrites["writes"][number]): Promise<void>;
-  replies: Pick<ReplyStore, "finish" | "failed">;
+  replies: Pick<ReplyStore, "finish" | "failed" | "stillHeld">;
+  /** The run writing them: it writes and marks only for the replies it still holds (NIC-1210). */
+  runId: string;
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
-/** Writes what `settleReplies` decided on GitHub, and marks the replies. */
-export async function writeReplies(writes: ReplyWrites, deps: WriteDeps): Promise<number> {
+/**
+ * Writes what `settleReplies` decided on GitHub, and marks the replies. Each write is checked
+ * right before it's made (NIC-1210): one for a reply another run took since (this run was
+ * superseded while its post ran, say) is that run's to write, so this run writes none of it.
+ * Returns how many replies it wrote, and the outcomes to learn from: those of the replies this
+ * run still holds once it's written them.
+ */
+export async function writeReplies(
+  writes: ReplyWrites,
+  deps: WriteDeps,
+): Promise<{ replied: number; outcomes: Pick<ReplyWrites, "fixed" | "rejected"> }> {
   let replied = 0;
   for (const write of writes.writes) {
+    const held = await deps.replies.stillHeld?.(deps.runId, [write.commentId]);
+    if (held !== undefined && !held.has(write.commentId)) {
+      deps.log("reply not written: another run took it", {
+        findingId: write.findingId,
+        commentId: write.commentId,
+      });
+      continue;
+    }
     if (write.threadId !== undefined) {
       try {
         await deps.resolveThread(write.threadId);
@@ -326,8 +352,29 @@ export async function writeReplies(writes: ReplyWrites, deps: WriteDeps): Promis
       }
     }
   }
-  await deps.replies.finish(writes.judged, "judged");
-  await deps.replies.finish(writes.skipped, "skipped");
-  await deps.replies.failed(writes.failed);
-  return replied;
+  // Asked before they're marked: a reply marked judged isn't held any more.
+  const learned = [...(writes.fixed ?? []), ...(writes.rejected ?? [])];
+  const held =
+    learned.length === 0
+      ? undefined
+      : await deps.replies.stillHeld?.(
+          deps.runId,
+          learned.map((entry) => entry.commentId),
+        );
+  const ours = (list: ReplyWrites["fixed"]) =>
+    list === undefined || held === undefined
+      ? list
+      : list.filter((entry) => held.has(entry.commentId));
+  const fixed = ours(writes.fixed);
+  const rejected = ours(writes.rejected);
+  await deps.replies.finish(writes.judged, "judged", deps.runId);
+  await deps.replies.finish(writes.skipped, "skipped", deps.runId);
+  await deps.replies.failed(writes.failed, deps.runId);
+  return {
+    replied,
+    outcomes: {
+      ...(fixed === undefined ? {} : { fixed }),
+      ...(rejected === undefined ? {} : { rejected }),
+    },
+  };
 }

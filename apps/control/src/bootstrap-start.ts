@@ -1,3 +1,9 @@
+import {
+  PERSONAL_PROVIDERS_ENV,
+  bootstrapRefusal,
+  readChainConfig,
+  type ChainConfig,
+} from "@lgtmoose/config";
 import { z } from "zod";
 import { BOOTSTRAP_DEFAULTS, type BootstrapJob } from "./bootstrap.js";
 import type { BootstrapStore } from "./bootstrap-store.js";
@@ -36,6 +42,11 @@ export interface BootstrapStarter {
   incoming?(): Promise<BootstrapRequestFile[]>;
   /** The deployment's cost cap per bootstrap (`learnings.bootstrapMaxCostUsd`). */
   maxCostUsd: number;
+  /**
+   * Why no bootstrap can run here (`bootstrapRefusal`: only personal providers, so nothing to run
+   * its batches on). Each requested one fails with it, unstarted.
+   */
+  refusal?: string;
 }
 
 /**
@@ -69,6 +80,11 @@ export async function startBootstraps(
   if (lost > 0) log("bootstraps lost", { count: lost });
   let started = 0;
   for (const bootstrap of await deps.store.requested(STARTS_PER_RUN)) {
+    if (deps.refusal !== undefined) {
+      await deps.store.fail(bootstrap.id, deps.refusal);
+      log("bootstrap refused", { bootstrapId: bootstrap.id, repo: bootstrap.repo });
+      continue;
+    }
     const installationId = installations.get(bootstrap.repo);
     if (installationId === undefined) {
       if (complete) {
@@ -89,4 +105,26 @@ export async function startBootstraps(
     log("bootstrap started", { bootstrapId: bootstrap.id, repo: bootstrap.repo, executionArn });
   }
   return started;
+}
+
+/**
+ * `bootstrapRefusal` for a deployment's providers (`chain`, its config or what
+ * `LGTMOOSE_PERSONAL_PROVIDERS` says of it), as `refusal`. None: every provider is shared.
+ */
+export function bootstrapRefusalFor(chain: Pick<ChainConfig, "providers"> | undefined): {
+  refusal?: string;
+} {
+  const refusal = chain === undefined ? undefined : bootstrapRefusal(chain);
+  return refusal === undefined ? {} : { refusal };
+}
+
+/**
+ * `bootstrapRefusalFor` the deployment the stack's environment describes
+ * (`LGTMOOSE_PERSONAL_PROVIDERS`, set when it has personal providers). None set: every provider
+ * is shared.
+ */
+export function bootstrapRefusalOf(env: Readonly<Record<string, string | undefined>>): {
+  refusal?: string;
+} {
+  return bootstrapRefusalFor(readChainConfig(env[PERSONAL_PROVIDERS_ENV]));
 }
