@@ -10,6 +10,7 @@ import {
   type OrgRole,
   type Permission,
 } from "@lgtmoose/learnings";
+import { headKeys } from "@lgtmoose/pipeline";
 import { inline } from "@lgtmoose/summary";
 import {
   addressesDocsHandle,
@@ -20,7 +21,7 @@ import {
   type Command,
 } from "./commands.js";
 import { describeFinding } from "./explain.js";
-import { VERIFY_PLAN_OFF } from "./verify-plan.js";
+import { VERIFY_PLAN_OFF, parseStoredPlan, verifyPlanReply } from "./verify-plan.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
 import {
@@ -275,6 +276,12 @@ export interface ConversationDeps {
       rejected: readonly { findingId: string; commentId?: number }[],
     ): Promise<void>;
   };
+  /**
+   * Reads a head's stored verification plan by its key (`headKeys(...).verifyPlan`, NIC-1284),
+   * undefined when none is stored. `verify-plan` posts a stored plan itself and queues a run only
+   * when there's none. Left out, `verify-plan` replies that the plan couldn't be read.
+   */
+  storedPlan?(key: string): Promise<string | undefined>;
   /** The job queue, for reviews a command asks for. */
   queue: { send(job: ReviewJob): Promise<void> };
   /** In shadow mode nothing is written to GitHub: reactions and replies are logged. */
@@ -648,24 +655,39 @@ async function verifyPlanCommand(context: Context): Promise<Outcome> {
         "Only the pull request's author or someone with write access can ask for a verification plan.",
     };
   }
-  let enabled = false;
-  if (pull.baseSha !== undefined && github.verifyPlanEnabled !== undefined) {
-    try {
-      enabled = await github.verifyPlanEnabled(job.repo, pull.baseSha);
-    } catch (error) {
-      deps.log("verify-plan: the repo config couldn't be read", {
-        repo: job.repo,
-        prNumber: job.prNumber,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return {
-        ok: false,
-        reply:
-          "The repo config at the base couldn't be read, so no verification plan was asked for.",
-      };
-    }
+  const cantRead = (what: string, error?: Error | string): Outcome => {
+    deps.log(`verify-plan: ${what} couldn't be read`, {
+      repo: job.repo,
+      prNumber: job.prNumber,
+      ...(error === undefined ? {} : { error: error instanceof Error ? error.message : error }),
+    });
+    return {
+      ok: false,
+      reply: `The ${what} couldn't be read, so no verification plan was posted.`,
+    };
+  };
+  const baseSha = pull.baseSha;
+  if (baseSha === undefined || github.verifyPlanEnabled === undefined) {
+    return cantRead("repo config at the base");
+  }
+  let enabled: boolean;
+  try {
+    enabled = await github.verifyPlanEnabled(job.repo, baseSha);
+  } catch (error) {
+    return cantRead("repo config at the base", error instanceof Error ? error : String(error));
   }
   if (!enabled) return { ok: false, reply: VERIFY_PLAN_OFF };
+  if (deps.storedPlan === undefined) return cantRead("stored verification plan");
+  let stored: string | undefined;
+  try {
+    stored = await deps.storedPlan(headKeys(job.repo, job.prNumber, pull.headSha).verifyPlan);
+  } catch (error) {
+    return cantRead("stored verification plan", error instanceof Error ? error : String(error));
+  }
+  // A plan stored for the head is posted here: no run, credential gate or spend cap.
+  const plan = parseStoredPlan(stored);
+  if (plan !== undefined) return { ok: true, reply: verifyPlanReply(pull.headSha, plan, true) };
+  // None yet: a plan-only run makes it and posts it (it takes no replies or explains).
   const now = deps.now?.() ?? new Date();
   await deps.queue.send({
     kind: "pr_updated",

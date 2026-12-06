@@ -1,3 +1,4 @@
+import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SQSClient } from "@aws-sdk/client-sqs";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
@@ -37,6 +38,27 @@ function repeatThreshold(): { repeatThreshold?: number } {
   return threshold === undefined ? {} : { repeatThreshold: threshold };
 }
 import { log } from "./log.js";
+
+/**
+ * A head's stored verification plan, for `verify-plan` (NIC-1284). The function may read those
+ * keys and no other in the artifact bucket.
+ */
+function storedPlan(bucket: string | undefined): Pick<ConversationDeps, "storedPlan"> {
+  if (bucket === undefined) return {};
+  const s3 = new S3Client({});
+  return {
+    async storedPlan(key: string) {
+      try {
+        const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+        return await object.Body?.transformToString("utf8");
+      } catch (error) {
+        // None made for the head yet.
+        if (error instanceof NoSuchKey) return undefined;
+        throw error;
+      }
+    },
+  };
+}
 
 /**
  * The conversation Lambda, fed by the conversation queue (FIFO, one message group per PR) that
@@ -125,6 +147,7 @@ function conversationDeps(): Promise<ConversationDeps> {
       maxExplanations: readMaxExplanations(process.env),
       commandAliases: readCommandAliases(process.env),
       commandHint: readCommandHint(process.env),
+      ...storedPlan(env.artifactBucket),
       queue: sqsJobQueue(new SQSClient({}), env.jobQueueUrl),
       shadow: env.shadow,
       log,

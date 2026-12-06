@@ -74,6 +74,11 @@ function fakeDeps(
     slug?: string;
     /** `verify_plan.enabled` at the base (NIC-1284); left out, the fake can't read it. */
     verifyPlan?: boolean | "invalid";
+    /**
+     * Stored verification plans by key (NIC-1284); `"unreadable"` throws. Left out, there's no
+     * reader; with `verifyPlan` set, an empty store.
+     */
+    storedPlans?: Record<string, string> | "unreadable";
   } = {},
 ) {
   const reviewsRead: number[] = [];
@@ -195,6 +200,16 @@ function fakeDeps(
       },
     },
     learnings,
+    ...(options.storedPlans === undefined && options.verifyPlan === undefined
+      ? {}
+      : {
+          storedPlan: async (key: string) => {
+            asked.push(`stored:${key}`);
+            const plans = options.storedPlans ?? {};
+            if (plans === "unreadable") throw new Error("AccessDenied");
+            return plans[key];
+          },
+        }),
     queue: {
       async send(queuedJob) {
         queued.push(queuedJob);
@@ -670,21 +685,68 @@ describe("handleConversation", () => {
       expect(reviewed.queued).toMatchObject([{ requested: "verify_plan" }]);
     });
 
-    it("is refused on a repo that hasn't opted in, and when its config can't be read", async () => {
-      for (const verifyPlan of [false, undefined] as const) {
-        const f = fakeDeps(
-          from("author", "@lgtmoose verify-plan"),
-          verifyPlan === undefined ? {} : { verifyPlan },
-        );
+    it("posts a plan stored for the head itself, with no run (NIC-1284)", async () => {
+      const key = `runs/heads/acme/shop/12/${HEAD}/verify-plan.json`;
+      const plan = {
+        scenarios: [
+          {
+            goal: "Check out as a guest @someone",
+            steps: ["Add an item", "Pay"],
+            expected: "Paid",
+          },
+        ],
+      };
+      const f = fakeDeps(from("author", "@lgtmoose verify-plan"), {
+        verifyPlan: true,
+        storedPlans: { [key]: JSON.stringify({ version: 1, plan }) },
+      });
+      expect(await handleConversation(f.deps, job())).toMatchObject({ ok: true, replied: true });
+      expect(f.asked).toContain(`stored:${key}`);
+      expect(f.queued).toEqual([]);
+      const body = f.replies[0]?.body ?? "";
+      expect(body).toContain(`Verification plan for ${HEAD.slice(0, 7)}.`);
+      expect(body).toContain("Check out as a guest");
+      // Model output is rendered escaped: it can't mention anyone.
+      expect(body).not.toContain("@someone");
+    });
+
+    it("queues a run when the stored plan doesn't validate (NIC-1284)", async () => {
+      const key = `runs/heads/acme/shop/12/${HEAD}/verify-plan.json`;
+      const f = fakeDeps(from("author", "@lgtmoose verify-plan"), {
+        verifyPlan: true,
+        storedPlans: { [key]: "{not json" },
+      });
+      expect(await handleConversation(f.deps, job())).toMatchObject({ ok: true, replied: false });
+      expect(f.queued).toMatchObject([{ requested: "verify_plan" }]);
+    });
+
+    it("is refused on a repo that hasn't opted in", async () => {
+      const f = fakeDeps(from("author", "@lgtmoose verify-plan"), { verifyPlan: false });
+      expect(await handleConversation(f.deps, job())).toMatchObject({ ok: false });
+      expect(f.queued).toEqual([]);
+      expect(f.replies[0]?.body).toContain("Verification plans are off for this repository");
+      expect(f.replies[0]?.body).toContain("verify_plan.enabled");
+      // The stored plan isn't read.
+      expect(f.asked.some((asked) => asked.startsWith("stored:"))).toBe(false);
+    });
+
+    it("says so when the config or the stored plan can't be read, and queues nothing", async () => {
+      const cases = [
+        // No config reader.
+        { storedPlans: {} },
+        { verifyPlan: "invalid" as const },
+        // No plan reader, or one that fails.
+        { verifyPlan: true, noReader: true },
+        { verifyPlan: true, storedPlans: "unreadable" as const },
+      ];
+      for (const { noReader, ...options } of cases) {
+        const f = fakeDeps(from("author", "@lgtmoose verify-plan"), options);
+        if (noReader === true) delete f.deps.storedPlan;
         expect(await handleConversation(f.deps, job())).toMatchObject({ ok: false });
         expect(f.queued).toEqual([]);
-        expect(f.replies[0]?.body).toContain("Verification plans are off for this repository");
-        expect(f.replies[0]?.body).toContain("verify_plan.enabled");
+        expect(f.replies[0]?.body).toContain("couldn't be read");
+        expect(f.replies[0]?.body).not.toContain("are off");
       }
-      const invalid = fakeDeps(from("author", "@lgtmoose verify-plan"), { verifyPlan: "invalid" });
-      expect(await handleConversation(invalid.deps, job())).toMatchObject({ ok: false });
-      expect(invalid.queued).toEqual([]);
-      expect(invalid.replies[0]?.body).toContain("couldn't be read");
     });
 
     it("follows explain's rule on who may ask, and queues nothing on a closed PR", async () => {

@@ -65,7 +65,12 @@ import {
   ticketsOfRun,
   type TicketsManifest,
 } from "./tickets.js";
-import { VERIFY_PLAN_TIMEOUT_MS, prepareVerifyPlan, type VerifyPlanJob } from "./verify-plan.js";
+import {
+  VERIFY_PLAN_TIMEOUT_MS,
+  prepareVerifyPlan,
+  verifyPlanNotMade,
+  type VerifyPlanJob,
+} from "./verify-plan.js";
 import { reviewGate, waitingCheckRun } from "./trigger.js";
 import {
   checksGate,
@@ -79,7 +84,8 @@ import { z } from "zod";
 import { readOutcome } from "./outcomes.js";
 import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord } from "./ports.js";
-import type { PendingReply } from "./replies.js";
+import { inline } from "@lgtmoose/summary";
+import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
 import {
   RUN_ALL,
   capReason,
@@ -877,7 +883,8 @@ async function gateOnCredentials(
    */
   pushReviews = true,
 ): Promise<
-  | { turnedAway: true }
+  /** `why`, for a run for `verify-plan` to say (NIC-1284): a bot's or a fork's PR, or credentials. */
+  | { turnedAway: true; why?: "bot_or_fork" }
   | {
       turnedAway: false;
       person: PersonBatch | undefined;
@@ -935,11 +942,11 @@ async function gateOnCredentials(
   };
   if (decision.kind === "skip") {
     // No run will ever answer its replies or explains: skipped, so the reconciler doesn't ask
-    // for a run for them again every sweep.
-    await skipPendingReplies(deps, runId, pullRequestId);
+    // for a run for them again every sweep. A run for `verify-plan` (NIC-1284) leaves them be.
+    if (job.requested !== "verify_plan") await skipPendingReplies(deps, runId, pullRequestId);
     await deps.runs.turnAwayRun(runId, "bot_or_fork");
     deps.log("not reviewed: a bot's or a fork's PR", { runId });
-    return { turnedAway: true };
+    return { turnedAway: true, why: "bot_or_fork" };
   }
   if (decision.kind === "missing" && posts === "none") {
     deps.log("replies not answered: the author has no credential stored", {
@@ -1324,6 +1331,31 @@ async function answersInstead(
   return (await deps.runs.carriesConversation?.(executionArn)) === true;
 }
 
+/**
+ * Why a run for `verify-plan` (NIC-1284) makes no plan, said on the PR, so the command's 👍 isn't
+ * the last word. Best effort: a failure is logged.
+ */
+async function planNotMade(
+  deps: ControlDeps,
+  github: Awaited<ReturnType<ControlDeps["github"]>>,
+  target: ReturnType<typeof jobTarget>,
+  headSha: string,
+  runId: string,
+  why: string,
+): Promise<void> {
+  try {
+    await github.conversation?.comment(
+      target,
+      `${verifyPlanNotMade(headSha, why)}\n\n${JUDGE_REPLY_MARKER}`,
+    );
+  } catch (error) {
+    deps.log("why no verification plan was made: not posted", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 /** Permissions that let a person's review command start a review without waiting for CI. */
 const SKIPS_CI_WAIT: ReadonlySet<string> = new Set(["admin", "maintain", "write"]);
 
@@ -1496,6 +1528,16 @@ export async function prepare(
   });
   if (job.headSha !== undefined && job.headSha !== pr.headSha) {
     // A newer push has its own execution; this one reviews nothing.
+    if (job.requested === "verify_plan") {
+      await planNotMade(
+        deps,
+        github,
+        target,
+        job.headSha,
+        run.runId,
+        `the pull request moved on to ${inline(pr.headSha.slice(0, 7))}. Ask again there`,
+      );
+    }
     await deps.runs.supersedeRun(run.runId);
     deps.log("superseded", { runId: run.runId, queued: job.headSha, head: pr.headSha });
     return { runId: run.runId, superseded: true, batches: [] };
@@ -1511,13 +1553,19 @@ export async function prepare(
   }
   // A run for `verify-plan` (NIC-1284) only answers, however it was started: it reviews no code,
   // waits for no CI and posts no check run.
-  if (job.requested === "verify_plan" && job.conversationOnly !== true) {
-    job = { ...job, conversationOnly: true };
-  }
+  // It takes no replies or explains: those are left to the runs that answer them.
+  const planAsked = job.requested === "verify_plan";
+  if (planAsked && job.conversationOnly !== true) job = { ...job, conversationOnly: true };
+  const noPlan = (why: string) =>
+    planAsked ? planNotMade(deps, github, target, pr.headSha, run.runId, why) : Promise.resolve();
   // A bot's or a fork's PR the access gate skips: before its trigger, which could post a check
   // run asking for a label or a command that would never review it.
   if (skipsBotOrFork(settings.chain, pr)) {
-    await skipPendingReplies(deps, run.runId, run.pullRequestId);
+    if (planAsked) {
+      await noPlan("models don't run on a bot's or a fork's pull request here");
+    } else {
+      await skipPendingReplies(deps, run.runId, run.pullRequestId);
+    }
     await deps.runs.turnAwayRun(run.runId, "bot_or_fork");
     deps.log("not reviewed: a bot's or a fork's PR", { runId: run.runId });
     return { runId: run.runId, superseded: true, batches: [] };
@@ -1573,7 +1621,14 @@ export async function prepare(
     gated ?? job,
     pushReviews !== false,
   );
-  if (access.turnedAway) return { runId: run.runId, superseded: true, batches: [] };
+  if (access.turnedAway) {
+    await noPlan(
+      access.why === "bot_or_fork"
+        ? "models don't run on a bot's or a fork's pull request here"
+        : "the pull request's author hasn't stored the model credential this repository needs. Ask again once they have",
+    );
+    return { runId: run.runId, superseded: true, batches: [] };
+  }
 
   // Spend caps (NIC-1079), for a run the trigger gate let through: a run it skipped reserves
   // nothing. A person's review command lifts the PR's own caps, when GitHub says they have write
@@ -1606,7 +1661,12 @@ export async function prepare(
         now: spendAt,
       }).cap;
     const cap = probe(conversationOnly);
-    if (cap !== undefined && (await quietlyCapped(store, run, job.requested, pr.headSha, cap))) {
+    // A run for `verify-plan` (NIC-1284) has nothing to post but the plan: any cap stops it, and
+    // it says so.
+    if (
+      cap !== undefined &&
+      (planAsked || (await quietlyCapped(store, run, job.requested, pr.headSha, cap)))
+    ) {
       // With a duty to answer, it answers when a judge batch still fits (NIC-1209).
       if (
         !conversationOnly &&
@@ -1617,6 +1677,7 @@ export async function prepare(
         claimsOnly = false;
         deps.log("spend capped: only answering", { runId: run.runId, cap: cap.kind });
       } else {
+        await noPlan("a spend cap was reached");
         await deps.runs.turnAwayRun(run.runId, "spend_cap");
         deps.log("spend capped, nothing new to post", { runId: run.runId, cap: cap.kind });
         return { runId: run.runId, superseded: true, batches: [] };
@@ -1651,11 +1712,10 @@ export async function prepare(
     // The replies this run claims to judge (NIC-1210). One another run took first is that run's
     // to answer, so none is answered twice; its finding is still left out of the recheck and its
     // thread hidden from the reviewer (`held`), as for one this run judges.
-    const replied = await takeReplies(
-      deps,
-      { pullRequestId: run.pullRequestId, runId: run.runId },
-      settings,
-    );
+    // A run for `verify-plan` (NIC-1284) takes none: they're left to the runs that answer them.
+    const replied = planAsked
+      ? { pending: [], open: new Map<string, FindingRecord>(), held: new Set<string>() }
+      : await takeReplies(deps, { pullRequestId: run.pullRequestId, runId: run.runId }, settings);
     // Carried findings the new commits may have fixed (NIC-1120). A reply the judge reads this
     // run already covers its finding. Chosen before the review is prepared, so the reviewer
     // isn't shown their comments (`hiddenThreads`, as for a claimed fix): "not raised again"
@@ -1854,7 +1914,8 @@ export async function prepare(
     const explains = await explainJobs(deps, {
       pullRequestId: run.pullRequestId,
       runId: run.runId,
-      limit: settings.maxExplanations ?? 0,
+      // A run for `verify-plan` (NIC-1284) takes none.
+      limit: planAsked ? 0 : (settings.maxExplanations ?? 0),
       repo,
       repoName: `${target.owner}/${target.repo}`,
       prNumber: target.number,
@@ -1895,7 +1956,6 @@ export async function prepare(
     // summary to show it in, unless it's for `verify-plan` (NIC-1284): that one posts the head's
     // plan as a comment, and makes one when there's none. A claims-only recheck (NIC-1206), like
     // a run for replies, reviews no code, so it shows the head's plan and never makes one.
-    const planAsked = job.requested === "verify_plan";
     const verifyPlan =
       conversationOnly && !planAsked
         ? {}

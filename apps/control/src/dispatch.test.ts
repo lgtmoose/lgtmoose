@@ -649,14 +649,15 @@ describe("dispatch: pause and requested reviews", () => {
     );
   });
 
-  it("always starts a run for verify-plan that only answers, paused or beside a run (NIC-1284)", async () => {
+  it("starts a run of its own for verify-plan, paused or beside a run, and records none (NIC-1284)", async () => {
     const f = fakeDeps();
     f.pausedPrs.add("acme/shop#12");
-    // A push's run for NEW still waiting out its debounce: a reply would be a duplicate of it.
+    // A requested review's run for NEW, still waiting out its debounce.
     await dispatch(f.deps, job({ requested: "review", actor: "author", deliveryId: "c-r" }));
+    const before = new Map(f.recorded);
     const plan = job({ requested: "verify_plan", deliveryId: "verify-plan-501", eventAt: T3 });
-    expect(await dispatch(f.deps, plan)).toMatchObject({
-      action: "retried",
+    expect(await dispatch(f.deps, plan)).toEqual({
+      action: "started",
       executionArn: arn(nameOf(NEW, "verify-plan-501")),
       stopped: [],
     });
@@ -666,31 +667,37 @@ describe("dispatch: pause and requested reviews", () => {
       conversationOnly: true,
       debounceSeconds: 0,
     });
-    expect(must(f.recorded.get(arn(nameOf(NEW, "verify-plan-501")))).request).toEqual({
-      labels: [],
-      conversation: true,
-      answersOnly: true,
-    });
-    // A redelivery is that run.
+    // Not recorded with the PR's executions: no other job sees it, and theirs are as they were.
+    expect(f.recorded.has(arn(nameOf(NEW, "verify-plan-501")))).toBe(false);
+    expect(f.recorded).toEqual(before);
+    // A redelivery is that run (Step Functions starts a running name with the same input once).
+    const executions = f.executions.size;
     expect(await dispatch(f.deps, plan)).toMatchObject({
-      action: "retried",
       executionArn: arn(nameOf(NEW, "verify-plan-501")),
     });
+    expect(f.executions.size).toBe(executions);
   });
 
-  it("leaves a run for verify-plan still preparing to post its plan beside a review (NIC-1284)", async () => {
+  it("leaves other runs' conversation duty as it was beside a run for verify-plan (NIC-1284)", async () => {
     const f = fakeDeps();
     await dispatch(f.deps, job());
     must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
     await dispatch(f.deps, job({ requested: "verify_plan", deliveryId: "p-1", eventAt: T2 }));
-    f.runs.set(arn(nameOf(NEW, "p-1")), "preparing");
-    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-r", eventAt: T3 });
-    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
+    must(f.executions.get(nameOf(NEW, "p-1"))).status = "RUNNING";
+    // A reply's run starts as it would with no plan run: it answers the reply itself.
+    const reply = job({ requested: "replies", deliveryId: "r-1", eventAt: T3 });
+    const without = fakeDeps();
+    await dispatch(without.deps, job());
+    must(without.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    const expected = await dispatch(without.deps, reply);
+    expect(await dispatch(f.deps, reply)).toEqual(expected);
     expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "p-1"))}`);
-    // That run answers what it took: the review carries no duty for it.
-    const input = f.executions.get(nameOf(NEW, "c-r"))?.input;
-    expect(input).toMatchObject({ requested: "review" });
-    expect(input).not.toHaveProperty("answersConversation");
+    expect(f.executions.get(nameOf(NEW, "r-1"))?.input).toEqual(
+      without.executions.get(nameOf(NEW, "r-1"))?.input,
+    );
+    expect(f.recorded.get(arn(nameOf(NEW, "r-1")))).toEqual(
+      without.recorded.get(arn(nameOf(NEW, "r-1"))),
+    );
   });
 
   it("answers a reply beside a push run its trigger turned away (NIC-1209)", async () => {

@@ -5,6 +5,7 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import {
   BOOTSTRAP_REQUEST_PREFIX,
   FEEDBACK_REPORT_KEY,
+  VERIFY_PLAN_KEY_PATTERN,
   SECRET_NAMES,
   STACK_OUTPUTS,
   parseDeployConfig,
@@ -802,7 +803,7 @@ describe("conversation", () => {
     expect(env).toMatchObject({ LGTMOOSE_SHADOW: "true" });
   });
 
-  it("may send to the job queue and read the database and App secrets, and nothing else", () => {
+  it("may send to the job queue, read the database and App secrets and the heads' plans, and nothing else", () => {
     const [, fn] = conversation();
     const granted = statements(getAttId(fn.Properties.Role));
     const sends = granted.filter((s) => actions([s]).includes("sqs:SendMessage"));
@@ -811,9 +812,16 @@ describe("conversation", () => {
     ]);
     const secrets = granted.filter((s) => actions([s]).includes("secretsmanager:GetSecretValue"));
     expect(secrets).toHaveLength(2);
-    expect(actions(granted).some((a) => a.startsWith("s3:") || a.startsWith("states:"))).toBe(
-      false,
-    );
+    expect(actions(granted).some((a) => a.startsWith("states:"))).toBe(false);
+    // In the artifact bucket, it reads the heads' verification plans (NIC-1284) and nothing else.
+    const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
+    expect(s3).toHaveLength(1);
+    expect(actions(s3).every((a) => a.startsWith("s3:Get") || a.startsWith("s3:List"))).toBe(true);
+    const objects = JSON.stringify(s3[0]?.Resource);
+    expect(objects).toContain(`/${VERIFY_PLAN_KEY_PATTERN}`);
+    expect(objects.replaceAll(`/${VERIFY_PLAN_KEY_PATTERN}`, "")).not.toMatch(/\/\*"|\/runs\//);
+    const env = (fn.Properties.Environment as { Variables: Record<string, unknown> }).Variables;
+    expect(env).toHaveProperty("ARTIFACT_BUCKET");
     expect(actions(granted).some((a) => a.startsWith("bedrock:"))).toBe(false);
   });
 });

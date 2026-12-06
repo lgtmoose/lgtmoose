@@ -431,8 +431,8 @@ export async function liftsPrCaps(
 }
 
 /**
- * Whether a run that a cap stops entirely should post nothing: a run for replies, an explain or
- * `verify-plan` (it would only replace the PR's review with a capped one), or one whose head's latest posted
+ * Whether a run that a cap stops entirely should post nothing: a run for replies or an explain
+ * (it would only replace the PR's review with a capped one), or one whose head's latest posted
  * run was stopped by the same cap (it was said already). A push or a person's review command
  * on a new head still posts, so the PR says why it wasn't reviewed.
  */
@@ -443,9 +443,7 @@ export async function quietlyCapped(
   headSha: string,
   cap: ReachedCap,
 ): Promise<boolean> {
-  if (requested === "replies" || requested === "explain" || requested === "verify_plan") {
-    return true;
-  }
+  if (requested === "replies" || requested === "explain") return true;
   return (await spend.lastCapped(run.pullRequestId, headSha, run.runId)) === cap.kind;
 }
 

@@ -2659,6 +2659,59 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(h.objects.get(headKeys("acme/shop", 7, headSha).verifyPlan)).toBe(stored);
     });
 
+    it("takes no pending replies or explains: they're left to the runs that answer them", async () => {
+      await optIn();
+      const h = harness();
+      const posted = comments(h);
+      let taken = 0;
+      h.deps.replies = {
+        add: async () => true,
+        take: async () => {
+          taken += 1;
+          return [];
+        },
+        finish: async () => {},
+        failed: async () => {},
+      };
+
+      const { manifest, prepared } = await planned(h, 1);
+
+      expect(taken).toBe(0);
+      expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.verifyPlan?.index]);
+      expect(posted).toEqual([expect.stringContaining("Verification plan for")]);
+    });
+
+    it("says why it made no plan when a spend cap stops it, or the head moved on", async () => {
+      await optIn();
+      const h = harness();
+      const posted = comments(h);
+      // Capped, though the head's last run didn't say so: the plan is all this run would post.
+      const spend = memorySpend({ monthUsd: 10 });
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 10 }) };
+      const capped = await prepare(h.deps, asked, exec(1), SETTINGS);
+      expect(capped).toMatchObject({ superseded: true, batches: [] });
+      expect(h.runs.runs.get(capped.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "spend_cap",
+      });
+      expect(posted).toEqual([
+        expect.stringContaining(
+          `No verification plan was made for ${headSha.slice(0, 7)}: a spend cap was reached.`,
+        ),
+      ]);
+
+      const moved = harness();
+      const said = comments(moved);
+      const old = "d".repeat(40);
+      const stale = await prepare(moved.deps, { ...asked, headSha: old }, exec(2), SETTINGS);
+      expect(stale).toMatchObject({ superseded: true, batches: [] });
+      expect(said).toEqual([
+        expect.stringContaining(
+          `No verification plan was made for ${old.slice(0, 7)}: the pull request moved on to ${headSha.slice(0, 7)}.`,
+        ),
+      ]);
+    });
+
     it("says why there's no plan on a repo that hasn't opted in, running nothing", async () => {
       const h = harness();
       const posted = comments(h);

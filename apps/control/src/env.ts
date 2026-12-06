@@ -113,6 +113,11 @@ export interface ConversationEnv {
   githubAppSecretArn: string;
   /** Nothing is written to GitHub in shadow mode. Anything but "false" is on. */
   shadow: boolean;
+  /**
+   * `ARTIFACT_BUCKET`: where `verify-plan` reads a head's stored plan (NIC-1284). Without it,
+   * `verify-plan` replies that the plan couldn't be read.
+   */
+  artifactBucket?: string;
 }
 
 /** Reads the conversation Lambda's settings, or says which variables are missing. */
@@ -124,7 +129,12 @@ export function readConversationEnv(env: Env): ConversationEnv | { missing: stri
     githubAppSecretArn: VARIABLES.githubAppSecretArn,
   });
   if ("missing" in read) return read;
-  return { ...read, shadow: env.LGTMOOSE_SHADOW?.trim() !== "false" };
+  const artifactBucket = env.ARTIFACT_BUCKET?.trim();
+  return {
+    ...read,
+    shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
+    ...(artifactBucket ? { artifactBucket } : {}),
+  };
 }
 
 /** What the reconciler Lambda reads from its environment, set by the Workflow stack. */

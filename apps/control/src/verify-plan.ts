@@ -20,10 +20,11 @@ import type { ArtifactStore } from "./ports.js";
  *   later run there, and hands it to `finishReview` for the summary. Nothing in the decision
  *   reads it.
  *
- * `@lgtmoose verify-plan` (NIC-1284) asks for a run that only answers: it reuses the head's
- * plan, or makes one, and posts it as a comment (`verifyPlanReply`). `lgtmoose plan` reads the
- * head's plan through the dashboard API (`parseStoredPlan`). Both render it with the summary's
- * renderer.
+ * `@lgtmoose verify-plan` (NIC-1284) posts the head's plan as a comment (`verifyPlanReply`): the
+ * conversation Lambda posts a stored one itself, and queues a plan-only run only when none is
+ * stored. That run reviews nothing and takes no replies or explains; it makes the plan, or says
+ * why it made none (`verifyPlanNotMade`). `lgtmoose plan` reads the head's plan through the
+ * dashboard API (`parseStoredPlan`). Both render it with the summary's renderer.
  */
 
 /** The longest a planner run may take: it reads the PR's change and its tests. */
@@ -67,21 +68,27 @@ export const VERIFY_PLAN_OFF =
   "Verification plans are off for this repository. They're turned on with `verify_plan.enabled: true` in `.lgtmoose.yaml` on the base branch.";
 
 /**
- * The comment a `verify-plan` run posts (NIC-1284): the head's plan, rendered as the summary
- * renders it (escaped and capped, under a heading that says it's a plan, not a result), or why
- * there's none.
+ * What a `verify-plan` run (NIC-1284) says when it makes no plan for the head, and `why`.
+ */
+export function verifyPlanNotMade(headSha: string, why: string): string {
+  return `No verification plan was made for ${inline(headSha.slice(0, 7))}: ${why}.`;
+}
+
+/**
+ * The comment for `verify-plan` (NIC-1284): the head's plan, rendered as the summary renders it
+ * (escaped and capped, under a heading that says it's a plan, not a result), or why there's none.
+ * The conversation Lambda posts it for a plan already stored for the head; a run posts it for
+ * one it made.
  */
 export function verifyPlanReply(
   headSha: string,
   plan: VerifyPlan | undefined,
   enabled: boolean,
+  why = "the planner didn't return one this time. Asking again tries once more",
 ): string {
-  const at = inline(headSha.slice(0, 7));
   if (!enabled) return VERIFY_PLAN_OFF;
-  if (plan === undefined || plan.scenarios.length === 0) {
-    return `No verification plan could be made for ${at} this time. Asking again tries once more.`;
-  }
-  return `Verification plan for ${at}.\n\n${renderVerifyPlan(plan)}`;
+  if (plan === undefined) return verifyPlanNotMade(headSha, why);
+  return `Verification plan for ${inline(headSha.slice(0, 7))}.\n\n${renderVerifyPlan(plan)}`;
 }
 
 /**

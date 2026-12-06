@@ -276,10 +276,18 @@ async function postConversation(
         manifest.verifyPlan === undefined
           ? undefined
           : await verifyPlanFor(deps.store, runId, manifest.review, manifest.verifyPlan);
-      await writer.comment(
-        target,
-        `${verifyPlanReply(pr.headSha, plan, manifest.review.config.verify_plan?.enabled === true)}\n\n${JUDGE_REPLY_MARKER}`,
-      );
+      // No planner batch: prepare made the plan, but a spend cap or the author's budget kept it
+      // out of this run.
+      const reply =
+        manifest.verifyPlan === undefined
+          ? verifyPlanReply(
+              pr.headSha,
+              undefined,
+              manifest.review.config.verify_plan?.enabled === true,
+              "a spend cap or the author's model budget kept the planner out of this run",
+            )
+          : verifyPlanReply(pr.headSha, plan, manifest.review.config.verify_plan?.enabled === true);
+      await writer.comment(target, `${reply}\n\n${JUDGE_REPLY_MARKER}`);
       deps.log("verification plan posted", {
         runId,
         planned: plan !== undefined,

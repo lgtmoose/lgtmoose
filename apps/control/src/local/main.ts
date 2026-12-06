@@ -312,6 +312,8 @@ async function main(): Promise<void> {
     maxExplanations: config.maxExplanations,
     commandAliases: config.commandAliases,
     commandHint: config.commandHint,
+    // `verify-plan` posts a head's stored plan (NIC-1284).
+    storedPlan: (key: string) => store.getText(key),
     queue: sender,
     shadow: config.shadow,
     log,

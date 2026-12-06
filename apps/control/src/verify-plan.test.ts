@@ -9,6 +9,7 @@ import {
   parseStoredPlan,
   prepareVerifyPlan,
   verifyPlanFor,
+  verifyPlanNotMade,
   verifyPlanReply,
 } from "./verify-plan.js";
 
@@ -182,8 +183,14 @@ describe("verifyPlanReply (NIC-1284)", () => {
 
   it("says why there's none: not opted in, or none could be made", () => {
     expect(verifyPlanReply(HEAD, plan, false)).toBe(VERIFY_PLAN_OFF);
-    expect(verifyPlanReply(HEAD, undefined, true)).toContain(
-      "No verification plan could be made for bbbbbbb",
+    expect(verifyPlanReply(HEAD, undefined, true)).toBe(
+      "No verification plan was made for bbbbbbb: the planner didn't return one this time. Asking again tries once more.",
+    );
+    expect(verifyPlanReply(HEAD, undefined, true, "a spend cap was reached")).toBe(
+      verifyPlanNotMade(HEAD, "a spend cap was reached"),
+    );
+    expect(verifyPlanNotMade(HEAD, "a spend cap was reached")).toBe(
+      "No verification plan was made for bbbbbbb: a spend cap was reached.",
     );
   });
 

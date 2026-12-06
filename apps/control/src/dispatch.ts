@@ -44,6 +44,8 @@ import type { ChecksWaitStore } from "./ports.js";
  *   judge, except on a paused PR, and a `review` that rechecks only fix claims on a reviewed
  *   head (`claimsOnly`, NIC-1206). A run for replies or `explain` while one for the head is
  *   running starts beside it, and only answers (`conversationOnly`, NIC-1209).
+ * - A run for `verify-plan` (NIC-1284) always starts its own execution, on a paused PR too, and
+ *   isn't recorded with the PR's executions: it only makes and posts the head's plan.
  * - A review someone asked for isn't lost to a push (NIC-1204). When a push, open or ready job
  *   stops a running execution whose job was a request (`review` or `full review` from a person,
  *   or a label a person added), or supersedes a wait for CI that holds one, the new job carries
@@ -174,16 +176,15 @@ export function debounceSeconds(
 export const CHECKS_DEBOUNCE_SECONDS = 20;
 
 /**
- * Whether a job runs on a paused PR: a person's review, explain or verify-plan command does, and
- * so does a label added (it may be the repo's review trigger, NIC-1077, which the prepare step
- * checks). A push, and a run for replies, don't.
+ * Whether a job runs on a paused PR: a person's review or explain command does, and so does a
+ * label added (it may be the repo's review trigger, NIC-1077, which the prepare step checks). A
+ * push, and a run for replies, don't.
  */
 export function runsWhenPaused(job: Pick<ReviewJob, "kind" | "requested">): boolean {
   return (
     job.requested === "review" ||
     job.requested === "full_review" ||
     job.requested === "explain" ||
-    job.requested === "verify_plan" ||
     job.kind === "pr_labeled"
   );
 }
@@ -441,11 +442,36 @@ async function inherited(
   return { carried, waitElsewhere };
 }
 
+/**
+ * A run for `verify-plan` (NIC-1284), queued only when the head has no plan stored: an execution
+ * of its own, named after the request so a redelivery dedupes, that only makes the head's plan
+ * and posts it, also on a paused PR. It takes no replies or explains and carries no request, so
+ * it isn't recorded with the PR's executions: no other job waits on it, stops it, takes it over
+ * or hands it a duty, and theirs stay as they were.
+ */
+async function planRun(
+  deps: DispatchDeps,
+  job: ReviewJob & { headSha: string },
+): Promise<DispatchResult> {
+  const name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
+  const executionArn = deps.executions.arnOf(name);
+  const { started } = await deps.executions.start(name, {
+    ...job,
+    conversationOnly: true,
+    debounceSeconds: 0,
+  });
+  if (started) return { action: "started", executionArn, stopped: [] };
+  // A redelivery is that run.
+  if (await runningAlready(deps, name)) return { action: "retried", executionArn, stopped: [] };
+  return { action: "duplicate", name, stopped: [] };
+}
+
 async function review(
   deps: DispatchDeps,
   job: ReviewJob & { headSha: string },
   eventAt: Date,
 ): Promise<DispatchResult> {
+  if (job.requested === "verify_plan") return planRun(deps, job);
   // Most bots' labels are LGTMoose's own status labels, set as it posts a review: on a head
   // that's reviewed, a bot's label starts nothing, so nothing is recorded or started for it.
   // (The gateway can't tell our App's bot from others: it holds only the webhook secret.)
@@ -468,12 +494,10 @@ async function review(
   // A run for replies or an explain is a run of its own even when the head was reviewed, like
   // a full review: it judges the replies (or explains the findings) waiting, then posts. So is a
   // claims-only recheck (NIC-1206): the head was reviewed, and only its fix claims are checked.
-  // So is a run for `verify-plan` (NIC-1284), which posts the head's plan.
   if (
     job.requested === "full_review" ||
     job.requested === "replies" ||
     job.requested === "explain" ||
-    job.requested === "verify_plan" ||
     job.claimsOnly === true
   ) {
     return fullReview(deps, job, eventAt);
@@ -607,14 +631,10 @@ async function fullReview(
   // what it claims (NIC-1210), and the review is left to them. Beside one still preparing, it's a
   // duplicate as before, its duty carried onto them: that run takes the replies itself, or
   // answers them if its trigger turns it away (`carriesConversation`).
-  // A run for `verify-plan` (NIC-1284) always starts, and only answers: no other run posts the
-  // plan as a comment, so it's never a duplicate of one.
-  const planAsked = job.requested === "verify_plan";
-  const conversation = job.requested === "replies" || job.requested === "explain" || planAsked;
+  const conversation = job.requested === "replies" || job.requested === "explain";
   const runningOthers = others.filter((_, index) => statuses[index] === "RUNNING");
   const besideRunning =
-    planAsked ||
-    (conversation && runningOthers.length > 0 && (await pastPreparing(deps, runningOthers)));
+    conversation && runningOthers.length > 0 && (await pastPreparing(deps, runningOthers));
   const { blocked, pushes, alongside, running } =
     job.requested === "full_review" || job.claimsOnly === true
       ? await takeable(deps, job, unstopped, name)
@@ -660,8 +680,8 @@ async function fullReview(
  * (`runState`): that's the head's review. Otherwise `pushes` are executions that won't review it
  * as asked (plain pushes waiting out their debounce, a label's run its gate turned away, a run
  * for replies still preparing), for a requested review to stop and take over; and `alongside`
- * are runs planned or started only to answer replies, explains and `verify-plan` (reviewing no
- * code), which it leaves to answer them, running beside them without taking any.
+ * are runs planned only to answer replies and explains (reviewing no code), which it leaves to
+ * answer them, running beside them without taking any.
  */
 async function takeable(
   deps: DispatchDeps,
@@ -690,20 +710,12 @@ async function takeable(
     running.map((execution) => deps.store.runState(execution.executionArn)),
   );
   if (states.includes("reviewing")) return { blocked: true, pushes: [], alongside: [], running };
-  // A run started only to answer (`answersOnly`: beside the head's runs, or for `verify-plan`,
-  // NIC-1284) is left to answer while it prepares too: what it was asked, the plan's comment
-  // among it, is its own, so stopping it would lose that.
-  const answering = (execution: DispatchedExecution, index: number) =>
-    states[index] === "conversation" ||
-    (states[index] === "preparing" && execution.request?.answersOnly === true);
   return {
     blocked: false,
     pushes: running.filter(
-      (execution, index) =>
-        !answering(execution, index) &&
-        (states[index] === "waiting" || states[index] === "preparing"),
+      (_, index) => states[index] === "waiting" || states[index] === "preparing",
     ),
-    alongside: running.filter(answering),
+    alongside: running.filter((_, index) => states[index] === "conversation"),
     running,
   };
 }
