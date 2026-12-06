@@ -157,6 +157,10 @@ describe("drizzleRunStore", () => {
 
   it("records the result on the run and the PR, and the next run edits the same comment", async () => {
     const run = await start("arn:exec:2", 2);
+    expect((await runRow(run.runId))?.repliesTakenAt).toBeNull();
+    // Recorded as prepare takes the PR's replies (NIC-1288).
+    await store.takingReplies(run.runId);
+    expect((await runRow(run.runId))?.repliesTakenAt).toBeInstanceOf(Date);
     await store.setPlan(run.runId, { filesTotal: 3, kind: "first", fromSha: undefined });
     await store.succeedRun(run.runId, {
       filesDone: 3,

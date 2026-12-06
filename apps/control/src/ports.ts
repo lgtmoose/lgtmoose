@@ -321,6 +321,11 @@ export interface RunStore {
     pullRequestId: string,
     headSha: string,
   ): Promise<{ runId: string; complete: boolean } | undefined>;
+  /**
+   * Records that the run's prepare step is about to take the PR's pending replies and explains
+   * (NIC-1288). It takes no more after, so the dispatcher answers a later one beside it.
+   */
+  takingReplies(runId: string): Promise<void>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
   setPlan(
     runId: string,
