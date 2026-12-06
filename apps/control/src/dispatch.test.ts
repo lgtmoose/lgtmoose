@@ -2124,11 +2124,13 @@ describe("sfnExecutions", () => {
       const executionArn = (command as DescribeExecutionCommand).input.executionArn;
       if (executionArn?.endsWith(":gone")) throw named("ExecutionDoesNotExist");
       if (executionArn?.endsWith(":bare")) return { input: "{}" };
+      if (executionArn?.endsWith(":odd")) return { input: "not json" };
       return { input: JSON.stringify({ ...job(), deliveryId: "verify-plan-7" }) };
     });
     const executions = sfnExecutions(c, SM);
     expect(await executions.deliveryOf(arn("n"))).toBe("verify-plan-7");
     expect(await executions.deliveryOf(arn("bare"))).toBeUndefined();
+    expect(await executions.deliveryOf(arn("odd"))).toBeUndefined();
     expect(await executions.deliveryOf(arn("gone"))).toBeUndefined();
   });
 

@@ -35,7 +35,7 @@ export async function describeStatus(
 
 /**
  * The `deliveryId` in an execution's input, or undefined when there's no such execution or its
- * input has none.
+ * input has none (or isn't JSON).
  */
 export async function describeDelivery(
   client: Pick<SFNClient, "send">,
@@ -48,7 +48,13 @@ export async function describeDelivery(
     if (errorName(error) === "ExecutionDoesNotExist") return undefined;
     throw error;
   }
-  return deliveryIn(input === undefined ? undefined : (JSON.parse(input) as unknown));
+  if (input === undefined) return undefined;
+  try {
+    return deliveryIn(JSON.parse(input) as unknown);
+  } catch {
+    // Not JSON: no delivery to compare.
+    return undefined;
+  }
 }
 
 /** The `deliveryId` of an execution's input, when it's an object with a string one. */

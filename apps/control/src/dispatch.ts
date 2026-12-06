@@ -474,8 +474,10 @@ export function planExecutionName(repo: string, prNumber: number, headSha: strin
  * runs is a duplicate, and the plan it posts on the PR answers that request too. One that ended
  * kept no plan (else the conversation Lambda would have posted it), so a later request starts the
  * next, named after the one that ended: requests after the same run collide on it. A redelivery
- * of the request that started a run that ended is that run. Past `PLAN_GENERATIONS` ended runs, a
- * request starts one named after itself, so a redelivery still dedupes.
+ * of the request that started a run that ended is that run; one of a request that was a
+ * duplicate of it starts the next (accepted: a queue rarely redelivers a handled message). Past
+ * `PLAN_GENERATIONS` ended runs, a request starts one named after itself, so a redelivery still
+ * dedupes.
  */
 async function planRun(
   deps: DispatchDeps,
