@@ -815,10 +815,16 @@ describe("conversation", () => {
     expect(actions(granted).some((a) => a.startsWith("states:"))).toBe(false);
     // In the artifact bucket, it reads the heads' verification plans (NIC-1284) and nothing else.
     const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
-    expect(s3).toHaveLength(1);
-    // GetObject only: no listing or bucket reads.
-    expect(actions(s3)).toEqual(["s3:GetObject"]);
-    const objects = JSON.stringify(s3[0]?.Resource);
+    expect(s3).toHaveLength(2);
+    // A listing under `runs/heads/` only, so a missing plan is NoSuchKey; it reads no object.
+    const list = s3.find((statement) => actions([statement]).includes("s3:ListBucket"));
+    const get = s3.find((statement) => statement !== list);
+    if (list === undefined || get === undefined) throw new Error("no listing or no read");
+    expect(actions([list])).toEqual(["s3:ListBucket"]);
+    expect(list.Condition).toEqual({ StringLike: { "s3:prefix": ["runs/heads/*"] } });
+    // GetObject on the plans and nothing else.
+    expect(actions([get])).toEqual(["s3:GetObject"]);
+    const objects = JSON.stringify(get.Resource);
     expect(objects).toContain(`/${VERIFY_PLAN_KEY_PATTERN}`);
     expect(objects.replaceAll(`/${VERIFY_PLAN_KEY_PATTERN}`, "")).not.toMatch(/\/\*"|\/runs\//);
     const env = (fn.Properties.Environment as { Variables: Record<string, unknown> }).Variables;

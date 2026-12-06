@@ -2746,6 +2746,54 @@ describe("later runs", { timeout: 30_000 }, () => {
       }
     });
 
+    it("plans with the linked tickets' text, as a review does, and checks none", async () => {
+      await optIn();
+      const h = harness();
+      comments(h);
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const client = await github(installationId);
+        const { reader } = client;
+        return {
+          ...client,
+          reader: {
+            ...reader,
+            pull: async (target) => ({
+              ...(await reader.pull(target)),
+              association: "MEMBER",
+              repoPrivate: true,
+            }),
+          },
+        };
+      };
+      h.deps.tickets = {
+        provider: {
+          name: "Linear",
+          find: () => [{ key: "ENG-7", source: "title" as const }],
+          fetch: async (key) => ({
+            key,
+            title: "Totals count every item",
+            description: "A cart of three items totals all three.",
+            url: "https://linear.app/acme/issue/ENG-7",
+            updatedAt: "2026-11-01T00:00:00.000Z",
+            comments: [],
+            children: [],
+          }),
+        },
+        maxPerPullRequest: 2,
+      };
+
+      const { prepared, manifest } = await planned(h, 1);
+
+      // Only the planner batch: no ticket checker, no ticket section.
+      expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.verifyPlan?.index]);
+      expect(manifest.tickets).toBeUndefined();
+      const input = h.objects.get(
+        runKeys(prepared.runId).batchInput(manifest.verifyPlan?.index ?? -1),
+      );
+      expect(input).toContain("A cart of three items totals all three.");
+    });
+
     it("says why there's no plan on a repo that hasn't opted in, running nothing", async () => {
       const h = harness();
       const posted = comments(h);

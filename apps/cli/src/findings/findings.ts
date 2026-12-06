@@ -600,9 +600,13 @@ Options:
   -h, --help
 `;
 
-/** Control characters out of rendered Markdown, newlines kept: a terminal never sees one raw. */
+/** Invisible characters out of rendered Markdown, newlines kept: a terminal or agent never sees one raw. */
 function terminalSafeText(text: string): string {
-  return text.replace(/[^\P{Cc}\n]/gu, "");
+  // What `terminalSafeJson` escapes, dropped: control characters but the newline, format
+  // characters (zero-width, bidi, tag characters U+E0000-E007F) but the word joiner `inline`
+  // puts after `@` and `#`, and the line and paragraph separators. None would show to a person,
+  // and a coding agent would read them as hidden text.
+  return text.replace(/[^\P{Cc}\n]|[^\P{Cf}\u2060]|[\u2028\u2029]/gu, "");
 }
 
 /**

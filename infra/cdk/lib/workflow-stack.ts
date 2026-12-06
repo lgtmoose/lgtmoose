@@ -791,7 +791,16 @@ export class WorkflowStack extends Stack {
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
     // `verify-plan` posts a head's stored plan (NIC-1284): GetObject on those keys and nothing
-    // else, not even a listing, so a key not there yet reads as AccessDenied (no plan stored).
+    // else. Listing under `runs/heads/` only makes S3 answer a key not there yet with NoSuchKey
+    // (no plan stored) rather than AccessDenied; it reads no object.
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["s3:ListBucket"],
+        resources: [props.artifactBucket.bucketArn],
+        conditions: { StringLike: { "s3:prefix": ["runs/heads/*"] } },
+      }),
+    );
     fn.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,

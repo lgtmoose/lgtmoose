@@ -142,7 +142,7 @@ async function learnFromOutcomes(
 const PLAN_SKIPPED: Record<VerifyPlanSkipped | "unknown", string> = {
   spend_cap: "a spend cap was reached",
   author_budget: "the author's model credentials had no room left for the planner this run",
-  unknown: "the planner wasn't run this time. Asking again tries once more",
+  unknown: "the planner wasn't run this time",
 };
 
 /**

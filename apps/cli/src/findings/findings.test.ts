@@ -354,6 +354,30 @@ describe("lgtmoose plan <repo>#<pr> (NIC-1284)", () => {
     expect(json.stdout).not.toContain("\u001b");
   });
 
+  it("drops invisible characters from the markdown: format characters, tags and separators", async () => {
+    // A tag-character run spelling "hi", zero-width and bidi characters, and line separators.
+    const hidden = "\u{E0068}\u{E0069}\u200b\u200d\u202e\ufeff\u2028\u2029\u00ad";
+    const plan = {
+      scenarios: [
+        {
+          goal: `Totals${hidden} round @dev`,
+          steps: [`Open${hidden} the cart`],
+          expected: "Rounded",
+        },
+      ],
+    };
+    const { deps: d } = deps({ reply: { body: { headSha: HEAD, plan } } });
+    const result = await run(["plan", "acme/app#232"], { findingsDeps: async () => d });
+    expect(result.exitCode).toBe(0);
+    // The text around them is kept (the renderer turns a line separator into a space).
+    expect(result.stdout).toMatch(/Totals {1,2}round/);
+    expect(result.stdout).toMatch(/Open {1,2}the cart/);
+    expect(result.stdout).not.toMatch(/[\u2028\u2029]/u);
+    // Only the word joiner `inline` puts after `@` is left of the format characters.
+    expect(result.stdout.match(/\p{Cf}/gu)).toEqual(["\u2060"]);
+    expect(result.stdout).toContain("\\@\u2060dev");
+  });
+
   it("says there's no plan yet for the head, and how to make one, without asking for a run", async () => {
     const { deps: d, calls } = deps({ reply: { body: { headSha: HEAD, plan: null } } });
     const result = await run(["plan", "acme/app#232"], { findingsDeps: async () => d });

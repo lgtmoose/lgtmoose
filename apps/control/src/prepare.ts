@@ -1925,6 +1925,12 @@ export async function prepare(
           1,
       );
     }
+    // A run for `verify-plan` (NIC-1284) checks no tickets, but its planner reads the linked
+    // tickets' text as a review's does (read the same way, with the same visibility rules): the
+    // plan it makes is the head's, and the next review there reuses it.
+    const planTickets = planAsked
+      ? (await prepareTickets(deps, repo, prepared, 0)).read
+      : tickets.read;
     // Findings someone asked to have explained, after the tickets' batches.
     const explains = await explainJobs(deps, {
       pullRequestId: run.pullRequestId,
@@ -1987,7 +1993,7 @@ export async function prepare(
                 ...(recheck === undefined ? [] : [recheck.index]),
               ) + 1,
             answersOnly: !planAsked && (answersOnly || claimsOnly),
-            ...(tickets.read === undefined ? {} : { tickets: tickets.read }),
+            ...(planTickets === undefined ? {} : { tickets: planTickets }),
           });
     const planBatch = verifyPlan.batch;
     // What the caps let run, reserved before anything is dispatched: people's replies and
