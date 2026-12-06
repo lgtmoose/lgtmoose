@@ -66,7 +66,7 @@ RUN set -eu; \
 
 FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 
-ARG CLAUDE_CODE_VERSION=2.1.311
+ARG CLAUDE_CODE_VERSION=2.1.332
 ARG CODEX_VERSION=0.166.0
 
 # The base image can lag Debian's security fixes, so apply what's pending (the image scans
