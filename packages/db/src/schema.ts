@@ -181,6 +181,12 @@ export const reviewRuns = pgTable(
      */
     reviewsCode: boolean("reviews_code"),
     /**
+     * When the run's prepare step took the PR's pending replies and explains (NIC-1288), set just
+     * before it takes them. From then on it takes no more, so a reply that arrives after is
+     * answered by a run beside it. Null until then, and for runs that take none.
+     */
+    repliesTakenAt: timestamp("replies_taken_at", { withTimezone: true }),
+    /**
      * Whether the run wrote PR-level state (summary, label, the PR's record): set when it
      * succeeds, and when a covered run writes the PR's outputs. Older runs defer to such a run.
      */

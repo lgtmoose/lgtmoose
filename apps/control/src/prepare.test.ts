@@ -159,6 +159,8 @@ function harness(setup: Setup = {}) {
   const clones = { count: 0 };
   const spendCalls: string[] = [];
   const lookups: { userId: number; ids: readonly string[] }[] = [];
+  /** The take of replies and explains, in order: `taking` (recorded), `reply`, `explain`, `plan`. */
+  const takes: string[] = [];
   let nextComment = 100;
   let runs = 0;
 
@@ -254,7 +256,12 @@ function harness(setup: Setup = {}) {
     async reviewedFiles() {
       return [];
     },
-    async setPlan() {},
+    async takingReplies() {
+      takes.push("taking");
+    },
+    async setPlan() {
+      takes.push("plan");
+    },
     personCooldowns: {
       async cooledUntil(keys: readonly string[]) {
         const until = new Date(Date.now() + 60_000);
@@ -276,10 +283,12 @@ function harness(setup: Setup = {}) {
       ? undefined
       : {
           add: async () => true,
-          take: async (_id, _limit, what) =>
-            what === "explain"
+          take: async (_id, _limit, what) => {
+            takes.push(what ?? "reply");
+            return what === "explain"
               ? []
-              : (setup.replies ?? []).filter((reply) => !finished.has(reply.id)),
+              : (setup.replies ?? []).filter((reply) => !finished.has(reply.id));
+          },
           finish: async (ids, status) => {
             for (const id of ids) finished.set(id, status);
           },
@@ -358,6 +367,7 @@ function harness(setup: Setup = {}) {
     clones,
     spendCalls,
     lookups,
+    takes,
     /** With spend caps on, so a reservation would show. */
     withSpend(): ControlDeps {
       return { ...deps, spend: { store: spendStore, budgets: {} as never } };
@@ -1097,6 +1107,29 @@ describe("the access gate in the prepare step", () => {
       index: judge,
       person: { userId: AUTHOR_ID, providers: ["claude"], waitWhenLimited: true },
     });
+  });
+
+  it("records that it takes the replies before it takes them and the explains (NIC-1288)", async () => {
+    // From the record on, the dispatcher answers a later reply beside the run: recorded after
+    // the take, one that arrived between them would wait for the reconciler. The explains are
+    // taken with the replies, not after the review is prepared.
+    const h = harness({ stored: ["claude"], replies: [] });
+    await prepare(
+      h.deps,
+      job(),
+      EXECUTION,
+      settings(PERSONAL, { maxReplyJudgements: 5, maxExplanations: 5 }),
+    );
+    expect(h.takes).toEqual(["taking", "reply", "explain", "plan"]);
+    // A run for `verify-plan` (NIC-1284) takes none, and records none.
+    const plan = harness({ stored: ["claude"], replies: [] });
+    await prepare(
+      plan.deps,
+      job({ requested: "verify_plan" }),
+      EXECUTION,
+      settings(PERSONAL, { maxReplyJudgements: 5, maxExplanations: 5 }),
+    );
+    expect(plan.takes).toEqual(["plan"]);
   });
 
   it("keeps the deprecated personalCredentials.claude as it was: no lookup, no gate, no notice", async () => {

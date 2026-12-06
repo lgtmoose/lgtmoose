@@ -108,7 +108,7 @@ const commitStatusSchema = z.object({
 });
 
 /** Where an execution's run is, as a requested review sees it (`DispatchStore.runState`). */
-export type RunState = "preparing" | "waiting" | "reviewing" | "conversation";
+export type RunState = "preparing" | "taken" | "waiting" | "reviewing" | "conversation";
 
 /** The review workflow's input: the job, and how long to wait before preparing. */
 export interface WorkflowInput extends ReviewJob {
@@ -265,8 +265,9 @@ export interface DispatchStore {
    * plan still is), or finished having reviewed it (succeeded or covered). `conversation`:
    * planned only to judge replies and answer explains, reviewing no code. `preparing`: still
    * queued, not recorded yet or preparing, not planned (its trigger may yet turn it away, and it
-   * may yet take the PR's replies and explains). `waiting`: superseded, turned away (NIC-1221)
-   * or failed: it reviews and answers nothing.
+   * may yet take the PR's replies and explains). `taken`: preparing, not planned, but past its
+   * take of the PR's replies and explains (NIC-1288): it takes no more. `waiting`: superseded,
+   * turned away (NIC-1221) or failed: it reviews and answers nothing.
    */
   runState(executionArn: string): Promise<RunState>;
   /** Marks the execution's run superseded, if it has one that hasn't finished. */
@@ -714,7 +715,8 @@ async function takeable(
   return {
     blocked: false,
     pushes: running.filter(
-      (_, index) => states[index] === "waiting" || states[index] === "preparing",
+      (_, index) =>
+        states[index] === "waiting" || states[index] === "preparing" || states[index] === "taken",
     ),
     alongside: running.filter((_, index) => states[index] === "conversation"),
     running,
@@ -744,9 +746,9 @@ function takenOver<T extends StartJob>(
 }
 
 /**
- * Whether every one of `running` is past preparing (NIC-1209): planned (it took the PR's replies
- * and explains it answers), or turned away, superseded or failed (it takes none). One whose
- * prepare hasn't planned yet may still take them.
+ * Whether every one of `running` is past preparing (NIC-1209): past its take of the PR's replies
+ * and explains (NIC-1288), planned (it took them), or turned away, superseded or failed (it takes
+ * none). One whose prepare hasn't taken them yet may still take them.
  */
 async function pastPreparing(
   deps: DispatchDeps,
@@ -900,7 +902,7 @@ async function checksJob(deps: DispatchDeps, job: DispatchJob): Promise<Dispatch
     running.map(async (execution) => {
       if (execution.request?.answersOnly === true) return false;
       const state = await deps.store.runState(execution.executionArn);
-      return state === "preparing" || state === "reviewing";
+      return state === "preparing" || state === "taken" || state === "reviewing";
     }),
   );
   if (reads.includes(true)) return { action: "duplicate", name, stopped: [] };

@@ -190,6 +190,12 @@ describe("drizzleDispatchStore", () => {
     // Still preparing: its trigger may yet turn it away, or keep it from the code.
     await plan({ filesTotal: 0, reviewsCode: null });
     expect(await store.runState("arn:u1")).toBe("preparing");
+    // Past its take of the PR's replies, not planned yet: it takes no more (NIC-1288).
+    await db
+      .update(reviewRuns)
+      .set({ repliesTakenAt: new Date() })
+      .where(eq(reviewRuns.executionArn, "arn:u1"));
+    expect(await store.runState("arn:u1")).toBe("taken");
     // Only judging replies or answering explains, past its prepare: it reviews no code.
     await plan({ filesTotal: 0, reviewsCode: false });
     expect(await store.runState("arn:u1")).toBe("conversation");
