@@ -4371,27 +4371,28 @@ describe("review round 23 (NIC-1236)", () => {
 });
 
 /**
- * How many times longer `run` takes on the large input than on the small one, so a test checks how
- * the time grows rather than how fast this machine is. It warms up first, then takes the fastest of
- * several runs of each size, taken in turn so load slows both alike: load only adds time, so the
- * fastest run is the closest to the code's own cost. A linear pass grows with the input, a
- * quadratic one with its square.
+ * How much longer `run` takes on one input 8 times the base size than on 8 inputs of the base size,
+ * so a test checks how the time grows rather than how fast this machine is. Both sides do the same
+ * work over the same amount of memory, so a linear pass gives about 1 and a quadratic one about 8.
+ * Pick a base size that takes a few milliseconds for 8 runs, so one pause can't decide a side. The
+ * sides are timed in pairs, so load slows both alike, and the result is the median of the pairs'
+ * ratios after a warm-up pair.
  */
-function timeGrowth(run: (text: string) => void, small: string, large: string): number {
-  const timed = (text: string) => {
+function timeGrowth(run: (text: string) => void, make: (size: number) => string, size: number) {
+  const factor = 8;
+  const smalls = Array.from({ length: factor }, () => make(size));
+  const large = [make(factor * size)];
+  const timed = (texts: string[]) => {
     const started = performance.now();
-    run(text);
+    for (const text of texts) run(text);
     return performance.now() - started;
   };
-  timed(small);
-  timed(large);
-  let fastestSmall = Number.POSITIVE_INFINITY;
-  let fastestLarge = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < 7; i++) {
-    fastestSmall = Math.min(fastestSmall, timed(small));
-    fastestLarge = Math.min(fastestLarge, timed(large));
+  const ratios: number[] = [];
+  for (let pair = 0; pair <= 7; pair++) {
+    const ratio = timed(large) / timed(smalls);
+    if (pair > 0) ratios.push(ratio);
   }
-  return fastestLarge / fastestSmall;
+  return ratios.sort((x, y) => x - y)[ratios.length >> 1] ?? 0;
 }
 
 describe("review round 24 (NIC-1236)", () => {
@@ -4496,11 +4497,11 @@ describe("review round 24 (NIC-1236)", () => {
       "Use a map here please now. ",
     );
     expect(withoutHtmlComments(unclosed)).toBe("Use a map here please now. ");
-    // Four times the input takes about four times as long in one pass, and about 16 times as long
-    // with a rescan per tag. 8 is well clear of both.
+    // One input 8 times longer takes about as long as 8 of the base size in one pass, and about 8
+    // times as long with a rescan per tag. 3 is well clear of both.
     const removeTag = (text: string) => withoutElements(text, tag);
-    expect(timeGrowth(removeTag, nested, nesting(4 * n))).toBeLessThan(8);
-    expect(timeGrowth(withoutHtmlComments, unclosed, unclosing(4 * 16_000))).toBeLessThan(8);
+    expect(timeGrowth(removeTag, nesting, 2 * n)).toBeLessThan(3);
+    expect(timeGrowth(withoutHtmlComments, unclosing, 64_000)).toBeLessThan(3);
     // And as a context comment's prompt text.
     for (const body of [nested, unclosed]) {
       const { kept } = await selectComments(
