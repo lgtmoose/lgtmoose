@@ -32,9 +32,17 @@ export type ReviewJobKind = (typeof REVIEW_JOB_KINDS)[number];
  * command (the latest commit, or the whole PR again), or `replies`, which the conversation
  * handler queues when a person replies on one of our findings' threads, so the reply judge
  * runs without waiting for a push, or `explain`, which it queues when a person asks
- * `@lgtmoose explain` on a finding, so the explainer answers with a model.
+ * `@lgtmoose explain` on a finding, so the explainer answers with a model, or `verify_plan`,
+ * which it queues for `@lgtmoose verify-plan` (NIC-1284), so a run that reviews no code posts
+ * the head's verification plan, making it first if there's none.
  */
-export const REVIEW_REQUESTS = ["review", "full_review", "replies", "explain"] as const;
+export const REVIEW_REQUESTS = [
+  "review",
+  "full_review",
+  "replies",
+  "explain",
+  "verify_plan",
+] as const;
 
 export type ReviewRequest = (typeof REVIEW_REQUESTS)[number];
 
@@ -78,6 +86,34 @@ export interface ReviewJob {
    * is queued for replies waiting for the reply judge, and doesn't run on a paused PR.
    */
   requested?: ReviewRequest;
+  /**
+   * Set with `requested: "review"` when the head was reviewed already and the PR has fix claims
+   * no recheck has checked at it (NIC-1206): the run rechecks only the claimed findings, with no
+   * review batches, and posts the outcome. A run of its own, like a full review.
+   */
+  claimsOnly?: true;
+  /**
+   * Queued by the reconciler for a run the access gate turned away (`credentials_required`)
+   * once the author stored a credential. That run had already passed its trigger, so this one
+   * isn't gated again by `review.trigger`, `on_push` or `auto_pause_after`. It carries that run's
+   * `requested` (`review` or `full_review`) and, for a label, its kind, so it behaves as the
+   * original job: without them it's not a requested review, and doesn't lift the PR's caps or
+   * restart the automatic-review count.
+   */
+  credentialsAdded?: true;
+  /**
+   * Queued by the reconciler for a run the access gate turned away under `review.trigger: label`
+   * whose label has since come off: its trigger gate always turns it away as waiting for the
+   * label, whatever the labels are by then, so its check run says so in place of the one asking
+   * for credentials. A label added again starts a review of its own, gated as any.
+   */
+  labelGone?: true;
+  /**
+   * Set by the dispatcher on a `labelGone` job it starts on a paused PR (`@lgtmoose pause`): if
+   * the repo's trigger has since changed, so the job is gated as the push it stands for, the
+   * pause still holds. The prepare step reads the pause again and sets or clears it to match.
+   */
+  pausedPr?: true;
   /** ISO 8601 time the gateway received the delivery. */
   receivedAt: string;
   /**

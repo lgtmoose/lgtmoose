@@ -9,6 +9,8 @@ import { blockerText, severityRank, type Finding } from "@lgtmoose/core";
 import { cloneAtSha } from "@lgtmoose/git";
 import {
   headKeys,
+  recordAttempt,
+  recordWaitedOnAuthor,
   runKeys,
   type BatchOutput,
   type HeadChecks,
@@ -161,6 +163,8 @@ interface Run extends RunRecord {
   finishedAt?: number;
   covered?: boolean;
   coverResult?: Parameters<RunStore["coverRun"]>[1];
+  /** False for a run kept from the code (`setPlan`). */
+  reviewsCode?: boolean;
 }
 
 /** Run IDs in the order runs start: RUN_ID first. */
@@ -242,10 +246,28 @@ function memoryRuns(): RunStore & {
       const run = runs.get(id);
       return run === undefined ? undefined : current(run);
     },
+    async takingReplies() {},
     async setPlan(id, plan) {
       const run = runs.get(id);
       if (run)
-        Object.assign(run, { filesTotal: plan.filesTotal, kind: plan.kind, fromSha: plan.fromSha });
+        Object.assign(run, {
+          filesTotal: plan.filesTotal,
+          kind: plan.kind,
+          fromSha: plan.fromSha,
+          reviewsCode: plan.reviewsCode ?? true,
+        });
+    },
+    async headReview(_pr, headSha) {
+      const posted = [...runs.values()].filter(
+        (run) =>
+          run.status === "succeeded" &&
+          run.result?.headSha === headSha &&
+          run.reviewsCode !== false,
+      );
+      const last = posted.at(-1);
+      return last === undefined
+        ? undefined
+        : { runId: last.runId, complete: last.result?.complete === true };
     },
     async reviewedFiles() {
       // The latest posted run's record of each path, with that run's head.
@@ -303,6 +325,9 @@ function memoryRuns(): RunStore & {
     },
     async automaticReviews() {
       return pause.reviews;
+    },
+    async paused() {
+      return false;
     },
     async resetAutomaticReviews() {
       pause.resets += 1;
@@ -487,6 +512,13 @@ function memoryFindings(
     },
     async clock() {
       return new Date().toISOString();
+    },
+    async markFixClaimsChecked(claims, headSha) {
+      for (const { findingId, fixClaimedAt } of claims) {
+        const row = rows.find((known) => known.id === findingId);
+        if (row !== undefined && row.fixClaimedAt === fixClaimedAt)
+          row.fixClaimCheckedSha = headSha;
+      }
     },
   };
 }
@@ -1300,6 +1332,33 @@ describe("waiting for CI (NIC-1078)", () => {
       ),
     ).toMatchObject({ superseded: true });
     expect(author.clones.count).toBe(0);
+  });
+
+  it("doesn't wait for CI on a claims-only recheck of a reviewed head (NIC-1206)", async () => {
+    const { h, waits } = waiting({ checks: () => running });
+    h.runs.pr.lastReviewedSha = headSha;
+    waits.row = { headSha, since: new Date(), state: "pending" };
+    const asked = {
+      ...push,
+      requested: "review" as const,
+      actor: "dev",
+      claimsOnly: true as const,
+    };
+    await prepare(h.deps, asked, EXECUTION, SETTINGS);
+    // Past the CI gate (no claim to check here, so it ends there), with no waiting check run
+    // over the reviewed head's own. The wait stays: it may hold a request this run doesn't do.
+    expect(h.runs.runs.get(RUN_ID)).toMatchObject({ turnedAway: "nothing_to_recheck" });
+    expect(h.clones.count).toBe(1);
+    expect(shadowRecords(h.objects, "check-run")).toEqual([]);
+    expect(waits.row).toMatchObject({ headSha, state: "pending" });
+
+    // On a head not yet reviewed, it's the author's review it was asked as: it waits.
+    const { h: fresh } = waiting({ checks: () => running });
+    fresh.runs.pr.lastReviewedSha = "a".repeat(40);
+    expect(await prepare(fresh.deps, asked, EXECUTION, SETTINGS)).toMatchObject({
+      superseded: true,
+    });
+    expect(fresh.clones.count).toBe(0);
   });
 
   it("waits for the base branch's required checks, never its own", async () => {
@@ -2436,6 +2495,320 @@ describe("later runs", { timeout: 30_000 }, () => {
     headSha = await git(work, "rev-parse", "HEAD");
   }, HOOK_TIMEOUT);
 
+  it("shows the verification plan where the repo opted in, the same for the head (NIC-1242)", async () => {
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit({ ".lgtmoose.yaml": "verify_plan:\n  enabled: true\n" }, "opt in");
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    await git(work, "push", "--quiet", "--force", "--all", "origin");
+    headSha = await git(work, "rev-parse", "HEAD");
+    const h = harness();
+    const manifestOf = (runId: string) =>
+      readManifest(h.objects.get(runKeys(runId).prepared) ?? "");
+    const plan = {
+      scenarios: [
+        {
+          goal: "The total counts every item",
+          steps: ["Call total() with three items"],
+          expected: "The sum of all three prices",
+          test: "src/total.test.ts > sums every item",
+        },
+      ],
+    };
+
+    const first = await prepare(h.deps, JOB, exec(1), SETTINGS);
+    const index = manifestOf(first.runId).verifyPlan?.index;
+    expect(index).toBeDefined();
+    expect(first.batches.map((batch) => batch.index)).toContain(index);
+    const input = JSON.parse(h.objects.get(runKeys(first.runId).batchInput(index ?? -1)) ?? "{}");
+    expect(input).toMatchObject({ role: "plan", tier: "fast" });
+    expect(input.prompt).toContain('- modified "src/total.ts"');
+    for (const batch of first.batches) {
+      h.objects.set(
+        runKeys(first.runId).batchOutput(batch.index),
+        JSON.stringify(
+          batch.index === index
+            ? { version: 1, index, plan, transcriptKeys: [] }
+            : output({ index: batch.index, findings: [] }),
+        ),
+      );
+    }
+    // Advice only: the plan doesn't change the decision.
+    expect(await post(h.deps, first.runId)).toMatchObject({ event: "APPROVE" });
+    const summary = String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+    expect(summary).toContain("### How to verify (suggested plan)");
+    expect(summary).toContain("The total counts every item");
+
+    // A later run at this head reuses it, and has no planner batch; so does one only for replies.
+    for (const [n, job] of [
+      [2, JOB],
+      [3, { ...JOB, requested: "replies" as const }],
+    ] as const) {
+      const again = await prepare(h.deps, job, exec(n), SETTINGS);
+      expect(again.superseded).toBe(false);
+      expect(manifestOf(again.runId).verifyPlan).toEqual({ plan });
+      expect(again.batches.map((batch) => batch.index)).not.toContain(index);
+    }
+  });
+
+  describe("verify-plan (NIC-1284)", () => {
+    const plan = {
+      scenarios: [
+        {
+          goal: "The total counts every item, cc @team",
+          steps: ["Call total() with three items"],
+          expected: "The sum of all three prices",
+          test: "src/total.test.ts > sums every item",
+        },
+      ],
+    };
+    const asked: WorkflowJob = { ...JOB, requested: "verify_plan", actor: "author" };
+
+    async function optIn() {
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": "verify_plan:\n  enabled: true\n" }, "opt in");
+      await git(work, "checkout", "--quiet", "feature");
+      await git(work, "rebase", "--quiet", "main");
+      await git(work, "push", "--quiet", "--force", "--all", "origin");
+      headSha = await git(work, "rev-parse", "HEAD");
+    }
+
+    /** The comments posted on the PR's conversation. */
+    function comments(h: ReturnType<typeof harness>): string[] {
+      const posted: string[] = [];
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => ({
+        ...(await github(installationId)),
+        conversation: {
+          reply: async () => {
+            throw new Error("no thread replies");
+          },
+          comment: async (_target, body) => {
+            posted.push(body);
+          },
+          resolveThread: async () => {},
+        },
+      });
+      return posted;
+    }
+
+    /** Prepares run `n` for `job`, gives each planner batch `plan`, and posts. */
+    async function planned(h: ReturnType<typeof harness>, n: number, job: WorkflowJob = asked) {
+      const prepared = await prepare(h.deps, job, exec(n), SETTINGS);
+      const manifest = readManifest(h.objects.get(runKeys(prepared.runId).prepared) ?? "");
+      for (const batch of prepared.batches) {
+        h.objects.set(
+          runKeys(prepared.runId).batchOutput(batch.index),
+          JSON.stringify(
+            batch.index === manifest.verifyPlan?.index
+              ? { version: 1, index: batch.index, plan, transcriptKeys: [] }
+              : output({ index: batch.index, findings: [] }),
+          ),
+        );
+      }
+      return { prepared, manifest, posted: await post(h.deps, prepared.runId) };
+    }
+
+    it("makes the plan when the head has none, posts it, and reviews nothing", async () => {
+      await optIn();
+      const h = harness();
+      const posted = comments(h);
+
+      const first = await planned(h, 1);
+
+      // Only the planner batch: no review, so no decision and no check run.
+      expect(first.manifest.conversationOnly).toBe(true);
+      expect(first.manifest.review.jobs).toEqual([]);
+      const index = first.manifest.verifyPlan?.index;
+      expect(index).toBeDefined();
+      expect(first.prepared.batches.map((batch) => batch.index)).toEqual([index]);
+      expect(first.posted).toMatchObject({ posted: false, reviewed: false });
+      expect(shadowRecords(h.objects, "check-run")).toEqual([]);
+      expect(shadowRecords(h.objects, "summary-comment")).toEqual([]);
+      expect(reviews(h)).toBe(0);
+      expect(h.runs.pr.lastReviewedSha).toBeUndefined();
+      // Rendered as the summary renders it: a plan, escaped.
+      expect(posted).toHaveLength(1);
+      expect(posted[0]).toContain(`Verification plan for ${headSha.slice(0, 7)}.`);
+      expect(posted[0]).toContain("### How to verify (suggested plan)");
+      expect(posted[0]).toContain("Nothing here was run");
+      expect(posted[0]).toContain("\\@\u2060team");
+      // Kept for the head: the review that follows shows the same plan, and makes none.
+      expect(h.objects.get(headKeys("acme/shop", 7, headSha).verifyPlan)).toBeDefined();
+      const review = await planned(h, 2, JOB);
+      expect(review.manifest.verifyPlan).toEqual({ plan });
+      const summary = String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+      const section = posted[0]?.slice(posted[0].indexOf("### How to verify")) ?? "";
+      expect(section).not.toBe("");
+      expect(summary).toContain(section.slice(0, section.lastIndexOf("\n\n<!--")));
+    });
+
+    it("reuses the plan stored for the head, with no planner batch", async () => {
+      await optIn();
+      const h = harness();
+      const posted = comments(h);
+      await planned(h, 1, JOB);
+      const stored = h.objects.get(headKeys("acme/shop", 7, headSha).verifyPlan);
+      expect(stored).toBeDefined();
+
+      const again = await planned(h, 2);
+
+      expect(again.manifest.verifyPlan).toEqual({ plan });
+      expect(again.prepared.batches).toEqual([]);
+      expect(posted).toHaveLength(1);
+      expect(posted[0]).toContain("The total counts every item");
+      expect(h.objects.get(headKeys("acme/shop", 7, headSha).verifyPlan)).toBe(stored);
+    });
+
+    it("takes no pending replies or explains: they're left to the runs that answer them", async () => {
+      await optIn();
+      const h = harness();
+      const posted = comments(h);
+      let taken = 0;
+      h.deps.replies = {
+        add: async () => true,
+        take: async () => {
+          taken += 1;
+          return [];
+        },
+        finish: async () => {},
+        failed: async () => {},
+      };
+
+      const { manifest, prepared } = await planned(h, 1);
+
+      expect(taken).toBe(0);
+      expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.verifyPlan?.index]);
+      expect(posted).toEqual([expect.stringContaining("Verification plan for")]);
+    });
+
+    it("says why it made no plan when a spend cap stops it, or the head moved on", async () => {
+      await optIn();
+      const h = harness();
+      const posted = comments(h);
+      // Capped, though the head's last run didn't say so: the plan is all this run would post.
+      const spend = memorySpend({ monthUsd: 10 });
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 10 }) };
+      const capped = await prepare(h.deps, asked, exec(1), SETTINGS);
+      expect(capped).toMatchObject({ superseded: true, batches: [] });
+      expect(h.runs.runs.get(capped.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "spend_cap",
+      });
+      expect(posted).toEqual([
+        expect.stringContaining(
+          `No verification plan was made for ${headSha.slice(0, 7)}: a spend cap was reached.`,
+        ),
+      ]);
+
+      const moved = harness();
+      const said = comments(moved);
+      const old = "d".repeat(40);
+      const stale = await prepare(moved.deps, { ...asked, headSha: old }, exec(2), SETTINGS);
+      expect(stale).toMatchObject({ superseded: true, batches: [] });
+      expect(said).toEqual([
+        expect.stringContaining(
+          `No verification plan was made for ${old.slice(0, 7)}: the pull request moved on to ${headSha.slice(0, 7)}.`,
+        ),
+      ]);
+    });
+
+    it("says why its planner batch was left out, as prepare recorded it, or neutrally", async () => {
+      await optIn();
+      const cases = [
+        { skipped: "spend_cap", says: "a spend cap was reached." },
+        {
+          skipped: "author_budget",
+          says: "the author's model credentials had no room left for the planner this run.",
+        },
+        { skipped: undefined, says: "the planner wasn't run this time." },
+      ] as const;
+      for (const [n, { skipped, says }] of cases.entries()) {
+        const h = harness();
+        const posted = comments(h);
+        const prepared = await prepare(h.deps, asked, exec(n + 1), SETTINGS);
+        const key = runKeys(prepared.runId).prepared;
+        // As if the caps or the author's budget had kept the planner batch back.
+        const manifest = readManifest(h.objects.get(key) ?? "");
+        delete manifest.verifyPlan;
+        h.objects.set(
+          key,
+          JSON.stringify(
+            skipped === undefined ? manifest : { ...manifest, verifyPlanSkipped: skipped },
+          ),
+        );
+        await post(h.deps, prepared.runId);
+        expect(posted).toEqual([
+          expect.stringContaining(
+            `No verification plan was made for ${headSha.slice(0, 7)}: ${says}`,
+          ),
+        ]);
+        expect(posted[0]).not.toContain(skipped === undefined ? "spend cap" : "wasn't run");
+      }
+    });
+
+    it("plans with the linked tickets' text, as a review does, and checks none", async () => {
+      await optIn();
+      const h = harness();
+      comments(h);
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const client = await github(installationId);
+        const { reader } = client;
+        return {
+          ...client,
+          reader: {
+            ...reader,
+            pull: async (target) => ({
+              ...(await reader.pull(target)),
+              association: "MEMBER",
+              repoPrivate: true,
+            }),
+          },
+        };
+      };
+      h.deps.tickets = {
+        provider: {
+          name: "Linear",
+          find: () => [{ key: "ENG-7", source: "title" as const }],
+          fetch: async (key) => ({
+            key,
+            title: "Totals count every item",
+            description: "A cart of three items totals all three.",
+            url: "https://linear.app/acme/issue/ENG-7",
+            updatedAt: "2026-11-01T00:00:00.000Z",
+            comments: [],
+            children: [],
+          }),
+        },
+        maxPerPullRequest: 2,
+      };
+
+      const { prepared, manifest } = await planned(h, 1);
+
+      // Only the planner batch: no ticket checker, no ticket section.
+      expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.verifyPlan?.index]);
+      expect(manifest.tickets).toBeUndefined();
+      const input = h.objects.get(
+        runKeys(prepared.runId).batchInput(manifest.verifyPlan?.index ?? -1),
+      );
+      expect(input).toContain("A cart of three items totals all three.");
+    });
+
+    it("says why there's no plan on a repo that hasn't opted in, running nothing", async () => {
+      const h = harness();
+      const posted = comments(h);
+
+      const { manifest, prepared, posted: result } = await planned(h, 1);
+
+      expect(manifest.verifyPlan).toBeUndefined();
+      expect(prepared.batches).toEqual([]);
+      expect(result).toMatchObject({ reviewed: false });
+      expect(posted).toEqual([expect.stringContaining("Verification plans are off")]);
+      expect(shadowRecords(h.objects, "check-run")).toEqual([]);
+    });
+  });
+
   it("reviews only the files changed since the last review", async () => {
     const h = harness();
     await addOther();
@@ -2512,23 +2885,26 @@ describe("later runs", { timeout: 30_000 }, () => {
       const writes: string[] = [];
       const marked: Record<string, string[]> = {};
       let pending = true;
+      // The run that took it (NIC-1210): no other run takes it.
+      let claimedBy: string | undefined;
       h.deps.replies = {
         add: async () => true,
-        take: async (_id, _limit, what) => {
+        take: async ({ runId }, _limit, what) => {
           const row = h.findings.rows[0];
-          return what === "explain" && pending && row !== undefined
-            ? [
-                {
-                  id: "x1",
-                  findingId: row.id,
-                  commentId: 777,
-                  author: "dev",
-                  body: "@lgtmoose explain",
-                  attempts: 0,
-                  kind,
-                },
-              ]
-            : [];
+          if (what !== "explain" || !pending || row === undefined) return [];
+          if (claimedBy !== undefined && claimedBy !== runId) return [];
+          claimedBy = runId;
+          return [
+            {
+              id: "x1",
+              findingId: row.id,
+              commentId: 777,
+              author: "dev",
+              body: "@lgtmoose explain",
+              attempts: 0,
+              kind,
+            },
+          ];
         },
         finish: async (ids, status) => {
           if (ids.length > 0) pending = false;
@@ -2668,6 +3044,60 @@ describe("later runs", { timeout: 30_000 }, () => {
       });
     });
 
+    describe("a run for explain beside a review on its head (NIC-1209)", () => {
+      it("answers the explain while the review under way waits for CI, without waiting", async () => {
+        const h = harness({
+          commentIds: true,
+          config: "review:\n  wait_for_checks: [build]\n",
+          checks: () => ({
+            runs: [{ name: "build", status: "in_progress", conclusion: undefined }],
+            statuses: [],
+          }),
+        });
+        await review(h, 1, [finding()]);
+        const waits = memoryChecksWaits();
+        let waited = 0;
+        h.deps.checksWaits = {
+          ...waits.store,
+          wait: async (...args) => {
+            waited += 1;
+            return waits.store.wait(...args);
+          },
+        };
+        const x = withExplain(h, "explain");
+        // The review under way, asked by someone without write access: it waits for CI, and
+        // answers nothing.
+        const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev" };
+        const reviewing = await prepare(h.deps, asked, exec(2), {
+          ...SETTINGS,
+          maxExplanations: 5,
+        });
+        expect(reviewing.batches).toEqual([]);
+        expect(h.runs.runs.get(reviewing.runId)?.status).toBe("turned_away");
+        expect(x.marked).toEqual({});
+        expect(waited).toBe(1);
+        const checkRuns = shadowRecords(h.objects, "check-run").length;
+        // The explain's run, started beside it, answers now.
+        const { manifest } = await explainedRun(
+          h,
+          3,
+          { text: "The bound stops one short.", line: 3 },
+          { ...JOB, requested: "explain", conversationOnly: true },
+        );
+        expect(manifest.conversationOnly).toBe(true);
+        expect(x.writes[0]).toMatch(/^reply 1000: /);
+        expect(x.marked).toMatchObject({ judged: ["x1"] });
+        // It didn't wait for CI, and left the wait and the check run to the review.
+        expect(waited).toBe(1);
+        expect(waits.row?.request).toEqual({
+          command: { kind: "review", actor: "dev" },
+          labels: [],
+        });
+        expect(shadowRecords(h.objects, "check-run")).toHaveLength(checkRuns);
+        expect(h.runs.pr.lastReviewedSha).toBe(headSha);
+      });
+    });
+
     it("answers a pending explain in a review a command asked for (NIC-1204)", async () => {
       // A `review` that took over the explain's run before it prepared: the explain waits, and
       // the review's run answers it.
@@ -2730,14 +3160,9 @@ describe("later runs", { timeout: 30_000 }, () => {
       const waiting = writes.filter((write) => write.startsWith(explain.runId));
       expect(waiting).toEqual([`${explain.runId} completeCheckRun`]);
 
-      // A `review` beside it on the same head: it takes no reply or explain, not even one the
-      // explain run hasn't answered yet.
-      const asked: WorkflowJob = {
-        ...JOB,
-        requested: "review",
-        actor: "lead",
-        leavesConversation: true,
-      };
+      // A `review` beside it on the same head: it can't take the explain the explain run took,
+      // though that run hasn't answered it yet (NIC-1210).
+      const asked: WorkflowJob = { ...JOB, requested: "review", actor: "lead" };
       const reviewing = await prepare(h.deps, asked, exec(3), {
         ...SETTINGS,
         maxExplanations: 5,
@@ -2858,8 +3283,10 @@ describe("later runs", { timeout: 30_000 }, () => {
       n: number,
       judgement: NonNullable<BatchOutput["judgement"]>,
       found: Finding[] = [],
+      job: WorkflowJob = { ...JOB, requested: "replies" },
+      options?: Parameters<typeof post>[2],
     ) {
-      const prepared = await prepare(h.deps, { ...JOB, requested: "replies" }, exec(n), {
+      const prepared = await prepare(h.deps, job, exec(n), {
         ...SETTINGS,
         maxReplyJudgements: 10,
       });
@@ -2875,7 +3302,7 @@ describe("later runs", { timeout: 30_000 }, () => {
           ),
         );
       }
-      return { prepared, manifest, posted: await post(h.deps, prepared.runId) };
+      return { prepared, manifest, posted: await post(h.deps, prepared.runId, options) };
     }
 
     it("closes a fix the judge saw at head, resolves its thread and approves", async () => {
@@ -2910,6 +3337,196 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(posted).toMatchObject({ event: "APPROVE" });
       expect(r.writes).toEqual(["resolve PRRT_1"]);
       expect(r.marked).toMatchObject({ judged: ["r1"] });
+    });
+
+    it("drops the verdict on a reply another run took since, and frees what it left (NIC-1210)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      const asked: string[] = [];
+      const released: string[] = [];
+      const replies = h.deps.replies;
+      if (replies === undefined) throw new Error("no reply store");
+      // This run was stopped while its post ran, and another run took the reply.
+      replies.stillHeld = async (runId) => {
+        asked.push(runId);
+        return new Set();
+      };
+      replies.release = async (run) => {
+        released.push("runId" in run ? run.runId : run.executionArn);
+      };
+      headSha = await commit(
+        {
+          "src/total.ts": HEAD_TOTAL.replace("sum += items[i].price;", "sum += items[i].price!;"),
+        },
+        "fix",
+      );
+      const { prepared } = await judgedRun(h, 2, { kind: "fixed", fixed_at_head: true });
+      expect(asked).toEqual([prepared.runId]);
+      // Not closed, no thread resolved, no reply, nothing marked: the other run acts on it.
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      expect(r.writes).toEqual([]);
+      expect(r.marked.judged ?? []).toEqual([]);
+      // Its post ended: what it left unanswered is free again.
+      expect(released).toEqual([prepared.runId]);
+    });
+
+    it("answers the replies it closed findings for when the run turns out stale", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      headSha = await commit(
+        {
+          "src/total.ts": HEAD_TOTAL.replace("sum += items[i].price;", "sum += items[i].price!;"),
+        },
+        "fix",
+      );
+      // The run's execution is stopped while its post runs: it posts no review.
+      const { prepared, posted } = await judgedRun(
+        h,
+        2,
+        { kind: "fixed", fixed_at_head: true },
+        [],
+        { ...JOB, requested: "replies" },
+        { running: async () => false },
+      );
+      expect(posted).toMatchObject({ posted: false, reviewed: false });
+      expect(h.runs.runs.get(prepared.runId)?.status).toBe("superseded");
+      expect(h.logs).toContain("not posted");
+      // The fix it closed is answered all the same: the thread is resolved, the reply judged.
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(r.writes).toEqual(["resolve PRRT_1"]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+      expect(r.marked.skipped ?? []).toEqual([]);
+    });
+
+    it("supersedes a stale run whose reply write fails, and its stale retry writes it once", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      let failing = true;
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const client = await github(installationId);
+        const { conversation } = client;
+        if (conversation === undefined) return client;
+        return {
+          ...client,
+          conversation: {
+            ...conversation,
+            reply: async (target, root, body) => {
+              if (failing) {
+                failing = false;
+                throw new GitHubError(502, "Bad Gateway", "POST", "/replies");
+              }
+              return conversation.reply(target, root, body);
+            },
+          },
+        };
+      };
+      await touchTotal("items[i].price!");
+      const stopped = { running: async () => false };
+      // The judge says it's still there: a reply, and the finding stays open.
+      await expect(
+        judgedRun(
+          h,
+          2,
+          { kind: "fixed", fixed_at_head: false, line: 3, text: "The bound is unchanged." },
+          [],
+          { ...JOB, requested: "replies" },
+          { ...stopped, attempt: { id: "a1", taskArn: undefined } },
+        ),
+      ).rejects.toThrow("Bad Gateway");
+      const runId = [...h.runs.runs.keys()].at(-1) ?? "";
+      expect(h.runs.runs.get(runId)?.status).toBe("superseded");
+      expect(h.objects.has(headKeys("acme/shop", 7, headSha).reviewClaim)).toBe(false);
+      expect(r.writes).toEqual([]);
+
+      const posted = await post(h.deps, runId, {
+        ...stopped,
+        attempt: { id: "a2", taskArn: undefined },
+      });
+      expect(posted).toMatchObject({ posted: false, reviewed: false });
+      expect(r.writes).toEqual([expect.stringMatching(/^reply 1000: This still looks unfixed/)]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+    });
+
+    it("leaves a reply that cites the review for the next run when the run turns out stale", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      const released: string[] = [];
+      const replies = h.deps.replies;
+      if (replies === undefined) throw new Error("no reply store");
+      replies.release = async (run) => {
+        released.push("runId" in run ? run.runId : run.executionArn);
+      };
+      await touchTotal("items[i].price!");
+      // The run's own review raises it again, but the run posts no review: no reply cites it.
+      const { prepared, posted } = await judgedRun(
+        h,
+        2,
+        { kind: "fixed", fixed_at_head: true },
+        [finding()],
+        { ...JOB, requested: "replies" },
+        { running: async () => false },
+      );
+      expect(posted).toMatchObject({ posted: false });
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      expect(r.writes).toEqual([]);
+      expect(r.marked.judged ?? []).toEqual([]);
+      // Not marked, and freed when the post ends: the next run answers it.
+      expect(released).toEqual([prepared.runId]);
+    });
+
+    it("writes nothing for a reply another run took between settling and writing (NIC-1210)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      const replies = h.deps.replies;
+      if (replies === undefined) throw new Error("no reply store");
+      // Held when post settles it; a push superseded the run, and another run took it before
+      // the write.
+      let asks = 0;
+      replies.stillHeld = async (_runId, commentIds) => {
+        asks += 1;
+        return asks === 1 ? new Set(commentIds) : new Set();
+      };
+      headSha = await commit(
+        {
+          "src/total.ts": HEAD_TOTAL.replace("sum += items[i].price;", "sum += items[i].price!;"),
+        },
+        "fix",
+      );
+      const learned: string[] = [];
+      h.deps.outcomes = {
+        fixed: async (fixes) => {
+          learned.push(...fixes.map((fix) => `fixed ${fix.findingId}`));
+        },
+        rejected: async (_installationId, _repo, rejected) => {
+          learned.push(...rejected.map((entry) => `rejected ${entry.findingId}`));
+        },
+      };
+      await judgedRun(h, 2, { kind: "fixed", fixed_at_head: true });
+      expect(asks).toBeGreaterThan(1);
+      // Settled while held, but no resolve or reply was written, and nothing learned from it.
+      expect(r.writes).toEqual([]);
+      expect(learned).toEqual([]);
     });
 
     /** Our inline comment on the loop finding, as GitHub lists it among the PR's comments. */
@@ -3009,6 +3626,139 @@ describe("later runs", { timeout: 30_000 }, () => {
       );
       expect(waiting).toMatchObject([{ head_sha: headSha, conclusion: "action_required" }]);
       expect(shadowRecords(h.objects, "summary-comment")).toHaveLength(1);
+    });
+
+    it("answers a reply beside a push run that on_push: manual turns away (NIC-1209)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+        config: "review:\n  on_push: manual\n",
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      await touchTotal("items[i].price!");
+      // The push's run, running when the reply came: its trigger turns it away.
+      const pushed = await prepare(h.deps, { ...JOB, kind: "pr_updated", actor: "dev" }, exec(2), {
+        ...SETTINGS,
+        maxReplyJudgements: 10,
+      });
+      expect(h.runs.runs.get(pushed.runId)?.status).toBe("turned_away");
+      expect(r.marked).toEqual({});
+      const checkRuns = shadowRecords(h.objects, "check-run").length;
+      // The reply's run, started beside it, answers.
+      const { manifest } = await judgedRun(h, 3, { kind: "fixed", fixed_at_head: true }, [], {
+        ...JOB,
+        requested: "replies",
+        conversationOnly: true,
+      });
+      expect(manifest.conversationOnly).toBe(true);
+      expect(manifest.review.jobs).toEqual([]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+      expect(r.writes[0]).toMatch(/^reply 1000: /);
+      // The push's run said the commit waits; the run beside it posts no check run.
+      expect(shadowRecords(h.objects, "check-run")).toHaveLength(checkRuns);
+    });
+
+    it("answers a reply carried onto a push run that on_push: manual turns away (NIC-1209)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+        config: "review:\n  on_push: manual\n",
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      await touchTotal("items[i].price!");
+      // The reply came while the push's run waited out its debounce: its duty is on that run.
+      const asked: string[] = [];
+      h.deps.runs.carriesConversation = async (executionArn) => {
+        asked.push(executionArn);
+        return true;
+      };
+      const pushed: WorkflowJob = { ...JOB, kind: "pr_updated", actor: "dev" };
+      const { prepared, manifest } = await judgedRun(
+        h,
+        2,
+        { kind: "fixed", fixed_at_head: true },
+        [],
+        pushed,
+      );
+      expect(asked).toEqual([exec(2)]);
+      expect(manifest.conversationOnly).toBe(true);
+      expect(manifest.review.jobs).toEqual([]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+      expect(h.runs.runs.get(prepared.runId)?.status).toBe("superseded");
+      // Without it, the push's run is turned away and answers nothing.
+      h.deps.runs.carriesConversation = async () => false;
+      const again = await prepare(h.deps, pushed, exec(3), { ...SETTINGS, maxReplyJudgements: 10 });
+      expect(h.runs.runs.get(again.runId)?.status).toBe("turned_away");
+    });
+
+    it("answers a reply carried onto a push run the spend cap turns away, when a judge fits (NIC-1209)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      await touchTotal("items[i].price!");
+      // Room for a judge batch, not a review batch; the head's last run said the cap already.
+      const spend = memorySpend({ monthUsd: 9.5 }, "monthly");
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 10 }) };
+      h.deps.runs.carriesConversation = async () => true;
+      const pushed: WorkflowJob = { ...JOB, kind: "pr_updated", actor: "dev" };
+      const { manifest } = await judgedRun(
+        h,
+        2,
+        { kind: "fixed", fixed_at_head: true },
+        [],
+        pushed,
+      );
+      expect(manifest.conversationOnly).toBe(true);
+      expect(manifest.review.jobs).toEqual([]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+      expect(reviews(h)).toBe(1);
+      // Without the duty, it's turned away for the cap.
+      h.deps.runs.carriesConversation = async () => false;
+      const again = await prepare(h.deps, pushed, exec(3), { ...SETTINGS, maxReplyJudgements: 10 });
+      expect(h.runs.runs.get(again.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "spend_cap",
+      });
+      // Nor does a duty help when no judge batch fits.
+      const full = harness({ commentIds: true });
+      full.deps.spend = {
+        store: memorySpend({ monthUsd: 10 }, "monthly").store,
+        budgets: budgetsSchema.parse({ monthlyUsd: 10 }),
+      };
+      full.deps.runs.carriesConversation = async () => true;
+      const capped = await prepare(full.deps, pushed, exec(4), SETTINGS);
+      expect(full.runs.runs.get(capped.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "spend_cap",
+      });
+    });
+
+    it("only answers beside a run on its head, though its gate would review (NIC-1209)", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      // A push the repo reviews: its own run reviews it, so the reply's run beside it doesn't.
+      await touchTotal("items[i].price!");
+      const { manifest, posted } = await judgedRun(
+        h,
+        2,
+        { kind: "fixed", fixed_at_head: true },
+        [],
+        { ...JOB, requested: "replies", conversationOnly: true },
+      );
+      expect(manifest.conversationOnly).toBe(true);
+      expect(manifest.review.jobs).toEqual([]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+      expect(posted).toMatchObject({ posted: false, reviewed: false });
+      expect(reviews(h)).toBe(1);
     });
 
     it("keeps a fix open when the same run's reviewer finds it again", async () => {
@@ -4408,6 +5158,32 @@ describe("runCommand", () => {
     expect(h.runs.runs.get(RUN_ID)).toMatchObject({ status: "failed", error: "States.TaskFailed" });
     expect([...h.objects.keys()].filter((key) => key.startsWith("shadow/"))).toEqual([]);
   });
+
+  it("frees what the run took when its execution fails, whatever its status (NIC-1210)", async () => {
+    const h = harness();
+    const released: unknown[] = [];
+    h.deps.replies = {
+      add: async () => true,
+      take: async () => [],
+      finish: async () => {},
+      failed: async () => {},
+      release: async (run) => {
+        released.push(run);
+        throw new Error("database down");
+      },
+    };
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    // Post recorded it succeeded, then ran out of retries.
+    Object.assign(h.runs.runs.get(RUN_ID) ?? {}, { status: "succeeded" });
+    await runCommand(
+      h.deps,
+      { command: "fail", executionArn: EXECUTION, error: "Lgtmoose.PostFailed" },
+      { ...SETTINGS, shadow: true },
+    );
+    // A failed release is logged, not thrown: the run keeps its status.
+    expect(released).toEqual([{ executionArn: EXECUTION }]);
+    expect(h.runs.runs.get(RUN_ID)).toMatchObject({ status: "succeeded" });
+  });
 });
 
 /** The spend ledger in memory: what's spent, and what runs reserve and settle. */
@@ -4443,6 +5219,45 @@ function memorySpend(spent: Partial<SpendSnapshot> = {}, lastCapped?: string) {
         });
       }
       return { snapshot: seen, decision };
+    },
+    async extend(runId, _target, _now, decide) {
+      const row = reserved.get(runId);
+      const base = snapshot();
+      const reservedUsd = row === undefined || row.settled !== undefined ? 0 : row.costUsd;
+      const seen = {
+        ...base,
+        prDayUsd: base.prDayUsd + reservedUsd,
+        repoMonthUsd: base.repoMonthUsd + reservedUsd,
+        monthUsd: base.monthUsd + reservedUsd,
+      };
+      const existing =
+        row === undefined
+          ? undefined
+          : {
+              costUsd: row.costUsd,
+              batches: row.batches,
+              dispatched: [...(row.dispatched ?? [])],
+              settled: row.settled !== undefined,
+              day: "2026-11-15",
+            };
+      if (existing?.settled === true) return { settled: true, dispatched: existing.dispatched };
+      const added = decide(seen, existing);
+      if (added === undefined || added.batches <= 0) {
+        return { settled: false, dispatched: existing?.dispatched ?? [] };
+      }
+      if (row === undefined) {
+        reserved.set(runId, {
+          costUsd: added.costUsd,
+          batches: added.batches,
+          dispatched: added.dispatched ?? [],
+        });
+      } else {
+        row.costUsd += added.costUsd;
+        row.batches += added.batches;
+        row.dispatched = [...(row.dispatched ?? []), ...(added.dispatched ?? [])];
+      }
+      const rowNow = reserved.get(runId);
+      return { settled: false, dispatched: [...(rowNow?.dispatched ?? [])], added };
     },
     async settle(runId, costUsd) {
       const row = reserved.get(runId);
@@ -4551,6 +5366,169 @@ describe("spend caps (NIC-1079)", () => {
     expect(String(summary?.body)).not.toContain("failed");
     const [review] = shadowRecords(h.objects, "review");
     expect(review).toMatchObject({ event: "COMMENT" });
+  });
+
+  it("says a batch that waited on its author's own credentials, with no output, is waiting on them", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    // As prepare writes it when the author's batches never use the shared providers.
+    const key = runKeys(RUN_ID).prepared;
+    const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+    h.objects.set(
+      key,
+      JSON.stringify({ ...manifest, authorOnly: { author: "dev", batches: [0] } }),
+    );
+    // The batch ran out of their credentials: no output, and the workflow recorded why.
+    await recordWaitedOnAuthor(
+      async (k, body) => void h.objects.set(k, body),
+      RUN_ID,
+      0,
+      new Date(),
+    );
+    expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true, complete: false });
+    const [check] = shadowRecords(h.objects, "check-run");
+    expect(check).toMatchObject({ title: "Waiting on the author's credentials" });
+    const [summary] = shadowRecords(h.objects, "summary-comment");
+    expect(String(summary?.body)).toContain("1 batch waiting on the author");
+    expect(String(summary?.body)).not.toContain("1 batch failed");
+  });
+
+  it("says the author's credentials were added only once a review on them is posted", async () => {
+    const personAttempt = (h: ReturnType<typeof harness>, index: number) =>
+      recordAttempt(
+        async (k, body) => void h.objects.set(k, body),
+        RUN_ID,
+        index,
+        {
+          position: 0,
+          credential: { kind: "person", userId: 583231, providerId: "claude" },
+          outcome: "reviewed",
+          reason: "reviewed",
+        },
+        new Date(),
+        () => undefined,
+      );
+    const withNotice = (h: ReturnType<typeof harness>, extra: Partial<RunManifest> = {}) => {
+      const key = runKeys(RUN_ID).prepared;
+      const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+      h.objects.set(
+        key,
+        JSON.stringify({ ...manifest, credentialsNotice: { author: "dev" }, ...extra }),
+      );
+    };
+
+    const reviewed = harness();
+    await prepare(reviewed.deps, JOB, EXECUTION, SETTINGS);
+    withNotice(reviewed);
+    await personAttempt(reviewed, 0);
+    expect(await post(reviewed.deps, RUN_ID)).toMatchObject({ posted: true });
+    expect(shadowRecords(reviewed.objects, "marked-comment-edit")).toHaveLength(1);
+
+    // A run for replies only reviews no code: the notice stays as it is.
+    const conversation = harness();
+    await prepare(conversation.deps, JOB, EXECUTION, SETTINGS);
+    withNotice(conversation, { conversationOnly: true });
+    await personAttempt(conversation, 0);
+    await post(conversation.deps, RUN_ID);
+    expect(shadowRecords(conversation.objects, "marked-comment-edit")).toEqual([]);
+  });
+
+  it("titles the check run waiting only when every unreviewed batch waits on the author", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    const key = runKeys(RUN_ID).prepared;
+    const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+    const indexes = manifest.review.jobs
+      .filter((job) => job.prompt !== undefined)
+      .map((job) => job.index);
+    // Two batches on the author's credentials, neither with output.
+    const extra = { ...manifest.review.jobs[0], index: 1 } as (typeof manifest.review.jobs)[number];
+    const jobs = indexes.length >= 2 ? manifest.review.jobs : [...manifest.review.jobs, extra];
+    h.objects.set(
+      key,
+      JSON.stringify({
+        ...manifest,
+        review: { ...manifest.review, jobs },
+        authorOnly: { author: "dev", batches: [0, 1] },
+      }),
+    );
+    // Only the first ran out of their credentials; the other crashed.
+    await recordWaitedOnAuthor(
+      async (k, body) => void h.objects.set(k, body),
+      RUN_ID,
+      0,
+      new Date(),
+    );
+    expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true, complete: false });
+    const [check] = shadowRecords(h.objects, "check-run");
+    expect(check).not.toMatchObject({ title: "Waiting on the author's credentials" });
+    const [summary] = shadowRecords(h.objects, "summary-comment");
+    expect(String(summary?.body)).toContain("1 batch waiting on the author");
+    expect(String(summary?.body)).toContain("1 batch failed");
+  });
+
+  it("says the lookup failed only when a review batch waits, not a judge or explain batch", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    const key = runKeys(RUN_ID).prepared;
+    const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+    // Index 90 isn't one of the review's batches: a judge's, say.
+    h.objects.set(
+      key,
+      JSON.stringify({
+        ...manifest,
+        authorOnly: { author: "dev", batches: [0, 90], unchecked: true },
+      }),
+    );
+    await recordWaitedOnAuthor(
+      async (k, body) => void h.objects.set(k, body),
+      RUN_ID,
+      90,
+      new Date(),
+    );
+    await post(h.deps, RUN_ID);
+    const [check] = shadowRecords(h.objects, "check-run");
+    expect(check).not.toMatchObject({ title: "Waiting on the author's credentials" });
+    const [summary] = shadowRecords(h.objects, "summary-comment");
+    expect(String(summary?.body)).not.toContain("check which credentials the author has stored");
+    expect(String(summary?.body)).not.toContain("waiting on the author");
+    // A review batch that waited: it says so.
+    const review = harness();
+    await prepare(review.deps, JOB, EXECUTION, SETTINGS);
+    review.objects.set(
+      key,
+      JSON.stringify({
+        ...manifest,
+        authorOnly: { author: "dev", batches: [0, 90], unchecked: true },
+      }),
+    );
+    await recordWaitedOnAuthor(
+      async (k, body) => void review.objects.set(k, body),
+      RUN_ID,
+      0,
+      new Date(),
+    );
+    await post(review.deps, RUN_ID);
+    const [said] = shadowRecords(review.objects, "summary-comment");
+    expect(String(said?.body)).toContain("check which credentials the author has stored");
+  });
+
+  it("keeps a failed batch failed when it didn't run out of its author's credentials", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    const key = runKeys(RUN_ID).prepared;
+    const manifest = JSON.parse(h.objects.get(key) ?? "") as RunManifest;
+    h.objects.set(
+      key,
+      JSON.stringify({ ...manifest, authorOnly: { author: "dev", batches: [0] } }),
+    );
+    // On the author's credentials only, but it crashed: no record that it waited on them.
+    expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true, complete: false });
+    const [check] = shadowRecords(h.objects, "check-run");
+    expect(check).not.toMatchObject({ title: "Waiting on the author's credentials" });
+    const [summary] = shadowRecords(h.objects, "summary-comment");
+    expect(String(summary?.body)).toContain("1 batch failed");
+    expect(String(summary?.body)).not.toContain("waiting on the author");
   });
 
   it("posts nothing when the head's last posted run was stopped by the same cap", async () => {
@@ -4690,51 +5668,28 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     );
   };
 
-  it("leaves a finding out of the recheck while a run beside it answers its reply (NIC-1204)", async () => {
+  it("leaves a finding out of the recheck while another run answers its reply (NIC-1210)", async () => {
     const { h, writes } = rechecking();
     await run(h, 1, [finding()]);
     await fixElsewhere();
-    // A reply on the finding, which a run for replies beside this review is answering.
+    // A reply on the finding, which a run for replies beside this review took first: this run
+    // can't take it, and is told its finding is held.
     const marked: Record<string, string[]> = {};
-    let takes = 0;
-    const waiting: NonNullable<NonNullable<typeof h.deps.replies>["pending"]> = async (
-      _id,
-      _limit,
-      what,
-    ) => {
-      const row = h.findings.rows[0];
-      return what !== "explain" && row !== undefined
-        ? [
-            {
-              id: "r1",
-              findingId: row.id,
-              commentId: 778,
-              author: "dev",
-              body: "Fixed in the caller.",
-              attempts: 0,
-            },
-          ]
-        : [];
-    };
+    const asks: string[] = [];
     h.deps.replies = {
       add: async () => true,
-      // `take` marks older replies on a finding skipped: a change this run mustn't make.
-      take: async (...args) => {
-        takes += 1;
-        return waiting(...args);
+      take: async () => [],
+      held: async ({ runId }) => {
+        asks.push(runId);
+        const row = h.findings.rows[0];
+        return row === undefined ? [] : [row.id];
       },
-      pending: waiting,
       finish: async (ids, status) => {
         marked[status] = [...(marked[status] ?? []), ...ids];
       },
       failed: async () => {},
     };
-    const asked: WorkflowJob = {
-      ...JOB,
-      requested: "review",
-      actor: "lead",
-      leavesConversation: true,
-    };
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "lead" };
     const prepared = await prepare(h.deps, asked, exec(2), {
       ...SETTINGS,
       maxReplyJudgements: 5,
@@ -4755,7 +5710,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     await post(h.deps, prepared.runId);
     expect(writes.filter((write) => write.startsWith("reply 1000: "))).toEqual([]);
     expect(marked).toEqual({});
-    expect(takes).toBe(0);
+    expect(asks).toEqual([prepared.runId]);
     expect(h.findings.rows[0]?.status).toBe("open");
   });
 
@@ -4999,6 +5954,299 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     await post(h.deps, prepared.runId);
     // The run never saw that claim: its reason stays as it was, for the next run to replace.
     expect(row.blocker).toEqual({ reason: "new" });
+  });
+
+  // NIC-1206: a claim made on a reviewed head is checked when someone asks for a review there.
+  it("rechecks only the claims on a reviewed head when a review is asked for, and closes a named fix", async () => {
+    const { h, writes } = rechecking();
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    // The fix's head is reviewed, and the recheck finds the problem still there.
+    await run(
+      h,
+      2,
+      [],
+      [{ id: "F1", confirmed: true, reason: "src/total.ts line 3 still stops one short." }],
+    );
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    expect(row.status).toBe("open");
+    // Marked fixed afterwards, at the same head: `@lgtmoose review` asks for a claims-only run.
+    row.fixClaimedAt = new Date().toISOString();
+    // Linked tickets are part of a code review: a claims-only run doesn't look for them.
+    const looked: string[] = [];
+    h.deps.tickets = {
+      provider: {
+        name: "Linear",
+        find: (texts) => {
+          looked.push(texts.branch);
+          return [];
+        },
+        fetch: async () => undefined,
+      },
+      maxPerPullRequest: 2,
+    };
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+    const named = "src/checkout.ts line 1 now adds the missing item.";
+    const { prepared, manifest, posted } = await run(
+      h,
+      3,
+      [],
+      [{ id: "F1", confirmed: false, reason: named }],
+      asked,
+    );
+    // No review batches, nor tickets: only the recheck, of the claimed finding.
+    expect(manifest.review.jobs).toEqual([]);
+    expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.recheck?.index]);
+    expect(manifest.recheck?.targets.map((target) => target.findingId)).toEqual([row.id]);
+    expect(manifest.recheck?.targets[0]?.fixClaimedAt).toBe(row.fixClaimedAt);
+    expect(looked).toEqual([]);
+    // The verdict names the file that holds the fix: closed, and the decision made again.
+    expect(row.status).toBe("fixed");
+    expect(posted).toMatchObject({ event: "APPROVE" });
+    expect(writes).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^reply 1000: This looks fixed/),
+        "resolve PRRT_1",
+      ]),
+    );
+  });
+
+  it("keeps a claim open when the claims-only recheck names no fix file (NIC-1206)", async () => {
+    const { h } = rechecking();
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    await run(
+      h,
+      2,
+      [],
+      [{ id: "F1", confirmed: true, reason: "src/total.ts line 3 still stops one short." }],
+    );
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    row.fixClaimedAt = new Date().toISOString();
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+    const { prepared, posted } = await run(
+      h,
+      3,
+      [],
+      [{ id: "F1", confirmed: false, reason: "This looks handled now." }],
+      asked,
+    );
+    expect(prepared.batches).toHaveLength(1);
+    expect(row.status).toBe("open");
+    expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+  });
+
+  it("turns a claims-only run with no claim to recheck away, and marks the claim checked (NIC-1206)", async () => {
+    const { h, writes } = rechecking();
+    await run(h, 1, [finding()]);
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    // Marked fixed with nothing pushed since it was raised: there's no change to check.
+    row.fixClaimedAt = new Date().toISOString();
+    const posts = writes.length;
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+    const prepared = await prepare(h.deps, asked, exec(2), SETTINGS);
+    expect(prepared).toMatchObject({ superseded: true, batches: [] });
+    expect(h.runs.runs.get(prepared.runId)).toMatchObject({
+      status: "turned_away",
+      turnedAway: "nothing_to_recheck",
+    });
+    // Nothing posted, and the claim isn't asked for again at this head.
+    expect(writes).toHaveLength(posts);
+    expect(row).toMatchObject({ status: "open", fixClaimCheckedSha: headSha });
+  });
+
+  /** Run 1 raises a finding, a fix lands elsewhere, run 2 reviews it still there; then it's claimed. */
+  async function claimedOnReviewedHead(h: ReturnType<typeof harness>) {
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    const second = await run(
+      h,
+      2,
+      [],
+      [{ id: "F1", confirmed: true, reason: "src/total.ts line 3 still stops one short." }],
+    );
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    row.fixClaimedAt = new Date().toISOString();
+    return { row, second };
+  }
+  const claimsOnlyJob: WorkflowJob = {
+    ...JOB,
+    requested: "review",
+    actor: "dev",
+    claimsOnly: true,
+  };
+  const namedFix = [
+    { id: "F1", confirmed: false, reason: "src/checkout.ts line 1 now adds the missing item." },
+  ];
+
+  it("doesn't approve past the head's incomplete review when the claims-only recheck closes its finding", async () => {
+    const { h } = rechecking();
+    const { row, second } = await claimedOnReviewedHead(h);
+    // The head's review didn't finish everything (a batch timed out, say).
+    const result = h.runs.runs.get(second.prepared.runId)?.result;
+    if (result === undefined) throw new Error("no result");
+    result.complete = false;
+    const { prepared, manifest, posted } = await run(h, 3, [], namedFix, claimsOnlyJob);
+    expect(manifest.reviewedBefore).toEqual({ complete: false });
+    expect(row.status).toBe("fixed");
+    expect(posted).not.toMatchObject({ event: "APPROVE" });
+    expect(h.objects.get(runKeys(prepared.runId).posted) ?? "").toContain(
+      "the review of this commit was incomplete",
+    );
+    // It stays incomplete for the next run that looks.
+    expect(h.runs.runs.get(prepared.runId)?.result?.complete).toBe(false);
+  });
+
+  it("keeps the head's ticket gaps when the claims-only recheck closes its finding", async () => {
+    const { h } = rechecking();
+    const { row, second } = await claimedOnReviewedHead(h);
+    // The head's review found a linked ticket's core requirement missing.
+    const key = runKeys(second.prepared.runId).prepared;
+    const kept = JSON.parse(h.objects.get(key) ?? "{}") as Record<string, unknown>;
+    h.objects.set(
+      key,
+      JSON.stringify({
+        ...kept,
+        tickets: {
+          provider: "Linear",
+          details: true,
+          tickets: [
+            {
+              key: "ENG-1",
+              title: "Round totals",
+              coverage: {
+                requirements: [{ text: "Round to cents", core: true, status: "missing" }],
+              },
+            },
+          ],
+        },
+      }),
+    );
+    const { prepared, manifest, posted } = await run(h, 3, [], namedFix, claimsOnlyJob);
+    expect(manifest.reviewedBefore).toEqual({ complete: true });
+    expect(manifest.tickets?.tickets).toEqual([expect.objectContaining({ key: "ENG-1" })]);
+    // No ticket check of its own: only the recheck runs.
+    expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.recheck?.index]);
+    expect(row.status).toBe("fixed");
+    expect(posted).not.toMatchObject({ event: "APPROVE" });
+    expect(h.objects.get(runKeys(prepared.runId).posted) ?? "").toContain(
+      "core requirement looks missing",
+    );
+  });
+
+  it("marks no claim checked when the claims-only build couldn't read its history", async () => {
+    const { h } = rechecking();
+    await run(h, 1, [finding()]);
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    // Its commit can't be fetched (the network, say): a later run may read it.
+    row.fixClaimedAt = new Date().toISOString();
+    const clone = h.deps.clone.bind(h.deps);
+    h.deps.clone = async (options) => ({
+      ...(await clone(options)),
+      fetchCommits: () => Promise.reject(new Error("fatal: unable to access the remote")),
+    });
+    const prepared = await prepare(h.deps, claimsOnlyJob, exec(2), SETTINGS);
+    expect(h.runs.runs.get(prepared.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
+    // A later run may read it: the claim is still waiting.
+    expect(row.fixClaimCheckedSha).toBeUndefined();
+  });
+
+  it("marks a protected claim checked when its commit is known to be off head's history", async () => {
+    const authz = finding({
+      rule_category: "authz",
+      severity: "nit",
+      title: "Total is computed for any caller",
+    });
+    const { h } = rechecking();
+    await run(h, 1, [authz]);
+    // Rewrite the branch: the commit the finding was raised at is no longer in head's history,
+    // though another ref keeps it, so its lines are still followed to head.
+    await git(work, "push", "--quiet", "origin", "HEAD:refs/keep/raised");
+    await git(work, "reset", "--quiet", "--hard", baseSha);
+    headSha = await commit({ "src/total.ts": HEAD_TOTAL }, "rewritten");
+    await git(work, "push", "--quiet", "--force", "--all", "origin");
+    await run(h, 2);
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    expect(row.status).toBe("open");
+    row.fixClaimedAt = new Date().toISOString();
+    const prepared = await prepare(h.deps, claimsOnlyJob, exec(3), SETTINGS);
+    // No fix at this head can close it, and no later run reads more: the claim stops waiting.
+    expect(h.runs.runs.get(prepared.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
+    expect(row.fixClaimCheckedSha).toBe(headSha);
+  });
+
+  it("marks only the claims its build read, not one made while it ran", async () => {
+    const { h } = rechecking();
+    const second = finding({
+      line: 4,
+      title: "Total adds the price before the discount",
+      evidence: "sum += items[i].price;",
+    });
+    await run(h, 1, [finding(), second]);
+    const [first, other] = h.findings.rows;
+    if (first === undefined || other === undefined) throw new Error("no findings");
+    // Marked fixed with nothing pushed since it was raised: settled at this head.
+    first.fixClaimedAt = new Date().toISOString();
+    // The other is marked fixed once the build has read the findings.
+    const read = h.findings.trackedFindings.bind(h.findings);
+    let reads = 0;
+    h.findings.trackedFindings = async (id) => {
+      const records = await read(id);
+      reads += 1;
+      if (reads === 1) other.fixClaimedAt = new Date().toISOString();
+      return records;
+    };
+    const prepared = await prepare(h.deps, claimsOnlyJob, exec(2), SETTINGS);
+    expect(h.runs.runs.get(prepared.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
+    expect(first.fixClaimCheckedSha).toBe(headSha);
+    expect(other.fixClaimCheckedSha).toBeUndefined();
+  });
+
+  it("turns a claims-only run away when the spend cap leaves its recheck out (NIC-1206)", async () => {
+    const { h } = rechecking();
+    await run(h, 1, [finding()]);
+    await fixElsewhere();
+    // The fix's head is reviewed, but one review batch fails: its file stays to review.
+    headSha = await commit({ "src/extra.ts": "export const extra = 1;\n" }, "extra");
+    const second = await prepare(h.deps, JOB, exec(2), SETTINGS);
+    const secondManifest = readManifest(h.objects.get(runKeys(second.runId).prepared) ?? "");
+    for (const batch of second.batches) {
+      if (batch.index !== secondManifest.recheck?.index) continue;
+      h.objects.set(
+        runKeys(second.runId).batchOutput(batch.index),
+        JSON.stringify({
+          version: 1,
+          index: batch.index,
+          verdicts: [{ id: "F1", confirmed: true, reason: "Still short." }],
+          transcriptKeys: [],
+        }),
+      );
+    }
+    await post(h.deps, second.runId);
+    const row = h.findings.rows[0];
+    if (row === undefined) throw new Error("no finding");
+    row.fixClaimedAt = new Date().toISOString();
+    // The PR's runs for the day are used up, and the author can't lift the cap.
+    h.deps.spend = {
+      store: memorySpend({ prDayRuns: 5 }).store,
+      budgets: budgetsSchema.parse({ perPullRequest: { runsPerDay: 5 } }),
+    };
+    const asked: WorkflowJob = { ...JOB, requested: "review", actor: "dev", claimsOnly: true };
+    const prepared = await prepare(h.deps, asked, exec(3), SETTINGS);
+    // No review batches copied back in for the failed file, and nothing posted.
+    expect(prepared).toMatchObject({ superseded: true, batches: [] });
+    expect(h.runs.runs.get(prepared.runId)).toMatchObject({
+      status: "turned_away",
+      turnedAway: "spend_cap",
+    });
+    // Its claim wasn't checked: a later run takes it.
+    expect(row.fixClaimCheckedSha).toBeUndefined();
   });
 
   it("keeps a finding the recheck still finds, or gave no verdict for, open", async () => {

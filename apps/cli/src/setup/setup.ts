@@ -272,7 +272,7 @@ function nextSteps(slug: string | undefined): string {
   return `
 Next steps:
   1. Connect a model provider. Bedrock works with no key; for others run
-     ${CLI} auth <claude|codex|cursor|api-key>
+     ${CLI} auth <claude|codex|grok-build|api-key>
   2. Deploy, which also points the App's webhook at your gateway. Until then the webhook
      aims at a placeholder and GitHub's deliveries are lost, so install after deploying:
      ${CLI} deploy

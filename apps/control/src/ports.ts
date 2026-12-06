@@ -1,3 +1,4 @@
+import type { AuthorCredentialLookup } from "./author-credentials.js";
 import type { Carried } from "./job.js";
 import type { Budgets } from "@lgtmoose/config";
 import type {
@@ -310,6 +311,21 @@ export interface RunStore {
     eventAt?: Date;
   }): Promise<RunRecord>;
   getRun(runId: string): Promise<RunRecord | undefined>;
+  /**
+   * The PR's latest posted run at `headSha` that reviewed code (NIC-1206): a claims-only recheck
+   * there decides with its completeness and its tickets. `complete` as it recorded it (no failed,
+   * capped or unreviewed batch); false when it recorded none. Optional: without it, a claims-only
+   * recheck takes the head's review as incomplete.
+   */
+  headReview?(
+    pullRequestId: string,
+    headSha: string,
+  ): Promise<{ runId: string; complete: boolean } | undefined>;
+  /**
+   * Records that the run's prepare step is about to take the PR's pending replies and explains
+   * (NIC-1288). It takes no more after, so the dispatcher answers a later one beside it.
+   */
+  takingReplies(runId: string): Promise<void>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
   setPlan(
     runId: string,
@@ -428,9 +444,16 @@ export interface RunStore {
   /**
    * Marks a queued or running run turned away (NIC-1221): its gate said no in the prepare step
    * (its trigger, the wait for CI or a spend cap), so it reviews nothing, and `reason` says why.
-   * Everything that counts runs treats it as it does a superseded one.
+   * Everything that counts runs treats it as it does a superseded one. `job`, for a run turned
+   * away for its author's credentials: its job's kind and request, so the run the reconciler
+   * queues once they store one is the same (`turned_away_kind`, `turned_away_requested`,
+   * `turned_away_actor`).
    */
-  turnAwayRun(runId: string, reason: TurnedAwayReason): Promise<void>;
+  turnAwayRun(
+    runId: string,
+    reason: TurnedAwayReason,
+    job?: { kind?: string; requested?: string; actor?: string },
+  ): Promise<void>;
   /**
    * Records whether the run's post is in shadow mode (NIC-1141), which decides whether its
    * findings were posted. The post step calls it holding its claims, before it writes its review;
@@ -443,6 +466,8 @@ export interface RunStore {
    * The run that fulfills the request is not one of them. A failed run is not one of them.
    */
   automaticReviews(repo: string, number: number): Promise<number>;
+  /** Whether automatic reviews of the pull request are paused now (`@lgtmoose pause`). */
+  paused(repo: string, number: number): Promise<boolean>;
   /** Starts that count over and forgets a review someone asked for that hadn't started. */
   resetAutomaticReviews(repo: string, number: number): Promise<void>;
   /**
@@ -456,6 +481,12 @@ export interface RunStore {
   forgetRequestedReview(repo: string, number: number): Promise<void>;
   /** `runId` is the review someone asked for, so it does not count as an automatic one. */
   noteRequestedRun(repo: string, number: number, runId: string): Promise<void>;
+  /**
+   * Whether a run for replies or `explain` that was a duplicate of the execution put its duty on
+   * it (`DispatchedExecution.merged`, NIC-1209): a run its trigger turns away then answers them.
+   * Optional: without it, only the job's own `answersConversation` counts.
+   */
+  carriesConversation?(executionArn: string): Promise<boolean>;
 }
 
 /** Step Functions task tokens, for the prepare step (`waitForTaskToken`). */
@@ -570,7 +601,12 @@ export interface ControlDeps {
    * Spend caps (NIC-1079): the ledger and the deploy config's `budgets`. Left out (tests, the
    * CLI), nothing is capped or recorded.
    */
-  spend?: { store: SpendStore; budgets: Budgets };
+  spend?: { store: SpendStore; budgets: Budgets; firstShared?: number };
+  /**
+   * The position a batch's first shared attempt is recorded at (`firstSharedFor`): the ones
+   * below are the author's personal providers. Left out, 1.
+   */
+  firstShared?: number;
   /**
    * Which head a PR's review waits for CI on (`review.wait_for_checks`, NIC-1078), kept with the
    * dispatcher's records so a check finishing on that head asks for a run again. Left out
@@ -582,6 +618,17 @@ export interface ControlDeps {
    * slug, or the first alias when the slug can't be read, or no handle at all.
    */
   commandAliases?: readonly string[];
+  /**
+   * Which personal providers a PR's author has a credential stored for (the access gate), by
+   * describing their secrets, never reading them. Left out (tests, the CLI): the author counts as
+   * having every one, and the broker finds out, as before the gate.
+   */
+  authorCredentials?: AuthorCredentialLookup;
+  /**
+   * The dashboard's origin, when it's deployed: the credentials notice links its Contributors
+   * page. Left out, or undefined: no link.
+   */
+  dashboardUrl?: () => Promise<string | undefined>;
   /**
    * Shadow mode: nothing is written to GitHub. A recheck's fixes are logged with the reply each
    * would have had (NIC-1125), since shadow findings have no thread to write it in.

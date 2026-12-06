@@ -1,0 +1,378 @@
+import {
+  PERSON_EVENT_BUDGET,
+  effectiveCaps,
+  personalChainForRole,
+  personalProviders,
+  sharedProviders,
+  tierPrices,
+  type ChainConfig,
+} from "@lgtmoose/config";
+import type { Finding, Verdict } from "@lgtmoose/core";
+import {
+  batchInputSchema,
+  runKeys,
+  type BatchInput,
+  type BatchOutcome,
+  type PreparedReview,
+} from "@lgtmoose/pipeline";
+import {
+  VERIFIER_TIER,
+  buildVerifierPrompt,
+  hunkExcerpt,
+  selectRulePacks,
+  settleFindings,
+  verifierRuns,
+  verdictsForRun,
+  verificationNotice,
+} from "@lgtmoose/roles";
+import { readOutcome } from "./outcomes.js";
+import type { ControlDeps } from "./ports.js";
+import {
+  capPersonalBatches,
+  readManifest,
+  type PersonBatch,
+  type PrepareSettings,
+  type RunManifest,
+} from "./prepare.js";
+import { planSpend, type PlannedBatch } from "./spend.js";
+
+/**
+ * The verifier step (NIC-1239). Review batches have finished, so their findings exist. This
+ * plans one deep-tier run per blocking or should-fix finding, and groups nits, reserves what
+ * still fits under the spend caps, and writes those batches. Post applies the verdicts: a
+ * rejection drops the finding, a failure keeps it marked unverified, and a protected finding
+ * is never dropped or lowered.
+ */
+
+/**
+ * What the state machine maps over. `run` is false when there is nothing to dispatch. A batch
+ * names `person` when the run waits on its author's credentials (`RunManifest.authorOnly`): it
+ * runs on their personal chain only, and is skipped, its findings left unverified, when none of
+ * their credentials comes free. Never on the shared providers.
+ */
+export interface VerifyOutput {
+  run: boolean;
+  batches: { index: number; person?: PersonBatch }[];
+}
+
+type Slot = NonNullable<RunManifest["verification"]>["slots"][number];
+
+/** Where one new finding sits, in the order `verifierRuns` numbers them. */
+function slotsOf(
+  outcomes: readonly { index: number; findings?: Finding[] }[],
+  carried: PreparedReview["carried"],
+): { findings: Finding[]; slots: Slot[] } {
+  const findings: Finding[] = [];
+  const slots: Slot[] = [];
+  for (const outcome of outcomes) {
+    for (const [findingIndex, finding] of (outcome.findings ?? []).entries()) {
+      findings.push(finding);
+      slots.push({ id: `F${findings.length}`, findingIndex, batchIndex: outcome.index });
+    }
+  }
+  carried.forEach((entry, carriedIndex) => {
+    entry.findings.forEach((finding, findingIndex) => {
+      findings.push(finding);
+      slots.push({ id: `F${findings.length}`, findingIndex, carriedIndex });
+    });
+  });
+  return { findings, slots };
+}
+
+function findingAt(
+  slot: Slot,
+  outcomes: readonly BatchOutcome[],
+  carried: PreparedReview["carried"],
+): Finding | undefined {
+  if (slot.batchIndex !== undefined) {
+    return outcomes.find((outcome) => outcome.index === slot.batchIndex)?.findings?.[
+      slot.findingIndex
+    ];
+  }
+  if (slot.carriedIndex === undefined) return undefined;
+  return carried[slot.carriedIndex]?.findings[slot.findingIndex];
+}
+
+/**
+ * Applies stored verifier verdicts to the run's new findings. A run with no verdicts (it
+ * failed, timed out, or a cap kept it from starting) keeps its findings, marked unverified.
+ * Returns the batches and carried findings to post, and the summary line.
+ */
+export function applyVerification(
+  outcomes: readonly BatchOutcome[],
+  carried: PreparedReview["carried"],
+  verification: NonNullable<RunManifest["verification"]>,
+  verdictsByRun: ReadonlyMap<number, readonly Verdict[] | undefined>,
+  /**
+   * The verifier runs recorded as having run out of their author's credentials
+   * (`recordWaitedOnAuthor`). Any other run with no verdicts failed, and isn't counted here.
+   */
+  waitedOnAuthor: ReadonlySet<number> = new Set(),
+): { outcomes: BatchOutcome[]; carried: PreparedReview["carried"]; notice: string } | undefined {
+  const findings: Finding[] = [];
+  for (const slot of verification.slots) {
+    const finding = findingAt(slot, outcomes, carried);
+    if (finding === undefined) return undefined;
+    findings.push(finding);
+  }
+  const verdicts: Verdict[] = [];
+  for (const run of verification.runs) {
+    const got = verdictsByRun.get(run.index);
+    if (got !== undefined) verdicts.push(...verdictsForRun(got, run.ids));
+  }
+  const settled = settleFindings(findings, verdicts);
+  const byBatch = new Map<number, Finding[]>();
+  for (const outcome of outcomes) {
+    if (outcome.findings !== undefined) byBatch.set(outcome.index, []);
+  }
+  const nextCarried = carried.map((entry) => ({ ...entry, findings: [] as Finding[] }));
+  settled.findings.forEach((finding, index) => {
+    if (finding === undefined) return;
+    const slot = verification.slots[index];
+    if (slot === undefined) return;
+    if (slot.batchIndex !== undefined) byBatch.get(slot.batchIndex)?.push(finding);
+    else if (slot.carriedIndex !== undefined)
+      nextCarried[slot.carriedIndex]?.findings.push(finding);
+  });
+  const nextOutcomes = outcomes.map((outcome) => {
+    const next = byBatch.get(outcome.index);
+    return next === undefined ? outcome : { ...outcome, findings: next };
+  });
+  const cap =
+    verification.skipped === 0
+      ? ""
+      : ` A spend cap kept ${verification.skipped === 1 ? "1 verifier run" : `${verification.skipped} verifier runs`} from starting.`;
+  // Verifier runs that waited on the author's credentials and got none (never the shared ones).
+  const waited = verification.runs.filter(
+    (run) => verdictsByRun.get(run.index) === undefined && waitedOnAuthor.has(run.index),
+  ).length;
+  const skipped =
+    waited === 0
+      ? ""
+      : ` ${waited === 1 ? "1 verifier run was" : `${waited} verifier runs were`} skipped: the author's own credentials were limited or unavailable.`;
+  return {
+    outcomes: nextOutcomes,
+    carried: nextCarried,
+    notice: `${verificationNotice(settled.stats)}${cap}${skipped}`,
+  };
+}
+
+/** The highest batch index already used, so verifier batches follow the others. */
+function nextIndex(manifest: RunManifest): number {
+  const used = [
+    ...manifest.review.jobs.map((job) => job.index),
+    ...(manifest.judgements ?? []).map((judge) => judge.index),
+    ...(manifest.tickets?.tickets ?? []).flatMap((ticket) =>
+      ticket.index === undefined ? [] : [ticket.index],
+    ),
+    ...(manifest.explanations ?? []).flatMap((explain) =>
+      explain.index === undefined ? [] : [explain.index],
+    ),
+    ...(manifest.recheck === undefined ? [] : [manifest.recheck.index]),
+    ...(manifest.verifyPlan?.index === undefined ? [] : [manifest.verifyPlan.index]),
+  ];
+  return Math.max(-1, ...used) + 1;
+}
+
+/**
+ * The verifier's batches' person: the run's (`authorOnly.person`), but under `whenLimited: "wait"`
+ * (`stayWhenLimited`) on the one credential the verifier waits on, the first of the author's
+ * stored providers (`authorOnly.stored`) in `roles.verifier`'s order, not the reviewer's.
+ */
+export function verifierPerson(
+  authorOnly: Pick<NonNullable<RunManifest["authorOnly"]>, "person" | "stored"> | undefined,
+  chain: ChainConfig | undefined,
+): PersonBatch | undefined {
+  const person = authorOnly?.person;
+  const ids = authorOnly?.stored;
+  if (person?.stayWhenLimited !== true || chain === undefined || ids === undefined) return person;
+  const stored = personalProviders(chain).filter((p) => ids.includes(p.id));
+  const [first] = personalChainForRole(chain, stored, "verifier");
+  return first === undefined ? person : { ...person, providers: [first.id] };
+}
+
+function outputOf(
+  verification: NonNullable<RunManifest["verification"]>,
+  manifest: Pick<RunManifest, "authorOnly">,
+  chain: ChainConfig | undefined,
+): VerifyOutput {
+  const person = verifierPerson(manifest.authorOnly, chain);
+  const batches = verification.runs.map((run) =>
+    person === undefined ? { index: run.index } : { index: run.index, person },
+  );
+  return {
+    run: verification.runs.length > 0,
+    // The review batches spent part of the run's personal event budget; the verifier's batches
+    // get what's left, so the whole run stays within the execution's history. Past it, a batch
+    // tries once (`onePass`) or ends waiting on the author unrun (`exhausted`), never on the
+    // shared providers. The same plan every time, so a retried step returns what it did.
+    batches:
+      person === undefined
+        ? batches
+        : capPersonalBatches(
+            batches,
+            manifest.authorOnly?.personalEventsLeft ?? PERSON_EVENT_BUDGET,
+          ).batches,
+  };
+}
+
+/**
+ * Plans the run's verifier batches and writes them. Repeating it (a retried step) returns the
+ * plan it already wrote and reserves nothing more. No new findings: nothing to run.
+ */
+export async function planVerification(
+  deps: ControlDeps,
+  runId: string,
+  settings: Pick<PrepareSettings, "model" | "batchTimeoutMs" | "chain">,
+): Promise<VerifyOutput> {
+  const keys = runKeys(runId);
+  const text = await deps.store.getText(keys.prepared);
+  if (text === undefined) throw new Error(`Run ${runId} has no prepared review.`);
+  const manifest = readManifest(text);
+  if (manifest.verification !== undefined)
+    return outputOf(manifest.verification, manifest, settings.chain);
+  if (manifest.conversationOnly === true) return { run: false, batches: [] };
+  // The verifier runs on the shared providers, or, for a run that waits on its author, on their
+  // personal chain (`authorOnly.person`). A deployment with only personal providers has no
+  // shared one: without the author's, there's nothing to run it on.
+  if (
+    manifest.authorOnly?.person === undefined &&
+    settings.chain !== undefined &&
+    sharedProviders(settings.chain).length === 0
+  ) {
+    return { run: false, batches: [] };
+  }
+
+  const prepared = manifest.review;
+  const read = await Promise.all(
+    prepared.jobs
+      .filter((job) => job.prompt !== undefined)
+      .map(async (job) => ({
+        index: job.index,
+        outcome: await readOutcome(deps.store, runId, job.index),
+      })),
+  );
+  const { findings, slots } = slotsOf(
+    read.flatMap((entry) =>
+      entry.outcome?.findings === undefined
+        ? []
+        : [{ index: entry.index, findings: entry.outcome.findings }],
+    ),
+    prepared.carried,
+  );
+  if (findings.length === 0) return { run: false, batches: [] };
+
+  const runs = verifierRuns(findings);
+  const first = nextIndex(manifest);
+  const wanted: PlannedBatch[] = runs.map((_targets, index) => ({
+    index: first + index,
+    kind: "verify",
+    tier: "deep",
+  }));
+  const target = prepared.target;
+  const repo = `${target.owner}/${target.repo}`;
+  let keep = new Set(wanted.map((batch) => batch.index));
+  if (deps.spend !== undefined) {
+    const spend = deps.spend;
+    const prices = tierPrices(spend.budgets);
+    const now = new Date();
+    const extended = await spend.store.extend(
+      runId,
+      { repo, prNumber: target.number },
+      now,
+      (snapshot, existing) => {
+        if (existing?.settled === true) return undefined;
+        const have = new Set((existing?.dispatched ?? []).map((batch) => batch.index));
+        const fresh = wanted.filter((batch) => !have.has(batch.index));
+        if (fresh.length === 0) return undefined;
+        const today = now.toISOString().slice(0, 10);
+        const plan = planSpend({
+          caps: effectiveCaps(spend.budgets, prepared.config.budgets),
+          // This run's row is already in the snapshot, so `prDayRuns` counts the review the
+          // verifier belongs to. The runs cap admits runs; it doesn't stop the rest of one
+          // that was already admitted. A row from an earlier UTC day isn't in today's count.
+          snapshot:
+            existing !== undefined && existing.day === today
+              ? { ...snapshot, prDayRuns: Math.max(0, snapshot.prDayRuns - 1) }
+              : snapshot,
+          override: manifest.liftPrCaps === true,
+          wanted: fresh,
+          prices,
+          now,
+        });
+        const kept = fresh.filter((batch) => plan.keep.has(batch.index));
+        if (kept.length === 0) return undefined;
+        return {
+          costUsd: plan.reserveUsd,
+          batches: kept.length,
+          dispatched: kept.map((batch) => ({ index: batch.index, tier: batch.tier })),
+        };
+      },
+    );
+    if (extended.settled) return { run: false, batches: [] };
+    const reserved = new Set(extended.dispatched.map((batch) => batch.index));
+    keep = new Set(wanted.filter((batch) => reserved.has(batch.index)).map((batch) => batch.index));
+  }
+
+  const byPath = new Map(prepared.plan.files.map((planned) => [planned.file.path, planned.file]));
+  const selected = await selectRulePacks(prepared.config.rulepacks);
+  const pr = {
+    title: prepared.pr.title,
+    body: prepared.pr.body,
+    author: prepared.pr.author,
+    baseRef: prepared.pr.baseRef,
+    headRef: prepared.pr.headRef,
+  };
+  const comments = prepared.comments.slice(0, 40).map((comment) => ({
+    author: comment.author,
+    body: comment.body.slice(0, 2000),
+    ...(comment.path === undefined ? {} : { path: comment.path }),
+    ...(comment.line === undefined ? {} : { line: comment.line }),
+  }));
+  const files = prepared.plan.files.map((planned) => ({
+    file: planned.file,
+    depth: planned.depth,
+  }));
+  const verification: NonNullable<RunManifest["verification"]> = { runs: [], slots, skipped: 0 };
+  for (const [offset, targets] of runs.entries()) {
+    const index = first + offset;
+    if (!keep.has(index)) {
+      verification.skipped += 1;
+      continue;
+    }
+    const prompt = buildVerifierPrompt({
+      pr,
+      comments,
+      conventions: [],
+      rulePacks: selected.packs,
+      files,
+      targets: targets.map((target) => {
+        const file = byPath.get(target.finding.path);
+        const excerpt = file === undefined ? undefined : hunkExcerpt(file, target.finding);
+        return excerpt === undefined ? target : { ...target, excerpt };
+      }),
+    });
+    const input: BatchInput = batchInputSchema.parse({
+      version: 1,
+      runId,
+      index,
+      prompt,
+      role: "verifier",
+      tier: VERIFIER_TIER,
+      model: settings.model,
+      timeoutMs: settings.batchTimeoutMs,
+    });
+    await deps.store.putText(keys.batchInput(index), JSON.stringify(input));
+    verification.runs.push({ index, ids: targets.map((target) => target.id) });
+  }
+  const written: RunManifest = { ...manifest, verification };
+  await deps.store.putText(keys.prepared, JSON.stringify(written));
+  deps.log("verifier planned", {
+    runId,
+    findings: findings.length,
+    runs: verification.runs.length,
+    skipped: verification.skipped,
+    ...(written.authorOnly?.person === undefined ? {} : { onTheAuthors: true }),
+  });
+  return outputOf(verification, written, settings.chain);
+}

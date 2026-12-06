@@ -55,7 +55,7 @@
         "LGTMOOSE_CONFIG",
         "CDK_DEFAULT_ACCOUNT",
         "CDK_DEFAULT_REGION",
-        "LGTMOOSE_ALLOW_UNVERIFIED_CURSOR"
+        "LGTMOOSE_ALLOW_UNVERIFIED_GROK_BUILD"
       ],
       "outputs": ["cdk.out/**"]
     }

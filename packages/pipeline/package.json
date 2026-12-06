@@ -25,6 +25,7 @@
     "@lgtmoose/core": "workspace:*",
     "@lgtmoose/git": "workspace:*",
     "@lgtmoose/harness": "workspace:*",
+    "@lgtmoose/learnings": "workspace:*",
     "@lgtmoose/planner": "workspace:*",
     "@lgtmoose/roles": "workspace:*",
     "@lgtmoose/summary": "workspace:*",

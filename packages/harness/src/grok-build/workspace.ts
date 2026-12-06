@@ -8,11 +8,11 @@ import { isUnreadable, joinBytes, walkTree } from "../tree.js";
  * - `.cursor`: hooks (commands the CLI runs itself, outside the tool deny rules, with the key in
  *   their environment), `cli.json`, `mcp.json`, `sandbox.json` and rules, all PR content that a
  *   trusted workspace would load (https://cursor.com/docs/agent/hooks);
- * - `.claude`: Claude Code settings, whose hooks Cursor can load too;
+ * - `.claude`: Claude Code settings, whose hooks Grok Build can load too;
  * - `node_modules`: installed dependencies, not the change, and often most of a working tree's
  *   files when the harness runs outside the sandbox (whose checkout comes from git).
  */
-export const CURSOR_SKIPPED_DIRS: readonly string[] = [
+export const GROK_BUILD_SKIPPED_DIRS: readonly string[] = [
   ".git",
   ".cursor",
   ".claude",
@@ -20,13 +20,13 @@ export const CURSOR_SKIPPED_DIRS: readonly string[] = [
 ];
 
 /**
- * Files left out, at any depth, compared without case: instruction files Cursor applies as
- * always-on rules (Claude Code runs with CLAUDE.md off; Cursor has no switch for it), and the
+ * Files left out, at any depth, compared without case: instruction files Grok Build applies as
+ * always-on rules (Claude Code runs with CLAUDE.md off; Grok Build has no switch for it), and the
  * ignore files that would let PR content hide files, the run's task file included, from the
  * model. Their diff is still in the prompt, as untrusted PR content, which is how the reviewer
  * should see them.
  */
-export const CURSOR_SKIPPED_FILES: readonly string[] = [
+export const GROK_BUILD_SKIPPED_FILES: readonly string[] = [
   "agents.md",
   "claude.md",
   "claude.local.md",
@@ -45,7 +45,7 @@ export interface WorkspaceCopy {
 
 /**
  * Copies the checkout at `source` into `dest` (which must not exist) for the CLI to run in,
- * leaving out `CURSOR_SKIPPED_DIRS`, `CURSOR_SKIPPED_FILES` and every symlink: a link, wherever it
+ * leaving out `GROK_BUILD_SKIPPED_DIRS`, `GROK_BUILD_SKIPPED_FILES` and every symlink: a link, wherever it
  * points, can lead back into a skipped config directory or to the original checkout, and the
  * model gets file contents from the prompt anyway. Unreadable entries are left out and counted.
  * The caller's tree is never changed.
@@ -62,11 +62,11 @@ export async function copyWorkspace(source: string, dest: string): Promise<Works
       // Built from the raw name bytes, so a name that isn't UTF-8 is copied as it is.
       const out = joinBytes(destBytes, rel);
       if (entry.isDirectory()) {
-        if (CURSOR_SKIPPED_DIRS.includes(name)) return "skip";
+        if (GROK_BUILD_SKIPPED_DIRS.includes(name)) return "skip";
         await mkdir(out);
       } else if (entry.isSymbolicLink()) {
         copy.links += 1;
-      } else if (entry.isFile() && !CURSOR_SKIPPED_FILES.includes(name)) {
+      } else if (entry.isFile() && !GROK_BUILD_SKIPPED_FILES.includes(name)) {
         // A copy-on-write clone where the filesystem has them, else a plain copy.
         await copyFile(path, out, constants.COPYFILE_FICLONE).catch((error: unknown) => {
           if (!isUnreadable(error)) throw error;

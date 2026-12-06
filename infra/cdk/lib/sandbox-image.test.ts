@@ -1,14 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { STACK_NAMES, parseDeployConfig, type DeployConfig } from "@lgtmoose/config";
-import { CURSOR_AGENT_SHA256, CURSOR_AGENT_VERSION } from "@lgtmoose/harness";
+import { GROK_BUILD_SHA256, GROK_BUILD_VERSION } from "@lgtmoose/harness";
 import { AssetManifestArtifact } from "aws-cdk-lib/cx-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
-import { ALLOW_UNVERIFIED_CURSOR_ENV, IMAGE_ARCH, sandboxBuildArgs } from "./sandbox-image.js";
+import { ALLOW_UNVERIFIED_GROK_BUILD_ENV, IMAGE_ARCH, sandboxBuildArgs } from "./sandbox-image.js";
 import { appWithoutBundling } from "./test-utils.js";
 
 const CLAUDE = { id: "claude", harness: "claude-code", auth: "oauth-token" } as const;
-const CURSOR = { id: "cursor", harness: "cursor-agent", auth: "api-key" } as const;
+const CURSOR = { id: "cursor", harness: "grok-build", auth: "api-key" } as const;
 
 function config(providers: unknown[]): DeployConfig {
   return parseDeployConfig({ allowedOrgs: ["lgtmoose"], providers });
@@ -21,35 +21,35 @@ afterEach(() => {
 });
 
 describe("sandboxBuildArgs", () => {
-  it("installs no Cursor CLI when no provider uses cursor-agent", () => {
+  it("installs no Grok Build CLI when no provider uses grok-build", () => {
     expect(sandboxBuildArgs(config([CLAUDE]).providers, false)).toEqual({});
   });
 
-  it("refuses a cursor-agent provider while the checksum is missing, saying what to do", () => {
-    expect(CURSOR_AGENT_SHA256[IMAGE_ARCH]).toBe("");
+  it("refuses a grok-build provider while the checksum is missing, saying what to do", () => {
+    expect(GROK_BUILD_SHA256[IMAGE_ARCH]).toBe("");
     expect(() => sandboxBuildArgs(config([CLAUDE, CURSOR]).providers, false)).toThrow(
-      new RegExp(`cursor.*CURSOR_AGENT_SHA256\\.${IMAGE_ARCH}.*${ALLOW_UNVERIFIED_CURSOR_ENV}=1`),
+      new RegExp(`cursor.*GROK_BUILD_SHA256\\.${IMAGE_ARCH}.*${ALLOW_UNVERIFIED_GROK_BUILD_ENV}=1`),
     );
   });
 
   it("installs it unverified only when the deploy allows that", () => {
     expect(sandboxBuildArgs(config([CURSOR]).providers, true)).toEqual({
-      INSTALL_CURSOR_AGENT: "1",
-      CURSOR_AGENT_VERSION,
-      ALLOW_UNVERIFIED_CURSOR: "1",
+      INSTALL_GROK_BUILD: "1",
+      GROK_BUILD_VERSION,
+      ALLOW_UNVERIFIED_GROK_BUILD: "1",
     });
   });
 
   it("passes the image architecture's checksum once it's recorded", async () => {
     vi.doMock("@lgtmoose/harness", () => ({
-      CURSOR_AGENT_VERSION,
-      CURSOR_AGENT_SHA256: { amd64: "a".repeat(64), arm64: "b".repeat(64) },
+      GROK_BUILD_VERSION,
+      GROK_BUILD_SHA256: { amd64: "a".repeat(64), arm64: "b".repeat(64) },
     }));
     const { sandboxBuildArgs: withSha } = await import("./sandbox-image.js");
     expect(withSha(config([CURSOR]).providers, false)).toEqual({
-      INSTALL_CURSOR_AGENT: "1",
-      CURSOR_AGENT_VERSION,
-      CURSOR_AGENT_SHA256: "b".repeat(64),
+      INSTALL_GROK_BUILD: "1",
+      GROK_BUILD_VERSION,
+      GROK_BUILD_SHA256: "b".repeat(64),
     });
   });
 });
@@ -66,35 +66,35 @@ function sandboxImageBuildArgs(app: ReturnType<typeof appWithoutBundling>) {
 }
 
 describe("the Workflow stack's sandbox image", () => {
-  it("builds without Cursor for a deploy with no cursor-agent provider", () => {
+  it("builds without Grok Build for a deploy with no grok-build provider", () => {
     const app = appWithoutBundling();
     buildApp(config([CLAUDE]), app);
-    expect(sandboxImageBuildArgs(app)).not.toHaveProperty("INSTALL_CURSOR_AGENT");
+    expect(sandboxImageBuildArgs(app)).not.toHaveProperty("INSTALL_GROK_BUILD");
   }, 120_000);
 
-  it("fails synth for a cursor-agent provider without the checksum or the opt-out", () => {
+  it("fails synth for a grok-build provider without the checksum or the opt-out", () => {
     expect(() => buildApp(config([CLAUDE, CURSOR]), appWithoutBundling())).toThrow(
-      ALLOW_UNVERIFIED_CURSOR_ENV,
+      ALLOW_UNVERIFIED_GROK_BUILD_ENV,
     );
   }, 120_000);
 
-  it(`installs Cursor unverified with ${ALLOW_UNVERIFIED_CURSOR_ENV}=1`, () => {
-    vi.stubEnv(ALLOW_UNVERIFIED_CURSOR_ENV, "1");
+  it(`installs Grok Build unverified with ${ALLOW_UNVERIFIED_GROK_BUILD_ENV}=1`, () => {
+    vi.stubEnv(ALLOW_UNVERIFIED_GROK_BUILD_ENV, "1");
     const app = appWithoutBundling();
     buildApp(config([CLAUDE, CURSOR]), app);
     expect(sandboxImageBuildArgs(app)).toMatchObject({
-      INSTALL_CURSOR_AGENT: "1",
-      CURSOR_AGENT_VERSION,
-      ALLOW_UNVERIFIED_CURSOR: "1",
+      INSTALL_GROK_BUILD: "1",
+      GROK_BUILD_VERSION,
+      ALLOW_UNVERIFIED_GROK_BUILD: "1",
     });
   }, 120_000);
 });
 
 describe("turbo's synth task", () => {
-  it(`passes ${ALLOW_UNVERIFIED_CURSOR_ENV} through to synth`, async () => {
+  it(`passes ${ALLOW_UNVERIFIED_GROK_BUILD_ENV} through to synth`, async () => {
     const turbo = JSON.parse(
       await readFile(new URL("../../../turbo.json", import.meta.url), "utf8"),
     ) as { tasks: Record<string, { env?: string[] }> };
-    expect(turbo.tasks.synth?.env).toContain(ALLOW_UNVERIFIED_CURSOR_ENV);
+    expect(turbo.tasks.synth?.env).toContain(ALLOW_UNVERIFIED_GROK_BUILD_ENV);
   });
 });

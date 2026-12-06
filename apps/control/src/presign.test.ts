@@ -3,6 +3,7 @@ import {
   batchTranscriptKeys,
   batchUrlsSchema,
   handoffKey,
+  personRefreshKey,
   runKeys,
 } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
@@ -11,6 +12,7 @@ import {
   checkOutcome,
   outcomeEventSchema,
   presignBatch,
+  waitedOnAuthor,
 } from "./presign.js";
 
 const RUN_ID = "0b6f6d8e-3c1a-4c3e-9a51-6f1f0e0c2a11";
@@ -64,6 +66,17 @@ describe("presignBatch", () => {
     await presignBatch(d.deps, { runId: RUN_ID, index: 1, credentialRefresh: true }, 900);
     const urls = batchUrlsSchema.parse(JSON.parse(d.objects.get(keys.batchUrls(1)) ?? ""));
     expect(urls.credential).toContain(`${keys.batchCredential(1)}?method=PUT`);
+  });
+
+  it("keys a person's refresh by their provider, apart from a shared provider's", async () => {
+    const d = deps();
+    const keys = runKeys(RUN_ID);
+    const event = { runId: RUN_ID, index: 1, credentialRefresh: true, handoff: true };
+    await expect(presignBatch(d.deps, event, 900)).rejects.toThrow("provider ID");
+    await presignBatch(d.deps, { ...event, providerId: "codex" }, 900);
+    const urls = batchUrlsSchema.parse(JSON.parse(d.objects.get(keys.batchUrls(1)) ?? ""));
+    expect(urls.credential).toContain(`${personRefreshKey(RUN_ID, 1, "codex")}?method=PUT`);
+    expect(d.signed.map((s) => s.key)).not.toContain(keys.batchCredential(1));
   });
 
   it("refuses anything but a run ID and a batch index", async () => {
@@ -199,17 +212,58 @@ describe("presignBatch for a PR author's own token (NIC-1230)", () => {
   it("adds a short-lived GET and DELETE for the batch's sealed handoff, and nothing else", async () => {
     const d = deps();
     const keys = runKeys(RUN_ID);
-    await presignBatch(d.deps, { runId: RUN_ID, index: 3, handoff: true }, 2700);
+    await presignBatch(
+      d.deps,
+      { runId: RUN_ID, index: 3, handoff: true, providerId: "claude-personal" },
+      2700,
+    );
     const urls = batchUrlsSchema.parse(JSON.parse(d.objects.get(keys.batchUrls(3)) ?? ""));
-    expect(urls.handoff?.get).toContain(`${handoffKey(RUN_ID, 3)}?method=GET`);
-    expect(urls.handoff?.delete).toContain(`${handoffKey(RUN_ID, 3)}?method=DELETE`);
-    const handoffs = d.signed.filter((s) => s.key === handoffKey(RUN_ID, 3));
+    expect(urls.handoff?.get).toContain(`${handoffKey(RUN_ID, 3, "claude-personal")}?method=GET`);
+    expect(urls.handoff?.delete).toContain(
+      `${handoffKey(RUN_ID, 3, "claude-personal")}?method=DELETE`,
+    );
+    const handoffs = d.signed.filter((s) => s.key === handoffKey(RUN_ID, 3, "claude-personal"));
     expect(handoffs.map((s) => s.method).sort()).toEqual(["DELETE", "GET"]);
     for (const signed of handoffs) expect(signed.expires).toBe(HANDOFF_URL_TTL_SECONDS);
     // No PUT: only the broker writes a handoff.
-    expect(d.signed.some((s) => s.method === "PUT" && s.key === handoffKey(RUN_ID, 3))).toBe(false);
+    expect(
+      d.signed.some(
+        (s) => s.method === "PUT" && s.key === handoffKey(RUN_ID, 3, "claude-personal"),
+      ),
+    ).toBe(false);
+    // A handoff that names no provider (an execution from before per-provider keys) is refused.
+    await expect(
+      presignBatch(d.deps, { runId: RUN_ID, index: 5, handoff: true }, 2700),
+    ).rejects.toThrow("a handoff needs its provider ID");
+    expect(d.objects.has(keys.batchUrls(5))).toBe(false);
     // A provider's batch gets none.
     await presignBatch(d.deps, { runId: RUN_ID, index: 4 }, 2700);
     expect(JSON.parse(d.objects.get(keys.batchUrls(4)) ?? "").handoff).toBeUndefined();
+  });
+});
+
+describe("waitedOnAuthor", () => {
+  it("records only this run's batch as waiting on its author, and takes nothing else", async () => {
+    const objects = new Map<string, string>();
+    const deps = {
+      putText: async (key: string, body: string) => void objects.set(key, body),
+      log: () => undefined,
+      now: () => new Date("2026-12-01T00:00:00Z"),
+    };
+    await expect(
+      waitedOnAuthor(deps, { action: "waited-on-author", runId: RUN_ID, index: 4 }),
+    ).resolves.toEqual({ recorded: true });
+    expect([...objects.keys()]).toEqual([runKeys(RUN_ID).batchWaitedOnAuthor(4)]);
+    expect(JSON.parse(objects.get(runKeys(RUN_ID).batchWaitedOnAuthor(4)) ?? "")).toEqual({
+      waitedOnAuthor: true,
+      at: "2026-12-01T00:00:00.000Z",
+    });
+    await expect(
+      waitedOnAuthor(deps, {
+        action: "waited-on-author",
+        runId: "../other",
+        index: 4,
+      }),
+    ).rejects.toThrow();
   });
 });

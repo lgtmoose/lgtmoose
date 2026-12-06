@@ -1,4 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
+import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
@@ -231,6 +232,34 @@ describe("the contributor store (NIC-1231)", () => {
   });
 });
 
+describe("the providers a person's credentials were used on", () => {
+  it("lists each once, the old `person` rows as the personal Claude one, never another person's", async () => {
+    const [run] = await pull("acme/api", "lou", 951, [{ status: "succeeded", at: at(3) }]);
+    if (run === undefined) throw new Error("no run");
+    const row = (providerId: string, personId: number | null) => ({
+      runId: run,
+      providerId,
+      role: "reviewer",
+      personId,
+      createdAt: at(2),
+      details: { outcome: "fell_back", batchIndex: 0 },
+    });
+    await db
+      .insert(providerUsage)
+      .values([
+        row("old-codex", 951),
+        row("old-codex", 951),
+        row("person", 951),
+        row("grok", 202),
+        row("bedrock", null),
+      ]);
+    expect(await store.personProviders!(951)).toEqual(
+      [LEGACY_PERSONAL_PROVIDER_ID, "old-codex"].sort(),
+    );
+    expect(await store.personProviders!(1234)).toEqual([]);
+  });
+});
+
 describe("busy batches (NIC-1231)", () => {
   it("never counts a batch whose token stayed busy as a use", async () => {
     const use = await store.personUse([606, 707, 808], NOW);
@@ -273,6 +302,41 @@ describe("failed attempts (NIC-1231)", () => {
     expect(lastUseOutcome(use.get(909) as PersonUse)).toBe("failed");
     expect(use.get(910)).toMatchObject({ reason: "auth" });
     expect(lastUseOutcome(use.get(910) as PersonUse)).toBe("refused");
+  });
+});
+
+describe("personal providers (NIC-1230)", () => {
+  it("reads each provider's own use and cooldown; the personal Claude one's include `person` rows", async () => {
+    const [run] = await pull("multi/app", "kit", 911, [{ status: "succeeded", at: at(3) }]);
+    if (run === undefined) throw new Error("no run");
+    const attempt = (providerId: string, details: Record<string, unknown>) => ({
+      runId: run,
+      providerId,
+      role: "reviewer",
+      personId: 911,
+      createdAt: at(2),
+      limitHit: false,
+      details: { batchIndex: 0, ...details },
+    });
+    await db.insert(providerUsage).values([
+      attempt("codex", {
+        outcome: "fell_back",
+        reason: "plan_limit",
+        personFallback: "plan_limit",
+      }),
+      attempt("person", { outcome: "reviewed" }),
+    ]);
+    await db.insert(providerCooldowns).values({
+      providerId: "person:911:codex",
+      until: at(-1),
+      reason: "plan_limit",
+    });
+    const codex = await store.personUse([911], NOW, undefined, "codex");
+    expect(codex.get(911)).toMatchObject({ reason: "plan_limit", coolingDownReason: "plan_limit" });
+    const legacy = await store.personUse([911], NOW);
+    expect(legacy.get(911)).toMatchObject({ coolingDownUntil: undefined });
+    expect(legacy.get(911)?.reason).toBeUndefined();
+    expect((await store.personUse([911], NOW, undefined, "grok")).has(911)).toBe(false);
   });
 });
 

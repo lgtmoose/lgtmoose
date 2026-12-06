@@ -36,6 +36,92 @@ describe("reviewGate", () => {
     }
   });
 
+  it("runs a review re-queued once the author stored a credential: its run passed the gate", () => {
+    const requeued = { ...push, credentialsAdded: true as const };
+    for (const review of [
+      { trigger: "auto", on_push: "manual" },
+      { trigger: "label", label_once: true },
+      { trigger: "command" },
+      { auto_pause_after: 1 },
+    ]) {
+      expect(reviewGate(settings(review), requeued, none, true, 5)).toEqual({ review: true });
+      // The push it stands in for would have waited.
+      expect(reviewGate(settings(review), push, none, true, 5)).toMatchObject({ review: false });
+    }
+  });
+
+  it("turns away a re-queued label review whose label came off, unless label_once took it", () => {
+    const label = settings({ trigger: "label" });
+    for (const job of [labelled(), push]) {
+      const requeued = { ...job, credentialsAdded: true as const };
+      expect(reviewGate(label, requeued, none, true)).toEqual({
+        review: false,
+        reason: "the label is gone",
+        waiting: true,
+      });
+      expect(reviewGate(label, requeued, withLabel, true)).toEqual({ review: true });
+      expect(
+        reviewGate(settings({ trigger: "label", label_once: true }), requeued, none, true),
+      ).toEqual({ review: true });
+    }
+  });
+
+  it("always turns away a credentials wait whose label came off while the trigger is that label, even with it back", () => {
+    const gone = { kind: "pr_labeled" as const, actor: "dev", labelGone: true as const };
+    const waits = { review: false, reason: "the label is gone", waiting: true };
+    for (const review of [{ trigger: "label" }, { trigger: "label", trusted_bots: [] }]) {
+      expect(reviewGate(settings(review), gone, withLabel, true)).toEqual(waits);
+      expect(reviewGate(settings(review), gone, none, true)).toEqual(waits);
+    }
+    // Re-added by a bot that isn't trusted, past the pause: still only waiting.
+    const bot = { ...gone, actor: "some-bot", botActor: true as const };
+    expect(
+      reviewGate(settings({ trigger: "label", auto_pause_after: 1 }), bot, withLabel, true, 5),
+    ).toEqual(waits);
+  });
+
+  it("gates a credentials wait whose label came off as a push once the trigger changed, never past a pause", () => {
+    const gone = { kind: "pr_labeled" as const, actor: "dev", labelGone: true as const };
+    // auto: reviewed, as a push would be.
+    expect(reviewGate(settings({ trigger: "auto" }), gone, none, true)).toEqual({ review: true });
+    // label_once with the label on: reviewed, and the label comes off.
+    expect(
+      reviewGate(settings({ trigger: "label", label_once: true }), gone, withLabel, true),
+    ).toMatchObject({ review: true, removeLabel: "lgtmoose:review" });
+    // ...and without it, waiting for it.
+    expect(
+      reviewGate(settings({ trigger: "label", label_once: true }), gone, none, true),
+    ).toMatchObject({ review: false, waiting: true });
+    // command: waits for one.
+    expect(reviewGate(settings({ trigger: "command" }), gone, none, true)).toMatchObject({
+      review: false,
+      waiting: true,
+    });
+    // Never as a review that passed its gate: on_push, auto_pause_after and a pause hold.
+    expect(
+      reviewGate(settings({ trigger: "auto", on_push: "manual" }), gone, none, true),
+    ).toMatchObject({ review: false });
+    expect(reviewGate(settings({ auto_pause_after: 1 }), gone, none, true, 5)).toMatchObject({
+      review: false,
+    });
+    expect(
+      reviewGate(settings({ trigger: "auto" }), { ...gone, pausedPr: true as const }, none, true),
+    ).toEqual({
+      review: false,
+      reason: "automatic reviews are paused",
+      waiting: true,
+      paused: true,
+    });
+    // A review command it carried runs, as it would on a paused PR, whatever the trigger.
+    for (const requested of ["review", "full_review"] as const) {
+      for (const review of [{ trigger: "label" }, { trigger: "auto" }, { trigger: "command" }]) {
+        expect(
+          reviewGate(settings(review), { ...gone, pausedPr: true as const, requested }, none, true),
+        ).toEqual({ review: true });
+      }
+    }
+  });
+
   it("gates a run for replies or explain as a push: the judge didn't ask for a code review", () => {
     for (const requested of ["replies", "explain"] as const) {
       const asked = { kind: "pr_updated" as const, actor: "dev", requested };
@@ -167,6 +253,35 @@ describe("waitingCheckRun", () => {
     expect(waitingCheckRun(settings(), gate("off"), "moose", true)).toBeUndefined();
   });
 
+  it("says the PR is paused, and how to resume it, when it waits on a pause", () => {
+    const check = waitingCheckRun(settings({ trigger: "auto" }), gate(), "moose", true, 0, true);
+    expect(check).toMatchObject({
+      conclusion: "action_required",
+      title: "Automatic reviews are paused",
+    });
+    // `resume` reviews nothing: it only clears the pause, for the next push.
+    expect(check?.summary).toBe(
+      "Automatic reviews are paused on this pull request. Comment `@moose review` to review it now. `@moose resume` restarts automatic reviews from the next push.",
+    );
+    expect(waitingCheckRun(settings(), gate("optional"), undefined, true, 0, true)?.summary).toBe(
+      "Automatic reviews are paused on this pull request. Comment the App's `review` command to review it now. The App's `resume` command restarts automatic reviews from the next push.",
+    );
+    expect(waitingCheckRun(settings(), gate("off"), "moose", true, 0, true)).toBeUndefined();
+    // Where a push doesn't review after a reset, no promise about the next push.
+    for (const review of [
+      { trigger: "command" },
+      { trigger: "auto", on_push: "manual" },
+      { trigger: "label", on_push: "manual" },
+    ]) {
+      const summary = waitingCheckRun(settings(review), gate(), "moose", true, 0, true)?.summary;
+      expect(summary).toContain("`@moose resume` restarts automatic reviews.");
+      expect(summary).not.toContain("next push");
+    }
+    expect(
+      waitingCheckRun(settings({ trigger: "label" }), gate(), "moose", true, 0, true)?.summary,
+    ).toContain("`@moose resume` restarts automatic reviews from the next push.");
+  });
+
   it("names no guessed handle when the App's isn't known (NIC-1119)", () => {
     const check = waitingCheckRun(
       settings({ trigger: "command", auto_pause_after: 1 }),
@@ -176,7 +291,9 @@ describe("waitingCheckRun", () => {
       1,
     );
     expect(check?.summary).toContain("Comment the App's `review` command.");
-    expect(check?.summary).toContain("or `resume`, to continue");
+    expect(check?.summary).toContain(
+      "Comment the App's `review` command to review it now. The App's `resume` command restarts automatic reviews.",
+    );
     expect(check?.summary).not.toContain("@lgtmoose");
   });
 
@@ -206,8 +323,11 @@ describe("waitingCheckRun", () => {
       2,
     )?.summary;
     expect(summary).toContain("paused after 2");
-    expect(summary).toContain("`@moose review`");
-    expect(summary).toContain("`resume`");
+    // `resume` reviews nothing: it only clears the pause, for the next push.
+    expect(summary).toContain(
+      "Comment `@moose review` to review it now. `@moose resume` restarts automatic reviews from the next push.",
+    );
+    expect(summary).not.toContain("to continue");
   });
 
   it("says when commits since the last review wait", () => {

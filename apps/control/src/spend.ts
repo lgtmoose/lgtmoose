@@ -43,6 +43,34 @@ export interface SpendSnapshot {
 /** The spend ledger, in the database. */
 export interface SpendStore {
   snapshot(target: { repo: string; prNumber: number }, now: Date): Promise<SpendSnapshot>;
+  /**
+   * Adds a later reservation onto the run's row, under the same lock (`extend` in
+   * @lgtmoose/db). The verifier is planned after the review, so its cost is reserved then.
+   */
+  extend(
+    runId: string,
+    target: { repo: string; prNumber: number },
+    now: Date,
+    decide: (
+      snapshot: SpendSnapshot,
+      existing:
+        | {
+            costUsd: number;
+            batches: number;
+            dispatched: DispatchedBatch[];
+            settled: boolean;
+            /** UTC day the row was reserved, `YYYY-MM-DD`. */
+            day: string;
+          }
+        | undefined,
+    ) => { costUsd: number; batches: number; dispatched?: readonly DispatchedBatch[] } | undefined,
+  ): Promise<{
+    /** The run was already settled, so nothing was added. */
+    settled: boolean;
+    /** The row's batches after this call. Empty when there is no row. */
+    dispatched: readonly DispatchedBatch[];
+    added?: { costUsd: number; batches: number; dispatched?: readonly DispatchedBatch[] };
+  }>;
   /** Reads the snapshot and records `decide`'s reservation, under one lock. */
   reserve<
     T extends
@@ -96,7 +124,7 @@ export function readBudgets(env: Readonly<Record<string, string | undefined>>): 
 /** One batch the run would dispatch, in the order it's kept. */
 export interface PlannedBatch {
   index: number;
-  kind: "review" | "judge" | "ticket" | "explain" | "bootstrap" | "recheck";
+  kind: "review" | "judge" | "ticket" | "explain" | "bootstrap" | "recheck" | "verify" | "plan";
   tier: Tier;
 }
 
@@ -129,7 +157,7 @@ export function batchEstimate(
   const fallback = estimateCost(undefined, prices[batch.tier]);
   // The average is over every kind of batch, mostly reviewer ones; the small fast-tier ones
   // (judge, explain, ticket) cost less, so they're never estimated above their own default.
-  if (averageBatchUsd === undefined) return fallback;
+  if (averageBatchUsd === undefined || batch.kind === "verify") return fallback;
   return batch.kind === "review" ? averageBatchUsd : Math.min(averageBatchUsd, fallback);
 }
 
@@ -200,8 +228,9 @@ export function planSpend(input: {
     const estimate = batchEstimate(batch, prices, snapshot.averageBatchUsd);
     const fits = binding === undefined || reserveUsd + estimate <= binding.left;
     // The recheck relies on the review having read every file it was to (NIC-1120): with a
-    // review batch cut, it's dropped too, and nothing is reserved for it.
-    const orphaned = batch.kind === "recheck" && stopped.has("review");
+    // review batch cut, it's dropped too, and nothing is reserved for it. So is the verification
+    // plan (NIC-1242): a capped run never pays for advice.
+    const orphaned = (batch.kind === "recheck" || batch.kind === "plan") && stopped.has("review");
     if (!fits || orphaned || stopped.has(batch.kind)) {
       stopped.add(batch.kind);
       dropped.push(batch);
@@ -474,6 +503,66 @@ export async function reserveSpend(
 /** How many stale reservations one reconcile settles. */
 export const SETTLE_BATCH = 50;
 
+/** The run's prepared manifest as stored, unchecked; none when it's missing or unreadable. */
+async function recordedManifest(
+  artifacts: Pick<ArtifactStore, "getText">,
+  runId: string,
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    const text = await artifacts.getText(runKeys(runId).prepared);
+    if (text === undefined) return undefined;
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function firstSharedOf(manifest: Record<string, unknown> | undefined): number | undefined {
+  const value = manifest?.firstShared;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : undefined;
+}
+
+/**
+ * Where a run's batches recorded their first shared attempt, from its manifest (`firstShared`):
+ * undefined for a manifest from before, or one that can't be read, and the config's is used.
+ */
+export async function recordedFirstShared(
+  artifacts: Pick<ArtifactStore, "getText">,
+  runId: string,
+): Promise<number | undefined> {
+  return firstSharedOf(await recordedManifest(artifacts, runId));
+}
+
+/**
+ * The batches of a run the access gate keeps off the shared providers (`RunManifest.authorOnly`):
+ * its review batches, and its verifier's when they run on the author's credentials
+ * (`authorOnly.person`). Nothing shared runs after their last personal attempt, so one that
+ * fell back there was still the author's plan's (`paidByPerson`). Read from the manifest as
+ * stored, so anything malformed counts as none.
+ */
+export function authorOnlyBatches(manifest: unknown): Set<number> {
+  const indices = new Set<number>();
+  if (typeof manifest !== "object" || manifest === null) return indices;
+  const { authorOnly, verification } = manifest as {
+    authorOnly?: { batches?: unknown; person?: unknown };
+    verification?: { runs?: unknown };
+  };
+  if (typeof authorOnly !== "object" || authorOnly === null) return indices;
+  const add = (index: unknown) => {
+    if (typeof index === "number" && Number.isSafeInteger(index)) indices.add(index);
+  };
+  if (Array.isArray(authorOnly.batches)) authorOnly.batches.forEach(add);
+  if (authorOnly.person !== undefined && Array.isArray(verification?.runs)) {
+    for (const run of verification.runs as unknown[]) {
+      if (typeof run === "object" && run !== null) add((run as { index?: unknown }).index);
+    }
+  }
+  return indices;
+}
+
 /**
  * Settles reservations the post step never did (NIC-1079): runs a newer push stopped, and runs
  * that failed after their batches ran. Each is priced from its batches' outputs as post would,
@@ -482,7 +571,12 @@ export const SETTLE_BATCH = 50;
  * is logged, never thrown, and the rest wait for the next run. Returns how many it settled.
  */
 export async function settleStaleSpend(
-  spend: { store: Pick<SpendStore, "unsettled" | "settle">; budgets: Budgets },
+  spend: {
+    store: Pick<SpendStore, "unsettled" | "settle">;
+    budgets: Budgets;
+    /** Where a batch's shared attempts start (`firstSharedFor`); left out, 1. */
+    firstShared?: number;
+  },
   artifacts: Pick<ArtifactStore, "getText">,
   now: Date,
   log: (message: string, fields?: Record<string, unknown>) => void,
@@ -496,13 +590,17 @@ export async function settleStaleSpend(
         const perBatch = run.batches > 0 ? run.costUsd / run.batches : 0;
         // Batches a PR author's own plan paid for (NIC-1230) aren't the deployment's spend.
         const ours: DispatchedBatch[] = [];
+        const manifest = await recordedManifest(artifacts, run.runId);
+        const firstShared = firstSharedOf(manifest) ?? spend.firstShared;
+        const authorOnly = authorOnlyBatches(manifest);
         for (const batch of run.dispatched) {
           const attempts = await readAttempts(
             (key) => artifacts.getText(key),
             run.runId,
             batch.index,
+            firstShared,
           );
-          if (!paidByPerson(attempts)) ours.push(batch);
+          if (!paidByPerson(attempts, authorOnly.has(batch.index))) ours.push(batch);
         }
         const personal = run.dispatched.length - ours.length;
         let costUsd: number;

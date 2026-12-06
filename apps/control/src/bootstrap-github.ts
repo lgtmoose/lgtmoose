@@ -1,6 +1,6 @@
 import { GitHubError, type GitHubClient } from "@lgtmoose/poster";
 import { z } from "zod";
-import type { BootstrapGitHub, HistoryComment } from "./bootstrap.js";
+import { safeRepoPath, type BootstrapGitHub, type HistoryComment } from "./bootstrap.js";
 import { collaboratorPermission } from "./github-access.js";
 
 /** GitHub's REST API as a bootstrap reads it (NIC-1080), with an installation token. */
@@ -24,6 +24,8 @@ const reviewCommentSchema = z.object({
   body: z.string().nullable().optional(),
   html_url: z.string(),
   path: z.string().optional(),
+  /** The thread's first comment, on a reply (NIC-1236). */
+  in_reply_to_id: z.number().int().positive().optional(),
 });
 const reviewSchema = z.object({
   id: z.number().int().positive(),
@@ -31,6 +33,9 @@ const reviewSchema = z.object({
   body: z.string().nullable().optional(),
   html_url: z.string(),
 });
+const directorySchema = z.array(z.object({ type: z.string(), path: z.string() }));
+/** A directory's entries kept, at most: the caller filters them by its glob, then caps them. */
+const MAX_DIRECTORY_FILES = 1000;
 const contentSchema = z.object({
   type: z.string(),
   encoding: z.string().optional(),
@@ -84,6 +89,8 @@ export function githubBootstrap(
         .parse(await client.list(`${path}/pulls/${pr}/comments`));
       const reviews = z.array(reviewSchema).parse(await client.list(`${path}/pulls/${pr}/reviews`));
       const comments: HistoryComment[] = [];
+      // Oldest first, so a thread's replies follow the comment they answer.
+      inline.sort((a, b) => a.id - b.id);
       for (const comment of inline) {
         if (comment.body === undefined || comment.body === null || comment.body.trim() === "")
           continue;
@@ -95,6 +102,7 @@ export function githubBootstrap(
           body: comment.body,
           url: comment.html_url,
           ...(comment.path === undefined ? {} : { path: comment.path }),
+          ...(comment.in_reply_to_id === undefined ? {} : { inReplyTo: comment.in_reply_to_id }),
         });
       }
       for (const review of reviews) {
@@ -107,6 +115,7 @@ export function githubBootstrap(
           authorIsBot: isBot(review.user),
           body: review.body,
           url: review.html_url,
+          review: true,
         });
       }
       return comments;
@@ -115,7 +124,27 @@ export function githubBootstrap(
       const target = split(repo);
       return collaboratorPermission(client, { owner: target.owner, repo: target.repo }, login, log);
     },
+    async files(repo, directory) {
+      // Never a path that could leave the repository's contents: no `..`, `/…`, `%` or `\`.
+      if (directory !== "" && !safeRepoPath(directory)) return [];
+      const { path } = split(repo);
+      const encoded = directory.split("/").map(encodeURIComponent).join("/");
+      try {
+        const reply = directorySchema.safeParse(
+          await client.request("GET", `${path}/contents/${encoded}`),
+        );
+        if (!reply.success) return [];
+        return reply.data
+          .filter((entry) => entry.type === "file")
+          .map((entry) => entry.path)
+          .slice(0, MAX_DIRECTORY_FILES);
+      } catch (error) {
+        if (error instanceof GitHubError && error.status === 404) return [];
+        throw error;
+      }
+    },
     async file(repo, file) {
+      if (!safeRepoPath(file)) return undefined;
       const { path } = split(repo);
       const encoded = file.split("/").map(encodeURIComponent).join("/");
       try {

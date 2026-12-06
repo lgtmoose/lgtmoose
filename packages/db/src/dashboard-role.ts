@@ -17,6 +17,8 @@ import pg from "pg";
  *   `created_at` on `learning_events`, not who did what;
  * - the feedback report, through the `dashboard_feedback_report` view of that one artifact, not
  *   the `artifacts` table, which holds transcripts and run data;
+ * - each head's verification plan (NIC-1284), through the `dashboard_verify_plans` view of those
+ *   artifacts only, for `lgtmoose plan`;
  * - answering a finding (NIC-1140): EXECUTE on `lgtmoose_claim_fix` and
  *   `lgtmoose_decline_finding`, SECURITY DEFINER functions that allow only those transitions on
  *   LGTMoose's own open or outdated findings. No write on `findings` or `finding_events`.
@@ -28,6 +30,8 @@ import pg from "pg";
 export const DASHBOARD_ROLE = "lgtmoose_dashboard";
 /** The one artifact the dashboard reads: the feedback report (`FEEDBACK_REPORT_KEY`). */
 export const DASHBOARD_REPORT_VIEW = "dashboard_feedback_report";
+/** The heads' verification plans (`VERIFY_PLAN_KEY_PATTERN`), the other artifacts it reads. */
+export const DASHBOARD_VERIFY_PLAN_VIEW = "dashboard_verify_plans";
 
 const READS = [
   "pull_requests",
@@ -63,6 +67,10 @@ export async function ensureDashboardRole(
     `create or replace view ${DASHBOARD_REPORT_VIEW} as
        select body, updated_at from artifacts where key = ${pg.escapeLiteral(options.reportKey)}`,
   );
+  await client.query(
+    `create or replace view ${DASHBOARD_VERIFY_PLAN_VIEW} as
+       select key, body from artifacts where key like 'runs/heads/%/verify-plan.json'`,
+  );
   await client.query(`revoke all on all tables in schema public from ${name}`);
   await client.query(`revoke all on all sequences in schema public from ${name}`);
   await client.query(`grant usage on schema public to ${name}`);
@@ -83,6 +91,7 @@ export async function ensureDashboardRole(
     `grant select (finding_id, type, human, created_at) on table finding_events to ${name}`,
   );
   await client.query(`grant select on table ${DASHBOARD_REPORT_VIEW} to ${name}`);
+  await client.query(`grant select on table ${DASHBOARD_VERIFY_PLAN_VIEW} to ${name}`);
   // Answering a finding (NIC-1140): only through these two functions (migrations 0026 and 0028), which
   // allow one transition each on LGTMoose's own open or outdated findings and write its event.
   // No write on `findings` or `finding_events` itself. Whether a person may answer is decided

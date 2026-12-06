@@ -43,6 +43,7 @@ import {
   listContributors,
   type ContributorsDeps,
 } from "./dashboard-contributors.js";
+import { listWaiting, type WaitingStore } from "./dashboard-waiting.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
 
@@ -73,6 +74,12 @@ export interface DashboardDeps {
   learnings: LearningStore;
   /** The feedback report (`FEEDBACK_REPORT_KEY`) as stored, or undefined when there's none yet. */
   feedbackReport(): Promise<unknown>;
+  /**
+   * The text stored at a head's verification plan key (`headKeys().verifyPlan`, NIC-1284), or
+   * undefined when there's none. It may read those keys and nothing else. Left out, `lgtmoose
+   * plan` is refused.
+   */
+  verifyPlan?(key: string): Promise<string | undefined>;
   github: DashboardGitHub;
   /** The App's OAuth client; undefined until setup or deploy has stored it. */
   oauthClient(): Promise<{ clientId: string; clientSecret: string } | undefined>;
@@ -94,12 +101,22 @@ export interface DashboardDeps {
     store: BootstrapStore;
     /** Merged PRs a request reads unless it says otherwise. */
     maxPrs: number;
+    /**
+     * Why none can start here (`bootstrapRefusal`: only personal providers, so nothing to run its
+     * batches on). The page says so, and a request is refused with it.
+     */
+    refusal?: string;
   };
   /**
    * The Contributors page and people's own Claude tokens (NIC-1231). Left out, the page lists no
    * one and the token form isn't offered.
    */
   contributors?: ContributorsDeps;
+  /**
+   * PRs turned away for their author's credentials (the access gate), for owners' "Waiting on
+   * credentials" list. Left out, the list is empty.
+   */
+  waiting?: WaitingStore;
   now(): Date;
   log(message: string, fields?: Record<string, unknown>): void;
 }
@@ -424,6 +441,12 @@ async function changeLearning(
   });
 }
 
+/**
+ * `POST /api/me/credentials/<provider id>[/remove]`: the person's own credential for one personal
+ * provider (NIC-1230). A store is only for one of the deployment's personal providers; a removal
+ * also for one the config no longer has, when the person has something stored under it.
+ */
+const CREDENTIAL_ACTION = /^\/api\/me\/credentials\/([a-z0-9][a-z0-9-]{0,62})(\/remove)?$/;
 const BOOTSTRAP_ACTION = /^\/api\/bootstraps\/([0-9a-f-]{36})\/(approve|reject)$/;
 /** Bootstraps listed, newest first, and their items read for pending learnings. */
 const BOOTSTRAPS_LIMIT = 20;
@@ -481,6 +504,7 @@ async function listBootstraps(
     items: pending,
     writeRepos: session.writeRepos,
     defaults: { maxPrs: bootstraps.maxPrs },
+    ...(bootstraps.refusal === undefined ? {} : { refusal: bootstraps.refusal }),
   });
 }
 
@@ -500,6 +524,7 @@ async function requestBootstrap(
   if (!session.writeRepos.includes(repo)) {
     return json(403, { error: `needs write access on ${repo}` });
   }
+  if (bootstraps.refusal !== undefined) return json(409, { error: bootstraps.refusal });
   const prs = query.prs === undefined ? bootstraps.maxPrs : Number(query.prs);
   if (!Number.isSafeInteger(prs) || prs < 1 || prs > BOOTSTRAP_DEFAULTS.maxPrsLimit) {
     return json(400, {
@@ -627,6 +652,17 @@ export async function handleDashboardRequest(
   if (bulk?.[1] !== undefined && (bulk[2] === "approve" || bulk[2] === "reject")) {
     return changeBootstrap(deps, session, bulk[1], bulk[2]);
   }
+  const credential = request.method === "POST" ? CREDENTIAL_ACTION.exec(request.path) : null;
+  if (credential?.[1] !== undefined) {
+    // Stored under the session's user ID, never one the request names, as below.
+    return changeOwnToken(
+      deps,
+      session,
+      credential[2] === undefined ? "store" : "remove",
+      request.body,
+      { ...request, providerId: credential[1] },
+    );
+  }
   switch (route) {
     case "GET /api/bootstraps":
       return listBootstraps(deps, session);
@@ -634,6 +670,8 @@ export async function handleDashboardRequest(
       return requestBootstrap(deps, session, request.query);
     case "GET /api/contributors":
       return listContributors(deps, session, request);
+    case "GET /api/contributors/waiting":
+      return listWaiting(deps, session);
     // The person's own Claude token (NIC-1231): stored under the session's user ID, never one
     // the request names. A POST from the dashboard's own origin, checked above.
     case "POST /api/me/claude-token":

@@ -160,6 +160,14 @@ export function tokenRefusal(status: number, error: string | undefined): string 
     case "bad-body":
       // Too long (the API takes 4 KiB at most), or not something the form sent.
       return "That doesn't look like a token. Paste only the token line from claude setup-token: it starts with sk-ant-oat.";
+    case "not-a-credential":
+      return "That isn't the kind of credential you picked. Check it and paste it again.";
+    case "bad-auth":
+      return "This provider doesn't take that kind of credential.";
+    case "use-the-cli":
+      return "Store this kind of credential with the CLI instead.";
+    case "unknown-provider":
+      return "This deployment has no such personal provider. Reload the page.";
     default:
       return `The dashboard API answered ${status}.`;
   }
@@ -195,17 +203,14 @@ export function tokenFormState(
       return {
         mode: "form",
         // Without the version's date (Secrets Manager didn't give one), no placeholder dashes.
-        status:
-          own.storedAt === undefined
-            ? "A token is stored."
-            : `Stored ${when(own.storedAt)}. Expires: ${expiryLabel(own.expiresAt, own.expiry)}.`,
+        status: storedStatus(own),
         save: "Replace token",
         offerRemove: true,
       };
     case "none":
       return {
         mode: "form",
-        status: "You haven't stored one. Reviews of your pull requests run on the shared provider.",
+        status: "You haven't stored one for this provider.",
         save: "Store token",
         offerRemove: false,
       };
@@ -219,6 +224,35 @@ export function tokenFormState(
   }
 }
 
+/** What the form says about a stored credential: when, and its expiry where it has one. */
+function storedStatus(own: {
+  storedAt?: string | undefined;
+  expiresAt?: string | undefined;
+  expiry?: string | undefined;
+}): string {
+  // Without the version's date (Secrets Manager didn't give one), no placeholder dashes.
+  if (own.storedAt === undefined) return "A token is stored.";
+  // Only a Claude token from claude setup-token expires.
+  if (own.expiresAt === undefined) return `Stored ${when(own.storedAt)}.`;
+  return `Stored ${when(own.storedAt)}. Expires: ${expiryLabel(own.expiresAt, own.expiry)}.`;
+}
+
+/** An auth method, in words for the page. */
+export function authLabel(auth: string): string {
+  switch (auth) {
+    case "oauth-token":
+      return "Claude token (claude setup-token)";
+    case "api-key":
+      return "API key";
+    case "access-token":
+      return "Codex access token";
+    case "chatgpt-login":
+      return "ChatGPT sign-in (auth.json)";
+    default:
+      return auth;
+  }
+}
+
 /**
  * What the page says once the API took a store or remove, from what it answered: when the token
  * was stored, or until when a removed one can be recovered.
@@ -226,7 +260,14 @@ export function tokenFormState(
 export function tokenChangeMessage(
   action: "store" | "remove",
   reply: Record<string, unknown>,
+  /**
+   * The provider: its harness and auth, for where to revoke a removed one (a Claude token's by
+   * default), and its remove command, with its `--id`.
+   */
+  provider: { harness?: string; auth?: string | undefined; removeCommand?: string } = {},
 ): string {
+  const revoke = revokeAdvice(provider.harness, provider.auth);
+  const cliRemove = provider.removeCommand ?? CLI_REMOVE;
   if (action === "store") {
     // The same token stored again keeps when it was first stored: said as that.
     const first = reply.firstStoredKept === true ? "first stored " : "";
@@ -248,11 +289,11 @@ export function tokenChangeMessage(
   // The token was overwritten, so LGTMoose no longer uses it. Its secret, earlier versions and
   // all, is only deleted after the recovery window, or not yet scheduled for deletion at all.
   if (reply.scheduled === false) {
-    return `LGTMoose no longer uses your token, but its secret couldn't be scheduled for deletion. Remove it again with ${CLI_REMOVE} to schedule it. ${REVOKE_ADVICE}`;
+    return `LGTMoose no longer uses your token, but its secret couldn't be scheduled for deletion. Remove it again with ${cliRemove} to schedule it. ${revoke}`;
   }
   return typeof reply.recoverableUntil === "string"
-    ? `LGTMoose no longer uses your token. Its secret, with every version, is deleted on ${when(reply.recoverableUntil)}. ${keptAfterRestore("before then")} ${REVOKE_ADVICE}`
-    : `LGTMoose no longer uses your token. ${REVOKE_ADVICE}`;
+    ? `LGTMoose no longer uses your token. Its secret, with every version, is deleted on ${when(reply.recoverableUntil)}. ${keptAfterRestore("before then")} ${revoke}`
+    : `LGTMoose no longer uses your token. ${revoke}`;
 }
 
 /**
@@ -266,7 +307,10 @@ function keptAfterRestore(within: string): string {
 /** Removing a token from LGTMoose doesn't revoke it: only Anthropic can. */
 export const REVOKE_ADVICE =
   "If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.";
-/** How to remove one from the command line (also schedules a secret a removal left). */
+/**
+ * How to remove the legacy Claude token from the command line (also schedules a secret a removal
+ * left). A provider's own has its `--id` (`removeCommand`).
+ */
 const CLI_REMOVE = "pnpm lgtmoose auth remove --mine";
 
 /**
@@ -289,11 +333,41 @@ export function refillAfter(status: number): boolean {
   return status === 400;
 }
 
-/** The Remove button's confirmation, with the deployment's recovery window. */
-export function removeConfirmText(recoveryDays: number | undefined): string {
+/** Where to revoke a credential LGTMoose no longer uses, by the provider's harness and auth. */
+export function revokeAdvice(harness: string | undefined, auth?: string): string {
+  // Both Anthropic harnesses take an Anthropic API key.
+  if (
+    auth === "api-key" &&
+    (harness === undefined || harness === "claude-code" || harness === "agent-sdk")
+  ) {
+    return "If the API key may have leaked, revoke it with Anthropic too, in the Anthropic Console.";
+  }
+  switch (harness) {
+    case "codex":
+      return "If it may have leaked, revoke it with OpenAI too.";
+    case "grok-build":
+      return "If it may have leaked, revoke it with Grok Build too.";
+    // A provider the config no longer has: its harness isn't known.
+    case "unknown":
+      return "If it may have leaked, revoke it where it was issued too.";
+    default:
+      return REVOKE_ADVICE;
+  }
+}
+
+/**
+ * The Remove button's confirmation, with the deployment's recovery window. `what` names it:
+ * your Claude token by default, else one provider's credential.
+ */
+export function removeConfirmText(
+  recoveryDays: number | undefined,
+  what?: { name: string; harness: string; auth?: string },
+): string {
+  const name = what === undefined ? "your Claude token" : what.name;
+  const revoke = revokeAdvice(what?.harness, what?.auth);
   return recoveryDays === undefined
-    ? `Remove your Claude token? LGTMoose stops using it at once. ${REVOKE_ADVICE}`
-    : `Remove your Claude token? LGTMoose stops using it at once. Its secret, with every version, is deleted after ${recoveryDays} days. ${keptAfterRestore(`within those ${recoveryDays} days`)} ${REVOKE_ADVICE}`;
+    ? `Remove ${name}? LGTMoose stops using it at once. ${revoke}`
+    : `Remove ${name}? LGTMoose stops using it at once. Its secret, with every version, is deleted after ${recoveryDays} days. ${keptAfterRestore(`within those ${recoveryDays} days`)} ${revoke}`;
 }
 
 /**
@@ -314,7 +388,7 @@ export function tokenSubmission(
  * sign-in, so they offer to save the token in a password manager, which syncs it. A text field,
  * masked with CSS (`.masked` in app.css), with nothing that names it a password, isn't offered.
  */
-export function tokenInputAttributes(): Record<string, string> {
+export function tokenInputAttributes(auth = "oauth-token"): Record<string, string> {
   return {
     type: "text",
     class: "masked",
@@ -327,16 +401,24 @@ export function tokenInputAttributes(): Record<string, string> {
     "data-1p-ignore": "true",
     "data-lpignore": "true",
     "data-form-type": "other",
-    "aria-label": "Claude token from claude setup-token",
-    placeholder: "sk-ant-oat…",
+    "aria-label": auth === "oauth-token" ? "Claude token from claude setup-token" : authLabel(auth),
+    placeholder: PLACEHOLDERS[auth] ?? "",
   };
 }
+
+/** What a pasted credential starts with, as a hint in its field. */
+const PLACEHOLDERS: Record<string, string> = {
+  "oauth-token": "sk-ant-oat…",
+  "api-key": "API key",
+  "access-token": "Access token",
+};
 
 /** Where the dashboard can't see tokens (docker compose). */
 export const NOT_HERE = "Not available here";
 
 /**
- * Whose credential a person's reviews run on, in words for the Contributors page (NIC-1231).
+ * Whether a person's reviews run on their own credential for one personal provider, in words for
+ * the Contributors page (NIC-1231).
  * "Couldn't check" when the store didn't answer just now: never "Shared provider" by default.
  * The viewer's own row without a user ID (a session from before they were kept) says to sign in
  * again; other people's say no ID is recorded for them yet.
@@ -351,15 +433,16 @@ export function runsOnLabel(row: {
   // A bot's always on the shared provider, whatever its token state: under docker compose too.
   if (row.bot) return "Shared provider (bot)";
   // Personal tokens off (or none stored): the shared provider, whether or not tokens can be seen.
-  if (row.runsOn === "shared") return "Shared provider";
+  // Nothing stored for this provider: its turn falls to the next one, then the shared ones.
+  if (row.runsOn === "shared") return row.token === "none" ? "None stored" : "Shared provider";
   if (row.token === "unavailable") return NOT_HERE;
   if (row.userId === undefined) {
     return row.you ? "Unknown: sign in again" : "Unknown (no user ID recorded yet)";
   }
   if (row.runsOn === "unknown") return "Couldn't check";
   // Stored a year ago: refused, so reviews fall back to the shared provider.
-  if (row.runsOn === "expired") return "Expired token: shared provider";
-  return row.runsOn === "own" ? "Own Claude token" : "Shared provider";
+  if (row.runsOn === "expired") return "Expired token: not used";
+  return row.runsOn === "own" ? "Own credential" : "Shared provider";
 }
 
 /** The limits NIC-1230 records as a person's fallback reason, in words. */

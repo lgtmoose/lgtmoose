@@ -6,6 +6,7 @@
  */
 export {
   SPEND_CAP_ERROR,
+  AUTHOR_CREDENTIALS_ERROR,
   finishReview,
   prepareReview,
   runBatch,
@@ -14,6 +15,10 @@ export {
   runJudge,
   runRecheck,
   runTicketCheck,
+  runVerifier,
+  runVerifyPlan,
+  keepExistingTests,
+  type VerifyPlanOutcome,
   type BootstrapOutcome,
   type ExplainOutcome,
   reviewedBlobOf,
@@ -42,6 +47,7 @@ export {
   type ReviewReport,
   type RunBatchOptions,
 } from "./pipeline.js";
+export type { CiSignal } from "./ci.js";
 export type { HeadChecks, PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
 export { githubPullReader, type GitHubGet } from "./github-reader.js";
 export {
@@ -60,10 +66,13 @@ export {
   MAX_ATTEMPT_POSITION,
   attemptOutcome,
   batchAttemptSchema,
+  firstSharedPosition,
   paidByPerson,
   parseAttempt,
   readAttempts,
   recordAttempt,
+  recordWaitedOnAuthor,
+  waitedOnAuthor,
   type BatchAttempt,
   batchInputSchema,
   batchOutputSchema,
@@ -79,15 +88,22 @@ export {
 } from "./workflow.js";
 export {
   HANDOFF_PREFIX,
+  PERSON_REFRESH_PREFIX,
   PERSON_LEASE_PREFIX,
+  PERSON_WAITED_PREFIX,
   handoffContext,
   handoffKey,
+  personRefreshKey,
+  handoffPayload,
+  parseHandoffPayload,
+  type HandoffPayload,
   kmsHandoffBody,
   newHandoffKey,
   openHandoff,
   parseKmsHandoff,
   sealHandoff,
   type HandoffContext,
+  type HandoffTarget,
 } from "./handoff.js";
 export { FileTranscriptStore } from "./transcripts.js";
 export {

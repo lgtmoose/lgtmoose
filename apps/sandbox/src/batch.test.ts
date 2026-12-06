@@ -192,6 +192,37 @@ describe("runSandboxBatch", () => {
     expect(JSON.parse(s.puts.get("/runs/output.json") ?? "")).toEqual(output);
   });
 
+  it("runs a verifier batch on the task's model, and writes its verdicts", async () => {
+    const s = setup({
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 8,
+        prompt: "Check this finding",
+        role: "verifier",
+        tier: "deep",
+        model: "sonnet",
+        timeoutMs: 60_000,
+      },
+      output: {
+        verdicts: [
+          {
+            id: "F1",
+            confirmed: true,
+            reason: "An empty list skips the last price.",
+            trace: { input: "[]", path: "total()", result: "the last price is skipped" },
+          },
+        ],
+      },
+    });
+    s.deps.model = "opus";
+    s.deps.fastModel = "haiku";
+    const output = await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(s.runs[0]).toMatchObject({ model: "opus", tier: "deep" });
+    expect(output).toMatchObject({ index: 8, verdicts: [{ id: "F1", confirmed: true }] });
+    expect(output.findings).toBeUndefined();
+  });
+
   it("runs a recheck batch on the fast model, and writes its verdicts", async () => {
     const s = setup({
       input: {
@@ -247,6 +278,32 @@ describe("runSandboxBatch", () => {
     });
     expect(output.findings).toBeUndefined();
     expect(output.judgement).toBeUndefined();
+    expect(JSON.parse(s.puts.get("/runs/output.json") ?? "")).toEqual(output);
+  });
+
+  it("runs a plan batch on the fast model, and writes its plan (NIC-1242)", async () => {
+    const plan = {
+      scenarios: [{ goal: "Totals round", steps: ["Open the cart"], expected: "$1.01" }],
+    };
+    const s = setup({
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 7,
+        prompt: "Plan how to verify this",
+        role: "plan",
+        tier: "fast",
+        model: "sonnet",
+        timeoutMs: 60_000,
+      },
+      output: plan,
+    });
+    s.deps.model = "sonnet";
+    s.deps.fastModel = "haiku";
+    const output = await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(s.runs[0]).toMatchObject({ model: "haiku", tier: "fast" });
+    expect(output).toMatchObject({ index: 7, plan });
+    expect(output.findings).toBeUndefined();
     expect(JSON.parse(s.puts.get("/runs/output.json") ?? "")).toEqual(output);
   });
 
@@ -391,8 +448,8 @@ describe("credentialEnv", () => {
     expect(credentialEnv("codex", "chatgpt-login", "{}")).toEqual({ CODEX_AUTH_JSON: "{}" });
     expect(credentialEnv("codex", "access-token", "a")).toEqual({ CODEX_ACCESS_TOKEN: "a" });
     expect(credentialEnv("codex", "api-key", "k")).toEqual({ CODEX_API_KEY: "k" });
-    expect(credentialEnv("cursor-agent", "api-key", "k")).toEqual({ CURSOR_API_KEY: "k" });
-    expect(credentialEnv("cursor-agent", "service-account", "k")).toEqual({
+    expect(credentialEnv("grok-build", "api-key", "k")).toEqual({ CURSOR_API_KEY: "k" });
+    expect(credentialEnv("grok-build", "service-account", "k")).toEqual({
       CURSOR_API_KEY: "k",
     });
     expect(credentialEnv("agent-sdk", "api-key", "k")).toEqual({ ANTHROPIC_API_KEY: "k" });

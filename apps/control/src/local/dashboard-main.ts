@@ -1,4 +1,4 @@
-import { SECRET_NAMES } from "@lgtmoose/config";
+import { PERSONAL_PROVIDERS_ENV, SECRET_NAMES, readChainConfig } from "@lgtmoose/config";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
@@ -7,12 +7,14 @@ import { handleDashboardRequest, type DashboardDeps } from "../dashboard.js";
 import { githubDashboard } from "../dashboard-github.js";
 import { json } from "../dashboard-http.js";
 import { drizzleDashboardStore } from "../dashboard-store.js";
-import { drizzleContributorStore } from "../dashboard-contributors.js";
+import { drizzleWaitingStore } from "../dashboard-waiting.js";
+import { drizzleContributorStore, providerViews } from "../dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "../bootstrap.js";
+import { bootstrapRefusalFor } from "../bootstrap-start.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { log } from "../log.js";
 import { createDashboardServer, readSite } from "./dashboard-server.js";
-import { parseOrigin, signingKey, viewFeedbackReport } from "./dashboard-setup.js";
+import { parseOrigin, signingKey, viewFeedbackReport, viewVerifyPlan } from "./dashboard-setup.js";
 import { readSecretFile } from "./secrets.js";
 import { readLocalSettings } from "./settings.js";
 import { readBudgets } from "../spend.js";
@@ -73,10 +75,14 @@ async function main(): Promise<void> {
     settings === undefined
       ? process.env.LGTMOOSE_SHADOW?.trim() !== "false"
       : settings.config.shadow;
+  // The personal providers the page shows a row for (NIC-1230).
+  const chain =
+    settings === undefined ? readChainConfig(process.env[PERSONAL_PROVIDERS_ENV]) : settings.config;
+  const providers = chain === undefined ? undefined : providerViews(chain);
   const personalCredentials =
     settings === undefined
       ? process.env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true"
-      : settings.config.personalCredentials.claude;
+      : (providers ?? []).length > 0;
   const key = await signingKey(secretsDir);
 
   const databaseUrl = required("DATABASE_URL");
@@ -90,7 +96,14 @@ async function main(): Promise<void> {
   const deps: DashboardDeps = {
     store: drizzleDashboardStore(db, { live: !shadow }),
     learnings: drizzleLearningStore(db),
-    bootstraps: { store: drizzleBootstrapStore(db), maxPrs: BOOTSTRAP_DEFAULTS.maxPrs },
+    bootstraps: {
+      store: drizzleBootstrapStore(db),
+      maxPrs: BOOTSTRAP_DEFAULTS.maxPrs,
+      // From the config the runner mounts, or the environment without one: the compose
+      // dashboard has no LGTMOOSE_PERSONAL_PROVIDERS of its own.
+      ...bootstrapRefusalFor(chain),
+    },
+    waiting: drizzleWaitingStore(db),
     // The Contributors page (NIC-1231), from the database only. The dashboard never mounts
     // people's tokens under compose: a file it could write is one it could read, which the
     // internet-facing service mustn't. People store theirs with the CLI on the host instead.
@@ -98,8 +111,10 @@ async function main(): Promise<void> {
       store: drizzleContributorStore(db),
       credentials: undefined,
       enabled: personalCredentials,
+      ...(providers === undefined ? {} : { providers }),
     },
     feedbackReport: viewFeedbackReport(pool),
+    verifyPlan: viewVerifyPlan(pool),
     github: githubDashboard({ timeoutMs: 8000 }),
     // Read on each sign-in until it's there, so storing it later needs no restart.
     async oauthClient() {
