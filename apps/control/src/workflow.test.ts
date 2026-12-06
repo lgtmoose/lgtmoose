@@ -2712,6 +2712,40 @@ describe("later runs", { timeout: 30_000 }, () => {
       ]);
     });
 
+    it("says why its planner batch was left out, as prepare recorded it, or neutrally", async () => {
+      await optIn();
+      const cases = [
+        { skipped: "spend_cap", says: "a spend cap was reached." },
+        {
+          skipped: "author_budget",
+          says: "the author's model credentials had no room left for the planner this run.",
+        },
+        { skipped: undefined, says: "the planner wasn't run this time." },
+      ] as const;
+      for (const [n, { skipped, says }] of cases.entries()) {
+        const h = harness();
+        const posted = comments(h);
+        const prepared = await prepare(h.deps, asked, exec(n + 1), SETTINGS);
+        const key = runKeys(prepared.runId).prepared;
+        // As if the caps or the author's budget had kept the planner batch back.
+        const manifest = readManifest(h.objects.get(key) ?? "");
+        delete manifest.verifyPlan;
+        h.objects.set(
+          key,
+          JSON.stringify(
+            skipped === undefined ? manifest : { ...manifest, verifyPlanSkipped: skipped },
+          ),
+        );
+        await post(h.deps, prepared.runId);
+        expect(posted).toEqual([
+          expect.stringContaining(
+            `No verification plan was made for ${headSha.slice(0, 7)}: ${says}`,
+          ),
+        ]);
+        expect(posted[0]).not.toContain(skipped === undefined ? "spend cap" : "wasn't run");
+      }
+    });
+
     it("says why there's no plan on a repo that hasn't opted in, running nothing", async () => {
       const h = harness();
       const posted = comments(h);

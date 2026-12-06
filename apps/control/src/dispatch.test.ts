@@ -678,6 +678,30 @@ describe("dispatch: pause and requested reviews", () => {
     expect(f.executions.size).toBe(executions);
   });
 
+  it("starts a run for verify-plan asked before a push that was dispatched first (NIC-1284)", async () => {
+    const f = fakeDeps();
+    // The push to NEW (T2) overtook the comment asked at OLD (T1) on the conversation queue.
+    await dispatch(f.deps, job({ eventAt: T2 }));
+    const asked = job({
+      requested: "verify_plan",
+      deliveryId: "verify-plan-502",
+      headSha: OLD,
+      eventAt: T1,
+    });
+    // Not dropped as stale: its run, at the head it was asked at, says the PR moved on.
+    expect(await dispatch(f.deps, asked)).toEqual({
+      action: "started",
+      executionArn: arn(nameOf(OLD, "verify-plan-502")),
+      stopped: [],
+    });
+    expect(f.status(nameOf(NEW))).toBe("RUNNING");
+    expect(f.recorded.has(arn(nameOf(OLD, "verify-plan-502")))).toBe(false);
+    // On a closed PR it's stale, as before.
+    const closed = fakeDeps();
+    await dispatch(closed.deps, job({ kind: "pr_closed", eventAt: T2 }));
+    expect(await dispatch(closed.deps, asked)).toMatchObject({ action: "stale" });
+  });
+
   it("leaves other runs' conversation duty as it was beside a run for verify-plan (NIC-1284)", async () => {
     const f = fakeDeps();
     await dispatch(f.deps, job());

@@ -87,7 +87,12 @@ import { JUDGE_REPLY_MARKER } from "./replies.js";
 import { ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
-import { commandHandle, readManifest, type RunManifest } from "./prepare.js";
+import {
+  commandHandle,
+  readManifest,
+  type RunManifest,
+  type VerifyPlanSkipped,
+} from "./prepare.js";
 import { applyVerification } from "./verify.js";
 import {
   authorMayDeclineBlocking,
@@ -132,6 +137,13 @@ async function learnFromOutcomes(
     });
   }
 }
+
+/** Why a run for `verify-plan` (NIC-1284) ran no planner, by `RunManifest.verifyPlanSkipped`. */
+const PLAN_SKIPPED: Record<VerifyPlanSkipped | "unknown", string> = {
+  spend_cap: "a spend cap was reached",
+  author_budget: "the author's model credentials had no room left for the planner this run",
+  unknown: "the planner wasn't run this time. Asking again tries once more",
+};
 
 /**
  * The post step of a conversation-only run (`RunManifest.conversationOnly`, NIC-1077): a run for
@@ -276,17 +288,15 @@ async function postConversation(
         manifest.verifyPlan === undefined
           ? undefined
           : await verifyPlanFor(deps.store, runId, manifest.review, manifest.verifyPlan);
-      // No planner batch: prepare made the plan, but a spend cap or the author's budget kept it
-      // out of this run.
-      const reply =
+      // No planner batch: why, as prepare recorded it, when it did.
+      const reply = verifyPlanReply(
+        pr.headSha,
+        plan,
+        manifest.review.config.verify_plan?.enabled === true,
         manifest.verifyPlan === undefined
-          ? verifyPlanReply(
-              pr.headSha,
-              undefined,
-              manifest.review.config.verify_plan?.enabled === true,
-              "a spend cap or the author's model budget kept the planner out of this run",
-            )
-          : verifyPlanReply(pr.headSha, plan, manifest.review.config.verify_plan?.enabled === true);
+          ? PLAN_SKIPPED[manifest.verifyPlanSkipped ?? "unknown"]
+          : undefined,
+      );
       await writer.comment(target, `${reply}\n\n${JUDGE_REPLY_MARKER}`);
       deps.log("verification plan posted", {
         runId,

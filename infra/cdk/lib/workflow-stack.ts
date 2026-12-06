@@ -790,8 +790,18 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
-    // `verify-plan` posts a head's stored plan (NIC-1284): those keys and nothing else.
-    props.artifactBucket.grantRead(fn, VERIFY_PLAN_KEY_PATTERN);
+    // `verify-plan` posts a head's stored plan (NIC-1284): GetObject on those keys and nothing
+    // else, not even a listing, so a key not there yet reads as AccessDenied (no plan stored).
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["s3:GetObject"],
+        resources: [props.artifactBucket.arnForObjects(VERIFY_PLAN_KEY_PATTERN)],
+      }),
+    );
+    if (props.artifactBucket.encryptionKey !== undefined) {
+      props.artifactBucket.encryptionKey.grantDecrypt(fn);
+    }
     fn.addEventSource(
       new SqsEventSource(this.conversationQueue, {
         batchSize: 5,

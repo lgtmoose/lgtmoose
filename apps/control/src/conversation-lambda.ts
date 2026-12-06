@@ -52,8 +52,12 @@ function storedPlan(bucket: string | undefined): Pick<ConversationDeps, "storedP
         const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
         return await object.Body?.transformToString("utf8");
       } catch (error) {
-        // None made for the head yet.
+        // None made for the head yet. The function may only GetObject those keys, with no
+        // s3:ListBucket, so S3 answers a missing key with AccessDenied, not NoSuchKey: both
+        // read as no plan stored. A plan that can't be read is then made again by a run, which
+        // keeps the first plan stored for the head.
         if (error instanceof NoSuchKey) return undefined;
+        if (error instanceof Error && error.name === "AccessDenied") return undefined;
         throw error;
       }
     },

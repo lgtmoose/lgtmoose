@@ -730,11 +730,17 @@ describe("handleConversation", () => {
       expect(f.asked.some((asked) => asked.startsWith("stored:"))).toBe(false);
     });
 
+    it("says the config at the base is invalid, as the dashboard does, and queues nothing", async () => {
+      const f = fakeDeps(from("author", "@lgtmoose verify-plan"), { verifyPlan: "invalid" });
+      expect(await handleConversation(f.deps, job())).toMatchObject({ ok: false });
+      expect(f.queued).toEqual([]);
+      expect(f.replies[0]?.body).toContain("The repo config at the pull request's base is invalid");
+    });
+
     it("says so when the config or the stored plan can't be read, and queues nothing", async () => {
       const cases = [
         // No config reader.
         { storedPlans: {} },
-        { verifyPlan: "invalid" as const },
         // No plan reader, or one that fails.
         { verifyPlan: true, noReader: true },
         { verifyPlan: true, storedPlans: "unreadable" as const },

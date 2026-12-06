@@ -44,8 +44,9 @@ import type { ChecksWaitStore } from "./ports.js";
  *   judge, except on a paused PR, and a `review` that rechecks only fix claims on a reviewed
  *   head (`claimsOnly`, NIC-1206). A run for replies or `explain` while one for the head is
  *   running starts beside it, and only answers (`conversationOnly`, NIC-1209).
- * - A run for `verify-plan` (NIC-1284) always starts its own execution, on a paused PR too, and
- *   isn't recorded with the PR's executions: it only makes and posts the head's plan.
+ * - A run for `verify-plan` (NIC-1284) always starts its own execution, on a paused PR too and
+ *   when a newer event came first, and isn't recorded with the PR's executions: it only makes
+ *   and posts the head's plan, or says the PR moved on.
  * - A review someone asked for isn't lost to a push (NIC-1204). When a push, open or ready job
  *   stops a running execution whose job was a request (`review` or `full review` from a person,
  *   or a label a person added), or supersedes a wait for CI that holds one, the new job carries
@@ -1050,6 +1051,11 @@ export async function dispatch(
       // command handled already stays stale, and so does one on a PR whose newest event was
       // recorded before its head was kept with it.
       const headSha = latest.headSha;
+      // `verify-plan` (NIC-1284) too, on the head it was asked at: its run says the PR moved on,
+      // rather than leave the command's 👍 the last word.
+      if (job.requested === "verify_plan" && !latest.closed && job.headSha !== undefined) {
+        return planRun(deps, { ...job, headSha: job.headSha });
+      }
       if (
         (job.requested === "review" || job.requested === "full_review") &&
         !latest.closed &&

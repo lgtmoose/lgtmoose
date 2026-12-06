@@ -1,3 +1,4 @@
+import { ConfigError } from "@lgtmoose/config";
 import type { FindingBlocker, ReviewJob, Severity } from "@lgtmoose/core";
 import {
   approveLearning,
@@ -674,6 +675,14 @@ async function verifyPlanCommand(context: Context): Promise<Outcome> {
   try {
     enabled = await github.verifyPlanEnabled(job.repo, baseSha);
   } catch (error) {
+    // As the dashboard's plan route says it.
+    if (error instanceof ConfigError) {
+      return {
+        ok: false,
+        reply:
+          "The repo config at the pull request's base is invalid, so no verification plan was posted.",
+      };
+    }
     return cantRead("repo config at the base", error instanceof Error ? error : String(error));
   }
   if (!enabled) return { ok: false, reply: VERIFY_PLAN_OFF };

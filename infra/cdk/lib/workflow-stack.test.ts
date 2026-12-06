@@ -816,7 +816,8 @@ describe("conversation", () => {
     // In the artifact bucket, it reads the heads' verification plans (NIC-1284) and nothing else.
     const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
     expect(s3).toHaveLength(1);
-    expect(actions(s3).every((a) => a.startsWith("s3:Get") || a.startsWith("s3:List"))).toBe(true);
+    // GetObject only: no listing or bucket reads.
+    expect(actions(s3)).toEqual(["s3:GetObject"]);
     const objects = JSON.stringify(s3[0]?.Resource);
     expect(objects).toContain(`/${VERIFY_PLAN_KEY_PATTERN}`);
     expect(objects.replaceAll(`/${VERIFY_PLAN_KEY_PATTERN}`, "")).not.toMatch(/\/\*"|\/runs\//);

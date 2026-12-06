@@ -229,6 +229,9 @@ export interface JudgeJob {
 export const MANIFEST_VERSION = 2;
 
 /** What `runs/<id>/prepared.json` holds: the prepared review and the installation it's for. */
+/** Why a planner batch prepare made was left out of the run (`RunManifest.verifyPlanSkipped`). */
+export type VerifyPlanSkipped = "spend_cap" | "author_budget";
+
 export interface RunManifest {
   version: typeof MANIFEST_VERSION;
   installationId: number;
@@ -252,6 +255,11 @@ export interface RunManifest {
    * run's planner batch, which follows every other batch. Advice for the summary only.
    */
   verifyPlan?: VerifyPlanJob;
+  /**
+   * Why prepare left out the planner batch it made (NIC-1284): a spend cap, or no room on the
+   * author's credentials. A run for `verify-plan` says so.
+   */
+  verifyPlanSkipped?: VerifyPlanSkipped;
   /**
    * Our open findings the new commits may have fixed, checked again in one batch after the
    * explains' (NIC-1120). The post step closes the ones it shows are fixed.
@@ -883,8 +891,11 @@ async function gateOnCredentials(
    */
   pushReviews = true,
 ): Promise<
-  /** `why`, for a run for `verify-plan` to say (NIC-1284): a bot's or a fork's PR, or credentials. */
-  | { turnedAway: true; why?: "bot_or_fork" }
+  /**
+   * `why`, for a run for `verify-plan` to say (NIC-1284): a bot's or a fork's PR, or the author
+   * has no credential stored (`missing`: the lookup worked and found none).
+   */
+  | { turnedAway: true; why: "bot_or_fork" | "missing" }
   | {
       turnedAway: false;
       person: PersonBatch | undefined;
@@ -954,7 +965,7 @@ async function gateOnCredentials(
       ...(userId === undefined ? {} : { personalUserId: userId }),
     });
     await deps.runs.turnAwayRun(runId, "conversation_credentials");
-    return { turnedAway: true };
+    return { turnedAway: true, why: "missing" };
   }
   // A run with a duty to answer replies and explains (`answersInstead`, NIC-1209) is turned away
   // here too: as a conversation-only run, the same decision would turn it away
@@ -994,7 +1005,7 @@ async function gateOnCredentials(
         ...(job.actor === undefined ? {} : { actor: job.actor }),
       });
     }
-    return { turnedAway: true };
+    return { turnedAway: true, why: "missing" };
   }
   if (decision.notice && unknown !== true) {
     deps.log("the author has no credential stored: reviewed on the shared providers", {
@@ -1622,6 +1633,7 @@ export async function prepare(
     pushReviews !== false,
   );
   if (access.turnedAway) {
+    // Worded from the gate's reason: only `missing` asks the author to store a credential.
     await noPlan(
       access.why === "bot_or_fork"
         ? "models don't run on a bot's or a fork's pull request here"
@@ -1646,17 +1658,20 @@ export async function prepare(
   if (deps.spend !== undefined) {
     const { budgets, store } = deps.spend;
     const snapshot = await store.snapshot({ repo: job.repo, prNumber: job.prNumber }, spendAt);
-    // A conversation-only run has judge and explainer batches only: probe with one of those.
+    // A conversation-only run has judge and explainer batches only: probe with one of those. A
+    // run for `verify-plan` (NIC-1284) has the planner's batch only.
+    const probeBatch = (answering: boolean): PlannedBatch => {
+      if (planAsked) return { index: 0, kind: "plan", tier: VERIFY_PLANNER_TIER as Tier };
+      return answering
+        ? { index: 0, kind: "judge", tier: REPLY_JUDGE_TIER as Tier }
+        : { index: 0, kind: "review", tier: "standard" };
+    };
     const probe = (answering: boolean) =>
       planSpend({
         caps: effectiveCaps(budgets),
         snapshot,
         override: liftPr,
-        wanted: [
-          answering
-            ? { index: 0, kind: "judge", tier: REPLY_JUDGE_TIER as Tier }
-            : { index: 0, kind: "review", tier: "standard" },
-        ],
+        wanted: [probeBatch(answering)],
         prices: tierPrices(budgets),
         now: spendAt,
       }).cap;
@@ -2266,8 +2281,12 @@ export async function prepare(
           : { index: keptPlan.index, person: planPerson },
       );
     }
-    // A plan batch a cap or the author's budget kept back: no plan this run.
+    // A plan batch a cap or the author's budget kept back: no plan this run, and why.
     const planJob = planBatch !== undefined && keptPlan === undefined ? undefined : verifyPlan.job;
+    let planSkipped: VerifyPlanSkipped | undefined;
+    if (planBatch !== undefined && keptPlan === undefined) {
+      planSkipped = spent.runs(planBatch.index) ? "author_budget" : "spend_cap";
+    }
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
       installationId: job.installationId,
@@ -2286,6 +2305,7 @@ export async function prepare(
         ? {}
         : { recheck: (({ prompt: _, ...rest }) => rest)(keptRecheck) }),
       ...(planJob === undefined ? {} : { verifyPlan: planJob }),
+      ...(planSkipped === undefined ? {} : { verifyPlanSkipped: planSkipped }),
       ...(waiting.size === 0
         ? {}
         : {
