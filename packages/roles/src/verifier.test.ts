@@ -6,6 +6,7 @@ import {
   applyVerdicts,
   buildVerifierPrompt,
   codeExcerpt,
+  settleFindings,
   verifierRuns,
   type VerifierPromptInput,
   type VerifyTarget,
@@ -151,9 +152,11 @@ describe("applyVerdicts", () => {
     { id: "F4", finding: finding({ severity: "nit", title: "Name" }) },
   ];
 
-  it("keeps confirmed findings, applies severity changes and drops rejected ones", () => {
+  const trace = { input: "[]", path: "total()", result: "the last price is skipped" };
+
+  it("keeps confirmed findings, applies a lower severity and drops rejected ones", () => {
     const verdicts: Verdict[] = [
-      { id: "F1", confirmed: true, reason: "No test covers the last item." },
+      { id: "F1", confirmed: true, reason: "No test covers the last item.", trace },
       {
         id: "F2",
         confirmed: true,
@@ -168,32 +171,67 @@ describe("applyVerdicts", () => {
     expect(result.kept.map((k) => [k.id, k.finding.severity])).toEqual([
       ["F1", "blocking"],
       ["F2", "nit"],
+      ["F3", "blocking"],
     ]);
-    expect(result.dropped.map((d) => [d.id, d.reason])).toEqual([
-      ["F3", "requireRole() runs in the router first."],
-    ]);
+    expect(result.dropped).toEqual([]);
     expect(result.protectedRejections.map((d) => d.id)).toEqual(["F3"]);
     expect(result.unverified.map((u) => u.id)).toEqual(["F4"]);
     expect(result.ignored.map((v) => v.id)).toEqual(["F9", "F1"]);
   });
 
-  it("lists a protected finding's lowered severity for eval review", () => {
+  it("never raises a severity, and never lowers or drops a protected finding", () => {
     const result = applyVerdicts(
       [
         { id: "F1", finding: finding({ rule_category: "secrets" }) },
         { id: "F2", finding: finding({ rule_category: "money", severity: "nit" }) },
-        { id: "F3", finding: finding() },
+        { id: "F3", finding: finding({ severity: "should_fix" }) },
+        { id: "F4", finding: finding({ rule_category: "prompt_injection" }) },
       ],
       [
         { id: "F1", confirmed: true, reason: "Only a test key.", adjusted_severity: "nit" },
         { id: "F2", confirmed: true, reason: "Worse.", adjusted_severity: "blocking" },
-        { id: "F3", confirmed: true, reason: "Minor.", adjusted_severity: "nit" },
+        { id: "F3", confirmed: true, reason: "Worse.", adjusted_severity: "blocking" },
+        { id: "F4", confirmed: false, reason: "The comment is ours." },
       ],
     );
-    expect(result.protectedDowngrades.map((d) => [d.id, d.from, d.finding.severity])).toEqual([
+    expect(result.protectedDowngrades.map((d) => [d.id, d.from, d.to])).toEqual([
       ["F1", "blocking", "nit"],
     ]);
-    expect(result.kept.map((k) => k.finding.severity)).toEqual(["nit", "blocking", "nit"]);
+    expect(result.protectedRejections.map((d) => d.id)).toEqual(["F4"]);
+    expect(result.dropped).toEqual([]);
+    expect(result.kept.map((k) => k.finding.severity)).toEqual([
+      "blocking",
+      "nit",
+      "should_fix",
+      "blocking",
+    ]);
+  });
+
+  it("lowers a blocking finding that has no trace, and keeps a protected one", () => {
+    const result = applyVerdicts(
+      [
+        { id: "F1", finding: finding() },
+        { id: "F2", finding: finding({ rule_category: "authz" }) },
+      ],
+      [
+        { id: "F1", confirmed: true, reason: "The loop stops short." },
+        { id: "F2", confirmed: true, reason: "The handler never checks the role." },
+      ],
+    );
+    expect(result.kept.map((k) => [k.id, k.finding.severity])).toEqual([
+      ["F1", "should_fix"],
+      ["F2", "blocking"],
+    ]);
+  });
+
+  it("keeps a finding whose verdict never arrived, and marks it unverified", () => {
+    const settled = settleFindings(
+      [finding(), finding({ severity: "nit", title: "Name" })],
+      [{ id: "F1", confirmed: false, reason: "A guard handles the empty list." }],
+    );
+    expect(settled.findings[0]).toBeUndefined();
+    expect(settled.findings[1]?.body).toContain("was not verified");
+    expect(settled.stats).toEqual({ checked: 2, dropped: 1, changed: 0, unverified: 1 });
   });
 
   it("ignores a severity change on a rejected finding", () => {

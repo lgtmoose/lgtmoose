@@ -50,7 +50,7 @@ const TIER_VARIABLE: Record<Tier, string> = {
  * - Vertex gets its region and, when configured, its project.
  *
  * Empty for every other provider: an API key reaches Anthropic's own model IDs, and Codex and
- * Cursor take the model on their command line.
+ * Grok Build take the model on their command line.
  */
 export function providerModelEnv(provider: ProviderConfig): Record<string, string> {
   if (provider.harness !== "claude-code" && provider.harness !== "agent-sdk") return {};

@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chainConfigEnv, parseDeployConfig } from "@lgtmoose/config";
 import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DashboardDeps } from "./dashboard.js";
@@ -11,6 +12,7 @@ import {
   PERSON_SECRETS_CONNECT_MS,
   lambdaHandler,
   personSecretsClient,
+  readDashboardEnv,
 } from "./dashboard-lambda.js";
 import type { DashboardSession } from "./dashboard-store.js";
 
@@ -18,6 +20,46 @@ import type { DashboardSession } from "./dashboard-store.js";
 
 const ORIGIN = "https://d123.cloudfront.net";
 const TOKEN = `sk-ant-oat01-${"A".repeat(60)}`;
+
+describe("the dashboard's environment", () => {
+  const env = {
+    DATABASE_SECRET_ARN: "arn:db",
+    DATABASE_NAME: "lgtmoose",
+    OAUTH_SECRET_ID: "oauth",
+    SIGNING_KEY_SECRET_ARN: "arn:key",
+    ORIGIN_PARAMETER_NAME: "/origin",
+    ARTIFACT_BUCKET: "bucket",
+    ALLOWED_ORGS: "acme",
+  };
+
+  it("reads the personal providers the page shows, when there are any", () => {
+    expect(readDashboardEnv(env)).not.toHaveProperty("personalProviders");
+    const config = parseDeployConfig({
+      allowedOrgs: ["acme"],
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        {
+          id: "codex",
+          harness: "codex",
+          credentials: "personal",
+          auth: ["chatgpt-login", "api-key"],
+        },
+      ],
+    });
+    expect(
+      readDashboardEnv({
+        ...env,
+        LGTMOOSE_PERSONAL_CREDENTIALS: "true",
+        LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(config),
+      }),
+    ).toMatchObject({
+      personalCredentials: true,
+      personalProviders: [
+        { providerId: "codex", harness: "codex", authMethods: ["chatgpt-login", "api-key"] },
+      ],
+    });
+  });
+});
 
 describe("the person-token client", () => {
   it("sets only the connection timeout the SDK enforces, and no request timeout it would only warn about", async () => {
@@ -79,7 +121,7 @@ describe("the handler's deadline", () => {
   it("takes the invocation's remaining time before a slow cold setup, not after it", async () => {
     const seen: (number | undefined)[] = [];
     const credentials: PersonCredentialStore = {
-      async store(_userId, _login, _token, options) {
+      async store(_userId, _login, _credential, _token, options) {
         seen.push(options?.deadline);
         return { outcome: "created" };
       },

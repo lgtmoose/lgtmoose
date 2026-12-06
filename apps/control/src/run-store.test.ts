@@ -3,7 +3,14 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import type { Finding } from "@lgtmoose/core";
-import { findingEvents, findings, pullRequests, reviewRuns } from "@lgtmoose/db";
+import {
+  dispatchedExecutions,
+  findingEvents,
+  findings,
+  pullRequestDispatches,
+  pullRequests,
+  reviewRuns,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
@@ -51,6 +58,29 @@ async function runRow(runId: string) {
 }
 
 describe("drizzleRunStore", () => {
+  it("reads a run for replies' duty carried onto an execution (NIC-1209)", async () => {
+    expect(await store.carriesConversation?.("arn:carried")).toBe(false);
+    const row = {
+      executionArn: "arn:carried",
+      repo: "acme/shop",
+      number: 41,
+      headSha: "a".repeat(40),
+      eventAt: new Date(),
+    };
+    await db.insert(dispatchedExecutions).values(row);
+    expect(await store.carriesConversation?.("arn:carried")).toBe(false);
+    await db
+      .update(dispatchedExecutions)
+      .set({ mergedRequest: { command: { kind: "review", actor: "lead" }, labels: [] } })
+      .where(eq(dispatchedExecutions.executionArn, "arn:carried"));
+    expect(await store.carriesConversation?.("arn:carried")).toBe(false);
+    await db
+      .update(dispatchedExecutions)
+      .set({ mergedRequest: { labels: [], conversation: true } })
+      .where(eq(dispatchedExecutions.executionArn, "arn:carried"));
+    expect(await store.carriesConversation?.("arn:carried")).toBe(true);
+  });
+
   it("counts succeeded automatic reviews since the count was reset", async () => {
     const automatic = await start("arn:exec:auto-1", 90);
     const requested = await start("arn:exec:auto-full", 90, "c".repeat(40));
@@ -74,6 +104,18 @@ describe("drizzleRunStore", () => {
     expect(await store.automaticReviews("Acme/Shop", 90)).toBe(1);
     await store.resetAutomaticReviews("Acme/Shop", 90);
     expect(await store.automaticReviews("acme/shop", 90)).toBe(0);
+    // The pause, read as it is now (any case of the repo name).
+    expect(await store.paused("Acme/Shop", 90)).toBe(false);
+    await db
+      .update(pullRequestDispatches)
+      .set({ pausedAt: new Date(), pausedBy: "lead" })
+      .where(eq(pullRequestDispatches.number, 90));
+    expect(await store.paused("Acme/Shop", 90)).toBe(true);
+    expect(await store.paused("acme/shop", 91)).toBe(false);
+    await db
+      .update(pullRequestDispatches)
+      .set({ pausedAt: null, pausedBy: null })
+      .where(eq(pullRequestDispatches.number, 90));
     const later = await start("arn:exec:auto-2", 90, "d".repeat(40));
     await db
       .update(reviewRuns)
@@ -115,6 +157,10 @@ describe("drizzleRunStore", () => {
 
   it("records the result on the run and the PR, and the next run edits the same comment", async () => {
     const run = await start("arn:exec:2", 2);
+    expect((await runRow(run.runId))?.repliesTakenAt).toBeNull();
+    // Recorded as prepare takes the PR's replies (NIC-1288).
+    await store.takingReplies(run.runId);
+    expect((await runRow(run.runId))?.repliesTakenAt).toBeInstanceOf(Date);
     await store.setPlan(run.runId, { filesTotal: 3, kind: "first", fromSha: undefined });
     await store.succeedRun(run.runId, {
       filesDone: 3,
@@ -256,6 +302,33 @@ describe("drizzleRunStore", () => {
   });
   const prRow = async (id: string) =>
     (await db.select().from(pullRequests).where(eq(pullRequests.id, id)))[0];
+
+  // NIC-1206: a claims-only recheck decides with the head's review's completeness.
+  it("finds the head's latest posted review of the code, with its completeness", async () => {
+    const head = "e".repeat(40);
+    const first = await start("arn:exec:1206a", 1206, head);
+    expect(await store.headReview?.(first.pullRequestId, head)).toBeUndefined();
+    await store.setPlan(first.runId, { filesTotal: 2, kind: "first", fromSha: undefined });
+    await store.succeedRun(first.runId, { ...posted(head, 12), complete: false });
+    expect(await store.headReview?.(first.pullRequestId, head)).toEqual({
+      runId: first.runId,
+      complete: false,
+    });
+    // A later run that reviewed no code (a claims-only recheck) doesn't count.
+    const recheck = await start("arn:exec:1206b", 1206, head);
+    await store.setPlan(recheck.runId, {
+      filesTotal: 0,
+      kind: "incremental",
+      fromSha: head,
+      reviewsCode: false,
+    });
+    await store.succeedRun(recheck.runId, { ...posted(head, 12), complete: true });
+    expect(await store.headReview?.(first.pullRequestId, head)).toEqual({
+      runId: first.runId,
+      complete: false,
+    });
+    expect(await store.headReview?.(first.pullRequestId, "f".repeat(40))).toBeUndefined();
+  });
 
   it("records a run that posted even if it was superseded while posting", async () => {
     const run = await start("arn:exec:9", 9);

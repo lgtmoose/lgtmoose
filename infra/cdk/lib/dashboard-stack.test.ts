@@ -8,6 +8,7 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import {
   FEEDBACK_REPORT_KEY,
   PERSON_SECRET_PREFIX,
+  VERIFY_PLAN_KEY_PATTERN,
   SECRET_NAMES,
   STACK_OUTPUTS,
   parseDeployConfig,
@@ -155,7 +156,7 @@ describe("DashboardStack", () => {
     expect(policies).not.toContain('"Action":"secretsmanager:*"');
   });
 
-  it("lets the API read the feedback report and nothing else in the artifact bucket", () => {
+  it("lets the API read the feedback report and the heads' verification plans, nothing else in the artifact bucket", () => {
     template.hasResourceProperties("AWS::Lambda::Function", {
       Environment: { Variables: Match.objectLike({ ARTIFACT_BUCKET: Match.anyValue() }) },
       VpcConfig: Match.anyValue(),
@@ -163,6 +164,9 @@ describe("DashboardStack", () => {
     // The person-secret pattern (NIC-1231) is the one wildcard, and it isn't in the bucket.
     const policies = apiRolePolicies().replaceAll(`${PERSON_SECRET_PREFIX}*`, "");
     expect(policies).toContain(`/${FEEDBACK_REPORT_KEY}`);
+    // Each head's verification plan (NIC-1284), and nothing else under `runs/`.
+    expect(policies).toContain(`/${VERIFY_PLAN_KEY_PATTERN}`);
+    expect(policies.replaceAll(`/${VERIFY_PLAN_KEY_PATTERN}`, "")).not.toContain("/runs/");
     expect(policies).toContain("s3:GetObject");
     // No wildcard over the bucket's objects, and no writes.
     expect(policies).not.toMatch(/\/\*"/);
@@ -199,9 +203,15 @@ describe("DashboardStack", () => {
       "secretsmanager:ListSecretVersionIds",
       "secretsmanager:RestoreSecret",
       "secretsmanager:TagResource",
+      "secretsmanager:UntagResource",
       "secretsmanager:UpdateSecret",
       "secretsmanager:UpdateSecretVersionStage",
     ]);
+    // Untagging: the auth method's tag only.
+    expect(
+      person.find((statement) => [statement.Action].flat().includes("secretsmanager:UntagResource"))
+        ?.Condition,
+    ).toEqual({ "ForAllValues:StringEquals": { "aws:TagKeys": ["lgtmoose:auth"] } });
     expect(actions("Deny")).toEqual([
       "secretsmanager:DeleteSecret",
       "secretsmanager:DeleteSecret",
@@ -303,6 +313,7 @@ describe("DashboardStack", () => {
       "secretsmanager:CreateSecret": /\bcreate\b/,
       "secretsmanager:UpdateSecret": /\bupdate\b/,
       "secretsmanager:TagResource": /\btag\b/,
+      "secretsmanager:UntagResource": /\buntag\b/,
       "secretsmanager:DescribeSecret": /\bdescribe\b/,
       "secretsmanager:ListSecretVersionIds": /ListSecretVersionIds|version dates/,
       "secretsmanager:DeleteSecret": /\bdelete\b/,

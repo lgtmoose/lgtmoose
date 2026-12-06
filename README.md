@@ -6,7 +6,7 @@ A self-hosted, open-source AI pull request reviewer. Fork it, deploy it to your 
 
 - **Reviews every PR** as a GitHub App: inline comments, a summary, a status label and a check run. Plain code, not the model, decides whether to approve.
 - **Learns from your team.** `@lgtmoose learn: …` and declined findings become scoped learnings, stored in your database, and only people with write access can make them take effect. On a new install, it can start from your past code reviews: `lgtmoose learnings bootstrap` proposes your team's conventions for you to approve.
-- **Runs on the model access you already have**: Amazon Bedrock, Anthropic or OpenAI API keys, or Claude, ChatGPT and Cursor credentials where the vendor's terms allow it ([what each vendor's terms say](docs/providers.md)). When one provider's limit runs out, it falls back to the next.
+- **Runs on the model access you already have**: Amazon Bedrock, Anthropic or OpenAI API keys, or Claude, ChatGPT and Grok Build credentials where the vendor's terms allow it ([what each vendor's terms say](docs/providers.md)). When one provider's limit runs out, it falls back to the next.
 - **Stays in your account.** The model runs in a sandbox with no GitHub token and network access only to its model API.
 
 <!-- TODO: a screenshot of a real review, at docs/images/review.png, once the stack has run on a real repository. -->
@@ -34,7 +34,7 @@ pnpm lgtmoose deploy
 ```
 
 - **`setup`** creates the GitHub App, stores its keys in AWS Secrets Manager and writes `lgtmoose.config.ts`.
-- **`auth`** stores or checks a model provider's credential: `bedrock` (the default, no key to store), `claude`, `codex`, `cursor`, `api-key` or `vertex`.
+- **`auth`** stores or checks a model provider's credential: `bedrock` (the default, no key to store), `claude`, `codex`, `grok-build`, `api-key` or `vertex`.
 - **`deploy`** bootstraps the AWS CDK the first time, deploys every stack, points the App's webhook at the gateway and prints the install link.
 
 Then install the App on your repositories. Setup prints the App's handle, such as `@lgtmoose-acme`: that's what commands use in PR comments, unless you also add `commandAliases: ["lgtmoose"]`. [Getting started](docs/index.md) covers the AWS permissions a scoped role needs, Docker on x86 Linux, and pinning Bedrock models.
@@ -107,7 +107,7 @@ pnpm --filter @lgtmoose/config schema && pnpm --filter @lgtmoose/config docs
 
 1. **M1:** skeleton in shadow mode: setup wizard, CDK stacks, gateway, first reviewer, `review --dry-run`
 2. **M2:** Step Functions workflow, sandbox tasks, deterministic decision and posting
-3. **M3:** providers: Codex, Cursor, Bedrock, API keys, credential broker, fallback chain
+3. **M3:** providers: Codex, Grok Build, Bedrock, API keys, credential broker, fallback chain
 4. **M4:** quality: parallel batches, cross-file pass, verifier, evals
 5. **M5:** conversation and learning: reply judge, commands, learnings, dashboard
 6. **M6:** public release v0.1.0

@@ -161,26 +161,29 @@ describe("prepareTickets", () => {
       pr: { ...prepared.pr, repoPrivate: undefined },
     } as unknown as PreparedReview;
     const run = async (review: PreparedReview, detailsOnPublicRepos?: boolean) =>
-      (
-        await prepareTickets(
-          {
-            store: store(),
-            log: () => {},
-            tickets: {
-              provider: provider({ "ENG-1": ticket("ENG-1") }),
-              maxPerPullRequest: 1,
-              ...(detailsOnPublicRepos === undefined ? {} : { detailsOnPublicRepos }),
-            },
+      await prepareTickets(
+        {
+          store: store(),
+          log: () => {},
+          tickets: {
+            provider: provider({ "ENG-1": ticket("ENG-1") }),
+            maxPerPullRequest: 1,
+            ...(detailsOnPublicRepos === undefined ? {} : { detailsOnPublicRepos }),
           },
-          repo,
-          review,
-          0,
-        )
-      ).manifest?.details;
-    expect(await run(publicRepo)).toBe(false);
-    expect(await run(unknownRepo)).toBe(false);
-    expect(await run(publicRepo, true)).toBe(true);
-    expect(await run(prepared)).toBe(true);
+        },
+        repo,
+        review,
+        0,
+      );
+    expect((await run(publicRepo)).manifest?.details).toBe(false);
+    expect((await run(unknownRepo)).manifest?.details).toBe(false);
+    expect((await run(publicRepo, true)).manifest?.details).toBe(true);
+    expect((await run(prepared)).manifest?.details).toBe(true);
+    // The verification planner (NIC-1242) gets ticket text only where the summary may show it.
+    expect((await run(publicRepo)).read).toBeUndefined();
+    expect((await run(prepared)).read).toEqual([
+      { key: "ENG-1", title: "Ticket ENG-1", description: "Round totals to cents." },
+    ]);
   });
 
   it("skips unknown keys, notes unreadable ones and flags injected ticket text", async () => {

@@ -121,24 +121,45 @@ export interface ReplyStore {
     kind?: PendingKind;
   }): Promise<boolean>;
   /**
-   * The PR's pending replies to judge (with `explain`: its pending `explain`s, of either kind),
-   * oldest first, at most `limit`. Only each finding's latest counts: older ones on the same
-   * finding are marked skipped here.
+   * Claims the PR's pending replies to judge (with `explain`: its pending `explain`s, of either
+   * kind) for the run `runId` (NIC-1210), oldest first, at most `limit`, and returns them. It
+   * claims those unclaimed, claimed by a run that has ended, or claimed by this run (so a retried
+   * prepare gets its own back), and none on a finding another run holds one on. Takes of one PR
+   * run one at a time: two runs never both take one, nor answer one finding at once. Only each
+   * finding's latest counts: older ones on the same finding are marked skipped here.
    */
-  take(pullRequestId: string, limit: number, what?: "reply" | "explain"): Promise<PendingReply[]>;
-  /**
-   * What `take` would return, changing nothing: older replies on a finding aren't marked skipped
-   * (NIC-1204). For a run that reads the replies another run is answering.
-   */
-  pending?(
-    pullRequestId: string,
+  take(
+    pull: { pullRequestId: string; runId: string },
     limit: number,
     what?: "reply" | "explain",
   ): Promise<PendingReply[]>;
-  /** Marks replies judged (acted on) or skipped. */
-  finish(ids: readonly string[], status: "judged" | "skipped"): Promise<void>;
-  /** Counts a failed judging; a reply past `MAX_JUDGE_ATTEMPTS` is skipped. */
-  failed(ids: readonly string[]): Promise<void>;
+  /**
+   * The findings with a pending reply that another run, not yet ended, has taken and not
+   * answered (NIC-1210). For a run's recheck to leave alone while that run's judge answers.
+   */
+  held?(pull: { pullRequestId: string; runId: string }): Promise<string[]>;
+  /**
+   * Marks replies judged (acted on) or skipped, those still pending. With `runId`, only those
+   * that run still holds (NIC-1210): one another run took since is that run's to mark.
+   */
+  finish(ids: readonly string[], status: "judged" | "skipped", runId?: string): Promise<void>;
+  /**
+   * Of the replies and explains with these comment IDs, those still pending and held by `runId`
+   * (NIC-1210): what the run may still act on. One another run took since (this run was stopped
+   * while its post still ran, or its claim lapsed) is that run's to answer.
+   */
+  stillHeld?(runId: string, commentIds: readonly number[]): Promise<Set<number>>;
+  /**
+   * Counts a failed judging; a reply past `MAX_JUDGE_ATTEMPTS` is skipped. With `runId`, only
+   * those that run still holds, as for `finish`.
+   */
+  failed(ids: readonly string[], runId?: string): Promise<void>;
+  /**
+   * Frees what the run (by its ID, or its execution's ARN) took and left unanswered, for another
+   * run to take (NIC-1210). Called once the run's post has ended, or its execution failed: until
+   * then its retries may still answer them.
+   */
+  release?(run: { runId: string } | { executionArn: string }): Promise<void>;
 }
 
 /** Our finding a reply is about, as the policy reads it. */

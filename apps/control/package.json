@@ -17,6 +17,10 @@
     "./recheck": {
       "types": "./dist/recheck.d.ts",
       "default": "./dist/recheck.js"
+    },
+    "./verify-plan": {
+      "types": "./dist/verify-plan.d.ts",
+      "default": "./dist/verify-plan.js"
     }
   },
   "files": [

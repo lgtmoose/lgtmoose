@@ -217,6 +217,20 @@ describe("DataStack", () => {
               ExpirationInDays: 1,
               Status: "Enabled",
             }),
+            // Their refreshed sign-ins are kept as long as a run's objects, for the next lease.
+            Match.objectLike({
+              Id: "CredentialRefreshes",
+              Prefix: "credentials/refresh/",
+              ExpirationInDays: ARTIFACT_RETENTION_DAYS,
+              Status: "Enabled",
+            }),
+            // A run's waited-out markers on people's credentials go after two days.
+            Match.objectLike({
+              Id: "PersonWaitMarkers",
+              Prefix: "credentials/person-leases/waited/",
+              ExpirationInDays: 2,
+              Status: "Enabled",
+            }),
           ],
         },
       }),

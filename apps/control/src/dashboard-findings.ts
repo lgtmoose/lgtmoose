@@ -1,5 +1,11 @@
-import { DASHBOARD_TOKEN_HEADER, parseDeclineList } from "@lgtmoose/config";
+import {
+  ConfigError,
+  DASHBOARD_TOKEN_HEADER,
+  parseDeclineList,
+  parseRepoConfigYaml,
+} from "@lgtmoose/config";
 import { answerRequestSchema, plainLine } from "@lgtmoose/core";
+import { headKeys } from "@lgtmoose/pipeline";
 import { DashboardGitHubError, type RepoAccess } from "./dashboard-github.js";
 import {
   json,
@@ -17,6 +23,7 @@ import {
   type DeclineSource,
 } from "./author-decline.js";
 import { authorNeverClears, resolutionHeld, withHint } from "./thread-policy.js";
+import { VERIFY_PLAN_OFF, parseStoredPlan } from "./verify-plan.js";
 
 /**
  * Listing a pull request's findings and answering them (NIC-1140), for the CLI with the person's
@@ -24,8 +31,8 @@ import { authorNeverClears, resolutionHeld, withHint } from "./thread-policy.js"
  *
  * - **Token:** the CLI sends a GitHub token in `TOKEN_HEADER` (not `Authorization`, which
  *   CloudFront drops from a GET). GitHub says whose it is and what they can do on the
- *   repository; nothing else about it is kept, and it's never logged. Only these two endpoints
- *   take one, and a request with one never reads the session cookie, so a page can't use a
+ *   repository; nothing else about it is kept, and it's never logged. Only these endpoints
+ *   (and the head's verification plan, NIC-1284) take one, and a request with one never reads the session cookie, so a page can't use a
  *   token to get around the dashboard's origin check.
  * - **Who may see:** as at sign-in, only an active member of the allowed org that owns the
  *   repository (or that account itself), so a public repository's `pull` for everyone lists
@@ -94,6 +101,17 @@ export interface Asker {
    * offered there.
    */
   declineSource?: DeclineSource;
+  /**
+   * The PR's head commit now, read with the person's own token (NIC-1244): the CLI's. A dashboard
+   * session has no GitHub token, so it has none.
+   */
+  pullHead?: (repo: string, number: number) => Promise<string>;
+  /**
+   * The PR's head and base commits now, and the repo config at a commit, read with the person's
+   * own token, for `lgtmoose plan` (NIC-1284): the CLI's. A dashboard session has neither.
+   */
+  pullCommits?: (repo: string, number: number) => Promise<{ headSha: string; baseSha: string }>;
+  repoConfig?: (repo: string, sha: string) => Promise<string | undefined>;
 }
 
 /** An asker from what GitHub said about the session's person at sign-in. */
@@ -249,9 +267,35 @@ async function tokenAsker(deps: DashboardDeps, token: string): Promise<Asker | D
     return value;
   };
   const declineSource = tokenDeclineSource(deps, token);
+  const { github } = deps;
   return {
     login,
     ...(declineSource === undefined ? {} : { declineSource }),
+    ...(github.pullHead === undefined
+      ? {}
+      : {
+          pullHead: async (repo: string, number: number) => {
+            if (github.pullHead === undefined) throw new Error("The pull request can't be read.");
+            return github.pullHead(token, repo, number);
+          },
+        }),
+    ...(github.pullCommits === undefined
+      ? {}
+      : {
+          pullCommits: async (repo: string, number: number) => {
+            if (github.pullCommits === undefined)
+              throw new Error("The pull request can't be read.");
+            return github.pullCommits(token, repo, number);
+          },
+        }),
+    ...(github.configAt === undefined
+      ? {}
+      : {
+          repoConfig: async (repo: string, sha: string) => {
+            if (github.configAt === undefined) throw new Error("The repo config can't be read.");
+            return github.configAt(token, repo, sha);
+          },
+        }),
     async access(repo) {
       if (!ownerAllowed(deps, repo)) return "none";
       // What sign-in asks for: an active member of the allowed org that owns the repository (or
@@ -313,8 +357,10 @@ async function readablePr(
 }
 
 /**
- * `GET /api/findings?repo=owner/name&pr=N` with a token: one PR's open and outdated findings, and
- * its latest decision (NIC-1145), null when none is recorded.
+ * `GET /api/findings?repo=owner/name&pr=N` with a token: one PR's open and outdated findings, its
+ * latest decision (NIC-1145), null when none is recorded, and the PR's head on GitHub now
+ * (`headSha`, NIC-1244), so `findings --gate` can tell whether the decision is at it. The head is
+ * left out when GitHub can't give it: then the gate never passes.
  */
 async function listForToken(
   deps: DashboardDeps,
@@ -323,10 +369,34 @@ async function listForToken(
 ): Promise<DashboardResponse> {
   const pr = await readablePr(asker, query);
   if ("status" in pr) return pr;
+  // GitHub's head alongside the store's reads, so a slow GitHub costs no more than it must.
+  const [headSha, findings, decision] = await Promise.all([
+    currentHead(deps, asker, pr),
+    deps.store.openFindings([pr.repo], PR_FINDINGS_LIMIT, pr.number),
+    deps.store.latestDecision(pr.repo, pr.number),
+  ]);
   return json(200, {
-    findings: await deps.store.openFindings([pr.repo], PR_FINDINGS_LIMIT, pr.number),
-    ...decisionReply(await deps.store.latestDecision(pr.repo, pr.number)),
+    findings,
+    ...decisionReply(decision),
+    ...(headSha === undefined ? {} : { headSha }),
   });
+}
+
+/** The PR's head on GitHub now (NIC-1244); undefined when it can't be read, for any reason. */
+async function currentHead(
+  deps: DashboardDeps,
+  asker: Asker,
+  pr: { repo: string; number: number },
+): Promise<string | undefined> {
+  if (asker.pullHead === undefined) return undefined;
+  try {
+    return await asker.pullHead(pr.repo, pr.number);
+  } catch (error) {
+    deps.log("findings request: the PR's head couldn't be read", {
+      status: error instanceof DashboardGitHubError ? error.status : undefined,
+    });
+    return undefined;
+  }
 }
 
 /** `GET /api/runs?repo=owner/name&pr=N` with a token: one PR's recent runs (NIC-1145). */
@@ -338,6 +408,44 @@ async function runsForToken(
   const pr = await readablePr(asker, query);
   if ("status" in pr) return pr;
   return json(200, { runs: await deps.store.recentRuns([pr.repo], PR_RUNS_LIMIT, pr.number) });
+}
+
+/**
+ * `GET /api/verify-plan?repo=owner/name&pr=N` with a token (NIC-1284), for `lgtmoose plan`: the
+ * verification plan stored for the PR's head on GitHub now (`headSha`), null when there's none
+ * yet. Who may see it is checked as for the findings list (`readablePr`). It's refused (409) where
+ * the repo config at the PR's base doesn't turn the plan on. It never starts a run. The plan is
+ * model output, validated as stored (`parseStoredPlan`); the CLI renders it escaped.
+ */
+async function planForToken(
+  deps: DashboardDeps,
+  asker: Asker,
+  query: DashboardRequest["query"],
+): Promise<DashboardResponse> {
+  const pr = await readablePr(asker, query);
+  if ("status" in pr) return pr;
+  if (
+    asker.pullCommits === undefined ||
+    asker.repoConfig === undefined ||
+    deps.verifyPlan === undefined
+  ) {
+    return json(501, { error: "this dashboard can't read verification plans" });
+  }
+  const { headSha, baseSha } = await asker.pullCommits(pr.repo, pr.number);
+  let enabled: boolean;
+  try {
+    enabled = parseRepoConfigYaml(await asker.repoConfig(pr.repo, baseSha)).verify_plan.enabled;
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    return json(409, {
+      error: "the repo config at the pull request's base is invalid, so it has no plan",
+    });
+  }
+  if (!enabled) return json(409, { error: VERIFY_PLAN_OFF });
+  const plan = parseStoredPlan(
+    await deps.verifyPlan(headKeys(pr.repo, pr.number, headSha).verifyPlan),
+  );
+  return json(200, { headSha, plan: plan ?? null });
 }
 
 /**
@@ -476,12 +584,14 @@ export async function handleTokenRequest(
   const answer = request.method === "POST" ? ANSWER_PATH.exec(request.path) : null;
   const listing = request.method === "GET" && request.path === "/api/findings";
   const runs = request.method === "GET" && request.path === "/api/runs";
-  if (answer === null && !listing && !runs) return json(404, { error: "not found" });
+  const plan = request.method === "GET" && request.path === "/api/verify-plan";
+  if (answer === null && !listing && !runs && !plan) return json(404, { error: "not found" });
   try {
     const asker = await tokenAsker(deps, token.trim());
     if ("status" in asker) return asker;
     if (answer?.[1] !== undefined) return await answerFinding(deps, asker, answer[1], request.body);
     if (runs) return await runsForToken(deps, asker, request.query);
+    if (plan) return await planForToken(deps, asker, request.query);
     return await listForToken(deps, asker, request.query);
   } catch (error) {
     const failure = githubFailure(error);

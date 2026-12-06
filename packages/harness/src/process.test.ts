@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyCursorFailure } from "./cursor/result.js";
+import { classifyGrokBuildFailure } from "./grok-build/result.js";
 import { classifyFailure } from "./limits.js";
 import { HeadTail } from "./headtail.js";
 import { runProcess } from "./process.js";
@@ -97,7 +97,7 @@ describe("runProcess stderr", () => {
     expect(result.stderr).toContain("noise line 0\n");
     expect(result.stderr).toContain("characters left out");
     expect(result.stderr.trimEnd().endsWith("token revoked")).toBe(true);
-    expect(classifyCursorFailure(result.stderr)?.kind).toBe("auth");
+    expect(classifyGrokBuildFailure(result.stderr)?.kind).toBe("auth");
   });
 });
 

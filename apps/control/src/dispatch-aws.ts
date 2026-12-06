@@ -13,7 +13,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { added, asksFor, carriedSchema, type Carried } from "./job.js";
 import type { Db } from "./database.js";
 import { log } from "./log.js";
-import { describeStatus, errorName } from "./sfn.js";
+import { describeDelivery, describeStatus, errorName } from "./sfn.js";
 import type { DispatchDeps, DispatchStore, Executions } from "./dispatch.js";
 import type { ChecksWait, ChecksWaitStore } from "./ports.js";
 import { needsTrustedResolver } from "./thread-policy.js";
@@ -42,6 +42,7 @@ export function sfnExecutions(
       }
     },
     status: (executionArn) => describeStatus(client, executionArn),
+    deliveryOf: (executionArn) => describeDelivery(client, executionArn),
     async stop(executionArn, cause) {
       try {
         await client.send(new StopExecutionCommand({ executionArn, cause }));
@@ -105,11 +106,12 @@ const lower = (repo: string) => repo.toLowerCase();
 function readRequest(stored: unknown): Carried | undefined {
   const parsed = carriedSchema.safeParse(stored);
   if (!parsed.success) return undefined;
-  const { command, labels, conversation } = parsed.data;
+  const { command, labels, conversation, answersOnly } = parsed.data;
   const carried: Carried = {
     ...(command === undefined ? {} : { command }),
     labels,
     ...(conversation === true ? { conversation } : {}),
+    ...(answersOnly === true ? { answersOnly } : {}),
   };
   return asksFor(carried) ? carried : undefined;
 }
@@ -217,18 +219,25 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
     },
     async runState(executionArn) {
       const [row] = await db
-        .select({ status: reviewRuns.status, reviewsCode: reviewRuns.reviewsCode })
+        .select({
+          status: reviewRuns.status,
+          reviewsCode: reviewRuns.reviewsCode,
+          repliesTakenAt: reviewRuns.repliesTakenAt,
+        })
         .from(reviewRuns)
         .where(eq(reviewRuns.executionArn, executionArn))
         .limit(1);
-      if (row === undefined) return "waiting";
+      if (row === undefined) return "preparing";
       if (row.status === "succeeded" || row.status === "covered") return "reviewing";
       // Not `failed`: the failure path (`fail`) marks the run failed and posts nothing after, so
       // an execution still RUNNING with a failed run is only ending. A running run once it's
       // planned: reviewing code (an empty plan still is), or only judging replies and answering
-      // explains. One still preparing may yet be turned away by its trigger: it doesn't count.
-      // A turned-away run (NIC-1221) is waiting, as a superseded one: it reviews nothing.
-      if (row.status !== "running" || row.reviewsCode === null) return "waiting";
+      // explains. One still preparing may yet be turned away by its trigger, or take the PR's
+      // replies (NIC-1209). A turned-away run (NIC-1221) is waiting, as a superseded one: it
+      // reviews nothing. One not planned yet that took the PR's replies takes no more (NIC-1288).
+      if (row.status === "queued") return "preparing";
+      if (row.status !== "running") return "waiting";
+      if (row.reviewsCode === null) return row.repliesTakenAt === null ? "preparing" : "taken";
       return row.reviewsCode ? "reviewing" : "conversation";
     },
     async unstopped(repo, number) {

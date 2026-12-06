@@ -8,8 +8,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CLAUDE_CODE_VERSION,
   CODEX_VERSION,
-  CURSOR_AGENT_SHA256,
-  CURSOR_AGENT_VERSION,
+  GROK_BUILD_SHA256,
+  GROK_BUILD_VERSION,
 } from "./version.js";
 
 const run = promisify(execFile);
@@ -55,16 +55,16 @@ describe("CODEX_VERSION", () => {
   });
 });
 
-describe("CURSOR_AGENT_VERSION", () => {
+describe("GROK_BUILD_VERSION", () => {
   it("is an exact build, with a checksum slot per architecture", () => {
-    expect(CURSOR_AGENT_VERSION).toMatch(/^\d{4}\.\d{2}\.\d{2}-[0-9a-f]{7}$/);
-    for (const sha of Object.values(CURSOR_AGENT_SHA256)) expect(sha).toMatch(/^(|[0-9a-f]{64})$/);
-    expect(Object.keys(CURSOR_AGENT_SHA256).sort()).toEqual(["amd64", "arm64"]);
+    expect(GROK_BUILD_VERSION).toMatch(/^\d{4}\.\d{2}\.\d{2}-[0-9a-f]{7}$/);
+    for (const sha of Object.values(GROK_BUILD_SHA256)) expect(sha).toMatch(/^(|[0-9a-f]{64})$/);
+    expect(Object.keys(GROK_BUILD_SHA256).sort()).toEqual(["amd64", "arm64"]);
   });
 });
 
 /**
- * The cursor stage's RUN script, run with sh against a stub download, so its guards are tested
+ * The grok-build stage's RUN script, run with sh against a stub download, so its guards are tested
  * without Docker. Paths are moved into a temp dir; apt-get and curl are stubs.
  */
 /** The step runs in Debian; GNU sha256sum isn't on macOS by default. */
@@ -73,12 +73,12 @@ const hasSha256sum = await run("sha256sum", ["--version"]).then(
   () => false,
 );
 
-describe.skipIf(!hasSha256sum)("the sandbox image's Cursor install step", () => {
+describe.skipIf(!hasSha256sum)("the sandbox image's Grok Build install step", () => {
   let dir: string;
   let tarball: Buffer;
 
   beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "lgtmoose-cursor-stage-"));
+    dir = await mkdtemp(join(tmpdir(), "lgtmoose-grok-build-stage-"));
     const pkg = join(dir, "pkg", "dist-package");
     await mkdir(pkg, { recursive: true });
     await writeFile(join(pkg, "cursor-agent"), "#!/bin/sh\n");
@@ -103,7 +103,7 @@ describe.skipIf(!hasSha256sum)("the sandbox image's Cursor install step", () => 
 
   async function stage(args: Record<string, string>) {
     const dockerfile = await readFile(DOCKERFILE, "utf8");
-    const section = dockerfile.slice(dockerfile.indexOf(" AS cursor"));
+    const section = dockerfile.slice(dockerfile.indexOf(" AS grok-build"));
     const lines = section.split("\n");
     const start = lines.findIndex((line) => line.startsWith("RUN "));
     const body: string[] = [];
@@ -114,7 +114,7 @@ describe.skipIf(!hasSha256sum)("the sandbox image's Cursor install step", () => 
     const script = body
       .join(" ")
       .replace(/^RUN /, "")
-      .replaceAll("/opt/cursor-agent", join(dir, "opt"))
+      .replaceAll("/opt/grok-build", join(dir, "opt"))
       .replaceAll("/tmp/agent.tar.gz", join(dir, "agent.tar.gz"))
       .replaceAll("/var/lib/apt/lists", join(dir, "apt-lists"));
     // Every path the step writes must have been moved into the temp dir: it must never touch
@@ -125,10 +125,10 @@ describe.skipIf(!hasSha256sum)("the sandbox image's Cursor install step", () => 
       PATH: `${join(dir, "bin")}:${process.env.PATH ?? ""}`,
       TARGETARCH: "arm64",
       // Docker sets each `ARG NAME=` to its empty default when the build passes none.
-      INSTALL_CURSOR_AGENT: "",
-      CURSOR_AGENT_VERSION: "",
-      CURSOR_AGENT_SHA256: "",
-      ALLOW_UNVERIFIED_CURSOR: "",
+      INSTALL_GROK_BUILD: "",
+      GROK_BUILD_VERSION: "",
+      GROK_BUILD_SHA256: "",
+      ALLOW_UNVERIFIED_GROK_BUILD: "",
       ...args,
     };
     return run("sh", ["-c", script], { env }).then(
@@ -139,7 +139,7 @@ describe.skipIf(!hasSha256sum)("the sandbox image's Cursor install step", () => 
 
   const sha = () => createHash("sha256").update(tarball).digest("hex");
 
-  it("downloads nothing without INSTALL_CURSOR_AGENT", async () => {
+  it("downloads nothing without INSTALL_GROK_BUILD", async () => {
     expect((await stage({})).ok).toBe(true);
     expect(await readdir(join(dir, "opt"))).toEqual([]);
     expect(await readdir(dir)).not.toContain("url");
@@ -147,41 +147,41 @@ describe.skipIf(!hasSha256sum)("the sandbox image's Cursor install step", () => 
 
   it("installs the pinned build when its checksum matches", async () => {
     const result = await stage({
-      INSTALL_CURSOR_AGENT: "1",
-      CURSOR_AGENT_VERSION,
-      CURSOR_AGENT_SHA256: sha(),
+      INSTALL_GROK_BUILD: "1",
+      GROK_BUILD_VERSION,
+      GROK_BUILD_SHA256: sha(),
     });
     expect(result.ok).toBe(true);
     expect(await readdir(join(dir, "opt"))).toEqual(["cursor-agent"]);
     expect(await readFile(join(dir, "url"), "utf8")).toContain(
-      `/lab/${CURSOR_AGENT_VERSION}/linux/arm64/agent-cli-package.tar.gz`,
+      `/lab/${GROK_BUILD_VERSION}/linux/arm64/agent-cli-package.tar.gz`,
     );
   });
 
   it("fails on a wrong checksum", async () => {
     const result = await stage({
-      INSTALL_CURSOR_AGENT: "1",
-      CURSOR_AGENT_VERSION,
-      CURSOR_AGENT_SHA256: "0".repeat(64),
+      INSTALL_GROK_BUILD: "1",
+      GROK_BUILD_VERSION,
+      GROK_BUILD_SHA256: "0".repeat(64),
     });
     expect(result.ok).toBe(false);
   });
 
   it("fails without a checksum unless the build opts out explicitly", async () => {
-    const refused = await stage({ INSTALL_CURSOR_AGENT: "1", CURSOR_AGENT_VERSION });
+    const refused = await stage({ INSTALL_GROK_BUILD: "1", GROK_BUILD_VERSION });
     expect(refused.ok).toBe(false);
-    expect(refused.stderr).toContain("CURSOR_AGENT_SHA256 is not set");
+    expect(refused.stderr).toContain("GROK_BUILD_SHA256 is not set");
     const allowed = await stage({
-      INSTALL_CURSOR_AGENT: "1",
-      CURSOR_AGENT_VERSION,
-      ALLOW_UNVERIFIED_CURSOR: "1",
+      INSTALL_GROK_BUILD: "1",
+      GROK_BUILD_VERSION,
+      ALLOW_UNVERIFIED_GROK_BUILD: "1",
     });
     expect(allowed.ok).toBe(true);
     expect(allowed.stderr).toContain("not verified");
   });
 
   it("fails without a version", async () => {
-    expect((await stage({ INSTALL_CURSOR_AGENT: "1", ALLOW_UNVERIFIED_CURSOR: "1" })).ok).toBe(
+    expect((await stage({ INSTALL_GROK_BUILD: "1", ALLOW_UNVERIFIED_GROK_BUILD: "1" })).ok).toBe(
       false,
     );
   });

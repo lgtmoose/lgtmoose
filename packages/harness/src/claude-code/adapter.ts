@@ -8,6 +8,7 @@ import {
   type Harness,
   type HarnessResult,
   type HarnessRunOptions,
+  withinSetupLimit,
 } from "../harness.js";
 import { exitText, saveAttemptTranscript } from "../attempt.js";
 import { runProcess } from "../process.js";
@@ -72,17 +73,18 @@ export class ClaudeCodeHarness implements Harness {
     const source = this.options.env ?? process.env;
     const auth = claudeAuthEnv(source);
     const runId = options.runId ?? randomUUID();
-    const deadline = Date.now() + options.timeoutMs;
     const home = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-claude-"));
     const keys: string[] = [];
     try {
-      const session = await prepareClaudeSession(
-        home,
-        source,
-        auth,
-        this.options.scrubSubprocessEnv === undefined
-          ? {}
-          : { scrubSubprocessEnv: this.options.scrubSubprocessEnv },
+      const session = await withinSetupLimit(
+        (signal) =>
+          prepareClaudeSession(home, source, auth, {
+            signal,
+            ...(this.options.scrubSubprocessEnv === undefined
+              ? {}
+              : { scrubSubprocessEnv: this.options.scrubSubprocessEnv }),
+          }),
+        () => removeRunHome(home),
       );
       const settings = JSON.stringify(session.settings);
       // The same on every turn, including the repair, so it doesn't change the cached prefix.
@@ -94,6 +96,9 @@ export class ClaudeCodeHarness implements Harness {
       const schema = claudeSchemaFor(options.schema);
       const sessionId = randomUUID();
       const secrets = auth.secrets;
+      // From here, so setting up the run's home doesn't count against the time limit; setup has
+      // its own (`withinSetupLimit`).
+      const deadline = Date.now() + options.timeoutMs;
 
       const call = async (
         transcriptIndex: number,
