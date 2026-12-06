@@ -649,6 +649,81 @@ describe("dispatch: pause and requested reviews", () => {
     );
   });
 
+  it("starts a run of its own for verify-plan, paused or beside a run, and records none (NIC-1284)", async () => {
+    const f = fakeDeps();
+    f.pausedPrs.add("acme/shop#12");
+    // A requested review's run for NEW, still waiting out its debounce.
+    await dispatch(f.deps, job({ requested: "review", actor: "author", deliveryId: "c-r" }));
+    const before = new Map(f.recorded);
+    const plan = job({ requested: "verify_plan", deliveryId: "verify-plan-501", eventAt: T3 });
+    expect(await dispatch(f.deps, plan)).toEqual({
+      action: "started",
+      executionArn: arn(nameOf(NEW, "verify-plan-501")),
+      stopped: [],
+    });
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "c-r"))}`);
+    expect(f.executions.get(nameOf(NEW, "verify-plan-501"))?.input).toMatchObject({
+      requested: "verify_plan",
+      conversationOnly: true,
+      debounceSeconds: 0,
+    });
+    // Not recorded with the PR's executions: no other job sees it, and theirs are as they were.
+    expect(f.recorded.has(arn(nameOf(NEW, "verify-plan-501")))).toBe(false);
+    expect(f.recorded).toEqual(before);
+    // A redelivery is that run (Step Functions starts a running name with the same input once).
+    const executions = f.executions.size;
+    expect(await dispatch(f.deps, plan)).toMatchObject({
+      executionArn: arn(nameOf(NEW, "verify-plan-501")),
+    });
+    expect(f.executions.size).toBe(executions);
+  });
+
+  it("starts a run for verify-plan asked before a push that was dispatched first (NIC-1284)", async () => {
+    const f = fakeDeps();
+    // The push to NEW (T2) overtook the comment asked at OLD (T1) on the conversation queue.
+    await dispatch(f.deps, job({ eventAt: T2 }));
+    const asked = job({
+      requested: "verify_plan",
+      deliveryId: "verify-plan-502",
+      headSha: OLD,
+      eventAt: T1,
+    });
+    // Not dropped as stale: its run, at the head it was asked at, says the PR moved on.
+    expect(await dispatch(f.deps, asked)).toEqual({
+      action: "started",
+      executionArn: arn(nameOf(OLD, "verify-plan-502")),
+      stopped: [],
+    });
+    expect(f.status(nameOf(NEW))).toBe("RUNNING");
+    expect(f.recorded.has(arn(nameOf(OLD, "verify-plan-502")))).toBe(false);
+    // On a closed PR it's stale, as before.
+    const closed = fakeDeps();
+    await dispatch(closed.deps, job({ kind: "pr_closed", eventAt: T2 }));
+    expect(await dispatch(closed.deps, asked)).toMatchObject({ action: "stale" });
+  });
+
+  it("leaves other runs' conversation duty as it was beside a run for verify-plan (NIC-1284)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    await dispatch(f.deps, job({ requested: "verify_plan", deliveryId: "p-1", eventAt: T2 }));
+    must(f.executions.get(nameOf(NEW, "p-1"))).status = "RUNNING";
+    // A reply's run starts as it would with no plan run: it answers the reply itself.
+    const reply = job({ requested: "replies", deliveryId: "r-1", eventAt: T3 });
+    const without = fakeDeps();
+    await dispatch(without.deps, job());
+    must(without.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    const expected = await dispatch(without.deps, reply);
+    expect(await dispatch(f.deps, reply)).toEqual(expected);
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "p-1"))}`);
+    expect(f.executions.get(nameOf(NEW, "r-1"))?.input).toEqual(
+      without.executions.get(nameOf(NEW, "r-1"))?.input,
+    );
+    expect(f.recorded.get(arn(nameOf(NEW, "r-1")))).toEqual(
+      without.recorded.get(arn(nameOf(NEW, "r-1"))),
+    );
+  });
+
   it("answers a reply beside a push run its trigger turned away (NIC-1209)", async () => {
     const f = fakeDeps();
     // The push's run for NEW, still running: `on_push: manual` turned it away.

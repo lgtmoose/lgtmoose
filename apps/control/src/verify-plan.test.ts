@@ -3,7 +3,15 @@ import type { Repo } from "@lgtmoose/git";
 import { headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ArtifactStore } from "./ports.js";
-import { prepareVerifyPlan, verifyPlanFor } from "./verify-plan.js";
+import { renderVerifyPlan } from "@lgtmoose/summary";
+import {
+  VERIFY_PLAN_OFF,
+  parseStoredPlan,
+  prepareVerifyPlan,
+  verifyPlanFor,
+  verifyPlanNotMade,
+  verifyPlanReply,
+} from "./verify-plan.js";
 
 const HEAD = "b".repeat(40);
 const BASE = "a".repeat(40);
@@ -159,5 +167,37 @@ describe("verifyPlanFor", () => {
     expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toBeUndefined();
     expect(s.objects.has(KEY)).toBe(false);
     expect(await verifyPlanFor(s, RUN_ID, prepared(true), {})).toBeUndefined();
+  });
+});
+
+describe("verifyPlanReply (NIC-1284)", () => {
+  const plan: VerifyPlan = {
+    scenarios: [{ goal: "Totals round to cents", steps: ["Add 0.1 and 0.2"], expected: "0.30" }],
+  };
+
+  it("is the summary's section for the head, under a line naming the commit", () => {
+    expect(verifyPlanReply(HEAD, plan, true)).toBe(
+      `Verification plan for bbbbbbb.\n\n${renderVerifyPlan(plan)}`,
+    );
+  });
+
+  it("says why there's none: not opted in, or none could be made", () => {
+    expect(verifyPlanReply(HEAD, plan, false)).toBe(VERIFY_PLAN_OFF);
+    expect(verifyPlanReply(HEAD, undefined, true)).toBe(
+      "No verification plan was made for bbbbbbb: the planner didn't return one this time. Asking again tries once more.",
+    );
+    expect(verifyPlanReply(HEAD, undefined, true, "a spend cap was reached")).toBe(
+      verifyPlanNotMade(HEAD, "a spend cap was reached"),
+    );
+    expect(verifyPlanNotMade(HEAD, "a spend cap was reached")).toBe(
+      "No verification plan was made for bbbbbbb: a spend cap was reached.",
+    );
+  });
+
+  it("reads a stored plan only when it validates", () => {
+    expect(parseStoredPlan(JSON.stringify({ version: 1, plan }))).toEqual(plan);
+    for (const text of [undefined, "{", JSON.stringify({ version: 2, plan }), "{}"]) {
+      expect(parseStoredPlan(text)).toBeUndefined();
+    }
   });
 });

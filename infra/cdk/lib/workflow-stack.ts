@@ -39,6 +39,7 @@ import {
   BOOTSTRAP_REQUEST_PREFIX,
   PERSON_SECRET_PREFIX,
   FEEDBACK_REPORT_KEY,
+  VERIFY_PLAN_KEY_PATTERN,
   CLI_COMMAND,
   modelFor,
   chainConfigEnv,
@@ -750,7 +751,8 @@ export class WorkflowStack extends Stack {
    * @lgtmoose/control). It reads and answers comments as the GitHub App, so it holds the App's
    * credentials and runs in the app subnets with the control security group, for the database
    * and GitHub. It holds no model credential, and can't start executions: a review a command
-   * asks for goes on the job queue for the dispatcher.
+   * asks for goes on the job queue for the dispatcher. In the artifact bucket it reads only the
+   * heads' verification plans, which `verify-plan` posts.
    */
   private conversation(props: WorkflowStackProps, retention: RetentionDays): NodejsFunction {
     const fn = lgtmooseFunction(this, "ConversationFunction", {
@@ -766,6 +768,8 @@ export class WorkflowStack extends Stack {
         DATABASE_SECRET_ARN: props.databaseSecret.secretArn,
         DATABASE_NAME: props.databaseName,
         GITHUB_APP_SECRET_ARN: secretId(props.githubAppSecret),
+        // Where `verify-plan` reads a head's stored plan (NIC-1284).
+        ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         LGTMOOSE_SHADOW: String(props.shadow),
         LGTMOOSE_MAX_PENDING_LEARNINGS: String(props.maxPendingLearnings ?? 5),
         LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD: String(props.repeatThreshold ?? 2),
@@ -786,6 +790,27 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
+    // `verify-plan` posts a head's stored plan (NIC-1284): GetObject on those keys and nothing
+    // else. Listing under `runs/heads/` only makes S3 answer a key not there yet with NoSuchKey
+    // (no plan stored) rather than AccessDenied; it reads no object.
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["s3:ListBucket"],
+        resources: [props.artifactBucket.bucketArn],
+        conditions: { StringLike: { "s3:prefix": ["runs/heads/*"] } },
+      }),
+    );
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["s3:GetObject"],
+        resources: [props.artifactBucket.arnForObjects(VERIFY_PLAN_KEY_PATTERN)],
+      }),
+    );
+    if (props.artifactBucket.encryptionKey !== undefined) {
+      props.artifactBucket.encryptionKey.grantDecrypt(fn);
+    }
     fn.addEventSource(
       new SqsEventSource(this.conversationQueue, {
         batchSize: 5,

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { link, readFile, rm, writeFile } from "node:fs/promises";
-import { DASHBOARD_REPORT_VIEW } from "@lgtmoose/db";
+import { DASHBOARD_REPORT_VIEW, DASHBOARD_VERIFY_PLAN_VIEW } from "@lgtmoose/db";
 import { readSecretFile, secretFile } from "./secrets.js";
 
 /** The compose dashboard's settings (NIC-1056), apart from its entrypoint so they're tested. */
@@ -67,5 +67,21 @@ export function viewFeedbackReport(pool: {
     const result = await pool.query(`select body from ${DASHBOARD_REPORT_VIEW}`);
     const row = result.rows[0];
     return row === undefined ? undefined : (JSON.parse(row.body.toString("utf8")) as unknown);
+  };
+}
+
+/**
+ * A head's verification plan as stored (NIC-1284), read through the view of those artifacts the
+ * dashboard's login may read (`DASHBOARD_VERIFY_PLAN_VIEW`). Undefined when there's none.
+ */
+export function viewVerifyPlan(pool: {
+  query(text: string, values: unknown[]): Promise<{ rows: { body: Buffer }[] }>;
+}): (key: string) => Promise<string | undefined> {
+  return async (key) => {
+    const result = await pool.query(
+      `select body from ${DASHBOARD_VERIFY_PLAN_VIEW} where key = $1`,
+      [key],
+    );
+    return result.rows[0]?.body.toString("utf8");
   };
 }

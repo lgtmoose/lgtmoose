@@ -1,4 +1,5 @@
 import { parseDeployConfig, STACK_NAMES, STACK_OUTPUTS } from "@lgtmoose/config";
+import { renderVerifyPlan } from "@lgtmoose/summary";
 import { describe, expect, it } from "vitest";
 import { run } from "../cli.js";
 import { TOKEN_HEADER, type FindingsDeps } from "./findings.js";
@@ -302,6 +303,121 @@ describe("lgtmoose findings --gate (NIC-1244)", () => {
     });
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("--gate goes with a listing only.");
+  });
+});
+
+describe("lgtmoose plan <repo>#<pr> (NIC-1284)", () => {
+  const HEAD = "abc1234def5678abc1234def5678abc1234def56";
+  const PLAN = {
+    scenarios: [
+      {
+        goal: "Saving keeps the note, cc @team [here](https://x.test)",
+        steps: ["Change the quantity of a line with a note\u001b[31m", "Save the cart"],
+        expected: "The note is still there",
+        test: "src/cart.test.ts > keeps the note",
+      },
+      {
+        goal: "A cleared note stays cleared",
+        steps: ["Clear the note", "Save the cart"],
+        expected: "No note",
+      },
+    ],
+  };
+
+  it("prints the head's plan for an agent as the summary renders it, through the token path", async () => {
+    const { deps: d, calls } = deps({ reply: { body: { headSha: HEAD, plan: PLAN } } });
+    const result = await run(["plan", "Acme/App#232", "--format", "md"], {
+      findingsDeps: async () => d,
+    });
+    expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(calls[0]?.url).toBe(`${DASHBOARD}/api/verify-plan?repo=acme%2Fapp&pr=232`);
+    expect(calls[0]?.headers[TOKEN_HEADER]).toBe("ghp_token_from_gh");
+    expect(calls[0]?.redirect).toBe("error");
+    expect(result.stdout.startsWith("Verification plan for acme/app#232 at abc1234.\n\n")).toBe(
+      true,
+    );
+    // The summary's own section, escaped, with no raw control character for the terminal.
+    const section = renderVerifyPlan(PLAN).replace("\u001b", "");
+    expect(result.stdout).toContain(section);
+    expect(result.stdout).toContain("### How to verify (suggested plan)");
+    expect(result.stdout).toContain("Nothing here was run");
+    expect(result.stdout).toContain("\\@\u2060team");
+    expect(result.stdout).not.toContain("](https://x.test)");
+    expect(result.stdout).not.toContain("\u001b");
+    // md is the default; json gives the plan as data.
+    const plain = await run(["plan", "acme/app#232"], { findingsDeps: async () => d });
+    expect(plain.stdout).toBe(result.stdout);
+    const json = await run(["plan", "acme/app#232", "--format", "json"], {
+      findingsDeps: async () => d,
+    });
+    expect(JSON.parse(json.stdout)).toEqual({ headSha: HEAD, plan: PLAN });
+    expect(json.stdout).not.toContain("\u001b");
+  });
+
+  it("drops invisible characters from the markdown: format characters, tags and separators", async () => {
+    // A tag-character run spelling "hi", zero-width and bidi characters, and line separators.
+    const hidden = "\u{E0068}\u{E0069}\u200b\u200d\u202e\ufeff\u2028\u2029\u00ad";
+    const plan = {
+      scenarios: [
+        {
+          goal: `Totals${hidden} round @dev`,
+          steps: [`Open${hidden} the cart`],
+          expected: "Rounded",
+        },
+      ],
+    };
+    const { deps: d } = deps({ reply: { body: { headSha: HEAD, plan } } });
+    const result = await run(["plan", "acme/app#232"], { findingsDeps: async () => d });
+    expect(result.exitCode).toBe(0);
+    // The text around them is kept (the renderer turns a line separator into a space).
+    expect(result.stdout).toMatch(/Totals {1,2}round/);
+    expect(result.stdout).toMatch(/Open {1,2}the cart/);
+    expect(result.stdout).not.toMatch(/[\u2028\u2029]/u);
+    // Only the word joiner `inline` puts after `@` is left of the format characters.
+    expect(result.stdout.match(/\p{Cf}/gu)).toEqual(["\u2060"]);
+    expect(result.stdout).toContain("\\@\u2060dev");
+  });
+
+  it("says there's no plan yet for the head, and how to make one, without asking for a run", async () => {
+    const { deps: d, calls } = deps({ reply: { body: { headSha: HEAD, plan: null } } });
+    const result = await run(["plan", "acme/app#232"], { findingsDeps: async () => d });
+    expect(result).toEqual({
+      exitCode: 1,
+      stdout: "",
+      stderr: "No plan yet for abc1234; comment `@lgtmoose verify-plan` or push to make one.\n",
+    });
+    // Only the read: nothing else is asked of the dashboard.
+    expect(calls.map((call) => call.method)).toEqual(["GET"]);
+    // A plan that doesn't validate is none.
+    const bad = deps({ reply: { body: { headSha: HEAD, plan: { scenarios: [] } } } });
+    const invalid = await run(["plan", "acme/app#232"], { findingsDeps: async () => bad.deps });
+    expect(invalid.stderr).toContain("No plan yet for abc1234");
+  });
+
+  it("passes on the dashboard's refusal on a repo that hasn't opted in", async () => {
+    const { deps: d } = deps({
+      reply: {
+        status: 409,
+        body: { error: "Verification plans are off for this repository." },
+      },
+    });
+    const result = await run(["plan", "acme/app#232"], { findingsDeps: async () => d });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("Verification plans are off for this repository");
+  });
+
+  it("checks its arguments", async () => {
+    const { deps: d, calls } = deps();
+    for (const args of [
+      ["plan", "acme/app"],
+      ["plan", "acme/app#232", "--format", "text"],
+      ["plan", "acme/app#232", "extra"],
+    ]) {
+      expect((await run(args, { findingsDeps: async () => d })).exitCode).toBe(1);
+    }
+    expect(calls).toEqual([]);
+    const help = await run(["plan", "--help"], { findingsDeps: async () => d });
+    expect(help.stdout).toContain("never a result");
   });
 });
 

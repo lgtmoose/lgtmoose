@@ -130,6 +130,7 @@ describe("addressesDocsHandle (NIC-1119)", () => {
       "learnings",
       "ignore",
       "remember",
+      "verify-plan",
       "forget abc-123",
       "approve abc-123",
       "explain",
@@ -194,6 +195,7 @@ describe("parseCommand", () => {
     expect(parseCommand("learnings")).toEqual({ name: "learnings" });
     expect(parseCommand("ignore, this is fine")).toEqual({ name: "ignore" });
     expect(parseCommand("remember!")).toEqual({ name: "remember" });
+    expect(parseCommand("Verify-plan.")).toEqual({ name: "verify_plan" });
     expect(parseCommand("explain")).toEqual({ name: "explain" });
     expect(parseCommand("explain ./src/a.ts:12")).toEqual({
       name: "explain",

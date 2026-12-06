@@ -32,9 +32,17 @@ export type ReviewJobKind = (typeof REVIEW_JOB_KINDS)[number];
  * command (the latest commit, or the whole PR again), or `replies`, which the conversation
  * handler queues when a person replies on one of our findings' threads, so the reply judge
  * runs without waiting for a push, or `explain`, which it queues when a person asks
- * `@lgtmoose explain` on a finding, so the explainer answers with a model.
+ * `@lgtmoose explain` on a finding, so the explainer answers with a model, or `verify_plan`,
+ * which it queues for `@lgtmoose verify-plan` (NIC-1284), so a run that reviews no code posts
+ * the head's verification plan, making it first if there's none.
  */
-export const REVIEW_REQUESTS = ["review", "full_review", "replies", "explain"] as const;
+export const REVIEW_REQUESTS = [
+  "review",
+  "full_review",
+  "replies",
+  "explain",
+  "verify_plan",
+] as const;
 
 export type ReviewRequest = (typeof REVIEW_REQUESTS)[number];
 

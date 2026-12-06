@@ -387,6 +387,42 @@ describe("the access gate in the prepare step", () => {
     }
   });
 
+  it("says why a verify-plan run makes no plan when the author stored no credential (NIC-1284)", async () => {
+    for (const lastReviewedSha of [headSha, undefined]) {
+      const h = harness(lastReviewedSha === undefined ? {} : { lastReviewedSha });
+      const said: string[] = [];
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => ({
+        ...(await github(installationId)),
+        conversation: {
+          reply: async () => {},
+          comment: async (_target, body) => {
+            said.push(body);
+          },
+          resolveThread: async () => {},
+        },
+      });
+      const output = await prepare(
+        h.withSpend(),
+        job({ requested: "verify_plan", actor: "dev" }),
+        EXECUTION,
+        settings(),
+      );
+      expect(output).toEqual({ runId: runId(1), superseded: true, batches: [] });
+      expect(h.turnedAway).toEqual(["conversation_credentials"]);
+      // Only the plan's answer: no check run, no credentials notice, no clone or spend.
+      expect(said).toEqual([
+        expect.stringContaining(
+          `No verification plan was made for ${headSha.slice(0, 7)}: the pull request's author hasn't stored`,
+        ),
+      ]);
+      expect(h.checkRuns).toEqual([]);
+      expect(h.commentWrites).toEqual([]);
+      expect(h.clones.count).toBe(0);
+      expect(h.spendCalls).toEqual([]);
+    }
+  });
+
   it("turns away a requested review of a reviewed head with the comment, keeping its check run", async () => {
     for (const requested of ["review", "full_review"] as const) {
       const h = harness({ lastReviewedSha: headSha });

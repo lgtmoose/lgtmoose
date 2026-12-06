@@ -20,6 +20,7 @@ export const COMMANDS = {
   feedback: "Acceptance of findings per rule category: report, export-declined",
   findings: "A PR's open findings for an agent, and answers: owner/repo#123, ack <id> fixed",
   runs: "A PR's review runs and what each decided: owner/repo#123",
+  plan: "The verification plan for a PR's head, for an agent: owner/repo#123 --format md",
   learnings: "Learn from a repository's review history: bootstrap --repo owner/name",
   migrate: "Move people's Claude tokens to the personal provider's name: person-secrets",
 } as const;
@@ -103,6 +104,14 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       options.findingsDeps ??
       (async () => (await import("./findings/deps.js")).defaultFindingsDeps());
     return runRuns(argv.slice(1), getDeps);
+  }
+
+  if (argv[0] === "plan") {
+    const { runPlan } = await import("./findings/findings.js");
+    const getDeps =
+      options.findingsDeps ??
+      (async () => (await import("./findings/deps.js")).defaultFindingsDeps());
+    return runPlan(argv.slice(1), getDeps);
   }
 
   if (argv[0] === "findings") {

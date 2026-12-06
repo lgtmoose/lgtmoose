@@ -577,9 +577,11 @@ function renderTickets(tickets: TicketCoverage): string {
 /**
  * The verification plan (NIC-1242): each scenario's goal, whether an existing test covers it,
  * its steps and what to expect. Every piece is model output, so it's escaped as text. The heading
- * and the note say it's a suggested plan that nothing ran, so it can't read as a result.
+ * and the note say it's a suggested plan that nothing ran, so it can't read as a result. The
+ * `verify-plan` command and `lgtmoose plan` (NIC-1284) render the head's plan with it too, so all
+ * three show the same text.
  */
-function renderVerifyPlan(plan: VerifyPlan): string {
+export function renderVerifyPlan(plan: VerifyPlan): string {
   const head = [
     "### How to verify (suggested plan)",
     "",

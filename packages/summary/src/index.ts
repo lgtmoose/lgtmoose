@@ -9,6 +9,7 @@ export {
   SUMMARY_MARKER_ROOM,
   VERIFY_PLAN_SECTION_LIMIT,
   renderSummary,
+  renderVerifyPlan,
   type ProviderUsage,
   type RenderOptions,
   type ReviewEvent,
