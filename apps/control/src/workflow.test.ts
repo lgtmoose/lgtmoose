@@ -3283,6 +3283,7 @@ describe("later runs", { timeout: 30_000 }, () => {
       judgement: NonNullable<BatchOutput["judgement"]>,
       found: Finding[] = [],
       job: WorkflowJob = { ...JOB, requested: "replies" },
+      options?: Parameters<typeof post>[2],
     ) {
       const prepared = await prepare(h.deps, job, exec(n), {
         ...SETTINGS,
@@ -3300,7 +3301,7 @@ describe("later runs", { timeout: 30_000 }, () => {
           ),
         );
       }
-      return { prepared, manifest, posted: await post(h.deps, prepared.runId) };
+      return { prepared, manifest, posted: await post(h.deps, prepared.runId, options) };
     }
 
     it("closes a fix the judge saw at head, resolves its thread and approves", async () => {
@@ -3370,6 +3371,38 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(r.marked.judged ?? []).toEqual([]);
       // Its post ended: what it left unanswered is free again.
       expect(released).toEqual([prepared.runId]);
+    });
+
+    it("answers the replies it closed findings for when the run turns out stale", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      headSha = await commit(
+        {
+          "src/total.ts": HEAD_TOTAL.replace("sum += items[i].price;", "sum += items[i].price!;"),
+        },
+        "fix",
+      );
+      // The run's execution is stopped while its post runs: it posts no review.
+      const { prepared, posted } = await judgedRun(
+        h,
+        2,
+        { kind: "fixed", fixed_at_head: true },
+        [],
+        { ...JOB, requested: "replies" },
+        { running: async () => false },
+      );
+      expect(posted).toMatchObject({ posted: false, reviewed: false });
+      expect(h.runs.runs.get(prepared.runId)?.status).toBe("superseded");
+      expect(h.logs).toContain("not posted");
+      // The fix it closed is answered all the same: the thread is resolved, the reply judged.
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(r.writes).toEqual(["resolve PRRT_1"]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+      expect(r.marked.skipped ?? []).toEqual([]);
     });
 
     it("writes nothing for a reply another run took between settling and writing (NIC-1210)", async () => {

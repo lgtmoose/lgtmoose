@@ -1894,8 +1894,10 @@ async function approvalStands(
  * A stopped execution's post task keeps running (it waits for a task token, so a stop can't
  * cut it short). So before its first write to GitHub it checks that the run still counts:
  * `running()` (its execution isn't stopped), and the PR still open at the run's head. If not,
- * it posts nothing and marks the run superseded. Once it has written anything it records what
- * it posted; `succeedRun` leaves the PR's record to a newer run that has already posted.
+ * it posts no review, check run, summary or label and marks the run superseded. It still
+ * answers the replies it settled, whose findings settling may have closed. Once it has written
+ * anything it records what it posted; `succeedRun` leaves the PR's record to a newer run that
+ * has already posted.
  *
  * Our findings from earlier runs that are still open count towards the decision; those whose
  * lines are gone are marked outdated, and outdated ones whose lines are back are reopened. An
@@ -2516,6 +2518,51 @@ async function postRun(
   // What the run's batches cost, settled in the spend ledger whether it posts or not: they ran.
   const attempted = await settleRun(deps, runId, manifest, `${target.owner}/${target.repo}`);
 
+  /**
+   * Writes what the judged replies led to, once per run: the replies, thread resolutions and
+   * learnings, then the outcomes. Settling closed their findings already, so a run that no longer
+   * counts writes them too: otherwise those findings stay closed and the replies unanswered.
+   */
+  const writeRunReplies = async () => {
+    if (replyWrites !== undefined && !progress.replies) {
+      const writer = github.conversation;
+      const replies = deps.replies;
+      const recordReply = deps.findings.recordReply?.bind(deps.findings);
+      if (writer !== undefined && replies !== undefined && recordReply !== undefined) {
+        const propose = deps.proposeLearning;
+        const replied = await writeReplies(replyWrites, {
+          reply: (root, body) => writer.reply(target, root, body),
+          resolveThread: (id) => writer.resolveThread(id),
+          recordReply: (id, type, commentId) => recordReply(id, type, commentId, pr.headSha),
+          ...(propose === undefined
+            ? {}
+            : {
+                proposeLearning: (write) =>
+                  propose(manifest.installationId, {
+                    text: write.learning ?? "",
+                    repo: `${target.owner}/${target.repo}`,
+                    prNumber: target.number,
+                    commentId: write.commentId,
+                    author: write.author,
+                  }),
+              }),
+          replies,
+          runId,
+          log: (message, fields) => deps.log(message, fields),
+        });
+        deps.log("replies written", { runId, closed: replyWrites.closed, replied });
+        await learnFromOutcomes(
+          deps,
+          manifest.installationId,
+          `${target.owner}/${target.repo}`,
+          replyWrites,
+        );
+      }
+      progress.replies = true;
+      await save();
+    }
+  };
+
   // Why the run no longer counts, if it doesn't. Marked superseded here, since the dispatcher
   // may never stop this execution (it may not have seen the event that made it stale).
   let stale: string | undefined;
@@ -2523,6 +2570,8 @@ async function postRun(
     stale = (await running()) ? staleReason(latest, pr.headSha) : "its execution was stopped";
   }
   if (stale !== undefined) {
+    // Its replies' findings are closed already (settled above), so the replies still go out.
+    await writeRunReplies();
     await deps.runs.supersedeRun(runId);
     await releaseLogged(headClaim, head.etag);
     deps.log("not posted", { runId, reason: stale });
@@ -3068,43 +3117,7 @@ async function postRun(
       await clearFixClaims(deps, runId, manifest, recheckPlan.writes);
     }
     // What the judged replies led to, now that this attempt holds the run's claim.
-    if (replyWrites !== undefined && !progress.replies) {
-      const writer = github.conversation;
-      const replies = deps.replies;
-      const recordReply = deps.findings.recordReply?.bind(deps.findings);
-      if (writer !== undefined && replies !== undefined && recordReply !== undefined) {
-        const propose = deps.proposeLearning;
-        const replied = await writeReplies(replyWrites, {
-          reply: (root, body) => writer.reply(target, root, body),
-          resolveThread: (id) => writer.resolveThread(id),
-          recordReply: (id, type, commentId) => recordReply(id, type, commentId, pr.headSha),
-          ...(propose === undefined
-            ? {}
-            : {
-                proposeLearning: (write) =>
-                  propose(manifest.installationId, {
-                    text: write.learning ?? "",
-                    repo: `${target.owner}/${target.repo}`,
-                    prNumber: target.number,
-                    commentId: write.commentId,
-                    author: write.author,
-                  }),
-              }),
-          replies,
-          runId,
-          log: (message, fields) => deps.log(message, fields),
-        });
-        deps.log("replies written", { runId, closed: replyWrites.closed, replied });
-        await learnFromOutcomes(
-          deps,
-          manifest.installationId,
-          `${target.owner}/${target.repo}`,
-          replyWrites,
-        );
-      }
-      progress.replies = true;
-      await save();
-    }
+    await writeRunReplies();
     // The `explain`s someone asked for: answered whatever the review came to.
     const explained = manifest.explanations ?? [];
     if (explained.length > 0 && !progress.explanations) {
