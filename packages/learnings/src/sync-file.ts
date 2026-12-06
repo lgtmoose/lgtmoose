@@ -1,0 +1,117 @@
+import { LEARNING_KINDS, type Learning, type LearningKind } from "./store.js";
+
+/**
+ * The learnings sync file (NIC-838): a repository's active learnings, written by LGTMoose into
+ * `.lgtmoose/learnings.md` on its sync branch, so people can review them in a PR and retire one
+ * by deleting it. The file is rendered the same way every time from the same learnings, so an
+ * unchanged set gives an unchanged file. Each learning's ID is in an HTML comment before it.
+ * What comes back from a merged PR is untrusted: `learningIdsInFile` only reads IDs, and the
+ * caller only retires IDs it wrote itself that are missing from it.
+ */
+
+/** Where the sync writes the file, from the repository's root. */
+export const LEARNINGS_FILE_PATH = ".lgtmoose/learnings.md";
+
+const KIND_TITLES: Record<LearningKind, string> = {
+  accepted_pattern: "Accepted patterns",
+  correction: "Corrections",
+  convention: "Conventions",
+  scoping: "Scoping",
+};
+
+/** A learning ID as the marker holds it: a UUID from Postgres, or a test store's ID. */
+const ID = "[a-z0-9][a-z0-9-]{0,63}";
+const MARKER = new RegExp(`<!--\\s*learning:(${ID})\\s*-->`, "g");
+
+/**
+ * One line of untrusted text: whitespace folded, and `&` and `<` escaped, so the text can't
+ * start an HTML comment, hide the lines after it, or make a marker of its own.
+ */
+function inline(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replace(/&/g, "&amp;").replace(/</g, "&lt;");
+}
+
+function sameRepo(a: string | undefined, b: string): boolean {
+  return a !== undefined && a.toLowerCase() === b.toLowerCase();
+}
+
+/** Whether a learning belongs to `repo` itself (repo or path scope), not to its whole org. */
+export function ownedBy(learning: Learning, repo: string): boolean {
+  return sameRepo(learning.repo, repo);
+}
+
+/** Repo first, then path globs in order, then org-wide. */
+function scopeOf(learning: Learning, repo: string): { order: string; title: string } {
+  if (!ownedBy(learning, repo)) return { order: "2", title: `Org-wide (${inline(learning.org)})` };
+  if (learning.pathGlob === undefined) return { order: "0", title: "This repository" };
+  return {
+    order: `1${learning.pathGlob}`,
+    title: `Paths matching \`${inline(learning.pathGlob).replace(/`/g, "")}\``,
+  };
+}
+
+function entry(learning: Learning, webUrl: string): string {
+  const category = learning.category === undefined ? "" : ` (${inline(learning.category)})`;
+  const source =
+    learning.sourcePr === undefined
+      ? ""
+      : ` From [${learning.sourceRepo}#${learning.sourcePr}](${webUrl}/${learning.sourceRepo}/pull/${learning.sourcePr}).`;
+  return `- <!-- learning:${learning.id} -->${category} ${inline(learning.text)}${source}`;
+}
+
+function byAge(a: Learning, b: Learning): number {
+  const age = a.createdAt.getTime() - b.createdAt.getTime();
+  if (age !== 0) return age;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? -1 : 1;
+}
+
+/**
+ * The file for `repo` from its active learnings (its own and its org's, as `LearningStore.list`
+ * gives them): grouped by kind, then by scope, oldest first in each, with links to the PRs they
+ * came from. Learnings that aren't active are left out.
+ */
+export function renderLearningsFile(
+  repo: string,
+  learnings: readonly Learning[],
+  options: { webUrl?: string } = {},
+): string {
+  const webUrl = (options.webUrl ?? "https://github.com").replace(/\/+$/, "");
+  const active = learnings.filter((learning) => learning.status === "active");
+  const lines = [
+    "# LGTMoose learnings",
+    "",
+    "<!-- Written by LGTMoose's learnings sync. Each learning's ID is in the comment before it. -->",
+    "",
+    `The active learnings LGTMoose reviews \`${repo}\` with. To retire one of this repository's learnings, delete its line in the sync PR and merge the PR. Org-wide learnings are listed for reference: deleting one here doesn't retire it. Other edits aren't kept; the next sync writes each learning as it's stored.`,
+  ];
+  if (active.length === 0) lines.push("", "No active learnings.");
+  for (const kind of LEARNING_KINDS) {
+    const ofKind = active.filter((learning) => learning.kind === kind);
+    if (ofKind.length === 0) continue;
+    lines.push("", `## ${KIND_TITLES[kind]}`);
+    const scopes = new Map<string, { title: string; learnings: Learning[] }>();
+    for (const learning of ofKind) {
+      const scope = scopeOf(learning, repo);
+      const group = scopes.get(scope.order) ?? { title: scope.title, learnings: [] };
+      group.learnings.push(learning);
+      scopes.set(scope.order, group);
+    }
+    for (const order of [...scopes.keys()].sort()) {
+      const group = scopes.get(order);
+      if (group === undefined) continue;
+      lines.push("", `### ${group.title}`, "");
+      for (const learning of group.learnings.sort(byAge)) lines.push(entry(learning, webUrl));
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * The learning IDs in a sync file's markers, wherever they are in it. Untrusted input: only
+ * the marker's ID is read, and an ID only keeps a learning, so a stray marker can never retire
+ * one.
+ */
+export function learningIdsInFile(text: string): Set<string> {
+  return new Set([...text.matchAll(MARKER)].map((match) => match[1] ?? "").filter(Boolean));
+}

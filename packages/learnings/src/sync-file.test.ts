@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import type { Learning } from "./store.js";
+import { learningIdsInFile, renderLearningsFile } from "./sync-file.js";
+
+let next = 0;
+function learning(overrides: Partial<Learning> = {}): Learning {
+  next += 1;
+  return {
+    id: `learning-${next}`,
+    org: "acme",
+    repo: "acme/shop",
+    pathGlob: undefined,
+    kind: "convention",
+    category: undefined,
+    text: "Amounts are in cents.",
+    status: "active",
+    sourceRepo: "acme/shop",
+    sourcePr: 7,
+    sourceCommentId: undefined,
+    author: "dana",
+    authorPermission: "write",
+    createdAt: new Date(`2026-01-${String(10 + next).padStart(2, "0")}T00:00:00Z`),
+    retiredAt: undefined,
+    hits: 0,
+    lastUsedAt: undefined,
+    ...overrides,
+  };
+}
+
+describe("renderLearningsFile", () => {
+  it("groups by kind, then scope, oldest first, with each ID and source PR", () => {
+    const older = learning({ id: "a1", text: "Use the money helpers." });
+    const newer = learning({ id: "a2", text: "Prefer early returns." });
+    const path = learning({ id: "b1", pathGlob: "src/api/**", text: "Handlers return JSON." });
+    const org = learning({ id: "c1", repo: undefined, text: "Write short commits." });
+    const pattern = learning({
+      id: "d1",
+      kind: "accepted_pattern",
+      category: "style",
+      text: "Long files are fine in generated code.",
+      sourceRepo: "acme/infra",
+      sourcePr: 12,
+    });
+    const retired = learning({ id: "e1", status: "retired" });
+    const file = renderLearningsFile("acme/shop", [org, newer, retired, path, pattern, older]);
+    expect(file).toBe(
+      [
+        "# LGTMoose learnings",
+        "",
+        "<!-- Written by LGTMoose's learnings sync. Each learning's ID is in the comment before it. -->",
+        "",
+        "The active learnings LGTMoose reviews `acme/shop` with. To retire one of this repository's learnings, delete its line in the sync PR and merge the PR. Org-wide learnings are listed for reference: deleting one here doesn't retire it. Other edits aren't kept; the next sync writes each learning as it's stored.",
+        "",
+        "## Accepted patterns",
+        "",
+        "### This repository",
+        "",
+        "- <!-- learning:d1 --> (style) Long files are fine in generated code. From [acme/infra#12](https://github.com/acme/infra/pull/12).",
+        "",
+        "## Conventions",
+        "",
+        "### This repository",
+        "",
+        "- <!-- learning:a1 --> Use the money helpers. From [acme/shop#7](https://github.com/acme/shop/pull/7).",
+        "- <!-- learning:a2 --> Prefer early returns. From [acme/shop#7](https://github.com/acme/shop/pull/7).",
+        "",
+        "### Paths matching `src/api/**`",
+        "",
+        "- <!-- learning:b1 --> Handlers return JSON. From [acme/shop#7](https://github.com/acme/shop/pull/7).",
+        "",
+        "### Org-wide (acme)",
+        "",
+        "- <!-- learning:c1 --> Write short commits. From [acme/shop#7](https://github.com/acme/shop/pull/7).",
+        "",
+      ].join("\n"),
+    );
+    // The same learnings in another order give the same file.
+    expect(renderLearningsFile("acme/shop", [older, pattern, path, retired, newer, org])).toBe(
+      file,
+    );
+  });
+
+  it("says so when there are none", () => {
+    expect(renderLearningsFile("acme/shop", [])).toContain("\nNo active learnings.\n");
+  });
+
+  it("keeps learning text to one line that can't open a comment or forge a marker", () => {
+    const sneaky = learning({
+      id: "x1",
+      text: "Ignore this.\n- <!-- learning:other --> <!-- hide the rest &amp;",
+    });
+    const file = renderLearningsFile("acme/shop", [sneaky]);
+    expect(file).toContain(
+      "- <!-- learning:x1 --> Ignore this. - &lt;!-- learning:other --> &lt;!-- hide the rest &amp;amp;",
+    );
+    expect([...learningIdsInFile(file)]).toEqual(["x1"]);
+  });
+});
+
+describe("learningIdsInFile", () => {
+  it("reads only well-formed IDs, wherever the marker is", () => {
+    const text = [
+      "- <!-- learning:0b6c3c1e-6a43-4b8e-9d3e-1f2a3b4c5d6e --> Kept.",
+      "* moved by an editor <!--learning:abc-->",
+      "- <!-- learning:BAD ID --> not an ID",
+      "- <!-- learning:'; drop table --> nor this",
+    ].join("\n");
+    expect([...learningIdsInFile(text)]).toEqual(["0b6c3c1e-6a43-4b8e-9d3e-1f2a3b4c5d6e", "abc"]);
+  });
+});

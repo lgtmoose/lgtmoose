@@ -1,0 +1,212 @@
+import { learningSyncs } from "@lgtmoose/db";
+import {
+  GitHubClient,
+  GitHubError,
+  appJwt,
+  installationTokenProvider,
+  repoPath,
+} from "@lgtmoose/poster";
+import { and, desc, eq, isNull } from "drizzle-orm";
+import { z } from "zod";
+import type { Db } from "./database.js";
+import { collaboratorPermission, orgRole } from "./github-access.js";
+import type {
+  LearningSyncRecord,
+  LearningSyncStore,
+  LearningsSyncGitHub,
+  LearningsSyncRepos,
+} from "./learnings-sync.js";
+import type { GitHubAppCredentials } from "./reconcile-aws.js";
+import { fileTextAt } from "./repo-config.js";
+
+/** `learning_syncs` (NIC-838): the commits the learnings sync pushed. */
+export function drizzleLearningSyncStore(
+  db: Db,
+  now: () => Date = () => new Date(),
+): LearningSyncStore {
+  return {
+    async latest(repo) {
+      const [row] = await db
+        .select()
+        .from(learningSyncs)
+        .where(and(eq(learningSyncs.repo, repo), isNull(learningSyncs.settledAt)))
+        .orderBy(desc(learningSyncs.createdAt))
+        .limit(1);
+      return row === undefined
+        ? undefined
+        : ({
+            id: row.id,
+            repo: row.repo,
+            prNumber: row.prNumber,
+            commitSha: row.commitSha,
+            contentSha256: row.contentSha256,
+            learningIds: row.learningIds,
+          } satisfies LearningSyncRecord);
+    },
+    async record(input) {
+      await db.transaction(async (tx) => {
+        await tx
+          .update(learningSyncs)
+          .set({ settledAt: now() })
+          .where(and(eq(learningSyncs.repo, input.repo), isNull(learningSyncs.settledAt)));
+        await tx.insert(learningSyncs).values({ ...input, learningIds: [...input.learningIds] });
+      });
+    },
+    async settle(id) {
+      await db
+        .update(learningSyncs)
+        .set({ settledAt: now() })
+        .where(and(eq(learningSyncs.id, id), isNull(learningSyncs.settledAt)));
+    },
+  };
+}
+
+const installationsReply = z.array(
+  z.object({
+    id: z.number().int().positive(),
+    account: z.object({ login: z.string() }).nullable(),
+    permissions: z.record(z.string(), z.string()).default({}),
+  }),
+);
+const repositoriesReply = z.object({
+  repositories: z.array(z.object({ full_name: z.string(), archived: z.boolean().optional() })),
+});
+const repoReply = z.object({ default_branch: z.string().min(1) });
+const branchReply = z.object({
+  commit: z.object({ sha: z.string(), commit: z.object({ tree: z.object({ sha: z.string() }) }) }),
+});
+const pullReply = z.object({
+  state: z.enum(["open", "closed"]),
+  merged: z.boolean().default(false),
+  merge_commit_sha: z.string().nullable().optional(),
+  merged_by: z.object({ login: z.string() }).nullable().optional(),
+});
+const pullsReply = z.array(z.object({ number: z.number().int().positive() }));
+const shaReply = z.object({ sha: z.string() });
+const numberReply = z.object({ number: z.number().int().positive() });
+
+function split(repo: string): { owner: string; repo: string } {
+  const [owner = "", name = ""] = repo.split("/");
+  return { owner, repo: name };
+}
+
+type Log = (message: string, fields?: Record<string, unknown>) => void;
+
+/** GitHub as the App: its installations with the App JWT, the rest with installation tokens. */
+export function githubLearningsSync(
+  app: GitHubAppCredentials,
+  options: { timeoutMs: number; log: Log; apiUrl?: string; fetch?: typeof fetch },
+): LearningsSyncGitHub {
+  const client = (token: () => Promise<string>) =>
+    new GitHubClient({
+      token,
+      timeoutMs: options.timeoutMs,
+      ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }),
+      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    });
+  const asApp = client(async () => appJwt(app.appId, app.privateKey));
+  return {
+    async installations() {
+      const rows = installationsReply.parse(await asApp.list("/app/installations"));
+      return rows.flatMap((row) =>
+        row.account === null
+          ? []
+          : [
+              {
+                id: row.id,
+                account: row.account.login,
+                canWrite:
+                  row.permissions.contents === "write" && row.permissions.pull_requests === "write",
+              },
+            ],
+      );
+    },
+    async forInstallation(installationId) {
+      const github = client(
+        installationTokenProvider({
+          ...app,
+          installationId,
+          timeoutMs: options.timeoutMs,
+          ...(options.apiUrl === undefined ? {} : { apiUrl: options.apiUrl }),
+          ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+        }),
+      );
+      return installationLearningsSync(github, options.log);
+    },
+  };
+}
+
+/** One installation's calls. Exported for tests with a fake `fetch`. */
+export function installationLearningsSync(github: GitHubClient, log: Log): LearningsSyncRepos {
+  const base = (repo: string) => repoPath(split(repo));
+  return {
+    async repositories() {
+      const pages = await github.list(
+        "/installation/repositories",
+        (page) => repositoriesReply.parse(page).repositories,
+      );
+      return pages.flatMap((repo) => (repo.archived === true ? [] : [repo.full_name]));
+    },
+    async defaultBranch(repo) {
+      const name = repoReply.parse(await github.request("GET", base(repo))).default_branch;
+      const branch = branchReply.parse(
+        await github.request("GET", `${base(repo)}/branches/${encodeURIComponent(name)}`),
+      );
+      return { name, sha: branch.commit.sha, treeSha: branch.commit.commit.tree.sha };
+    },
+    fileAt: (repo, path, ref) => fileTextAt(github, repo, path, ref),
+    async pull(repo, number) {
+      const reply = pullReply.parse(await github.request("GET", `${base(repo)}/pulls/${number}`));
+      return {
+        state: reply.state,
+        merged: reply.merged,
+        mergeCommitSha: reply.merge_commit_sha ?? undefined,
+        mergedBy: reply.merged_by?.login ?? undefined,
+      };
+    },
+    async openPull(repo, branch) {
+      const head = `${split(repo).owner}:${branch}`;
+      const rows = pullsReply.parse(
+        await github.request(
+          "GET",
+          `${base(repo)}/pulls?state=open&head=${encodeURIComponent(head)}&per_page=1`,
+        ),
+      );
+      return rows[0]?.number;
+    },
+    async commit(repo, branch, from, file, message) {
+      const tree = shaReply.parse(
+        await github.request("POST", `${base(repo)}/git/trees`, {
+          base_tree: from.treeSha,
+          tree: [{ path: file.path, mode: "100644", type: "blob", content: file.content }],
+        }),
+      ).sha;
+      const commit = shaReply.parse(
+        await github.request("POST", `${base(repo)}/git/commits`, {
+          message,
+          tree,
+          parents: [from.sha],
+        }),
+      ).sha;
+      // Move the branch, or create it when it isn't there yet (GitHub answers 422).
+      try {
+        await github.request("PATCH", `${base(repo)}/git/refs/heads/${branch}`, {
+          sha: commit,
+          force: true,
+        });
+      } catch (error) {
+        if (!(error instanceof GitHubError && error.status === 422)) throw error;
+        await github.request("POST", `${base(repo)}/git/refs`, {
+          ref: `refs/heads/${branch}`,
+          sha: commit,
+        });
+      }
+      return commit;
+    },
+    async createPull(repo, pull) {
+      return numberReply.parse(await github.request("POST", `${base(repo)}/pulls`, pull)).number;
+    },
+    permissions: (repo, login) => collaboratorPermission(github, split(repo), login, log),
+    orgRoles: (org, login) => orgRole(github, org, login, log),
+  };
+}

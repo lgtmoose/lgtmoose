@@ -991,3 +991,29 @@ export const learningBootstrapItems = pgTable(
   },
   (t) => [index("learning_bootstrap_items_bootstrap_idx").on(t.bootstrapId)],
 );
+
+/**
+ * The learnings sync (NIC-838): one row per commit LGTMoose pushed to a repository's sync branch,
+ * with the IDs of the repository's own learnings that file listed. When the PR merges, the
+ * learnings listed here and missing from the merged file are retired. A learning made after the
+ * commit isn't in the row, so it's never retired for being missing. `settled_at` is set once
+ * the PR is merged or closed, or a newer commit replaces this one.
+ */
+export const learningSyncs = pgTable(
+  "learning_syncs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** owner/name, lower case. */
+    repo: text("repo").notNull(),
+    prNumber: integer("pr_number").notNull(),
+    /** The commit LGTMoose pushed. */
+    commitSha: text("commit_sha").notNull(),
+    /** The file's SHA-256, so an unchanged file isn't pushed again. */
+    contentSha256: text("content_sha256").notNull(),
+    /** The repository's own learnings in the file: the only ones a merge can retire. */
+    learningIds: jsonb("learning_ids").$type<string[]>().notNull(),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("learning_syncs_repo_idx").on(t.repo, t.createdAt)],
+);

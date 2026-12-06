@@ -42,6 +42,12 @@ import {
   readRepeatThreshold,
 } from "./env.js";
 import { drizzleAnswerLearningStore, outcomeLearner } from "./outcome-learning-aws.js";
+import {
+  syncLearnings,
+  type LearningsSyncCounts,
+  type LearningsSyncDeps,
+} from "./learnings-sync.js";
+import { drizzleLearningSyncStore, githubLearningsSync } from "./learnings-sync-aws.js";
 import { learnFromAnswers, type AnswerLearningDeps } from "./finding-answers.js";
 import { collectFeedback, type FeedbackDeps } from "./feedback.js";
 import { drizzleFeedbackStore, githubFeedback } from "./feedback-aws.js";
@@ -77,6 +83,8 @@ type LambdaDeps = ReconcileDeps & {
   runOutputs: { getText(key: string): Promise<string | undefined> };
   /** Findings declined from the CLI or the dashboard, for outcome learning (NIC-1140). */
   answers: AnswerLearningDeps;
+  /** The monthly learnings sync PR (NIC-838), run on its own schedule. */
+  learningsSync: LearningsSyncDeps;
 };
 
 let deps: Promise<LambdaDeps> | undefined;
@@ -210,6 +218,14 @@ function reconcileDeps(): Promise<LambdaDeps> {
           };
     return {
       feedback,
+      learningsSync: {
+        github: githubLearningsSync(app, { timeoutMs: GITHUB_TIMEOUT_MS, log }),
+        store: drizzleLearningSyncStore(db),
+        learnings: drizzleLearningStore(db),
+        allowedOrgs: env.allowedOrgs,
+        shadow: env.shadow,
+        log,
+      },
       answers: {
         store: drizzleAnswerLearningStore(db),
         rejected: (installationId: number, repo: string, rejected) =>
@@ -244,8 +260,15 @@ function reconcileDeps(): Promise<LambdaDeps> {
   return deps;
 }
 
-export async function handler(): Promise<ReconcileCounts> {
+/** What the learnings sync schedule sends; the reconcile schedule sends nothing. */
+export const LEARNINGS_SYNC_TASK = "learnings-sync";
+
+export async function handler(
+  event?: { task?: unknown } | null,
+): Promise<ReconcileCounts | LearningsSyncCounts> {
   const ready = await reconcileDeps();
+  // The monthly learnings sync PR (NIC-838): its own schedule, the same Lambda and access.
+  if (event?.task === LEARNINGS_SYNC_TASK) return syncLearnings(ready.learningsSync);
   const counts = await reconcile(ready);
   // Learnings unused for 90 days are retired here too: a small, model-free upkeep step that
   // needs only the database. A failure is logged and counted, never thrown.

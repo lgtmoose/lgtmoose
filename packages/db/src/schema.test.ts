@@ -58,6 +58,7 @@ describe("migrations", () => {
       "learning_bootstrap_items",
       "learning_bootstraps",
       "learning_events",
+      "learning_syncs",
       "learnings",
 
       "local_executions",

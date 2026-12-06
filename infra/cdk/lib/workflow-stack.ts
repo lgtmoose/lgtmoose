@@ -27,7 +27,7 @@ import { Effect, PolicyStatement, type IGrantable } from "aws-cdk-lib/aws-iam";
 import { Key } from "aws-cdk-lib/aws-kms";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
-import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
+import { Schedule, ScheduleExpression, ScheduleTargetInput } from "aws-cdk-lib/aws-scheduler";
 import { LambdaInvoke } from "aws-cdk-lib/aws-scheduler-targets";
 import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
 import type { IBucket } from "aws-cdk-lib/aws-s3";
@@ -946,6 +946,16 @@ export class WorkflowStack extends Stack {
       schedule: ScheduleExpression.rate(Duration.minutes(props.reconcileIntervalMinutes)),
       // The next run is soon; a failed one isn't retried.
       target: new LambdaInvoke(fn, { retryAttempts: 0 }),
+    });
+    // The learnings sync PR (NIC-838), monthly, on the same Lambda: `LEARNINGS_SYNC_TASK` in
+    // reconcile-lambda.ts. Retried, since a reconcile run may hold the one concurrent slot.
+    new Schedule(this, "LearningsSyncSchedule", {
+      description: "Opens or updates the learnings sync PR in repositories that opt in.",
+      schedule: ScheduleExpression.cron({ day: "1", hour: "6", minute: "17" }),
+      target: new LambdaInvoke(fn, {
+        input: ScheduleTargetInput.fromObject({ task: "learnings-sync" }),
+        retryAttempts: 5,
+      }),
     });
     return fn;
   }

@@ -259,6 +259,27 @@
       },
       "additionalProperties": false
     },
+    "learnings": {
+      "description": "The monthly PR that writes this repository's learnings into the repository.",
+      "default": {},
+      "type": "object",
+      "properties": {
+        "sync": {
+          "description": "The monthly learnings sync PR.",
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": false,
+              "description": "true: once a month LGTMoose opens or updates a PR from the lgtmoose/learnings-sync branch that writes this repository's active learnings to .lgtmoose/learnings.md. Removing one of the repository's learnings from the file in that PR retires it when the PR merges. Needs the App to have Contents: write and Pull requests: write.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "budgets": {
       "description": "Spend caps for this repository. They can only lower the deployment's caps, never raise them.",
       "default": {},

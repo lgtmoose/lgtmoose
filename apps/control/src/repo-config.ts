@@ -5,28 +5,42 @@ import { z } from "zod";
 const contentReply = z.object({ content: z.string(), encoding: z.string() });
 
 /**
- * The text of the repo config (`.lgtmoose.yaml`) at a commit or branch (`ref`), read with the
- * contents API: undefined when there's none. Throws when it can't be read.
+ * The text of a file at a commit or branch (`ref`), read with the contents API: undefined when
+ * there's none. Throws when it can't be read.
  */
-export async function repoConfigTextAt(
+export async function fileTextAt(
   client: Pick<GitHubClient, "request">,
   repo: string,
+  path: string,
   ref: string,
 ): Promise<string | undefined> {
   const [owner = "", name = ""] = repo.split("/");
+  const encoded = path.split("/").map(encodeURIComponent).join("/");
   try {
     const reply = contentReply.parse(
       await client.request(
         "GET",
-        `${repoPath({ owner, repo: name })}/contents/.lgtmoose.yaml?ref=${encodeURIComponent(ref)}`,
+        `${repoPath({ owner, repo: name })}/contents/${encoded}?ref=${encodeURIComponent(ref)}`,
       ),
     );
-    if (reply.encoding !== "base64") throw new Error("The repo config isn't base64-encoded.");
+    if (reply.encoding !== "base64") throw new Error(`${path} isn't base64-encoded.`);
     return Buffer.from(reply.content, "base64").toString("utf8");
   } catch (error) {
     if (error instanceof GitHubError && error.status === 404) return undefined;
     throw error;
   }
+}
+
+/**
+ * The text of the repo config (`.lgtmoose.yaml`) at a commit or branch (`ref`), read with the
+ * contents API: undefined when there's none. Throws when it can't be read.
+ */
+export function repoConfigTextAt(
+  client: Pick<GitHubClient, "request">,
+  repo: string,
+  ref: string,
+): Promise<string | undefined> {
+  return fileTextAt(client, repo, ".lgtmoose.yaml", ref);
 }
 
 /**

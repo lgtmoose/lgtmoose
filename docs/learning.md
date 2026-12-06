@@ -27,7 +27,35 @@ Kinds are `accepted_pattern`, `correction`, `convention` and `scoping`. A `learn
 
 Pending learnings are approved with `@lgtmoose approve <id>` on a PR, or approved (or rejected) on the [dashboard](dashboard.md#approving-and-rejecting-learnings), with the same access rules.
 
-Not built yet: the monthly sync PR that writes learnings into the repository.
+## The learnings sync PR
+
+Once a month, LGTMoose can open or update a PR that writes a repository's active learnings to `.lgtmoose/learnings.md`, so the team can review its memory in git and take a learning back out. It's off unless the repository turns it on in `.lgtmoose.yaml` on its default branch:
+
+```yaml
+learnings:
+  sync:
+    enabled: true
+```
+
+Set it back to `false`, or remove it, to turn it off for that repository.
+
+**The file.** The repository's learnings and its org's, grouped by kind (accepted patterns, corrections, conventions, scoping), then by scope (this repository, each path glob, org-wide), oldest first, each with a link to the PR it came from. Each line starts with the learning's ID in an HTML comment, `<!-- learning:<id> -->`. The same learnings always give the same file, and learning text is kept to one line with `<` and `&` escaped, so it can't hide other lines or add an ID of its own.
+
+**The PR.** LGTMoose only writes the `lgtmoose/learnings-sync` branch: it resets it to the default branch's tip and commits the file on top, then opens a PR from it, or updates the open one. When the file would be the same as on the default branch, or as the open PR already proposes, it pushes nothing, so edits someone made in the open PR stay until the learnings change. When they do, the next sync resets the branch and those edits are lost, so merge or close the PR within the month.
+
+**Retiring a learning.** Delete its line in the sync PR and merge the PR. Each push is recorded with the IDs of the repository's own learnings in the file (`learning_syncs`). At the next sync, LGTMoose reads the file at the merge commit and retires each recorded learning whose ID is gone, as `@lgtmoose forget` by whoever merged the PR: it needs write access on the repository, the retirement is a `retired` event by that login, and the row and history stay. Only what that push recorded can be retired, so:
+
+- A learning made after the push isn't in the record, and is never retired for being missing.
+- Org-wide learnings are listed for reference only. Deleting one in the PR doesn't retire it; use `@lgtmoose forget`.
+- The file is untrusted input. Only its markers are read, an ID there can only keep a learning, and a learning of another repository is never touched.
+- A merge that deletes the whole file retires nothing.
+- Other edits, such as changing a learning's text, aren't applied. The next sync writes each learning as it's stored.
+
+A PR closed without merging retires nothing. The next sync opens a new one if the file still differs.
+
+**The permission.** A GitHub App can't limit Contents write to one branch: the permission covers the whole repository, and protecting other branches is the repository's job, with branch protection or rulesets. So the sync is opt-in per repository, and needs the App to have **Contents: Read and write** and **Pull requests: Read and write**. `lgtmoose setup` asks for Contents read only, since reviewing never writes code. To use the sync, change the App's permissions on GitHub and have each installation's owner accept them (see [Upgrading](upgrading.md)). When an installation lacks them, or GitHub refuses the write (a ruleset on `lgtmoose/*`, say), the repository is logged, counted as skipped, and the rest of the run goes on.
+
+**When it runs.** On AWS, an EventBridge schedule runs the reconciler Lambda with the sync task at 06:17 UTC on the 1st of each month. Under docker compose, a runner checks daily and runs it every 28 days, one runner at a time. In shadow mode (`shadow: true`, the default) nothing is written to GitHub, so it doesn't run. A learning removed in a merged PR is retired at the run after the merge, so it can be used in reviews until then. Each run logs its counts: repositories checked, turned off, skipped for permission, unchanged, PRs opened or updated, learnings retired, and errors.
 
 ## Starting with your history
 

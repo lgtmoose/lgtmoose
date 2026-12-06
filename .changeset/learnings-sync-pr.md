@@ -1,0 +1,5 @@
+---
+"lgtmoose": minor
+---
+
+A repository can opt in to a monthly learnings sync PR (`learnings.sync.enabled: true` in `.lgtmoose.yaml`). LGTMoose opens or updates a PR from the `lgtmoose/learnings-sync` branch that writes the repository's active learnings to `.lgtmoose/learnings.md`, grouped by kind and scope, with each learning's ID and a link to the PR it came from. Nothing is pushed when the file is unchanged. Deleting one of the repository's learnings from the file in that PR and merging it retires the learning at the next sync, as `forget` by whoever merged, with the same write-access check. Only learnings recorded with that push can be retired: a learning made later is kept, org-wide learnings are listed but never retired this way, and the file is read as untrusted input. The sync needs the GitHub App to have Contents: write and Pull requests: write, which setup doesn't ask for; without them a repository that opts in is logged and skipped. It runs monthly on AWS (an EventBridge schedule on the reconciler) and every 28 days under docker compose. Adds the `learning_syncs` table.

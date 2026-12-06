@@ -856,6 +856,17 @@ describe("reconciler", () => {
     });
   });
 
+  it("runs the learnings sync monthly, with its task as input", () => {
+    const [id] = reconciler();
+    template.hasResourceProperties("AWS::Scheduler::Schedule", {
+      ScheduleExpression: "cron(17 6 1 * ? *)",
+      Target: {
+        Arn: { "Fn::GetAtt": [id, "Arn"] },
+        Input: JSON.stringify({ task: "learnings-sync" }),
+      },
+    });
+  });
+
   it("runs one at a time in the VPC, with the allowed orgs and shadow mode", () => {
     const [, fn] = reconciler();
     expect(fn.Properties.VpcConfig).toBeDefined();

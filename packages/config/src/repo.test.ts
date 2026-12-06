@@ -30,6 +30,7 @@ describe("parseRepoConfigYaml", () => {
       decline: { blocking_by: [] },
       labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "Approved" },
       verify_plan: { enabled: false },
+      learnings: { sync: { enabled: false } },
       budgets: { per_pull_request: {} },
     };
     expect(parseRepoConfigYaml(undefined)).toEqual(expected);
@@ -41,6 +42,13 @@ describe("parseRepoConfigYaml", () => {
       enabled: true,
     });
     expect(() => parseRepoConfigYaml("verify_plan:\n  enabled: yes please\n")).toThrow(ConfigError);
+  });
+
+  it("opts in to the learnings sync PR (NIC-838)", () => {
+    expect(parseRepoConfigYaml("learnings:\n  sync:\n    enabled: true\n").learnings).toEqual({
+      sync: { enabled: true },
+    });
+    expect(() => parseRepoConfigYaml("learnings:\n  sync:\n    on: true\n")).toThrow(ConfigError);
   });
 
   it("reads who may decline blocking findings, lowercased, as GitHub logins (NIC-1203)", () => {

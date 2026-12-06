@@ -41,6 +41,8 @@ import { drizzleFeedbackStore, githubFeedback } from "../feedback-aws.js";
 import { learnFromAnswers } from "../finding-answers.js";
 import { drizzleAnswerLearningStore } from "../outcome-learning-aws.js";
 import { embedderFor } from "../learnings.js";
+import { syncLearnings } from "../learnings-sync.js";
+import { drizzleLearningSyncStore, githubLearningsSync } from "../learnings-sync-aws.js";
 import { log } from "../log.js";
 import { metricsLine, reconcile } from "../reconcile.js";
 import { drizzleReconcileStore, githubReconcile } from "../reconcile-aws.js";
@@ -395,6 +397,15 @@ async function main(): Promise<void> {
     );
     process.stdout.write(`${metricsLine(counts, new Date())}\n`);
   };
+  // The learnings sync PR (NIC-838), as its monthly schedule runs it on AWS.
+  const learningsSync = {
+    github: githubLearningsSync(app, { timeoutMs: GITHUB_TIMEOUT_MS, log }),
+    store: drizzleLearningSyncStore(db),
+    learnings: drizzleLearningStore(db),
+    allowedOrgs: config.allowedOrgs,
+    shadow: config.shadow,
+    log,
+  };
   // The runner holds every provider's key already, so it checks API-key models too (NIC-1121).
   const modelChecks = planModelChecks(config).checks;
   // Compose refuses Bedrock providers (`localSettings`), so there's never a Bedrock model here.
@@ -467,6 +478,18 @@ async function main(): Promise<void> {
     ),
     scheduled("reconcile", config.reconcileIntervalMinutes * 60_000, reconcileOnce, 60_000),
     scheduled("credential health", 6 * 3_600_000, health, 30_000),
+    // Checked daily, run every 28 days between all runners: about monthly. A timer can't wait a
+    // month (Node caps one at about 24.8 days), and the gap is kept in `local_schedules`.
+    every(
+      "learnings sync",
+      24 * 3_600_000,
+      () =>
+        runExclusive(pool, "learnings sync", 27.5 * 24 * 3_600_000, () =>
+          syncLearnings(learningsSync),
+        ),
+      log,
+      10 * 60_000,
+    ),
     scheduled(
       "retention sweep",
       24 * 3_600_000,
