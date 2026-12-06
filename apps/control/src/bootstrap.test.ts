@@ -4370,6 +4370,30 @@ describe("review round 23 (NIC-1236)", () => {
   });
 });
 
+/**
+ * How many times longer `run` takes on the large input than on the small one, so a test checks how
+ * the time grows rather than how fast this machine is. It warms up first, then takes the fastest of
+ * several runs of each size, taken in turn so load slows both alike: load only adds time, so the
+ * fastest run is the closest to the code's own cost. A linear pass grows with the input, a
+ * quadratic one with its square.
+ */
+function timeGrowth(run: (text: string) => void, small: string, large: string): number {
+  const timed = (text: string) => {
+    const started = performance.now();
+    run(text);
+    return performance.now() - started;
+  };
+  timed(small);
+  timed(large);
+  let fastestSmall = Number.POSITIVE_INFINITY;
+  let fastestLarge = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < 7; i++) {
+    fastestSmall = Math.min(fastestSmall, timed(small));
+    fastestLarge = Math.min(fastestLarge, timed(large));
+  }
+  return fastestLarge / fastestSmall;
+}
+
 describe("review round 24 (NIC-1236)", () => {
   const permissions: Record<string, Permission> = { "dana-dev": "write", "eli-dev": "write" };
   const permission = async (login: string): Promise<Permission> => permissions[login] ?? "read";
@@ -4462,17 +4486,21 @@ describe("review round 24 (NIC-1236)", () => {
     const tag = "details";
     // Within the body clip (`MAX_BODY_CHARS`), so every tag is closed.
     const n = Math.floor((65_536 - 100) / `<${tag}></${tag}>`.length);
-    const nested = `Use a map here please now. ${`<${tag}>`.repeat(n)}x${`</${tag}>`.repeat(n)}`;
-    const unclosed = `Use a map here please now. ${"<!--".repeat(16_000)}`;
-    let started = performance.now();
+    const nesting = (count: number) =>
+      `Use a map here please now. ${`<${tag}>`.repeat(count)}x${`</${tag}>`.repeat(count)}`;
+    const unclosing = (count: number) => `Use a map here please now. ${"<!--".repeat(count)}`;
+    const nested = nesting(n);
+    const unclosed = unclosing(16_000);
     expect(withoutElements(nested, tag)).toBe("Use a map here please now. ");
     expect(withoutElements(nested.replaceAll(tag, "blockquote"), "blockquote")).toBe(
       "Use a map here please now. ",
     );
-    expect(performance.now() - started).toBeLessThan(50);
-    started = performance.now();
     expect(withoutHtmlComments(unclosed)).toBe("Use a map here please now. ");
-    expect(performance.now() - started).toBeLessThan(50);
+    // Four times the input takes about four times as long in one pass, and about 16 times as long
+    // with a rescan per tag. 8 is well clear of both.
+    const removeTag = (text: string) => withoutElements(text, tag);
+    expect(timeGrowth(removeTag, nested, nesting(4 * n))).toBeLessThan(8);
+    expect(timeGrowth(withoutHtmlComments, unclosed, unclosing(4 * 16_000))).toBeLessThan(8);
     // And as a context comment's prompt text.
     for (const body of [nested, unclosed]) {
       const { kept } = await selectComments(
