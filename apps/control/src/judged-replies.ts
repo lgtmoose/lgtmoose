@@ -14,8 +14,7 @@ import { authorDeclineDetail, type Permission } from "./thread-policy.js";
  * The post step's two halves of acting on judged replies (`decideReply` has the policy):
  *
  * 1. `settleReplies`, before the decision: each judgement is decided, and the declined and
- *    disputed findings it closes are closed (`SettleDeps.close`), so the decision counts them
- *    closed.
+ *    disputed findings it closes are closed in the database, so the decision counts them closed.
  *    A fix is only a candidate: `confirmFixes` closes it once the run's own review, which read
  *    the file without our comment, didn't raise it again. What to write on GitHub is then saved
  *    once to the run's `replies.json`. A retried attempt reads that file back rather than
@@ -69,21 +68,6 @@ export const replyWritesSchema = z.object({
     .optional(),
   fixed: z
     .array(z.object({ findingId: z.string(), commentId: z.number().int().positive() }))
-    .optional(),
-  /**
-   * The closes the replies decided, made only once the run is known to count: a stale run
-   * closes nothing for a reply it doesn't answer. Left out by runs before it, which closed them
-   * as they decided.
-   */
-  closes: z
-    .array(
-      z.object({
-        findingId: z.string(),
-        status: z.enum(["fixed", "declined", "disputed"]),
-        login: z.string(),
-        commentId: z.number().int().positive(),
-      }),
-    )
     .optional(),
   /**
    * Findings the PR's author declined in a reply that didn't count (NIC-1202), and which rule

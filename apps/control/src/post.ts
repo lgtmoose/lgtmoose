@@ -222,7 +222,6 @@ async function postConversation(
   const writer = github.conversation;
   const { replies } = deps;
   if (replyWrites !== undefined && !progress.replies) {
-    replyWrites = await closeForReplies(deps, runId, manifest, replyWrites);
     const recordReply = deps.findings.recordReply?.bind(deps.findings);
     if (writer !== undefined && replies !== undefined && recordReply !== undefined) {
       const propose = deps.proposeLearning;
@@ -493,10 +492,9 @@ export function coveringReviews(
 }
 
 /**
- * The run's judged replies, settled (`settleReplies`): decided, with what to write saved once to
- * `replies.json`, which a retried attempt reads back instead. The findings they close aren't
- * closed yet: `close` only lists them in `writes.closes`, for `closeForReplies` once the run is
- * known to count. Undefined when the run judged none, or the stores it needs aren't there.
+ * The run's judged replies, settled (`settleReplies`): decided and their findings closed, with
+ * what to write saved once to `replies.json`, which a retried attempt reads back instead. Undefined
+ * when the run judged none, or the stores it needs aren't there.
  */
 async function settleRunReplies(
   deps: ControlDeps,
@@ -532,13 +530,9 @@ async function settleRunReplies(
   ) {
     return undefined;
   }
-  // A finding closes once: a second reply on it finds it closed, as the store would say.
-  const closes: NonNullable<ReplyWrites["closes"]> = [];
-  const close: SettleDeps["close"] = async (findingId, status, reply) => {
-    if (closes.some((entry) => entry.findingId === findingId)) return false;
-    closes.push({ findingId, status, login: reply.login, commentId: reply.commentId });
-    return true;
-  };
+  const closeFinding = findings.closeForReply.bind(findings);
+  const close: SettleDeps["close"] = (id, status, reply) =>
+    closeFinding(id, status, reply, manifest.review.pr.headSha);
   const saved = await deps.store.getText(runKeys(runId).replies);
   if (saved !== undefined) {
     return { writes: replyWritesSchema.parse(JSON.parse(saved)), saved: true, fixes: [], close };
@@ -570,77 +564,7 @@ async function settleRunReplies(
     disputesAnswered: answered,
     log: (message, fields) => deps.log(message, fields),
   });
-  // The same list, so the fixes `confirmFixes` closes later are saved with these.
-  settled.writes.closes = closes;
   return { ...settled, saved: false, close };
-}
-
-/** The reply on a finding a reply's close found closed already: it claims no close. */
-const ALREADY_CLOSED_REPLY =
-  "This finding was already closed when your reply was judged, so your reply changed nothing.";
-
-/**
- * Makes the closes the run's replies decided (`ReplyWrites.closes`), once the run counts and
- * holds its claim, and returns the writes to make. A close another attempt of this run made is
- * ours, so a retry writes the same. One this run didn't make claims nothing: the finding was
- * closed some other way since its reply was judged, or another run took the reply (NIC-1210).
- * Its thread isn't resolved, no outcome or learning is taken from it, and its reply only says
- * the finding was closed already.
- */
-async function closeForReplies(
-  deps: ControlDeps,
-  runId: string,
-  manifest: RunManifest,
-  writes: ReplyWrites,
-): Promise<ReplyWrites> {
-  const close = deps.findings.closeForReply?.bind(deps.findings);
-  const closes = writes.closes ?? [];
-  if (close === undefined || closes.length === 0) return writes;
-  const held = await deps.replies?.stillHeld?.(
-    runId,
-    closes.map((entry) => entry.commentId),
-  );
-  const key = (entry: { findingId: string; commentId: number }) =>
-    `${entry.findingId}:${entry.commentId}`;
-  const notOurs = new Set<string>();
-  for (const entry of closes) {
-    if (held !== undefined && !held.has(entry.commentId)) {
-      notOurs.add(key(entry));
-      continue;
-    }
-    const closed = await close(
-      entry.findingId,
-      entry.status,
-      { login: entry.login, commentId: entry.commentId },
-      manifest.review.pr.headSha,
-    );
-    if (closed === "theirs") notOurs.add(key(entry));
-  }
-  if (notOurs.size === 0) return writes;
-  deps.log("replies' closes not made: closed meanwhile", { runId, count: notOurs.size });
-  const ours = (entry: { findingId: string; commentId: number }) => !notOurs.has(key(entry));
-  return {
-    ...writes,
-    closed: Math.max(0, writes.closed - notOurs.size),
-    writes: writes.writes.map((write) =>
-      ours(write)
-        ? write
-        : {
-            findingId: write.findingId,
-            commentId: write.commentId,
-            author: write.author,
-            ...(write.threadRootId === undefined
-              ? {}
-              : {
-                  threadRootId: write.threadRootId,
-                  reply: ALREADY_CLOSED_REPLY,
-                  replyEvent: "replied" as const,
-                }),
-          },
-    ),
-    ...(writes.rejected === undefined ? {} : { rejected: writes.rejected.filter(ours) }),
-    ...(writes.fixed === undefined ? {} : { fixed: writes.fixed.filter(ours) }),
-  };
 }
 
 /**
@@ -2167,9 +2091,9 @@ async function postRun(
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  // People's replies on our findings, as the reply judge read them: the decision counts the
-  // findings they close closed. They're closed, and what to write on GitHub written, once the
-  // claims are held and the run still counts (below).
+  // People's replies on our findings, as the reply judge read them: the findings they close are
+  // closed before the decision, so it counts them closed. What to write on GitHub waits for the
+  // claim, below.
   const replied = await settleRunReplies(deps, runId, manifest, {
     prAuthor: pr.author,
     authorDecline,
@@ -2193,12 +2117,7 @@ async function postRun(
   // `finishReview` leaves out those this run raises again, so every summary says the same until
   // a full review runs or they're raised again.
   const shadowRetired = (await deps.findings.retiredShadowFindings?.(run.pullRequestId)) ?? [];
-  // Those the replies close, not closed yet: counted closed, as the store will have them.
-  const replyCloses = new Map(
-    (replied?.writes.closes ?? []).map((entry) => [entry.findingId, entry.status]),
-  );
-  const tracked = await deps.findings.trackedFindings(run.pullRequestId);
-  const records = tracked.filter((record) => !replyCloses.has(record.id));
+  const records = await deps.findings.trackedFindings(run.pullRequestId);
   const work = await deps.workDir();
   let report: ReviewReport;
   let latest: Awaited<ReturnType<typeof github.reader.pull>>;
@@ -2228,17 +2147,7 @@ async function postRun(
     // Findings a person resolved or declined: followed to this head like the others (renames
     // included), so a re-raise is matched at their place now. Those whose line is gone or can't
     // be followed are matched by fingerprint and comment ID only.
-    const closedRecords = [
-      ...(await deps.findings.closedFindings(run.pullRequestId)),
-      // Declined or disputed by a reply: closed like a person's decision, never followed as
-      // open or marked outdated or reopened.
-      ...tracked
-        .filter((record) => {
-          const status = replyCloses.get(record.id);
-          return status !== undefined && status !== "fixed";
-        })
-        .map(({ status: _status, ...record }) => record),
-    ];
+    const closedRecords = await deps.findings.closedFindings(run.pullRequestId);
     const closedIds = new Set(closedRecords.map((record) => record.id));
     let closed: EarlierFinding[] = closedRecords.map((record) =>
       recordToEarlier(record, undefined, false),
@@ -2326,15 +2235,7 @@ async function postRun(
           });
     // Threads of findings closed as fixed after a reply don't stand for them: the reviewer raising
     // one again is a new finding, which reopens it.
-    const fixedThreads = new Set([
-      ...((await deps.findings.fixedCommentIds?.(run.pullRequestId)) ?? []),
-      // Fixed by a reply in an earlier attempt of this run, and not closed yet.
-      ...tracked.flatMap((record) =>
-        replyCloses.get(record.id) === "fixed" && record.githubCommentId !== undefined
-          ? [record.githubCommentId]
-          : [],
-      ),
-    ]);
+    const fixedThreads = new Set((await deps.findings.fixedCommentIds?.(run.pullRequestId)) ?? []);
     const reviewed: PreparedReview =
       fixedThreads.size === 0
         ? { ...prepared, carried: verifiedCarried }
@@ -3143,11 +3044,6 @@ async function postRun(
       }
       progress.review = true;
       await save();
-    }
-    // The replies' closes, made now that the run counts and its review is recorded: a retry
-    // then skips the stale check, so it writes the replies whatever the PR does meanwhile.
-    if (replyWrites !== undefined && !progress.replies) {
-      replyWrites = await closeForReplies(deps, runId, manifest, replyWrites);
     }
     // The recheck's fixes, closed now that this attempt holds the claims (and the run counts,
     // or they were saved already: see above). Not when another run's review covers this one:

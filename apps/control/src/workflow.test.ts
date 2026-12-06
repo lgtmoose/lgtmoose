@@ -3244,17 +3244,11 @@ describe("later runs", { timeout: 30_000 }, () => {
           marked.failed = [...(marked.failed ?? []), ...ids];
         },
       };
-      // Which reply closed each finding, to tell a retry's close from someone else's.
-      const closedBy = new Map<string, number>();
-      h.findings.closeForReply = async (id, status, reply) => {
+      h.findings.closeForReply = async (id, status) => {
         const row = h.findings.rows.find((candidate) => candidate.id === id);
-        if (row === undefined) return "theirs";
-        if (row.status !== "open" && row.status !== "outdated") {
-          return row.status === status && closedBy.get(id) === reply.commentId ? "ours" : "theirs";
-        }
+        if (row === undefined || (row.status !== "open" && row.status !== "outdated")) return false;
         row.status = status;
-        closedBy.set(id, reply.commentId);
-        return "closed";
+        return true;
       };
       h.findings.recordReply = async (id, type) => {
         events.push(`${id} ${type}`);
@@ -3289,7 +3283,6 @@ describe("later runs", { timeout: 30_000 }, () => {
       judgement: NonNullable<BatchOutput["judgement"]>,
       found: Finding[] = [],
       job: WorkflowJob = { ...JOB, requested: "replies" },
-      options?: Parameters<typeof post>[2],
     ) {
       const prepared = await prepare(h.deps, job, exec(n), {
         ...SETTINGS,
@@ -3307,7 +3300,7 @@ describe("later runs", { timeout: 30_000 }, () => {
           ),
         );
       }
-      return { prepared, manifest, posted: await post(h.deps, prepared.runId, options) };
+      return { prepared, manifest, posted: await post(h.deps, prepared.runId) };
     }
 
     it("closes a fix the judge saw at head, resolves its thread and approves", async () => {
@@ -3377,119 +3370,6 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(r.marked.judged ?? []).toEqual([]);
       // Its post ended: what it left unanswered is free again.
       expect(released).toEqual([prepared.runId]);
-    });
-
-    it("closes nothing for a reply a stale run doesn't answer, and the next run answers it", async () => {
-      const h = harness({
-        commentIds: true,
-        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
-      });
-      await review(h, 1, [finding()]);
-      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
-      headSha = await commit(
-        {
-          "src/total.ts": HEAD_TOTAL.replace("sum += items[i].price;", "sum += items[i].price!;"),
-        },
-        "fix",
-      );
-      // The run's execution is stopped while its post runs: it posts nothing.
-      const stale = await judgedRun(
-        h,
-        2,
-        { kind: "fixed", fixed_at_head: true },
-        [],
-        { ...JOB, requested: "replies" },
-        { running: async () => false },
-      );
-      expect(stale.posted).toMatchObject({ posted: false });
-      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
-      expect(r.writes).toEqual([]);
-      expect(r.marked.judged ?? []).toEqual([]);
-      expect(r.marked.skipped ?? []).toEqual([]);
-
-      // The next run, at a newer commit, takes the reply again: it closes the finding and
-      // resolves its thread.
-      headSha = await commit(
-        {
-          "src/total.ts": HEAD_TOTAL.replace(
-            "sum += items[i].price;",
-            "sum += items[i].price ?? 0;",
-          ),
-        },
-        "fix again",
-      );
-      await judgedRun(h, 3, { kind: "fixed", fixed_at_head: true });
-      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
-      expect(r.writes).toEqual(["resolve PRRT_1"]);
-      expect(r.marked).toMatchObject({ judged: ["r1"] });
-      expect(r.marked.skipped ?? []).toEqual([]);
-    });
-
-    it("claims no close for a reply whose finding a person closed while the run reviewed", async () => {
-      const h = harness({
-        commentIds: true,
-        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
-      });
-      await review(h, 1, [finding()]);
-      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
-      const learned: string[] = [];
-      h.deps.outcomes = {
-        fixed: async (entries) => {
-          learned.push(...entries.map((entry) => `fixed ${entry.findingId}`));
-        },
-        rejected: async (_installationId, _repo, entries) => {
-          learned.push(...entries.map((entry) => `rejected ${entry.findingId}`));
-        },
-      } as NonNullable<typeof h.deps.outcomes>;
-      // A person resolves the finding after the reply was judged, before the run closes it.
-      const createText = h.deps.store.createText.bind(h.deps.store);
-      h.deps.store.createText = async (key, body) => {
-        const etag = await createText(key, body);
-        if (key.endsWith("/replies.json")) {
-          const row = h.findings.rows[0];
-          if (row !== undefined) row.status = "resolved_by_human";
-        }
-        return etag;
-      };
-      headSha = await commit(
-        {
-          "src/total.ts": HEAD_TOTAL.replace("sum += items[i].price;", "sum += items[i].price!;"),
-        },
-        "fix",
-      );
-      await judgedRun(h, 2, { kind: "fixed", fixed_at_head: true });
-      expect(h.findings.rows).toMatchObject([{ status: "resolved_by_human" }]);
-      // No resolve and no outcome: the reply only says the finding was closed already.
-      expect(r.writes).toEqual([
-        expect.stringMatching(/^reply 1000: This finding was already closed when your reply/),
-      ]);
-      expect(learned).toEqual([]);
-      expect(r.marked).toMatchObject({ judged: ["r1"] });
-      expect(h.logs).toContain("replies' closes not made: closed meanwhile");
-    });
-
-    it("never follows a finding a reply declined as open, so it isn't marked outdated", async () => {
-      const h = harness({
-        commentIds: true,
-        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
-      });
-      await review(h, 1, [finding()]);
-      const r = withReplies(h, { body: "Intended, we cap it.", author: "lead" });
-      const markedOutdated: string[] = [];
-      const markOutdated = h.findings.markOutdated.bind(h.findings);
-      h.findings.markOutdated = async (ids, sha) => {
-        markedOutdated.push(...ids);
-        return markOutdated(ids, sha);
-      };
-      // The cited line goes in the same push: an open finding there would be outdated now.
-      headSha = await commit(
-        { "src/total.ts": HEAD_TOTAL.replace(LOOP, "for (const item of items.slice(0, -1)) {") },
-        "rewrite the loop",
-      );
-      await judgedRun(h, 2, { kind: "declined" });
-      expect(h.findings.rows).toMatchObject([{ status: "declined" }]);
-      expect(r.writes).toContain("resolve PRRT_1");
-      expect(markedOutdated).toEqual([]);
     });
 
     it("writes nothing for a reply another run took between settling and writing (NIC-1210)", async () => {

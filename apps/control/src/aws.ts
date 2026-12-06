@@ -976,45 +976,24 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
       });
     },
     async closeForReply(findingId, status, reply, sha) {
-      // A declined finding is the person's decision; fixed and disputed are ours, on the
-      // judge's answer and the checks around it.
-      const type = status === "disputed" ? "dispute_answered" : status;
-      const actor = status === "declined" ? "human" : "self";
       return db.transaction(async (tx) => {
         const [row] = await tx
           .update(findings)
           .set({ status, updatedAt: now() })
           .where(and(eq(findings.id, findingId), inArray(findings.status, ["open", "outdated"])))
           .returning({ id: findings.id });
-        if (row === undefined) {
-          // Closed already: ours if it's closed this way by this reply's event at this commit.
-          const [ours] = await tx
-            .select({ id: findingEvents.id })
-            .from(findingEvents)
-            .innerJoin(findings, eq(findings.id, findingEvents.findingId))
-            .where(
-              and(
-                eq(findingEvents.findingId, findingId),
-                eq(findings.status, status),
-                eq(findingEvents.type, type),
-                eq(findingEvents.actor, actor),
-                eq(findingEvents.actorLogin, reply.login),
-                eq(findingEvents.githubCommentId, reply.commentId),
-                eq(findingEvents.sha, sha),
-              ),
-            )
-            .limit(1);
-          return ours === undefined ? "theirs" : "ours";
-        }
+        if (row === undefined) return false;
         await tx.insert(findingEvents).values({
           findingId,
-          type,
-          actor,
+          // A declined finding is the person's decision; fixed and disputed are ours, on the
+          // judge's answer and the checks around it.
+          type: status === "disputed" ? "dispute_answered" : status,
+          actor: status === "declined" ? "human" : "self",
           actorLogin: reply.login,
           sha,
           githubCommentId: reply.commentId,
         });
-        return "closed" as const;
+        return true;
       });
     },
     async closeFixed(findingId, sha) {

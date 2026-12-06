@@ -355,20 +355,10 @@ describe("finding store, for replies", () => {
     const id = await finding(prId, 7201);
     expect(
       await findingStore.closeForReply?.(id, "declined", { login: "lead", commentId: 9 }, "h2"),
-    ).toBe("closed");
-    // Asked again by the run's retry: ours. Any other close, or at another commit, isn't.
-    expect(
-      await findingStore.closeForReply?.(id, "declined", { login: "lead", commentId: 9 }, "h2"),
-    ).toBe("ours");
+    ).toBe(true);
     expect(
       await findingStore.closeForReply?.(id, "fixed", { login: "lead", commentId: 9 }, "h2"),
-    ).toBe("theirs");
-    expect(
-      await findingStore.closeForReply?.(id, "declined", { login: "lead", commentId: 10 }, "h2"),
-    ).toBe("theirs");
-    expect(
-      await findingStore.closeForReply?.(id, "declined", { login: "lead", commentId: 9 }, "h3"),
-    ).toBe("theirs");
+    ).toBe(false);
     const events = await db.select().from(findingEvents).where(eq(findingEvents.findingId, id));
     expect(events).toMatchObject([
       { type: "declined", actor: "human", actorLogin: "lead", githubCommentId: 9, sha: "h2" },
