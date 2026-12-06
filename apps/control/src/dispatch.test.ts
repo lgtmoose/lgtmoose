@@ -12,6 +12,7 @@ import {
   dispatch,
   dispatchBatch,
   executionName,
+  planExecutionName,
   executionPrefix,
   type DispatchDeps,
   type DispatchJob,
@@ -48,6 +49,7 @@ function must<T>(value: T | undefined): T {
 
 const arn = (name: string) => executionArnOf(SM, name);
 const nameOf = (sha: string, retryFor?: string) => executionName("acme/shop", 12, sha, retryFor);
+const planOf = (sha: string) => planExecutionName("acme/shop", 12, sha);
 
 /**
  * A fake state machine and dispatch store. Names are unique for good, as in Step Functions,
@@ -89,6 +91,10 @@ function fakeDeps() {
       },
       async status(executionArn) {
         return executions.get(executionArn.slice(executionArn.lastIndexOf(":") + 1))?.status;
+      },
+      async deliveryOf(executionArn) {
+        return executions.get(executionArn.slice(executionArn.lastIndexOf(":") + 1))?.input
+          .deliveryId;
       },
       async stop(executionArn) {
         calls.push(`stop ${executionArn}`);
@@ -659,22 +665,22 @@ describe("dispatch: pause and requested reviews", () => {
     const plan = job({ requested: "verify_plan", deliveryId: "verify-plan-501", eventAt: T3 });
     expect(await dispatch(f.deps, plan)).toEqual({
       action: "started",
-      executionArn: arn(nameOf(NEW, "verify-plan-501")),
+      executionArn: arn(planOf(NEW)),
       stopped: [],
     });
     expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "c-r"))}`);
-    expect(f.executions.get(nameOf(NEW, "verify-plan-501"))?.input).toMatchObject({
+    expect(f.executions.get(planOf(NEW))?.input).toMatchObject({
       requested: "verify_plan",
       conversationOnly: true,
       debounceSeconds: 0,
     });
     // Not recorded with the PR's executions: no other job sees it, and theirs are as they were.
-    expect(f.recorded.has(arn(nameOf(NEW, "verify-plan-501")))).toBe(false);
+    expect(f.recorded.has(arn(planOf(NEW)))).toBe(false);
     expect(f.recorded).toEqual(before);
     // A redelivery is that run (Step Functions starts a running name with the same input once).
     const executions = f.executions.size;
     expect(await dispatch(f.deps, plan)).toMatchObject({
-      executionArn: arn(nameOf(NEW, "verify-plan-501")),
+      executionArn: arn(planOf(NEW)),
     });
     expect(f.executions.size).toBe(executions);
   });
@@ -692,11 +698,11 @@ describe("dispatch: pause and requested reviews", () => {
     // Not dropped as stale: its run, at the head it was asked at, says the PR moved on.
     expect(await dispatch(f.deps, asked)).toEqual({
       action: "started",
-      executionArn: arn(nameOf(OLD, "verify-plan-502")),
+      executionArn: arn(planOf(OLD)),
       stopped: [],
     });
     expect(f.status(nameOf(NEW))).toBe("RUNNING");
-    expect(f.recorded.has(arn(nameOf(OLD, "verify-plan-502")))).toBe(false);
+    expect(f.recorded.has(arn(planOf(OLD)))).toBe(false);
     // On a closed PR it's stale, as before.
     const closed = fakeDeps();
     await dispatch(closed.deps, job({ kind: "pr_closed", eventAt: T2 }));
@@ -708,7 +714,7 @@ describe("dispatch: pause and requested reviews", () => {
     await dispatch(f.deps, job());
     must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
     await dispatch(f.deps, job({ requested: "verify_plan", deliveryId: "p-1", eventAt: T2 }));
-    must(f.executions.get(nameOf(NEW, "p-1"))).status = "RUNNING";
+    must(f.executions.get(planOf(NEW))).status = "RUNNING";
     // A reply's run starts as it would with no plan run: it answers the reply itself.
     const reply = job({ requested: "replies", deliveryId: "r-1", eventAt: T3 });
     const without = fakeDeps();
@@ -716,13 +722,103 @@ describe("dispatch: pause and requested reviews", () => {
     must(without.executions.get(nameOf(NEW))).status = "SUCCEEDED";
     const expected = await dispatch(without.deps, reply);
     expect(await dispatch(f.deps, reply)).toEqual(expected);
-    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "p-1"))}`);
+    expect(f.calls).not.toContain(`stop ${arn(planOf(NEW))}`);
     expect(f.executions.get(nameOf(NEW, "r-1"))?.input).toEqual(
       without.executions.get(nameOf(NEW, "r-1"))?.input,
     );
     expect(f.recorded.get(arn(nameOf(NEW, "r-1")))).toEqual(
       without.recorded.get(arn(nameOf(NEW, "r-1"))),
     );
+  });
+
+  it("starts one plan run for repeated verify-plan requests on a head (NIC-1291)", async () => {
+    const f = fakeDeps();
+    const asks = ["verify-plan-601", "verify-plan-602", "verify-plan-603"].map((deliveryId) =>
+      job({ requested: "verify_plan", deliveryId, actor: "author", eventAt: T2 }),
+    );
+    expect(await dispatch(f.deps, must(asks[0]))).toEqual({
+      action: "started",
+      executionArn: arn(planOf(NEW)),
+      stopped: [],
+    });
+    // The others while it runs: its post on the PR answers them too.
+    for (const ask of asks.slice(1)) {
+      expect(await dispatch(f.deps, ask)).toEqual({
+        action: "duplicate",
+        name: planOf(NEW),
+        stopped: [],
+      });
+    }
+    expect(f.calls.filter((call) => call.startsWith("start "))).toEqual([
+      `start ${planOf(NEW)}`,
+      `start ${planOf(NEW)}`,
+      `start ${planOf(NEW)}`,
+    ]);
+    expect(f.executions.size).toBe(1);
+    // Another head has its own.
+    expect(
+      await dispatch(f.deps, job({ requested: "verify_plan", deliveryId: "p-old", headSha: OLD })),
+    ).toMatchObject({ action: "started", executionArn: arn(planOf(OLD)) });
+  });
+
+  it("starts the next plan run once the head's ended with no plan, one at a time (NIC-1291)", async () => {
+    const f = fakeDeps();
+    const first = job({ requested: "verify_plan", deliveryId: "p-1", eventAt: T2 });
+    await dispatch(f.deps, first);
+    // Turned away for credentials, say: no plan kept, so the conversation Lambda queues more.
+    must(f.executions.get(planOf(NEW))).status = "SUCCEEDED";
+    // A redelivery of the request that started it is that run.
+    expect(await dispatch(f.deps, first)).toEqual({
+      action: "duplicate",
+      name: planOf(NEW),
+      stopped: [],
+    });
+    expect(f.executions.size).toBe(1);
+    const next = nameOf(NEW, `verify-plan after ${planOf(NEW)}`);
+    const again = job({ requested: "verify_plan", deliveryId: "p-2", eventAt: T3 });
+    expect(await dispatch(f.deps, again)).toEqual({
+      action: "started",
+      executionArn: arn(next),
+      stopped: [],
+    });
+    // Requests after the same run collide on the next one: duplicates while it runs.
+    const third = job({ requested: "verify_plan", deliveryId: "p-3", eventAt: T3 });
+    expect(await dispatch(f.deps, third)).toEqual({ action: "duplicate", name: next, stopped: [] });
+    // The first request, delivered again, is still its own run's.
+    expect(await dispatch(f.deps, first)).toMatchObject({ action: "duplicate", name: planOf(NEW) });
+    expect(f.executions.size).toBe(2);
+    // Past five ended runs, a request starts one named after itself, which a redelivery dedupes.
+    for (let generation = 2; generation < 5; generation += 1) {
+      for (const execution of f.executions.values()) execution.status = "FAILED";
+      await dispatch(
+        f.deps,
+        job({ requested: "verify_plan", deliveryId: `p-gen-${generation}`, eventAt: T3 }),
+      );
+    }
+    expect(f.executions.size).toBe(5);
+    for (const execution of f.executions.values()) execution.status = "FAILED";
+    const late = job({ requested: "verify_plan", deliveryId: "p-late", eventAt: T3 });
+    expect(await dispatch(f.deps, late)).toEqual({
+      action: "started",
+      executionArn: arn(nameOf(NEW, "p-late")),
+      stopped: [],
+    });
+    must(f.executions.get(nameOf(NEW, "p-late"))).status = "FAILED";
+    expect(await dispatch(f.deps, late)).toEqual({
+      action: "duplicate",
+      name: nameOf(NEW, "p-late"),
+      stopped: [],
+    });
+  });
+
+  it("starts a plan run beside a review of the head, whatever it does (NIC-1291)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    // Reviewing the head: it may yet keep no plan (a spend cap, say), so the request runs its own.
+    f.runs.set(arn(nameOf(NEW)), "running");
+    expect(
+      await dispatch(f.deps, job({ requested: "verify_plan", deliveryId: "p-1", eventAt: T2 })),
+    ).toEqual({ action: "started", executionArn: arn(planOf(NEW)), stopped: [] });
   });
 
   it("answers a reply beside a push run its trigger turned away (NIC-1209)", async () => {
@@ -2021,6 +2117,21 @@ describe("sfnExecutions", () => {
     expect(await executions.status(arn("gone"))).toBeUndefined();
     const sent = c.send.mock.calls[0]?.[0] as DescribeExecutionCommand | undefined;
     expect(sent?.input.executionArn).toBe(arn("n"));
+  });
+
+  it("reads the delivery an execution was started for, and undefined when there's none", async () => {
+    const c = client((command) => {
+      const executionArn = (command as DescribeExecutionCommand).input.executionArn;
+      if (executionArn?.endsWith(":gone")) throw named("ExecutionDoesNotExist");
+      if (executionArn?.endsWith(":bare")) return { input: "{}" };
+      if (executionArn?.endsWith(":odd")) return { input: "not json" };
+      return { input: JSON.stringify({ ...job(), deliveryId: "verify-plan-7" }) };
+    });
+    const executions = sfnExecutions(c, SM);
+    expect(await executions.deliveryOf(arn("n"))).toBe("verify-plan-7");
+    expect(await executions.deliveryOf(arn("bare"))).toBeUndefined();
+    expect(await executions.deliveryOf(arn("odd"))).toBeUndefined();
+    expect(await executions.deliveryOf(arn("gone"))).toBeUndefined();
   });
 
   it("stops with a cause; an execution that ended or never started is fine", async () => {
