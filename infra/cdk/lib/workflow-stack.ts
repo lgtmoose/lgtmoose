@@ -954,7 +954,7 @@ export class WorkflowStack extends Stack {
 
   /**
    * The learnings sync (NIC-838): daily, it opens or updates the learnings sync PR in each
-   * repository that opts in and is due (about monthly), and retires what a merged one removed
+   * repository that opts in and is due (every 30 days), and retires what a merged one removed
    * (`syncLearnings` in @lgtmoose/control). Its own function, so a long run never holds up the
    * reconciler. Like the reconciler it runs in the app subnets with the control security group,
    * holds the GitHub App's credentials and no model credential. One at a time; each run starts

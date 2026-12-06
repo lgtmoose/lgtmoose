@@ -397,7 +397,7 @@ async function main(): Promise<void> {
     );
     process.stdout.write(`${metricsLine(counts, new Date())}\n`);
   };
-  // The learnings sync PR (NIC-838), as its monthly schedule runs it on AWS.
+  // The learnings sync PR (NIC-838), run daily as on AWS.
   const learningsSync = {
     github: githubLearningsSync(app, { timeoutMs: GITHUB_TIMEOUT_MS, log }),
     store: drizzleLearningSyncStore(db),
@@ -478,7 +478,7 @@ async function main(): Promise<void> {
     ),
     scheduled("reconcile", config.reconcileIntervalMinutes * 60_000, reconcileOnce, 60_000),
     scheduled("credential health", 6 * 3_600_000, health, 30_000),
-    // Daily, as on AWS: each repository is checked about once a month (`SYNC_INTERVAL_MS`).
+    // Daily, as on AWS: a repository with the sync on is checked every 30 days (`SYNC_INTERVAL_MS`).
     scheduled("learnings sync", 24 * 3_600_000, () => syncLearnings(learningsSync), 10 * 60_000),
     scheduled(
       "retention sweep",

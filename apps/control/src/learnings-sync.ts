@@ -27,22 +27,33 @@ import { GitHubError } from "@lgtmoose/poster";
  * - **One branch.** It only ever writes `SYNC_BRANCH`, reset to the default branch's tip with
  *   the new file on top. Nothing is pushed when the file is unchanged, and an open PR that the
  *   default branch has caught up with is closed.
- * - **Daily, bounded, each repository about monthly.** It runs daily for at most `budgetMs`. A
- *   repository checked in the last `SYNC_INTERVAL_MS` is skipped, so each is checked about once
- *   a month, and what a run didn't reach is checked by the next.
+ * - **Daily, bounded, each repository every 30 days.** It runs daily. First it settles every
+ *   repository with a sync PR not settled yet, whatever its time. Then, for at most `budgetMs`,
+ *   it checks the repositories that are due, least recently checked first: one with the sync on
+ *   is due `SYNC_INTERVAL_MS` (29.5 days) after its last check, so the daily run checks it every
+ *   30 days, and one with it off is due the next day, so turning it on takes effect within a
+ *   day. What a run doesn't reach is first in line for the next.
  * - **Retiring on merge.** Each push is recorded with the IDs of the repository's own learnings
  *   in the file (`LearningSyncStore`). The next run reads the file at a merged PR's merge commit
  *   and retires the recorded learnings missing from it, as `forget` by whoever merged it, with
  *   the same access check. That needs no write access and happens whatever the config says now.
- *   A learning made after the push isn't recorded, so it's never retired for being missing;
- *   org-wide learnings are listed but never retired this way.
+ *   A push stays unsettled, for the next run, when a permission couldn't be read.
+ *   A learning made after the push isn't recorded, so it's never retired for being missing.
+ * - **Only the repository's own learnings.** Org-wide ones, and other repositories' names, are
+ *   left out of the file: they may come from private repositories, and this one may be public.
  */
 
 /** The only branch the sync writes. */
 export const SYNC_BRANCH = "lgtmoose/learnings-sync";
 
-/** A repository checked more recently than this is left for a later run: about monthly. */
+/**
+ * A repository with the sync on is due again this long after its last check. Just under 30
+ * days, so a daily run at the same time checks it every 30 days.
+ */
 export const SYNC_INTERVAL_MS = 29.5 * 86_400_000;
+
+/** A repository with the sync off is due again this long after: the next day's run. */
+export const DISABLED_RECHECK_MS = 20 * 3_600_000;
 
 /** How long one run starts new repositories for, by default. */
 export const DEFAULT_SYNC_BUDGET_MS = 10 * 60_000;
@@ -53,10 +64,10 @@ const PULL_BODY = [
   `This PR writes the active learnings LGTMoose reviews this repository with to \`${LEARNINGS_FILE_PATH}\`.`,
   "",
   `- **To retire one of this repository's learnings**, delete its line from the file in this PR and merge it. LGTMoose retires it within a day, as \`@lgtmoose forget\` by whoever merged, with the same access check (write access).`,
-  "- **Org-wide learnings** are listed for reference. Deleting one here doesn't retire it.",
+  "- **Org-wide learnings** aren't listed. Use `@lgtmoose forget` for them.",
   "- **Other edits aren't kept.** Use `@lgtmoose learn:` and `@lgtmoose forget` to change learnings.",
   "",
-  `LGTMoose updates this PR about once a month while learnings change, and resets \`${SYNC_BRANCH}\` when it does, so merge or close it before then. Turn it off with \`learnings.sync.enabled: false\` in \`.lgtmoose.yaml\`.`,
+  `LGTMoose updates this PR every 30 days while learnings change, and resets \`${SYNC_BRANCH}\` when it does, so merge or close it before then. Turn it off with \`learnings.sync.enabled: false\` in \`.lgtmoose.yaml\`.`,
 ].join("\n");
 
 /**
@@ -111,6 +122,10 @@ export interface LearningsSyncRepos {
     pull: { head: string; base: string; title: string; body: string },
   ): Promise<number>;
   closePull(repo: string, number: number): Promise<void>;
+  /**
+   * A login's permission on a repository. Unlike the review's readers, a failed read throws
+   * rather than counting as no access, so it never settles a merged PR's push.
+   */
   permissions: PermissionReader;
   orgRoles: OrgRoleReader;
 }
@@ -145,10 +160,13 @@ export interface LearningSyncStore {
   settle(id: string): Promise<void>;
   /** Repositories (lower case) with a push not settled yet. */
   unsettledRepos(): Promise<Set<string>>;
-  /** Repositories (lower case) checked at or after `since` (`learning_sync_checks`). */
-  checkedSince(since: Date): Promise<Set<string>>;
-  /** Records that a repository was checked now. */
-  markChecked(repo: string): Promise<void>;
+  /**
+   * When each repository (lower case) was last checked, and whether it had the sync on then
+   * (`learning_sync_checks`).
+   */
+  checks(): Promise<Map<string, { at: Date; enabled: boolean }>>;
+  /** Records that a repository was checked now, with the sync on or off. */
+  markChecked(repo: string, enabled: boolean): Promise<void>;
 }
 
 export interface LearningsSyncDeps {
@@ -159,8 +177,6 @@ export interface LearningsSyncDeps {
   allowedOrgs: readonly string[];
   /** Shadow mode: nothing is written to GitHub, so the sync doesn't run. */
   shadow: boolean;
-  /** GitHub's web address, for links to source PRs. github.com when left out. */
-  webUrl?: string;
   /** How long a run starts new repositories for (`DEFAULT_SYNC_BUDGET_MS`). */
   budgetMs?: number;
   now?: () => Date;
@@ -187,6 +203,8 @@ export interface LearningsSyncCounts {
   learningsRetired: number;
   /** Repositories due that this run's budget didn't reach. */
   deferred: number;
+  /** Unsettled pushes to repositories no installation lists any more, dropped. */
+  expired: number;
   errors: number;
 }
 
@@ -216,6 +234,7 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
     pullsClosed: 0,
     learningsRetired: 0,
     deferred: 0,
+    expired: 0,
     errors: 0,
   };
   if (deps.shadow) {
@@ -223,21 +242,20 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
     return counts;
   }
   const now = deps.now ?? (() => new Date());
-  const stopAt = now().getTime() + (deps.budgetMs ?? DEFAULT_SYNC_BUDGET_MS);
   const allowed = (owner: string) => deps.allowedOrgs.some((org) => same(org, owner));
   try {
     const unsettled = await deps.store.unsettledRepos();
-    const checked = await deps.store.checkedSince(new Date(now().getTime() - SYNC_INTERVAL_MS));
+    const checks = await deps.store.checks();
+    // Every allowed repository, once: an installation without write only for its pending ones.
+    const listed: { github: LearningsSyncRepos; repo: string; canWrite: boolean }[] = [];
+    let listedAll = true;
     for (const installation of await deps.github.installations()) {
       if (!allowed(installation.account)) continue;
       if (!installation.canWrite) {
         counts.skippedPermission += 1;
         deps.log(
           "learnings sync: installation skipped, the App needs Contents and Pull requests write",
-          {
-            installationId: installation.id,
-            account: installation.account,
-          },
+          { installationId: installation.id, account: installation.account },
         );
         // A sync PR merged before the permission was taken away still retires what it removed.
         if (unsettled.size === 0) continue;
@@ -245,43 +263,91 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
       try {
         const github = await deps.github.forInstallation(installation.id);
         for (const repo of await github.repositories()) {
-          if (!allowed(repo.split("/")[0] ?? "")) continue;
-          const key = repo.toLowerCase();
-          const pending = unsettled.has(key);
-          const due = installation.canWrite && !checked.has(key);
-          if (!pending && !due) continue;
-          if (now().getTime() >= stopAt) {
-            counts.deferred += 1;
-            continue;
-          }
-          try {
-            // Before any gate: a merged PR's removals are retired even if the sync was turned
-            // off, or the App lost write access, since.
-            const open = pending ? await settle(deps, github, repo, counts) : undefined;
-            if (!due) continue;
-            await syncRepo(deps, github, repo, open, counts);
-            await deps.store.markChecked(key);
-          } catch (error) {
-            if (refused(error)) {
-              counts.skippedPermission += 1;
-              deps.log("learnings sync: repository skipped, GitHub refused", {
-                repo,
-                error: reason(error),
-              });
-              await deps.store.markChecked(key);
-            } else {
-              // Not marked checked: the next run tries again.
-              counts.errors += 1;
-              deps.log("learnings sync: repository not synced", { repo, error: reason(error) });
-            }
+          if (allowed(repo.split("/")[0] ?? "")) {
+            listed.push({ github, repo, canWrite: installation.canWrite });
           }
         }
       } catch (error) {
+        listedAll = false;
         counts.errors += 1;
-        deps.log("learnings sync: installation not synced", {
+        deps.log("learnings sync: installation not listed", {
           installationId: installation.id,
           error: reason(error),
         });
+      }
+    }
+
+    // First, every pending repository, whatever the time: merges are retired within a day,
+    // before the opt-in, permission and interval gates.
+    const open = new Map<string, LearningSyncRecord>();
+    const unsettledFailed = new Set<string>();
+    for (const { github, repo } of listed) {
+      const key = repo.toLowerCase();
+      if (!unsettled.has(key)) continue;
+      try {
+        const record = await settle(deps, github, repo, counts);
+        if (record !== undefined) open.set(key, record);
+      } catch (error) {
+        // Left unsettled for the next run, and not synced now: a new push would replace it.
+        unsettledFailed.add(key);
+        counts.errors += 1;
+        deps.log("learnings sync: sync PR not settled", { repo, error: reason(error) });
+      }
+    }
+    // A pending repository nobody lists any more (renamed, deleted, transferred) is dropped,
+    // so it isn't looked for every day. Only once every installation was listed.
+    if (listedAll) {
+      const seen = new Set(listed.map(({ repo }) => repo.toLowerCase()));
+      for (const key of unsettled) {
+        if (seen.has(key)) continue;
+        const record = await deps.store.latest(key);
+        if (record !== undefined) await deps.store.settle(record.id);
+        counts.expired += 1;
+        deps.log("learnings sync: sync PR of a repository no longer listed dropped", {
+          repo: key,
+        });
+      }
+    }
+
+    // Then the due repositories, least recently checked first, for at most the budget.
+    const stopAt = now().getTime() + (deps.budgetMs ?? DEFAULT_SYNC_BUDGET_MS);
+    const dueAt = (key: string) => {
+      const check = checks.get(key);
+      if (check === undefined) return 0;
+      return check.at.getTime() + (check.enabled ? SYNC_INTERVAL_MS : DISABLED_RECHECK_MS);
+    };
+    const due = listed
+      .filter(({ repo, canWrite }) => {
+        const key = repo.toLowerCase();
+        return canWrite && !unsettledFailed.has(key) && dueAt(key) <= now().getTime();
+      })
+      .sort(
+        (a, b) =>
+          (checks.get(a.repo.toLowerCase())?.at.getTime() ?? 0) -
+          (checks.get(b.repo.toLowerCase())?.at.getTime() ?? 0),
+      );
+    for (const { github, repo } of due) {
+      const key = repo.toLowerCase();
+      if (now().getTime() >= stopAt) {
+        counts.deferred += 1;
+        continue;
+      }
+      try {
+        const enabled = await syncRepo(deps, github, repo, open.get(key), counts);
+        await deps.store.markChecked(key, enabled);
+      } catch (error) {
+        if (refused(error)) {
+          counts.skippedPermission += 1;
+          deps.log("learnings sync: repository skipped, GitHub refused", {
+            repo,
+            error: reason(error),
+          });
+          await deps.store.markChecked(key, true);
+        } else {
+          // Not marked checked: the next run tries again.
+          counts.errors += 1;
+          deps.log("learnings sync: repository not synced", { repo, error: reason(error) });
+        }
       }
     }
   } catch (error) {
@@ -317,15 +383,15 @@ async function syncRepo(
   repo: string,
   open: LearningSyncRecord | undefined,
   counts: LearningsSyncCounts,
-): Promise<void> {
+): Promise<boolean> {
   const base = await github.defaultBranch(repo);
-  // An empty repository: nothing to read or branch from.
-  if (base === undefined) return;
+  // An empty repository: nothing to read or branch from. Looked at again tomorrow.
+  if (base === undefined) return false;
   const config = parseRepoConfigYaml(await github.fileAt(repo, ".lgtmoose.yaml", base.sha));
   counts.reposChecked += 1;
   if (!config.learnings.sync.enabled) {
     counts.disabled += 1;
-    return;
+    return false;
   }
   const key = repo.toLowerCase();
   const learnings = await deps.learnings.list({
@@ -333,11 +399,7 @@ async function syncRepo(
     repo: key,
     status: "active",
   });
-  const content = renderLearningsFile(
-    repo,
-    learnings,
-    deps.webUrl === undefined ? {} : { webUrl: deps.webUrl },
-  );
+  const content = renderLearningsFile(repo, learnings);
   const contentSha256 = sha256(content);
   if ((await github.fileAt(repo, LEARNINGS_FILE_PATH, base.sha)) === content) {
     // The default branch has it already. An open PR proposes something older: merged, it
@@ -349,12 +411,18 @@ async function syncRepo(
       deps.log("learnings sync: stale PR closed", { repo, pr: open.prNumber });
     }
     counts.unchanged += 1;
-    return;
+    return true;
   }
   // Already proposed: an open PR someone edited keeps their edits until the learnings change.
   if (open?.contentSha256 === contentSha256) {
     counts.unchanged += 1;
-    return;
+    return true;
+  }
+  // The open PR, looked up before anything is pushed. If the recorded one isn't it any more
+  // (merged or closed since the first pass), the next run settles it first.
+  const existing = await github.openPull(repo, SYNC_BRANCH);
+  if (open !== undefined && existing !== open.prNumber) {
+    throw new Error(`Sync PR #${open.prNumber} changed during the run.`);
   }
   const commitSha = await github.commit(
     repo,
@@ -363,14 +431,21 @@ async function syncRepo(
     { path: LEARNINGS_FILE_PATH, content },
     COMMIT_MESSAGE,
   );
-  const prNumber =
-    (await github.openPull(repo, SYNC_BRANCH)) ??
-    (await github.createPull(repo, {
-      head: SYNC_BRANCH,
-      base: base.name,
-      title: PULL_TITLE,
-      body: PULL_BODY,
-    }));
+  let prNumber = existing;
+  if (prNumber === undefined) {
+    try {
+      prNumber = await github.createPull(repo, {
+        head: SYNC_BRANCH,
+        base: base.name,
+        title: PULL_TITLE,
+        body: PULL_BODY,
+      });
+    } catch (error) {
+      // An error, not a skip: the repository isn't marked checked, so tomorrow's run pushes
+      // again and tries to open it.
+      throw new Error(`The branch was pushed but no PR was opened: ${reason(error)}`);
+    }
+  }
   await deps.store.record({
     repo: key,
     prNumber,
@@ -384,6 +459,7 @@ async function syncRepo(
   });
   counts.pullsUpdated += 1;
   deps.log("learnings sync: PR updated", { repo, pr: prNumber });
+  return true;
 }
 
 /**
@@ -411,7 +487,9 @@ async function retireRemoved(
   const kept = learningIdsInFile(merged);
   const policy = {
     store: deps.learnings,
-    permissions: github.permissions,
+    // Access on this repository, which the merger merged into. A failed read throws, so the
+    // push stays unsettled and the next run tries again.
+    permissions: (_sourceRepo: string, login: string) => github.permissions(repo, login),
     orgRoles: github.orgRoles,
   };
   let retired = 0;

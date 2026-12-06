@@ -1,10 +1,12 @@
 import { LEARNING_KINDS, type Learning, type LearningKind } from "./store.js";
 
 /**
- * The learnings sync file (NIC-838): a repository's active learnings, written by LGTMoose into
+ * The learnings sync file (NIC-838): a repository's own active learnings, written by LGTMoose into
  * `.lgtmoose/learnings.md` on its sync branch, so people can review them in a PR and retire one
  * by deleting it. The file is rendered the same way every time from the same learnings, so an
  * unchanged set gives an unchanged file. Each learning's ID is in an HTML comment before it.
+ * Org-wide learnings are left out: they come from the org's other repositories, which may be
+ * private, and the file may be committed to a public one.
  * What comes back from a merged PR is untrusted: `learningIdsInFile` only reads IDs, and the
  * caller only retires IDs it wrote itself that are missing from it.
  */
@@ -49,9 +51,8 @@ export function ownedBy(learning: Learning, repo: string): boolean {
   return sameRepo(learning.repo, repo);
 }
 
-/** Repo first, then path globs in order, then org-wide. */
-function scopeOf(learning: Learning, repo: string): { order: string; title: string } {
-  if (!ownedBy(learning, repo)) return { order: "2", title: `Org-wide (${inline(learning.org)})` };
+/** The whole repository first, then path globs in order. */
+function scopeOf(learning: Learning): { order: string; title: string } {
   if (learning.pathGlob === undefined) return { order: "0", title: "This repository" };
   return {
     order: `1${learning.pathGlob}`,
@@ -59,10 +60,11 @@ function scopeOf(learning: Learning, repo: string): { order: string; title: stri
   };
 }
 
-function entry(learning: Learning, webUrl: string): string {
+function entry(learning: Learning, repo: string, webUrl: string): string {
   const category = learning.category === undefined ? "" : ` (${inline(learning.category)})`;
+  // Only a PR in this repository is linked: another repository's name could be private.
   const source =
-    learning.sourcePr === undefined
+    learning.sourcePr === undefined || !sameRepo(learning.sourceRepo, repo)
       ? ""
       : ` From [${learning.sourceRepo}#${learning.sourcePr}](${webUrl}/${learning.sourceRepo}/pull/${learning.sourcePr}).`;
   return `- <!-- learning:${learning.id} -->${category} ${inline(learning.text)}${source}`;
@@ -76,9 +78,9 @@ function byAge(a: Learning, b: Learning): number {
 }
 
 /**
- * The file for `repo` from its active learnings (its own and its org's, as `LearningStore.list`
- * gives them): grouped by kind, then by scope, oldest first in each, with links to the PRs they
- * came from. Learnings that aren't active are left out.
+ * The file for `repo` from its active learnings: only its own (repo and path scope), grouped by
+ * kind, then by scope, oldest first in each, with links to the PRs in it they came from.
+ * Org-wide learnings, other repositories' and those that aren't active are left out.
  */
 export function renderLearningsFile(
   repo: string,
@@ -86,13 +88,15 @@ export function renderLearningsFile(
   options: { webUrl?: string } = {},
 ): string {
   const webUrl = (options.webUrl ?? "https://github.com").replace(/\/+$/, "");
-  const active = learnings.filter((learning) => learning.status === "active");
+  const active = learnings.filter(
+    (learning) => learning.status === "active" && ownedBy(learning, repo),
+  );
   const lines = [
     "# LGTMoose learnings",
     "",
     "<!-- Written by LGTMoose's learnings sync. Each learning's ID is in the comment before it. -->",
     "",
-    `The active learnings LGTMoose reviews \`${repo}\` with. To retire one of this repository's learnings, delete its line in the sync PR and merge the PR. Org-wide learnings are listed for reference: deleting one here doesn't retire it. Other edits aren't kept; the next sync writes each learning as it's stored.`,
+    `This repository's active learnings, which LGTMoose reviews \`${repo}\` with. To retire one, delete its line in the sync PR and merge the PR. Org-wide learnings aren't listed here. Other edits aren't kept; the next sync writes each learning as it's stored.`,
   ];
   if (active.length === 0) lines.push("", "No active learnings.");
   for (const kind of LEARNING_KINDS) {
@@ -101,7 +105,7 @@ export function renderLearningsFile(
     lines.push("", `## ${KIND_TITLES[kind]}`);
     const scopes = new Map<string, { title: string; learnings: Learning[] }>();
     for (const learning of ofKind) {
-      const scope = scopeOf(learning, repo);
+      const scope = scopeOf(learning);
       const group = scopes.get(scope.order) ?? { title: scope.title, learnings: [] };
       group.learnings.push(learning);
       scopes.set(scope.order, group);
@@ -110,7 +114,7 @@ export function renderLearningsFile(
       const group = scopes.get(order);
       if (group === undefined) continue;
       lines.push("", `### ${group.title}`, "");
-      for (const learning of group.learnings.sort(byAge)) lines.push(entry(learning, webUrl));
+      for (const learning of group.learnings.sort(byAge)) lines.push(entry(learning, repo, webUrl));
     }
   }
   return `${lines.join("\n")}\n`;

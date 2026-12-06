@@ -6,10 +6,10 @@ import {
   installationTokenProvider,
   repoPath,
 } from "@lgtmoose/poster";
-import { and, desc, eq, gte, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./database.js";
-import { collaboratorPermission, orgRole } from "./github-access.js";
+import { collaboratorPermissionOrThrow, orgRole } from "./github-access.js";
 import {
   SyncWriteRefused,
   type LearningSyncRecord,
@@ -69,19 +69,21 @@ export function drizzleLearningSyncStore(
         .where(isNull(learningSyncs.settledAt));
       return new Set(rows.map((row) => row.repo));
     },
-    async checkedSince(since) {
-      const rows = await db
-        .select({ repo: learningSyncChecks.repo })
-        .from(learningSyncChecks)
-        .where(gte(learningSyncChecks.checkedAt, since));
-      return new Set(rows.map((row) => row.repo));
+    async checks() {
+      const rows = await db.select().from(learningSyncChecks);
+      return new Map(
+        rows.map((row) => [row.repo, { at: row.checkedAt, enabled: row.syncEnabled }]),
+      );
     },
-    async markChecked(repo) {
+    async markChecked(repo, enabled) {
       const at = now();
       await db
         .insert(learningSyncChecks)
-        .values({ repo, checkedAt: at })
-        .onConflictDoUpdate({ target: learningSyncChecks.repo, set: { checkedAt: at } });
+        .values({ repo, checkedAt: at, syncEnabled: enabled })
+        .onConflictDoUpdate({
+          target: learningSyncChecks.repo,
+          set: { checkedAt: at, syncEnabled: enabled },
+        });
     },
   };
 }
@@ -254,7 +256,7 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
     async closePull(repo, number) {
       await github.request("PATCH", `${base(repo)}/pulls/${number}`, { state: "closed" });
     },
-    permissions: (repo, login) => collaboratorPermission(github, split(repo), login, log),
+    permissions: (repo, login) => collaboratorPermissionOrThrow(github, split(repo), login),
     orgRoles: (org, login) => orgRole(github, org, login, log),
   };
 }

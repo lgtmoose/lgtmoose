@@ -1019,11 +1019,14 @@ export const learningSyncs = pgTable(
 );
 
 /**
- * When the learnings sync (NIC-838) last checked each repository, so a daily run checks each
- * about once a month and picks up where the last run's time ran out.
+ * When the learnings sync (NIC-838) last checked each repository, and whether the repository had
+ * the sync on then. A daily run checks a repository with it on about once a month, one with it
+ * off again the next day, so turning it on takes effect soon, and the least recently checked go
+ * first, so a run whose time runs out leaves the rest to the next.
  */
 export const learningSyncChecks = pgTable("learning_sync_checks", {
   /** owner/name, lower case. */
   repo: text("repo").primaryKey(),
   checkedAt: timestamp("checked_at", { withTimezone: true }).notNull(),
+  syncEnabled: boolean("sync_enabled").notNull(),
 });

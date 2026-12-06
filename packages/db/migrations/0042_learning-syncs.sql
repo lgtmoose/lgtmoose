@@ -1,6 +1,7 @@
 CREATE TABLE "learning_sync_checks" (
 	"repo" text PRIMARY KEY NOT NULL,
-	"checked_at" timestamp with time zone NOT NULL
+	"checked_at" timestamp with time zone NOT NULL,
+	"sync_enabled" boolean NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "learning_syncs" (

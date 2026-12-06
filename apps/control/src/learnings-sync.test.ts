@@ -30,6 +30,8 @@ interface FakeRepo {
   commits: { branch: string; content: string }[];
   /** How GitHub refuses the branch update, if it does. */
   refuse?: "forbidden" | "ruleset";
+  /** GitHub refuses to open a PR, once. */
+  refusePull?: boolean;
 }
 
 function fakeRepo(config: string | undefined): FakeRepo {
@@ -55,7 +57,7 @@ interface FakeInstallation {
 
 function fakeGitHub(
   installations: FakeInstallation[],
-  permissions: Record<string, Permission>,
+  permissions: Record<string, Permission | "unreadable">,
   calls: string[],
 ): LearningsSyncDeps["github"] {
   let nextCommit = 1;
@@ -99,6 +101,10 @@ function fakeGitHub(
         return sha;
       },
       async createPull(name) {
+        if (repo(name).refusePull === true) {
+          repo(name).refusePull = false;
+          throw new GitHubError(403, "Resource not accessible by integration", "POST", "/pulls");
+        }
         const number = nextPull++;
         repo(name).pulls.set(number, {
           state: "open",
@@ -116,7 +122,11 @@ function fakeGitHub(
           mergedBy: undefined,
         });
       },
-      permissions: async (_repo, login) => permissions[login] ?? "none",
+      async permissions(_repo, login) {
+        const permission = permissions[login] ?? "none";
+        if (permission === "unreadable") throw new GitHubError(502, "Bad gateway", "GET", "/x");
+        return permission;
+      },
       orgRoles: async () => "none",
     };
   };
@@ -135,7 +145,7 @@ function memorySyncStore(now: () => Date): LearningSyncStore & {
   rows: (LearningSyncRecord & { settled: boolean })[];
 } {
   const rows: (LearningSyncRecord & { settled: boolean })[] = [];
-  const checks = new Map<string, Date>();
+  const checks = new Map<string, { at: Date; enabled: boolean }>();
   return {
     rows,
     async latest(repo) {
@@ -151,13 +161,11 @@ function memorySyncStore(now: () => Date): LearningSyncStore & {
     async unsettledRepos() {
       return new Set(rows.filter((row) => !row.settled).map((row) => row.repo));
     },
-    async checkedSince(since) {
-      return new Set(
-        [...checks].filter(([, at]) => at.getTime() >= since.getTime()).map(([repo]) => repo),
-      );
+    async checks() {
+      return new Map(checks);
     },
-    async markChecked(repo) {
-      checks.set(repo, now());
+    async markChecked(repo, enabled) {
+      checks.set(repo, { at: now(), enabled });
     },
   };
 }
@@ -184,7 +192,7 @@ function setup(
   repos: Record<string, FakeRepo>,
   options: {
     canWrite?: boolean;
-    permissions?: Record<string, Permission>;
+    permissions?: Record<string, Permission | "unreadable">;
     more?: FakeInstallation[];
   } = {},
 ) {
@@ -277,19 +285,13 @@ describe("syncLearnings", () => {
     const file = shop.commits[0]?.content ?? "";
     expect(shop.commits[0]?.branch).toBe(SYNC_BRANCH);
     expect(file).toContain(`<!-- learning:${own.id} --> Use cents.`);
-    expect(file).toContain(`<!-- learning:${org.id} --> Short commits.`);
+    // Org-wide learnings come from other repositories, which may be private.
+    expect(file).not.toContain(org.id);
+    expect(file).not.toContain("Short commits.");
     expect(file).toContain("(https://github.com/acme/shop/pull/3)");
     expect(file).not.toContain("Not this repo.");
     expect(file).not.toContain("Not yet.");
     expect(store.rows).toMatchObject([{ repo: "acme/shop", prNumber: 100, learningIds: [own.id] }]);
-  });
-
-  it("links source PRs on the deployment's GitHub", async () => {
-    const shop = fakeRepo(ENABLED);
-    const { deps, learnings } = setup({ "acme/shop": shop });
-    await learnings.insert(learning(), []);
-    await syncLearnings({ ...deps, webUrl: "https://ghe.example.com/" });
-    expect(shop.commits[0]?.content).toContain("(https://ghe.example.com/acme/shop/pull/3)");
   });
 
   it("never records an ID a marker can't hold", async () => {
@@ -529,5 +531,105 @@ describe("syncLearnings", () => {
     expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0, pullsUpdated: 1 });
     expect(store.rows.filter((row) => !row.settled)).toMatchObject([{ prNumber: 102 }]);
     expect((await learnings.get(one.id))?.status).toBe("active");
+  });
+
+  it("leaves a push unsettled when the merger's permission can't be read", async () => {
+    const shop = fakeRepo(ENABLED);
+    const permissions: Record<string, Permission | "unreadable"> = { maya: "unreadable" };
+    const { deps, learnings, store, tick } = setup({ "acme/shop": shop }, { permissions });
+    const removed = (await learnings.insert(learning({ text: "Remove me." }), [])).learning;
+    await syncLearnings(deps);
+    merge(shop, 100, "# LGTMoose learnings\n");
+
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0, errors: 1 });
+    expect((await learnings.get(removed.id))?.status).toBe("active");
+    expect(store.rows[0]).toMatchObject({ prNumber: 100, settled: false });
+    // Nothing new is pushed over it meanwhile.
+    expect(shop.commits).toHaveLength(1);
+
+    // GitHub answers the next day: retired, and settled.
+    permissions.maya = "write";
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 1, errors: 0 });
+    expect((await learnings.get(removed.id))?.status).toBe("retired");
+    expect(store.rows[0]?.settled).toBe(true);
+  });
+
+  it("settles every pending repository before the budget, which only limits due ones", async () => {
+    const shop = fakeRepo(ENABLED);
+    const off = fakeRepo(DISABLED);
+    const { deps, learnings, tick } = setup(
+      { "acme/off": off, "acme/shop": shop },
+      { permissions: { maya: "write" } },
+    );
+    const removed = (await learnings.insert(learning({ text: "Remove me." }), [])).learning;
+    await syncLearnings(deps);
+    merge(shop, 100, "# LGTMoose learnings\n");
+
+    // No time at all: the merge is still acted on; the due repository waits.
+    tick(86_400_000);
+    expect(await syncLearnings({ ...deps, budgetMs: 0 })).toMatchObject({
+      learningsRetired: 1,
+      deferred: 1,
+      reposChecked: 0,
+    });
+    expect((await learnings.get(removed.id))?.status).toBe("retired");
+  });
+
+  it("checks a repository with the sync off again the next day", async () => {
+    const shop = fakeRepo(DISABLED);
+    const { deps, learnings, tick } = setup({ "acme/shop": shop });
+    await learnings.insert(learning(), []);
+    expect(await syncLearnings(deps)).toMatchObject({ disabled: 1 });
+
+    // Turned on: the next day's run opens the PR, not a month later.
+    setConfig(shop, ENABLED);
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1 });
+    expect(shop.commits).toHaveLength(1);
+  });
+
+  it("tries again the next day when the branch was pushed but the PR wasn't opened", async () => {
+    const shop = { ...fakeRepo(ENABLED), refusePull: true };
+    const { deps, learnings, store, tick } = setup({ "acme/shop": shop });
+    await learnings.insert(learning(), []);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 0, errors: 1 });
+    expect(store.rows).toEqual([]);
+
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+    expect(store.rows).toMatchObject([{ prNumber: 100, settled: false }]);
+    expect(shop.pulls.size).toBe(1);
+  });
+
+  it("reuses the open PR rather than opening another", async () => {
+    const shop = fakeRepo(ENABLED);
+    shop.pulls.set(7, {
+      state: "open",
+      merged: false,
+      mergeCommitSha: undefined,
+      mergedBy: undefined,
+    });
+    const { deps, learnings, store } = setup({ "acme/shop": shop });
+    await learnings.insert(learning(), []);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1 });
+    expect(shop.pulls.size).toBe(1);
+    expect(store.rows).toMatchObject([{ prNumber: 7 }]);
+  });
+
+  it("drops a pending push whose repository no installation lists any more", async () => {
+    const shop = fakeRepo(ENABLED);
+    const repos: Record<string, FakeRepo> = { "acme/shop": shop };
+    const { deps, learnings, store, tick, calls } = setup(repos);
+    await learnings.insert(learning(), []);
+    await syncLearnings(deps);
+    delete repos["acme/shop"];
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ expired: 1, errors: 0 });
+    expect(store.rows[0]?.settled).toBe(true);
+    calls.length = 0;
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ expired: 0 });
   });
 });

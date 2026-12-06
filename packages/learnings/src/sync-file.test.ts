@@ -28,34 +28,43 @@ function learning(overrides: Partial<Learning> = {}): Learning {
 }
 
 describe("renderLearningsFile", () => {
-  it("groups by kind, then scope, oldest first, with each ID and source PR", () => {
+  it("groups its own learnings by kind, then scope, oldest first, with each ID and source PR", () => {
     const older = learning({ id: "a1", text: "Use the money helpers." });
     const newer = learning({ id: "a2", text: "Prefer early returns." });
     const path = learning({ id: "b1", pathGlob: "src/api/**", text: "Handlers return JSON." });
     const org = learning({ id: "c1", repo: undefined, text: "Write short commits." });
+    const other = learning({ id: "c2", repo: "acme/secret", text: "Private repo's rule." });
     const pattern = learning({
       id: "d1",
       kind: "accepted_pattern",
       category: "style",
       text: "Long files are fine in generated code.",
-      sourceRepo: "acme/infra",
+      sourceRepo: "acme/secret",
       sourcePr: 12,
     });
     const retired = learning({ id: "e1", status: "retired" });
-    const file = renderLearningsFile("acme/shop", [org, newer, retired, path, pattern, older]);
+    const file = renderLearningsFile("acme/shop", [
+      org,
+      newer,
+      retired,
+      other,
+      path,
+      pattern,
+      older,
+    ]);
     expect(file).toBe(
       [
         "# LGTMoose learnings",
         "",
         "<!-- Written by LGTMoose's learnings sync. Each learning's ID is in the comment before it. -->",
         "",
-        "The active learnings LGTMoose reviews `acme/shop` with. To retire one of this repository's learnings, delete its line in the sync PR and merge the PR. Org-wide learnings are listed for reference: deleting one here doesn't retire it. Other edits aren't kept; the next sync writes each learning as it's stored.",
+        "This repository's active learnings, which LGTMoose reviews `acme/shop` with. To retire one, delete its line in the sync PR and merge the PR. Org-wide learnings aren't listed here. Other edits aren't kept; the next sync writes each learning as it's stored.",
         "",
         "## Accepted patterns",
         "",
         "### This repository",
         "",
-        "- <!-- learning:d1 --> (style) Long files are fine in generated code. From [acme/infra#12](https://github.com/acme/infra/pull/12).",
+        "- <!-- learning:d1 --> (style) Long files are fine in generated code.",
         "",
         "## Conventions",
         "",
@@ -68,16 +77,16 @@ describe("renderLearningsFile", () => {
         "",
         "- <!-- learning:b1 --> Handlers return JSON. From [acme/shop#7](https://github.com/acme/shop/pull/7).",
         "",
-        "### Org-wide (acme)",
-        "",
-        "- <!-- learning:c1 --> Write short commits. From [acme/shop#7](https://github.com/acme/shop/pull/7).",
-        "",
       ].join("\n"),
     );
     // The same learnings in another order give the same file.
-    expect(renderLearningsFile("acme/shop", [older, pattern, path, retired, newer, org])).toBe(
-      file,
-    );
+    expect(
+      renderLearningsFile("acme/shop", [older, other, pattern, path, retired, newer, org]),
+    ).toBe(file);
+    // Nothing of the org's or another repository's: their names and text may be private.
+    expect(file).not.toContain("acme/secret");
+    expect(file).not.toContain("short commits");
+    expect(file).not.toContain("Private repo");
   });
 
   it("says so when there are none", () => {

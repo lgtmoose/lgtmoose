@@ -55,7 +55,6 @@ function syncDeps(): Promise<LearningsSyncDeps> {
       learnings: drizzleLearningStore(db),
       allowedOrgs: env.allowedOrgs,
       shadow: env.shadow,
-      ...(env.webUrl === undefined ? {} : { webUrl: env.webUrl }),
       budgetMs: SYNC_BUDGET_MS,
       log,
     };

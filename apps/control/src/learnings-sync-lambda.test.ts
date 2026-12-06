@@ -22,7 +22,7 @@ describe("learnings sync handler", () => {
     expect(databasePool).not.toHaveBeenCalled();
   });
 
-  it("reads shadow mode and the GitHub web address", () => {
+  it("reads the allowed orgs and shadow mode", () => {
     const base = {
       DATABASE_SECRET_ARN: "arn:db",
       DATABASE_NAME: "lgtmoose",
@@ -33,12 +33,8 @@ describe("learnings sync handler", () => {
       allowedOrgs: ["acme", "other"],
       shadow: true,
     });
-    expect(
-      readLearningsSyncEnv({
-        ...base,
-        LGTMOOSE_SHADOW: "false",
-        GITHUB_WEB_URL: "https://ghe.example",
-      }),
-    ).toMatchObject({ shadow: false, webUrl: "https://ghe.example" });
+    expect(readLearningsSyncEnv({ ...base, LGTMOOSE_SHADOW: "false" })).toMatchObject({
+      shadow: false,
+    });
   });
 });

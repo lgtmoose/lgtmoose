@@ -219,8 +219,6 @@ export interface LearningsSyncEnv {
   githubAppSecretArn: string;
   allowedOrgs: string[];
   shadow: boolean;
-  /** `GITHUB_WEB_URL`: GitHub's web address, for links; github.com when unset. */
-  webUrl?: string;
 }
 
 export function readLearningsSyncEnv(env: Env): LearningsSyncEnv | { missing: string[] } {
@@ -236,13 +234,7 @@ export function readLearningsSyncEnv(env: Env): LearningsSyncEnv | { missing: st
     .map((org) => org.trim())
     .filter((org) => org.length > 0);
   if (allowedOrgs.length === 0) return { missing: ["ALLOWED_ORGS"] };
-  const webUrl = env.GITHUB_WEB_URL?.trim();
-  return {
-    ...read,
-    allowedOrgs,
-    shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
-    ...(webUrl ? { webUrl } : {}),
-  };
+  return { ...read, allowedOrgs, shadow: env.LGTMOOSE_SHADOW?.trim() !== "false" };
 }
 
 /** How the review runs, from the deploy config. The Workflow stack sets these on the task. */

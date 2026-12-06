@@ -115,4 +115,16 @@ describe("installationLearningsSync", () => {
     });
     expect(await github.openPull("acme/shop", "lgtmoose/learnings-sync")).toBe(9);
   });
+
+  it("tells a failed permission read from no access", async () => {
+    const path = "/repos/acme/shop/collaborators";
+    const { fetchFn } = fakeFetch({
+      [`GET ${path}/maya/permission`]: { body: { permission: "write", role_name: "maintain" } },
+      [`GET ${path}/down/permission`]: { status: 502, body: { message: "Bad gateway" } },
+    });
+    const github = installationLearningsSync(client(fetchFn), () => {});
+    expect(await github.permissions("acme/shop", "maya")).toBe("maintain");
+    expect(await github.permissions("acme/shop", "ghost")).toBe("none");
+    await expect(github.permissions("acme/shop", "down")).rejects.toThrow("HTTP 502");
+  });
 });
