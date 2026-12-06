@@ -33,6 +33,30 @@ export async function describeStatus(
   }
 }
 
+/**
+ * The `deliveryId` in an execution's input, or undefined when there's no such execution or its
+ * input has none.
+ */
+export async function describeDelivery(
+  client: Pick<SFNClient, "send">,
+  executionArn: string,
+): Promise<string | undefined> {
+  let input: string | undefined;
+  try {
+    input = (await client.send(new DescribeExecutionCommand({ executionArn }))).input;
+  } catch (error) {
+    if (errorName(error) === "ExecutionDoesNotExist") return undefined;
+    throw error;
+  }
+  return deliveryIn(input === undefined ? undefined : (JSON.parse(input) as unknown));
+}
+
+/** The `deliveryId` of an execution's input, when it's an object with a string one. */
+function deliveryIn(input: unknown): string | undefined {
+  if (typeof input !== "object" || input === null || !("deliveryId" in input)) return undefined;
+  return typeof input.deliveryId === "string" ? input.deliveryId : undefined;
+}
+
 /** Tells Step Functions the task behind `taskToken` is still working. */
 export async function sendHeartbeat(
   client: Pick<SFNClient, "send">,

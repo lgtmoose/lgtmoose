@@ -92,6 +92,10 @@ function fakeDeps() {
       async status(executionArn) {
         return executions.get(executionArn.slice(executionArn.lastIndexOf(":") + 1))?.status;
       },
+      async deliveryOf(executionArn) {
+        return executions.get(executionArn.slice(executionArn.lastIndexOf(":") + 1))?.input
+          .deliveryId;
+      },
       async stop(executionArn) {
         calls.push(`stop ${executionArn}`);
         const execution = executions.get(executionArn.slice(executionArn.lastIndexOf(":") + 1));
@@ -757,47 +761,64 @@ describe("dispatch: pause and requested reviews", () => {
     ).toMatchObject({ action: "started", executionArn: arn(planOf(OLD)) });
   });
 
-  it("starts a plan run named after the request once the head's ended with no plan (NIC-1291)", async () => {
+  it("starts the next plan run once the head's ended with no plan, one at a time (NIC-1291)", async () => {
     const f = fakeDeps();
-    await dispatch(f.deps, job({ requested: "verify_plan", deliveryId: "p-1", eventAt: T2 }));
-    // Turned away for credentials, say: no plan kept, so the conversation Lambda queued another.
+    const first = job({ requested: "verify_plan", deliveryId: "p-1", eventAt: T2 });
+    await dispatch(f.deps, first);
+    // Turned away for credentials, say: no plan kept, so the conversation Lambda queues more.
     must(f.executions.get(planOf(NEW))).status = "SUCCEEDED";
-    const again = job({ requested: "verify_plan", deliveryId: "p-2", eventAt: T3 });
-    expect(await dispatch(f.deps, again)).toEqual({
-      action: "retried",
-      executionArn: arn(nameOf(NEW, "p-2")),
-      stopped: [],
-    });
-    // A redelivery is that run.
-    expect(await dispatch(f.deps, again)).toMatchObject({
-      action: "retried",
-      executionArn: arn(nameOf(NEW, "p-2")),
-    });
-    expect(f.executions.size).toBe(2);
-  });
-
-  it("starts no plan run while a review of the head is past preparing (NIC-1291)", async () => {
-    const f = fakeDeps();
-    await dispatch(f.deps, job());
-    const ask = job({ requested: "verify_plan", deliveryId: "p-1", actor: "author", eventAt: T2 });
-    // Still preparing, the push's run may be turned away: the request gets its own plan run.
-    const preparing = fakeDeps();
-    await dispatch(preparing.deps, job());
-    expect(await dispatch(preparing.deps, ask)).toMatchObject({ action: "started" });
-    // Reviewing the head, its planner batch makes the head's plan: no second planner run.
-    f.runs.set(arn(nameOf(NEW)), "running");
-    expect(await dispatch(f.deps, ask)).toEqual({
+    // A redelivery of the request that started it is that run.
+    expect(await dispatch(f.deps, first)).toEqual({
       action: "duplicate",
       name: planOf(NEW),
       stopped: [],
     });
-    expect(f.executions.has(planOf(NEW))).toBe(false);
-    // Once it has ended, a request starts the plan run (none was kept, or none was asked for).
-    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
-    expect(await dispatch(f.deps, ask)).toMatchObject({
+    expect(f.executions.size).toBe(1);
+    const next = nameOf(NEW, `verify-plan after ${planOf(NEW)}`);
+    const again = job({ requested: "verify_plan", deliveryId: "p-2", eventAt: T3 });
+    expect(await dispatch(f.deps, again)).toEqual({
       action: "started",
-      executionArn: arn(planOf(NEW)),
+      executionArn: arn(next),
+      stopped: [],
     });
+    // Requests after the same run collide on the next one: duplicates while it runs.
+    const third = job({ requested: "verify_plan", deliveryId: "p-3", eventAt: T3 });
+    expect(await dispatch(f.deps, third)).toEqual({ action: "duplicate", name: next, stopped: [] });
+    // The first request, delivered again, is still its own run's.
+    expect(await dispatch(f.deps, first)).toMatchObject({ action: "duplicate", name: planOf(NEW) });
+    expect(f.executions.size).toBe(2);
+    // Past five ended runs, a request starts one named after itself, which a redelivery dedupes.
+    for (let generation = 2; generation < 5; generation += 1) {
+      for (const execution of f.executions.values()) execution.status = "FAILED";
+      await dispatch(
+        f.deps,
+        job({ requested: "verify_plan", deliveryId: `p-gen-${generation}`, eventAt: T3 }),
+      );
+    }
+    expect(f.executions.size).toBe(5);
+    for (const execution of f.executions.values()) execution.status = "FAILED";
+    const late = job({ requested: "verify_plan", deliveryId: "p-late", eventAt: T3 });
+    expect(await dispatch(f.deps, late)).toEqual({
+      action: "started",
+      executionArn: arn(nameOf(NEW, "p-late")),
+      stopped: [],
+    });
+    must(f.executions.get(nameOf(NEW, "p-late"))).status = "FAILED";
+    expect(await dispatch(f.deps, late)).toEqual({
+      action: "duplicate",
+      name: nameOf(NEW, "p-late"),
+      stopped: [],
+    });
+  });
+
+  it("starts a plan run beside a review of the head, whatever it does (NIC-1291)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    // Reviewing the head: it may yet keep no plan (a spend cap, say), so the request runs its own.
+    f.runs.set(arn(nameOf(NEW)), "running");
+    expect(
+      await dispatch(f.deps, job({ requested: "verify_plan", deliveryId: "p-1", eventAt: T2 })),
+    ).toEqual({ action: "started", executionArn: arn(planOf(NEW)), stopped: [] });
   });
 
   it("answers a reply beside a push run its trigger turned away (NIC-1209)", async () => {
@@ -2096,6 +2117,19 @@ describe("sfnExecutions", () => {
     expect(await executions.status(arn("gone"))).toBeUndefined();
     const sent = c.send.mock.calls[0]?.[0] as DescribeExecutionCommand | undefined;
     expect(sent?.input.executionArn).toBe(arn("n"));
+  });
+
+  it("reads the delivery an execution was started for, and undefined when there's none", async () => {
+    const c = client((command) => {
+      const executionArn = (command as DescribeExecutionCommand).input.executionArn;
+      if (executionArn?.endsWith(":gone")) throw named("ExecutionDoesNotExist");
+      if (executionArn?.endsWith(":bare")) return { input: "{}" };
+      return { input: JSON.stringify({ ...job(), deliveryId: "verify-plan-7" }) };
+    });
+    const executions = sfnExecutions(c, SM);
+    expect(await executions.deliveryOf(arn("n"))).toBe("verify-plan-7");
+    expect(await executions.deliveryOf(arn("bare"))).toBeUndefined();
+    expect(await executions.deliveryOf(arn("gone"))).toBeUndefined();
   });
 
   it("stops with a cause; an execution that ended or never started is fine", async () => {

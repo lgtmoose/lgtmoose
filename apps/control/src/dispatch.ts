@@ -46,8 +46,8 @@ import type { ChecksWaitStore } from "./ports.js";
  *   running starts beside it, and only answers (`conversationOnly`, NIC-1209).
  * - A run for `verify-plan` (NIC-1284) starts its own execution, on a paused PR too and when a
  *   newer event came first, and isn't recorded with the PR's executions: it only makes and posts
- *   the head's plan, or says the PR moved on. There's one per head (NIC-1291): a request while
- *   the head's plan run, or a review of the head past preparing, is running starts nothing.
+ *   the head's plan, or says the PR moved on. There's one per head at a time (NIC-1291): a
+ *   request while the head's plan run is running starts nothing.
  * - A review someone asked for isn't lost to a push (NIC-1204). When a push, open or ready job
  *   stops a running execution whose job was a request (`review` or `full review` from a person,
  *   or a label a person added), or supersedes a wait for CI that holds one, the new job carries
@@ -203,6 +203,8 @@ export interface Executions {
   start(name: string, input: WorkflowInput): Promise<{ started: boolean }>;
   /** The execution's status (RUNNING, SUCCEEDED, ABORTED…), if there is one. */
   status(executionArn: string): Promise<string | undefined>;
+  /** The `deliveryId` of the job the execution was started with, if there is one. */
+  deliveryOf(executionArn: string): Promise<string | undefined>;
   /** Stops an execution; one that has ended, or never started, is left as it is. */
   stop(executionArn: string, cause: string): Promise<void>;
 }
@@ -445,11 +447,17 @@ async function inherited(
   return { carried, waitElsewhere };
 }
 
-/** What names a head's plan run (`planExecutionName`): never a delivery's ID. */
+/** What names a head's plan runs (`planExecutionName`): never a delivery's ID. */
 const PLAN_RUN = "verify-plan";
 
 /**
- * The plan run for a PR at a head (NIC-1291): the same name for every `verify-plan` at that
+ * How many of a head's plan runs may end with no plan kept before a request runs one named after
+ * itself (NIC-1291).
+ */
+const PLAN_GENERATIONS = 5;
+
+/**
+ * The first plan run for a PR at a head (NIC-1291): the same name for every `verify-plan` at that
  * head, so a second request while it runs starts nothing.
  */
 export function planExecutionName(repo: string, prNumber: number, headSha: string): string {
@@ -462,60 +470,40 @@ export function planExecutionName(repo: string, prNumber: number, headSha: strin
  * replies or explains and carries no request, so it isn't recorded with the PR's executions: no
  * other job waits on it, stops it, takes it over or hands it a duty, and theirs stay as they were.
  *
- * One plan run per head (NIC-1291): it's named after the head, so a request while it runs is a
- * duplicate, and the plan it posts on the PR answers that request too. A request while a review
- * of the head runs past preparing is a duplicate as well: that review's planner batch makes the
- * plan, which its summary shows and keeps for the head. Once the head's plan run has ended with
- * no plan kept (else the conversation Lambda posts it), a request starts one named after itself,
- * so a redelivery dedupes.
+ * One plan run per head at a time (NIC-1291): it's named after the head, so a request while it
+ * runs is a duplicate, and the plan it posts on the PR answers that request too. One that ended
+ * kept no plan (else the conversation Lambda would have posted it), so a later request starts the
+ * next, named after the one that ended: requests after the same run collide on it. A redelivery
+ * of the request that started a run that ended is that run. Past `PLAN_GENERATIONS` ended runs, a
+ * request starts one named after itself, so a redelivery still dedupes.
  */
 async function planRun(
   deps: DispatchDeps,
   job: ReviewJob & { headSha: string },
 ): Promise<DispatchResult> {
-  const name = planExecutionName(job.repo, job.prNumber, job.headSha);
-  const planning = await reviewPlanning(deps, job);
-  if (planning !== undefined) {
-    deps.log("verify-plan: a review of the head is making its plan", {
-      repo: job.repo,
-      prNumber: job.prNumber,
-      executionArn: planning,
-    });
-    return { action: "duplicate", name, stopped: [] };
-  }
   const input: WorkflowInput = { ...job, conversationOnly: true, debounceSeconds: 0 };
-  if ((await deps.executions.start(name, input)).started) {
-    return { action: "started", executionArn: deps.executions.arnOf(name), stopped: [] };
+  let name = planExecutionName(job.repo, job.prNumber, job.headSha);
+  for (let generation = 0; generation < PLAN_GENERATIONS; generation += 1) {
+    const executionArn = deps.executions.arnOf(name);
+    if ((await deps.executions.start(name, input)).started) {
+      return { action: "started", executionArn, stopped: [] };
+    }
+    // Running, it posts the plan for this request too. Ended, it was this request's, delivered
+    // again, or the next one is.
+    if (
+      (await runningAlready(deps, name)) ||
+      (await deps.executions.deliveryOf(executionArn)) === job.deliveryId
+    ) {
+      return { action: "duplicate", name, stopped: [] };
+    }
+    name = executionName(job.repo, job.prNumber, job.headSha, `${PLAN_RUN} after ${name}`);
   }
-  // The head's plan run is making the plan: it posts it for this request too.
-  if (await runningAlready(deps, name)) return { action: "duplicate", name, stopped: [] };
   const retry = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
   const executionArn = deps.executions.arnOf(retry);
   if ((await deps.executions.start(retry, input)).started) {
-    return { action: "retried", executionArn, stopped: [] };
+    return { action: "started", executionArn, stopped: [] };
   }
-  // A redelivery is that run.
-  if (await runningAlready(deps, retry)) return { action: "retried", executionArn, stopped: [] };
   return { action: "duplicate", name: retry, stopped: [] };
-}
-
-/**
- * A running review of the job's head past preparing (NIC-1291), by its execution ARN: it planned
- * to review the head, so on a repository with plans on and none kept for the head (as the
- * conversation Lambda found), its planner batch is making the head's plan. One still preparing
- * may yet be turned away, so it doesn't count.
- */
-async function reviewPlanning(
-  deps: DispatchDeps,
-  job: ReviewJob & { headSha: string },
-): Promise<string | undefined> {
-  const unstopped = await deps.store.unstopped(job.repo, job.prNumber);
-  for (const { executionArn, headSha } of unstopped) {
-    if (headSha !== job.headSha) continue;
-    if ((await deps.executions.status(executionArn)) !== "RUNNING") continue;
-    if ((await deps.store.runState(executionArn)) === "reviewing") return executionArn;
-  }
-  return undefined;
 }
 
 async function review(
