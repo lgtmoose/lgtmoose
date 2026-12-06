@@ -122,7 +122,7 @@ async function learnFromOutcomes(
   deps: ControlDeps,
   installationId: number,
   repo: string,
-  writes: ReplyWrites,
+  writes: Pick<ReplyWrites, "fixed" | "rejected">,
 ): Promise<void> {
   const { outcomes } = deps;
   if (outcomes === undefined) return;
@@ -245,12 +245,12 @@ async function postConversation(
         runId,
         log: (message, fields) => deps.log(message, fields),
       });
-      deps.log("replies written", { runId, closed: replyWrites.closed, replied: written });
+      deps.log("replies written", { runId, closed: replyWrites.closed, replied: written.replied });
       await learnFromOutcomes(
         deps,
         manifest.installationId,
         `${target.owner}/${target.repo}`,
-        replyWrites,
+        written.outcomes,
       );
     }
     progress.replies = true;
@@ -324,7 +324,8 @@ export interface PostOutput {
   runId: string;
   /**
    * False when the run stopped counting before it posted: its execution was stopped, the PR's
-   * head moved on or the PR closed. Nothing was posted or recorded then.
+   * head moved on or the PR closed. No review, check run, summary or label was posted then, and
+   * nothing recorded; only the replies it settled were answered.
    */
   posted: boolean;
   /**
@@ -2522,15 +2523,35 @@ async function postRun(
    * Writes what the judged replies led to, once per run: the replies, thread resolutions and
    * learnings, then the outcomes. Settling closed their findings already, so a run that no longer
    * counts writes them too: otherwise those findings stay closed and the replies unanswered.
+   * Such a run posts no review, so a reply that cites it (`citesReview`) isn't written or marked:
+   * its finding is still open, and the next run answers it.
    */
-  const writeRunReplies = async () => {
+  const writeRunReplies = async (reviewed: boolean) => {
     if (replyWrites !== undefined && !progress.replies) {
+      let toWrite = replyWrites;
+      if (!reviewed) {
+        const left = new Set(
+          replyWrites.writes.flatMap((write) =>
+            write.citesReview === true ? [write.commentId] : [],
+          ),
+        );
+        const leftIds = new Set(
+          (manifest.judgements ?? []).flatMap((job) =>
+            left.has(job.commentId) ? [job.replyId] : [],
+          ),
+        );
+        toWrite = {
+          ...replyWrites,
+          judged: replyWrites.judged.filter((id) => !leftIds.has(id)),
+          writes: replyWrites.writes.filter((write) => write.citesReview !== true),
+        };
+      }
       const writer = github.conversation;
       const replies = deps.replies;
       const recordReply = deps.findings.recordReply?.bind(deps.findings);
       if (writer !== undefined && replies !== undefined && recordReply !== undefined) {
         const propose = deps.proposeLearning;
-        const replied = await writeReplies(replyWrites, {
+        const written = await writeReplies(toWrite, {
           reply: (root, body) => writer.reply(target, root, body),
           resolveThread: (id) => writer.resolveThread(id),
           recordReply: (id, type, commentId) => recordReply(id, type, commentId, pr.headSha),
@@ -2550,12 +2571,12 @@ async function postRun(
           runId,
           log: (message, fields) => deps.log(message, fields),
         });
-        deps.log("replies written", { runId, closed: replyWrites.closed, replied });
+        deps.log("replies written", { runId, closed: toWrite.closed, replied: written.replied });
         await learnFromOutcomes(
           deps,
           manifest.installationId,
           `${target.owner}/${target.repo}`,
-          replyWrites,
+          written.outcomes,
         );
       }
       progress.replies = true;
@@ -2571,9 +2592,14 @@ async function postRun(
   }
   if (stale !== undefined) {
     // Its replies' findings are closed already (settled above), so the replies still go out.
-    await writeRunReplies();
-    await deps.runs.supersedeRun(runId);
-    await releaseLogged(headClaim, head.etag);
+    // Superseded and its head let go whatever: a write that fails fails the step, and its
+    // retry, stale too, writes them.
+    try {
+      await writeRunReplies(false);
+    } finally {
+      await deps.runs.supersedeRun(runId);
+      await releaseLogged(headClaim, head.etag);
+    }
     deps.log("not posted", { runId, reason: stale });
     const findings = report.inline.length + report.body.length;
     return {
@@ -3117,7 +3143,7 @@ async function postRun(
       await clearFixClaims(deps, runId, manifest, recheckPlan.writes);
     }
     // What the judged replies led to, now that this attempt holds the run's claim.
-    await writeRunReplies();
+    await writeRunReplies(true);
     // The `explain`s someone asked for: answered whatever the review came to.
     const explained = manifest.explanations ?? [];
     if (explained.length > 0 && !progress.explanations) {

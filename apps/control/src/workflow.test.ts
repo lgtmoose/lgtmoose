@@ -3406,6 +3406,91 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(r.marked.skipped ?? []).toEqual([]);
     });
 
+    it("supersedes a stale run whose reply write fails, and its stale retry writes it once", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      let failing = true;
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const client = await github(installationId);
+        const { conversation } = client;
+        if (conversation === undefined) return client;
+        return {
+          ...client,
+          conversation: {
+            ...conversation,
+            reply: async (target, root, body) => {
+              if (failing) {
+                failing = false;
+                throw new GitHubError(502, "Bad Gateway", "POST", "/replies");
+              }
+              return conversation.reply(target, root, body);
+            },
+          },
+        };
+      };
+      await touchTotal("items[i].price!");
+      const stopped = { running: async () => false };
+      // The judge says it's still there: a reply, and the finding stays open.
+      await expect(
+        judgedRun(
+          h,
+          2,
+          { kind: "fixed", fixed_at_head: false, line: 3, text: "The bound is unchanged." },
+          [],
+          { ...JOB, requested: "replies" },
+          { ...stopped, attempt: { id: "a1", taskArn: undefined } },
+        ),
+      ).rejects.toThrow("Bad Gateway");
+      const runId = [...h.runs.runs.keys()].at(-1) ?? "";
+      expect(h.runs.runs.get(runId)?.status).toBe("superseded");
+      expect(h.objects.has(headKeys("acme/shop", 7, headSha).reviewClaim)).toBe(false);
+      expect(r.writes).toEqual([]);
+
+      const posted = await post(h.deps, runId, {
+        ...stopped,
+        attempt: { id: "a2", taskArn: undefined },
+      });
+      expect(posted).toMatchObject({ posted: false, reviewed: false });
+      expect(r.writes).toEqual([expect.stringMatching(/^reply 1000: This still looks unfixed/)]);
+      expect(r.marked).toMatchObject({ judged: ["r1"] });
+    });
+
+    it("leaves a reply that cites the review for the next run when the run turns out stale", async () => {
+      const h = harness({
+        commentIds: true,
+        threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+      });
+      await review(h, 1, [finding()]);
+      const r = withReplies(h, { body: "Fixed now.", author: "dev" });
+      const released: string[] = [];
+      const replies = h.deps.replies;
+      if (replies === undefined) throw new Error("no reply store");
+      replies.release = async (run) => {
+        released.push("runId" in run ? run.runId : run.executionArn);
+      };
+      await touchTotal("items[i].price!");
+      // The run's own review raises it again, but the run posts no review: no reply cites it.
+      const { prepared, posted } = await judgedRun(
+        h,
+        2,
+        { kind: "fixed", fixed_at_head: true },
+        [finding()],
+        { ...JOB, requested: "replies" },
+        { running: async () => false },
+      );
+      expect(posted).toMatchObject({ posted: false });
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      expect(r.writes).toEqual([]);
+      expect(r.marked.judged ?? []).toEqual([]);
+      // Not marked, and freed when the post ends: the next run answers it.
+      expect(released).toEqual([prepared.runId]);
+    });
+
     it("writes nothing for a reply another run took between settling and writing (NIC-1210)", async () => {
       const h = harness({
         commentIds: true,
@@ -3428,10 +3513,20 @@ describe("later runs", { timeout: 30_000 }, () => {
         },
         "fix",
       );
+      const learned: string[] = [];
+      h.deps.outcomes = {
+        fixed: async (fixes) => {
+          learned.push(...fixes.map((fix) => `fixed ${fix.findingId}`));
+        },
+        rejected: async (_installationId, _repo, rejected) => {
+          learned.push(...rejected.map((entry) => `rejected ${entry.findingId}`));
+        },
+      };
       await judgedRun(h, 2, { kind: "fixed", fixed_at_head: true });
       expect(asks).toBeGreaterThan(1);
-      // Settled while held, but no resolve or reply was written.
+      // Settled while held, but no resolve or reply was written, and nothing learned from it.
       expect(r.writes).toEqual([]);
+      expect(learned).toEqual([]);
     });
 
     /** Our inline comment on the loop finding, as GitHub lists it among the PR's comments. */

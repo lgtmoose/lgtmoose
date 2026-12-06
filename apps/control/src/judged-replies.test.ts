@@ -169,7 +169,7 @@ describe("writeReplies", () => {
   it("resolves, replies with our marker, records the reply and marks the replies", async () => {
     const calls: string[] = [];
     const marked: Record<string, string[]> = {};
-    const replied = await writeReplies(
+    const { replied } = await writeReplies(
       {
         version: 1,
         judged: ["r1"],
