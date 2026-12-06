@@ -1,5 +1,6 @@
 import { parseRepoConfig } from "@lgtmoose/config";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import type { z } from "zod";
 import { decide } from "./decision.js";
 import {
   agentFindingSchema,
@@ -456,5 +457,23 @@ describe("a turned-away run's status (NIC-1221)", () => {
     const parsed = agentRunSchema.safeParse({ ...run, turnedAway: "something new" });
     expect(parsed.success).toBe(true);
     expect(parsed.data?.turnedAway).toBeUndefined();
+  });
+});
+
+// The schemas and the plain types the browser bundle uses must describe the same objects: the
+// same keys, and each assignable to the other. These fail at the type check, not at run time.
+describe("the schemas and the browser bundle's plain types", () => {
+  it("agentFindingSchema matches AgentFinding", () => {
+    type Parsed = z.infer<typeof agentFindingSchema>;
+    expectTypeOf<keyof Parsed>().toEqualTypeOf<keyof AgentFinding>();
+    expectTypeOf<Parsed>().toExtend<AgentFinding>();
+    expectTypeOf<AgentFinding>().toExtend<Parsed>();
+  });
+
+  it("runDecisionSchema matches RunDecision", () => {
+    type Parsed = z.infer<typeof runDecisionSchema>;
+    expectTypeOf<keyof Parsed>().toEqualTypeOf<keyof RunDecision>();
+    expectTypeOf<Parsed>().toExtend<RunDecision>();
+    expectTypeOf<RunDecision>().toExtend<Parsed>();
   });
 });
