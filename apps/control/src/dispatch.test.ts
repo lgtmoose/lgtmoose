@@ -131,10 +131,11 @@ function fakeDeps() {
       },
       async runState(executionArn) {
         // "running" is a run planned to review code, "conversation" one planned only to judge
-        // replies or answer explains; "preparing" (or none yet) one not planned yet.
+        // replies or answer explains; "preparing" (or none yet) one not planned yet, "taken" one
+        // not planned yet that took the PR's replies (NIC-1288).
         const status = runs.get(executionArn) ?? "preparing";
         if (["running", "succeeded", "covered"].includes(status)) return "reviewing";
-        if (status === "preparing") return "preparing";
+        if (status === "preparing" || status === "taken") return status;
         return status === "conversation" ? "conversation" : "waiting";
       },
       async unstopped(repo, n) {
@@ -765,6 +766,36 @@ describe("dispatch: pause and requested reviews", () => {
     f.runs.set(arn(nameOf(NEW)), "preparing");
     const again = job({ requested: "explain", deliveryId: "x-1", eventAt: T3 });
     expect(await dispatch(f.deps, again)).toMatchObject({ action: "duplicate" });
+  });
+
+  it("answers a reply beside a run that took its replies but hasn't planned yet (NIC-1288)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    // The push's run for NEW took the PR's replies and is still preparing (the clone, the
+    // prompts): it takes no more, so the reply is answered beside it, not left for the
+    // reconciler.
+    f.runs.set(arn(nameOf(NEW)), "taken");
+    for (const [requested, deliveryId] of [
+      ["replies", "r-1"],
+      ["explain", "x-1"],
+    ] as const) {
+      expect(await dispatch(f.deps, job({ requested, deliveryId, eventAt: T3 }))).toMatchObject({
+        action: "retried",
+        executionArn: arn(nameOf(NEW, deliveryId)),
+      });
+      expect(f.executions.get(nameOf(NEW, deliveryId))?.input).toMatchObject({
+        requested,
+        conversationOnly: true,
+      });
+      // Planned, it only answers.
+      f.runs.set(arn(nameOf(NEW, deliveryId)), "conversation");
+    }
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW))}`);
+    expect(must(f.recorded.get(arn(nameOf(NEW)))).merged).toBeUndefined();
+    // A requested review still takes it over, as one still preparing: it hasn't planned.
+    const review = job({ requested: "review", actor: "lead", deliveryId: "c-1", eventAt: T3 });
+    expect(await dispatch(f.deps, review)).toMatchObject({ action: "retried" });
+    expect(f.calls).toContain(`stop ${arn(nameOf(NEW))}`);
   });
 
   it("answers an explain beside a review that waits for CI (NIC-1209)", async () => {

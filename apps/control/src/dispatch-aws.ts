@@ -218,7 +218,11 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
     },
     async runState(executionArn) {
       const [row] = await db
-        .select({ status: reviewRuns.status, reviewsCode: reviewRuns.reviewsCode })
+        .select({
+          status: reviewRuns.status,
+          reviewsCode: reviewRuns.reviewsCode,
+          repliesTakenAt: reviewRuns.repliesTakenAt,
+        })
         .from(reviewRuns)
         .where(eq(reviewRuns.executionArn, executionArn))
         .limit(1);
@@ -229,10 +233,10 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
       // planned: reviewing code (an empty plan still is), or only judging replies and answering
       // explains. One still preparing may yet be turned away by its trigger, or take the PR's
       // replies (NIC-1209). A turned-away run (NIC-1221) is waiting, as a superseded one: it
-      // reviews nothing.
+      // reviews nothing. One not planned yet that took the PR's replies takes no more (NIC-1288).
       if (row.status === "queued") return "preparing";
       if (row.status !== "running") return "waiting";
-      if (row.reviewsCode === null) return "preparing";
+      if (row.reviewsCode === null) return row.repliesTakenAt === null ? "preparing" : "taken";
       return row.reviewsCode ? "reviewing" : "conversation";
     },
     async unstopped(repo, number) {

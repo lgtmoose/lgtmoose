@@ -246,6 +246,7 @@ function memoryRuns(): RunStore & {
       const run = runs.get(id);
       return run === undefined ? undefined : current(run);
     },
+    async takingReplies() {},
     async setPlan(id, plan) {
       const run = runs.get(id);
       if (run)

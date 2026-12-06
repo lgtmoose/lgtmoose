@@ -341,6 +341,9 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
         .limit(1);
       return row === undefined ? undefined : { runId: row.id, complete: row.complete === true };
     },
+    async takingReplies(runId) {
+      await db.update(reviewRuns).set({ repliesTakenAt: now() }).where(eq(reviewRuns.id, runId));
+    },
     async setPlan(runId, plan) {
       await db
         .update(reviewRuns)

@@ -1,7 +1,13 @@
 import type { Repo } from "@lgtmoose/git";
 import { headKeys, runKeys } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
-import { answerExplanations, explainJobs, type AnswerDeps, type ExplainJob } from "./explain.js";
+import {
+  answerExplanations,
+  explainJobs,
+  takeExplains,
+  type AnswerDeps,
+  type ExplainJob,
+} from "./explain.js";
 import type { ArtifactStore, ControlDeps, FindingRecord } from "./ports.js";
 import { JUDGE_REPLY_MARKER, type PendingReply, type ReplyStore } from "./replies.js";
 
@@ -212,10 +218,9 @@ describe("explainJobs", () => {
       return "try {\n  await sync();\n} catch {}\n";
     },
   } as unknown as Repo;
+  const pull = { pullRequestId: "pr-1", runId: "run-1" };
   const input = {
     pullRequestId: "pr-1",
-    runId: "run-1",
-    limit: 5,
     repo,
     repoName: REPO,
     prNumber: 7,
@@ -237,8 +242,9 @@ describe("explainJobs", () => {
       [pending("r-1", FINDING_ID, "explain"), pending("r-2", OTHER_ID, "explain_pr")],
       [record(), record({ id: OTHER_ID, githubCommentId: undefined })],
     );
-    const jobs = await explainJobs(d.deps, input);
+    const taken = await takeExplains(d.deps.replies, pull, 5);
     expect(d.taken).toEqual([{ limit: 5, what: "explain" }]);
+    const jobs = await explainJobs(d.deps, { ...input, pending: taken });
     expect(jobs.map((j) => [j.index, j.kind, j.threadRootId])).toEqual([
       [3, "explain", 900],
       [4, "explain_pr", undefined],
@@ -258,13 +264,17 @@ describe("explainJobs", () => {
       [record()],
       s,
     );
-    const jobs = await explainJobs(d.deps, input);
+    const jobs = await explainJobs(d.deps, {
+      ...input,
+      pending: await takeExplains(d.deps.replies, pull, 5),
+    });
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toMatchObject({ cached: { explanation: { text: "Kept." } } });
     expect(jobs[0]?.index).toBeUndefined();
     expect(d.finished).toEqual([{ ids: ["r-2"], status: "skipped" }]);
     const off = deps([pending("r-1", FINDING_ID, "explain")], [record()]);
-    expect(await explainJobs(off.deps, { ...input, limit: 0 })).toEqual([]);
+    expect(await takeExplains(off.deps.replies, pull, 0)).toEqual([]);
     expect(off.taken).toEqual([]);
+    expect(await explainJobs(off.deps, { ...input, pending: [] })).toEqual([]);
   });
 });

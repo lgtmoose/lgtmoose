@@ -50,7 +50,7 @@ import {
   legacyOnly,
   skipsBotOrFork,
 } from "./access-gate.js";
-import { EXPLAIN_TIMEOUT_MS, explainJobs, type ExplainJob } from "./explain.js";
+import { EXPLAIN_TIMEOUT_MS, explainJobs, takeExplains, type ExplainJob } from "./explain.js";
 import {
   RECHECK_TIMEOUT_MS,
   recheckJob,
@@ -1728,9 +1728,20 @@ export async function prepare(
     // to answer, so none is answered twice; its finding is still left out of the recheck and its
     // thread hidden from the reviewer (`held`), as for one this run judges.
     // A run for `verify-plan` (NIC-1284) takes none: they're left to the runs that answer them.
+    // The explains are taken with them. Recorded first (NIC-1288): from then on the dispatcher
+    // answers a reply or explain that arrives beside this run, since it takes no more. Recorded
+    // after, one that arrived between the take and the record would wait for the reconciler.
+    const pull = { pullRequestId: run.pullRequestId, runId: run.runId };
+    if (!planAsked) await deps.runs.takingReplies(run.runId);
     const replied = planAsked
       ? { pending: [], open: new Map<string, FindingRecord>(), held: new Set<string>() }
-      : await takeReplies(deps, { pullRequestId: run.pullRequestId, runId: run.runId }, settings);
+      : await takeReplies(deps, pull, settings);
+    // A run for `verify-plan` (NIC-1284) takes no explains either.
+    const explainsTaken = await takeExplains(
+      deps.replies,
+      pull,
+      planAsked ? 0 : (settings.maxExplanations ?? 0),
+    );
     // Carried findings the new commits may have fixed (NIC-1120). A reply the judge reads this
     // run already covers its finding. Chosen before the review is prepared, so the reviewer
     // isn't shown their comments (`hiddenThreads`, as for a claimed fix): "not raised again"
@@ -1934,9 +1945,7 @@ export async function prepare(
     // Findings someone asked to have explained, after the tickets' batches.
     const explains = await explainJobs(deps, {
       pullRequestId: run.pullRequestId,
-      runId: run.runId,
-      // A run for `verify-plan` (NIC-1284) takes none.
-      limit: planAsked ? 0 : (settings.maxExplanations ?? 0),
+      pending: explainsTaken,
       repo,
       repoName: `${target.owner}/${target.repo}`,
       prNumber: target.number,
