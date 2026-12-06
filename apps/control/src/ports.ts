@@ -226,15 +226,18 @@ export interface FindingStore {
   ): Promise<void>;
   /**
    * Closes an open or outdated finding after the reply judge (`decideReply`): `fixed` and
-   * `disputed` by us, `declined` by the reply's author. With an event naming the reply. False
-   * when the finding wasn't open or outdated any more. Optional: without it, no reply is acted on.
+   * `disputed` by us, `declined` by the reply's author. With an event naming the reply.
+   * `closed` when this call closed it; `ours` when it was closed already the same way, for this
+   * reply at `sha` (an earlier attempt of the run); `theirs` when it was closed some other way
+   * (a person resolved it since the reply was judged, say). Optional: without it, no reply is
+   * acted on.
    */
   closeForReply?(
     findingId: string,
     status: "fixed" | "declined" | "disputed",
     reply: { login: string; commentId: number },
     sha: string,
-  ): Promise<boolean>;
+  ): Promise<"closed" | "ours" | "theirs">;
   /**
    * Closes an open or outdated finding as fixed on the recheck's word (NIC-1120): our decision,
    * with no person's reply behind it. `closed` when this call closed it; `ours` when it was
