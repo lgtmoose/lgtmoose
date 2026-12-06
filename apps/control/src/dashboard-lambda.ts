@@ -182,6 +182,19 @@ function dashboardDeps(): Promise<DashboardDeps> {
           throw error;
         }
       },
+      // A head's verification plan (NIC-1284): this role may read those keys and no other.
+      async verifyPlan(key: string) {
+        try {
+          const object = await s3.send(
+            new GetObjectCommand({ Bucket: env.artifactBucket, Key: key }),
+          );
+          return await object.Body?.transformToString("utf8");
+        } catch (error) {
+          // None made for the head yet.
+          if (error instanceof NoSuchKey) return undefined;
+          throw error;
+        }
+      },
       github: githubDashboard({ timeoutMs: 8000 }),
       budgets: readBudgets(process.env),
       async oauthClient() {

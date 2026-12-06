@@ -14,7 +14,7 @@ import { bootstrapRefusalFor } from "../bootstrap-start.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { log } from "../log.js";
 import { createDashboardServer, readSite } from "./dashboard-server.js";
-import { parseOrigin, signingKey, viewFeedbackReport } from "./dashboard-setup.js";
+import { parseOrigin, signingKey, viewFeedbackReport, viewVerifyPlan } from "./dashboard-setup.js";
 import { readSecretFile } from "./secrets.js";
 import { readLocalSettings } from "./settings.js";
 import { readBudgets } from "../spend.js";
@@ -114,6 +114,7 @@ async function main(): Promise<void> {
       ...(providers === undefined ? {} : { providers }),
     },
     feedbackReport: viewFeedbackReport(pool),
+    verifyPlan: viewVerifyPlan(pool),
     github: githubDashboard({ timeoutMs: 8000 }),
     // Read on each sign-in until it's there, so storing it later needs no restart.
     async oauthClient() {

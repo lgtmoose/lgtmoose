@@ -2550,6 +2550,264 @@ describe("later runs", { timeout: 30_000 }, () => {
     }
   });
 
+  describe("verify-plan (NIC-1284)", () => {
+    const plan = {
+      scenarios: [
+        {
+          goal: "The total counts every item, cc @team",
+          steps: ["Call total() with three items"],
+          expected: "The sum of all three prices",
+          test: "src/total.test.ts > sums every item",
+        },
+      ],
+    };
+    const asked: WorkflowJob = { ...JOB, requested: "verify_plan", actor: "author" };
+
+    async function optIn() {
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": "verify_plan:\n  enabled: true\n" }, "opt in");
+      await git(work, "checkout", "--quiet", "feature");
+      await git(work, "rebase", "--quiet", "main");
+      await git(work, "push", "--quiet", "--force", "--all", "origin");
+      headSha = await git(work, "rev-parse", "HEAD");
+    }
+
+    /** The comments posted on the PR's conversation. */
+    function comments(h: ReturnType<typeof harness>): string[] {
+      const posted: string[] = [];
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => ({
+        ...(await github(installationId)),
+        conversation: {
+          reply: async () => {
+            throw new Error("no thread replies");
+          },
+          comment: async (_target, body) => {
+            posted.push(body);
+          },
+          resolveThread: async () => {},
+        },
+      });
+      return posted;
+    }
+
+    /** Prepares run `n` for `job`, gives each planner batch `plan`, and posts. */
+    async function planned(h: ReturnType<typeof harness>, n: number, job: WorkflowJob = asked) {
+      const prepared = await prepare(h.deps, job, exec(n), SETTINGS);
+      const manifest = readManifest(h.objects.get(runKeys(prepared.runId).prepared) ?? "");
+      for (const batch of prepared.batches) {
+        h.objects.set(
+          runKeys(prepared.runId).batchOutput(batch.index),
+          JSON.stringify(
+            batch.index === manifest.verifyPlan?.index
+              ? { version: 1, index: batch.index, plan, transcriptKeys: [] }
+              : output({ index: batch.index, findings: [] }),
+          ),
+        );
+      }
+      return { prepared, manifest, posted: await post(h.deps, prepared.runId) };
+    }
+
+    it("makes the plan when the head has none, posts it, and reviews nothing", async () => {
+      await optIn();
+      const h = harness();
+      const posted = comments(h);
+
+      const first = await planned(h, 1);
+
+      // Only the planner batch: no review, so no decision and no check run.
+      expect(first.manifest.conversationOnly).toBe(true);
+      expect(first.manifest.review.jobs).toEqual([]);
+      const index = first.manifest.verifyPlan?.index;
+      expect(index).toBeDefined();
+      expect(first.prepared.batches.map((batch) => batch.index)).toEqual([index]);
+      expect(first.posted).toMatchObject({ posted: false, reviewed: false });
+      expect(shadowRecords(h.objects, "check-run")).toEqual([]);
+      expect(shadowRecords(h.objects, "summary-comment")).toEqual([]);
+      expect(reviews(h)).toBe(0);
+      expect(h.runs.pr.lastReviewedSha).toBeUndefined();
+      // Rendered as the summary renders it: a plan, escaped.
+      expect(posted).toHaveLength(1);
+      expect(posted[0]).toContain(`Verification plan for ${headSha.slice(0, 7)}.`);
+      expect(posted[0]).toContain("### How to verify (suggested plan)");
+      expect(posted[0]).toContain("Nothing here was run");
+      expect(posted[0]).toContain("\\@\u2060team");
+      // Kept for the head: the review that follows shows the same plan, and makes none.
+      expect(h.objects.get(headKeys("acme/shop", 7, headSha).verifyPlan)).toBeDefined();
+      const review = await planned(h, 2, JOB);
+      expect(review.manifest.verifyPlan).toEqual({ plan });
+      const summary = String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+      const section = posted[0]?.slice(posted[0].indexOf("### How to verify")) ?? "";
+      expect(section).not.toBe("");
+      expect(summary).toContain(section.slice(0, section.lastIndexOf("\n\n<!--")));
+    });
+
+    it("reuses the plan stored for the head, with no planner batch", async () => {
+      await optIn();
+      const h = harness();
+      const posted = comments(h);
+      await planned(h, 1, JOB);
+      const stored = h.objects.get(headKeys("acme/shop", 7, headSha).verifyPlan);
+      expect(stored).toBeDefined();
+
+      const again = await planned(h, 2);
+
+      expect(again.manifest.verifyPlan).toEqual({ plan });
+      expect(again.prepared.batches).toEqual([]);
+      expect(posted).toHaveLength(1);
+      expect(posted[0]).toContain("The total counts every item");
+      expect(h.objects.get(headKeys("acme/shop", 7, headSha).verifyPlan)).toBe(stored);
+    });
+
+    it("takes no pending replies or explains: they're left to the runs that answer them", async () => {
+      await optIn();
+      const h = harness();
+      const posted = comments(h);
+      let taken = 0;
+      h.deps.replies = {
+        add: async () => true,
+        take: async () => {
+          taken += 1;
+          return [];
+        },
+        finish: async () => {},
+        failed: async () => {},
+      };
+
+      const { manifest, prepared } = await planned(h, 1);
+
+      expect(taken).toBe(0);
+      expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.verifyPlan?.index]);
+      expect(posted).toEqual([expect.stringContaining("Verification plan for")]);
+    });
+
+    it("says why it made no plan when a spend cap stops it, or the head moved on", async () => {
+      await optIn();
+      const h = harness();
+      const posted = comments(h);
+      // Capped, though the head's last run didn't say so: the plan is all this run would post.
+      const spend = memorySpend({ monthUsd: 10 });
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 10 }) };
+      const capped = await prepare(h.deps, asked, exec(1), SETTINGS);
+      expect(capped).toMatchObject({ superseded: true, batches: [] });
+      expect(h.runs.runs.get(capped.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "spend_cap",
+      });
+      expect(posted).toEqual([
+        expect.stringContaining(
+          `No verification plan was made for ${headSha.slice(0, 7)}: a spend cap was reached.`,
+        ),
+      ]);
+
+      const moved = harness();
+      const said = comments(moved);
+      const old = "d".repeat(40);
+      const stale = await prepare(moved.deps, { ...asked, headSha: old }, exec(2), SETTINGS);
+      expect(stale).toMatchObject({ superseded: true, batches: [] });
+      expect(said).toEqual([
+        expect.stringContaining(
+          `No verification plan was made for ${old.slice(0, 7)}: the pull request moved on to ${headSha.slice(0, 7)}.`,
+        ),
+      ]);
+    });
+
+    it("says why its planner batch was left out, as prepare recorded it, or neutrally", async () => {
+      await optIn();
+      const cases = [
+        { skipped: "spend_cap", says: "a spend cap was reached." },
+        {
+          skipped: "author_budget",
+          says: "the author's model credentials had no room left for the planner this run.",
+        },
+        { skipped: undefined, says: "the planner wasn't run this time." },
+      ] as const;
+      for (const [n, { skipped, says }] of cases.entries()) {
+        const h = harness();
+        const posted = comments(h);
+        const prepared = await prepare(h.deps, asked, exec(n + 1), SETTINGS);
+        const key = runKeys(prepared.runId).prepared;
+        // As if the caps or the author's budget had kept the planner batch back.
+        const manifest = readManifest(h.objects.get(key) ?? "");
+        delete manifest.verifyPlan;
+        h.objects.set(
+          key,
+          JSON.stringify(
+            skipped === undefined ? manifest : { ...manifest, verifyPlanSkipped: skipped },
+          ),
+        );
+        await post(h.deps, prepared.runId);
+        expect(posted).toEqual([
+          expect.stringContaining(
+            `No verification plan was made for ${headSha.slice(0, 7)}: ${says}`,
+          ),
+        ]);
+        expect(posted[0]).not.toContain(skipped === undefined ? "spend cap" : "wasn't run");
+      }
+    });
+
+    it("plans with the linked tickets' text, as a review does, and checks none", async () => {
+      await optIn();
+      const h = harness();
+      comments(h);
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const client = await github(installationId);
+        const { reader } = client;
+        return {
+          ...client,
+          reader: {
+            ...reader,
+            pull: async (target) => ({
+              ...(await reader.pull(target)),
+              association: "MEMBER",
+              repoPrivate: true,
+            }),
+          },
+        };
+      };
+      h.deps.tickets = {
+        provider: {
+          name: "Linear",
+          find: () => [{ key: "ENG-7", source: "title" as const }],
+          fetch: async (key) => ({
+            key,
+            title: "Totals count every item",
+            description: "A cart of three items totals all three.",
+            url: "https://linear.app/acme/issue/ENG-7",
+            updatedAt: "2026-11-01T00:00:00.000Z",
+            comments: [],
+            children: [],
+          }),
+        },
+        maxPerPullRequest: 2,
+      };
+
+      const { prepared, manifest } = await planned(h, 1);
+
+      // Only the planner batch: no ticket checker, no ticket section.
+      expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.verifyPlan?.index]);
+      expect(manifest.tickets).toBeUndefined();
+      const input = h.objects.get(
+        runKeys(prepared.runId).batchInput(manifest.verifyPlan?.index ?? -1),
+      );
+      expect(input).toContain("A cart of three items totals all three.");
+    });
+
+    it("says why there's no plan on a repo that hasn't opted in, running nothing", async () => {
+      const h = harness();
+      const posted = comments(h);
+
+      const { manifest, prepared, posted: result } = await planned(h, 1);
+
+      expect(manifest.verifyPlan).toBeUndefined();
+      expect(prepared.batches).toEqual([]);
+      expect(result).toMatchObject({ reviewed: false });
+      expect(posted).toEqual([expect.stringContaining("Verification plans are off")]);
+      expect(shadowRecords(h.objects, "check-run")).toEqual([]);
+    });
+  });
+
   it("reviews only the files changed since the last review", async () => {
     const h = harness();
     await addOther();

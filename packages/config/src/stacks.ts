@@ -71,6 +71,13 @@ export const CDK_CONTEXT = {
 export const FEEDBACK_REPORT_KEY = "reports/feedback/latest.json";
 
 /**
+ * The keys of each head's verification plan in the artifact bucket (NIC-1242, `headKeys` in
+ * @lgtmoose/pipeline), as an IAM pattern: the dashboard API reads these for `lgtmoose plan`
+ * (NIC-1284), and nothing else under `runs/`.
+ */
+export const VERIFY_PLAN_KEY_PATTERN = "runs/heads/*/verify-plan.json";
+
+/**
  * Where `lgtmoose learnings bootstrap` leaves its requests in the artifact bucket (NIC-1080), one
  * JSON object per request, for the reconciler to take in and remove.
  */

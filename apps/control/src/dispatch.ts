@@ -44,6 +44,9 @@ import type { ChecksWaitStore } from "./ports.js";
  *   judge, except on a paused PR, and a `review` that rechecks only fix claims on a reviewed
  *   head (`claimsOnly`, NIC-1206). A run for replies or `explain` while one for the head is
  *   running starts beside it, and only answers (`conversationOnly`, NIC-1209).
+ * - A run for `verify-plan` (NIC-1284) always starts its own execution, on a paused PR too and
+ *   when a newer event came first, and isn't recorded with the PR's executions: it only makes
+ *   and posts the head's plan, or says the PR moved on.
  * - A review someone asked for isn't lost to a push (NIC-1204). When a push, open or ready job
  *   stops a running execution whose job was a request (`review` or `full review` from a person,
  *   or a label a person added), or supersedes a wait for CI that holds one, the new job carries
@@ -440,11 +443,36 @@ async function inherited(
   return { carried, waitElsewhere };
 }
 
+/**
+ * A run for `verify-plan` (NIC-1284), queued only when the head has no plan stored: an execution
+ * of its own, named after the request so a redelivery dedupes, that only makes the head's plan
+ * and posts it, also on a paused PR. It takes no replies or explains and carries no request, so
+ * it isn't recorded with the PR's executions: no other job waits on it, stops it, takes it over
+ * or hands it a duty, and theirs stay as they were.
+ */
+async function planRun(
+  deps: DispatchDeps,
+  job: ReviewJob & { headSha: string },
+): Promise<DispatchResult> {
+  const name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
+  const executionArn = deps.executions.arnOf(name);
+  const { started } = await deps.executions.start(name, {
+    ...job,
+    conversationOnly: true,
+    debounceSeconds: 0,
+  });
+  if (started) return { action: "started", executionArn, stopped: [] };
+  // A redelivery is that run.
+  if (await runningAlready(deps, name)) return { action: "retried", executionArn, stopped: [] };
+  return { action: "duplicate", name, stopped: [] };
+}
+
 async function review(
   deps: DispatchDeps,
   job: ReviewJob & { headSha: string },
   eventAt: Date,
 ): Promise<DispatchResult> {
+  if (job.requested === "verify_plan") return planRun(deps, job);
   // Most bots' labels are LGTMoose's own status labels, set as it posts a review: on a head
   // that's reviewed, a bot's label starts nothing, so nothing is recorded or started for it.
   // (The gateway can't tell our App's bot from others: it holds only the webhook secret.)
@@ -1023,6 +1051,11 @@ export async function dispatch(
       // command handled already stays stale, and so does one on a PR whose newest event was
       // recorded before its head was kept with it.
       const headSha = latest.headSha;
+      // `verify-plan` (NIC-1284) too, on the head it was asked at: its run says the PR moved on,
+      // rather than leave the command's 👍 the last word.
+      if (job.requested === "verify_plan" && !latest.closed && job.headSha !== undefined) {
+        return planRun(deps, { ...job, headSha: job.headSha });
+      }
       if (
         (job.requested === "review" || job.requested === "full_review") &&
         !latest.closed &&

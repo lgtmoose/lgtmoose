@@ -74,6 +74,12 @@ export interface DashboardDeps {
   learnings: LearningStore;
   /** The feedback report (`FEEDBACK_REPORT_KEY`) as stored, or undefined when there's none yet. */
   feedbackReport(): Promise<unknown>;
+  /**
+   * The text stored at a head's verification plan key (`headKeys().verifyPlan`, NIC-1284), or
+   * undefined when there's none. It may read those keys and nothing else. Left out, `lgtmoose
+   * plan` is refused.
+   */
+  verifyPlan?(key: string): Promise<string | undefined>;
   github: DashboardGitHub;
   /** The App's OAuth client; undefined until setup or deploy has stored it. */
   oauthClient(): Promise<{ clientId: string; clientSecret: string } | undefined>;

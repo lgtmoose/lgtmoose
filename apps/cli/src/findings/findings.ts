@@ -21,7 +21,9 @@ import {
   type AgentFinding,
   type AgentRun,
   type RunDecision,
+  verifyPlanSchema,
 } from "@lgtmoose/core";
+import { renderVerifyPlan } from "@lgtmoose/summary";
 import { z } from "zod";
 import type { StackLookup } from "../deploy/aws-cloudformation.js";
 import { errorMessage } from "../errors.js";
@@ -569,6 +571,117 @@ export async function runRuns(
     const format = values.format ?? "text";
     if (format !== "text" && format !== "json") throw new UsageError("--format is text or json.");
     return await listRuns(await getDeps(), target, format, values.url);
+  } catch (error) {
+    if (error instanceof UsageError) return fail(error.message);
+    return fail(errorMessage(error));
+  }
+}
+
+export const PLAN_HELP = `Usage:
+  ${CLI} plan <owner/repo>#<number> [--format md|json]
+
+The verification plan for a pull request's head commit, through the deployment's dashboard API: a
+few scenarios to confirm the change works, each with steps and the expected result, marked as
+covered by an existing test or manual. It's a suggested plan, never a result: nothing in it was
+run, and it doesn't affect the decision. --format md is written for a coding agent, and is the same
+plan the summary shows for that commit.
+
+Only on a repository whose \`.lgtmoose.yaml\` at the PR's base has \`verify_plan.enabled: true\`.
+This reads the plan stored for the head and never makes one: when there's none yet, it says so
+and exits 1. Comment \`@lgtmoose verify-plan\` on the PR, or push, to make one.
+
+Your GitHub token and the access it needs are as for \`${CLI} findings\`: read access to the
+repository, as a member of the org that owns it.
+
+Options:
+  --format <f>   md (default) or json
+  --url <url>    The dashboard's URL. Default: LGTMOOSE_DASHBOARD_URL, or the deployed
+                 ${STACK_NAMES.dashboard} stack's output (docker compose: http://localhost:<port>)
+  -h, --help
+`;
+
+/** Invisible characters out of rendered Markdown, newlines kept: a terminal or agent never sees one raw. */
+function terminalSafeText(text: string): string {
+  // What `terminalSafeJson` escapes, dropped: control characters but the newline, format
+  // characters (zero-width, bidi, tag characters U+E0000-E007F) but the word joiner `inline`
+  // puts after `@` and `#`, and the line and paragraph separators. None would show to a person,
+  // and a coding agent would read them as hidden text.
+  return text.replace(/[^\P{Cc}\n]|[^\P{Cf}\u2060]|[\u2028\u2029]/gu, "");
+}
+
+/**
+ * The head's verification plan (NIC-1284), as the summary renders it: escaped and capped, under a
+ * heading that says it's a suggested plan. No plan yet is exit 1, with how to make one.
+ */
+async function showPlan(
+  deps: FindingsDeps,
+  target: string,
+  format: "md" | "json",
+  url: string | undefined,
+): Promise<CommandResult> {
+  const match = PR_TARGET.exec(target);
+  if (match === null) throw new UsageError(`Give the pull request as owner/repo#123.`);
+  const repo = (match[1] ?? "").toLowerCase();
+  const number = Number(match[2]);
+  const base = await dashboardUrl(deps, url);
+  const query = new URLSearchParams({ repo, pr: String(number) });
+  const reply = z
+    .object({
+      headSha: commitShaSchema,
+      // Model output, checked again here: one that doesn't validate is none.
+      plan: verifyPlanSchema.nullable().catch(null),
+    })
+    .parse(await call(deps, base, `/api/verify-plan?${query.toString()}`, { method: "GET" }));
+  const { headSha, plan } = reply;
+  if (plan === null) {
+    return fail(
+      `No plan yet for ${short(headSha)}; comment \`@lgtmoose verify-plan\` or push to make one.`,
+    );
+  }
+  if (format === "json") {
+    return {
+      exitCode: 0,
+      stdout: `${terminalSafeJson(JSON.stringify({ headSha, plan }, null, 2))}\n`,
+      stderr: "",
+    };
+  }
+  const head = `Verification plan for ${repo}#${number} at ${short(headSha)}.`;
+  return {
+    exitCode: 0,
+    stdout: `${terminalSafeText(`${head}\n\n${renderVerifyPlan(plan)}`)}\n`,
+    stderr: "",
+  };
+}
+
+export async function runPlan(
+  argv: readonly string[],
+  getDeps: () => Promise<FindingsDeps>,
+): Promise<CommandResult> {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: [...argv],
+      strict: true,
+      allowPositionals: true,
+      options: {
+        format: { type: "string" },
+        url: { type: "string" },
+        help: { type: "boolean", short: "h" },
+      },
+    });
+  } catch (error) {
+    return fail(`${errorMessage(error)}\n\n${PLAN_HELP}`);
+  }
+  const { values, positionals } = parsed;
+  const [target, ...rest] = positionals;
+  if (values.help === true || target === undefined) {
+    return { exitCode: 0, stdout: PLAN_HELP, stderr: "" };
+  }
+  try {
+    if (rest.length > 0) throw new UsageError(`Unexpected: ${rest.join(" ")}`);
+    const format = values.format ?? "md";
+    if (format !== "md" && format !== "json") throw new UsageError("--format is md or json.");
+    return await showPlan(await getDeps(), target, format, values.url);
   } catch (error) {
     if (error instanceof UsageError) return fail(error.message);
     return fail(errorMessage(error));

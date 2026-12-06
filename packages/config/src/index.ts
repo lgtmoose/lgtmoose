@@ -172,4 +172,5 @@ export {
   FEEDBACK_REPORT_KEY,
   STACK_NAMES,
   STACK_OUTPUTS,
+  VERIFY_PLAN_KEY_PATTERN,
 } from "./stacks.js";

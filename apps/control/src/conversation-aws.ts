@@ -147,6 +147,9 @@ export function githubConversation(
     async trustedBots(repo, baseSha) {
       return (await repoConfigAt(client, repo, baseSha)).review.trusted_bots;
     },
+    async verifyPlanEnabled(repo, baseSha) {
+      return (await repoConfigAt(client, repo, baseSha)).verify_plan.enabled;
+    },
     async branchTip(repo, branch) {
       // As a branch, never a tag of the same name (NIC-1203).
       const encoded = branch.split("/").map(encodeURIComponent).join("/");
