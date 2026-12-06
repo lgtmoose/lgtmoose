@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  ArnFormat,
+  AssetHashType,
   CfnOutput,
   DockerImage,
   Duration,
@@ -30,6 +32,7 @@ import { Effect, PolicyStatement } from "aws-cdk-lib/aws-iam";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
 import { BlockPublicAccess, Bucket, BucketEncryption, type IBucket } from "aws-cdk-lib/aws-s3";
+import type { AssetOptions } from "aws-cdk-lib/aws-s3-assets";
 import { BucketDeployment, Source } from "aws-cdk-lib/aws-s3-deployment";
 import { Secret, type ISecret } from "aws-cdk-lib/aws-secretsmanager";
 import { StringParameter } from "aws-cdk-lib/aws-ssm";
@@ -37,15 +40,41 @@ import type { Construct } from "constructs";
 import {
   DASHBOARD_CSP,
   FEEDBACK_REPORT_KEY,
+  VERIFY_PLAN_KEY_PATTERN,
+  PERSON_CREDENTIAL_KIND,
+  PERSON_RECOVERY_DAYS,
+  PERSON_CREDENTIAL_TAGS,
+  PERSON_SECRET_PREFIX,
   SECRET_NAMES,
   STACK_OUTPUTS,
   type DeployConfig,
 } from "@lgtmoose/config";
-import { lgtmooseFunction } from "./lambda.js";
+
+import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const DASHBOARD_HANDLER = join(REPO_ROOT, "apps/control/src/dashboard-lambda.ts");
 const SITE_BUILD = join(REPO_ROOT, "apps/dashboard/scripts/build.mjs");
+
+/**
+ * The site's asset: built locally, and hashed by its output, not its sources. The bundle takes in
+ * code from outside apps/dashboard (@lgtmoose/core's agent markdown, NIC-1142), so a change there
+ * changes the output and redeploys the site; esbuild's minified output is deterministic, so an
+ * unchanged site keeps its hash.
+ */
+export const SITE_ASSET: AssetOptions = {
+  assetHashType: AssetHashType.OUTPUT,
+  bundling: {
+    // Never used: the site builds locally with the workspace's esbuild.
+    image: DockerImage.fromRegistry("node:24-slim"),
+    local: {
+      tryBundle(outputDir: string) {
+        execFileSync(process.execPath, [SITE_BUILD, outputDir], { stdio: "inherit" });
+        return true;
+      },
+    },
+  },
+};
 
 /** Where the dashboard API reads the dashboard's own origin (written once CloudFront exists). */
 export const ORIGIN_PARAMETER_NAME = "/lgtmoose/dashboard/origin";
@@ -64,12 +93,25 @@ export interface DashboardStackProps extends StackProps {
   apiSecurityGroup: ISecurityGroup;
   databaseSecret: ISecret;
   databaseName: string;
-  /** Holds the feedback report; the API may read that one key and nothing else. */
+  /**
+   * Holds the feedback report and each head's verification plan; the API may read those keys and
+   * nothing else.
+   */
   artifactBucket: IBucket;
   allowedOrgs: readonly string[];
   /** The deploy config's `budgets` (NIC-1079), shown against spend on the Usage page. */
   budgets?: DeployConfig["budgets"];
   logRetention: RetentionDays;
+  /**
+   * Whether reviews are in shadow mode. Once it's off, the dashboard stops counting findings raised
+   * in shadow mode that were never posted and nobody answered (NIC-1141). Defaults to on.
+   */
+  shadow?: boolean;
+  /**
+   * The config's personal providers (`chainConfigEnv`, NIC-1230): the Contributors page shows a
+   * row and a form for each. Left out: personal credentials off.
+   */
+  personalProvidersEnv?: string;
 }
 
 /**
@@ -79,7 +121,8 @@ export interface DashboardStackProps extends StackProps {
  *
  * The API Lambda is separate from the internet-facing gateway and holds only what it needs: the
  * database, the App's OAuth client (`SECRET_NAMES.githubAppOAuth`, never the App's private key)
- * and a signing key this stack generates.
+ * and a signing key this stack generates. It may also write and describe people's own Claude
+ * tokens (`lgtmoose/person/*`, NIC-1231), never read one.
  */
 export class DashboardStack extends Stack {
   readonly apiFunction: NodejsFunction;
@@ -119,6 +162,12 @@ export class DashboardStack extends Stack {
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         // The spend caps, for the Usage page (NIC-1079).
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
+        LGTMOOSE_SHADOW: String(props.shadow ?? true),
+        // The Contributors page (NIC-1231): whether stored tokens are used.
+        LGTMOOSE_PERSONAL_CREDENTIALS: String(props.personalProvidersEnv !== undefined),
+        ...(props.personalProvidersEnv === undefined
+          ? {}
+          : { LGTMOOSE_PERSONAL_PROVIDERS: props.personalProvidersEnv }),
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
       },
       bundling: { externalModules: ["pg-native"] },
@@ -127,11 +176,111 @@ export class DashboardStack extends Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
     });
+    // It reads the personal providers too: fails synth past Lambda's 4 KB, as the broker does.
+    checkEnvironmentSize(this.apiFunction, "dashboard API");
     props.databaseSecret.grantRead(this.apiFunction);
     oauthSecret.grantRead(this.apiFunction);
     signingKey.grantRead(this.apiFunction);
     // The acceptance report only: not transcripts, run data or anything else in the bucket.
     props.artifactBucket.grantRead(this.apiFunction, FEEDBACK_REPORT_KEY);
+    // Each head's verification plan, for `lgtmoose plan` (NIC-1284): those keys and no others.
+    props.artifactBucket.grantRead(this.apiFunction, VERIFY_PLAN_KEY_PATTERN);
+    // People's own Claude tokens (NIC-1231): the token form creates, replaces, tags and removes
+    // `lgtmoose/person/*` secrets, and the Contributors page describes them. Never a value: no
+    // GetSecretValue here, and an explicit deny in case another policy ever grants one. Which
+    // person's secret a request may touch is decided in code: only the session's own user ID.
+    const personSecrets = this.formatArn({
+      service: "secretsmanager",
+      resource: "secret",
+      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+      resourceName: `${PERSON_SECRET_PREFIX}*`,
+    });
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        // What `secretsManagerPersonStore` (@lgtmoose/person-credentials) calls: replace a value
+        // (UpdateSecret), restore one stored again within its recovery window, remove one, and
+        // describe one (its current version's creation date: ListSecretVersionIds, no values).
+        actions: [
+          "secretsmanager:DescribeSecret",
+          "secretsmanager:ListSecretVersionIds",
+          "secretsmanager:UpdateSecret",
+          "secretsmanager:DeleteSecret",
+          "secretsmanager:RestoreSecret",
+        ],
+        resources: [personSecrets],
+      }),
+    );
+    // Only as a person credential: a new secret, and any tags written, must carry the kind tag.
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["secretsmanager:CreateSecret", "secretsmanager:TagResource"],
+        resources: [personSecrets],
+        conditions: {
+          StringEquals: {
+            [`aws:RequestTag/${PERSON_CREDENTIAL_TAGS.kind}`]: PERSON_CREDENTIAL_KIND,
+          },
+        },
+      }),
+    );
+    // A store that tagged a new auth method on a secret that had none, when its value then
+    // doesn't land, takes that tag off again: that tag only.
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["secretsmanager:UntagResource"],
+        resources: [personSecrets],
+        conditions: {
+          "ForAllValues:StringEquals": { "aws:TagKeys": [PERSON_CREDENTIAL_TAGS.auth] },
+        },
+      }),
+    );
+    // A removal takes AWSPREVIOUS off the removed token's version, and that stage only
+    // (`secretsmanager:VersionStage` is the stage the call moves): never AWSCURRENT, which would
+    // make a removed token's version current again. Denied outright too, whatever else grants it.
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["secretsmanager:UpdateSecretVersionStage"],
+        resources: [personSecrets],
+        conditions: { StringEquals: { "secretsmanager:VersionStage": "AWSPREVIOUS" } },
+      }),
+    );
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["secretsmanager:UpdateSecretVersionStage"],
+        resources: [personSecrets],
+        conditions: { StringEquals: { "secretsmanager:VersionStage": "AWSCURRENT" } },
+      }),
+    );
+    // A removal is always recoverable: never forced, and never with less than the store's 7 days.
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["secretsmanager:DeleteSecret"],
+        resources: [personSecrets],
+        conditions: { Bool: { "secretsmanager:ForceDeleteWithoutRecovery": "true" } },
+      }),
+    );
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["secretsmanager:DeleteSecret"],
+        resources: [personSecrets],
+        conditions: {
+          NumericLessThan: { "secretsmanager:RecoveryWindowInDays": String(PERSON_RECOVERY_DAYS) },
+        },
+      }),
+    );
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["secretsmanager:GetSecretValue"],
+        resources: [personSecrets],
+      }),
+    );
     // By ARN, not by the parameter resource: the parameter needs CloudFront, which needs the API.
     this.apiFunction.addToRolePolicy(
       new PolicyStatement({
@@ -216,20 +365,7 @@ export class DashboardStack extends Stack {
     });
 
     new BucketDeployment(this, "SiteDeployment", {
-      sources: [
-        Source.asset(join(REPO_ROOT, "apps/dashboard"), {
-          bundling: {
-            // Never used: the site builds locally with the workspace's esbuild.
-            image: DockerImage.fromRegistry("node:24-slim"),
-            local: {
-              tryBundle(outputDir: string) {
-                execFileSync(process.execPath, [SITE_BUILD, outputDir], { stdio: "inherit" });
-                return true;
-              },
-            },
-          },
-        }),
-      ],
+      sources: [Source.asset(join(REPO_ROOT, "apps/dashboard"), SITE_ASSET)],
       destinationBucket: this.siteBucket,
       distribution: this.distribution,
       distributionPaths: ["/*"],

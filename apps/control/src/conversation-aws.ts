@@ -1,3 +1,4 @@
+import { parseDeclineList } from "@lgtmoose/config";
 import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
 import { reviewJobGroupId } from "@lgtmoose/core";
 import {
@@ -8,7 +9,21 @@ import {
   pullRequests,
 } from "@lgtmoose/db";
 import { GitHubError, repoPath, type GitHubClient } from "@lgtmoose/poster";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  not,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./database.js";
 import { drizzleDispatchStore } from "./dispatch-aws.js";
@@ -20,7 +35,9 @@ import type {
   StoredFinding,
 } from "./conversation.js";
 import { collaboratorPermission, orgRole } from "./github-access.js";
-import { repoConfigAt } from "./repo-config.js";
+import { declineListCache } from "./author-decline.js";
+import { unpostedShadow } from "./shadow-findings.js";
+import { repoConfigAt, repoConfigTextAt } from "./repo-config.js";
 
 type Log = (message: string, fields?: Record<string, unknown>) => void;
 
@@ -40,7 +57,11 @@ const reviewReply = z.object({
 const pullReply = z.object({
   state: z.string(),
   head: z.object({ sha: z.string() }),
-  base: z.object({ sha: z.string() }),
+  base: z.object({
+    sha: z.string(),
+    ref: z.string().optional(),
+    repo: z.object({ default_branch: z.string().optional() }).nullish(),
+  }),
   user: userSchema,
 });
 const fileReply = z.array(z.object({ filename: z.string() }));
@@ -56,6 +77,12 @@ const isBot = (user: { login: string; type?: string | undefined }) =>
 /** Where a comment of each kind lives: issue comments, or review comments on the diff. */
 const commentPath = (kind: ReactableKind, repo: string, id: number) =>
   `${repoPath(split(repo))}/${kind === "comment" ? "issues" : "pulls"}/comments/${id}`;
+
+/** `decline.blocking_by` by repository and commit, shared by the Lambda's warm invocations (NIC-1203). */
+const declineLists = declineListCache();
+
+/** A git ref: the commit it points at. */
+const refReply = z.object({ object: z.object({ sha: z.string() }) });
 
 /** GitHub for one installation, as the conversation handler uses it. */
 export function githubConversation(
@@ -109,12 +136,33 @@ export function githubConversation(
       return {
         headSha: reply.head.sha,
         baseSha: reply.base.sha,
+        ...(reply.base.ref === undefined ? {} : { baseRef: reply.base.ref }),
+        ...(reply.base.repo?.default_branch === undefined
+          ? {}
+          : { defaultBranch: reply.base.repo.default_branch }),
         author: reply.user?.login ?? "ghost",
         open: reply.state === "open",
       };
     },
     async trustedBots(repo, baseSha) {
       return (await repoConfigAt(client, repo, baseSha)).review.trusted_bots;
+    },
+    async verifyPlanEnabled(repo, baseSha) {
+      return (await repoConfigAt(client, repo, baseSha)).verify_plan.enabled;
+    },
+    async branchTip(repo, branch) {
+      // As a branch, never a tag of the same name (NIC-1203).
+      const encoded = branch.split("/").map(encodeURIComponent).join("/");
+      const reply = refReply.parse(
+        await client.request("GET", `${repoPath(split(repo))}/git/ref/heads/${encoded}`),
+      );
+      return reply.object.sha;
+    },
+    async declineBlockingBy(repo, sha) {
+      // At the commit the branch was resolved to, kept a minute at most across invocations.
+      return declineLists(repo, sha, async () =>
+        parseDeclineList(await repoConfigTextAt(client, repo, sha)),
+      );
     },
     async files(repo, number) {
       const rows = fileReply.parse(
@@ -221,6 +269,46 @@ export function drizzleConversationStore(
         });
     },
     reviewedHead: (repo, number, headSha) => dispatch.reviewed(repo, number, headSha),
+    async pendingFixClaims(repo, number, headSha, shadow) {
+      const [row] = await db
+        .select({ id: findings.id })
+        .from(findings)
+        .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
+        .where(
+          and(
+            ofPull(repo, number),
+            eq(findings.source, "self"),
+            inArray(findings.status, ["open", "outdated"]),
+            isNotNull(findings.fixClaimedAt),
+            // A claim checked at this head without settling waits for a push or a new claim
+            // (NIC-1201): a recheck now would only say the same.
+            or(isNull(findings.fixClaimCheckedSha), ne(findings.fixClaimCheckedSha, headSha)),
+            // What the recheck can take, as prepare reads it: a placed finding raised at a full
+            // commit, posted (not an unanswered shadow one), with no reply waiting for the judge,
+            // which answers it instead. Prepare marks any other claim it can't take as checked.
+            isNotNull(findings.path),
+            isNotNull(findings.line),
+            isNotNull(findings.side),
+            sql`${findings.raisedAtSha} ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'`,
+            // In shadow mode the recheck takes those too.
+            ...(shadow ? [] : [not(unpostedShadow())]),
+            notExists(
+              db
+                .select({ one: sql`1` })
+                .from(pendingReplies)
+                .where(
+                  and(
+                    eq(pendingReplies.findingId, findings.id),
+                    eq(pendingReplies.kind, "reply"),
+                    eq(pendingReplies.status, "pending"),
+                  ),
+                ),
+            ),
+          ),
+        )
+        .limit(1);
+      return row !== undefined;
+    },
     async findingByComment(repo, number, commentId) {
       const [row] = await db
         .select(findingColumns)
@@ -275,26 +363,53 @@ export function drizzleConversationStore(
         return true;
       });
     },
+    async heldDecline(findingId, blocker, headSha) {
+      // NIC-1202: only while it's open or outdated; the next run keeps it unless it knows better.
+      await db
+        .update(findings)
+        .set({
+          blocker: blocker.reason,
+          blockerDetail: blocker.detail ?? null,
+          // No run's head: a person said this, between runs. On the database's clock, as a run's
+          // read time and a fix claim are, so a run that read the findings earlier leaves it.
+          blockerSha: null,
+          blockerAt: sql`now()`,
+        })
+        .where(
+          and(
+            eq(findings.id, findingId),
+            inArray(findings.status, ["open", "outdated"]),
+            // Marked fixed and waiting for a recheck: that's what it shows, not this. One a
+            // recheck already checked at the PR's head now isn't waiting, and the decline is its
+            // reason; checked at an older head, a recheck takes it again.
+            or(isNull(findings.fixClaimedAt), eq(findings.fixClaimCheckedSha, headSha)),
+          ),
+        );
+    },
     async declineReason(findingId) {
       const [row] = await db
-        .select({ author: findingEvents.actorLogin, body: pendingReplies.body })
+        .select({
+          author: findingEvents.actorLogin,
+          body: pendingReplies.body,
+          // A decline from the CLI or the dashboard (NIC-1140): its reason, with no reply.
+          reason: findingEvents.reason,
+        })
         .from(findingEvents)
-        .innerJoin(
-          pendingReplies,
-          eq(pendingReplies.githubCommentId, findingEvents.githubCommentId),
-        )
+        .leftJoin(pendingReplies, eq(pendingReplies.githubCommentId, findingEvents.githubCommentId))
         .where(
           and(
             eq(findingEvents.findingId, findingId),
             inArray(findingEvents.type, ["declined", "dispute_answered"]),
             isNotNull(findingEvents.actorLogin),
+            or(isNotNull(pendingReplies.body), isNotNull(findingEvents.reason)),
           ),
         )
         .orderBy(desc(findingEvents.createdAt))
         .limit(1);
-      return row === undefined || row.author === null
+      const body = row?.body ?? row?.reason ?? undefined;
+      return row === undefined || row.author === null || body === undefined
         ? undefined
-        : { author: row.author, body: row.body };
+        : { author: row.author, body };
     },
     async commentsThrough(repo, number, at) {
       await db

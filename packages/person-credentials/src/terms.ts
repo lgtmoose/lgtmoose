@@ -1,0 +1,97 @@
+import {
+  PLAN_CREDENTIAL_HEADER,
+  isPlanCredential,
+  type AuthMethod,
+  type Harness,
+} from "@lgtmoose/config";
+
+/**
+ * The warning before a person stores their own credential (NIC-1230), summed up from
+ * docs/providers.md, which quotes the vendors' terms and links the sources. The CLI shows it for
+ * `lgtmoose auth <harness> --mine`; the dashboard's form for a person's credential (NIC-1231)
+ * shows the same words. A provider's plan credential has its own (`claudeOauthTermsAdvice` in
+ * @lgtmoose/config).
+ */
+
+/** How to take it back, the same for every credential. */
+function removal(cli: string, vendor: string, providerId?: string): string {
+  const id = providerId === undefined ? "" : ` --id ${providerId}`;
+  return `Removing it stops LGTMoose using it at once; its secret is deleted 7 days later, unless you
+store a new one first (under docker compose, its file is deleted at once). Removing doesn't
+revoke it with ${vendor}: do that too if it may have leaked.
+To remove it at any time:
+  ${cli} auth remove --mine${id}`;
+}
+
+/**
+ * What Anthropic's terms say about a person storing their own plan token for reviews of their
+ * own pull requests, and how to take it back. Unlike a provider's, there's no provider config to
+ * change: the token is theirs, and so is the choice.
+ */
+export function personalTokenAdvice(cli: string, providerId?: string): string {
+  return `It's your own Claude plan: Pro, Max and Ultra fall under Anthropic's consumer terms, which
+forbid making your account available to anyone else; Team and Enterprise fall under its
+commercial terms. Claude Code documents setup-token for running Claude yourself in scripts and
+CI. Your token reviews only the pull requests you open, and their runs draw on your plan's
+usage limits. Whether your plan allows this automated use is for you to check: if it doesn't,
+or you'd rather not, don't store it, and your pull requests stay on the shared providers.
+${removal(cli, "Anthropic (claude.ai settings)", providerId)}`;
+}
+
+/** What each kind of personal credential means for its owner, by harness/auth. */
+function advice(cli: string, harness: Harness, auth: AuthMethod, providerId?: string): string {
+  switch (`${harness}/${auth}`) {
+    case "claude-code/oauth-token":
+      return personalTokenAdvice(cli, providerId);
+    case "claude-code/api-key":
+    case "agent-sdk/api-key":
+      return `It's your own Anthropic API key: its use bills to your Console organization, under
+Anthropic's commercial terms, which allow automated use. Your key reviews only the pull
+requests you open.
+${removal(cli, "Anthropic (Console, API keys)", providerId)}`;
+    case "codex/chatgpt-login":
+    case "codex/access-token":
+      return `It's your own ChatGPT plan: OpenAI's terms forbid sharing account credentials or making your
+account available to others. Codex documents a sign-in's auth.json, and access tokens on
+Business and Enterprise, for running Codex yourself in CI. Your credential reviews only the
+pull requests you open, and their runs draw on your plan's limits. Whether your plan allows
+this automated use is for you to check.
+${removal(cli, "OpenAI (sign out of Codex, or revoke the access token)", providerId)}`;
+    case "codex/api-key":
+      return `It's your own OpenAI API key: its use bills to your OpenAI organization, under OpenAI's
+API terms, which allow automated use. Your key reviews only the pull requests you open.
+${removal(cli, "OpenAI (platform API keys)", providerId)}`;
+    default:
+      return `It's your own Grok Build user API key: it bills to your plan. Its terms were read when it was
+Cursor, whose staff said account sharing is against the terms; they need checking again under
+the new name. Your key reviews only the pull requests you open.
+${removal(cli, "Grok Build", providerId)}`;
+  }
+}
+
+/**
+ * The warning before a person stores their own credential: what it's used for (reviews of the
+ * pull requests they open, on their plan or account), what the terms say, and how to remove it.
+ * Plan credentials get the plan-credential header too. Without `credential`, the personal Claude
+ * token's, as before personal providers.
+ */
+export function personalTokenWarning(
+  cli: string,
+  credential?: { harness: Harness; auth: AuthMethod; providerId?: string },
+): string {
+  const { harness, auth, providerId } = credential ?? {
+    harness: "claude-code" as const,
+    auth: "oauth-token" as const,
+  };
+  const plan = isPlanCredential({ harness, auth });
+  const header = plan ? `${PLAN_CREDENTIAL_HEADER}\n` : "";
+  const what = plan ? "on your own plan" : "on your own account";
+  return (
+    `\n${header}LGTMoose will use it to review the pull requests you open, ${what}, when ` +
+    `the deployment has this personal provider. Other people's pull requests never use it.\n` +
+    `${advice(cli, harness, auth, providerId)}\n` +
+    "Details and sources: docs/providers.md." +
+    (plan ? " Go on only if your plan's terms allow this use." : "") +
+    "\n\n"
+  );
+}

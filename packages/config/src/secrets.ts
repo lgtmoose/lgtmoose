@@ -40,7 +40,152 @@ export const SECRET_NAMES = {
    * by `lgtmoose auth linear`. Read by the control task only; sandbox tasks never see it.
    */
   linearTickets: "lgtmoose/tickets/linear",
+  /**
+   * One person's own Claude token (NIC-1230), from `lgtmoose auth claude --mine`, keyed by their
+   * numeric GitHub user ID (a login can be renamed). The value is the `sk-ant-oat…` token as
+   * plain text. Tagged like a provider credential, with `PERSON_CREDENTIAL_KIND`. Only the
+   * credential broker reads it; no task definition or task role can.
+   */
+  person: (githubUserId: number) => `${PERSON_SECRET_PREFIX}${assertGitHubUserId(githubUserId)}`,
+  /**
+   * One person's own credential for one personal provider (`credentials: "personal"`), keyed by
+   * their numeric GitHub user ID and the provider's id. The value is what that provider's auth
+   * method stores (a token, an API key, a Codex `auth.json`), tagged with the method
+   * (`PERSON_CREDENTIAL_TAGS.auth`). `person(id)` is the deprecated Claude-only name, read for
+   * `LEGACY_PERSONAL_PROVIDER_ID` until it's migrated.
+   */
+  personProvider: (githubUserId: number, providerId: string) =>
+    `${PERSON_SECRET_PREFIX}${assertGitHubUserId(githubUserId)}/${assertProviderId(providerId)}`,
 } as const;
+
+function assertProviderId(providerId: string): string {
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(providerId)) {
+    throw new Error(`not a provider id: ${JSON.stringify(providerId)}`);
+  }
+  return providerId;
+}
+
+/** Every person's token's name starts with this; the broker may read only these. */
+export const PERSON_SECRET_PREFIX = "lgtmoose/person/";
+
+/** The kind tag's value on a person's token (`PERSON_CREDENTIAL_TAGS.kind`). */
+export const PERSON_CREDENTIAL_KIND = "person-credential";
+
+/**
+ * How long a removed person token can be restored on AWS: its deletion's recovery window
+ * (storing a token again restores it). The dashboard's role may not delete one with less.
+ */
+export const PERSON_RECOVERY_DAYS = 7;
+
+/**
+ * What a removed person token's secret holds (NIC-1231): removing one first overwrites the value
+ * with this, then schedules the deletion. So restoring the secret, which storing a new token
+ * within `PERSON_RECOVERY_DAYS` does first, can only ever bring this back, never the old token.
+ * Every reader takes it as no token (`isPersonTokenTombstone`).
+ */
+export const PERSON_TOKEN_TOMBSTONE = '{"removed":true}';
+
+/**
+ * The largest credential value a person may store, in bytes: a Codex `auth.json` is a few KB.
+ * The handoff that carries one to a task is sized from it.
+ */
+export const MAX_PERSON_CREDENTIAL_BYTES = 16 * 1024;
+
+/** The description a removed person token's secret carries, so it can be told apart unread. */
+export const PERSON_REMOVED_DESCRIPTION =
+  "Removed: holds no token. Scheduled for deletion by lgtmoose auth remove --mine or the dashboard.";
+
+/** Whether a person token's stored value is the tombstone a removal leaves. */
+export function isPersonTokenTombstone(value: string): boolean {
+  return value.trim() === PERSON_TOKEN_TOMBSTONE;
+}
+
+/**
+ * Tag keys on a person's token. They describe the secret without its value: `app` is
+ * `lgtmoose`, `kind` is `PERSON_CREDENTIAL_KIND`, `person` the numeric GitHub user ID, `login`
+ * their login when they stored it (logins can be renamed: the ID is what counts), `harness`
+ * `claude-code` and `auth` `oauth-token`. `firstStored` is when this token was first stored, with
+ * its fingerprint (`personFirstStoredTag`): storing the same token again keeps it, so its expiry
+ * counts from then. Without it, from the current version's creation date.
+ */
+export const PERSON_CREDENTIAL_TAGS = {
+  app: "app",
+  kind: "lgtmoose:kind",
+  person: "lgtmoose:person",
+  login: "lgtmoose:login",
+  harness: "lgtmoose:harness",
+  auth: "lgtmoose:auth",
+  /** The personal provider's id, on `personProvider` secrets. */
+  provider: "lgtmoose:provider",
+  firstStored: "lgtmoose:first-stored",
+} as const;
+
+/**
+ * The `firstStored` tag's value: a token's fingerprint (12 hex characters of its SHA-256, never
+ * the token), when it was first stored, and the version it was last written as, as
+ * `<fingerprint>/<ISO date>/<version ID>`. A reader trusts the date only while that version is
+ * current: a tag left from an earlier token (its update failed) is ignored.
+ */
+export function personFirstStoredTag(fingerprint: string, at: Date, versionId: string): string {
+  return `${fingerprint}/${at.toISOString()}/${versionId}`;
+}
+
+/** The `firstStored` tag's parts, or undefined when it isn't one. */
+export function parsePersonFirstStored(
+  value: string | undefined,
+): { fingerprint: string; at: Date; versionId: string } | undefined {
+  const match =
+    /^([0-9a-f]{12})\/(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z)\/([0-9A-Za-z-]{1,64})$/.exec(
+      value ?? "",
+    );
+  if (match === null) return undefined;
+  const at = new Date(match[2] ?? "");
+  if (Number.isNaN(at.getTime())) return undefined;
+  return { fingerprint: match[1] ?? "", at, versionId: match[3] ?? "" };
+}
+
+/**
+ * When a person's current token was first stored: the `firstStored` tag's date, when the tag
+ * names the current version; otherwise that version's creation date.
+ */
+export function personTokenFirstStored(
+  tags: readonly { Key?: string | undefined; Value?: string | undefined }[] | undefined,
+  currentVersion: string | undefined,
+  currentSince: Date | undefined,
+): Date | undefined {
+  const tag = parsePersonFirstStored(
+    tags?.find((t) => t.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
+  );
+  return tag !== undefined && tag.versionId === currentVersion ? tag.at : currentSince;
+}
+
+/** Every person's token's cooldown key in `provider_cooldowns` starts with this. */
+export const PERSON_COOLDOWN_PREFIX = "person:";
+
+/** The cooldown key of a person's token in `provider_cooldowns` (NIC-1230). */
+export function personCooldownKey(githubUserId: number): string {
+  return `${PERSON_COOLDOWN_PREFIX}${assertGitHubUserId(githubUserId)}`;
+}
+
+/** The cooldown key of one person's credential for one personal provider: `person:<id>:<provider>`. */
+export function personProviderCooldownKey(githubUserId: number, providerId: string): string {
+  return `${personCooldownKey(githubUserId)}:${assertProviderId(providerId)}`;
+}
+
+/** A GitHub user ID: a positive whole number. Anything else never names a secret. */
+export function assertGitHubUserId(id: number): number {
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`Not a GitHub user ID: ${id}`);
+  return id;
+}
+
+/**
+ * Whether a value looks like a Claude Code OAuth token from `claude setup-token` (`sk-ant-oat…`):
+ * one run of token characters. A person's token is checked with this before it's stored, and
+ * again before the broker hands it to a review.
+ */
+export function isClaudeOauthToken(value: string): boolean {
+  return /^sk-ant-oat[A-Za-z0-9_-]{10,500}$/.test(value.trim());
+}
 
 /** Every provider credential's name starts with this, so they can be listed together. */
 export const PROVIDER_SECRET_PREFIX = "lgtmoose/provider/";

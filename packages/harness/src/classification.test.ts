@@ -4,7 +4,7 @@
  * negative row for each false positive found.
  */
 import { describe, expect, it } from "vitest";
-import { classifyCursorFailure } from "./cursor/result.js";
+import { classifyGrokBuildFailure } from "./grok-build/result.js";
 import {
   classifyFailure,
   classifyMachineSignals,
@@ -20,8 +20,8 @@ const A = "auth";
 const N = undefined;
 
 /**
- * [message, classifyFailure (shared with Codex), classifyCursorFailure]. The Cursor classifier
- * adds Cursor's plan-limit and auth wording, and bare connect code names.
+ * [message, classifyFailure (shared with Codex), classifyGrokBuildFailure]. The Grok Build classifier
+ * adds Grok Build's plan-limit and auth wording, and bare connect code names.
  */
 const KINDS: readonly (readonly [string, Kind, Kind])[] = [
   // Codex's wording.
@@ -37,7 +37,7 @@ const KINDS: readonly (readonly [string, Kind, Kind])[] = [
   ["Incorrect API key provided", A, A],
   ["Invalid API key", A, A],
   ["sandbox error: denied", N, N],
-  // Cursor's plan-limit wording.
+  // Grok Build's plan-limit wording.
   ["You've hit your usage limit", P, P],
   ["[resource_exhausted] You've hit your usage limit", P, P],
   ["You're out of fast requests", N, P],
@@ -49,7 +49,7 @@ const KINDS: readonly (readonly [string, Kind, Kind])[] = [
   ["You've used up your included usage for this month.", N, P],
   ["You have reached your monthly limit", N, P],
   ["You've hit your\nusage   limit", N, P],
-  // Cursor's auth wording, and bare connect codes in an error result.
+  // Grok Build's auth wording, and bare connect codes in an error result.
   ["Authentication required", N, A],
   ["Authentication required. Run agent login or set CURSOR_API_KEY.", N, A],
   ["unauthenticated: token revoked", N, A],
@@ -172,8 +172,8 @@ describe.each(KINDS)("%j", (message, shared, cursor) => {
   it(`is ${shared ?? "nothing"} to the shared classifier`, () => {
     expect(classifyFailure(message)?.kind).toBe(shared);
   });
-  it(`is ${cursor ?? "nothing"} to the Cursor classifier`, () => {
-    expect(classifyCursorFailure(message)?.kind).toBe(cursor);
+  it(`is ${cursor ?? "nothing"} to the Grok Build classifier`, () => {
+    expect(classifyGrokBuildFailure(message)?.kind).toBe(cursor);
   });
 });
 
@@ -278,7 +278,7 @@ describe.each(GENERIC)("error result %j", (text, generic) => {
 
 /**
  * [reported error, stderr, classifyReportedFailure]: wording only in the report; stderr for
- * machine signals, without a report or behind a generic one. Shared by Cursor and Codex.
+ * machine signals, without a report or behind a generic one. Shared by Grok Build and Codex.
  */
 const REPORTED: readonly (readonly [string | undefined, string | undefined, Kind])[] = [
   ["You've hit your usage limit", undefined, P],
@@ -295,7 +295,7 @@ const REPORTED: readonly (readonly [string | undefined, string | undefined, Kind
 
 describe.each(REPORTED)("reported %j with stderr %j", (reported, stderr, kind) => {
   it(`is ${kind ?? "nothing"}`, () => {
-    expect(classifyReportedFailure(reported, stderr, classifyCursorFailure)?.kind).toBe(kind);
+    expect(classifyReportedFailure(reported, stderr, classifyGrokBuildFailure)?.kind).toBe(kind);
     expect(classifyReportedFailure(reported, stderr, classifyFailure)?.kind).toBe(kind);
   });
 });
@@ -309,7 +309,7 @@ describe("limit times", () => {
     expect(
       classifyFailure("You've hit your usage limit. Try again at Nov 14, 2026 3:45 PM."),
     ).toEqual({ kind: "plan_limit", resetsAt: "Nov 14, 2026 3:45 PM" });
-    expect(classifyCursorFailure("Spending limit reached (429), try again in 2 hours")).toEqual({
+    expect(classifyGrokBuildFailure("Spending limit reached (429), try again in 2 hours")).toEqual({
       kind: "plan_limit",
       retryAfterSeconds: 7200,
     });
@@ -327,13 +327,16 @@ describe("classification cost", () => {
     "1 MB of 'try again at'": "try again at ".repeat(80 * 1024),
     "1 MB of 'status '": "status ".repeat(150 * 1024),
   };
-  const classifiers = { classifyFailure, classifyCursorFailure, classifyMachineSignals };
+  const classifiers = { classifyFailure, classifyGrokBuildFailure, classifyMachineSignals };
 
-  // A linear pass over 1 MB takes milliseconds; a quadratic pattern takes seconds. The best of
-  // five runs, and a retry, keep a machine busy with other test files from failing it.
+  // A linear pass over 1 MB takes a few milliseconds alone, and has taken up to about 110 ms on a
+  // CI runner busy with other test files. A quadratic pattern takes seconds or more. 500 ms is
+  // well above the first and far below the second, so the test catches backtracking without
+  // failing on a slow runner. The best of five runs, and a retry, absorb one-off pauses.
+  const LIMIT_MS = 500;
   for (const [name, classify] of Object.entries(classifiers)) {
     it.each(Object.entries(inputs))(
-      `${name} classifies %s in under 50 ms`,
+      `${name} classifies %s in under ${LIMIT_MS} ms`,
       { retry: 2 },
       (_input, text) => {
         classify("x");
@@ -343,7 +346,7 @@ describe("classification cost", () => {
           classify(text);
           best = Math.min(best, performance.now() - started);
         }
-        expect(best).toBeLessThan(50);
+        expect(best).toBeLessThan(LIMIT_MS);
       },
     );
   }

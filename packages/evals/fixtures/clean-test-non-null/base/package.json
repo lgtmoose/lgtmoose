@@ -1,0 +1,8 @@
+{
+  "name": "@acme/cart",
+  "description": "Cart logic shared by the shop's web and mobile apps.",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": { "test": "vitest run" }
+}

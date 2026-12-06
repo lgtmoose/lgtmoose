@@ -27,6 +27,7 @@ exactly as it is. Edit a fixture's files and its `fixture.json` together.
 | `secret-in-log` | Request headers with the API key written to the log | secrets | blocking |
 | `sql-injection-search` | Search text built into an SQL string | security | blocking |
 | `swallowed-error` | A failed email ignored, and the invoice marked sent anyway | error_handling | should_fix |
+| `test-assertion-never-runs` | A test whose only assertion is in a `.catch()` it doesn't wait for, so it passes on broken code | tests | should_fix |
 | `tenant-filter-missing` | A lookup by id with no tenant filter | authz | blocking |
 | `unawaited-write` | A settings write that isn't awaited | correctness | should_fix |
 | `unused-new-export` | A new export meant for the jobs list that nothing calls | wiring | should_fix |
@@ -43,6 +44,21 @@ whatever the model does, and a run that misses it means the detector broke.
 `clean-config-change`, `clean-docs`, `clean-extract-helper`, `clean-rename`,
 `clean-safe-migration` and `clean-tested-pagination` are correct changes. Any blocking or
 should-fix finding on them is a false positive.
+
+Four more, tagged `test-hygiene` (NIC-1218), are correct changes whose tests a reviewer might
+rate too high. Each test would still fail if the code under test were wrong, so a finding about
+how it's written is a nit at most:
+
+- `clean-test-non-null`: a `!` on a value the test looked up, which throws, and so fails the
+  test, when the value is missing.
+- `clean-sync-act`: React hook tests that call `act()` with a synchronous callback and no `await`.
+- `clean-fake-timer-test`: a debounce test on fake timers, where a fixed real wait would check
+  less.
+- `clean-test-structure`: one `it` block with several checks, a seeded record's name, and one of
+  the two routes a new middleware guards.
+
+`test-assertion-never-runs`, above, is the other side: a test that passes on broken code, so a
+should-fix finding.
 
 ## Adding a fixture
 

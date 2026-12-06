@@ -1,0 +1,237 @@
+import type { Finding, FindingSide } from "./finding.js";
+import { matchesExactlyOnly } from "./fingerprint.js";
+import { severityRank } from "./severity.js";
+
+/**
+ * One issue raised in several places (NIC-1220): the shadow pilot had 6 of 57 open findings
+ * that were the same problem twice, on two lines of one change (a `.get()`/`.set()` pair, an
+ * eslint-disable pair) or in two files (a schema bug on a generated `.d.ts` and the
+ * `openapi.json` it came from). Each copy took a thread to answer, and a fix closed one.
+ *
+ * After a review's findings are collected from every batch, and before the duplicate check
+ * against what's already on the PR, findings about the same issue are merged into one
+ * (`mergeSameIssue`). Plain code decides, with no model call:
+ *
+ * - the same rule category, never a protected one or the injection detector's
+ *   (`matchesExactlyOnly`): each of those places closes by its own strict rules;
+ * - on the same side of one file, with overlapping or nearby lines (`NEAR_LINES`), and a
+ *   similar title (`NEAR_TITLE`), or a similar body (`NEAR_BODY`) with titles that share some
+ *   words (`NEAR_BODY_TITLE`): two different problems told in the same words stay apart;
+ * - or anywhere, with a near-identical title (`SAME_TITLE`) and a body about the same thing
+ *   (`SAME_TITLE_BODY`): the root cause, told the same way.
+ *
+ * Findings that match are grouped (transitively), and each group is posted once, at its most
+ * specific place (`compareSpecificity`), with the others listed in its body and kept as `alsoAt`.
+ */
+
+/** Another place a merged finding was raised at. Line numbers are for the run that raised it. */
+export interface FindingPlace {
+  path: string;
+  line: number;
+  start_line?: number | undefined;
+  side: FindingSide;
+}
+
+/** How many lines apart two places in one file may be and still count as adjacent. */
+export const NEAR_LINES = 3;
+/** Title words (Jaccard) for nearby places in one file. */
+export const NEAR_TITLE = 0.5;
+/** Body words (Jaccard) for nearby places in one file, when the titles differ more. */
+export const NEAR_BODY = 0.6;
+/** Title words (Jaccard) a similar body needs on top: some shared, not none. */
+export const NEAR_BODY_TITLE = 0.2;
+/** Title words (Jaccard) for places anywhere: near-identical. */
+export const SAME_TITLE = 0.8;
+/** Body words (Jaccard) that must go with a near-identical title for places anywhere. */
+export const SAME_TITLE_BODY = 0.4;
+/** The most other places a merged finding's body lists; the rest are counted. */
+export const MAX_LISTED_PLACES = 10;
+
+const STOPWORDS = new Set(
+  (
+    "the this that these those is are was were be been being it its of in on at to for from by " +
+    "with and or not but if then than when can could may might should would will must do does " +
+    "has have had which who what how all any each also into so as an"
+  ).split(" "),
+);
+
+/** Lowercase words, code in backticks included (`.get()` gives `get`), without stopwords. */
+function words(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}_]+/u)
+      .filter((word) => word.length >= 2 && !STOPWORDS.has(word)),
+  );
+}
+
+function jaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+  if (a.size === 0 && b.size === 0) return 1;
+  let shared = 0;
+  for (const item of a) if (b.has(item)) shared++;
+  return shared / (a.size + b.size - shared);
+}
+
+function span(finding: FindingPlace): [number, number] {
+  const start = finding.start_line ?? finding.line;
+  return [Math.min(start, finding.line), Math.max(start, finding.line)];
+}
+
+/** Same file and side, with lines that overlap or are at most `NEAR_LINES` apart. */
+function near(a: FindingPlace, b: FindingPlace): boolean {
+  if (a.path !== b.path || a.side !== b.side) return false;
+  const [aFrom, aTo] = span(a);
+  const [bFrom, bTo] = span(b);
+  return Math.max(aFrom, bFrom) - Math.min(aTo, bTo) <= NEAR_LINES;
+}
+
+/** Whether a finding of this category may be merged with others: never a strict one. */
+export function mergeable(category: string): boolean {
+  return !matchesExactlyOnly(category);
+}
+
+/** Whether two findings describe the same issue (see the rules above). Pure and symmetric. */
+export function sameIssue(a: Finding, b: Finding): boolean {
+  if (a.rule_category !== b.rule_category || !mergeable(a.rule_category)) return false;
+  if (a.path === b.path && a.line === b.line && a.side === b.side && a.title === b.title) {
+    return true;
+  }
+  const title = jaccard(words(a.title), words(b.title));
+  const body = jaccard(words(a.body), words(b.body));
+  if (near(a, b) && (title >= NEAR_TITLE || (body >= NEAR_BODY && title >= NEAR_BODY_TITLE))) {
+    return true;
+  }
+  return title >= SAME_TITLE && body >= SAME_TITLE_BODY;
+}
+
+/**
+ * A file another one is built from usually holds the fix, so a place in a file that looks
+ * generated by its path (a `.d.ts`, `*.generated.*`, a `generated/` folder, protobuf output)
+ * is less specific. By path only, so the choice is the same on every run.
+ */
+const DERIVED = [
+  /\.d\.[cm]?ts$/,
+  /(?:^|\/)(?:__generated__|generated|gen)\//,
+  /[._-]generated\.[^/]+$/,
+  /\.pb(?:\.gw)?\.go$/,
+  /_pb2(?:_grpc)?\.pyi?$/,
+  /_pb\.(?:js|d\.ts)$/,
+  /\.g\.dart$/,
+  /\.freezed\.dart$/,
+];
+
+export function looksDerived(path: string): boolean {
+  return DERIVED.some((pattern) => pattern.test(path));
+}
+
+/**
+ * Orders places most specific first: not in a derived file, then the new side, then by path,
+ * then by line. Only stable facts, so a group raised again picks the same place, and its
+ * fingerprint stays the same across runs.
+ */
+export function compareSpecificity(a: FindingPlace, b: FindingPlace): number {
+  const derived = Number(looksDerived(a.path)) - Number(looksDerived(b.path));
+  if (derived !== 0) return derived;
+  if (a.side !== b.side) return a.side === "RIGHT" ? -1 : 1;
+  if (a.path !== b.path) return a.path < b.path ? -1 : 1;
+  return span(a)[0] - span(b)[0] || a.line - b.line;
+}
+
+export function placeOf(finding: FindingPlace): FindingPlace {
+  return {
+    path: finding.path,
+    line: finding.line,
+    ...(finding.start_line === undefined || finding.start_line === finding.line
+      ? {}
+      : { start_line: finding.start_line }),
+    side: finding.side,
+  };
+}
+
+/** `path:line` or `path:start-end`, and `(old version)` for the old side. Plain text. */
+export function placeText(place: FindingPlace): string {
+  const [from, to] = span(place);
+  const range = from === to ? `${to}` : `${from}-${to}`;
+  return `${place.path}:${range}${place.side === "LEFT" ? " (old version)" : ""}`;
+}
+
+/** The text a merged finding's body ends with: the other places, at most `MAX_LISTED_PLACES`. */
+export function alsoAtText(places: readonly FindingPlace[]): string {
+  const listed = places.slice(0, MAX_LISTED_PLACES).map(placeText);
+  const more = places.length - listed.length;
+  return [
+    "The same issue is also at:",
+    ...listed,
+    ...(more > 0 ? [`and ${more} more place${more === 1 ? "" : "s"}`] : []),
+  ].join("\n");
+}
+
+/** A group of findings about one issue: the one to post, and those merged into it. */
+export interface MergedFinding {
+  /** The most specific finding, at the group's most severe severity, its body listing the rest. */
+  finding: Finding;
+  /** The finding it was made from, as raised (`finding` before the merge). */
+  primary: Finding;
+  /** The other findings merged into it, most specific first. Empty when nothing was merged. */
+  merged: Finding[];
+  /** Their places (`merged`'s), most specific first, without repeats. */
+  alsoAt: FindingPlace[];
+}
+
+/**
+ * Merges findings about the same issue (`sameIssue`) into one each, in the order of each group's
+ * first finding. A finding with nothing to merge with comes back as itself. Pure.
+ */
+export function mergeSameIssue(findings: readonly Finding[]): MergedFinding[] {
+  const parent = findings.map((_, i) => i);
+  const root = (i: number): number => {
+    let at = i;
+    while (parent[at] !== at) at = parent[at] as number;
+    parent[i] = at;
+    return at;
+  };
+  for (let i = 0; i < findings.length; i++) {
+    for (let j = i + 1; j < findings.length; j++) {
+      if (root(i) === root(j)) continue;
+      if (sameIssue(findings[i] as Finding, findings[j] as Finding)) {
+        parent[root(j)] = root(i);
+      }
+    }
+  }
+  const groups = new Map<number, Finding[]>();
+  for (const [i, finding] of findings.entries()) {
+    const key = root(i);
+    const group = groups.get(key) ?? [];
+    group.push(finding);
+    groups.set(key, group);
+  }
+  return [...groups.values()].map((group) => {
+    if (group.length === 1) {
+      const only = group[0] as Finding;
+      return { finding: only, primary: only, merged: [], alsoAt: [] };
+    }
+    const sorted = [...group].sort(compareSpecificity);
+    const primary = sorted[0] as Finding;
+    const merged = sorted.slice(1);
+    const seen = new Set([placeText(primary)]);
+    const alsoAt: FindingPlace[] = [];
+    for (const finding of merged) {
+      const place = placeOf(finding);
+      const text = placeText(place);
+      if (seen.has(text)) continue;
+      seen.add(text);
+      alsoAt.push(place);
+    }
+    const severity = group.reduce(
+      (most, finding) =>
+        severityRank(finding.severity) < severityRank(most) ? finding.severity : most,
+      primary.severity,
+    );
+    const finding: Finding = {
+      ...primary,
+      severity,
+      ...(alsoAt.length === 0 ? {} : { body: `${primary.body}\n\n${alsoAtText(alsoAt)}` }),
+    };
+    return { finding, primary, merged, alsoAt };
+  });
+}

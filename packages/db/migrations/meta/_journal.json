@@ -162,6 +162,132 @@
       "when": 1795367401441,
       "tag": "0023_command-handle-hint",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1795470691254,
+      "tag": "0024_retire-shadow-findings",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795471892116,
+      "tag": "0025_finding-answers",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1795471903916,
+      "tag": "0026_finding-answer-functions",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1795552690843,
+      "tag": "0027_run-decisions",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1795965708623,
+      "tag": "0028_decline-blocking-by",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1795970513416,
+      "tag": "0029_claim-checked-head",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1795970514731,
+      "tag": "0030_claim-fix-old-side",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1795977031669,
+      "tag": "0031_carried-request",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1795982117100,
+      "tag": "0032_finding-blocker",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796073289098,
+      "tag": "0033_turned-away-runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796074994617,
+      "tag": "0034_finding-also-at",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796140341999,
+      "tag": "0035_person-credentials",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796153830767,
+      "tag": "0036_dashboard-session-user-id",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796417651810,
+      "tag": "0037_turned-away-job",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796418925477,
+      "tag": "0038_out-of-review",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796432195456,
+      "tag": "0039_turned-away-actor",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796496219328,
+      "tag": "0040_claim-pending-replies",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796564907208,
+      "tag": "0041_replies-taken",
+      "breakpoints": true
     }
   ]
 }

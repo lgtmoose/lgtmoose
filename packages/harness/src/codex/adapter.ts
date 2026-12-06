@@ -11,6 +11,7 @@ import {
   type HarnessRunOptions,
   type HarnessUsage,
   type ModelTier,
+  withinSetupLimit,
 } from "../harness.js";
 import { exitText, saveAttemptTranscript, success } from "../attempt.js";
 import { parseAnswer, repairPrompt, schemaJson, schemaPromptSuffix, truncate } from "../answer.js";
@@ -174,7 +175,6 @@ export class CodexHarness implements Harness {
     const source = this.options.env ?? process.env;
     const auth = codexAuth(source);
     const runId = options.runId ?? randomUUID();
-    const deadline = Date.now() + options.timeoutMs;
     const tier = options.tier ?? "standard";
     const model = options.model.trim() || this.options.models?.[tier];
     const home = await mkdtemp(join(this.options.tmpRoot ?? tmpdir(), "lgtmoose-codex-"));
@@ -184,21 +184,35 @@ export class CodexHarness implements Harness {
     const secrets = [...auth.secrets];
     let currentAuth = auth.authJson;
     const execute = async (): Promise<HarnessResult<T>> => {
-      await mkdir(codexHome, { recursive: true });
-      await mkdir(join(home, "tmp"));
-      if (auth.authJson !== undefined) {
-        await writeFile(authPath, auth.authJson, { mode: 0o600 });
-        await chmod(authPath, 0o600);
-      }
+      const schema = schemaFor(options.schema);
+      const schemaPath = join(home, "schema.json");
+      await withinSetupLimit(
+        async (signal) => {
+          // Not recursive: `home` exists, and a setup past its limit mustn't make it again
+          // after the run removed it.
+          await mkdir(codexHome);
+          await mkdir(join(home, "tmp"));
+          if (auth.authJson !== undefined) {
+            // Nor write the credential once the run may have cleaned up.
+            signal.throwIfAborted();
+            await writeFile(authPath, auth.authJson, { mode: 0o600 });
+            await chmod(authPath, 0o600);
+          }
+          if (schema.strict !== undefined) {
+            await writeFile(schemaPath, JSON.stringify(schema.strict));
+          }
+        },
+        () => removeHome(home),
+      );
       const env: Record<string, string> = {
         PATH: source.PATH ?? "/usr/local/bin:/usr/bin:/bin",
         ...networkEnv(source),
         ...auth.env,
         ...hardeningEnv(home, codexHome),
       };
-      const schema = schemaFor(options.schema);
-      const schemaPath = join(home, "schema.json");
-      if (schema.strict !== undefined) await writeFile(schemaPath, JSON.stringify(schema.strict));
+      // From here, so setting up the run's home doesn't count against the time limit; setup has
+      // its own (`withinSetupLimit`).
+      const deadline = Date.now() + options.timeoutMs;
 
       /** Picks up tokens Codex refreshed, so they're redacted and checked for too. */
       const readAuth = async (): Promise<void> => {
@@ -325,7 +339,7 @@ export class CodexHarness implements Harness {
     try {
       await this.handBackAuth(original, current);
     } finally {
-      await rm(home, { recursive: true, force: true });
+      await removeHome(home);
     }
   }
 
@@ -424,4 +438,14 @@ function withHandBackError(error: unknown, handBackError: unknown): HarnessError
     cause: error,
     authHandBackError: handBackError,
   });
+}
+
+/**
+ * Deletes a run's home, `auth.json` included. Never throws, as `removeRunHome` in claude-code: a
+ * cleanup error mustn't replace the run's own failure.
+ */
+async function removeHome(home: string): Promise<void> {
+  await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(
+    () => undefined,
+  );
 }

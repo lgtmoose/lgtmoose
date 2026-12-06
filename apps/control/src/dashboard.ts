@@ -12,6 +12,15 @@ import {
 import { z } from "zod";
 import { authorizeUrl, type DashboardGitHub } from "./dashboard-github.js";
 import {
+  ANSWER_PATH,
+  answerFinding,
+  handleTokenRequest,
+  PR_FINDINGS_LIMIT,
+  PR_RUNS_LIMIT,
+  prParams,
+  sessionAsker,
+} from "./dashboard-findings.js";
+import {
   SESSION_COOKIE,
   SIGN_IN_COOKIE,
   clearCookie,
@@ -28,7 +37,13 @@ import {
   type DashboardRequest,
   type DashboardResponse,
 } from "./dashboard-http.js";
-import type { DashboardSession, DashboardStore } from "./dashboard-store.js";
+import { decisionReply, type DashboardSession, type DashboardStore } from "./dashboard-store.js";
+import {
+  changeOwnToken,
+  listContributors,
+  type ContributorsDeps,
+} from "./dashboard-contributors.js";
+import { listWaiting, type WaitingStore } from "./dashboard-waiting.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
 
@@ -46,6 +61,8 @@ import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
  *   sign-in, within the allowed orgs.
  * - **Writes:** a request that changes anything must come from the dashboard's own origin
  *   (`Origin`, and `Sec-Fetch-Site` when the browser sends it), on top of SameSite.
+ * - **Findings (NIC-1140):** listed by pull request and answered (fixed or declined), with the
+ *   session or, for the CLI, a GitHub token (`dashboard-findings.ts`).
  * - **Learnings:** approving and rejecting go through `approveLearning` and `forgetLearning`, with
  *   the session's login as the actor. Their permission checks read what GitHub said about the
  *   person at sign-in (write access per repository, owner per org), never the App's key, so a
@@ -57,6 +74,12 @@ export interface DashboardDeps {
   learnings: LearningStore;
   /** The feedback report (`FEEDBACK_REPORT_KEY`) as stored, or undefined when there's none yet. */
   feedbackReport(): Promise<unknown>;
+  /**
+   * The text stored at a head's verification plan key (`headKeys().verifyPlan`, NIC-1284), or
+   * undefined when there's none. It may read those keys and nothing else. Left out, `lgtmoose
+   * plan` is refused.
+   */
+  verifyPlan?(key: string): Promise<string | undefined>;
   github: DashboardGitHub;
   /** The App's OAuth client; undefined until setup or deploy has stored it. */
   oauthClient(): Promise<{ clientId: string; clientSecret: string } | undefined>;
@@ -78,7 +101,22 @@ export interface DashboardDeps {
     store: BootstrapStore;
     /** Merged PRs a request reads unless it says otherwise. */
     maxPrs: number;
+    /**
+     * Why none can start here (`bootstrapRefusal`: only personal providers, so nothing to run its
+     * batches on). The page says so, and a request is refused with it.
+     */
+    refusal?: string;
   };
+  /**
+   * The Contributors page and people's own Claude tokens (NIC-1231). Left out, the page lists no
+   * one and the token form isn't offered.
+   */
+  contributors?: ContributorsDeps;
+  /**
+   * PRs turned away for their author's credentials (the access gate), for owners' "Waiting on
+   * credentials" list. Left out, the list is empty.
+   */
+  waiting?: WaitingStore;
   now(): Date;
   log(message: string, fields?: Record<string, unknown>): void;
 }
@@ -214,7 +252,8 @@ async function callback(
     });
     if (exchanged === undefined) return signedOut("expired", clear);
     const { token } = exchanged;
-    const user = await deps.github.login(token);
+    // The numeric ID too (NIC-1231): the person's own Claude token is stored under it.
+    const { login: user, id: userId } = await deps.github.identity(token);
     const orgs: string[] = [];
     const ownerOrgs: string[] = [];
     for (const org of deps.allowedOrgs) {
@@ -236,6 +275,7 @@ async function callback(
     const session = randomToken();
     await deps.store.createSession(sha256Hex(session), {
       login: user,
+      userId,
       orgs,
       repos,
       writeRepos,
@@ -401,6 +441,12 @@ async function changeLearning(
   });
 }
 
+/**
+ * `POST /api/me/credentials/<provider id>[/remove]`: the person's own credential for one personal
+ * provider (NIC-1230). A store is only for one of the deployment's personal providers; a removal
+ * also for one the config no longer has, when the person has something stored under it.
+ */
+const CREDENTIAL_ACTION = /^\/api\/me\/credentials\/([a-z0-9][a-z0-9-]{0,62})(\/remove)?$/;
 const BOOTSTRAP_ACTION = /^\/api\/bootstraps\/([0-9a-f-]{36})\/(approve|reject)$/;
 /** Bootstraps listed, newest first, and their items read for pending learnings. */
 const BOOTSTRAPS_LIMIT = 20;
@@ -458,6 +504,7 @@ async function listBootstraps(
     items: pending,
     writeRepos: session.writeRepos,
     defaults: { maxPrs: bootstraps.maxPrs },
+    ...(bootstraps.refusal === undefined ? {} : { refusal: bootstraps.refusal }),
   });
 }
 
@@ -477,6 +524,7 @@ async function requestBootstrap(
   if (!session.writeRepos.includes(repo)) {
     return json(403, { error: `needs write access on ${repo}` });
   }
+  if (bootstraps.refusal !== undefined) return json(409, { error: bootstraps.refusal });
   const prs = query.prs === undefined ? bootstraps.maxPrs : Number(query.prs);
   if (!Number.isSafeInteger(prs) || prs < 1 || prs > BOOTSTRAP_DEFAULTS.maxPrsLimit) {
     return json(400, {
@@ -571,6 +619,9 @@ export async function handleDashboardRequest(
   const route = `${request.method} ${request.path}`;
   if (route === "GET /api/auth/login") return login(deps);
   if (route === `GET ${CALLBACK_PATH}`) return callback(deps, request);
+  // The CLI's GitHub token (NIC-1140): only the findings list and answers, never the session.
+  const viaToken = await handleTokenRequest(deps, request);
+  if (viaToken !== undefined) return viaToken;
   if (request.method !== "GET" && !fromDashboard(request, await deps.origin())) {
     return json(403, { error: "cross-origin" });
   }
@@ -589,15 +640,44 @@ export async function handleDashboardRequest(
   if (action?.[1] !== undefined && (action[2] === "approve" || action[2] === "reject")) {
     return changeLearning(deps, session, action[1], action[2]);
   }
+  const answer = request.method === "POST" ? ANSWER_PATH.exec(request.path) : null;
+  if (answer?.[1] !== undefined) {
+    // What GitHub said about the person at sign-in, as for learnings: the session keeps no
+    // GitHub token to ask again, so access taken away counts until the session ends (8 hours at
+    // most). The CLI's token path asks GitHub each time (`tokenAsker`). Documented in
+    // docs/dashboard.md and SECURITY.md row 20.
+    return answerFinding(deps, sessionAsker(session), answer[1], request.body);
+  }
   const bulk = request.method === "POST" ? BOOTSTRAP_ACTION.exec(request.path) : null;
   if (bulk?.[1] !== undefined && (bulk[2] === "approve" || bulk[2] === "reject")) {
     return changeBootstrap(deps, session, bulk[1], bulk[2]);
+  }
+  const credential = request.method === "POST" ? CREDENTIAL_ACTION.exec(request.path) : null;
+  if (credential?.[1] !== undefined) {
+    // Stored under the session's user ID, never one the request names, as below.
+    return changeOwnToken(
+      deps,
+      session,
+      credential[2] === undefined ? "store" : "remove",
+      request.body,
+      { ...request, providerId: credential[1] },
+    );
   }
   switch (route) {
     case "GET /api/bootstraps":
       return listBootstraps(deps, session);
     case "POST /api/bootstraps":
       return requestBootstrap(deps, session, request.query);
+    case "GET /api/contributors":
+      return listContributors(deps, session, request);
+    case "GET /api/contributors/waiting":
+      return listWaiting(deps, session);
+    // The person's own Claude token (NIC-1231): stored under the session's user ID, never one
+    // the request names. A POST from the dashboard's own origin, checked above.
+    case "POST /api/me/claude-token":
+      return changeOwnToken(deps, session, "store", request.body, request);
+    case "POST /api/me/claude-token/remove":
+      return changeOwnToken(deps, session, "remove", request.body, request);
     case "GET /api/me":
       return json(200, {
         login: session.login,
@@ -612,12 +692,53 @@ export async function handleDashboardRequest(
     case "GET /api/findings": {
       const repos = scope(session, request.query.repo);
       if (repos === undefined) return json(404, { error: "no such repository" });
-      return json(200, { findings: await deps.store.openFindings(repos, FINDINGS_LIMIT) });
+      // One pull request's (NIC-1140): `pr` needs `repo`.
+      let number: number | undefined;
+      if (request.query.pr !== undefined) {
+        number = prParams(request.query)?.number;
+        if (number === undefined) {
+          return json(400, { error: "give repo=owner/name and pr=<number>" });
+        }
+      }
+      // One PR's list is capped as the CLI's is, so Copy for agent gives what the CLI would.
+      const findings = await deps.store.openFindings(
+        repos,
+        number === undefined ? FINDINGS_LIMIT : PR_FINDINGS_LIMIT,
+        number,
+      );
+      // One PR's comes with its latest decision (NIC-1145), as the CLI's does.
+      const decision =
+        number === undefined || repos[0] === undefined
+          ? undefined
+          : decisionReply(await deps.store.latestDecision(repos[0], number));
+      // Whether the page shows Fixed and Decline (NIC-1142): LGTMoose's own, in a repository the
+      // person could write to at sign-in. Only a hint for the buttons; the answer route checks.
+      return json(200, {
+        findings: findings.map((finding) => ({
+          ...finding,
+          canAnswer: finding.source === "self" && session.writeRepos.includes(finding.repo),
+        })),
+        ...decision,
+      });
     }
     case "GET /api/runs": {
       const repos = scope(session, request.query.repo);
       if (repos === undefined) return json(404, { error: "no such repository" });
-      return json(200, { runs: await deps.store.recentRuns(repos, RUNS_LIMIT) });
+      // One pull request's (NIC-1145): `pr` needs `repo`, as for findings.
+      let number: number | undefined;
+      if (request.query.pr !== undefined) {
+        number = prParams(request.query)?.number;
+        if (number === undefined) {
+          return json(400, { error: "give repo=owner/name and pr=<number>" });
+        }
+      }
+      return json(200, {
+        runs: await deps.store.recentRuns(
+          repos,
+          number === undefined ? RUNS_LIMIT : PR_RUNS_LIMIT,
+          number,
+        ),
+      });
     }
     case "GET /api/learnings":
       return listLearnings(deps, session, request.query.status);

@@ -1,0 +1,16 @@
+{
+  "title": "Autosave drafts while typing",
+  "body": "Adds createAutosave(), which saves a draft once edits stop for a delay. The tests use fake timers, so they check the exact moment of the save without waiting.",
+  "kind": "clean",
+  "tags": ["test-hygiene"],
+  "mustNotFlag": [
+    {
+      "path": "src/autosave.test.ts",
+      "note": "fake timers pin the save to the exact millisecond; a real fixed wait instead would check less and be slower (NIC-1218)"
+    },
+    {
+      "path": "src/autosave.ts",
+      "note": "each edit replaces the pending save, and cancel clears it"
+    }
+  ]
+}

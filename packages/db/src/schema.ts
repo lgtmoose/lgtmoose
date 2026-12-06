@@ -45,6 +45,9 @@ export const findingStatus = pgEnum("finding_status", [
   "disputed",
   "resolved_by_human",
   "outdated",
+  // Raised in shadow mode and never answered: retired by the first live run (NIC-1141), since it
+  // has no thread anyone could see, reply to or resolve. Neither fixed nor declined.
+  "shadow",
 ]);
 export const findingEventType = pgEnum("finding_event_type", [
   "raised",
@@ -58,6 +61,11 @@ export const findingEventType = pgEnum("finding_event_type", [
   "escalated",
   // A person unresolved the finding's review thread after resolving it: open again.
   "unresolved",
+  // A person said it's fixed, from the CLI or the dashboard (NIC-1140): rechecked first, and
+  // closed only on the recheck's word.
+  "fix_claimed",
+  // Raised in shadow mode, unanswered, and retired by the first live run (NIC-1141).
+  "shadow_retired",
 ]);
 export const runKind = pgEnum("run_kind", ["first", "incremental", "comments", "full"]);
 export const runStatus = pgEnum("run_status", [
@@ -69,6 +77,10 @@ export const runStatus = pgEnum("run_status", [
   // Posted nothing: another run's review already covered its head. Its head counts as
   // reviewed, but it never counts as a newer run that posted.
   "covered",
+  // Never reviewed because its gate said no (NIC-1221): its trigger, the wait for CI or a spend
+  // cap turned it away in the prepare step. `turned_away` on the run says which. Counted like a
+  // superseded run everywhere: it reviewed nothing and posted nothing.
+  "turned_away",
 ]);
 export const reviewDepth = pgEnum("review_depth", ["full", "move", "mechanical", "skipped"]);
 export const learningKind = pgEnum("learning_kind", [
@@ -104,6 +116,11 @@ export const pullRequests = pgTable(
     repo: text("repo").notNull(),
     number: integer("number").notNull(),
     author: text("author").notNull(),
+    /**
+     * The author's numeric GitHub user ID (`pull_request.user.id`, NIC-1230), which a rename
+     * doesn't change: personal tokens are keyed by it. Null for PRs recorded before it was kept.
+     */
+    authorId: bigint("author_id", { mode: "number" }),
     headSha: text("head_sha").notNull(),
     baseSha: text("base_sha").notNull(),
     lastReviewedSha: text("last_reviewed_sha"),
@@ -118,6 +135,18 @@ export const pullRequests = pgTable(
     /** That review's GitHub ID, to tell whether an approval was dismissed since. */
     lastReviewId: bigint("last_review_id", { mode: "number" }),
     paused: boolean("paused").notNull().default(false),
+    /**
+     * Whether the review and label recorded above came from a run in shadow mode (NIC-1141):
+     * then they were never on GitHub, and a live run doesn't go by them. Null: not known, so
+     * not trusted either.
+     */
+    reviewShadow: boolean("review_shadow"),
+    /**
+     * Whether the reconciler last saw the open PR as one LGTMoose doesn't review: a draft, or
+     * labelled `skip-lgtmoose` (`outOfReview`). The dashboard's Waiting on credentials list leaves
+     * such PRs out, as the reconciler does. False until a sweep sees it so.
+     */
+    outOfReview: boolean("out_of_review").notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -146,6 +175,18 @@ export const reviewRuns = pgTable(
      */
     eventAt: timestamp("event_at", { withTimezone: true }),
     /**
+     * Whether the run reviews the code (NIC-1204), set as its prepare step plans it: false for one
+     * that only judges replies or answers explains because its trigger kept it from the code.
+     * Null until planned.
+     */
+    reviewsCode: boolean("reviews_code"),
+    /**
+     * When the run's prepare step took the PR's pending replies and explains (NIC-1288), set just
+     * before it takes them. From then on it takes no more, so a reply that arrives after is
+     * answered by a run beside it. Null until then, and for runs that take none.
+     */
+    repliesTakenAt: timestamp("replies_taken_at", { withTimezone: true }),
+    /**
      * Whether the run wrote PR-level state (summary, label, the PR's record): set when it
      * succeeds, and when a covered run writes the PR's outputs. Older runs defer to such a run.
      */
@@ -164,6 +205,71 @@ export const reviewRuns = pgTable(
      * `@lgtmoose review` or the next push reviews it.
      */
     spendCap: text("spend_cap"),
+    /**
+     * Why a `turned_away` run never reviewed (NIC-1221): `trigger` (it waits for a trigger),
+     * `not_a_trigger` (its event doesn't start reviews), `checks` (it waits for CI),
+     * `spend_cap`, `credentials_required` (its author stored no personal credential: the access
+     * gate), `bot_or_fork` (the access gate skips those) or `conversation_credentials` (a run for
+     * replies or `explain` the access gate turned away, which leaves its PR as it was) or
+     * `credentials_reviewed_head` (a review command on a reviewed head the gate turned away, which
+     * leaves it as it was too) or `nothing_to_recheck` (a claims-only recheck with no fix claim it
+     * could check, NIC-1206, which leaves it as it was too). Plain text, so a new reason needs no
+     * migration. Null for every other run, and for runs from before it was kept, which were
+     * recorded as superseded.
+     */
+    turnedAway: text("turned_away"),
+    /**
+     * For a run the access gate turned away for its author's credentials (`credentials_required`):
+     * what its job was, so the review the reconciler queues once they store one is the same: the
+     * job's kind (`pr_updated`, `pr_labeled`, ...) and what a person asked for (`review`,
+     * `full_review`, ...). Null for every other run, and for runs from before they were kept.
+     */
+    turnedAwayKind: text("turned_away_kind"),
+    turnedAwayRequested: text("turned_away_requested"),
+    /**
+     * Who the turned-away run's job came from (its `actor`: who commented a review command, say),
+     * so a requested review queued again is still theirs, and lifts the PR's caps only when they
+     * may. Null for every other run, and for runs from before it was kept.
+     */
+    turnedAwayActor: text("turned_away_actor"),
+    /**
+     * When the reconciler queued a run for this turned-away run, once its author stored a
+     * credential: one per turned-away run, so a job that was dropped (on a paused PR, say) isn't
+     * queued again every reconcile.
+     */
+    credentialsRequeuedAt: timestamp("credentials_requeued_at", { withTimezone: true }),
+    /**
+     * Whether the run's post was in shadow mode, so wrote nothing to GitHub (NIC-1141). The post
+     * step sets it, holding its claims, before it writes its review and saves findings. Shadow by
+     * default: runs from before it was kept, and runs of older control code still finishing during
+     * a deploy, were all in shadow mode (an install that went live sets its live ones, see
+     * docs/upgrading.md).
+     */
+    shadow: boolean("shadow").notNull().default(true),
+    /**
+     * The run reviewed everything it set out to (NIC-1141): no failed or spend-capped batch and
+     * no file left unreviewed. Set when it succeeds; null for runs from before it was kept. Only
+     * a complete full review counts as the full review that clears findings retired from shadow
+     * mode.
+     */
+    complete: boolean("complete"),
+    /**
+     * What the run decided (NIC-1145): `approve`, `request_changes` or `comment`, and the open
+     * findings it counted, by severity. `skipped` when its head moved before it decided, which
+     * is never shown as a decision: it tells a run of this version from an older one. Set by every run that succeeds, a quiet one included (it
+     * posts no new review, but still decides); unlike `review_event`, which is only the review a
+     * run posted or recorded. Null for a covered, superseded, turned away or failed run, and for runs from
+     * before it was kept that recorded no review.
+     */
+    decision: text("decision"),
+    decisionBlocking: integer("decision_blocking"),
+    decisionShouldFix: integer("decision_should_fix"),
+    decisionNits: integer("decision_nits"),
+    /**
+     * What kept the decision from approving, apart from findings: `incomplete`,
+     * `prompt_injection` or `approve_disabled`. Empty when nothing did; null when not kept.
+     */
+    decisionHolds: text("decision_holds").array(),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     createdAt: createdAt(),
@@ -228,6 +334,37 @@ export const findings = pgTable(
      * fixed, and recorded as not followed when it's declined against one of them.
      */
     learningIds: text("learning_ids").array(),
+    /**
+     * When a person last said it's fixed, from the CLI or the dashboard (NIC-1140), and who. The
+     * next run's recheck takes it first and clears this once it has looked; only the recheck
+     * closes it.
+     */
+    fixClaimedAt: timestamp("fix_claimed_at", { withTimezone: true }),
+    fixClaimedBy: text("fix_claimed_by"),
+    /**
+     * The head a recheck last checked the fix claim at without settling it (NIC-1201): the claim
+     * isn't checked again at that head. A new claim clears it.
+     */
+    fixClaimCheckedSha: text("fix_claim_checked_sha"),
+    /**
+     * Why it can't close yet (NIC-1202): one of `BLOCKER_REASONS` in @lgtmoose/core, with its
+     * detail, as the run that last considered it recorded, at that run's head and when. Shown in
+     * the summary, `lgtmoose findings` and the dashboard. Null until a run has.
+     */
+    blocker: text("blocker"),
+    blockerDetail: text("blocker_detail"),
+    blockerSha: text("blocker_sha"),
+    blockerAt: timestamp("blocker_at", { withTimezone: true }),
+    /**
+     * The other places of the same issue (NIC-1220), when the run that raised it merged findings
+     * about one issue into this one: `[{ path, line, start_line?, side }]`, line numbers at
+     * `raised_at_sha`. Its body lists them too. A re-raise at any of them matches this finding,
+     * and its recheck considers them all. Null: one place.
+     */
+    alsoAt:
+      jsonb("also_at").$type<
+        { path: string; line: number; start_line?: number | undefined; side: "LEFT" | "RIGHT" }[]
+      >(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -251,6 +388,11 @@ export const findingEvents = pgTable(
     /** For a person's event: their GitHub login, when it's known (who resolved a thread, say). */
     actorLogin: text("actor_login"),
     /**
+     * A person's event (it has a login), worked out by the database (NIC-1141): what the
+     * dashboard reads to tell an answered finding, without reading who answered it.
+     */
+    human: boolean("human").generatedAlwaysAs(sql`actor_login is not null`),
+    /**
      * For a `resolved` event: false when the resolution didn't count, and the finding stayed
      * open (a blocking or protected finding resolved by the PR's author, or by someone whose
      * write access isn't checked yet). Null otherwise.
@@ -258,9 +400,30 @@ export const findingEvents = pgTable(
     counted: boolean("counted"),
     sha: text("sha"),
     githubCommentId: bigint("github_comment_id", { mode: "number" }),
+    /**
+     * For a `declined` event given from the CLI or the dashboard (NIC-1140), with no GitHub reply
+     * behind it: the person's reason. Untrusted text, as a reply's body is.
+     */
+    reason: text("reason"),
+    /**
+     * True while outcome learning hasn't read this answer yet (NIC-1140): the reconciler learns
+     * from it and clears it. Null for events that never wait.
+     */
+    learnPending: boolean("learn_pending"),
+    /**
+     * How often outcome learning failed on this answer. The reconciler reads the least tried
+     * first, and gives up (clearing `learn_pending`) after a few, so one repository whose
+     * learning keeps failing never holds up the rest.
+     */
+    learnAttempts: integer("learn_attempts").notNull().default(0),
     createdAt: createdAt(),
   },
-  (t) => [index("finding_events_finding_idx").on(t.findingId, t.createdAt)],
+  (t) => [
+    index("finding_events_finding_idx").on(t.findingId, t.createdAt),
+    index("finding_events_learn_pending_idx")
+      .on(t.createdAt)
+      .where(sql`${t.learnPending}`),
+  ],
 );
 
 export const pendingReplyStatus = pgEnum("pending_reply_status", [
@@ -306,6 +469,11 @@ export const pendingReplies = pgTable(
     status: pendingReplyStatus("status").notNull().default("pending"),
     /** Runs that tried to judge it and got no judgement. */
     attempts: integer("attempts").notNull().default(0),
+    /**
+     * The run that took it to answer (NIC-1210). Another run takes it only once that run has
+     * ended. Null until a run takes it.
+     */
+    claimedBy: uuid("claimed_by").references(() => reviewRuns.id, { onDelete: "set null" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -404,15 +572,26 @@ export const providerUsage = pgTable(
     limitHit: boolean("limit_hit").notNull().default(false),
     fellBackTo: text("fell_back_to"),
     details: jsonb("details"),
+    /**
+     * The PR author whose own Claude token the attempt ran on, by GitHub user ID (NIC-1230).
+     * Null when a provider's credential was used. `provider_id` is then the provider's id, and
+     * `person` for a person's token (`PERSON_USAGE_PROVIDER`). A person's token that fell
+     * back has `limit_hit` and `fell_back_to` set, with the reason in `details.personFallback`.
+     */
+    personId: bigint("person_id", { mode: "number" }),
     createdAt: createdAt(),
   },
-  (t) => [index("provider_usage_provider_idx").on(t.providerId, t.createdAt)],
+  (t) => [
+    index("provider_usage_provider_idx").on(t.providerId, t.createdAt),
+    index("provider_usage_person_idx").on(t.personId, t.createdAt),
+  ],
 );
 
 /**
  * Providers sitting out after a rate limit, a used-up plan or a rejected credential, until
  * `until`. One row per provider, shared by every run, so a limit one batch hits is skipped by
- * the next batch and the next run without another call.
+ * the next batch and the next run without another call. A PR author's own token sits out under
+ * `person:<github user id>` (`personCooldownKey`, NIC-1230).
  */
 export const providerCooldowns = pgTable("provider_cooldowns", {
   providerId: text("provider_id").primaryKey(),
@@ -448,6 +627,18 @@ export const pullRequestDispatches = pgTable(
     number: integer("number").notNull(),
     /** The newest event time (the PR's `updated_at`) the dispatcher has acted on. */
     lastEventAt: timestamp("last_event_at", { withTimezone: true }).notNull(),
+    /**
+     * The PR's head as of that event, when the event had one (NIC-1204): a command that reaches
+     * the dispatcher after it runs on this head.
+     */
+    lastEventHead: text("last_event_head"),
+    /**
+     * The delivery IDs of the newest commands the dispatcher handled for the PR (NIC-1204), at
+     * most 50: a redelivered command that reaches it after a newer event stays stale. The 50 are
+     * the dedupe horizon: queue redeliveries and redrives come within the queue's retention, far
+     * fewer commands than that on one PR.
+     */
+    commandDeliveries: text("command_deliveries").array(),
     /** Set while the newest event closed the PR. */
     closedAt: timestamp("closed_at", { withTimezone: true }),
     /**
@@ -484,6 +675,12 @@ export const pullRequestDispatches = pgTable(
      */
     checksWaitState: text("checks_wait_state"),
     /**
+     * The review someone asked for that waits for CI (NIC-1204), if the waiting run was one: a
+     * command's kind and asker, or a label's name and who added it. A push that supersedes the
+     * wait carries it to its own run.
+     */
+    checksWaitRequest: jsonb("checks_wait_request"),
+    /**
      * When the PR's one-time hint that commands here use the App's real handle, not `@lgtmoose`
      * (NIC-1119), was claimed, by which comment or review, and whether it was then posted. An
      * unposted claim can be claimed again by the same claimant's retry once it's over two
@@ -513,6 +710,17 @@ export const dispatchedExecutions = pgTable(
     headSha: text("head_sha").notNull(),
     /** The event time of the job that started it. */
     eventAt: timestamp("event_at", { withTimezone: true }).notNull(),
+    /**
+     * The review someone asked for that its job is (NIC-1204), its own or one it carries: a
+     * command's kind and asker, or a label's name and who added it. A push that stops it while
+     * it runs carries it to its own run.
+     */
+    request: jsonb("request"),
+    /**
+     * What jobs that were duplicates of it while it ran asked for (NIC-1204), merged: its run
+     * doesn't do them, but a push that stops it carries them on.
+     */
+    mergedRequest: jsonb("merged_request"),
     /** When the dispatcher stopped it, or found it had already ended. */
     stoppedAt: timestamp("stopped_at", { withTimezone: true }),
     createdAt: createdAt(),
@@ -635,6 +843,12 @@ export const dashboardSessions = pgTable(
     /** Hex SHA-256 of the cookie's token. */
     tokenHash: text("token_hash").primaryKey(),
     login: text("login").notNull(),
+    /**
+     * The person's numeric GitHub user ID, read at sign-in (NIC-1231): their own Claude token is
+     * stored under it, and only under it. Null for a session from before it was kept, which
+     * can't change a token until its person signs in again.
+     */
+    userId: bigint("user_id", { mode: "number" }),
     /** The allowed orgs (or user accounts) the person belongs to, lowercased. */
     orgs: jsonb("orgs").$type<string[]>().notNull(),
     /** Lowercased owner/name of every repository the person can see through the App. */

@@ -210,6 +210,27 @@ describe("DataStack", () => {
         LifecycleConfiguration: {
           Rules: [
             Match.objectLike({ ExpirationInDays: ARTIFACT_RETENTION_DAYS, Status: "Enabled" }),
+            // PR authors' sealed tokens (NIC-1230) that nobody deleted go after a day.
+            Match.objectLike({
+              Id: "CredentialHandoffs",
+              Prefix: "credentials/handoffs/",
+              ExpirationInDays: 1,
+              Status: "Enabled",
+            }),
+            // Their refreshed sign-ins are kept as long as a run's objects, for the next lease.
+            Match.objectLike({
+              Id: "CredentialRefreshes",
+              Prefix: "credentials/refresh/",
+              ExpirationInDays: ARTIFACT_RETENTION_DAYS,
+              Status: "Enabled",
+            }),
+            // A run's waited-out markers on people's credentials go after two days.
+            Match.objectLike({
+              Id: "PersonWaitMarkers",
+              Prefix: "credentials/person-leases/waited/",
+              ExpirationInDays: 2,
+              Status: "Enabled",
+            }),
           ],
         },
       }),

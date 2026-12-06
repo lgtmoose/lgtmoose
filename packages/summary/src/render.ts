@@ -1,4 +1,12 @@
-import { SEVERITIES, severityRank, type Finding, type Severity } from "@lgtmoose/core";
+import {
+  SEVERITIES,
+  blockerText,
+  severityRank,
+  type Finding,
+  type FindingBlocker,
+  type Severity,
+  type VerifyPlan,
+} from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
 import type { Plan, ReadingDepth, SkipReason, SkippedFile } from "@lgtmoose/planner";
 import { clip, inline, link, paragraphs } from "./markdown.js";
@@ -72,6 +80,11 @@ export interface SummaryInput {
   walkthrough?: string;
   /** Only when a ticket provider is configured. */
   tickets?: TicketCoverage;
+  /**
+   * The verification plan (NIC-1242), on a repository that opted in. Model output: rendered as
+   * escaped text, under a heading that says it's a plan, not a result.
+   */
+  verifyPlan?: VerifyPlan;
   /** Convention files that matched but were left out of the prompt to stay within limits. */
   conventionFilesOmitted?: readonly string[];
   /**
@@ -103,6 +116,22 @@ export interface SummaryInput {
    * out: no pointer.
    */
   commandHandle?: string;
+  /**
+   * How many of the PR's findings were retired from shadow mode since its last full review
+   * (NIC-1141): never posted, so they no longer count. The note asks for a full review.
+   */
+  shadowRetired?: number;
+  /**
+   * Why each of `findings` can't close yet (NIC-1202), by the finding: the list gets a column
+   * saying so, and who can unblock it. One without (another reviewer's) shows a dash. Left out,
+   * or empty: no column.
+   */
+  blockers?: ReadonlyMap<Finding, FindingBlocker>;
+  /**
+   * Failing checks at this commit (NIC-1240): the name, the state, and where the first
+   * annotation points. Names come from the repository, so they're escaped.
+   */
+  ci?: readonly { name: string; state: string; path?: string; line?: number }[];
 }
 
 /** A GitHub App slug: what `commandHandle` must look like to be shown as code. */
@@ -112,6 +141,26 @@ const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/i;
 function renderCommandHandle(slug: string | undefined): string | undefined {
   if (slug === undefined || !SLUG.test(slug)) return undefined;
   return `_Commands: \`@${slug} help\` lists them._`;
+}
+
+/**
+ * The note on findings retired from shadow mode (NIC-1141), naming the command with the App's
+ * real handle, as the footer does; without a handle it names the command alone.
+ */
+function renderShadowRetired(
+  retired: number | undefined,
+  slug: string | undefined,
+): string | undefined {
+  if (retired === undefined || retired <= 0) return undefined;
+  const which =
+    retired === 1
+      ? "1 finding from shadow mode was never posted and no longer counts"
+      : `${retired} findings from shadow mode were never posted and no longer count`;
+  const command =
+    slug !== undefined && SLUG.test(slug)
+      ? `comment \`@${slug} full review\``
+      : "ask for a full review";
+  return `_${which}; ${command} to raise any that still apply._`;
 }
 
 /** The most learning IDs listed in the summary; the rest are counted. */
@@ -202,19 +251,40 @@ const COVERAGE_TEXT: Record<TicketCoverageLevel, string> = {
 /** Missing requirements listed per ticket. */
 const MISSING_PER_TICKET = 5;
 
+/**
+ * The longest the verification plan's section may be. Scenarios past it are counted, not shown;
+ * the schema's own caps keep one scenario well under it.
+ */
+export const VERIFY_PLAN_SECTION_LIMIT = 6_000;
+
 /** How much detail to render; lower levels are tried when the comment is too long. */
 interface Detail {
   walkthrough: boolean;
   fileRows: boolean;
   fileTable: boolean;
   findingRows: number;
+  verifyPlan: boolean;
 }
 
 const DETAIL_LEVELS: readonly Detail[] = [
-  { walkthrough: true, fileRows: true, fileTable: true, findingRows: Number.POSITIVE_INFINITY },
-  { walkthrough: true, fileRows: false, fileTable: true, findingRows: 100 },
-  { walkthrough: false, fileRows: false, fileTable: true, findingRows: 25 },
-  { walkthrough: false, fileRows: false, fileTable: false, findingRows: 0 },
+  {
+    walkthrough: true,
+    fileRows: true,
+    fileTable: true,
+    findingRows: Number.POSITIVE_INFINITY,
+    verifyPlan: true,
+  },
+  // The plan is advice: it goes first, before any file row, finding or the walkthrough.
+  {
+    walkthrough: true,
+    fileRows: true,
+    fileTable: true,
+    findingRows: Number.POSITIVE_INFINITY,
+    verifyPlan: false,
+  },
+  { walkthrough: true, fileRows: false, fileTable: true, findingRows: 100, verifyPlan: false },
+  { walkthrough: false, fileRows: false, fileTable: true, findingRows: 25, verifyPlan: false },
+  { walkthrough: false, fileRows: false, fileTable: false, findingRows: 0, verifyPlan: false },
 ];
 
 function count(n: number, one: string, many = `${one}s`): string {
@@ -369,7 +439,21 @@ function renderStatus(input: SummaryInput): string {
   return lines.join("\n");
 }
 
-function renderFindings(findings: readonly Finding[], rows: number): string | undefined {
+/**
+ * Why a finding can't close yet and who can unblock it (NIC-1202), for its row: our own words
+ * (`blockerText`), not PR text, so code spans stay; only a pipe could break the table.
+ */
+function blockerCell(blocker: FindingBlocker | undefined): string {
+  if (blocker === undefined) return "—";
+  const { why, unblock } = blockerText(blocker);
+  return `${why} ${unblock}`.replaceAll("|", "\\|");
+}
+
+function renderFindings(
+  findings: readonly Finding[],
+  rows: number,
+  blockers: ReadonlyMap<Finding, FindingBlocker> | undefined,
+): string | undefined {
   if (findings.length === 0 || rows === 0) return undefined;
   const sorted = [...findings].sort(
     (a, b) =>
@@ -377,7 +461,14 @@ function renderFindings(findings: readonly Finding[], rows: number): string | un
       byPath(a.path, b.path) ||
       a.line - b.line,
   );
-  const lines = ["### Open findings", "", "| Severity | Where | Finding |", "| --- | --- | --- |"];
+  // A column for why each is still open, only when the run worked that out.
+  const why = blockers !== undefined && blockers.size > 0;
+  const lines = [
+    "### Open findings",
+    "",
+    why ? "| Severity | Where | Finding | Still open because |" : "| Severity | Where | Finding |",
+    why ? "| --- | --- | --- | --- |" : "| --- | --- | --- |",
+  ];
   for (const finding of sorted.slice(0, rows)) {
     const range =
       finding.start_line === undefined || finding.start_line === finding.line
@@ -385,7 +476,7 @@ function renderFindings(findings: readonly Finding[], rows: number): string | un
         : `${finding.start_line}\\-${finding.line}`;
     const where = `${inline(finding.path)}:${range}`;
     lines.push(
-      `| ${SEVERITY_TEXT[finding.severity]} | ${where} | ${inline(clip(finding.title, 200))} |`,
+      `| ${SEVERITY_TEXT[finding.severity]} | ${where} | ${inline(clip(finding.title, 200))} |${why ? ` ${blockerCell(blockers.get(finding))} |` : ""}`,
     );
   }
   if (sorted.length > rows) lines.push("", `…and ${count(sorted.length - rows, "more finding")}.`);
@@ -483,6 +574,43 @@ function renderTickets(tickets: TicketCoverage): string {
   return lines.join("\n");
 }
 
+/**
+ * The verification plan (NIC-1242): each scenario's goal, whether an existing test covers it,
+ * its steps and what to expect. Every piece is model output, so it's escaped as text. The heading
+ * and the note say it's a suggested plan that nothing ran, so it can't read as a result. The
+ * `verify-plan` command and `lgtmoose plan` (NIC-1284) render the head's plan with it too, so all
+ * three show the same text.
+ */
+export function renderVerifyPlan(plan: VerifyPlan): string {
+  const head = [
+    "### How to verify (suggested plan)",
+    "",
+    "_A plan to confirm the change works, suggested from the diff. Nothing here was run, and it doesn't affect the decision._",
+  ].join("\n");
+  const blocks: string[] = [];
+  let length = head.length;
+  for (const [i, scenario] of plan.scenarios.entries()) {
+    const covered =
+      scenario.test === undefined
+        ? "manual"
+        : `covered by an existing test: ${inline(clip(scenario.test, 200))}`;
+    const block = [
+      `${i + 1}. **${inline(clip(scenario.goal, 200))}** (${covered})`,
+      ...scenario.steps.map((step, j) => `   ${j + 1}. ${inline(clip(step, 300))}`),
+      "",
+      `   _Expected:_ ${inline(clip(scenario.expected, 300))}`,
+    ].join("\n");
+    if (length + block.length + 2 > VERIFY_PLAN_SECTION_LIMIT) {
+      const left = plan.scenarios.length - i;
+      blocks.push(`…and ${count(left, "more scenario")}.`);
+      break;
+    }
+    blocks.push(block);
+    length += block.length + 2;
+  }
+  return [head, ...blocks].join("\n\n");
+}
+
 /** How each file was handled, for the changes table. */
 function reviewColumn(plan: SummaryInput["plan"]): Map<string, string> {
   const review = new Map<string, string>();
@@ -527,6 +655,37 @@ function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
   return `_Model usage: ${parts.join(" · ")}_`;
 }
 
+/** How many CI signals the summary names before it says "N more". */
+const CI_SHOWN = 8;
+
+/** The summary's line for failing CI, and which open findings explain one of them. */
+function renderCiSignals(input: SummaryInput): string | undefined {
+  const signals = input.ci ?? [];
+  if (signals.length === 0) return undefined;
+  const shown = signals.slice(0, CI_SHOWN);
+  const parts = shown.map((signal) => {
+    const where =
+      signal.path === undefined
+        ? ""
+        : ` (${inline(clip(signal.path, 120))}${signal.line === undefined ? "" : `:${signal.line}`})`;
+    return `\`${inline(clip(signal.name, 80))}\` ${inline(clip(signal.state, 40))}${where}`;
+  });
+  if (signals.length > shown.length) parts.push(`${signals.length - shown.length} more`);
+  const known = new Set(signals.map((signal) => signal.name));
+  const explained = new Map<string, number>();
+  for (const finding of input.findings) {
+    const name = finding.explains_check;
+    if (name === undefined || !known.has(name)) continue;
+    explained.set(name, (explained.get(name) ?? 0) + 1);
+  }
+  const cites = [...explained.entries()].map(([name, n]) => {
+    const noun = n === 1 ? "finding explains" : "findings explain";
+    return `${n} ${noun} \`${inline(clip(name, 80))}\``;
+  });
+  const extra = cites.length === 0 ? "" : ` ${cites.join(", ")}.`;
+  return `_CI signals: ${parts.join("; ")}.${extra}_`;
+}
+
 function renderAt(
   input: SummaryInput,
   ctx: Context,
@@ -543,9 +702,20 @@ function renderAt(
   sections.push(renderChanges(input, ctx, detail));
   sections.push(renderStatus(input));
   for (const notice of input.notices ?? []) sections.push(`_${inline(clip(notice, 300))}_`);
-  const findings = renderFindings(input.findings, detail.findingRows);
+  const ci = renderCiSignals(input);
+  if (ci !== undefined) sections.push(ci);
+  const retired = renderShadowRetired(input.shadowRetired, input.commandHandle);
+  if (retired !== undefined) sections.push(retired);
+  const findings = renderFindings(input.findings, detail.findingRows, input.blockers);
   if (findings !== undefined) sections.push(findings);
   if (input.tickets !== undefined) sections.push(renderTickets(input.tickets));
+  if (
+    detail.verifyPlan &&
+    input.verifyPlan !== undefined &&
+    input.verifyPlan.scenarios.length > 0
+  ) {
+    sections.push(renderVerifyPlan(input.verifyPlan));
+  }
   const learnings = renderLearningsApplied(input.learningsApplied ?? []);
   if (learnings !== undefined) sections.push(learnings);
   const usage = renderUsage(input.usage ?? []);
@@ -566,6 +736,9 @@ function cutAt(input: SummaryInput, detail: Detail): string[] {
   else if (!detail.fileRows && input.files.length > GROUP_FILES_OVER) cut.push("the per-file rows");
   if (input.findings.length > detail.findingRows) {
     cut.push(detail.findingRows === 0 ? "the findings list" : "part of the findings list");
+  }
+  if (!detail.verifyPlan && (input.verifyPlan?.scenarios.length ?? 0) > 0) {
+    cut.push("the verification plan");
   }
   return cut;
 }

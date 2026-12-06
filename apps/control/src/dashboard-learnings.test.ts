@@ -36,9 +36,12 @@ function github(role: "admin" | "member"): DashboardGitHub {
   return {
     exchangeCode: async () => ({ token: "gho_user", expiresInSeconds: 28_800 }),
     login: async () => "Alice",
+    identity: async () => ({ login: "Alice", id: 4242 }),
     orgRole: async (_token, org) => (org === "acme" ? role : "none"),
     // Write on acme/api only; acme/web is read only.
     visibleRepos: async () => ({ repos: ["acme/api", "acme/web"], writeRepos: ["acme/api"] }),
+    repoAccess: async () => "none",
+    membership: async () => "none",
   };
 }
 

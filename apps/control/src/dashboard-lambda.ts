@@ -1,15 +1,23 @@
 import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
-import { FEEDBACK_REPORT_KEY } from "@lgtmoose/config";
+import { FEEDBACK_REPORT_KEY, PERSONAL_PROVIDERS_ENV, readChainConfig } from "@lgtmoose/config";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
+import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import { githubDashboard } from "./dashboard-github.js";
 import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./dashboard-http.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
+import { drizzleWaitingStore } from "./dashboard-waiting.js";
+import {
+  drizzleContributorStore,
+  providerViews,
+  type PersonalProviderView,
+} from "./dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
+import { bootstrapRefusalOf } from "./bootstrap-start.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { readBudgets } from "./spend.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
@@ -40,6 +48,23 @@ export interface DashboardEnv {
   allowedOrgs: string[];
   /** Where the feedback report is (`FEEDBACK_REPORT_KEY`); the Lambda may read that key only. */
   artifactBucket: string;
+  /** `LGTMOOSE_SHADOW`: reviews are in shadow mode. Anything but "false" is on (NIC-1141). */
+  shadow: boolean;
+  /** `LGTMOOSE_PERSONAL_CREDENTIALS`: reviews use people's own tokens. Only "true" is on. */
+  personalCredentials: boolean;
+  /**
+   * `LGTMOOSE_PERSONAL_PROVIDERS` (`chainConfigEnv`): the personal providers the page shows a
+   * row and a form for. Left out, the personal Claude provider.
+   */
+  personalProviders?: PersonalProviderView[];
+}
+
+/** The personal providers in `LGTMOOSE_PERSONAL_PROVIDERS`, as the Contributors page shows them. */
+function personalProvidersEnv(env: Record<string, string | undefined>): {
+  personalProviders?: PersonalProviderView[];
+} {
+  const chain = readChainConfig(env[PERSONAL_PROVIDERS_ENV]);
+  return chain === undefined ? {} : { personalProviders: providerViews(chain) };
 }
 
 export function readDashboardEnv(
@@ -62,10 +87,34 @@ export function readDashboardEnv(
     originParameterName: value("ORIGIN_PARAMETER_NAME"),
     allowedOrgs,
     artifactBucket: value("ARTIFACT_BUCKET"),
+    shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
+    personalCredentials: env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true",
+    ...personalProvidersEnv(env),
   };
 }
 
 const oauthSchema = z.object({ clientId: z.string().min(1), clientSecret: z.string().min(1) });
+
+/**
+ * The longest one Secrets Manager call for a person's token may take, retries and all: the
+ * store aborts and rejects it then (`boundedSender`). A store also checks, before restoring, that
+ * the Lambda's remaining time fits the calls a restore may need, and refuses if not. Each
+ * describe makes two calls, and gives its permit back within `DESCRIBE_CALL_MS`.
+ */
+export const PERSON_SECRETS_CALL_MS = 2000;
+/**
+ * How long a connection may take to open. The SDK enforces this one (it rejects, and the call is
+ * retried within `PERSON_SECRETS_CALL_MS`). No `requestTimeout`: the SDK only logs a warning for
+ * it unless told to throw; `PERSON_SECRETS_CALL_MS` is what bounds a slow answer.
+ */
+export const PERSON_SECRETS_CONNECT_MS = 500;
+
+/** A Secrets Manager client for people's tokens: a short connection timeout, nothing else. */
+export function personSecretsClient(): SecretsManagerClient {
+  return new SecretsManagerClient({
+    requestHandler: { connectionTimeout: PERSON_SECRETS_CONNECT_MS },
+  });
+}
 
 /** Read once per container, and again after a failure (the secret may be stored later). */
 function cached<T>(read: () => Promise<T>): () => Promise<T> {
@@ -95,9 +144,31 @@ function dashboardDeps(): Promise<DashboardDeps> {
     let oauth: { clientId: string; clientSecret: string } | undefined;
     const db = drizzle({ client: pool });
     return {
-      store: drizzleDashboardStore(db),
+      store: drizzleDashboardStore(db, { live: !env.shadow }),
       learnings: drizzleLearningStore(db),
-      bootstraps: { store: drizzleBootstrapStore(db), maxPrs: BOOTSTRAP_DEFAULTS.maxPrs },
+      bootstraps: {
+        store: drizzleBootstrapStore(db),
+        maxPrs: BOOTSTRAP_DEFAULTS.maxPrs,
+        ...bootstrapRefusalOf(process.env),
+      },
+      waiting: drizzleWaitingStore(db),
+      // People's own Claude tokens (NIC-1231): this role may write and describe
+      // `lgtmoose/person/*`, never read one; whose is decided from the session.
+      contributors: {
+        store: drizzleContributorStore(db),
+        ...(env.personalProviders === undefined ? {} : { providers: env.personalProviders }),
+        // Created once per instance, so its describer (`describerFor`: 8 calls at once, shared
+        // calls, a 90 s cache) is shared by every page this instance serves.
+        // Its own client, bounded so a whole store (restore, update, checking whether a failed
+        // update landed, and putting a restored secret back up for deletion) ends well inside
+        // this Lambda's 20 s (`personSecretsClient`).
+        credentials: secretsManagerPersonStore(personSecretsClient(), {
+          callTimeoutMs: PERSON_SECRETS_CALL_MS,
+          // A removal's best-effort steps: names and error names only, never a value.
+          warn: log,
+        }),
+        enabled: env.personalCredentials,
+      },
       async feedbackReport() {
         try {
           const object = await s3.send(
@@ -107,6 +178,19 @@ function dashboardDeps(): Promise<DashboardDeps> {
           return text === undefined ? undefined : (JSON.parse(text) as unknown);
         } catch (error) {
           // No report until the reconciler has written one.
+          if (error instanceof NoSuchKey) return undefined;
+          throw error;
+        }
+      },
+      // A head's verification plan (NIC-1284): this role may read those keys and no other.
+      async verifyPlan(key: string) {
+        try {
+          const object = await s3.send(
+            new GetObjectCommand({ Bucket: env.artifactBucket, Key: key }),
+          );
+          return await object.Body?.transformToString("utf8");
+        } catch (error) {
+          // None made for the head yet.
           if (error instanceof NoSuchKey) return undefined;
           throw error;
         }
@@ -156,15 +240,33 @@ function dashboardDeps(): Promise<DashboardDeps> {
   return deps;
 }
 
-export async function handler(event: HttpApiEvent) {
-  try {
-    return toHttpApiResult(
-      await handleDashboardRequest(await dashboardDeps(), fromHttpApiEvent(event)),
-    );
-  } catch (error) {
-    log("dashboard request failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return toHttpApiResult(json(500, { error: "internal" }));
-  }
+/**
+ * The Lambda handler over `getDeps`. When the invocation is cut off is read first, before any
+ * await: a cold start's setup (secrets, the database pool) comes out of the same time.
+ */
+export function lambdaHandler(getDeps: () => Promise<DashboardDeps>) {
+  return async (
+    event: HttpApiEvent,
+    context?: { getRemainingTimeInMillis?: () => number },
+  ): Promise<ReturnType<typeof toHttpApiResult>> => {
+    const remaining = context?.getRemainingTimeInMillis?.();
+    const deadline = remaining === undefined ? undefined : Date.now() + remaining;
+    try {
+      const request = fromHttpApiEvent(event);
+      const deps = await getDeps();
+      return toHttpApiResult(
+        await handleDashboardRequest(
+          deps,
+          deadline === undefined ? request : { ...request, deadline },
+        ),
+      );
+    } catch (error) {
+      log("dashboard request failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return toHttpApiResult(json(500, { error: "internal" }));
+    }
+  };
 }
+
+export const handler = lambdaHandler(dashboardDeps);

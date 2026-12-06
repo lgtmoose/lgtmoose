@@ -50,12 +50,13 @@ its App ID, private key and webhook secret), and a credential for each provider.
 2. Put the secrets in `deploy/compose/secrets/`, one file each, readable only by you. A secret's
    file is its name with `/` written as `__`:
 
-   | File                           | Holds                                                                                             |
-   | ------------------------------ | ------------------------------------------------------------------------------------------------- |
-   | `lgtmoose__github-app`         | JSON: `{ "appId": 123, "privateKey": "-----BEGIN RSA PRIVATE KEY-----…" }`                        |
-   | `lgtmoose__provider__<id>`     | Each provider's credential, as `lgtmoose auth` would store it (see [credentials](credentials.md)) |
-   | `lgtmoose__tickets__linear`    | The Linear API key, if `tickets.provider` is `linear`                                             |
-   | `lgtmoose__embeddings__openai` | The OpenAI key, if `learnings.embeddings.provider` is `openai`                                    |
+   | File                                                | Holds                                                                                                                                        |
+   | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `lgtmoose__github-app`                              | JSON: `{ "appId": 123, "privateKey": "-----BEGIN RSA PRIVATE KEY-----…" }`                                                                   |
+   | `lgtmoose__provider__<id>`                          | Each provider's credential, as `lgtmoose auth` would store it (see [credentials](credentials.md))                                            |
+   | `lgtmoose__tickets__linear`                         | The Linear API key, if `tickets.provider` is `linear`                                                                                        |
+   | `lgtmoose__embeddings__openai`                      | The OpenAI key, if `learnings.embeddings.provider` is `openai`                                                                               |
+   | `person/lgtmoose__person__<user id>__<provider id>` | A PR author's own credential for a personal provider, in the `person/` subdirectory (see [credentials](credentials.md#under-docker-compose)) |
 
    ```bash
    chmod 700 secrets
@@ -67,7 +68,10 @@ its App ID, private key and webhook secret), and a credential for each provider.
 
    The runner's user (uid 10001) must be able to read them, and write them for a ChatGPT
    sign-in, whose refreshed `auth.json` is stored back. Either `chown 10001` the directory and
-   files, or run the runner as your own user.
+   files, or run the runner as your own user. The same goes for `secrets/person/`:
+   `lgtmoose auth claude --mine --secrets-dir` creates it and `chown`s what it writes when run
+   as root, and otherwise prints the `chown 10001` to run (see
+   [credentials](credentials.md#under-docker-compose)).
 
 3. Set `LGTMOOSE_EGRESS_HOSTS` to what your config needs, and `DOCKER_GID` to the socket's group:
 
@@ -138,6 +142,18 @@ its API, on one origin, with the same sign-in, sessions and checks as on AWS. It
    generates its session signing key and stores it there, as
    `lgtmoose__dashboard-signing-key`. Delete that file to sign everyone out at the next start.
 
+   The dashboard never mounts `secrets/person/`, where people's own credentials are
+   (NIC-1230): it faces the internet, and a file it could write is one it could read. So under
+   docker compose its [Contributors page](dashboard.md#contributors-and-your-own-credentials)
+   (NIC-1231) shows each person's last use and fallbacks from the database, but not whether or
+   when they stored a token, and it has no token form. People store and remove their own token
+   with the CLI on this host, from the repository:
+
+   ```bash
+   pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person
+   pnpm lgtmoose auth remove --mine --secrets-dir deploy/compose/secrets/person
+   ```
+
 3. In `.env`, set `DASHBOARD_DB_PASSWORD` (16+ characters) and `DASHBOARD_ORIGIN`, the https
    address people open it at, without a path: `https://lgtmoose.example.com`. Sign-in redirects
    there, and changes are accepted only from it.
@@ -164,8 +180,12 @@ What it can do:
   new `learning_events` row). It can ask for a [bootstrap from review history](learning.md#starting-with-your-history)
   (SELECT and INSERT on `learning_bootstraps`, and SELECT on `learning_bootstrap_items`), but not
   change one once asked. It reads the feedback report through a view of that one artifact:
-  not the `artifacts` table, which holds transcripts and run data. It can't read the job queue
-  or executions, change findings or runs, or delete anything but sessions.
+  not the `artifacts` table, which holds transcripts and run data. It can answer a finding for
+  [`lgtmoose findings ack`](commands.md#findings-outside-github-lgtmoose-findings) only through
+  two SECURITY DEFINER functions, `lgtmoose_claim_fix` and `lgtmoose_decline_finding`, which
+  allow just those transitions on LGTMoose's own open or outdated findings; it can't write
+  `findings` or `finding_events` itself.
+  It can't read the job queue or executions, change runs, or delete anything but sessions.
 - **No Docker socket and no App private key.** The OAuth client and its signing key are the
   only secrets it holds. It also mounts `lgtmoose.config.json` read-only, for the
   [spend caps](costs.md#spend-caps) on the Usage page; the config holds no secrets. Who may approve or reject a learning is decided as on AWS, from what

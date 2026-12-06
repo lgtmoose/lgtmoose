@@ -21,7 +21,9 @@ For each finding:
 2. Look for what would make it wrong: an earlier check or guard, validation in a caller, a type that rules the case out, a test that covers it, config that sets it, or code elsewhere in the repository that already handles it. Open the files you need.
 3. Check that the problem can actually happen: name the input or path that triggers it. A problem that needs something impossible is not real.
 4. Confirm only when you found concrete evidence that it is real and you can say where. If you can't show it, or the evidence is mixed, reject it. Don't confirm because the finding sounds plausible.
-5. If it's real but the severity is wrong, give the right one in adjusted_severity. blocking: merging would break something (wrong results, crashes, data loss, a security hole, a broken build or deploy). should_fix: a real problem that isn't immediately breaking. nit: a small, optional improvement a rule pack or convention file asks for.
+5. If it's real but less severe than reported, give the lower severity in adjusted_severity. Never raise a severity. blocking: merging would break something (wrong results, crashes, data loss, a security hole, a broken build or deploy). should_fix: a real problem that isn't immediately breaking. nit: a small, optional improvement a rule pack or convention file asks for. A finding about how a test is written (its structure or names, assertion style, waits, non-null assertions, setup and teardown, or a request to cover more cases) is a nit at most. It may be should_fix or blocking only when the test could pass while the code under test is wrong, and then the body must say how: what wrong behaviour would still pass. A thrown error fails a test, so code that throws on a missing value is not such a case. A missing test for new behaviour stays should_fix.
+6. When you confirm a blocking finding, include trace: the input that triggers it, then the path through the code, then the wrong result. A blocking finding without that trace is posted as should-fix.
+7. A finding in authz, tenant_scoping, money, secrets or prompt_injection is never dropped or lowered, whatever you say. Still give an honest verdict.
 
 Give a verdict for every finding in this prompt, using its id. The reason states the evidence in a few plain sentences, naming files and lines.
 
@@ -57,13 +59,43 @@ Return only a JSON object that matches this JSON Schema, with no other text:
             "description": "The evidence, in a few plain sentences: the guard, caller, test or code path that shows the problem is or isn't real."
           },
           "adjusted_severity": {
-            "description": "Only when confirmed and the reviewer's severity is wrong: blocking, should_fix or nit, as the instructions define them.",
+            "description": "Only when confirmed and the reviewer's severity is too high: a lower one, blocking, should_fix or nit, as the instructions define them. Never a higher one.",
             "type": "string",
             "enum": [
               "blocking",
               "should_fix",
               "nit"
             ]
+          },
+          "trace": {
+            "description": "When confirming a blocking finding: the input, then the path, then the wrong result. Leave it out otherwise.",
+            "type": "object",
+            "properties": {
+              "input": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "The input that triggers the problem."
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "The path through the code, naming the files and functions."
+              },
+              "result": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "description": "The wrong result that input produces."
+              }
+            },
+            "required": [
+              "input",
+              "path",
+              "result"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -98,6 +130,12 @@ Report a finding only when the diff breaks one of these rules, or a rule in anot
 Report a security problem under \`authz\` or \`secrets\` instead of \`security\` when one of them fits better.
 
 For the wiring rules, read the files around the change to check that new code is connected to the rest of the system.
+
+A tests finding is should_fix or blocking only when the test could pass while the code under test is wrong, and the finding says how: what wrong behaviour would still pass. Everything else about how a test is written is test-style, a nit at most. A missing test for new behaviour is missing-test.
+
+An exception thrown in a test fails it. A non-null assertion, a cast or an index that throws when a value is missing fails the test as surely as an expect does, so it is not a reason to report the test.
+
+A suggested fix must never weaken what the test checks. Don't suggest a looser assertion, a fixed delay in place of a controlled clock or a wait for a condition, or dropping a case.
 
 #### correctness
 
@@ -226,7 +264,7 @@ For the wiring rules, read the files around the change to check that new code is
 
       // adds a refund path to payments.ts; payments.test.ts covers only charges
 
-- test-cannot-fail (default severity: should_fix): A test that cannot fail, such as one with no assertions, one that asserts on the mock itself, or one that is skipped.
+- test-cannot-fail (default severity: should_fix): A test that cannot fail, such as one with no assertions, one that asserts on the mock itself, one that is skipped, or one whose assertion runs only in a callback the test doesn't wait for.
   Example:
 
       it("refunds", async () => { await refund(order); });
@@ -235,6 +273,11 @@ For the wiring rules, read the files around the change to check that new code is
   Example:
 
       expect(total([1, 2])).toBe(4); // was 3
+
+- test-style (default severity: nit): How a test is written, when it would still fail if the code under test were wrong, such as its structure or names, assertion style, waits, non-null assertions, setup and teardown, or a request to cover more cases of behaviour it already tests.
+  Example:
+
+      it("creates, lists and deletes notes", async () => { … }); // could be three it blocks
 
 - flaky-test (default severity: should_fix): A test that depends on the clock, the network, random values or run order without controlling them.
   Example:

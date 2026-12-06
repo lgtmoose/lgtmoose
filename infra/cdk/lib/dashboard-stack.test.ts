@@ -1,14 +1,26 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { AssetHashType } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import {
   FEEDBACK_REPORT_KEY,
+  PERSON_SECRET_PREFIX,
+  VERIFY_PLAN_KEY_PATTERN,
   SECRET_NAMES,
   STACK_OUTPUTS,
   parseDeployConfig,
 } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
-import { DASHBOARD_CSP, ORIGIN_PARAMETER_NAME } from "./dashboard-stack.js";
+import { DASHBOARD_CSP, ORIGIN_PARAMETER_NAME, SITE_ASSET } from "./dashboard-stack.js";
 import { appWithoutBundling } from "./test-utils.js";
+
+const SITE_BUILD_SCRIPT = fileURLToPath(
+  new URL("../../../apps/dashboard/scripts/build.mjs", import.meta.url),
+);
 
 function synth(dashboard?: boolean) {
   const config = parseDeployConfig({
@@ -34,6 +46,26 @@ function apiRolePolicies(): string {
 }
 
 describe("DashboardStack", () => {
+  it("hashes the site by its built output, which is the same build to build (NIC-1142)", async () => {
+    // The bundle takes in @lgtmoose/core's agent markdown: a source hash of apps/dashboard alone
+    // wouldn't change when that does, and the site wouldn't redeploy.
+    expect(SITE_ASSET.assetHashType).toBe(AssetHashType.OUTPUT);
+    const root = await mkdtemp(join(tmpdir(), "lgtmoose-site-"));
+    try {
+      const build = async (name: string) => {
+        const out = join(root, name);
+        execFileSync(process.execPath, [SITE_BUILD_SCRIPT, out], { stdio: "ignore" });
+        return readFile(join(out, "app.js"), "utf8");
+      };
+      const first = await build("a");
+      expect(await build("b")).toBe(first);
+      // The core formatter is in the bundle, so a change to it changes the output.
+      expect(first).toContain("findings ack");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("is part of the app by default, and left out with dashboard: false", () => {
     expect(built.dashboard).toBeDefined();
     expect(synth(false).dashboard).toBeUndefined();
@@ -124,18 +156,201 @@ describe("DashboardStack", () => {
     expect(policies).not.toContain('"Action":"secretsmanager:*"');
   });
 
-  it("lets the API read the feedback report and nothing else in the artifact bucket", () => {
+  it("lets the API read the feedback report and the heads' verification plans, nothing else in the artifact bucket", () => {
     template.hasResourceProperties("AWS::Lambda::Function", {
       Environment: { Variables: Match.objectLike({ ARTIFACT_BUCKET: Match.anyValue() }) },
       VpcConfig: Match.anyValue(),
     });
-    const policies = apiRolePolicies();
+    // The person-secret pattern (NIC-1231) is the one wildcard, and it isn't in the bucket.
+    const policies = apiRolePolicies().replaceAll(`${PERSON_SECRET_PREFIX}*`, "");
     expect(policies).toContain(`/${FEEDBACK_REPORT_KEY}`);
+    // Each head's verification plan (NIC-1284), and nothing else under `runs/`.
+    expect(policies).toContain(`/${VERIFY_PLAN_KEY_PATTERN}`);
+    expect(policies.replaceAll(`/${VERIFY_PLAN_KEY_PATTERN}`, "")).not.toContain("/runs/");
     expect(policies).toContain("s3:GetObject");
     // No wildcard over the bucket's objects, and no writes.
     expect(policies).not.toMatch(/\/\*"/);
     expect(policies).not.toContain("s3:PutObject");
     expect(policies).not.toContain("s3:DeleteObject");
+  });
+
+  it("lets the API write and describe people's own Claude tokens, never read one (NIC-1231)", () => {
+    const statements = Object.values(template.findResources("AWS::IAM::Policy"))
+      .filter((policy) =>
+        JSON.stringify(policy.Properties?.Roles ?? []).includes("DashboardApiFunction"),
+      )
+      .flatMap(
+        (policy) =>
+          (policy.Properties?.PolicyDocument?.Statement ?? []) as {
+            Effect: string;
+            Action: string | string[];
+            Resource: unknown;
+            Condition?: unknown;
+          }[],
+      );
+    const person = statements.filter((statement) =>
+      JSON.stringify(statement.Resource).includes(`${PERSON_SECRET_PREFIX}*`),
+    );
+    const actions = (effect: string) =>
+      person
+        .filter((statement) => statement.Effect === effect)
+        .flatMap((statement) => [statement.Action].flat())
+        .sort();
+    expect(actions("Allow")).toEqual([
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:ListSecretVersionIds",
+      "secretsmanager:RestoreSecret",
+      "secretsmanager:TagResource",
+      "secretsmanager:UntagResource",
+      "secretsmanager:UpdateSecret",
+      "secretsmanager:UpdateSecretVersionStage",
+    ]);
+    // Untagging: the auth method's tag only.
+    expect(
+      person.find((statement) => [statement.Action].flat().includes("secretsmanager:UntagResource"))
+        ?.Condition,
+    ).toEqual({ "ForAllValues:StringEquals": { "aws:TagKeys": ["lgtmoose:auth"] } });
+    expect(actions("Deny")).toEqual([
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:UpdateSecretVersionStage",
+    ]);
+    // Moving a stage: only AWSPREVIOUS, in a statement of its own, and never AWSCURRENT, which
+    // would make a removed token's version current again.
+    const staging = (effect: string) =>
+      person.filter(
+        (statement) =>
+          statement.Effect === effect &&
+          [statement.Action].flat().includes("secretsmanager:UpdateSecretVersionStage"),
+      );
+    expect(staging("Allow")).toHaveLength(1);
+    expect([staging("Allow")[0]?.Action].flat()).toEqual([
+      "secretsmanager:UpdateSecretVersionStage",
+    ]);
+    expect(staging("Allow")[0]?.Condition).toEqual({
+      StringEquals: { "secretsmanager:VersionStage": "AWSPREVIOUS" },
+    });
+    expect(staging("Deny").map((statement) => statement.Condition)).toEqual([
+      { StringEquals: { "secretsmanager:VersionStage": "AWSCURRENT" } },
+    ]);
+    // Never reading one, whatever else grants it.
+    expect(
+      person.find(
+        (statement) =>
+          statement.Effect === "Deny" &&
+          [statement.Action].flat().includes("secretsmanager:GetSecretValue"),
+      )?.Condition,
+    ).toBeUndefined();
+    // A removal stays recoverable for at least the store's 7 days: never forced, never shorter.
+    const deleteDenials = person
+      .filter(
+        (statement) =>
+          statement.Effect === "Deny" &&
+          [statement.Action].flat().includes("secretsmanager:DeleteSecret"),
+      )
+      .map((statement) => statement.Condition);
+    expect(deleteDenials).toEqual(
+      expect.arrayContaining([
+        { Bool: { "secretsmanager:ForceDeleteWithoutRecovery": "true" } },
+        { NumericLessThan: { "secretsmanager:RecoveryWindowInDays": "7" } },
+      ]),
+    );
+    expect(deleteDenials).toHaveLength(2);
+    // A secret it creates, and any tags it writes, must say it's a person credential.
+    const tagged = person.find((statement) =>
+      [statement.Action].flat().includes("secretsmanager:CreateSecret"),
+    );
+    expect(
+      [tagged?.Action]
+        .flat()
+        .map(String)
+        .sort((a, b) => a.localeCompare(b)),
+    ).toEqual(["secretsmanager:CreateSecret", "secretsmanager:TagResource"]);
+    expect(tagged?.Condition).toEqual({
+      StringEquals: { "aws:RequestTag/lgtmoose:kind": "person-credential" },
+    });
+    // Only that prefix: no other secret is written, and nothing at all is listed.
+    for (const statement of statements) {
+      const write = [statement.Action]
+        .flat()
+        .some((action) => /secretsmanager:(Create|Put|Update|Delete|Tag|Restore)/.test(action));
+      if (write) expect(JSON.stringify(statement.Resource)).toContain(PERSON_SECRET_PREFIX);
+    }
+    expect(apiRolePolicies()).not.toContain("secretsmanager:ListSecrets");
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      Environment: {
+        Variables: Match.objectLike({ LGTMOOSE_PERSONAL_CREDENTIALS: "false" }),
+      },
+    });
+  });
+
+  it("says what the role may do with people's tokens, every action of it, in every place (NIC-1231)", async () => {
+    const granted = new Set(
+      Object.values(template.findResources("AWS::IAM::Policy"))
+        .filter((policy) =>
+          JSON.stringify(policy.Properties?.Roles ?? []).includes("DashboardApiFunction"),
+        )
+        .flatMap(
+          (policy) =>
+            (policy.Properties?.PolicyDocument?.Statement ?? []) as {
+              Effect: string;
+              Action: string | string[];
+              Resource: unknown;
+            }[],
+        )
+        .filter(
+          (statement) =>
+            statement.Effect === "Allow" &&
+            JSON.stringify(statement.Resource).includes(`${PERSON_SECRET_PREFIX}*`),
+        )
+        .flatMap((statement) => [statement.Action].flat()),
+    );
+    // How each granted action is put in words.
+    const words: Record<string, RegExp> = {
+      "secretsmanager:CreateSecret": /\bcreate\b/,
+      "secretsmanager:UpdateSecret": /\bupdate\b/,
+      "secretsmanager:TagResource": /\btag\b/,
+      "secretsmanager:UntagResource": /\buntag\b/,
+      "secretsmanager:DescribeSecret": /\bdescribe\b/,
+      "secretsmanager:ListSecretVersionIds": /ListSecretVersionIds|version dates/,
+      "secretsmanager:DeleteSecret": /\bdelete\b/,
+      "secretsmanager:RestoreSecret": /\brestore\b/,
+      "secretsmanager:UpdateSecretVersionStage": /UpdateSecretVersionStage/,
+    };
+    expect([...granted].sort()).toEqual(Object.keys(words).sort());
+    const root = fileURLToPath(new URL("../../../", import.meta.url));
+    const security = await readFile(join(root, "SECURITY.md"), "utf8");
+    const row = (n: number) =>
+      security.split("\n").find((line) => line.startsWith(`| ${n} `)) ?? "";
+    const places = {
+      "SECURITY.md row 17": row(17),
+      "SECURITY.md row 21": row(21),
+      "docs/dashboard.md": await readFile(join(root, "docs/dashboard.md"), "utf8"),
+      "docs/security.md": await readFile(join(root, "docs/security.md"), "utf8"),
+    };
+    for (const [place, text] of Object.entries(places)) {
+      // The sentence that says what the dashboard may do with the person secrets.
+      const about = text
+        .split(/(?<=\.)\s+/)
+        .filter((sentence) => sentence.includes("lgtmoose/person/*") && / may /.test(sentence))
+        .join(" ");
+      expect(about, `${place} doesn't say what the role may do`).not.toBe("");
+      for (const [action, word] of Object.entries(words)) {
+        expect(word.test(about), `${place} doesn't say ${action}`).toBe(true);
+      }
+    }
+  });
+
+  it("needs only @lgtmoose/config for the person constants, not the credential runtime", async () => {
+    const pkg = JSON.parse(
+      await readFile(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"),
+    ) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+    expect(Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })).not.toContain(
+      "@lgtmoose/person-credentials",
+    );
   });
 
   it("publishes the dashboard's origin for its API, and the URLs operators need", () => {

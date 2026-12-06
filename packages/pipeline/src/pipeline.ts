@@ -1,3 +1,5 @@
+import { lstat } from "node:fs/promises";
+import { isAbsolute, join, normalize, sep } from "node:path";
 import { parseRepoConfigYaml, type RepoConfig } from "@lgtmoose/config";
 import {
   bootstrapOutputSchema,
@@ -10,20 +12,28 @@ import {
   fingerprint,
   fingerprintParts,
   judgementSchema,
+  mergeSameIssue,
   recheckOutputSchema,
   reviewerOutputSchema,
+  verifierOutputSchema,
   severityRank,
   MAX_TICKET_GAPS,
   coverageLevel,
   missingCore,
   ticketCoverageSchema,
+  verifyPlanSchema,
   type BootstrapCandidate,
   type Explanation,
   type Finding,
+  type FindingBlocker,
+  type DroppedFinding,
+  type FindingPlace,
+  type MergedFinding,
   type HoldReason,
   type Judgement,
   type Verdict,
   type TicketCoverageResult,
+  type VerifyPlan,
   type FingerprintParts,
   type KnownFinding,
   type ReviewDecision,
@@ -33,12 +43,17 @@ import type { CloneOptions, FileDiff, Repo } from "@lgtmoose/git";
 import { reviewDiff } from "@lgtmoose/git";
 import { HarnessError, type Harness, type HarnessUsage } from "@lgtmoose/harness";
 import {
+  NO_SCRIPT_OUTPUTS,
+  parseGitattributes,
   planReview,
   readHeaders,
   readingDepth,
+  scriptOutputMatcher,
   type Batch,
+  type GeneratedAttribute,
   type Plan,
   type ReadingDepth,
+  type ScriptOutput,
 } from "@lgtmoose/planner";
 import {
   BOOTSTRAPPER_TIER,
@@ -46,10 +61,18 @@ import {
   RECHECK_TIER,
   REPLY_JUDGE_TIER,
   TICKET_CHECKER_TIER,
+  VERIFIER_TIER,
+  VERIFY_PLANNER_TIER,
   buildReviewerParts,
+  buildVerifierPrompt,
   clipBatchNotes,
+  codeExcerpt,
   renderBatch,
   selectRulePacks,
+  settleFindings,
+  verifierRuns,
+  verdictsForRun,
+  verificationNotice,
   placeFindings,
   readConventionFilesAt,
   type PromptLearning,
@@ -61,6 +84,7 @@ import {
   renderSummary,
   type TicketCoverage,
 } from "@lgtmoose/summary";
+import { ciForSummary, linkExplainsCheck, redactCiSignals, type CiSignal } from "./ci.js";
 import {
   describeKinds,
   detectInjection,
@@ -100,6 +124,11 @@ export interface ReviewOptions {
   thinkingTokens?: number;
   /** Groups this run's transcripts. */
   runId: string;
+  /**
+   * The verifier (NIC-1239). Set, and each new finding is checked on the deep tier before the
+   * report is built. Unset, findings are posted as the reviewer wrote them.
+   */
+  verifier?: { harness: Harness; model: string; thinkingTokens?: number; timeoutMs?: number };
 }
 
 export interface BatchReport {
@@ -122,8 +151,19 @@ export interface BatchReport {
 
 export interface DroppedReport {
   finding: Finding;
-  /** `duplicate`: already raised on the PR or in this run. `misplaced`: not on a batch file. */
-  reason: "duplicate" | "misplaced";
+  /**
+   * `duplicate`: already raised on the PR or in this run. `misplaced`: not on a batch file.
+   * `merged` (NIC-1220): the same issue as another of this run's findings, which lists its place.
+   */
+  reason: "duplicate" | "misplaced" | "merged";
+}
+
+/** A new finding to record, with its fingerprint and, when merged (NIC-1220), its other places. */
+export interface PostedFinding {
+  finding: Finding;
+  fingerprint: string;
+  /** The other places of the same issue, listed in its body (NIC-1220). Left out: none. */
+  alsoAt?: FindingPlace[];
 }
 
 export interface ReviewReport {
@@ -148,8 +188,11 @@ export interface ReviewReport {
   summary: string;
   /** Whether the run reviewed only what changed since the last review. */
   kind: "full" | "incremental";
-  /** This run's new findings (`inline` and `body`), each with its fingerprint, to record. */
-  posted: { finding: Finding; fingerprint: string }[];
+  /**
+   * This run's new findings (`inline` and `body`), each with its fingerprint, to record. One
+   * merged from several places (NIC-1220) has the others in `alsoAt`.
+   */
+  posted: PostedFinding[];
   /**
    * Earlier findings the reviewer raised again at a higher severity (a duplicate matched to
    * the finding itself): counted at that severity, and to store with it.
@@ -188,6 +231,11 @@ export interface EarlierFinding {
   fingerprint: string;
   /** Its inline review comment's GitHub ID, when it has one: that comment stands for it. */
   commentId?: number;
+  /**
+   * Its other places (NIC-1220), as followed to this head: a re-raise at any of them is matched
+   * to it. Left out: none, or none of them could be followed.
+   */
+  alsoAt?: readonly FindingPlace[];
   /**
    * False when its place at this head isn't known: its line is gone, or it wasn't followed (a
    * closed finding on a file the PR no longer changes). Today's code at its recorded place says
@@ -242,11 +290,23 @@ export interface FinishOptions {
   /** Ticket coverage (NIC-839), when a ticket provider is configured. */
   tickets?: TicketReview;
   /**
+   * The verification plan for this head (NIC-1242), on a repository that opted in. Model output,
+   * shown in the summary as a plan: nothing in the decision reads it.
+   */
+  verifyPlan?: VerifyPlan;
+  /**
    * Review batches a spend cap kept from running (NIC-1079), and what the summary says about it:
    * which cap and when it resets. They count as not reviewed, so the review is incomplete and
    * their files are reviewed by the next run, but not as failed.
    */
   spendCap?: { batches: readonly number[]; reason: string };
+  /**
+   * Batches that ran on the PR author's own credentials only (`access.whenLimited` of
+   * `next-personal` or `wait`) and ended with every one limited, busy or unusable, as the
+   * workflow recorded (`runKeys().batchWaitedOnAuthor`): the summary says they wait on the
+   * author, and the review is incomplete. Any other batch with no output keeps its own error.
+   */
+  waitedOnAuthor?: { batches: readonly number[] };
   /** Notes for the summary about how the run started (`SummaryInput.notices`), such as CI. */
   notices?: readonly string[];
   /**
@@ -254,10 +314,31 @@ export interface FinishOptions {
    * the deployment's first alias (`SummaryInput.commandHandle`).
    */
   commandHandle?: string;
+  /**
+   * The fingerprints of the PR's findings retired from shadow mode since its last full review
+   * (NIC-1141). The summary counts those this run doesn't raise again (raised again, they're
+   * posted now), and says nothing on a full review that ran in full: it's the full review asked
+   * for.
+   */
+  shadowRetired?: readonly string[];
+  /**
+   * Why each of our open findings can't close yet (NIC-1202), by fingerprint: the summary's
+   * findings list says so, and who can unblock it. Left out: it says nothing of the kind.
+   */
+  blockers?: ReadonlyMap<string, FindingBlocker>;
+  /**
+   * For a run that reviews no code at a head reviewed before (a claims-only recheck, NIC-1206):
+   * whether that head's review was complete. It changes only findings' states, so an incomplete
+   * review stays incomplete: the run neither approves past it nor calls itself complete.
+   */
+  reviewedBefore?: { complete: boolean };
 }
 
 /** What a batch a spend cap kept from running reports as its error. */
 export const SPEND_CAP_ERROR = "not run: a spend cap was reached";
+
+/** What a batch that ran out of its author's own credentials reports as its error (`waitedOnAuthor`). */
+export const AUTHOR_CREDENTIALS_ERROR = "not reviewed: waiting on the author's credentials";
 
 /**
  * The tickets a PR names and how the ticket checker found the PR covers them (NIC-839), for the
@@ -417,6 +498,12 @@ export interface PreparedReview {
    * added then and no longer does: reported in the summary, nothing to review in them.
    */
   noLongerChanged: { path: string; lines: string[] }[];
+  /**
+   * Failing checks and required checks that have not passed, read at prepare (NIC-1240).
+   * Capped and redacted. The reviewer sees the text; the summary names the checks. Absent when
+   * none were read. The sandbox does not fetch them.
+   */
+  ci?: CiSignal[];
 }
 
 /**
@@ -519,6 +606,15 @@ function injectionReason(hit: TextInjection): string {
     // The summary escapes it besides.
     where = `a comment by ${/^[A-Za-z0-9-]+(\[bot\])?$/.test(login) ? login : "an unknown author"}`;
   }
+  if (hit.source === "ci") {
+    const name = (hit.author ?? "").trim();
+    // Names are one line by the time they're stored (`clean`). The summary escapes the rest, so
+    // a real check name such as `build (pull_request)` can be shown.
+    where =
+      name !== "" && name.length <= 100 && !/[\r\n]/.test(name)
+        ? `CI output from ${name}`
+        : "CI output";
+  }
   return `${HOLD_TEXT.prompt_injection} in ${where}: ${describeKinds(hit.kinds)}`;
 }
 
@@ -545,6 +641,58 @@ async function baseConfig(repo: Repo, baseSha: string): Promise<RepoConfig> {
   if (blob === undefined) return parseRepoConfigYaml(undefined);
   const content = (await repo.readBlobs([blob])).get(blob);
   return parseRepoConfigYaml(content?.toString("utf8"));
+}
+
+/** The root `.gitattributes` from the base commit (NIC-1201), for `linguist-generated`. */
+async function baseGitattributes(repo: Repo, baseSha: string): Promise<GeneratedAttribute> {
+  const blob = await blobAt(repo, baseSha, ".gitattributes");
+  if (blob === undefined) return parseGitattributes(undefined);
+  const content = (await repo.readBlobs([blob])).get(blob);
+  return parseGitattributes(content?.toString("utf8"));
+}
+
+/** The most `package.json` files read for script outputs; a bigger repo reads none. */
+const MAX_PACKAGE_MANIFESTS = 500;
+
+/**
+ * The files the base commit's `package.json` scripts write (NIC-1201), such as a codegen's
+ * `-o ./src/generated.d.ts`. Never fails: a tree or manifest that can't be read adds nothing.
+ */
+async function baseScriptOutputs(repo: Repo, baseSha: string): Promise<ScriptOutput> {
+  try {
+    const listing = await repo.git(["ls-tree", "-r", "-z", baseSha]);
+    const manifests: { dir: string; blob: string }[] = [];
+    for (const entry of listing.split("\0")) {
+      const match = /^(?:100644|100755) blob ([0-9a-f]{40,64})\t(.+)$/.exec(entry);
+      if (match === null) continue;
+      const path = match[2] as string;
+      if (path !== "package.json" && !path.endsWith("/package.json")) continue;
+      if (path.split("/").includes("node_modules")) continue;
+      manifests.push({
+        dir: path.slice(0, -"package.json".length).replace(/\/$/, ""),
+        blob: match[1] as string,
+      });
+    }
+    if (manifests.length === 0 || manifests.length > MAX_PACKAGE_MANIFESTS) {
+      return NO_SCRIPT_OUTPUTS;
+    }
+    const blobs = await repo.readBlobs(manifests.map((manifest) => manifest.blob));
+    const packages = manifests.flatMap(({ dir, blob }) => {
+      try {
+        const parsed = JSON.parse(blobs.get(blob)?.toString("utf8") ?? "{}") as {
+          scripts?: unknown;
+        };
+        const scripts = parsed.scripts;
+        if (scripts === null || typeof scripts !== "object" || Array.isArray(scripts)) return [];
+        return [{ dir, scripts: scripts as Record<string, unknown> }];
+      } catch {
+        return [];
+      }
+    });
+    return scriptOutputMatcher(packages);
+  } catch {
+    return NO_SCRIPT_OUTPUTS;
+  }
 }
 
 /** Reads file contents from git blobs (never the working tree, where a path can be a symlink). */
@@ -647,6 +795,10 @@ async function knownFindings(
  * ever match exactly. One that couldn't be followed is known by its stored fingerprint only:
  * the code at its recorded place may be something else now. `storedOf` gets each current
  * fingerprint that differs from the stored one, mapped to the stored one.
+ *
+ * A merged finding (NIC-1220) is also known at each of its other places followed to this head,
+ * under the fingerprint at that place, mapped to its stored one: a re-raise of the same issue at
+ * any of its places matches it instead of opening a new finding.
  */
 async function recordedKnown(
   entries: readonly EarlierFinding[],
@@ -656,14 +808,31 @@ async function recordedKnown(
   const known = await Promise.all(
     entries.map(async (entry): Promise<KnownFinding[]> => {
       if (entry.followed === false) return [{ fingerprint: entry.fingerprint }];
-      const parts = await partsOf(entry.finding);
-      const here = fingerprint(parts);
-      if (here === entry.fingerprint) return [{ fingerprint: here, parts }];
-      storedOf.set(here, entry.fingerprint);
-      return [
-        { fingerprint: entry.fingerprint, parts },
-        { fingerprint: here, parts },
-      ];
+      const at = async (finding: Finding): Promise<KnownFinding[]> => {
+        const parts = await partsOf(finding);
+        const here = fingerprint(parts);
+        if (here === entry.fingerprint) return [{ fingerprint: here, parts }];
+        storedOf.set(here, entry.fingerprint);
+        return [
+          { fingerprint: entry.fingerprint, parts },
+          { fingerprint: here, parts },
+        ];
+      };
+      const places = await Promise.all(
+        (entry.alsoAt ?? []).map((place) => {
+          // The same finding at that place: its own range, not the primary's.
+          const there: Finding = {
+            ...entry.finding,
+            path: place.path,
+            line: place.line,
+            side: place.side,
+          };
+          delete there.start_line;
+          if (place.start_line !== undefined) there.start_line = place.start_line;
+          return at(there);
+        }),
+      );
+      return [...(await at(entry.finding)), ...places.flat()];
     }),
   );
   return known.flat();
@@ -731,8 +900,18 @@ export async function prepareReview(
       depth: reviewed.get(path)?.depth ?? ("move" as const),
     };
   });
-  const headers = await readHeaders(repo, files, { skip: config.skip, include: config.include });
-  const plan = planReview(files, config, { headers });
+  // `linguist-generated` from the base's `.gitattributes` (NIC-1201), as with the config: a PR
+  // can't hide its own files by marking them generated.
+  const generatedAttribute = await baseGitattributes(repo, pr.baseSha);
+  // What the base's package.json scripts write (NIC-1201), from the base for the same reason.
+  const scriptOutput = await baseScriptOutputs(repo, pr.baseSha);
+  const headers = await readHeaders(repo, files, {
+    skip: config.skip,
+    include: config.include,
+    generatedAttribute,
+    scriptOutput,
+  });
+  const plan = planReview(files, config, { headers, generatedAttribute, scriptOutput });
   const conventions = await readConventionFilesAt(repo, pr.baseSha, {
     globs: config.conventions,
   });
@@ -763,6 +942,7 @@ export async function prepareReview(
   );
   const generalComments = visible.filter((comment) => comment.path === undefined);
   const inlineComments = visible.filter((comment) => comment.path !== undefined);
+  const ci = await readCiEvidence(deps, target, pr);
   const context = {
     pr: {
       title: pr.title,
@@ -773,6 +953,7 @@ export async function prepareReview(
     },
     conventions: conventions.files,
     rulePacks,
+    ...(ci.length === 0 ? {} : { ci }),
   };
   // The same for every batch: it doesn't depend on the batch's files.
   let reviewerSystem: string | undefined;
@@ -835,7 +1016,38 @@ export async function prepareReview(
     carried,
     unchanged,
     noLongerChanged: diff.noLongerChanged,
+    ...(ci.length === 0 ? {} : { ci }),
   };
+}
+
+/**
+ * CI evidence for the reviewer (NIC-1240). A failure to read it, or to read which checks are
+ * required, never fails the review: the run continues without those signals.
+ */
+async function readCiEvidence(
+  deps: PrepareDeps,
+  target: PullTarget,
+  pr: PullRequest,
+): Promise<CiSignal[]> {
+  if (deps.github.ciEvidence === undefined) return [];
+  let required: string[] = [];
+  try {
+    required = (await deps.github.requiredChecks?.(target, pr.baseRef)) ?? [];
+  } catch (error) {
+    deps.progress(
+      `Required checks unread (${errorText(error)}); CI evidence uses failed checks only.`,
+    );
+  }
+  try {
+    const signals = redactCiSignals(await deps.github.ciEvidence(target, pr.headSha, required));
+    if (signals.length > 0) {
+      deps.progress(`CI evidence: ${signals.map((signal) => signal.name).join(", ")}.`);
+    }
+    return signals;
+  } catch (error) {
+    deps.progress(`CI evidence unread (${errorText(error)}).`);
+    return [];
+  }
 }
 
 /** A batch's learnings from `deps.learnings`; none when there's no retriever or it fails. */
@@ -1088,6 +1300,39 @@ export async function runRecheck(
   }
 }
 
+/**
+ * Runs the verifier on one group of new findings (its prompt from `buildVerifierPrompt`), on
+ * the deep tier. A failed run is an outcome with `error`, never a throw: the findings stay,
+ * marked unverified.
+ */
+export async function runVerifier(
+  harness: Harness,
+  job: { index: number; prompt: string },
+  options: Omit<RunBatchOptions, "system">,
+): Promise<RecheckOutcome> {
+  try {
+    const result = await harness.run({
+      prompt: job.prompt,
+      cwd: options.cwd,
+      schema: verifierOutputSchema,
+      model: options.model,
+      timeoutMs: options.timeoutMs,
+      runId: options.runId,
+      ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
+      tier: VERIFIER_TIER,
+    });
+    return {
+      index: job.index,
+      verdicts: result.output.verdicts,
+      transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
+      ...(result.usage === undefined ? {} : { usage: result.usage }),
+    };
+  } catch (error) {
+    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
+    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+  }
+}
+
 /** What the ticket checker's run on one ticket came to: a checklist, or why it failed. */
 export interface TicketOutcome {
   index: number;
@@ -1120,6 +1365,77 @@ export async function runTicketCheck(
     return {
       index: job.index,
       coverage: result.output,
+      transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
+      ...(result.usage === undefined ? {} : { usage: result.usage }),
+    };
+  } catch (error) {
+    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
+    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+  }
+}
+
+/** What the verification planner's run came to: a plan, or why it failed. */
+export interface VerifyPlanOutcome {
+  index: number;
+  plan?: VerifyPlan;
+  error?: string;
+  transcriptKeys: string[];
+  usage?: HarnessUsage;
+}
+
+/**
+ * The plan with each scenario's `test` kept only when its file (`path > name`, or a bare path)
+ * is a regular file in `dir`, the checkout at head: the planner may name a test it never read.
+ * One that isn't there shows as manual. A path outside the checkout never counts.
+ */
+export async function keepExistingTests(plan: VerifyPlan, dir: string): Promise<VerifyPlan> {
+  const exists = async (test: string): Promise<boolean> => {
+    const path = normalize((test.split(" > ")[0] ?? "").trim());
+    if (path === "" || path === "." || isAbsolute(path) || path.split(sep).includes("..")) {
+      return false;
+    }
+    try {
+      return (await lstat(join(dir, path))).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const scenarios = await Promise.all(
+    plan.scenarios.map(async (scenario) => {
+      if (scenario.test === undefined || (await exists(scenario.test))) return scenario;
+      const manual = { ...scenario };
+      delete manual.test;
+      return manual;
+    }),
+  );
+  return { ...plan, scenarios };
+}
+
+/**
+ * Runs the verification planner (NIC-1242) on the pull request (its prompt from
+ * `buildVerifyPlanPrompt`), on the fast tier, in the checkout at head (`cwd`). A test it names
+ * that isn't a file there is dropped (`keepExistingTests`). A failed run is an outcome with
+ * `error`, never a throw.
+ */
+export async function runVerifyPlan(
+  harness: Harness,
+  job: { index: number; prompt: string },
+  options: Omit<RunBatchOptions, "system">,
+): Promise<VerifyPlanOutcome> {
+  try {
+    const result = await harness.run({
+      prompt: job.prompt,
+      cwd: options.cwd,
+      schema: verifyPlanSchema,
+      model: options.model,
+      timeoutMs: options.timeoutMs,
+      runId: options.runId,
+      ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
+      tier: VERIFY_PLANNER_TIER,
+    });
+    return {
+      index: job.index,
+      plan: await keepExistingTests(result.output, options.cwd),
       transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
@@ -1228,6 +1544,7 @@ export async function finishReview(
   const { pr, plan, config } = prepared;
   const byIndex = new Map(outcomes.map((outcome) => [outcome.index, outcome]));
   const capped = new Set(options.spendCap?.batches ?? []);
+  const waitedOnAuthor = new Set(options.waitedOnAuthor?.batches ?? []);
   const batches: BatchReport[] = [];
   const inline: Finding[] = [];
   const body: Finding[] = [];
@@ -1236,6 +1553,7 @@ export async function finishReview(
   // Files whose findings weren't all kept: not recorded as reviewed, so they're read again
   // next time rather than the cut findings being lost.
   const unsettled = new Set<string>();
+  const cited = (finding: Finding) => linkExplainsCheck(prepared.ci ?? [], finding);
   const place = (findings: readonly Finding[], batch: Batch) => {
     const placed = placeFindings(findings, batch);
     inline.push(...placed.inline);
@@ -1252,7 +1570,7 @@ export async function finishReview(
   for (const carried of prepared.carried) {
     const own = new Set(carried.files);
     const files = plan.files.filter((planned) => own.has(planned.file.path));
-    place(carried.findings, { index: -1, files, changedLines: 0 });
+    place(carried.findings.map(cited), { index: -1, files, changedLines: 0 });
   }
   for (const job of prepared.jobs) {
     if (job.skipped === true) {
@@ -1281,10 +1599,13 @@ export async function finishReview(
     };
     const batch = plan.batches.find((candidate) => candidate.index === job.index);
     if (outcome?.findings === undefined || batch === undefined) {
-      batches.push({ ...report, error: outcome?.error ?? "the batch produced no result" });
+      const error = waitedOnAuthor.has(job.index)
+        ? AUTHOR_CREDENTIALS_ERROR
+        : (outcome?.error ?? "the batch produced no result");
+      batches.push({ ...report, error });
       continue;
     }
-    place(outcome.findings, batch);
+    place(outcome.findings.map(cited), batch);
     batches.push(outcome.notes === undefined ? report : { ...report, notes: outcome.notes });
   }
 
@@ -1322,10 +1643,55 @@ export async function finishReview(
   const oursKnown = await recordedKnown(ours, partsOf, storedOf);
   const closedKnown = await recordedKnown(closed, partsOf, storedOf);
   const comments = await knownFindings(prepared.comments, byPath, readLines, [...ours, ...closed]);
-  const candidates = await Promise.all(
-    [...inline, ...body].map(async (finding) => ({ finding, parts: await partsOf(finding) })),
+  const known = [...oursKnown, ...closedKnown, ...comments];
+  // NIC-1220: each place is checked against what's already on the PR before anything is merged,
+  // so a known match drops that place only: the same issue's new places are still posted, merged
+  // among themselves, at the most specific of them.
+  const raisedHere = [...inline, ...body];
+  const partsByFinding = new Map(
+    await Promise.all(
+      raisedHere.map(async (finding) => [finding, await partsOf(finding)] as const),
+    ),
   );
-  const deduped = dedupeFindings(candidates, [...oursKnown, ...closedKnown, ...comments]);
+  const partsFor = (finding: Finding) => partsByFinding.get(finding) as FingerprintParts;
+  const knownDropped: DroppedFinding<Finding>[] = [];
+  const fresh = new Set<Finding>();
+  for (const finding of raisedHere) {
+    const [match] = dedupeFindings([{ finding, parts: partsFor(finding) }], known).dropped;
+    if (match === undefined) fresh.add(finding);
+    else knownDropped.push(match);
+  }
+  // Findings about the same issue, from any batch, merged into one at its most specific place,
+  // which stays inline or in the body as it was placed; the others are listed in its body and
+  // kept as its `alsoAt`.
+  const wasInline = new Set(inline);
+  const merges = mergeSameIssue(raisedHere.filter((finding) => fresh.has(finding)));
+  const mergedAway = merges.flatMap((entry) => entry.merged);
+  const othersOf = new Map(
+    merges.flatMap((entry) => (entry.merged.length === 0 ? [] : [[entry.finding, entry] as const])),
+  );
+  inline.splice(
+    0,
+    inline.length,
+    ...merges.filter((entry) => wasInline.has(entry.primary)).map((entry) => entry.finding),
+  );
+  body.splice(
+    0,
+    body.length,
+    ...merges.filter((entry) => !wasInline.has(entry.primary)).map((entry) => entry.finding),
+  );
+  // Its parts are its primary's (the merge changes only its body and severity).
+  const entryOf = new Map(merges.map((entry) => [entry.finding, entry]));
+  const candidates = [...inline, ...body].map((finding) => {
+    const entry = entryOf.get(finding) as MergedFinding;
+    return {
+      finding,
+      parts: partsFor(entry.primary),
+      ...(entry.merged.length === 0 ? {} : { others: entry.merged.map(partsFor) }),
+    };
+  });
+  const dedupedHere = dedupeFindings(candidates, known);
+  const deduped = { ...dedupedHere, dropped: [...knownDropped, ...dedupedHere.dropped] };
   // Earlier findings stay open until their lines go (outdated) or a person resolves or declines
   // them: the reviewer is told not to repeat our comments, so its silence doesn't clear one.
   // One raised again more severely (dedupe matched it to the finding itself, never by line
@@ -1370,7 +1736,10 @@ export async function finishReview(
     }
   }
   const final = (finding: Finding) => raised.get(finding) ?? finding;
-  const posted = deduped.kept.map((entry) => ({ ...entry, finding: final(entry.finding) }));
+  const posted = deduped.kept.map((entry): PostedFinding => {
+    const alsoAt = othersOf.get(entry.finding)?.alsoAt ?? [];
+    return { ...entry, finding: final(entry.finding), ...(alsoAt.length === 0 ? {} : { alsoAt }) };
+  });
   const kept = new Set(deduped.kept.map((entry) => entry.finding));
   const keptOf = (findings: readonly Finding[]) =>
     findings.filter((finding) => kept.has(finding)).map(final);
@@ -1379,11 +1748,38 @@ export async function finishReview(
   const others = options.others ?? [];
   const ownOpen = [...keptOf(inline), ...keptOf(body), ...earlier];
   const open = [...ownOpen, ...others.map((entry) => entry.finding)];
+  // Why each of ours can't close yet (NIC-1202), by the finding the summary lists.
+  const blockerOf = new Map<Finding, FindingBlocker>();
+  if (options.blockers !== undefined) {
+    const by = options.blockers;
+    const add = (finding: Finding | undefined, fingerprint: string) => {
+      const blocker = by.get(fingerprint);
+      if (finding !== undefined && blocker !== undefined) blockerOf.set(finding, blocker);
+    };
+    for (const entry of posted) add(entry.finding, entry.fingerprint);
+    ours.forEach((entry, i) => add(earlier[i], entry.fingerprint));
+  }
 
   const unreviewed = unreviewedReasons(plan.skipped);
   const cappedBatches = batches.filter((batch) => batch.error === SPEND_CAP_ERROR).length;
-  const failedBatches = batches.filter((batch) => batch.error !== undefined).length - cappedBatches;
-  const complete = failedBatches === 0 && cappedBatches === 0 && unreviewed.length === 0;
+  const waitingBatches = batches.filter((batch) => batch.error === AUTHOR_CREDENTIALS_ERROR).length;
+  const failedBatches =
+    batches.filter((batch) => batch.error !== undefined).length - cappedBatches - waitingBatches;
+  const incompleteBefore = options.reviewedBefore?.complete === false;
+  const complete =
+    failedBatches === 0 &&
+    cappedBatches === 0 &&
+    waitingBatches === 0 &&
+    unreviewed.length === 0 &&
+    !incompleteBefore;
+  // Retired from shadow mode and not raised again by this run (NIC-1141); none to mention on a
+  // full review that reviewed everything: the one the note asks for. Post records the same test
+  // as the run's `complete`.
+  const raisedNow = new Set(posted.map((entry) => entry.fingerprint));
+  const shadowRetired =
+    prepared.kind === "full" && complete && options.spendCap === undefined
+      ? 0
+      : (options.shadowRetired ?? []).filter((fingerprint) => !raisedNow.has(fingerprint)).length;
 
   // A ticket's missing core requirements count as should-fix findings, capped: model judgement,
   // so they can hold approval but never block on their own.
@@ -1393,8 +1789,8 @@ export async function finishReview(
     [...open, ...Array.from({ length: tickets.gaps }, () => ({ severity: "should_fix" as const }))],
     {
       complete,
-      // Text in the title, body, comments or linked tickets aimed at the reviewer. Hits on added
-      // lines are blocking findings instead, which hold approval on their own.
+      // Text in the title, body, comments, CI output or linked tickets aimed at the reviewer.
+      // Hits on added lines are blocking findings instead, which hold approval on their own.
       injectionFlagged: injection.text.length > 0 || ticketsInjected.length > 0,
       headMoved: latestHeadSha !== pr.headSha,
     },
@@ -1403,6 +1799,20 @@ export async function finishReview(
   const reasons = [
     ...(decision.outcome === "skipped" ? ["the PR's head moved during the run"] : []),
     ...(failedBatches > 0 ? [`${count(failedBatches, "batch", "batches")} failed`] : []),
+    // Said only when nothing else says why it's incomplete.
+    ...(incompleteBefore &&
+    failedBatches === 0 &&
+    cappedBatches === 0 &&
+    waitingBatches === 0 &&
+    unreviewed.length === 0 &&
+    options.spendCap === undefined
+      ? ["the review of this commit was incomplete, and this run only rechecked fix claims"]
+      : []),
+    ...(waitingBatches > 0
+      ? [
+          `${count(waitingBatches, "batch", "batches")} waiting on the author's own credentials: every one they stored was limited or unavailable`,
+        ]
+      : []),
     ...(cappedBatches > 0 || (options.spendCap !== undefined && decision.outcome !== "skipped")
       ? [
           options.spendCap?.reason ??
@@ -1444,12 +1854,18 @@ export async function finishReview(
       findingsOverLimit: overLimit,
       noLongerChanged: prepared.noLongerChanged,
       ...(tickets.table === undefined ? {} : { tickets: tickets.table }),
+      ...(options.verifyPlan === undefined ? {} : { verifyPlan: options.verifyPlan }),
       // The team's learnings this run's prompts had (NIC-1081), so people see them at work.
       learningsApplied: [...new Set(prepared.jobs.flatMap((job) => job.learningIds ?? []))],
       ...(options.notices === undefined || options.notices.length === 0
         ? {}
         : { notices: options.notices }),
+      ...(prepared.ci === undefined || prepared.ci.length === 0
+        ? {}
+        : { ci: ciForSummary(prepared.ci) }),
       ...(options.commandHandle === undefined ? {} : { commandHandle: options.commandHandle }),
+      ...(shadowRetired > 0 ? { shadowRetired } : {}),
+      ...(blockerOf.size === 0 ? {} : { blockers: blockerOf }),
     },
     { maxLength: GITHUB_COMMENT_LIMIT - SUMMARY_MARKER_ROOM },
   );
@@ -1468,6 +1884,7 @@ export async function finishReview(
     body: keptOf(body),
     dropped: [
       ...misplaced.map((finding) => ({ finding, reason: "misplaced" as const })),
+      ...mergedAway.map((finding) => ({ finding, reason: "merged" as const })),
       ...deduped.dropped.map(({ finding }) => ({
         finding,
         reason: "duplicate" as const,
@@ -1502,6 +1919,7 @@ export async function finishReview(
         ...ownOpen,
         ...closed.map((entry) => entry.finding),
         ...deduped.dropped.map((entry) => entry.finding),
+        ...mergedAway,
       ],
     ),
   };
@@ -1569,11 +1987,152 @@ function reviewedFiles(
   ];
 }
 
+/** Adds one run's usage onto a batch, so a later total still counts it. */
+function addUsage(batch: BatchOutcome, extra: HarnessUsage | undefined): void {
+  if (extra === undefined) return;
+  const usage = batch.usage;
+  const sum = (left: number | undefined, right: number | undefined) => (left ?? 0) + (right ?? 0);
+  batch.usage = {
+    inputTokens: sum(usage?.inputTokens, extra.inputTokens),
+    outputTokens: sum(usage?.outputTokens, extra.outputTokens),
+    cacheReadTokens: sum(usage?.cacheReadTokens, extra.cacheReadTokens),
+    cacheWriteTokens: sum(usage?.cacheWriteTokens, extra.cacheWriteTokens),
+    costUsd: sum(usage?.costUsd, extra.costUsd),
+  };
+}
+
+/**
+ * Checks this run's new findings with the verifier and writes the survivors back onto the
+ * batches and the carried findings. A run that fails keeps its findings, marked unverified.
+ */
+async function verifyPrepared(
+  deps: ReviewDeps,
+  repo: Repo,
+  prepared: PreparedReview,
+  outcomes: readonly BatchOutcome[],
+  verifier: NonNullable<ReviewOptions["verifier"]>,
+  cwd: string,
+  runId: string,
+): Promise<{ carried: PreparedReview["carried"]; notice?: string }> {
+  const collected: Finding[] = [];
+  const slots: { kind: "batch" | "carried"; index: number; findingIndex: number }[] = [];
+  for (const outcome of outcomes) {
+    for (const [findingIndex, finding] of (outcome.findings ?? []).entries()) {
+      collected.push(finding);
+      slots.push({ kind: "batch", index: outcome.index, findingIndex });
+    }
+  }
+  prepared.carried.forEach((carried, index) => {
+    carried.findings.forEach((finding, findingIndex) => {
+      collected.push(finding);
+      slots.push({ kind: "carried", index, findingIndex });
+    });
+  });
+  if (collected.length === 0) return { carried: prepared.carried };
+
+  const byPath = new Map(prepared.files.map((file) => [file.path, file]));
+  const read = lineReader(repo);
+  const excerpts = await Promise.all(
+    collected.map(async (finding) => {
+      const file = byPath.get(finding.path);
+      const blob = finding.side === "LEFT" ? file?.oldBlob : file?.newBlob;
+      const lines = await read(blob);
+      return lines.length === 0 ? undefined : codeExcerpt(lines, finding);
+    }),
+  );
+  const conventions = await readConventionFilesAt(repo, prepared.pr.baseSha, {
+    globs: prepared.config.conventions,
+  });
+  const selected = await selectRulePacks(prepared.config.rulepacks, {
+    repo,
+    baseSha: prepared.pr.baseSha,
+  });
+  const comments = prepared.comments.slice(0, 40).map((comment) => ({
+    author: comment.author,
+    body: comment.body.slice(0, 2000),
+    ...(comment.path === undefined ? {} : { path: comment.path }),
+    ...(comment.line === undefined ? {} : { line: comment.line }),
+  }));
+  const files = prepared.plan.files.map((planned) => ({
+    file: planned.file,
+    depth: planned.depth,
+  }));
+  const pr = {
+    title: prepared.pr.title,
+    body: prepared.pr.body,
+    author: prepared.pr.author,
+    baseRef: prepared.pr.baseRef,
+    headRef: prepared.pr.headRef,
+  };
+  const verdicts: Verdict[] = [];
+  const runs = verifierRuns(collected);
+  for (const [index, targets] of runs.entries()) {
+    const count = targets.length;
+    deps.progress(`Verifying ${count} ${count === 1 ? "finding" : "findings"}…`);
+    const prompt = buildVerifierPrompt({
+      pr,
+      comments,
+      conventions: conventions.files,
+      rulePacks: selected.packs,
+      files,
+      targets: targets.map((target) => {
+        const at = Number(target.id.slice(1)) - 1;
+        const excerpt = excerpts[at];
+        return excerpt === undefined ? target : { ...target, excerpt };
+      }),
+    });
+    const checked = await runVerifier(
+      verifier.harness,
+      { index, prompt },
+      {
+        cwd,
+        model: verifier.model,
+        timeoutMs: verifier.timeoutMs ?? 20 * 60_000,
+        runId: `${runId}-verify-${index}`,
+        ...(verifier.thinkingTokens === undefined
+          ? {}
+          : { thinkingTokens: verifier.thinkingTokens }),
+      },
+    );
+    const host = outcomes.find((outcome) => outcome.usage !== undefined) ?? outcomes[0];
+    if (host !== undefined) addUsage(host, checked.usage);
+    if (checked.verdicts === undefined) {
+      deps.progress("A verifier run failed; those findings stay unverified.");
+      continue;
+    }
+    verdicts.push(
+      ...verdictsForRun(
+        checked.verdicts,
+        targets.map((target) => target.id),
+      ),
+    );
+  }
+  const settled = settleFindings(collected, verdicts);
+  const byBatch = new Map<number, Finding[]>();
+  for (const outcome of outcomes) {
+    if (outcome.findings !== undefined) byBatch.set(outcome.index, []);
+  }
+  const carried = prepared.carried.map((entry) => ({ ...entry, findings: [] as Finding[] }));
+  settled.findings.forEach((finding, index) => {
+    if (finding === undefined) return;
+    const slot = slots[index];
+    if (slot === undefined) return;
+    if (slot.kind === "batch") byBatch.get(slot.index)?.push(finding);
+    else carried[slot.index]?.findings.push(finding);
+  });
+  for (const outcome of outcomes) {
+    const next = byBatch.get(outcome.index);
+    if (next !== undefined) outcome.findings = next;
+  }
+  return { carried, notice: verificationNotice(settled.stats) };
+}
+
 /**
  * Reviews one PR on this machine and returns what would be posted, without posting anything:
  * clone, plan, a reviewer run per batch, placement, duplicate checks and the decision. The
  * review workflow (NIC-811) runs the same stages in separate tasks: `prepareReview`, `runBatch`
- * per batch in a sandbox, then `finishReview`.
+ * per batch in a sandbox, then `finishReview`. With `options.verifier`, new findings are checked
+ * first.
  */
 export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promise<ReviewReport> {
   const { target } = options;
@@ -1607,8 +2166,26 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
         }),
       );
     }
+    const verified =
+      options.verifier === undefined
+        ? undefined
+        : await verifyPrepared(
+            deps,
+            repo,
+            prepared,
+            outcomes,
+            { ...options.verifier, timeoutMs: options.batchTimeoutMs },
+            work.dir,
+            options.runId,
+          );
     const latest = await deps.github.pull(target);
-    return await finishReview(repo, prepared, outcomes, latest.headSha);
+    return await finishReview(
+      repo,
+      verified === undefined ? prepared : { ...prepared, carried: verified.carried },
+      outcomes,
+      latest.headSha,
+      verified?.notice === undefined ? {} : { notices: [verified.notice] },
+    );
   } finally {
     await work.remove();
   }

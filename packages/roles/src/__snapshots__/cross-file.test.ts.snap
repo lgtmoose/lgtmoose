@@ -34,6 +34,8 @@ Don't repeat line-by-line review of single files; the batch reviewers did that. 
 - should_fix: a real problem that is not immediately breaking. A new export or setting that is not wired up, a sibling that was missed, a missing test for new behaviour.
 - nit: a small, optional improvement that a convention file or rule pack asks for. Use it rarely.
 
+A finding about how a test is written (its structure or names, assertion style, waits, non-null assertions, setup and teardown, or a request to cover more cases) is a nit at most. It may be should_fix or blocking only when the test could pass while the code under test is wrong, and then the body must say how: what wrong behaviour would still pass. A thrown error fails a test, so code that throws on a missing value is not such a case. A missing test for new behaviour stays should_fix.
+
 # Where a finding goes
 
 Findings are posted as comments on the PR's diff, so cite a line the PR changes or shows as context.
@@ -119,6 +121,12 @@ Return only a JSON object that matches this JSON Schema, with no other text:
             "description": "Replacement code for the lines from start_line (or line) to line, when a small fix is clear. Code only, no fences.",
             "type": "string",
             "maxLength": 4000
+          },
+          "explains_check": {
+            "description": "The name of a CI signal this finding explains, copied exactly. Leave it out when the finding does not explain a CI failure.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
           }
         },
         "required": [
@@ -158,6 +166,12 @@ Report a finding only when the diff breaks one of these rules, or a rule in anot
 Report a security problem under \`authz\` or \`secrets\` instead of \`security\` when one of them fits better.
 
 For the wiring rules, read the files around the change to check that new code is connected to the rest of the system.
+
+A tests finding is should_fix or blocking only when the test could pass while the code under test is wrong, and the finding says how: what wrong behaviour would still pass. Everything else about how a test is written is test-style, a nit at most. A missing test for new behaviour is missing-test.
+
+An exception thrown in a test fails it. A non-null assertion, a cast or an index that throws when a value is missing fails the test as surely as an expect does, so it is not a reason to report the test.
+
+A suggested fix must never weaken what the test checks. Don't suggest a looser assertion, a fixed delay in place of a controlled clock or a wait for a condition, or dropping a case.
 
 #### correctness
 
@@ -286,7 +300,7 @@ For the wiring rules, read the files around the change to check that new code is
 
       // adds a refund path to payments.ts; payments.test.ts covers only charges
 
-- test-cannot-fail (default severity: should_fix): A test that cannot fail, such as one with no assertions, one that asserts on the mock itself, or one that is skipped.
+- test-cannot-fail (default severity: should_fix): A test that cannot fail, such as one with no assertions, one that asserts on the mock itself, one that is skipped, or one whose assertion runs only in a callback the test doesn't wait for.
   Example:
 
       it("refunds", async () => { await refund(order); });
@@ -295,6 +309,11 @@ For the wiring rules, read the files around the change to check that new code is
   Example:
 
       expect(total([1, 2])).toBe(4); // was 3
+
+- test-style (default severity: nit): How a test is written, when it would still fail if the code under test were wrong, such as its structure or names, assertion style, waits, non-null assertions, setup and teardown, or a request to cover more cases of behaviour it already tests.
+  Example:
+
+      it("creates, lists and deletes notes", async () => { … }); // could be three it blocks
 
 - flaky-test (default severity: should_fix): A test that depends on the clock, the network, random values or run order without controlling them.
   Example:

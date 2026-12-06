@@ -1,8 +1,10 @@
-import { runKeys, type BatchOutput } from "@lgtmoose/pipeline";
+import { personRefreshKey, runKeys, type BatchOutput } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
-import type { CredentialSecrets } from "../credentials.js";
+import { personLeaseKey, sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
 import {
+  PERSON_LIMITED_ROUNDS,
+  PERSON_LIMITED_WAIT_MS,
   dockerBatchRunner,
   LOCAL_BATCH_ORIGIN,
   removeStrandedSandboxes,
@@ -126,6 +128,8 @@ const secrets = (values: Record<string, string>): CredentialSecrets => ({
       deleting: false,
       currentVersion: value === undefined ? undefined : `v-${value.length}`,
       currentSince: new Date(0),
+      // A personal provider's secret carries its auth method as a tag.
+      ...(/^lgtmoose\/person\/\d+\/./.test(secretId) ? { auth: "oauth-token" } : {}),
     };
   },
   async read(secretId) {
@@ -155,9 +159,13 @@ const codex: SandboxProvider = {
   credential: { secretId: "lgtmoose/providers/codex", limit: 2 },
 };
 
-async function setup(providers: SandboxProvider[], behave: Parameters<typeof fakeDocker>[0]) {
+async function setup(
+  providers: SandboxProvider[],
+  behave: Parameters<typeof fakeDocker>[0],
+  options?: { input?: string; verifierProviders?: SandboxProvider[] },
+) {
   const store = memoryStore();
-  await store.putText(keys.batchInput(0), '{"input":true}');
+  await store.putText(keys.batchInput(0), options?.input ?? '{"input":true}');
   await store.putText(keys.checkout, "tarball");
   // Another run's objects, which no container may see.
   await store.putText(runKeys(OTHER).batchInput(0), "other run");
@@ -181,6 +189,9 @@ async function setup(providers: SandboxProvider[], behave: Parameters<typeof fak
       problem: () => undefined,
     },
     providers,
+    ...(options?.verifierProviders === undefined
+      ? {}
+      : { verifierProviders: options.verifierProviders }),
     image: "lgtmoose-sandbox:test",
     network: "lgtmoose-sandbox",
     runnerId: "runner-test",
@@ -264,6 +275,23 @@ describe("the docker batch runner", () => {
     expect(t.fake.created).toHaveLength(1);
   });
 
+  it("runs a verifier batch on the verifier chain's deep model", async () => {
+    const t = await setup(
+      [{ ...claude, model: "sonnet" }],
+      () => ({ [name(keys.batchOutput(0))]: output({ verdicts: [] }) }),
+      {
+        input: JSON.stringify({ role: "verifier" }),
+        verifierProviders: [{ ...claude, model: "opus" }],
+      },
+    );
+    await t.run();
+    expect(t.fake.created).toHaveLength(1);
+    expect(t.fake.created[0]?.spec.env).toMatchObject({
+      LGTMOOSE_PROVIDER: "claude",
+      LGTMOOSE_MODEL: "opus",
+    });
+  });
+
   it("moves on when no output comes back, and removes the container", async () => {
     const t = await setup([claude, codex], (_files, env) =>
       env.LGTMOOSE_PROVIDER === "claude"
@@ -295,5 +323,779 @@ describe("removeStrandedSandboxes", () => {
     const live = new Set(["runner-a", "runner-b"]);
     expect(await removeStrandedSandboxes(docker, "runner-a", live)).toBe(3);
     expect(removed.sort()).toEqual(["mine", "stale", "unlabelled"]);
+  });
+});
+
+describe("a PR author's own token under docker compose (NIC-1230)", () => {
+  const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
+  const USER = 583231;
+
+  function failingDescribe<T extends { describe: (id: string) => Promise<unknown> }>(
+    inner: T,
+    failing: string | undefined,
+  ): T {
+    if (failing === undefined) return inner;
+    return {
+      ...inner,
+      describe: async (id: string) => {
+        if (id === failing) throw Object.assign(new Error("no answer"), { name: "EIO" });
+        return inner.describe(id);
+      },
+    };
+  }
+
+  async function personSetup(
+    stored: boolean,
+    behave: (files: Map<string, Buffer>, env: Record<string, string>) => Record<string, string>,
+    options: {
+      second?: boolean;
+      /** The batch's person past its user ID: providers, waitWhenLimited, stayWhenLimited. */
+      person?: Record<string, unknown>;
+      slept?: number[];
+      /** Rounds a waiting batch tries, and the wait between them. */
+      rounds?: number;
+      waitMs?: number;
+      /** The broker's lease step fails for these personal providers (its store, say). */
+      leaseFails?: readonly string[];
+      refresh?: boolean;
+      /** A secret whose describe fails, as a passing error would. */
+      describeFails?: string;
+    } = {},
+  ) {
+    const logs: string[] = [];
+    const sleeps: number[] = [];
+    const store = Object.assign(memoryStore(), {
+      async delete(key: string) {
+        store.objects.delete(key);
+      },
+    });
+    for (let index = 0; index < 8; index += 1) {
+      await store.putText(keys.batchInput(index), '{"input":true}');
+    }
+    // A verifier batch (NIC-1239).
+    await store.putText(keys.batchInput(3), JSON.stringify({ role: "verifier" }));
+    await store.putText(keys.checkout, "tarball");
+    const fake = fakeDocker(behave);
+    const audit: string[] = [];
+    // A lease slot of one of `leaseFails`: `<prefix><slot>.json`, as `personLeaseKey` names it.
+    const leaseFails = (key: string) =>
+      (options.leaseFails ?? []).some((id) => {
+        const slot = personLeaseKey(USER, 0, id);
+        const prefix = slot.slice(0, slot.lastIndexOf("/") + 1);
+        return key.startsWith(prefix) && /^\d+\.json$/.test(key.slice(prefix.length));
+      });
+    const runner = dockerBatchRunner({
+      docker: fake.docker,
+      store,
+      secrets: failingDescribe(
+        secrets({
+          "lgtmoose/providers/codex": "codex-key",
+          ...(stored ? { [`lgtmoose/person/${USER}`]: TOKEN } : {}),
+          ...(options.second === true ? { [`lgtmoose/person/${USER}/claude-two`]: TOKEN } : {}),
+        }),
+        options.describeFails,
+      ),
+      broker: {
+        // Slots are taken with `createText` and `getTagged`: failing them fails the lease step.
+        // Read from `store` on each call, so a test may still replace its methods.
+        store:
+          options.leaseFails === undefined
+            ? store
+            : {
+                ...store,
+                delete: (key: string) => store.delete(key),
+                deleteIfMatch: (key: string, etag: string) => store.deleteIfMatch(key, etag),
+                createText: async (key: string, body: string) => {
+                  if (leaseFails(key)) throw new Error("S3 500");
+                  return store.createText(key, body);
+                },
+                getTagged: async (key: string) => {
+                  if (leaseFails(key)) throw new Error("S3 500");
+                  return store.getTagged(key);
+                },
+              },
+        executionRunning: async () => true,
+        leaseTtlMs: 60_000,
+        now: Date.now,
+        newToken: () => "token-0123456789abcdef",
+        random: () => 0,
+        audit: (event, fields) => audit.push(`${event} ${JSON.stringify(fields)}`),
+        problem: () => undefined,
+        personal: {
+          providers: {
+            "claude-personal": {
+              harness: "claude-code",
+              authMethods: ["oauth-token"],
+              concurrency: 1,
+            },
+            "claude-two": { harness: "claude-code", authMethods: ["oauth-token"], concurrency: 1 },
+          },
+          problem: () => undefined,
+          seal: sealWithFreshKey,
+        },
+      },
+      providers: [codex],
+      personal: {
+        providers: [
+          {
+            id: "claude-personal",
+            harness: "claude-code",
+            auth: "oauth-token",
+            model: "sonnet",
+            fastModel: "haiku",
+            ...(options.refresh === true ? { refresh: true } : {}),
+          },
+          ...(options.second === true
+            ? [
+                {
+                  id: "claude-two",
+                  harness: "claude-code" as const,
+                  auth: "oauth-token" as const,
+                  model: "opus",
+                  fastModel: "haiku",
+                },
+              ]
+            : []),
+        ],
+        // The verifier's personal chain: the same provider, on its deep-tier model.
+        verifierProviders: [
+          {
+            id: "claude-personal",
+            harness: "claude-code",
+            auth: "oauth-token",
+            model: "opus",
+            fastModel: "haiku",
+          },
+        ],
+        leaseWaitMs: 0,
+        limitedRounds: options.rounds ?? 2,
+        ...(options.waitMs === undefined ? {} : { limitedWaitMs: options.waitMs }),
+      },
+      image: "lgtmoose-sandbox:test",
+      network: "lgtmoose-sandbox",
+      runnerId: "runner-test",
+      proxyUrl: "http://egress-proxy:3128",
+      timeoutMs: 60_000,
+      memoryBytes: 1 << 30,
+      cpus: 1,
+      leaseWaitMs: 0,
+      sleep: async (ms: number) => {
+        sleeps.push(ms);
+        options.slept?.push(ms);
+      },
+      log: (event: string) => void logs.push(event),
+    });
+    const run = (index = 0) =>
+      runner({
+        runId: RUN,
+        index,
+        executionArn: "arn",
+        person: { userId: USER, ...options.person },
+      });
+    return { store, fake, audit, run, logs, sleeps };
+  }
+
+  it("tries an exhausted token on the first batch only: the next batches go straight to the providers", async () => {
+    const t = await personSetup(true, (_files, env) => ({
+      [name(keys.batchOutput(0))]:
+        env.LGTMOOSE_HARNESS === "claude-code"
+          ? output({ error: "plan_limit: usage limit reached" })
+          : output({ findings: [] }),
+    }));
+    await t.run(0);
+    await t.run(1);
+    await t.run(2);
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual([
+      "claude-code",
+      "codex",
+      "codex",
+      "codex",
+    ]);
+    expect(
+      t.audit.filter((line) => line.startsWith("personal credential lease taken")),
+    ).toHaveLength(1);
+  });
+
+  it("reviews on the author's token, handed over sealed, never in the container's environment", async () => {
+    const t = await personSetup(true, () => ({
+      [name(keys.batchOutput(0))]: output({ findings: [] }),
+    }));
+    await t.run();
+    expect(t.fake.created).toHaveLength(1);
+    const [container] = t.fake.created;
+    expect(container?.spec.env).toMatchObject({
+      // The sandbox opens a handoff only for the provider it names.
+      LGTMOOSE_PROVIDER: "claude-personal",
+      LGTMOOSE_HARNESS: "claude-code",
+      LGTMOOSE_AUTH: "oauth-token",
+      LGTMOOSE_CREDENTIAL_SOURCE: "handoff",
+      LGTMOOSE_MODEL: "sonnet",
+    });
+    expect(container?.spec.env).not.toHaveProperty("LGTMOOSE_PROVIDER_CREDENTIAL");
+    expect(JSON.stringify(container?.spec)).not.toContain(TOKEN);
+    // The sealed handoff is copied in with the batch, and gone from the store after.
+    const sealed = [...(container?.copiedIn.entries() ?? [])].find(([file]) =>
+      file.includes(encodeURIComponent("credentials/handoffs/")),
+    );
+    expect(sealed?.[1].toString()).not.toContain(TOKEN);
+    expect([...t.store.objects.keys()].some((key) => key.startsWith("credentials/handoffs/"))).toBe(
+      false,
+    );
+    // The broker log and the batch's record show it ran on the person's token.
+    expect(t.audit.some((line) => line.startsWith("personal credential lease taken"))).toBe(true);
+    expect(t.audit.join("\n")).not.toContain(TOKEN);
+    expect(await t.store.getText(keys.batchAttempt(0, 0))).toContain('"outcome":"reviewed"');
+  });
+
+  it("takes a person's refresh under their provider's own key, never the shared one", async () => {
+    const personKey = personRefreshKey(RUN, 0, "claude-personal");
+    const t = await personSetup(
+      true,
+      () => ({
+        [name(keys.batchOutput(0))]: output({ findings: [] }),
+        [name(personKey)]: "handed back",
+        // The shared providers' key: not one this attempt may write.
+        [name(keys.batchCredential(0))]: "tampered",
+      }),
+      { refresh: true },
+    );
+    await t.run();
+    const urls = JSON.parse((await t.store.getText(keys.batchUrls(0))) ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    expect(urls.credential).toBe(`${LOCAL_BATCH_ORIGIN}/${name(personKey)}`);
+    expect(await t.store.getText(personKey)).toBe("handed back");
+    expect(await t.store.getText(keys.batchCredential(0))).toBeUndefined();
+  });
+
+  it("falls back to the providers after a plan limit, and when the author stored no token", async () => {
+    let calls = 0;
+    const t = await personSetup(true, () => {
+      calls += 1;
+      return {
+        [name(keys.batchOutput(0))]:
+          calls === 1
+            ? output({ error: "plan_limit: usage limit reached" })
+            : output({ findings: [] }),
+      };
+    });
+    await t.run();
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual([
+      "claude-code",
+      "codex",
+    ]);
+    expect(await t.store.getText(keys.batchAttempt(0, 0))).toContain('"reason":"plan_limit"');
+    expect(await t.store.getText(keys.batchAttempt(0, 1))).toContain('"outcome":"reviewed"');
+
+    const none = await personSetup(false, () => ({
+      [name(keys.batchOutput(0))]: output({ findings: [] }),
+    }));
+    await none.run();
+    expect(none.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["codex"]);
+  });
+
+  it("ends a failure with no fallback on the author's token there, never re-running it on the providers", async () => {
+    // As on AWS: the release says no fallback, so the batch is done (`BatchDone`).
+    const t = await personSetup(true, () => ({
+      [name(keys.batchOutput(0))]: output({ error: "model refused the prompt" }),
+    }));
+    await t.run();
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["claude-code"]);
+    expect(await t.store.getText(keys.batchAttempt(0, 0))).toContain('"outcome":"failed"');
+    expect(await t.store.getText(keys.batchAttempt(0, 1))).toBeUndefined();
+  });
+
+  describe("a batch that waits on its author (access.whenLimited next-personal or wait)", () => {
+    const strict = {
+      person: { providers: ["claude-personal"], waitWhenLimited: true },
+      rounds: 3,
+      waitMs: 1_000,
+    };
+
+    it("waits for their credential a bounded number of rounds, then ends unreviewed, never on the providers", async () => {
+      const t = await personSetup(
+        true,
+        (_files, env) => ({
+          [name(keys.batchOutput(0))]:
+            env.LGTMOOSE_HARNESS === "claude-code"
+              ? output({ error: "rate_limit: too many requests" })
+              : output({ findings: [] }),
+        }),
+        strict,
+      );
+      await t.run();
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+      expect(t.fake.created.length).toBeGreaterThan(0);
+      // Waits between rounds, not after the last.
+      // Three rounds: a wait between each, none after the last.
+      expect(t.sleeps.filter((ms) => ms === 1_000)).toHaveLength(2);
+      expect(
+        t.logs.filter(
+          (event) => event === "every personal credential is limited; waiting for a slot",
+        ),
+      ).toHaveLength(2);
+      expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
+      // Recorded for the post step, which says the batch waits on its author.
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toContain('"waitedOnAuthor":true');
+      // Nothing recorded at the providers' positions.
+      expect(await t.store.getText(keys.batchAttempt(0, 1))).toBeUndefined();
+    });
+
+    it("tries once past the wait cap, then ends waiting on the author, never on the providers", async () => {
+      const t = await personSetup(
+        true,
+        (_files, env) => ({
+          [name(keys.batchOutput(0))]:
+            env.LGTMOOSE_HARNESS === "claude-code"
+              ? output({ error: "rate_limit: too many requests" })
+              : output({ findings: [] }),
+        }),
+        { ...strict, person: { ...strict.person, onePass: true } },
+      );
+      await t.run();
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["claude-code"]);
+      expect(t.sleeps.filter((ms) => ms === 1_000)).toEqual([]);
+      expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toContain('"waitedOnAuthor":true');
+    });
+
+    it("ends waiting on the author without trying past the cap on personal chains, never on the providers", async () => {
+      const t = await personSetup(
+        true,
+        () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+        {
+          ...strict,
+          person: { ...strict.person, exhausted: true },
+        },
+      );
+      await t.run();
+      expect(t.fake.created).toEqual([]);
+      expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toContain('"waitedOnAuthor":true');
+    });
+
+    it("ends failed, not on the providers nor waiting, when their credential falls back for another reason", async () => {
+      // No usable output is a fallback that isn't a limit: never the shared providers, with
+      // whenLimited wait (`stayWhenLimited`) as with next-personal, and the batch is reported
+      // failed, not as waiting on the author (no record).
+      for (const person of [strict.person, { ...strict.person, stayWhenLimited: true }]) {
+        const t = await personSetup(
+          true,
+          (_files, env) => ({
+            [name(keys.batchOutput(0))]:
+              env.LGTMOOSE_HARNESS === "claude-code" ? "not json" : output({ findings: [] }),
+          }),
+          { ...strict, person },
+        );
+        await t.run();
+        expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["claude-code"]);
+        expect(t.logs).toContain("batch failed on the author's credentials");
+        expect(t.logs).not.toContain("batch not reviewed: waiting on the author's credentials");
+        expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
+      }
+    });
+
+    it("ends failed, not waiting, when every lease step of theirs fails, and never on the providers", async () => {
+      const behave = (_files: Map<string, Buffer>, env: Record<string, string>) => ({
+        [name(keys.batchOutput(0))]:
+          env.LGTMOOSE_MODEL === "opus"
+            ? output({ error: "plan_limit: usage limit reached" })
+            : output({ findings: [] }),
+      });
+      const person = { providers: ["claude-personal", "claude-two"], waitWhenLimited: true };
+      for (const stay of [{}, { stayWhenLimited: true }]) {
+        const t = await personSetup(true, behave, {
+          ...strict,
+          second: true,
+          person: { ...person, ...stay },
+          leaseFails: ["claude-personal", "claude-two"],
+        });
+        await t.run();
+        expect(t.fake.created).toEqual([]);
+        expect(t.logs).toContain("batch failed on the author's credentials");
+        expect(t.logs).not.toContain("batch not reviewed: waiting on the author's credentials");
+        expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
+      }
+      // One lease step fails and the other credential is limited: the wait, as for a limit,
+      // then waiting on the author once the rounds are spent.
+      const limited = await personSetup(true, behave, {
+        ...strict,
+        second: true,
+        person,
+        leaseFails: ["claude-personal"],
+      });
+      await limited.run();
+      expect(limited.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+      expect(limited.logs).toContain("every personal credential is limited; waiting for a slot");
+      expect(limited.logs).toContain("batch not reviewed: waiting on the author's credentials");
+      // The author stored nothing for one, and the other's lease step fails: waiting on them.
+      const unstored = await personSetup(false, behave, {
+        ...strict,
+        second: true,
+        person,
+        leaseFails: ["claude-two"],
+      });
+      await unstored.run();
+      expect(unstored.fake.created).toEqual([]);
+      expect(unstored.logs).toContain("batch not reviewed: waiting on the author's credentials");
+    });
+
+    it("ends unreviewed when the author's credential can't be used, rather than use the providers", async () => {
+      const t = await personSetup(
+        false,
+        () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+        strict,
+      );
+      await t.run();
+      expect(t.fake.created).toEqual([]);
+      expect(t.logs).toContain("batch not reviewed: waiting on the author's credentials");
+    });
+
+    it("still falls back to the providers when the batch doesn't wait (whenLimited shared)", async () => {
+      const t = await personSetup(
+        true,
+        (_files, env) => ({
+          [name(keys.batchOutput(0))]:
+            env.LGTMOOSE_HARNESS === "claude-code"
+              ? output({ error: "plan_limit: usage limit reached" })
+              : output({ findings: [] }),
+        }),
+        { person: { providers: ["claude-personal"], waitWhenLimited: false } },
+      );
+      await t.run();
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual([
+        "claude-code",
+        "codex",
+      ]);
+      expect(t.logs).not.toContain("batch not reviewed: waiting on the author's credentials");
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
+    });
+
+    it("verifies on the author's credential, on its deep-tier model, never on the providers", async () => {
+      const t = await personSetup(
+        true,
+        () => ({ [name(keys.batchOutput(3))]: output({ findings: [] }) }),
+        strict,
+      );
+      await t.run(3);
+      expect(t.fake.created.map((c) => c.spec.env)).toEqual([
+        expect.objectContaining({
+          LGTMOOSE_HARNESS: "claude-code",
+          LGTMOOSE_CREDENTIAL_SOURCE: "handoff",
+          LGTMOOSE_MODEL: "opus",
+        }),
+      ]);
+      expect(await t.store.getText(keys.batchAttempt(3, 0))).toContain('"outcome":"reviewed"');
+    });
+
+    it("skips verification when none of the author's credentials comes free, without the providers", async () => {
+      const t = await personSetup(
+        true,
+        (_files, env) => ({
+          [name(keys.batchOutput(3))]:
+            env.LGTMOOSE_HARNESS === "claude-code"
+              ? output({ error: "rate_limit: too many requests" })
+              : output({ findings: [] }),
+        }),
+        strict,
+      );
+      await t.run(3);
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+      expect(t.logs).toContain("verification skipped: waiting on the author's credentials");
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(3))).toBeDefined();
+      expect(await t.store.getText(keys.batchAttempt(3, 1))).toBeUndefined();
+    });
+
+    it("keeps a verifier batch that doesn't wait on its author off their credentials, as before", async () => {
+      const t = await personSetup(
+        true,
+        () => ({ [name(keys.batchOutput(3))]: output({ findings: [] }) }),
+        { person: { providers: ["claude-personal"], waitWhenLimited: false } },
+      );
+      await t.run(3);
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["codex"]);
+      expect(t.audit.some((line) => line.startsWith("personal credential lease taken"))).toBe(
+        false,
+      );
+    });
+  });
+
+  it("moves a limit or refusal straight to the shared providers, with whenLimited shared", async () => {
+    const person = { providers: ["claude-personal", "claude-two"], moveOnWhenLimited: true };
+    for (const error of ["plan_limit: usage limit reached", "auth: the token was refused"]) {
+      const slept: number[] = [];
+      const t = await personSetup(
+        true,
+        (_files, env) => ({
+          [name(keys.batchOutput(0))]:
+            env.LGTMOOSE_PROVIDER === "claude-personal"
+              ? output({ error })
+              : output({ findings: [] }),
+        }),
+        { second: true, person, slept },
+      );
+      await t.run();
+      // The first personal credential, then the shared provider: never the second, no wait.
+      expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_PROVIDER)).toEqual([
+        "claude-personal",
+        "codex",
+      ]);
+      expect(slept).toEqual([]);
+    }
+    // Refused for auth, the first cools down: the run's next batch finds it stored but not
+    // usable, and goes to the shared providers too, not the second personal one.
+    const refused = await personSetup(
+      true,
+      (_files, env) => ({
+        [name(keys.batchOutput(0))]:
+          env.LGTMOOSE_PROVIDER === "claude-personal"
+            ? output({ error: "auth: token revoked" })
+            : output({ findings: [] }),
+      }),
+      { second: true, person },
+    );
+    await refused.run(0);
+    const before = refused.fake.created.length;
+    await refused.run(1);
+    expect(refused.fake.created.slice(before).map((c) => c.spec.env.LGTMOOSE_PROVIDER)).toEqual([
+      "codex",
+    ]);
+  });
+
+  it("waits on the first credential the author has when it's limited, with whenLimited wait", async () => {
+    const limitedFirst = () => ({
+      [name(keys.batchOutput(0))]: output({ error: "plan_limit: usage limit reached" }),
+    });
+    const person = {
+      providers: ["claude-personal", "claude-two"],
+      waitWhenLimited: true,
+      stayWhenLimited: true,
+    };
+    // The author stored only the second: the first is skipped, and the second is the one used.
+    const second = await personSetup(
+      false,
+      () => ({
+        [name(keys.batchOutput(0))]: output({ findings: [] }),
+      }),
+      { second: true, person },
+    );
+    await second.run();
+    expect(second.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toEqual(["opus"]);
+
+    // Both stored, the first limited: each round waits on it, never the second, and the batch
+    // ends unreviewed rather than use the shared providers (it waits on its author).
+    const slept: number[] = [];
+    const stay = await personSetup(true, limitedFirst, { second: true, person, slept });
+    await stay.run();
+    expect(stay.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).not.toContain("opus");
+    expect(slept).toContain(PERSON_LIMITED_WAIT_MS);
+    expect(stay.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+
+    // Both stored, the first gives no usable output (not a limit): never the second personal
+    // one, nor the shared providers (the batch waits on its author): it ends failed.
+    const unusable = await personSetup(true, () => ({}), { second: true, person });
+    await unusable.run();
+    const models = unusable.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL);
+    expect(models).toEqual(["sonnet"]);
+    expect(unusable.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+    expect(unusable.logs).toContain("batch failed on the author's credentials");
+
+    // Both stored, the first refused for auth: it cools down, and the next batch finds it
+    // stored but not usable. That ends the personal chain too, unreviewed: neither the second
+    // personal one nor the shared providers.
+    const refused = await personSetup(
+      true,
+      (_files, env) => ({
+        [name(keys.batchOutput(0))]:
+          env.LGTMOOSE_HARNESS === "codex"
+            ? output({ findings: [] })
+            : output({ error: "auth: token revoked" }),
+      }),
+      { second: true, person },
+    );
+    await refused.run(0);
+    const before = refused.fake.created.length;
+    await refused.run(1);
+    expect(refused.fake.created.slice(before)).toEqual([]);
+    expect(refused.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+    expect(refused.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).not.toContain("opus");
+    // Refused on this batch: it failed there. The next found it unusable: it waits on them.
+    expect(await refused.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
+    expect(await refused.store.getText(keys.batchWaitedOnAuthor(1))).toBeDefined();
+
+    // Both stored, the first's secret can't be described for now: it may be stored, so the
+    // personal chain ends there, never the second personal one, nor the shared providers: the
+    // batch waits on the author.
+    const undescribed = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      { second: true, person, describeFails: `lgtmoose/person/${USER}/claude-personal` },
+    );
+    await undescribed.run();
+    expect(undescribed.fake.created).toEqual([]);
+    expect(await undescribed.store.getText(keys.batchWaitedOnAuthor(0))).toBeDefined();
+
+    // Both stored, the first's lease can't be taken (the broker threw): nothing was used, but
+    // "wait" uses only the first, so the round ends there: failed, never the second nor the
+    // shared providers.
+    const leaseThrew = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      { second: true, person, leaseFails: ["claude-personal"] },
+    );
+    await leaseThrew.run();
+    expect(leaseThrew.fake.created).toEqual([]);
+    expect(leaseThrew.logs).toContain("batch failed on the author's credentials");
+    // Without "wait", the next personal provider.
+    const nextAfterThrow = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      {
+        second: true,
+        person: { providers: person.providers, waitWhenLimited: true },
+        leaseFails: ["claude-personal"],
+      },
+    );
+    await nextAfterThrow.run();
+    expect(nextAfterThrow.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toEqual(["opus"]);
+
+    // next-personal: the second is tried after the first's limit.
+    const next = await personSetup(true, limitedFirst, {
+      second: true,
+      person: { providers: person.providers, waitWhenLimited: true },
+    });
+    await next.run();
+    expect(next.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toContain("opus");
+  });
+
+  it("waits about one wait period for a whole run, not once per batch, one batch at a time", async () => {
+    const slept: number[] = [];
+    const t = await personSetup(
+      true,
+      (_files, env) => ({
+        [name(keys.batchOutput(0))]:
+          env.LGTMOOSE_HARNESS === "claude-code"
+            ? output({ error: "plan_limit: usage limit reached" })
+            : output({ findings: [] }),
+      }),
+      {
+        person: { providers: ["claude-personal"], waitWhenLimited: true },
+        slept,
+        rounds: PERSON_LIMITED_ROUNDS,
+      },
+    );
+    // Eight waiting batches, one at a time (a map concurrency of 1).
+    for (let index = 0; index < 8; index += 1) await t.run(index);
+    const waited =
+      slept.filter((ms) => ms === PERSON_LIMITED_WAIT_MS).length * PERSON_LIMITED_WAIT_MS;
+    // The first batch spends its rounds (about 65 minutes); the others don't wait again.
+    expect(waited).toBe((PERSON_LIMITED_ROUNDS - 1) * PERSON_LIMITED_WAIT_MS);
+    expect(waited).toBeLessThanOrEqual(70 * 60_000);
+    // Each batch still tried the person's credential, then ended waiting on the author, never on
+    // the shared provider.
+    expect(t.fake.created.filter((c) => c.spec.env.LGTMOOSE_HARNESS === "codex")).toHaveLength(0);
+    for (let index = 0; index < 8; index += 1) {
+      expect(await t.store.getText(keys.batchWaitedOnAuthor(index))).toBeDefined();
+    }
+    expect(t.audit.some((line) => line.startsWith("personal credentials waited out"))).toBe(true);
+  });
+
+  it("tries a release that throws again, while the lease is held, before falling back", async () => {
+    const slept: number[] = [];
+    const t = await personSetup(
+      true,
+      () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) }),
+      { slept },
+    );
+    // Giving the lease back fails once.
+    const deleteIfMatch = t.store.deleteIfMatch.bind(t.store);
+    let failures = 0;
+    t.store.deleteIfMatch = async (key, etag) => {
+      if (key.includes(`/${USER}`) && failures++ === 0) throw new Error("no answer");
+      return deleteIfMatch(key, etag);
+    };
+    await t.run(0);
+    // Reviewed on the author's credential: the shared provider never ran.
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).toEqual(["claude-code"]);
+    expect(slept).toEqual([5_000]);
+    expect(failures).toBeGreaterThan(1);
+  });
+
+  it("waits for a limited credential past one stored but not usable now, under next-personal", async () => {
+    // The first is refused for auth (batch 0), so it cools down; the second hits a limit each
+    // time. Batch 0 doesn't wait: the first ran and fell back. Batch 1 finds the first stored
+    // but not usable, which doesn't count as a run that fell back, so it waits for the second.
+    const slept: number[] = [];
+    const s = await personSetup(
+      true,
+      (_files, env) => {
+        if (env.LGTMOOSE_HARNESS === "codex") {
+          return { [name(keys.batchOutput(0))]: output({ findings: [] }) };
+        }
+        if (env.LGTMOOSE_MODEL === "opus") {
+          return { [name(keys.batchOutput(0))]: output({ error: "rate_limit: slow down" }) };
+        }
+        return { [name(keys.batchOutput(0))]: output({ error: "auth: token revoked" }) };
+      },
+      {
+        second: true,
+        person: { providers: ["claude-personal", "claude-two"], waitWhenLimited: true },
+        slept,
+      },
+    );
+    await s.run(0);
+    expect(slept).not.toContain(PERSON_LIMITED_WAIT_MS);
+    const before = s.fake.created.length;
+    await s.run(1);
+    expect(slept).toContain(PERSON_LIMITED_WAIT_MS);
+    // The first was never run again. The batch waits on its author, so once the rounds are
+    // spent it ends waiting on them, never on the shared provider.
+    const later = s.fake.created.slice(before).map((c) => c.spec.env.LGTMOOSE_MODEL);
+    expect(later).not.toContain("sonnet");
+    expect(s.fake.created.map((c) => c.spec.env.LGTMOOSE_HARNESS)).not.toContain("codex");
+    expect(s.logs).toContain("batch not reviewed: waiting on the author's credentials");
+    expect(await s.store.getText(keys.batchWaitedOnAuthor(1))).toContain('"waitedOnAuthor":true');
+  });
+
+  it("waits only when every credential tried was limited, and not after the last round", async () => {
+    const person = { providers: ["claude-personal", "claude-two"], waitWhenLimited: true };
+    // The first gives no usable output, the second hits a limit: no wait, and the first isn't
+    // run again. The batch waits on its author, so it never goes to the shared providers: it
+    // ends failed, since one of theirs failed for something other than a limit.
+    const slept: number[] = [];
+    const mixed = await personSetup(
+      true,
+      (_files, env) => {
+        if (env.LGTMOOSE_MODEL === "opus") {
+          return {
+            [name(keys.batchOutput(0))]: output({ error: "plan_limit: usage limit reached" }),
+          };
+        }
+        if (env.LGTMOOSE_HARNESS === "codex") {
+          return { [name(keys.batchOutput(0))]: output({ findings: [] }) };
+        }
+        return {};
+      },
+      { second: true, person, slept },
+    );
+    await mixed.run();
+    expect(mixed.fake.created.map((c) => c.spec.env.LGTMOOSE_MODEL)).toEqual(["sonnet", "opus"]);
+    expect(slept).not.toContain(PERSON_LIMITED_WAIT_MS);
+    expect(mixed.logs).toContain("batch failed on the author's credentials");
+    expect(await mixed.store.getText(keys.batchWaitedOnAuthor(0))).toBeUndefined();
+
+    // Both limited, two rounds: one wait between them, none after the last.
+    const both: number[] = [];
+    const limited = await personSetup(
+      true,
+      (_files, env) =>
+        env.LGTMOOSE_HARNESS === "codex"
+          ? { [name(keys.batchOutput(0))]: output({ findings: [] }) }
+          : { [name(keys.batchOutput(0))]: output({ error: "rate_limit: slow down" }) },
+      { second: true, person, slept: both },
+    );
+    await limited.run();
+    expect(both.filter((ms) => ms === PERSON_LIMITED_WAIT_MS)).toHaveLength(1);
   });
 });

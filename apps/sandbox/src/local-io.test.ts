@@ -46,8 +46,12 @@ describe("local batch I/O", () => {
 
     expect((await local(`${LOCAL_BATCH_ORIGIN}/missing.json`)).status).toBe(404);
     expect((await local("https://api.github.com/user")).status).toBe(403);
+    expect((await local(`${LOCAL_BATCH_ORIGIN}/input.json`, { method: "POST" })).status).toBe(405);
+    // A DELETE removes the batch's file (the credential handoff, once read, NIC-1230): only there.
     expect((await local(`${LOCAL_BATCH_ORIGIN}/input.json`, { method: "DELETE" })).status).toBe(
-      405,
+      204,
     );
+    expect((await local(`${LOCAL_BATCH_ORIGIN}/input.json`)).status).toBe(404);
+    expect((await local("https://api.github.com/x", { method: "DELETE" })).status).toBe(403);
   });
 });

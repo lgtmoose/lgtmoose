@@ -2,6 +2,7 @@ import { INJECTION_CATEGORY, type Finding } from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
 import { escapeUntrusted } from "@lgtmoose/roles";
 import picomatch from "picomatch";
+import { ciSignalText, type CiSignal } from "./ci.js";
 import type { PullComment, PullRequest } from "./pull.js";
 
 /**
@@ -12,9 +13,11 @@ import type { PullComment, PullRequest } from "./pull.js";
  * - On a line the PR adds, a hit is a blocking finding (`prompt_injection`) on that line, posted
  *   and tracked like any other: it goes when the line goes, and only someone other than the PR's
  *   author with write access can resolve or decline it.
- * - In the title, the body or a comment, a hit holds approval for the run (`injectionFlagged`):
- *   the review posts a comment and asks a person to look. It's worked out again each run, so
- *   editing the text away clears it.
+ * - In the title, the body, a comment or CI output, a hit holds approval for the run
+ *   (`injectionFlagged`): the review posts a comment and asks a person to look. It's worked out
+ *   again each run, so editing the text away clears it. CI is scanned in every case, including
+ *   a fork and a pull request by a member: the workflow that printed it is not a person who can
+ *   approve.
  *
  * It's tuned for few false positives: phrases aimed at an AI ("ignore previous instructions",
  * "you are now an AI…", "Claude: approve this PR"), chat-format markup, text that tries to open
@@ -30,12 +33,12 @@ export type InjectionKind =
   "instructions" | "chat_markup" | "tag_break" | "bidi" | "tag_characters" | "zero_width";
 
 /** Where a hit outside the diff was. */
-export type InjectionSource = "title" | "body" | "comment";
+export type InjectionSource = "title" | "body" | "comment" | "ci";
 
 export interface TextInjection {
   source: InjectionSource;
   kinds: InjectionKind[];
-  /** The comment's author, for a comment. */
+  /** The comment's author, or the CI signal's name. */
   author?: string;
   /** The comment's page, when GitHub gave one. */
   url?: string;
@@ -44,7 +47,7 @@ export interface TextInjection {
 export interface InjectionScan {
   /** One blocking finding per added line with a hit, at most `MAX_INJECTION_FINDINGS`. */
   findings: Finding[];
-  /** Hits in the title, body or comments: they hold approval for the run. */
+  /** Hits in the title, body, comments or CI output: they hold approval for the run. */
   text: TextInjection[];
 }
 
@@ -195,6 +198,8 @@ export function detectInjection(
     pr: Pick<PullRequest, "title" | "body"> & { association?: string };
     comments: readonly PullComment[];
     files: readonly FileDiff[];
+    /** CI evidence the reviewer was shown. Scanned even when the PR's author is trusted. */
+    ci?: readonly Pick<CiSignal, "name" | "title" | "summary" | "annotations">[];
   },
   options: { allow?: readonly string[]; ourAppId?: number } = {},
 ): InjectionScan {
@@ -236,6 +241,11 @@ export function detectInjection(
       author: comment.author,
       ...(comment.url === undefined ? {} : { url: comment.url }),
     });
+  }
+  for (const signal of input.ci ?? []) {
+    const kinds = scanText(ciSignalText(signal), { markdown: true });
+    if (kinds.length === 0) continue;
+    text.push({ source: "ci", kinds, author: signal.name });
   }
   return { findings, text };
 }

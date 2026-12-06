@@ -9,12 +9,14 @@ import {
   AgentSdkHarness,
   ClaudeCodeHarness,
   CodexHarness,
-  CursorHarness,
+  GrokBuildHarness,
   type Harness,
 } from "@lgtmoose/harness";
+import { KMSClient } from "@aws-sdk/client-kms";
 import { runSandboxBatch } from "./batch.js";
+import { keyHandoffOpener, kmsHandoffOpener } from "./handoff.js";
 import { dropSymlinks } from "./checkout.js";
-import { credentialEnv, harnessEnv } from "./credential.js";
+import { credentialEnv, harnessEnv, personalHarnessEnv } from "./credential.js";
 import { readSandboxEnv } from "./env.js";
 import { localBatchFetch } from "./local-io.js";
 
@@ -65,10 +67,29 @@ async function main(): Promise<void> {
   if ("missing" in env) {
     throw new Error(`Missing environment variables: ${env.missing.join(", ")}`);
   }
-  const harnessVars = harnessEnv(
-    process.env,
-    credentialEnv(env.harness, env.auth, process.env.LGTMOOSE_PROVIDER_CREDENTIAL),
-  );
+  // A PR author's own token (NIC-1230) comes through the batch's sealed handoff; it's never in
+  // the task's environment. On AWS the task role decrypts it with KMS. Under docker compose the
+  // runner gives the container an AES key, which leaves the environment at once.
+  const handoffKey = process.env.LGTMOOSE_HANDOFF_KEY?.trim();
+  delete process.env.LGTMOOSE_HANDOFF_KEY;
+  const personal = env.credentialSource === "handoff";
+  // Which auth method a person's credential uses comes with it, in the handoff: the task only
+  // names the harness and the personal provider (`LGTMOOSE_PROVIDER`).
+  // Either opener refuses to start without `LGTMOOSE_PROVIDER`.
+  let handoff: ReturnType<typeof keyHandoffOpener> | undefined;
+  if (personal) {
+    const providerId = process.env.LGTMOOSE_PROVIDER;
+    handoff =
+      handoffKey === undefined || handoffKey === ""
+        ? kmsHandoffOpener(new KMSClient({}), providerId)
+        : keyHandoffOpener(handoffKey, providerId);
+  }
+  const providerVars = personal
+    ? undefined
+    : harnessEnv(
+        process.env,
+        credentialEnv(env.harness, env.auth, process.env.LGTMOOSE_PROVIDER_CREDENTIAL),
+      );
   // docker compose: the batch's objects are files in the container, not presigned URLs.
   const localDir = process.env.LGTMOOSE_BATCH_DIR?.trim();
   await runSandboxBatch(
@@ -78,10 +99,15 @@ async function main(): Promise<void> {
         pipeline(Readable.fromWeb(body as WebReadableStream<Uint8Array>), createWriteStream(path)),
       extract,
       dropSymlinks,
-      harness: (transcripts, onAuthRefreshed): Harness => {
+      ...(handoff === undefined ? {} : { handoff }),
+      harness: (transcripts, onAuthRefreshed, handedOver): Harness => {
+        // Only the CLI's own environment ever holds the person's credential, and it gets no AWS
+        // credentials: the task role may decrypt handoffs.
+        const harnessVars =
+          providerVars ?? personalHarnessEnv(process.env, env.harness, handedOver);
         const options = { transcripts, env: harnessVars, tmpRoot: TMP };
         if (env.harness === "codex") return new CodexHarness({ ...options, onAuthRefreshed });
-        if (env.harness === "cursor-agent") return new CursorHarness(options);
+        if (env.harness === "grok-build") return new GrokBuildHarness(options);
         if (env.harness === "agent-sdk") {
           // The image's pinned claude (CLAUDE_CODE_VERSION), which the SDK version tracks.
           // Never the SDK's bundled binary, whose version the policy wasn't checked against.

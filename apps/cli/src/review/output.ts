@@ -56,11 +56,13 @@ export function formatText(report: ReviewReport, transcriptDir: string): string 
     ...(report.body.length === 0 ? ["  none"] : report.body.flatMap(findingLines)),
   ];
   const duplicates = report.dropped.filter((d) => d.reason === "duplicate").length;
-  const misplaced = report.dropped.length - duplicates;
+  // NIC-1220: the same issue at another place, listed in the finding it was merged into.
+  const merged = report.dropped.filter((d) => d.reason === "merged").length;
+  const misplaced = report.dropped.length - duplicates - merged;
   if (report.dropped.length > 0 || report.overLimit > 0) {
     out.push(
       "",
-      `Left out: ${duplicates} already raised, ${misplaced} not on a file their batch reviews, ${report.overLimit} over the per-batch limit.`,
+      `Left out: ${duplicates} already raised, ${merged} merged into a finding about the same issue, ${misplaced} not on a file their batch reviews, ${report.overLimit} over the per-batch limit.`,
     );
   }
   const failed = report.batches.filter((batch) => batch.error !== undefined);

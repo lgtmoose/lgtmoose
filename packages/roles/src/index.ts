@@ -36,10 +36,16 @@ export {
   applyVerdicts,
   buildVerifierPrompt,
   codeExcerpt,
+  hunkExcerpt,
+  markUnverified,
+  settleFindings,
+  verdictsForRun,
+  verificationNotice,
   verifierRuns,
   type AppliedVerdicts,
   type CodeExcerpt,
   type DroppedFinding,
+  type VerificationStats,
   type VerifierPromptInput,
   type VerifyTarget,
 } from "./verifier.js";
@@ -49,6 +55,12 @@ export {
   type CheckedTicket,
   type TicketCoverageInput,
 } from "./ticket-coverage.js";
+export {
+  VERIFY_PLANNER_TIER,
+  buildVerifyPlanPrompt,
+  type PlannedTicket,
+  type VerifyPlanInput,
+} from "./verify-plan.js";
 export {
   REPLY_JUDGE_TIER,
   buildReplyJudgePrompt,
@@ -60,11 +72,13 @@ export {
   MAX_RECHECK_FINDINGS,
   RECHECK_TIER,
   buildRecheckPrompt,
+  type ClaimDiff,
   type RecheckPromptInput,
   type RecheckTarget,
 } from "./recheck.js";
 export {
   BOOTSTRAPPER_TIER,
+  bootstrapPromptTexts,
   buildBootstrapPrompt,
   type BootstrapComment,
   type BootstrapPromptInput,

@@ -1,8 +1,13 @@
-import type { Finding } from "@lgtmoose/core";
+import { blockerText, type Finding } from "@lgtmoose/core";
 import type { FileDiff, Hunk } from "@lgtmoose/git";
 import type { PlannedFile, SkippedFile } from "@lgtmoose/planner";
 import { describe, expect, it } from "vitest";
-import { GITHUB_COMMENT_LIMIT, renderSummary, type SummaryInput } from "./render.js";
+import {
+  GITHUB_COMMENT_LIMIT,
+  VERIFY_PLAN_SECTION_LIMIT,
+  renderSummary,
+  type SummaryInput,
+} from "./render.js";
 
 function hunk(adds: number, dels = 0): Hunk {
   return {
@@ -182,6 +187,33 @@ describe("renderSummary", () => {
     expect(renderSummary(input())).not.toContain("didn");
   });
 
+  it("lists failing CI and which findings explain it, escaped (NIC-1240)", () => {
+    const text = renderSummary(
+      input({
+        ci: [{ name: "test", state: "failure", path: "src/pay.ts", line: 4 }],
+        findings: [finding({ explains_check: "test", title: "Total is wrong" })],
+      }),
+    );
+    expect(text).toContain(
+      "_CI signals: `test` failure (src\\/pay\\.ts:4). 1 finding explains `test`._",
+    );
+    const hostile = renderSummary(input({ ci: [{ name: "a` <b>", state: "failure" }] }));
+    expect(hostile).not.toContain("<b>");
+    expect(hostile).toContain("CI signals");
+    expect(renderSummary(input())).not.toContain("CI signals");
+  });
+
+  it("says how many findings from shadow mode no longer count, with the real handle (NIC-1141)", () => {
+    expect(renderSummary(input({ shadowRetired: 2, commandHandle: "lgtmoose-acme" }))).toContain(
+      "_2 findings from shadow mode were never posted and no longer count; comment `@lgtmoose-acme full review` to raise any that still apply._",
+    );
+    // Without a slug-shaped handle, the command alone.
+    expect(renderSummary(input({ shadowRetired: 1, commandHandle: "x` <b>" }))).toContain(
+      "_1 finding from shadow mode was never posted and no longer counts; ask for a full review to raise any that still apply._",
+    );
+    expect(renderSummary(input())).not.toContain("shadow mode");
+  });
+
   it("points at the commands with the App's real handle (NIC-1119)", () => {
     expect(renderSummary(input({ commandHandle: "lgtmoose-acme" }))).toContain(
       "_Commands: `@lgtmoose-acme help` lists them._",
@@ -248,6 +280,69 @@ describe("renderSummary", () => {
     expect(text).toContain("\\|");
     expect(text).toContain("…and 2 more missing requirements");
     expect(text).toContain("_Coverage is a model's reading of the diff._");
+  });
+
+  it("shows the verification plan as a plan, escaped, with each scenario's test or manual (NIC-1242)", () => {
+    const text = renderSummary(
+      input({
+        verifyPlan: {
+          scenarios: [
+            {
+              goal: "Totals round to **cents** for @alice",
+              steps: ["Add an item at $1.005 <img src=x>", "Open the cart"],
+              expected: "The total reads $1.01 | not $1.00",
+              test: "src/total.test.ts > rounds to cents",
+            },
+            { goal: "Refunds round too", steps: ["Refund the order"], expected: "$1.01 back" },
+          ],
+        },
+      }),
+    );
+    const section = text.slice(text.indexOf("### How to verify"));
+    expect(section).toContain("### How to verify (suggested plan)");
+    expect(section).toContain("Nothing here was run, and it doesn't affect the decision.");
+    expect(section).toContain(
+      "1. **Totals round to \\*\\*cents\\*\\* for \\@\u2060alice** (covered by an existing test: src\\/total\\.test\\.ts \\> rounds to cents)",
+    );
+    expect(section).toContain("   1. Add an item at \\$1\\.005 \\<img src\\=x\\>");
+    expect(section).toContain("   _Expected:_ The total reads \\$1\\.01 \\| not \\$1\\.00");
+    expect(section).toContain("2. **Refunds round too** (manual)");
+    expect(section).not.toMatch(/[^\\]<img/);
+    // It never reads as a result.
+    expect(section).not.toMatch(/passed|verified/i);
+  });
+
+  it("caps the verification plan's length, and drops it before the outcome (NIC-1242)", () => {
+    const long = "s".repeat(300);
+    const scenario = {
+      goal: "g".repeat(200),
+      steps: Array.from({ length: 8 }, () => long),
+      expected: long,
+    };
+    const verifyPlan = { scenarios: Array.from({ length: 8 }, () => scenario) };
+    const text = renderSummary(input({ verifyPlan }));
+    const section = text.slice(text.indexOf("### How to verify"));
+    expect(section.length).toBeLessThanOrEqual(VERIFY_PLAN_SECTION_LIMIT + 100);
+    expect(section).toMatch(/…and \d more scenarios\./);
+
+    // Too long for the comment: the plan goes, and the note says so.
+    const cut = renderSummary(
+      input({ verifyPlan, conventionFilesOmitted: Array.from({ length: 400 }, () => long) }),
+      { maxLength: 9_000 },
+    );
+    expect(cut).not.toContain("### How to verify");
+    expect(cut).toContain("the verification plan");
+
+    // The plan goes before anything else: with room for the rest, the walkthrough and every
+    // finding stay.
+    const without = renderSummary(input());
+    const tight = renderSummary(input({ verifyPlan }), { maxLength: without.length + 200 });
+    expect(tight).not.toContain("### How to verify");
+    expect(tight).toContain("### Walkthrough");
+    expect(tight).not.toContain("part of the findings list");
+    expect(tight).toContain(
+      "_Left out to stay under GitHub's comment size limit: the verification plan._",
+    );
   });
 
   it("leaves out ticket coverage and optional notes when there are none", () => {
@@ -374,6 +469,24 @@ describe("renderSummary", () => {
       "The rest of this comment was cut to stay under GitHub's comment size limit.",
     );
     for (const line of text.split("\n")) expect(line.endsWith("\\")).toBe(false);
+  });
+
+  // NIC-1202: each open finding says why it can't close yet and who can unblock it.
+  it("says why each finding is still open, in the words the CLI and the dashboard use", () => {
+    const stuck = finding({ title: "Generated type still requires startTime" });
+    const blocker = { reason: "fix_not_reviewed" as const, detail: "skipped" };
+    const other = finding({ severity: "should_fix", title: "Another reviewer" });
+    const text = renderSummary(
+      input({ findings: [stuck, other], blockers: new Map([[stuck, blocker]]) }),
+    );
+    expect(text).toContain("| Severity | Where | Finding | Still open because |");
+    const row = text.split("\n").find((line) => line.includes("Generated type still")) ?? "";
+    expect(row).toContain(blockerText(blocker).why);
+    expect(row).toContain(blockerText(blocker).unblock);
+    // One with no reason (another reviewer's) says nothing there.
+    expect(text.split("\n").find((line) => line.includes("Another reviewer"))).toMatch(/\| — \|$/);
+    // Without reasons, the table is as it was.
+    expect(renderSummary(input())).toContain("| Severity | Where | Finding |\n");
   });
 
   it("lists a small change without grouping", () => {

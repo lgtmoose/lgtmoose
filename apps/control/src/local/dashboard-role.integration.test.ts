@@ -18,7 +18,7 @@ import { handleDashboardRequest, type DashboardDeps } from "../dashboard.js";
 import { SESSION_COOKIE, sha256Hex, type DashboardRequest } from "../dashboard-http.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleDashboardStore } from "../dashboard-store.js";
-import { viewFeedbackReport } from "./dashboard-setup.js";
+import { viewFeedbackReport, viewVerifyPlan } from "./dashboard-setup.js";
 
 /**
  * The compose dashboard's database login (NIC-1056) on real Postgres: every request the
@@ -35,6 +35,8 @@ function onError(error: Error & { code?: string }): void {
 }
 
 const ORIGIN = "https://dashboard.test";
+/** A head's verification plan (NIC-1284), as `headKeys` names it. */
+const PLAN_KEY = `runs/heads/acme/shop/7/${"a".repeat(40)}/verify-plan.json`;
 
 describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => {
   const database = `lgtmoose_dashboard_${randomBytes(4).toString("hex")}`;
@@ -106,6 +108,7 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       ruleCategory: "correctness",
       severity: "blocking",
       path: "src/a.ts",
+      side: "RIGHT",
       line: 3,
       title: "Off by one",
       body: "The loop skips the last item.",
@@ -157,6 +160,7 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       }),
     );
     await artifacts.putText("runs/r1/transcripts/claude.jsonl", "a transcript");
+    await artifacts.putText(PLAN_KEY, '{"version":1}');
 
     dashboard = new pg.Pool({ connectionString: url({ name: role, password }), max: 4 });
     dashboard.on("error", onError);
@@ -216,9 +220,28 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
     expect(await get("/api/repos")).toMatchObject({
       repos: [{ repo: "acme/shop", openFindings: 1, blocking: 1 }],
     });
-    expect(await get("/api/findings", { repo: "acme/shop" })).toMatchObject({
-      findings: [{ title: "Off by one" }],
+    const listed = await get("/api/findings", { repo: "acme/shop" });
+    expect(listed).toMatchObject({ findings: [{ title: "Off by one" }] });
+    // Answering a finding (NIC-1140), through its function.
+    const findingId = (listed.findings as { id: string }[])[0]?.id ?? "";
+    const answered = await handleDashboardRequest(deps, {
+      ...request("POST", `/api/findings/${findingId}/ack`),
+      body: JSON.stringify({ outcome: "fixed" }),
     });
+    expect(answered.status).toBe(200);
+    const claims = await owner.query<{ fix_claimed_by: string; type: string }>(
+      `select f.fix_claimed_by, e.type from findings f
+         join finding_events e on e.finding_id = f.id where f.id = $1`,
+      [findingId],
+    );
+    expect(claims.rows).toEqual([{ fix_claimed_by: "dev", type: "fix_claimed" }]);
+    // Live (shadow off), the counts leave out unposted shadow findings (NIC-1141): that reads
+    // review runs and finding events, as the dashboard's login.
+    const live = drizzleDashboardStore(drizzle({ client: dashboard }), { live: true });
+    expect(await live.repoSummaries(["acme/shop"])).toMatchObject([
+      { repo: "acme/shop", openFindings: 1, blocking: 1 },
+    ]);
+    expect(await live.openFindings(["acme/shop"], 10)).toMatchObject([{ title: "Off by one" }]);
     expect(await get("/api/runs")).toMatchObject({ runs: [{ status: "succeeded" }] });
     expect(await get("/api/usage")).toMatchObject({
       providers: [{ providerId: "claude" }],
@@ -277,6 +300,84 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
     expect(await deps.store.session(sha256Hex(token), new Date())).toBeUndefined();
   }, 30_000);
 
+  it("answers findings only through the functions, and only allowed transitions (NIC-1140)", async () => {
+    const pull = await owner.query<{ id: string }>(
+      "select id from pull_requests where repo = 'acme/shop' and number = 7",
+    );
+    const pullId = pull.rows[0]?.id ?? "";
+    const seed = async (values: Record<string, string>) => {
+      const row = await owner.query<{ id: string }>(
+        `insert into findings (pull_request_id, fingerprint, rule_category, severity, path, line,
+           side, title, body, raised_at_sha, source)
+         values ($1, $2, $3, $4, $5, $6, $7, 't', 'b', $8, $9) returning id`,
+        [
+          pullId,
+          `fp-${Math.random()}`,
+          values.category ?? "style",
+          values.severity ?? "nit",
+          values.path ?? "src/b.ts",
+          values.line ?? "4",
+          values.side ?? "RIGHT",
+          "a".repeat(40),
+          values.source ?? "self",
+        ],
+      );
+      return row.rows[0]?.id ?? "";
+    };
+    const claim = (id: string, login: string) =>
+      dashboard.query<{ at: Date | null }>("select lgtmoose_claim_fix($1, $2) as at", [id, login]);
+    const decline = (id: string, login: string, reason: string, authorAllowed = false) =>
+      dashboard.query<{ done: boolean }>(
+        "select lgtmoose_decline_finding($1, $2, $3, $4) as done",
+        [id, login, reason, authorAllowed],
+      );
+
+    const nit = await seed({});
+    expect((await claim(nit, "erin")).rows[0]?.at).toBeInstanceOf(Date);
+    // An old-side finding can take a claim too (NIC-1201); another reviewer's, or one on no line of
+    // a file, can't.
+    expect((await claim(await seed({ side: "LEFT" }), "erin")).rows[0]?.at).toBeInstanceOf(Date);
+    expect((await claim(await seed({ source: "human" }), "erin")).rows[0]?.at).toBeNull();
+    const wide = await seed({});
+    await owner.query("update findings set path = null, line = null, side = null where id = $1", [
+      wide,
+    ]);
+    expect((await claim(wide, "erin")).rows[0]?.at).toBeNull();
+    expect((await decline(nit, "erin", "intended")).rows[0]?.done).toBe(true);
+    // The three-argument version stays callable for one release (NIC-1203), for old code.
+    const old = await dashboard.query<{ done: boolean }>(
+      "select lgtmoose_decline_finding($1, $2, $3) as done",
+      [await seed({}), "erin", "intended"],
+    );
+    expect(old.rows[0]?.done).toBe(true);
+    // Closed now: no more answers.
+    expect((await decline(nit, "erin", "again")).rows[0]?.done).toBe(false);
+    expect((await claim(nit, "erin")).rows[0]?.at).toBeNull();
+    const events = await owner.query<{ type: string; actor_login: string; learn_pending: boolean }>(
+      "select type, actor_login, learn_pending from finding_events where finding_id = $1 order by created_at",
+      [nit],
+    );
+    expect(events.rows).toEqual([
+      { type: "fix_claimed", actor_login: "erin", learn_pending: null },
+      { type: "declined", actor_login: "erin", learn_pending: true },
+    ]);
+    // The PR's author (dev) can't decline a blocking or protected one, nor anyone without a reason.
+    const blocking = await seed({ severity: "blocking" });
+    await expect(decline(blocking, "dev", "fine")).rejects.toThrow(/author/);
+    await expect(decline(await seed({ category: "money" }), "DEV", "fine")).rejects.toThrow(
+      /author/,
+    );
+    await expect(decline(blocking, "erin", " ")).rejects.toThrow(/reason/);
+    await expect(claim(blocking, "")).rejects.toThrow(/login/);
+  });
+
+  it("reads a head's verification plan through its view, and no other artifact (NIC-1284)", async () => {
+    const read = viewVerifyPlan(dashboard);
+    expect(await read(PLAN_KEY)).toBe('{"version":1}');
+    expect(await read("runs/r1/transcripts/claude.jsonl")).toBeUndefined();
+    expect(await read(FEEDBACK_REPORT_KEY)).toBeUndefined();
+  });
+
   it("is refused everything else", async () => {
     for (const statement of [
       // Other artifacts: transcripts, run data, credential leases.
@@ -297,10 +398,21 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       "delete from learnings",
       // Only which learning, what happened and when: not who.
       "select actor from learning_events",
+      // Finding events: whether a person answered, never who or what they wrote.
+      "select actor_login from finding_events",
+      "select actor, github_comment_id from finding_events",
       "update learning_events set actor = 'mallory'",
       "delete from learning_events",
+      // An answer to a finding (NIC-1140) goes through its two functions only.
       "update findings set status = 'outdated'",
+      "update findings set status = 'declined'",
+      "update findings set fix_claimed_at = now()",
+      "update findings set title = 'something else'",
       "delete from findings",
+      "select * from finding_events",
+      `insert into finding_events (finding_id, type, actor) values (gen_random_uuid(), 'fixed', 'self')`,
+      "update finding_events set actor_login = 'mallory'",
+      "delete from finding_events",
       "update review_runs set status = 'failed'",
       "update spend_ledger set settled = true",
       "delete from spend_ledger",

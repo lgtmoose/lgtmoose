@@ -20,6 +20,8 @@ export const workflowJobSchema = z.object({
   eventAt: z.iso.datetime().optional(),
   /** Set when a person asked for the review (`ReviewJob.requested`). */
   requested: z.enum(REVIEW_REQUESTS).optional(),
+  /** Only the claimed findings are rechecked, on a reviewed head (`ReviewJob.claimsOnly`). */
+  claimsOnly: z.literal(true).optional(),
   /**
    * What the job is (`ReviewJob.kind`), who caused it and, for a label, which one: whether it
    * starts a review is decided against the repo's `review` config (`reviewGate`). Left out by
@@ -30,15 +32,213 @@ export const workflowJobSchema = z.object({
   actor: z.string().min(1).max(100).optional(),
   label: z.string().min(1).max(100).optional(),
   botActor: z.literal(true).optional(),
+  /** Re-queued once the author stored a credential (`ReviewJob.credentialsAdded`). */
+  credentialsAdded: z.literal(true).optional(),
+  /** A credentials wait whose review label came off (`ReviewJob.labelGone`). */
+  labelGone: z.literal(true).optional(),
+  /** A `labelGone` job started on a paused PR (`ReviewJob.pausedPr`). */
+  pausedPr: z.literal(true).optional(),
+  /**
+   * Labels people added that this job inherited from runs a push superseded (NIC-1204), newest
+   * first: if the job's own trigger turns it away, it's the first of them whose label run's gate
+   * lets it through.
+   */
+  carriedLabels: z
+    .array(z.object({ label: z.string().min(1).max(100), actor: z.string().min(1).max(100) }))
+    .max(5)
+    .optional(),
+  /**
+   * The job took over a run for replies or `explain` (NIC-1204): if its review waits for CI or
+   * its trigger turns it away, it judges the replies and answers the explains instead, as that
+   * run would have.
+   */
+  answersConversation: z.literal(true).optional(),
+  /**
+   * The job runs beside another run on its head (NIC-1209): it only judges replies and answers
+   * explains, never reviews code, waits for CI or posts a check run. That run reviews the head as
+   * its trigger says, and each answers only what it claims (NIC-1210).
+   */
+  conversationOnly: z.literal(true).optional(),
 });
 
 export type WorkflowJob = z.infer<typeof workflowJobSchema>;
 
+/**
+ * The reviews someone asked for that a job is, or carries from runs a push superseded (NIC-1204):
+ * at most one command (`review` or `full review`, with who asked) and the labels people added
+ * (at most `MAX_LABELS`, newest first; the dispatcher can't tell the review label from another,
+ * so a label run's gate decides which, if any, starts a review).
+ */
+export interface Carried {
+  command?: { kind: "review" | "full_review"; actor: string };
+  labels: { label: string; actor: string }[];
+  /** A run for replies or `explain`'s duty: whatever takes it over answers them if it can't review. */
+  conversation?: true;
+  /**
+   * The job only answers, beside other runs on its head (`WorkflowJob.conversationOnly`,
+   * NIC-1209): it never reads the head's checks. Kept only as an execution's own request:
+   * `combine` drops it, so whatever takes it over carries the duty alone.
+   */
+  answersOnly?: true;
+}
+
+/** Labels carried at most: a few people adding labels in a burst. */
+export const MAX_LABELS = 5;
+
+const labelRequest = z.object({
+  label: z.string().min(1).max(100),
+  actor: z.string().min(1).max(100),
+});
+
+export const carriedSchema = z.object({
+  command: z
+    .object({ kind: z.enum(["review", "full_review"]), actor: z.string().min(1).max(100) })
+    .optional(),
+  labels: z.array(labelRequest).max(MAX_LABELS).default([]),
+  conversation: z.literal(true).optional(),
+  answersOnly: z.literal(true).optional(),
+});
+
+export const NOTHING_CARRIED: Carried = { labels: [] };
+
+/** Whether `carried` asks for anything. */
+export function asksFor(carried: Carried | undefined): carried is Carried {
+  return (
+    carried !== undefined &&
+    (carried.command !== undefined || carried.labels.length > 0 || carried.conversation === true)
+  );
+}
+
+/** `carried` without a run for replies' duty: what a wait for CI keeps for the run after it. */
+export function withoutConversation(carried: Carried): Carried {
+  const rest: Carried = { ...carried };
+  delete rest.conversation;
+  return rest;
+}
+
+/** What a job asks for: its own command or label, and the labels it carries. */
+export function carriedOf(job: WorkflowJob): Carried {
+  const command =
+    (job.requested === "review" || job.requested === "full_review") && job.actor !== undefined
+      ? { kind: job.requested, actor: job.actor }
+      : undefined;
+  const own =
+    job.kind === "pr_labeled" &&
+    job.botActor !== true &&
+    job.label !== undefined &&
+    job.actor !== undefined
+      ? [{ label: job.label, actor: job.actor }]
+      : [];
+  const asked = merged({ labels: job.carriedLabels ?? [] }, { labels: own }, command);
+  const conversation =
+    job.requested === "replies" || job.requested === "explain" || job.answersConversation === true;
+  if (!conversation) return asked;
+  return job.conversationOnly === true
+    ? { ...asked, conversation: true, answersOnly: true }
+    : { ...asked, conversation: true };
+}
+
+const strength = (kind: "review" | "full_review") => (kind === "full_review" ? 2 : 1);
+
+function merged(older: Carried, newer: Carried, command: Carried["command"]): Carried {
+  const seen = new Set<string>();
+  const labels = [...newer.labels, ...older.labels].filter((request) => {
+    const key = request.label.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return {
+    ...(command === undefined ? {} : { command }),
+    labels: labels.slice(0, MAX_LABELS),
+  };
+}
+
+/** A request, and where it came from, as `combine` takes it. */
+export interface Sourced {
+  carried: Carried;
+  /** Where it came from, for the log of labels the cap drops: "own", "wait", "merged"… */
+  source: string;
+}
+
+/** What `combine` came to, and the labels the cap left out (with where each came from). */
+export interface Combined {
+  carried: Carried;
+  dropped: { label: string; source: string }[];
+}
+
+/**
+ * `stored` with `next` added (NIC-1204), the rule a wait for CI and an execution's duplicates
+ * keep: the stronger command, `stored`'s on a tie; `stored`'s labels, then `next`'s, one per
+ * label, at most `MAX_LABELS`.
+ */
+export function added(stored: Carried, next: Carried): Combined {
+  return combine([
+    { carried: stored, source: "stored" },
+    { carried: next, source: "added" },
+  ]);
+}
+
+/**
+ * What several requests come to (NIC-1204), from `parts` in order of priority. The command is the
+ * strongest of them all (a full review, then a `review`); of two as strong, the earlier part's
+ * wins. The labels are taken in part order, one per label (any case), the first `MAX_LABELS`
+ * kept; the rest are `dropped`. So a caller lists first what must not be pushed out (the runs'
+ * own requests, newest first), then the rest.
+ */
+export function combine(parts: readonly Sourced[]): Combined {
+  let command: Carried["command"];
+  for (const { carried } of parts) {
+    const next = carried.command;
+    if (
+      next !== undefined &&
+      (command === undefined || strength(next.kind) > strength(command.kind))
+    ) {
+      command = next;
+    }
+  }
+  const seen = new Set<string>();
+  const labels: Carried["labels"] = [];
+  const dropped: Combined["dropped"] = [];
+  for (const { carried, source } of parts) {
+    for (const request of carried.labels) {
+      const key = request.label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (labels.length < MAX_LABELS) labels.push(request);
+      else dropped.push({ label: request.label, source });
+    }
+  }
+  const conversation = parts.some(({ carried }) => carried.conversation === true);
+  return {
+    carried: {
+      ...(command === undefined ? {} : { command }),
+      labels,
+      ...(conversation ? { conversation: true as const } : {}),
+    },
+    dropped,
+  };
+}
+
+/**
+ * `job`, carrying `carried` (NIC-1204): a command's kind and asker, and the labels to fall back on
+ * if the job's own trigger turns it away.
+ */
+export function carrying<T extends WorkflowJob>(job: T, carried: Carried): T {
+  const next: T = { ...job };
+  if (carried.command !== undefined) {
+    next.requested = carried.command.kind;
+    next.actor = carried.command.actor;
+  }
+  if (carried.labels.length > 0) next.carriedLabels = carried.labels;
+  else delete next.carriedLabels;
+  if (carried.conversation === true) next.answersConversation = true;
+  return next;
+}
 export function parseJob(text: string | undefined): WorkflowJob {
   if (text === undefined || text.trim() === "") throw new Error("LGTMOOSE_JOB is not set.");
   return workflowJobSchema.parse(JSON.parse(text));
 }
-
 export function jobTarget(job: WorkflowJob): { owner: string; repo: string; number: number } {
   const [owner = "", repo = ""] = job.repo.split("/");
   return { owner, repo, number: job.prNumber };

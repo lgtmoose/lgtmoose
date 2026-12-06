@@ -35,9 +35,12 @@ afterAll(async () => {
 const github: DashboardGitHub = {
   exchangeCode: async () => ({ token: "gho_user", expiresInSeconds: 28_800 }),
   login: async () => "Alice",
+  identity: async () => ({ login: "Alice", id: 4242 }),
   orgRole: async (_token, org) => (org === "acme" ? "member" : "none"),
   // Write on acme/api only; acme/web is read only.
   visibleRepos: async () => ({ repos: ["acme/api", "acme/web"], writeRepos: ["acme/api"] }),
+  repoAccess: async () => "none",
+  membership: async () => "none",
 };
 
 const deps: DashboardDeps = {
@@ -162,6 +165,28 @@ describe("dashboard bootstraps", () => {
     );
     expect(cross.status).toBe(403);
     await bootstraps.fail(id, "cleared for the next test");
+  });
+
+  it("refuses one, and says why, in a deployment with only personal providers", async () => {
+    const cookies = await signIn();
+    const refusal = "Learning from review history runs on the shared providers.";
+    deps.bootstraps = { store: bootstraps, maxPrs: 200, refusal };
+    try {
+      expect(await call(cookies, "POST", "/api/bootstraps", { repo: "acme/api" })).toEqual({
+        status: 409,
+        body: { error: refusal },
+      });
+      expect((await call(cookies, "GET", "/api/bootstraps")).body).toMatchObject({
+        enabled: true,
+        refusal,
+      });
+      expect(await bootstraps.recent(["acme/api"], 20)).not.toContainEqual(
+        expect.objectContaining({ status: "requested" }),
+      );
+    } finally {
+      deps.bootstraps = { store: bootstraps, maxPrs: 200 };
+    }
+    expect((await call(cookies, "GET", "/api/bootstraps")).body).not.toHaveProperty("refusal");
   });
 
   it("lists what a bootstrap proposed, and approves it all through the policy", async () => {

@@ -1,3 +1,5 @@
+import type { CiSignal } from "./ci.js";
+
 /** One pull request to review. */
 export interface PullTarget {
   owner: string;
@@ -22,6 +24,11 @@ export interface PullReader {
    */
   fileAt?(target: PullTarget, sha: string, path: string): Promise<string | undefined>;
   /**
+   * The commit a branch points at now (its tip), for reading `decline.blocking_by` at the
+   * default branch as it is when it's checked (NIC-1203). Optional: without it, nobody is listed.
+   */
+  branchTip?(target: PullTarget, branch: string): Promise<string>;
+  /**
    * The checks on a commit, for `review.wait_for_checks` (NIC-1078): each check run's latest
    * attempt and each commit status's latest state. Optional: without it, no run waits for CI.
    */
@@ -31,6 +38,12 @@ export interface PullReader {
    * and its classic branch protection, as far as they can be read without `administration`.
    */
   requiredChecks?(target: PullTarget, branch: string): Promise<string[]>;
+  /**
+   * Failing checks, and required checks that have not passed, at a commit, with the output a
+   * reviewer can cite (NIC-1240): title, summary and annotations, and a failed commit status's
+   * description. Not used while waiting for CI. Optional: without it, a review has no CI evidence.
+   */
+  ciEvidence?(target: PullTarget, sha: string, required: readonly string[]): Promise<CiSignal[]>;
 }
 
 /** A commit's CI as `checksAt` reads it. */
@@ -51,6 +64,18 @@ export interface PullRequest {
   title: string;
   body: string;
   author: string;
+  /**
+   * The author's numeric GitHub user ID (`user.id`), when GitHub gave it: unlike the login, it
+   * never changes. Personal credentials are keyed by it (NIC-1230).
+   */
+  authorId?: number;
+  /** Whether the author is a bot (an App's account or a `[bot]` login) or a person. */
+  authorType?: "bot" | "human";
+  /**
+   * Whether the PR's head is in another repository than its base (a fork; a deleted head
+   * repository counts), when GitHub named the base repository.
+   */
+  fromFork?: boolean;
   /** The author's relationship to the repository (`author_association`), when GitHub gave it. */
   association?: string;
   /**
@@ -62,6 +87,12 @@ export interface PullRequest {
   headRef: string;
   baseSha: string;
   baseRef: string;
+  /**
+   * The repository's default branch (`base.repo.default_branch`), when GitHub gave it. Settings
+   * only the default branch may grant, such as `decline.blocking_by`, apply only to a PR based on
+   * it, so retargeting a PR to a branch of one's own grants nothing (NIC-1203).
+   */
+  defaultBranch?: string;
   state: string;
   /** The PR's label names as GitHub has them now, when it gave them. */
   labels?: string[];

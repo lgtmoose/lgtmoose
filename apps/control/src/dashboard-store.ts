@@ -7,8 +7,35 @@ import {
   pullRequests,
   reviewRuns,
 } from "@lgtmoose/db";
-import { and, desc, eq, gt, inArray, lt, sql } from "drizzle-orm";
+import {
+  MAX_DECLINE_REASON,
+  readBlocker,
+  runOutcomes,
+  TURNED_AWAY_REASONS,
+  type FindingBlocker,
+  type RunDecision,
+  type RunHold,
+  type RunOutcome,
+  type TurnedAwayReason,
+} from "@lgtmoose/core";
+import { redactSensitive } from "@lgtmoose/learnings";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  notLike,
+  or,
+  sql,
+} from "drizzle-orm";
+import { PERSON_COOLDOWN_PREFIX } from "@lgtmoose/config";
 import type { Db } from "./database.js";
+import { unpostedShadow } from "./shadow-findings.js";
 
 /**
  * The dashboard's reads and its sessions (NIC-840). Every read takes the repositories the
@@ -17,6 +44,11 @@ import type { Db } from "./database.js";
 
 export interface DashboardSession {
   login: string;
+  /**
+   * The person's numeric GitHub user ID, from sign-in (NIC-1231). Undefined for a session from
+   * before it was kept: such a session can't change a Claude token until its person signs in again.
+   */
+  userId?: number | undefined;
   orgs: string[];
   repos: string[];
   /** Of `repos`, those GitHub said at sign-in the person can write to. */
@@ -68,7 +100,69 @@ export interface OpenFinding {
   /** Who raised it: LGTMoose, or another reviewer's login. */
   source: "self" | "bot" | "human";
   sourceLogin: string | undefined;
+  /**
+   * `open`, or `outdated` (its cited line has changed): only one pull request's list has those
+   * (NIC-1140).
+   */
+  status: "open" | "outdated";
+  /** When someone said it's fixed from the CLI or the dashboard (NIC-1140), and who. */
+  fixClaimedAt: string | undefined;
+  fixClaimedBy: string | undefined;
   createdAt: string;
+  /** Whether it can take a fix claim: on a line of a file, either side (`recheckable`). */
+  recheckable: boolean;
+  /**
+   * Why it can't close yet, as the run that last considered it recorded (NIC-1202). Left out
+   * when no run has, or someone has said it's fixed since: then it waits for the next run.
+   */
+  blocker?: FindingBlocker;
+}
+
+/**
+ * A finding's stored reason it can't close yet (NIC-1202), unless a fix claim came after the run
+ * that recorded it (one in the same millisecond may have, so it counts): no run has looked at
+ * that claim yet.
+ */
+function currentBlocker(row: {
+  blocker: string | null;
+  blockerDetail: string | null;
+  blockerAt: Date | null;
+  fixClaimedAt: Date | null;
+}): { blocker?: FindingBlocker } {
+  const blocker = readBlocker(row.blocker, row.blockerDetail);
+  if (blocker === undefined) return {};
+  if (row.fixClaimedAt !== null && (row.blockerAt === null || row.fixClaimedAt >= row.blockerAt)) {
+    return {};
+  }
+  return { blocker };
+}
+
+/**
+ * On a line of a file, on either side of the diff, so a recheck can check it. An old-side one
+ * (NIC-1201: a line the PR removed or changed) is checked against the code at head, and closes
+ * only when the recheck names the changed file that holds its fix (`fixedByRecheck`).
+ */
+function recheckable(side: string | null, path: string | null, line: number | null): boolean {
+  return (side === "RIGHT" || side === "LEFT") && path !== null && line !== null;
+}
+
+/** A finding someone means to answer (NIC-1140), with what the answer's rules read. */
+export interface AnswerTarget {
+  id: string;
+  /** Lowercased owner/name. */
+  repo: string;
+  number: number;
+  status: string;
+  severity: "blocking" | "should_fix" | "nit";
+  ruleCategory: string;
+  source: "self" | "bot" | "human";
+  /** The pull request's author. */
+  prAuthor: string;
+  /**
+   * Whether the recheck can take it, so a fix claim means something: on a line (`path` and
+   * `line`) of the new side (RIGHT).
+   */
+  recheckable: boolean;
 }
 
 export interface RunSummary {
@@ -78,6 +172,8 @@ export interface RunSummary {
   headSha: string;
   kind: string;
   status: string;
+  /** Why a `turned_away` run never reviewed (NIC-1221); undefined for any other run. */
+  turnedAway: TurnedAwayReason | undefined;
   costUsd: number | undefined;
   filesDone: number;
   filesTotal: number | undefined;
@@ -86,6 +182,100 @@ export interface RunSummary {
   startedAt: string | undefined;
   finishedAt: string | undefined;
   createdAt: string;
+  /**
+   * What it decided, and the open findings it counted (NIC-1145). Undefined for a run that
+   * recorded no decision: covered, superseded, turned away, failed, or older than the column.
+   */
+  decision: RunOutcome | undefined;
+  blocking: number | undefined;
+  shouldFix: number | undefined;
+  nits: number | undefined;
+  /**
+   * In shadow mode: nothing it decided was posted to GitHub. Undefined for a run that decided
+   * nothing: its mode is the column's default, not one it recorded.
+   */
+  shadow: boolean | undefined;
+}
+
+/** A PR's latest decision, or that none was recorded, or that the newest isn't readable. */
+export type LatestDecision = RunDecision | "none" | "unknown";
+
+/** The findings reply's `decision` for one: null is "none recorded"; left out, "not known". */
+export function decisionReply(latest: LatestDecision): { decision?: RunDecision | null } {
+  if (latest === "unknown") return {};
+  return { decision: latest === "none" ? null : latest };
+}
+
+/** A stored decision, if it's one we know: a bad value reads as none, never as an approval. */
+const outcomeOf = (value: string | null): RunOutcome | undefined =>
+  runOutcomes.find((outcome) => outcome === value);
+
+/** A run's decision fields for a list, all of them only when its decision is one we know. */
+function decidedFields(row: {
+  decision: string | null;
+  blocking: number | null;
+  shouldFix: number | null;
+  nits: number | null;
+  shadow: boolean;
+}): Pick<RunSummary, "decision" | "blocking" | "shouldFix" | "nits" | "shadow"> {
+  const decision = outcomeOf(row.decision);
+  if (decision === undefined) {
+    return {
+      decision: undefined,
+      blocking: undefined,
+      shouldFix: undefined,
+      nits: undefined,
+      shadow: undefined,
+    };
+  }
+  return {
+    decision,
+    blocking: row.blocking ?? undefined,
+    shouldFix: row.shouldFix ?? undefined,
+    nits: row.nits ?? undefined,
+    shadow: row.shadow,
+  };
+}
+
+const HOLDS: readonly RunHold[] = ["incomplete", "prompt_injection", "approve_disabled"];
+
+/**
+ * Stored holds, when every one is a hold we know; undefined when none were kept (a run from
+ * before they were) or one isn't known, so the wording claims no reason it can't read.
+ */
+const holdsOf = (value: string[] | null): RunHold[] | undefined => {
+  if (value === null) return undefined;
+  const known = value.flatMap((stored) => HOLDS.filter((hold) => hold === stored));
+  return known.length === value.length ? known : undefined;
+};
+
+/**
+ * An answer the database refused as invalid (NIC-1140): `lgtmoose_claim_fix` or
+ * `lgtmoose_decline_finding` raised (SQLSTATE P0001) on its own checks. The API answers 400.
+ */
+export class AnswerRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AnswerRefusedError";
+  }
+}
+
+/** The answer functions' own refusals become `AnswerRefusedError`; anything else is rethrown. */
+async function answerCall<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    const raised = error as { code?: unknown; message?: unknown; cause?: unknown };
+    const cause = raised.cause as { code?: unknown; message?: unknown } | undefined;
+    const code = raised.code ?? cause?.code;
+    const message = cause?.message ?? raised.message;
+    if (code === "P0001" && typeof message === "string") throw new AnswerRefusedError(message);
+    // Anything else is rethrown without the query or its parameters (a decline's reason, the
+    // login): a logged error never carries them.
+    throw new Error(
+      `answering a finding failed${typeof code === "string" ? ` (SQLSTATE ${code})` : ""}`,
+    );
+  }
 }
 
 export interface DashboardStore {
@@ -96,10 +286,43 @@ export interface DashboardStore {
   /** Removes sessions that have ended. */
   deleteExpired(now: Date): Promise<number>;
   repoSummaries(repos: readonly string[]): Promise<RepoSummary[]>;
-  /** Open findings in `repos`, most severe first, at most `limit`. */
-  openFindings(repos: readonly string[], limit: number): Promise<OpenFinding[]>;
-  /** The newest review runs in `repos`, at most `limit`. */
-  recentRuns(repos: readonly string[], limit: number): Promise<RunSummary[]>;
+  /**
+   * Open findings in `repos`, most severe first, at most `limit`. With a pull request `number`
+   * (NIC-1140), only that PR's and only LGTMoose's own, its outdated ones too.
+   */
+  openFindings(repos: readonly string[], limit: number, number?: number): Promise<OpenFinding[]>;
+  /** A finding by ID, for an answer (NIC-1140); undefined when there's none, or the list hides it. */
+  answerTarget(id: string): Promise<AnswerTarget | undefined>;
+  /**
+   * Records that `login` says an open or outdated finding of ours is fixed (NIC-1140): it's
+   * rechecked first on the next run, which alone closes it. False when it isn't open or
+   * outdated, or the recheck can't take it (not on a line of the new side).
+   */
+  claimFix(id: string, login: string): Promise<boolean>;
+  /**
+   * Declines an open or outdated finding of ours for `login`, with their reason (NIC-1140), as an
+   * accepted decline on its thread would: closed, with a `declined` event that outcome learning
+   * reads later. False when it isn't open or outdated. `authorAllowed`: the caller checked live
+   * that the PR's author may decline a blocking finding (`decline.blocking_by`, NIC-1203); never
+   * a protected or `prompt_injection` one, which the database refuses whatever it says.
+   */
+  declineFinding(
+    id: string,
+    login: string,
+    reason: string,
+    authorAllowed?: boolean,
+  ): Promise<boolean>;
+  /**
+   * The newest review runs in `repos`, at most `limit`. With a pull request `number` (NIC-1145),
+   * only that PR's.
+   */
+  recentRuns(repos: readonly string[], limit: number, number?: number): Promise<RunSummary[]>;
+  /**
+   * A pull request's latest decision (NIC-1145): the newest succeeded run of it that recorded
+   * one, newest by the event it reviewed, as the PR's own record goes. `none` when no run has
+   * decided; `unknown` when the newest recorded a value this version can't read.
+   */
+  latestDecision(repo: string, number: number): Promise<LatestDecision>;
   /** Provider use by runs in `repos` since `since`, by provider. */
   providerUse(repos: readonly string[], since: Date): Promise<ProviderUse[]>;
   /** Providers cooling down at `now`. */
@@ -118,12 +341,30 @@ const SEVERITY_ORDER = sql`case ${findings.severity} when 'blocking' then 0 when
 
 const iso = (value: Date | null): string | undefined => value?.toISOString();
 
-export function drizzleDashboardStore(db: Db): DashboardStore {
+/**
+ * A `provider_usage` row for the attempt that produced its batch's output: `reviewed` for the
+ * workflow's rows (NIC-1230), `ok` (or no outcome) for a fallback chain's (`providerUsageRows`).
+ * An attempt that fell back or failed ran nothing of its own.
+ */
+const PRODUCED_OUTPUT = sql`coalesce(${providerUsage.details}->>'outcome', 'ok') in ('reviewed', 'ok')`;
+
+/**
+ * `live`: the deployment is out of shadow mode. Then findings raised in shadow mode that were never
+ * posted and nobody answered (`unpostedShadow`) don't count as open: nobody can see them, and a
+ * PR that never gets a live run (merged during the shadow period, say) never retires them. They
+ * stay in the database, so the shadow period's figures can still be read.
+ */
+export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}): DashboardStore {
+  // Live, an unposted shadow finding isn't listed, open or outdated.
+  const visible = options.live === true ? sql`not ${unpostedShadow()}` : sql`true`;
+  const open = sql`${findings.status} = 'open' and ${visible}`;
   const inRepos = (repos: readonly string[]) =>
     inArray(sql`lower(${pullRequests.repo})`, [...repos]);
   return {
     async createSession(tokenHash, session) {
-      await db.insert(dashboardSessions).values({ tokenHash, ...session });
+      await db
+        .insert(dashboardSessions)
+        .values({ tokenHash, ...session, userId: session.userId ?? null });
     },
     async session(tokenHash, now) {
       const [row] = await db
@@ -137,6 +378,7 @@ export function drizzleDashboardStore(db: Db): DashboardStore {
         ? undefined
         : {
             login: row.login,
+            ...(row.userId === null ? {} : { userId: row.userId }),
             orgs: row.orgs,
             repos: row.repos,
             writeRepos: row.writeRepos,
@@ -160,8 +402,8 @@ export function drizzleDashboardStore(db: Db): DashboardStore {
       const counts = await db
         .select({
           repo,
-          openFindings: sql<number>`count(${findings.id}) filter (where ${findings.status} = 'open')`,
-          blocking: sql<number>`count(${findings.id}) filter (where ${findings.status} = 'open' and ${findings.severity} = 'blocking')`,
+          openFindings: sql<number>`count(${findings.id}) filter (where ${open})`,
+          blocking: sql<number>`count(${findings.id}) filter (where ${open} and ${findings.severity} = 'blocking')`,
         })
         .from(pullRequests)
         .leftJoin(findings, eq(findings.pullRequestId, pullRequests.id))
@@ -186,7 +428,7 @@ export function drizzleDashboardStore(db: Db): DashboardStore {
         })
         .sort((a, b) => a.repo.localeCompare(b.repo));
     },
-    async openFindings(repos, limit) {
+    async openFindings(repos, limit, number) {
       if (repos.length === 0) return [];
       const rows = await db
         .select({
@@ -201,22 +443,92 @@ export function drizzleDashboardStore(db: Db): DashboardStore {
           line: findings.line,
           source: findings.source,
           sourceLogin: findings.sourceLogin,
+          status: findings.status,
+          fixClaimedAt: findings.fixClaimedAt,
+          fixClaimedBy: findings.fixClaimedBy,
           createdAt: findings.createdAt,
+          side: findings.side,
+          blocker: findings.blocker,
+          blockerDetail: findings.blockerDetail,
+          blockerAt: findings.blockerAt,
         })
         .from(findings)
         .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
-        .where(and(eq(findings.status, "open"), inRepos(repos)))
+        .where(
+          and(
+            number === undefined
+              ? open
+              : and(inArray(findings.status, ["open", "outdated"]), visible),
+            inRepos(repos),
+            // One PR's list is for answering: only ours, filtered before the limit, so other
+            // reviewers' findings can't push ours out.
+            ...(number === undefined
+              ? []
+              : [eq(pullRequests.number, number), eq(findings.source, "self")]),
+          ),
+        )
         .orderBy(SEVERITY_ORDER, desc(findings.createdAt))
         .limit(limit);
-      return rows.map((row) => ({
+      return rows.map(({ side, blocker, blockerDetail, blockerAt, ...row }) => ({
         ...row,
+        // The rule `answerTarget` holds a fix claim to.
+        recheckable: recheckable(side, row.path, row.line),
+        status: row.status === "outdated" ? ("outdated" as const) : ("open" as const),
         path: row.path ?? undefined,
         line: row.line ?? undefined,
         sourceLogin: row.sourceLogin ?? undefined,
+        fixClaimedAt: iso(row.fixClaimedAt),
+        fixClaimedBy: row.fixClaimedBy ?? undefined,
         createdAt: row.createdAt.toISOString(),
+        ...currentBlocker({ blocker, blockerDetail, blockerAt, fixClaimedAt: row.fixClaimedAt }),
       }));
     },
-    async recentRuns(repos, limit) {
+    async answerTarget(id) {
+      const [row] = await db
+        .select({
+          id: findings.id,
+          repo: sql<string>`lower(${pullRequests.repo})`,
+          number: pullRequests.number,
+          status: findings.status,
+          severity: findings.severity,
+          ruleCategory: findings.ruleCategory,
+          source: findings.source,
+          prAuthor: pullRequests.author,
+          side: findings.side,
+          path: findings.path,
+          line: findings.line,
+        })
+        .from(findings)
+        .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
+        // Live, one the list hides (an unposted shadow finding) isn't there to answer either.
+        .where(and(eq(findings.id, id), visible))
+        .limit(1);
+      if (row === undefined) return undefined;
+      const { side, path, line, ...target } = row;
+      return { ...target, recheckable: recheckable(side, path, line) };
+    },
+    async claimFix(id, login) {
+      // Through `lgtmoose_claim_fix` (migration 0026): the dashboard's login may call it, not
+      // write findings or events itself. Null when the finding can't take a claim.
+      const result = (await answerCall(() =>
+        db.execute(sql`select lgtmoose_claim_fix(${id}::uuid, ${login}) as at`),
+      )) as unknown as { rows: { at: unknown }[] };
+      return result.rows[0]?.at !== null && result.rows[0]?.at !== undefined;
+    },
+    async declineFinding(id, login, reason, authorAllowed = false) {
+      // Through `lgtmoose_decline_finding` (migrations 0026, 0028), which also writes the `declined`
+      // event with the reason and `learn_pending`, for the reconciler's outcome learning. The
+      // reason is kept as a reply's body is, with secrets redacted, then capped to what the
+      // function takes: redaction can make it longer.
+      const stored = redactSensitive(reason).text.slice(0, MAX_DECLINE_REASON).trim();
+      const result = (await answerCall(() =>
+        db.execute(
+          sql`select lgtmoose_decline_finding(${id}::uuid, ${login}, ${stored}, ${authorAllowed}::boolean) as done`,
+        ),
+      )) as unknown as { rows: { done: unknown }[] };
+      return result.rows[0]?.done === true;
+    },
+    async recentRuns(repos, limit, number) {
       if (repos.length === 0) return [];
       const rows = await db
         .select({
@@ -226,16 +538,24 @@ export function drizzleDashboardStore(db: Db): DashboardStore {
           headSha: reviewRuns.headSha,
           kind: reviewRuns.kind,
           status: reviewRuns.status,
+          turnedAway: reviewRuns.turnedAway,
           costUsd: reviewRuns.costUsd,
           filesDone: reviewRuns.filesDone,
           filesTotal: reviewRuns.filesTotal,
           startedAt: reviewRuns.startedAt,
           finishedAt: reviewRuns.finishedAt,
           createdAt: reviewRuns.createdAt,
+          decision: reviewRuns.decision,
+          blocking: reviewRuns.decisionBlocking,
+          shouldFix: reviewRuns.decisionShouldFix,
+          nits: reviewRuns.decisionNits,
+          shadow: reviewRuns.shadow,
         })
         .from(reviewRuns)
         .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-        .where(inRepos(repos))
+        .where(
+          and(inRepos(repos), number === undefined ? undefined : eq(pullRequests.number, number)),
+        )
         .orderBy(desc(reviewRuns.createdAt))
         .limit(limit);
       const providers = new Map<string, Set<string>>();
@@ -244,9 +564,15 @@ export function drizzleDashboardStore(db: Db): DashboardStore {
           .selectDistinct({ runId: providerUsage.runId, providerId: providerUsage.providerId })
           .from(providerUsage)
           .where(
-            inArray(
-              providerUsage.runId,
-              rows.map((row) => row.id),
+            and(
+              inArray(
+                providerUsage.runId,
+                rows.map((row) => row.id),
+              ),
+              // Providers only: a person's own token isn't one (NIC-1230).
+              isNull(providerUsage.personId),
+              // Those that ran the batch, not ones it fell back from or failed on.
+              PRODUCED_OUTPUT,
             ),
           );
         for (const row of usage) {
@@ -262,6 +588,8 @@ export function drizzleDashboardStore(db: Db): DashboardStore {
         headSha: row.headSha,
         kind: row.kind,
         status: row.status,
+        // Only a reason we know: anything else reads as none, as a decision we can't read does.
+        turnedAway: TURNED_AWAY_REASONS.find((reason) => reason === row.turnedAway),
         costUsd: row.costUsd === null ? undefined : Number(row.costUsd),
         filesDone: row.filesDone,
         filesTotal: row.filesTotal ?? undefined,
@@ -269,14 +597,83 @@ export function drizzleDashboardStore(db: Db): DashboardStore {
         startedAt: iso(row.startedAt),
         finishedAt: iso(row.finishedAt),
         createdAt: row.createdAt.toISOString(),
+        // A decision we don't know (none, or a stored value we can't read) takes its counts and
+        // mode with it: they'd describe a decision nobody can show.
+        ...decidedFields(row),
       }));
+    },
+    async latestDecision(repo, number) {
+      const rows = await db
+        .select({
+          runId: reviewRuns.id,
+          headSha: reviewRuns.headSha,
+          decision: reviewRuns.decision,
+          blocking: reviewRuns.decisionBlocking,
+          shouldFix: reviewRuns.decisionShouldFix,
+          nits: reviewRuns.decisionNits,
+          holds: reviewRuns.decisionHolds,
+          shadow: reviewRuns.shadow,
+          finishedAt: reviewRuns.finishedAt,
+        })
+        .from(reviewRuns)
+        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+        .where(
+          and(
+            inRepos([repo]),
+            eq(pullRequests.number, number),
+            eq(reviewRuns.status, "succeeded"),
+            or(
+              // A run that decided. A skipped one (its head moved) decided nothing about the PR,
+              // and never stands for it.
+              and(isNotNull(reviewRuns.decision), ne(reviewRuns.decision, "skipped")),
+              // A run from before decisions were kept (every newer run records one, `skipped`
+              // included) that wrote the PR's state: the PR's newest, and its decision isn't
+              // known, rather than an older run's standing in.
+              and(
+                isNull(reviewRuns.decision),
+                or(
+                  eq(reviewRuns.wrotePr, true),
+                  isNotNull(reviewRuns.reviewEvent),
+                  isNotNull(reviewRuns.statusLabel),
+                ),
+              ),
+            ),
+          ),
+        )
+        // Newest by the event it reviewed, as the PR's own record goes (`newerRunPosted`): an
+        // older run that finished later doesn't stand for the PR.
+        .orderBy(
+          desc(sql`coalesce(${reviewRuns.eventAt}, ${reviewRuns.createdAt})`),
+          desc(reviewRuns.createdAt),
+          desc(reviewRuns.id),
+        )
+        .limit(1);
+      // Only the newest run that recorded a decision: if that's one we can't read, the PR's
+      // decision isn't known, and an older run's would be stale.
+      const [row] = rows;
+      if (row === undefined) return "none";
+      const decision = outcomeOf(row.decision);
+      if (decision === undefined) return "unknown";
+      return {
+        runId: row.runId,
+        headSha: row.headSha,
+        decision,
+        // Undefined for a run from before the counts were kept (its decision was backfilled).
+        ...(row.blocking === null ? {} : { blocking: row.blocking }),
+        ...(row.shouldFix === null ? {} : { shouldFix: row.shouldFix }),
+        ...(row.nits === null ? {} : { nits: row.nits }),
+        ...(holdsOf(row.holds) === undefined ? {} : { holds: holdsOf(row.holds) }),
+        shadow: row.shadow,
+        ...(row.finishedAt === null ? {} : { finishedAt: row.finishedAt.toISOString() }),
+      };
     },
     async providerUse(repos, since) {
       if (repos.length === 0) return [];
       const rows = await db
         .select({
           providerId: providerUsage.providerId,
-          batches: sql<number>`count(*)`,
+          // A batch counts once, under the attempt that produced its output.
+          batches: sql<number>`count(*) filter (where ${PRODUCED_OUTPUT})`,
           inputTokens: sql<number>`coalesce(sum(${providerUsage.inputTokens}), 0)`,
           outputTokens: sql<number>`coalesce(sum(${providerUsage.outputTokens}), 0)`,
           costUsd: sql<string>`coalesce(sum(${providerUsage.costUsd}), 0)`,
@@ -286,7 +683,10 @@ export function drizzleDashboardStore(db: Db): DashboardStore {
         .from(providerUsage)
         .innerJoin(reviewRuns, eq(providerUsage.runId, reviewRuns.id))
         .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-        .where(and(inRepos(repos), gt(providerUsage.createdAt, since)))
+        // A PR author's own token (NIC-1230) isn't a provider: it's on the contributors page.
+        .where(
+          and(inRepos(repos), gt(providerUsage.createdAt, since), isNull(providerUsage.personId)),
+        )
         .groupBy(providerUsage.providerId)
         .orderBy(providerUsage.providerId);
       return rows.map((row) => ({
@@ -315,7 +715,13 @@ export function drizzleDashboardStore(db: Db): DashboardStore {
       const rows = await db
         .select()
         .from(providerCooldowns)
-        .where(gt(providerCooldowns.until, now))
+        // People's tokens' cooldowns (`person:<id>`, NIC-1230) aren't providers'.
+        .where(
+          and(
+            gt(providerCooldowns.until, now),
+            notLike(providerCooldowns.providerId, `${PERSON_COOLDOWN_PREFIX}%`),
+          ),
+        )
         .orderBy(providerCooldowns.providerId);
       return rows.map((row) => ({
         providerId: row.providerId,

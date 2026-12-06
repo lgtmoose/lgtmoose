@@ -3,6 +3,7 @@ import { vector } from "@electric-sql/pglite-pgvector";
 import {
   findingEvents,
   findings,
+  pendingReplies,
   pullRequestDispatches,
   pullRequests,
   reviewRuns,
@@ -55,6 +56,9 @@ async function finding(
     startLine?: number;
     status?: "open" | "declined";
     source?: "self" | "bot";
+    fixClaimedAt?: Date;
+    fixClaimCheckedSha?: string;
+    raisedAtSha?: string;
   } = {},
 ) {
   const [row] = await db
@@ -70,10 +74,12 @@ async function finding(
       side: "RIGHT",
       title: "Off by one",
       body: "The loop skips the last item.",
-      raisedAtSha: "h",
+      raisedAtSha: options.raisedAtSha ?? "h",
       source: options.source ?? "self",
       status: options.status ?? "open",
       githubCommentId: commentId,
+      fixClaimedAt: options.fixClaimedAt ?? null,
+      fixClaimCheckedSha: options.fixClaimCheckedSha ?? null,
     })
     .returning({ id: findings.id });
   if (row === undefined) throw new Error("no finding");
@@ -142,6 +148,46 @@ describe("drizzleConversationStore", () => {
     ]);
   });
 
+  // NIC-1202: a held `ignore` by the PR's author is the open finding's reason it can't close yet.
+  it("records a held decline on an open finding only", async () => {
+    const id = await pull(1202);
+    const open = await finding(id, 821);
+    const closed = await finding(id, 822, { status: "declined" });
+    // Marked fixed and waiting for a recheck: that's its state, not the author's decline.
+    const claimed = await finding(id, 823, { fixClaimedAt: new Date("2026-11-28T10:00:00Z") });
+    // A claim a recheck already checked at its head isn't waiting: the decline is its reason.
+    const checked = await finding(id, 824, {
+      fixClaimedAt: new Date("2026-11-28T10:00:00Z"),
+      fixClaimCheckedSha: "c".repeat(40),
+    });
+    // Checked at an older head: a push since makes it waiting for a recheck again.
+    const stale = await finding(id, 825, {
+      fixClaimedAt: new Date("2026-11-28T10:00:00Z"),
+      fixClaimCheckedSha: "b".repeat(40),
+    });
+    for (const findingId of [open, closed, claimed, checked, stale]) {
+      await store.heldDecline?.(
+        findingId,
+        { reason: "needs_other_decline", detail: "protected" },
+        "c".repeat(40),
+      );
+    }
+    const rows = await db
+      .select({ id: findings.id, blocker: findings.blocker, detail: findings.blockerDetail })
+      .from(findings)
+      .where(eq(findings.pullRequestId, id));
+    expect(rows.find((row) => row.id === open)).toMatchObject({
+      blocker: "needs_other_decline",
+      detail: "protected",
+    });
+    expect(rows.find((row) => row.id === closed)).toMatchObject({ blocker: null });
+    expect(rows.find((row) => row.id === claimed)).toMatchObject({ blocker: null });
+    expect(rows.find((row) => row.id === checked)).toMatchObject({
+      blocker: "needs_other_decline",
+    });
+    expect(rows.find((row) => row.id === stale)).toMatchObject({ blocker: null });
+  });
+
   it("says whether a head was reviewed", async () => {
     const id = await pull(44);
     await db
@@ -149,6 +195,75 @@ describe("drizzleConversationStore", () => {
       .values({ pullRequestId: id, headSha: "h1", kind: "first", status: "succeeded" });
     expect(await store.reviewedHead("Acme/Shop", 44, "h1")).toBe(true);
     expect(await store.reviewedHead("Acme/Shop", 44, "h2")).toBe(false);
+  });
+
+  // NIC-1206: a `review` of a reviewed head rechecks the claims no recheck has checked there.
+  it("says whether a fix claim waits for a recheck at the head", async () => {
+    const head = "c".repeat(40);
+    const pending = (shadow = false) => store.pendingFixClaims?.("acme/shop", 1206, head, shadow);
+    const id = await pull(1206);
+    // Raised at a full commit, as every run records it.
+    const at = (commentId: number, options: Parameters<typeof finding>[2] = {}) =>
+      finding(id, commentId, { raisedAtSha: "a".repeat(40), ...options });
+    await at(831);
+    await at(832, { status: "declined", fixClaimedAt: T1 });
+    await at(833, { source: "bot", fixClaimedAt: T1 });
+    await at(834, { fixClaimedAt: T1, fixClaimCheckedSha: head });
+    // Unclaimed, closed, another reviewer's, or checked at this head already: none waits.
+    expect(await pending()).toBe(false);
+    // Checked at an older head: a recheck at this one takes it again.
+    const stale = await at(835, { fixClaimedAt: T1, fixClaimCheckedSha: "b".repeat(40) });
+    expect(await pending()).toBe(true);
+    await db.delete(findings).where(eq(findings.id, stale));
+    expect(await pending()).toBe(false);
+    const live = await at(836, { fixClaimedAt: T1 });
+    expect(await pending()).toBe(true);
+    expect(await store.pendingFixClaims?.("acme/shop", 1207, head, false)).toBe(false);
+
+    // Claims the recheck can't take don't count either: a reply waiting for the judge (which
+    // answers it instead), an unplaced finding, one raised at no full commit, or an unanswered
+    // shadow one.
+    const [reply] = await db
+      .insert(pendingReplies)
+      .values({
+        pullRequestId: id,
+        findingId: live,
+        githubCommentId: 99_001,
+        author: "dev",
+        body: "Fixed.",
+      })
+      .returning({ id: pendingReplies.id });
+    expect(await pending()).toBe(false);
+    const unplaced = await at(837, { fixClaimedAt: T1 });
+    await db.update(findings).set({ line: null }).where(eq(findings.id, unplaced));
+    const shortSha = await at(838, { fixClaimedAt: T1 });
+    await db.update(findings).set({ raisedAtSha: "abc1234" }).where(eq(findings.id, shortSha));
+    const [shadowRun] = await db
+      .insert(reviewRuns)
+      .values({
+        pullRequestId: id,
+        headSha: head,
+        kind: "first",
+        status: "succeeded",
+        shadow: true,
+      })
+      .returning({ id: reviewRuns.id });
+    const shadow = await at(839, { fixClaimedAt: T1 });
+    await db
+      .update(findings)
+      .set({ runId: shadowRun?.id ?? null, githubCommentId: null })
+      .where(eq(findings.id, shadow));
+    expect(await pending()).toBe(false);
+    // In shadow mode the recheck takes an unanswered shadow finding: its claim counts.
+    expect(await pending(true)).toBe(true);
+    await db.delete(findings).where(eq(findings.id, shadow));
+    expect(await pending(true)).toBe(false);
+    // The judge answered the reply: the claim waits for a recheck again.
+    await db
+      .update(pendingReplies)
+      .set({ status: "judged" })
+      .where(eq(pendingReplies.id, reply?.id ?? ""));
+    expect(await pending()).toBe(true);
   });
 
   it("claims a PR's handle hint once, also on one the dispatcher hasn't seen (NIC-1119)", async () => {

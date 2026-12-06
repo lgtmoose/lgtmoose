@@ -1,6 +1,19 @@
-import { batchTranscriptKeys, batchUrlsSchema, runKeys } from "@lgtmoose/pipeline";
+import {
+  MAX_ATTEMPT_POSITION,
+  batchTranscriptKeys,
+  batchUrlsSchema,
+  handoffKey,
+  personRefreshKey,
+  runKeys,
+} from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
-import { checkOutcome, presignBatch } from "./presign.js";
+import {
+  HANDOFF_URL_TTL_SECONDS,
+  checkOutcome,
+  outcomeEventSchema,
+  presignBatch,
+  waitedOnAuthor,
+} from "./presign.js";
 
 const RUN_ID = "0b6f6d8e-3c1a-4c3e-9a51-6f1f0e0c2a11";
 
@@ -11,7 +24,7 @@ function deps() {
     signed,
     objects,
     deps: {
-      presign: async (method: "GET" | "PUT", key: string, expires: number) => {
+      presign: async (method: "GET" | "PUT" | "DELETE", key: string, expires: number) => {
         signed.push({ method, key, expires });
         return `https://bucket.s3.eu-west-1.amazonaws.com/${key}?method=${method}`;
       },
@@ -53,6 +66,17 @@ describe("presignBatch", () => {
     await presignBatch(d.deps, { runId: RUN_ID, index: 1, credentialRefresh: true }, 900);
     const urls = batchUrlsSchema.parse(JSON.parse(d.objects.get(keys.batchUrls(1)) ?? ""));
     expect(urls.credential).toContain(`${keys.batchCredential(1)}?method=PUT`);
+  });
+
+  it("keys a person's refresh by their provider, apart from a shared provider's", async () => {
+    const d = deps();
+    const keys = runKeys(RUN_ID);
+    const event = { runId: RUN_ID, index: 1, credentialRefresh: true, handoff: true };
+    await expect(presignBatch(d.deps, event, 900)).rejects.toThrow("provider ID");
+    await presignBatch(d.deps, { ...event, providerId: "codex" }, 900);
+    const urls = batchUrlsSchema.parse(JSON.parse(d.objects.get(keys.batchUrls(1)) ?? ""));
+    expect(urls.credential).toContain(`${personRefreshKey(RUN_ID, 1, "codex")}?method=PUT`);
+    expect(d.signed.map((s) => s.key)).not.toContain(keys.batchCredential(1));
   });
 
   it("refuses anything but a run ID and a batch index", async () => {
@@ -113,6 +137,133 @@ describe("checkOutcome", () => {
   it("refuses an event for anything but a run's batch", async () => {
     await expect(
       checkOutcome(reading(undefined).deps, { ...event, runId: "../etc" }),
+    ).rejects.toThrow();
+  });
+
+  it("records which provider the attempt ran on, and why it moved on or stopped (NIC-1230)", async () => {
+    const written = new Map<string, string>();
+    const record = async (text: string | undefined, extra: Record<string, unknown>) => {
+      const r = reading(text);
+      await checkOutcome(
+        {
+          ...r.deps,
+          putText: async (key: string, body: string) => {
+            written.set(key, body);
+          },
+          now: () => new Date("2026-12-01T10:00:00Z"),
+        },
+        { ...event, ...extra },
+      );
+    };
+    await record(output({ error: "rate_limit: slow down" }), { position: 1 });
+    expect(JSON.parse(written.get(runKeys(RUN_ID).batchAttempt(2, 1)) ?? "{}")).toEqual({
+      position: 1,
+      credential: { kind: "provider", providerId: "claude" },
+      outcome: "fell_back",
+      reason: "rate_limit",
+      at: "2026-12-01T10:00:00.000Z",
+    });
+    // The last provider's limit is final.
+    await record(output({ error: "plan_limit: done" }), { position: 2, last: true });
+    expect(JSON.parse(written.get(runKeys(RUN_ID).batchAttempt(2, 2)) ?? "{}")).toMatchObject({
+      outcome: "failed",
+      reason: "plan_limit",
+    });
+    // An attempt that failed outright isn't read: it left nothing.
+    const r = reading(undefined);
+    await checkOutcome(
+      { ...r.deps, putText: async (key, body) => void written.set(key, body) },
+      { ...event, position: 1, failed: true },
+    );
+    expect(r.read).toEqual([]);
+    expect(JSON.parse(written.get(runKeys(RUN_ID).batchAttempt(2, 1)) ?? "{}")).toMatchObject({
+      outcome: "fell_back",
+      reason: "attempt failed",
+    });
+    // A record that can't be written is a logged warning: the batch's outcome stands.
+    const failing = reading(output({ error: "plan_limit: done" }));
+    await expect(
+      checkOutcome(
+        {
+          ...failing.deps,
+          putText: async () => {
+            throw Object.assign(new Error("denied"), { name: "AccessDenied" });
+          },
+        },
+        { ...event, position: 1 },
+      ),
+    ).resolves.toEqual({ fallback: true });
+    expect(failing.logs.at(-1)).toMatchObject({ error: "AccessDenied" });
+    // Without a position, nothing is recorded, as before.
+    written.clear();
+    await record(output({ findings: [] }), {});
+    expect(written.size).toBe(0);
+  });
+
+  it("takes positions up to MAX_ATTEMPT_POSITION, as the attempt records do", () => {
+    const at = (position: number) => outcomeEventSchema.safeParse({ ...event, position }).success;
+    expect(at(MAX_ATTEMPT_POSITION)).toBe(true);
+    expect(at(MAX_ATTEMPT_POSITION + 1)).toBe(false);
+    expect(at(0)).toBe(false);
+  });
+});
+
+describe("presignBatch for a PR author's own token (NIC-1230)", () => {
+  it("adds a short-lived GET and DELETE for the batch's sealed handoff, and nothing else", async () => {
+    const d = deps();
+    const keys = runKeys(RUN_ID);
+    await presignBatch(
+      d.deps,
+      { runId: RUN_ID, index: 3, handoff: true, providerId: "claude-personal" },
+      2700,
+    );
+    const urls = batchUrlsSchema.parse(JSON.parse(d.objects.get(keys.batchUrls(3)) ?? ""));
+    expect(urls.handoff?.get).toContain(`${handoffKey(RUN_ID, 3, "claude-personal")}?method=GET`);
+    expect(urls.handoff?.delete).toContain(
+      `${handoffKey(RUN_ID, 3, "claude-personal")}?method=DELETE`,
+    );
+    const handoffs = d.signed.filter((s) => s.key === handoffKey(RUN_ID, 3, "claude-personal"));
+    expect(handoffs.map((s) => s.method).sort()).toEqual(["DELETE", "GET"]);
+    for (const signed of handoffs) expect(signed.expires).toBe(HANDOFF_URL_TTL_SECONDS);
+    // No PUT: only the broker writes a handoff.
+    expect(
+      d.signed.some(
+        (s) => s.method === "PUT" && s.key === handoffKey(RUN_ID, 3, "claude-personal"),
+      ),
+    ).toBe(false);
+    // A handoff that names no provider (an execution from before per-provider keys) is refused.
+    await expect(
+      presignBatch(d.deps, { runId: RUN_ID, index: 5, handoff: true }, 2700),
+    ).rejects.toThrow("a handoff needs its provider ID");
+    expect(d.objects.has(keys.batchUrls(5))).toBe(false);
+    // A provider's batch gets none.
+    await presignBatch(d.deps, { runId: RUN_ID, index: 4 }, 2700);
+    expect(JSON.parse(d.objects.get(keys.batchUrls(4)) ?? "").handoff).toBeUndefined();
+  });
+});
+
+describe("waitedOnAuthor", () => {
+  it("records only this run's batch as waiting on its author, and takes nothing else", async () => {
+    const objects = new Map<string, string>();
+    const deps = {
+      putText: async (key: string, body: string) => void objects.set(key, body),
+      log: () => undefined,
+      now: () => new Date("2026-12-01T00:00:00Z"),
+    };
+    await expect(
+      waitedOnAuthor(deps, { action: "waited-on-author", runId: RUN_ID, index: 4 }),
+    ).resolves.toEqual({ recorded: true });
+    expect([...objects.keys()]).toEqual([runKeys(RUN_ID).batchWaitedOnAuthor(4)]);
+    expect(JSON.parse(objects.get(runKeys(RUN_ID).batchWaitedOnAuthor(4)) ?? "")).toEqual({
+      waitedOnAuthor: true,
+      at: "2026-12-01T00:00:00.000Z",
+    });
+    await expect(
+      waitedOnAuthor(deps, {
+        action: "waited-on-author",
+        runId: "../other",
+        index: 4,
+      }),
     ).rejects.toThrow();
   });
 });

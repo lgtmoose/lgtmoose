@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError } from "./errors.js";
-import { DEFAULT_CONVENTIONS, parseRepoConfigYaml, statusLabels } from "./repo.js";
+import {
+  DEFAULT_CONVENTIONS,
+  parseDeclineList,
+  parseRepoConfigYaml,
+  statusLabels,
+} from "./repo.js";
 
 describe("parseRepoConfigYaml", () => {
   it("gives the defaults for a missing or empty file", () => {
@@ -22,11 +27,53 @@ describe("parseRepoConfigYaml", () => {
         wait_for_checks: "off",
         wait_timeout_minutes: 60,
       },
+      decline: { blocking_by: [] },
       labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "Approved" },
+      verify_plan: { enabled: false },
       budgets: { per_pull_request: {} },
     };
     expect(parseRepoConfigYaml(undefined)).toEqual(expected);
     expect(parseRepoConfigYaml("")).toEqual(expected);
+  });
+
+  it("opts in to the verification plan (NIC-1242)", () => {
+    expect(parseRepoConfigYaml("verify_plan:\n  enabled: true\n").verify_plan).toEqual({
+      enabled: true,
+    });
+    expect(() => parseRepoConfigYaml("verify_plan:\n  enabled: yes please\n")).toThrow(ConfigError);
+  });
+
+  it("reads who may decline blocking findings, lowercased, as GitHub logins (NIC-1203)", () => {
+    expect(
+      parseRepoConfigYaml("decline:\n  blocking_by: [NickM, nickm, alex-b]\n").decline,
+    ).toEqual({ blocking_by: ["nickm", "alex-b"] });
+    expect(parseDeclineList("decline:\n  blocking_by: [NickM, nickm]\n")).toEqual(["nickm"]);
+    expect(parseDeclineList(undefined)).toEqual([]);
+  });
+
+  it("never fails the whole config on an invalid decline list, which is validated on its own (NIC-1203)", () => {
+    const many = Array.from({ length: 21 }, (_, i) => `u${i}`).join(", ");
+    for (const text of [
+      "decline:\n  blocking_by: ['@alice']\nskip: ['docs/**']\n",
+      "decline:\n  others: []\nskip: ['docs/**']\n",
+      `decline:\n  blocking_by: [${many}]\nskip: ['docs/**']\n`,
+    ]) {
+      // The review reads the rest, and the list as empty.
+      const config = parseRepoConfigYaml(text);
+      expect(config.decline).toEqual({ blocking_by: [] });
+      expect(config.skip).toEqual(["docs/**"]);
+      // The decline paths are told it's invalid, with its keys.
+      expect(() => parseDeclineList(text)).toThrow(ConfigError);
+    }
+    try {
+      parseDeclineList("decline:\n  blocking_by: ['@alice']\n");
+    } catch (error) {
+      expect((error as ConfigError).issues.map((issue) => issue.path)).toEqual([
+        "decline.blocking_by[0]",
+      ]);
+    }
+    // A problem elsewhere in the file doesn't touch the list.
+    expect(parseDeclineList("decline:\n  blocking_by: [nick]\nnot_a_key: 1\n")).toEqual(["nick"]);
   });
 
   it("parses the example from the architecture doc", () => {

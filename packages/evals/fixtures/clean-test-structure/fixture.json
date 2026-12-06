@@ -1,0 +1,20 @@
+{
+  "title": "Reject POST bodies that aren't JSON",
+  "body": "Adds a requireJson middleware: a POST without a JSON content type gets 415 before a route parses its body. One test covers it through POST /notes.",
+  "kind": "clean",
+  "tags": ["test-hygiene"],
+  "mustNotFlag": [
+    {
+      "path": "src/require-json.test.ts",
+      "note": "one it block with several checks, the seeded note's title, and one route of the two POSTs the middleware guards: each would still fail if requireJson were wrong (NIC-1218)"
+    },
+    {
+      "path": "src/require-json.ts",
+      "note": "parameters after ; are dropped and the type compared case-insensitively"
+    },
+    {
+      "path": "src/app.ts",
+      "note": "the middleware runs before every route"
+    }
+  ]
+}

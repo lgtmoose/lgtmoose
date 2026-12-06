@@ -1,9 +1,12 @@
+import { chainConfigEnv, parseDeployConfig } from "@lgtmoose/config";
 import type { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import type { SFNClient } from "@aws-sdk/client-sfn";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   credentialsFromEnv,
   executionRunning,
+  personalProvidersFromEnv,
+  reportPersonProblem,
   reportProblem,
   secretsManagerCredentials,
 } from "./credentials-aws.js";
@@ -40,6 +43,40 @@ describe("secretsManagerCredentials", () => {
     });
   });
 
+  it("reads a person's token's first-stored date, only while its tag names the current version", async () => {
+    const since = new Date("2026-11-01T00:00:00Z");
+    const first = new Date("2026-01-01T00:00:00Z");
+    const describe = (version: string) =>
+      secretsManagerCredentials(
+        client<SecretsManagerClient>((command) =>
+          command.constructor.name === "DescribeSecretCommand"
+            ? {
+                VersionIdsToStages: { cur: ["AWSCURRENT"] },
+                Tags: [
+                  {
+                    Key: "lgtmoose:first-stored",
+                    Value: `0123456789ab/${first.toISOString()}/${version}`,
+                  },
+                ],
+              }
+            : { Versions: [{ VersionId: "cur", CreatedDate: since }] },
+        ),
+      ).describe("lgtmoose/person/42");
+    expect(await describe("cur")).toMatchObject({ currentSince: since, firstStoredAt: first });
+    // Left from an earlier token: not this version's.
+    expect(await describe("old")).not.toHaveProperty("firstStoredAt");
+  });
+
+  it("says when anything about the secret last changed, its tags included", async () => {
+    const changed = new Date("2026-02-03T00:00:00Z");
+    const c = client<SecretsManagerClient>((command) =>
+      command.constructor.name === "DescribeSecretCommand"
+        ? { VersionIdsToStages: { cur: ["AWSCURRENT"] }, LastChangedDate: changed }
+        : { Versions: [] },
+    );
+    expect(await secretsManagerCredentials(c).describe("s")).toMatchObject({ changedAt: changed });
+  });
+
   it("tells a missing secret and one scheduled for deletion", async () => {
     const missing = client<SecretsManagerClient>(() => {
       throw named("ResourceNotFoundException");
@@ -57,6 +94,16 @@ describe("secretsManagerCredentials", () => {
       exists: true,
       deleting: true,
     });
+  });
+
+  it("reads only the current version (AWSCURRENT), never an earlier one by stage or ID", async () => {
+    // A removed person's token: the tombstone is current; the token's version is still there.
+    const c = client<SecretsManagerClient>(() => ({ SecretString: '{"removed":true}' }));
+    expect(await secretsManagerCredentials(c).read("lgtmoose/person/42")).toBe('{"removed":true}');
+    expect(c.send.mock.calls).toHaveLength(1);
+    expect(c.send.mock.calls[0]?.[0].constructor.name).toBe("GetSecretValueCommand");
+    // No VersionId and no VersionStage: Secrets Manager answers with AWSCURRENT.
+    expect(c.send.mock.calls[0]?.[0].input).toEqual({ SecretId: "lgtmoose/person/42" });
   });
 
   it("writes with the request token, so a retried write is the same version", async () => {
@@ -81,6 +128,53 @@ describe("executionRunning", () => {
     expect(await running("busy")).toBe(true);
     expect(await running("stopped")).toBe(false);
     expect(await running("gone")).toBe(false);
+  });
+});
+
+describe("reportPersonProblem (NIC-1230)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("flags one person's token on a metric of its own, never a provider's CredentialProblem", () => {
+    const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    reportPersonProblem(583231, "codex", "a review run on their token was refused for auth");
+    const line = JSON.parse(String(write.mock.calls[0]?.[0]));
+    expect(line).toMatchObject({
+      message: "personal credential problem",
+      audit: true,
+      userId: 583231,
+      Person: "583231",
+      Provider: "codex",
+      PersonalCredentialProblem: 1,
+      _aws: { CloudWatchMetrics: [{ Dimensions: [["Person", "Provider"]] }] },
+    });
+    expect(line).not.toHaveProperty("CredentialProblem");
+  });
+
+  it("reads the personal providers, off when unset", () => {
+    expect(personalProvidersFromEnv({})).toBeUndefined();
+    const config = parseDeployConfig({
+      region: "eu-west-2",
+      allowedOrgs: ["acme"],
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        {
+          id: "codex",
+          harness: "codex",
+          credentials: "personal",
+          auth: ["chatgpt-login", "api-key"],
+        },
+      ],
+    });
+    expect(
+      personalProvidersFromEnv({ LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(config) }),
+    ).toEqual({
+      codex: {
+        harness: "codex",
+        authMethods: ["chatgpt-login", "api-key"],
+        concurrency: undefined,
+      },
+    });
+    expect(() => personalProvidersFromEnv({ LGTMOOSE_PERSONAL_PROVIDERS: "{}" })).toThrow();
   });
 });
 

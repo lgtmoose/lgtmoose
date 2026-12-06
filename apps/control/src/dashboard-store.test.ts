@@ -1,12 +1,24 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { findings, providerCooldowns, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
+import { budgetsSchema, estimateCost, tierPrices } from "@lgtmoose/config";
+import {
+  batchUsageRows,
+  findings,
+  providerCooldowns,
+  providerUsage,
+  pullRequests,
+  replaceBatchUsage,
+  reviewRuns,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { runKeys, type BatchAttempt } from "@lgtmoose/pipeline";
 import { drizzleDashboardStore } from "./dashboard-store.js";
+import type { ControlDeps } from "./ports.js";
+import { settleSpend } from "./post.js";
 
 const client = new PGlite({ extensions: { vector } });
 const db = drizzle(client);
@@ -143,6 +155,39 @@ describe("drizzleDashboardStore", () => {
     expect(await store.session("live", now)).toBeUndefined();
   });
 
+  it("keeps the person's numeric user ID, and none for a session without one (NIC-1231)", async () => {
+    const now = new Date("2026-11-15T10:00:00Z");
+    const later = new Date(now.getTime() + 60_000);
+    // Larger than an int4: stored as bigint, read back as a number.
+    const big = 2 ** 40 + 7;
+    await store.createSession("with-id", {
+      login: "carol",
+      userId: big,
+      orgs: ["acme"],
+      repos: [],
+      writeRepos: [],
+      ownerOrgs: [],
+      expiresAt: later,
+    });
+    await store.createSession("without-id", {
+      login: "dave",
+      orgs: ["acme"],
+      repos: [],
+      writeRepos: [],
+      ownerOrgs: [],
+      expiresAt: later,
+    });
+    const withId = await store.session("with-id", now);
+    expect(withId?.userId).toBe(big);
+    expect(typeof withId?.userId).toBe("number");
+    const withoutId = await store.session("without-id", now);
+    expect(withoutId).toBeDefined();
+    expect(withoutId?.userId).toBeUndefined();
+    expect(withoutId).not.toHaveProperty("userId");
+    await store.deleteSession("with-id");
+    await store.deleteSession("without-id");
+  });
+
   it("summarises only the repositories it's given, case-insensitively", async () => {
     const summaries = await store.repoSummaries(["acme/api"]);
     expect(summaries).toEqual([
@@ -159,6 +204,115 @@ describe("drizzleDashboardStore", () => {
     expect(await store.openFindings([], 10)).toEqual([]);
   });
 
+  // NIC-1202: why each can't close yet, as the run that last considered it recorded.
+  it("gives each finding's reason it can't close yet, unless a fix claim came after it", async () => {
+    const [first] = await store.openFindings(["acme/api"], 10);
+    const id = first?.id ?? "";
+    expect(first?.blocker).toBeUndefined();
+    const at = new Date("2026-11-28T10:00:00Z");
+    await db
+      .update(findings)
+      .set({
+        blocker: "fix_not_named",
+        blockerDetail: "claim",
+        blockerSha: "c".repeat(40),
+        blockerAt: at,
+      })
+      .where(eq(findings.id, id));
+    try {
+      const listed = async () =>
+        (await store.openFindings(["acme/api"], 10)).find((row) => row.id === id);
+      expect((await listed())?.blocker).toEqual({ reason: "fix_not_named", detail: "claim" });
+      // Claimed before the run that recorded it: the reason stands.
+      await db
+        .update(findings)
+        .set({ fixClaimedAt: new Date(at.getTime() - 1000) })
+        .where(eq(findings.id, id));
+      expect((await listed())?.blocker).toEqual({ reason: "fix_not_named", detail: "claim" });
+      // Claimed since: no run has looked at the claim yet, so there's no reason to give.
+      await db
+        .update(findings)
+        .set({ fixClaimedAt: new Date(at.getTime() + 1000) })
+        .where(eq(findings.id, id));
+      expect((await listed())?.blocker).toBeUndefined();
+      // In the same millisecond: it may have come after, as `setBlockers` reads it.
+      await db.update(findings).set({ fixClaimedAt: at }).where(eq(findings.id, id));
+      expect((await listed())?.blocker).toBeUndefined();
+      // One this version doesn't know isn't given.
+      await db
+        .update(findings)
+        .set({ fixClaimedAt: null, blocker: "from_the_future" })
+        .where(eq(findings.id, id));
+      expect((await listed())?.blocker).toBeUndefined();
+    } finally {
+      // The fixtures are shared by the tests after this one.
+      await db
+        .update(findings)
+        .set({
+          blocker: null,
+          blockerDetail: null,
+          blockerSha: null,
+          blockerAt: null,
+          fixClaimedAt: null,
+        })
+        .where(eq(findings.id, id));
+    }
+  });
+
+  it("says which findings can take a fix claim, by the rule answers use (NIC-1142)", async () => {
+    // The fixtures have no side, so no recheck can check them.
+    const before = await store.openFindings(["acme/api"], 10);
+    expect(before.map((row) => row.recheckable)).toEqual([false, false]);
+    const id = before[0]?.id ?? "";
+    expect((await store.answerTarget(id))?.recheckable).toBe(false);
+    await db.update(findings).set({ side: "RIGHT" }).where(eq(findings.id, id));
+    try {
+      const after = await store.openFindings(["acme/api"], 10);
+      expect(after.find((row) => row.id === id)?.recheckable).toBe(true);
+      expect((await store.answerTarget(id))?.recheckable).toBe(true);
+    } finally {
+      // The fixtures are shared by the tests after this one.
+      await db.update(findings).set({ side: null }).where(eq(findings.id, id));
+    }
+  });
+
+  it("stops counting unposted shadow findings once live, and keeps them stored (NIC-1141)", async () => {
+    const pr = await pullRequest("Acme/Shadowed", 3);
+    const [shadowRun] = await db
+      .insert(reviewRuns)
+      .values({
+        pullRequestId: pr,
+        headSha: "a".repeat(40),
+        kind: "first",
+        status: "succeeded",
+        shadow: true,
+      })
+      .returning({ id: reviewRuns.id });
+    await finding(pr, "s1", "blocking");
+    await finding(pr, "s2", "nit");
+    // s1 was raised by the shadow run and never posted; s2 by a run we know nothing about.
+    await db
+      .update(findings)
+      .set({ runId: shadowRun?.id ?? null })
+      .where(eq(findings.fingerprint, "s1"));
+    const live = drizzleDashboardStore(db, { live: true });
+
+    expect(await store.repoSummaries(["acme/shadowed"])).toEqual([
+      { repo: "acme/shadowed", openFindings: 2, blocking: 1, lastRunAt: expect.any(String) },
+    ]);
+    expect(await live.repoSummaries(["acme/shadowed"])).toEqual([
+      { repo: "acme/shadowed", openFindings: 1, blocking: 0, lastRunAt: expect.any(String) },
+    ]);
+    expect((await live.openFindings(["acme/shadowed"], 10)).map((row) => row.severity)).toEqual([
+      "nit",
+    ]);
+    // Still stored and open, for the shadow period's figures.
+    expect((await store.openFindings(["acme/shadowed"], 10)).map((row) => row.severity)).toEqual([
+      "blocking",
+      "nit",
+    ]);
+  });
+
   it("lists runs in scope with their cost and providers", async () => {
     const runs = await store.recentRuns(["acme/api"], 10);
     expect(runs).toHaveLength(1);
@@ -169,6 +323,36 @@ describe("drizzleDashboardStore", () => {
       providers: ["claude", "codex"],
     });
     expect((await store.recentRuns(["acme/secret"], 10))[0]?.providers).toEqual(["gemini"]);
+  });
+
+  it("lists why a turned-away run never reviewed, and only a reason it knows (NIC-1221)", async () => {
+    const pr = await pullRequest("Acme/Gated", 4);
+    for (const [headChar, turnedAway] of [
+      ["a", "checks"],
+      ["b", "trigger"],
+      ["c", "made-up"],
+    ] as const) {
+      await db.insert(reviewRuns).values({
+        pullRequestId: pr,
+        headSha: headChar.repeat(40),
+        kind: "incremental",
+        status: "turned_away",
+        turnedAway,
+      });
+    }
+    const runs = await store.recentRuns(["acme/gated"], 10, 4);
+    expect(
+      runs
+        .map((run) => [run.headSha[0], run.status, run.turnedAway])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ["a", "turned_away", "checks"],
+      ["b", "turned_away", "trigger"],
+      ["c", "turned_away", undefined],
+    ]);
+    // Turned away decides nothing.
+    expect(runs.every((run) => run.decision === undefined)).toBe(true);
+    expect(await store.latestDecision("acme/gated", 4)).toBe("none");
   });
 
   it("adds up provider usage and limit hits in scope since a date", async () => {
@@ -202,5 +386,171 @@ describe("drizzleDashboardStore", () => {
     expect(await store.cooldowns(new Date("2026-11-15T10:00:00Z"))).toEqual([
       { providerId: "claude", until: "2026-11-15T11:00:00.000Z", reason: "plan_limit" },
     ]);
+  });
+
+  describe("usage the review workflow's post step records (NIC-1230)", () => {
+    const budgets = budgetsSchema.parse({});
+    const at = new Date().toISOString();
+    const provider = (providerId: string) => ({ kind: "provider" as const, providerId });
+
+    /** Posts a run whose batches left these attempts and outputs, as post's spend step does. */
+    async function postRun(
+      repo: string,
+      batches: { attempts: BatchAttempt[]; usage?: Record<string, number> }[],
+    ) {
+      const pr = await pullRequest(repo, 1);
+      const [row] = await db
+        .insert(reviewRuns)
+        .values({ pullRequestId: pr, headSha: "d".repeat(40), kind: "first" })
+        .returning({ id: reviewRuns.id });
+      const runId = row?.id ?? "";
+      const objects = new Map<string, string>();
+      batches.forEach((batch, index) => {
+        for (const attempt of batch.attempts) {
+          objects.set(
+            runKeys(runId).batchAttempt(index, attempt.position),
+            JSON.stringify(attempt),
+          );
+        }
+        if (batch.usage !== undefined) {
+          objects.set(
+            runKeys(runId).batchOutput(index),
+            JSON.stringify({
+              version: 1,
+              index,
+              findings: [],
+              transcriptKeys: [],
+              usage: batch.usage,
+            }),
+          );
+        }
+      });
+      const deps = {
+        store: { getText: async (key: string) => objects.get(key) },
+        runs: {
+          recordBatchCredentials: (id: string, attempted: Parameters<typeof batchUsageRows>[1]) =>
+            replaceBatchUsage(db, id, batchUsageRows(id, attempted)),
+        },
+        spend: {
+          budgets,
+          store: { settle: async () => ({ reservedUsd: 1, wasSettled: true }) },
+        },
+        log: () => undefined,
+      } as unknown as ControlDeps;
+      const manifest = {
+        review: { jobs: batches.map((_, index) => ({ index, prompt: "p" })), config: {} },
+      };
+      await settleSpend(deps, runId, manifest as never, repo);
+    }
+
+    it("shows a Bedrock-only run's tokens and cost as its batches reported them", async () => {
+      const reviewed = (position: number): BatchAttempt => ({
+        position,
+        credential: provider("bedrock"),
+        outcome: "reviewed",
+        reason: "reviewed",
+        at,
+      });
+      await postRun("acme/bedrock", [
+        { attempts: [reviewed(1)], usage: { inputTokens: 1000, outputTokens: 200, costUsd: 0.01 } },
+        { attempts: [reviewed(1)], usage: { inputTokens: 500, outputTokens: 100 } },
+      ]);
+      const prices = tierPrices(budgets).standard;
+      const expected =
+        estimateCost({ inputTokens: 1000, outputTokens: 200 }, prices) +
+        estimateCost({ inputTokens: 500, outputTokens: 100 }, prices);
+      const [use] = await store.providerUse(["acme/bedrock"], new Date("2000-01-01T00:00:00Z"));
+      expect(use).toMatchObject({
+        providerId: "bedrock",
+        batches: 2,
+        inputTokens: 1500,
+        outputTokens: 300,
+        limitHits: 0,
+        fallbacks: 0,
+      });
+      expect(use?.costUsd).toBeCloseTo(expected, 4);
+      expect(use?.costUsd).toBeGreaterThan(0);
+    });
+
+    it("counts a batch that fell back once, under the provider that produced its output", async () => {
+      await postRun("acme/fallback", [
+        {
+          attempts: [
+            {
+              position: 1,
+              credential: provider("anthropic"),
+              outcome: "fell_back",
+              reason: "plan_limit",
+              at,
+            },
+            {
+              position: 2,
+              credential: provider("bedrock"),
+              outcome: "reviewed",
+              reason: "reviewed",
+              at,
+            },
+          ],
+          usage: { inputTokens: 800, outputTokens: 80, costUsd: 0.02 },
+        },
+      ]);
+      const use = await store.providerUse(["acme/fallback"], new Date("2000-01-01T00:00:00Z"));
+      expect(use).toEqual([
+        {
+          providerId: "anthropic",
+          batches: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 0,
+          limitHits: 1,
+          fallbacks: 1,
+        },
+        {
+          providerId: "bedrock",
+          batches: 1,
+          inputTokens: 800,
+          outputTokens: 80,
+          costUsd: expect.any(Number),
+          limitHits: 0,
+          fallbacks: 0,
+        },
+      ]);
+      expect(use[1]?.costUsd).toBeGreaterThan(0);
+      // The run lists the provider that ran the batch, not the one it fell back from.
+      const [listed] = await store.recentRuns(["acme/fallback"], 10);
+      expect(listed?.providers).toEqual(["bedrock"]);
+    });
+  });
+
+  it("keeps PR authors' own tokens out of the providers' usage, runs and cooldowns (NIC-1230)", async () => {
+    const pr = await pullRequest("acme/people", 1);
+    const [run] = await db
+      .insert(reviewRuns)
+      .values({ pullRequestId: pr, headSha: "c".repeat(40), kind: "first" })
+      .returning({ id: reviewRuns.id });
+    const runId = run?.id ?? "";
+    await db.insert(providerUsage).values([
+      {
+        runId,
+        providerId: "person",
+        personId: 42,
+        role: "reviewer",
+        limitHit: true,
+        fellBackTo: "bedrock",
+      },
+      { runId, providerId: "bedrock", role: "reviewer" },
+    ]);
+    await db.insert(providerCooldowns).values({
+      providerId: "person:42",
+      until: new Date("2026-11-15T12:00:00Z"),
+      reason: "plan_limit",
+    });
+    const use = await store.providerUse(["acme/people"], new Date("2000-01-01T00:00:00Z"));
+    expect(use.map((row) => row.providerId)).toEqual(["bedrock"]);
+    const [listed] = await store.recentRuns(["acme/people"], 10, 1);
+    expect(listed?.providers).toEqual(["bedrock"]);
+    expect(
+      (await store.cooldowns(new Date("2026-11-15T10:00:00Z"))).map((row) => row.providerId),
+    ).toEqual(["claude"]);
   });
 });

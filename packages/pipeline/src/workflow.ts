@@ -6,6 +6,7 @@ import {
   judgementSchema,
   ticketCoverageSchema,
   verifierOutputSchema,
+  verifyPlanSchema,
 } from "@lgtmoose/core";
 import { MODEL_TIERS, transcriptKey } from "@lgtmoose/harness";
 import { z } from "zod";
@@ -24,8 +25,15 @@ import { z } from "zod";
  * - `runs/<id>/batches/<n>/output.json`: a `BatchOutput`, written by the sandbox
  * - `runs/<id>/batches/<n>/transcripts/...`: the batch's run transcripts
  * - `runs/<id>/batches/<n>/credential.json`: a ChatGPT sign-in's refreshed `auth.json`, briefly
+ * - `runs/<id>/batches/<n>/attempts/<position>.json`: which credential an attempt used
+ *   (`BatchAttempt`)
+ * - `runs/<id>/batches/<n>/waited-on-author.json`: the batch ended on its author's credentials,
+ *   every one limited or unusable, without a review (`recordWaitedOnAuthor`)
  */
 export const RUN_PREFIX = "runs/";
+
+/** The most attempts one batch can record: the author's token, then up to 64 providers. */
+export const MAX_ATTEMPT_POSITION = 64;
 
 /** A run ID is the review run's UUID; nothing else may be used in a key. */
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -79,6 +87,25 @@ export function runKeys(runId: string) {
      * tokens. The credential broker stores it in the provider's secret and deletes this object.
      */
     batchCredential: (index: number) => `${batch(index)}credential.json`,
+    /**
+     * Which credential one attempt at the batch used, and how it ended (`BatchAttempt`,
+     * NIC-1230), by its place in the batch's chain: written whole by the credential broker or the
+     * outcome check (trusted code, never the sandbox), with no read first, and read by the post
+     * step into `batch_credentials`.
+     */
+    batchAttempt: (index: number, position: number) => {
+      if (!Number.isSafeInteger(position) || position < 0 || position > MAX_ATTEMPT_POSITION) {
+        throw new Error(`Not an attempt position: ${position}`);
+      }
+      return `${batch(index)}attempts/${position}.json`;
+    },
+    /**
+     * Written when a batch that runs on its PR author's credentials only (`access.whenLimited` of
+     * `next-personal` or `wait`) ended with every one limited or unusable: by trusted code (the
+     * workflow's `PersonalExhausted` step, the compose runner), never the sandbox. The post step
+     * says such a batch waits on the author, and any other batch with no output failed.
+     */
+    batchWaitedOnAuthor: (index: number) => `${batch(index)}waited-on-author.json`,
     /** Where a transcript key from the harness is stored for this batch. */
     batchTranscript: (index: number, key: string) => `${batch(index)}${key}`,
   };
@@ -104,6 +131,11 @@ export function headKeys(repo: string, prNumber: number, headSha: string) {
       if (!/^[A-Z][A-Z0-9]{0,9}-\d{1,7}$/.test(key)) throw new Error("Not a ticket key.");
       return `${root}tickets/${key}.json`;
     },
+    /**
+     * The verification planner's plan for this head (NIC-1242): later runs at this head, those
+     * that only answer replies included, show it again instead of making a new one.
+     */
+    verifyPlan: `${root}verify-plan.json`,
     /**
      * The explainer's answer for one finding at this head (or that it was flagged): later
      * `explain`s of the finding at this head reuse it, so the model runs at most once.
@@ -172,11 +204,15 @@ export const batchInputSchema = z
      * the ticket checker on one ticket (`buildTicketCoveragePrompt`), whose output is a
      * `coverage`, the explainer on one finding (`buildExplainPrompt`), whose output is an
      * `explanation`, or the bootstrapper on a batch of a repository's past review comments
-     * (`buildBootstrapPrompt`, NIC-1080), whose output is `candidates`, or the recheck on our
-     * open findings the new commits may have fixed (`buildRecheckPrompt`, NIC-1120), whose
-     * output is `verdicts`.
+     * (`buildBootstrapPrompt`, NIC-1080), whose output is `candidates`, the recheck on our open
+     * findings the new commits may have fixed (`buildRecheckPrompt`, NIC-1120), or the verifier
+     * on this run's new findings (`buildVerifierPrompt`, NIC-1239). Both of those return
+     * `verdicts`. Or the verification planner on the pull request (`buildVerifyPlanPrompt`,
+     * NIC-1242), whose output is a `plan`.
      */
-    role: z.enum(["reviewer", "judge", "ticket", "explain", "bootstrap", "recheck"]).optional(),
+    role: z
+      .enum(["reviewer", "judge", "ticket", "explain", "bootstrap", "recheck", "verifier", "plan"])
+      .optional(),
     /**
      * The model tier: the judge runs on `fast`. The sandbox then runs its provider's fast model
      * (`LGTMOOSE_FAST_MODEL`) instead of `model`.
@@ -202,10 +238,209 @@ export const batchUrlsSchema = z
      * credential broker stores once the task is done.
      */
     credential: httpsUrl.optional(),
+    /**
+     * For a PR author's own token (NIC-1230): a GET and a DELETE for the batch's encrypted,
+     * one-time credential handoff. The sandbox reads it, deletes it at once, and decrypts it with
+     * KMS using its own task role, the only role allowed to, under the batch's encryption
+     * context. Nothing in the task's overrides opens it. (Under docker compose, the runner gives
+     * the container an AES key instead.)
+     */
+    handoff: z.object({ get: httpsUrl, delete: httpsUrl }).strict().optional(),
   })
   .strict();
 
 export type BatchUrls = z.infer<typeof batchUrlsSchema>;
+
+/** A GitHub user ID, as personal credentials are keyed. */
+const githubUserId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+
+/**
+ * One attempt at a batch, as recorded in `batchAttempt(index, position)` (NIC-1230): which
+ * credential it ran on (a person's own, by GitHub user ID and personal provider, or a shared
+ * provider's) and how it ended. `position` is the attempt's place in the batch's chain: the PR
+ * author's personal providers first, from 0, in the workflow's order (`personalChainOf`), then
+ * the shared providers in fallback order from `firstSharedPosition`. Written only by trusted code (the broker, the
+ * outcome check, the docker compose runner); the post step records it in `batch_credentials`.
+ */
+export const batchAttemptSchema = z
+  .object({
+    position: z.number().int().min(0).max(MAX_ATTEMPT_POSITION),
+    credential: z.discriminatedUnion("kind", [
+      z
+        .object({
+          kind: z.literal("person"),
+          userId: githubUserId,
+          /** The personal provider. Left out by records from before personal providers. */
+          providerId: z
+            .string()
+            .regex(/^[a-z][a-z0-9-]{0,31}$/)
+            .optional(),
+          /** The secret version the lease handed over. */
+          versionId: z.string().max(100).optional(),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal("provider"),
+          providerId: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+        })
+        .strict(),
+    ]),
+    /**
+     * `reviewed`: the batch's output stands. `fell_back`: the next credential in the chain was
+     * tried (`reason` says why). `failed`: the batch failed here and nothing came after.
+     */
+    outcome: z.enum(["reviewed", "fell_back", "failed"]),
+    /** Why: `wantsFallback`'s reason, or `busy`, `attempt failed`… Never a credential. */
+    reason: z.string().max(200),
+    at: z.iso.datetime(),
+  })
+  .strict();
+
+export type BatchAttempt = z.infer<typeof batchAttemptSchema>;
+
+/** One attempt's record text, or undefined when it's missing or unreadable. */
+export function parseAttempt(text: string | undefined): BatchAttempt | undefined {
+  if (text === undefined) return undefined;
+  try {
+    const parsed = batchAttemptSchema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Records one attempt at a batch (`runKeys().batchAttempt`), written whole with no read first (a
+ * missing object is unreadable without ListBucket). A retry of the same position replaces it.
+ * The credential broker records the author's token's attempts, the outcome check the providers'.
+ * A failure is logged, never thrown: the record is for the dashboard and spend, and the batch
+ * goes on either way.
+ */
+export async function recordAttempt(
+  putText: (key: string, body: string) => Promise<void>,
+  runId: string,
+  index: number,
+  attempt: Omit<BatchAttempt, "at">,
+  now: Date,
+  log: (event: string, fields: Record<string, unknown>) => void,
+): Promise<void> {
+  try {
+    const record = batchAttemptSchema.parse({ ...attempt, at: now.toISOString() });
+    await putText(runKeys(runId).batchAttempt(index, attempt.position), JSON.stringify(record));
+  } catch (error) {
+    log("batch attempt not recorded", {
+      runId,
+      index,
+      position: attempt.position,
+      ...(attempt.credential.kind === "provider"
+        ? { providerId: attempt.credential.providerId }
+        : {}),
+      error: error instanceof Error ? error.name : "error",
+    });
+  }
+}
+
+/**
+ * Records that a batch ended on its author's credentials without a review
+ * (`runKeys().batchWaitedOnAuthor`). Thrown errors are the caller's: without the record, the
+ * post step reports the batch's own error, so the caller retries or logs it.
+ */
+export async function recordWaitedOnAuthor(
+  putText: (key: string, body: string) => Promise<void>,
+  runId: string,
+  index: number,
+  now: Date,
+): Promise<void> {
+  await putText(
+    runKeys(runId).batchWaitedOnAuthor(index),
+    JSON.stringify({ waitedOnAuthor: true, at: now.toISOString() }),
+  );
+}
+
+/** Whether a batch ended waiting on its author's credentials (`recordWaitedOnAuthor`). */
+export async function waitedOnAuthor(
+  getText: (key: string) => Promise<string | undefined>,
+  runId: string,
+  index: number,
+): Promise<boolean> {
+  const text = await getText(runKeys(runId).batchWaitedOnAuthor(index));
+  if (text === undefined) return false;
+  try {
+    return (JSON.parse(text) as { waitedOnAuthor?: unknown }).waitedOnAuthor === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The position of a batch's first shared provider, with `personal` personal providers: after
+ * them, and never before 1, so a deployment with none, or only the deprecated personal Claude
+ * provider, numbers them as before personal providers.
+ */
+export function firstSharedPosition(personal: number): number {
+  return Math.max(personal, 1);
+}
+
+/**
+ * A batch's recorded attempts, in order: the author's personal providers it tried (positions
+ * below `firstShared`, any of which may be missing: one they stored nothing for), then the shared
+ * providers from `firstShared` until one is missing or the batch stopped there. A retried attempt
+ * left one record per position, its last. A later wait round overwrites the positions it tries,
+ * and reading stops at the attempt that ended the batch, so a stale `fell_back` past it (from an
+ * earlier round) is never read. apps/control's personal.test checks this for every consumer ("a
+ * batch reviewed on a personal provider after a wait round").
+ */
+export async function readAttempts(
+  getText: (key: string) => Promise<string | undefined>,
+  runId: string,
+  index: number,
+  firstShared = 1,
+): Promise<BatchAttempt[]> {
+  const keys = runKeys(runId);
+  const attempts: BatchAttempt[] = [];
+  for (let position = 0; position <= MAX_ATTEMPT_POSITION; position += 1) {
+    const attempt = parseAttempt(await getText(keys.batchAttempt(index, position)));
+    // A personal provider's position is there only when the batch tried it.
+    if (attempt === undefined || attempt.position !== position) {
+      if (position < firstShared) continue;
+      break;
+    }
+    attempts.push(attempt);
+    if (attempt.outcome !== "fell_back") break;
+  }
+  return attempts;
+}
+
+/**
+ * How an attempt ended, from its batch output and whether a later credential follows:
+ * `wantsFallback`'s answer, read as an outcome.
+ */
+export function attemptOutcome(
+  outputText: string | undefined,
+  hasNext: boolean,
+): { fallback: boolean; outcome: BatchAttempt["outcome"]; reason: string } {
+  const { fallback, reason } = wantsFallback(outputText);
+  if (fallback) return { fallback: hasNext, outcome: hasNext ? "fell_back" : "failed", reason };
+  return { fallback: false, outcome: reason === "reviewed" ? "reviewed" : "failed", reason };
+}
+
+/**
+ * Whether a batch's model run was paid for by its PR author's own plan (NIC-1230): its last
+ * recorded attempt ran on their credential and reviewed or failed there (a timeout, say). One
+ * that fell back was paid for by whatever ran next, recorded or not. A batch the access gate keeps
+ * off the shared providers (`authorOnly`: nothing shared runs after it) is the person's also when
+ * its last attempt fell back, its last credential limited, or when it recorded no attempt at all.
+ * Such a batch stays out of the deployment's spend.
+ */
+export function paidByPerson(attempts: readonly BatchAttempt[], authorOnly = false): boolean {
+  const last = attempts.at(-1);
+  // Author-only with nothing recorded (past the plan, nothing stored, every slot busy): no shared
+  // provider could have run it either.
+  if (last === undefined) return authorOnly;
+  if (last.credential.kind !== "person") return false;
+  return authorOnly || last.outcome !== "fell_back";
+}
 
 const usageSchema = z
   .object({
@@ -250,6 +485,11 @@ export const batchOutputSchema = z
      * means the finding still holds. Model output: plain code decides what closes.
      */
     verdicts: verifierOutputSchema.shape.verdicts.optional(),
+    /**
+     * The verification planner's plan, for a plan batch (`BatchInput.role`, NIC-1242). Model
+     * output: advice for the summary, never part of the decision.
+     */
+    plan: verifyPlanSchema.optional(),
     error: z.string().max(4000).optional(),
     transcriptKeys: z.array(z.string().max(300)).max(TRANSCRIPT_ATTEMPTS),
     usage: usageSchema.optional(),
@@ -264,11 +504,12 @@ export const batchOutputSchema = z
         output.explanation,
         output.candidates,
         output.verdicts,
+        output.plan,
         output.error,
       ].filter((part) => part !== undefined).length === 1,
     {
       message:
-        "a batch output has exactly one of findings, a judgement, a coverage, an explanation, candidates, verdicts or an error",
+        "a batch output has exactly one of findings, a judgement, a coverage, an explanation, candidates, verdicts, a plan or an error",
     },
   )
   .refine((output) => output.notes === undefined || output.findings !== undefined, {

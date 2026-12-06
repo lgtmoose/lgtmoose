@@ -6,10 +6,20 @@ import {
   type SecretsManagerClient,
 } from "@aws-sdk/client-secrets-manager";
 import { DescribeExecutionCommand, type SFNClient } from "@aws-sdk/client-sfn";
+import { EncryptCommand } from "@aws-sdk/client-kms";
+import {
+  PERSONAL_PROVIDERS_ENV,
+  PERSON_CREDENTIAL_TAGS,
+  personTokenFirstStored,
+  readChainConfig,
+} from "@lgtmoose/config";
+import { handoffContext, kmsHandoffBody, newHandoffKey, sealHandoff } from "@lgtmoose/pipeline";
 import {
   brokerCredentialsSchema,
+  personalProvidersOf,
   type BrokerCredential,
   type CredentialSecrets,
+  type PersonalProvider,
 } from "./credentials.js";
 import { errorName } from "./sfn.js";
 
@@ -46,17 +56,32 @@ export function secretsManagerCredentials(client: SecretsManagerClient): Credent
         );
         currentSince = versions.Versions?.find((v) => v.VersionId === currentVersion)?.CreatedDate;
       }
+      // A person's token's `firstStored` tag, when it names the current version (NIC-1231).
+      const firstStoredAt = personTokenFirstStored(secret.Tags, currentVersion, undefined);
+      // A person's credential's auth method, as stored (`PERSON_CREDENTIAL_TAGS.auth`).
+      const auth = secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value;
       return {
         exists: true,
         deleting: secret.DeletedDate !== undefined,
         currentVersion,
         currentSince,
+        ...(firstStoredAt === undefined ? {} : { firstStoredAt }),
+        ...(auth === undefined ? {} : { auth }),
+        // Any change, its tags included.
+        ...(secret.LastChangedDate === undefined ? {} : { changedAt: secret.LastChangedDate }),
       };
     },
     async read(secretId) {
       const { SecretString } = await client.send(new GetSecretValueCommand({ SecretId: secretId }));
       if (SecretString === undefined) throw new Error(`Secret ${secretId} has no string value.`);
       return SecretString;
+    },
+    async readCurrent(secretId) {
+      const { SecretString, VersionId } = await client.send(
+        new GetSecretValueCommand({ SecretId: secretId }),
+      );
+      if (SecretString === undefined) throw new Error(`Secret ${secretId} has no string value.`);
+      return { value: SecretString, ...(VersionId === undefined ? {} : { versionId: VersionId }) };
     },
     async write(secretId, value, requestToken) {
       const reply = await client.send(
@@ -111,6 +136,89 @@ export function reportProblem(providerId: string, value: 0 | 1, reason?: string)
     [CREDENTIAL_PROBLEM_METRIC]: value,
     ...(reason === undefined ? {} : { reason }),
   });
+}
+
+/**
+ * 1 when one person's own Claude token (NIC-1230) has a problem: refused for auth, not a Claude
+ * token, or stored long enough ago to expire soon. Per person (`Person`, their GitHub user ID),
+ * and never a provider's `CredentialProblem`, so it doesn't fire a provider's alarm.
+ */
+export const PERSON_CREDENTIAL_PROBLEM_METRIC = "PersonalCredentialProblem";
+
+/** Reports a problem with one person's token, as an embedded metric and an audit line. */
+export function reportPersonProblem(userId: number, providerId: string, reason: string): void {
+  logLine("personal credential problem", {
+    audit: true,
+    _aws: {
+      Timestamp: Date.now(),
+      CloudWatchMetrics: [
+        {
+          Namespace: METRIC_NAMESPACE,
+          Dimensions: [["Person", "Provider"]],
+          Metrics: [{ Name: PERSON_CREDENTIAL_PROBLEM_METRIC, Unit: "Count" }],
+        },
+      ],
+    },
+    Person: String(userId),
+    Provider: providerId,
+    userId,
+    [PERSON_CREDENTIAL_PROBLEM_METRIC]: 1,
+    reason,
+  });
+}
+
+/** The part of KMSClient the broker uses, so tests can fake `send`. */
+export interface KmsEncrypter {
+  send(command: EncryptCommand): Promise<{ CiphertextBlob?: Uint8Array | undefined }>;
+}
+
+/**
+ * Seals a person's credential with KMS for one batch's handoff (NIC-1230): the payload under a
+ * fresh AES key (`sealHandoff`), and that key with `Encrypt` under the handoff key, with the
+ * encryption context `{ run, batch, person, provider }`. Only the personal sandbox task roles may
+ * decrypt with that key, and only with those context keys; nothing that could open it travels
+ * with the task.
+ */
+export function kmsSeal(
+  client: KmsEncrypter,
+  keyId: string,
+): (
+  payload: string,
+  batch: { runId: string; index: number; userId: number; providerId: string },
+) => Promise<{ body: string }> {
+  return async (payload, batch) => {
+    const context = handoffContext(batch.runId, batch.index, batch.userId, batch.providerId);
+    const key = newHandoffKey();
+    const sealed = sealHandoff(payload, key, batch);
+    const reply = await client.send(
+      new EncryptCommand({
+        KeyId: keyId,
+        Plaintext: Buffer.from(key, "utf8"),
+        EncryptionContext: { ...context },
+      }),
+    );
+    if (reply.CiphertextBlob === undefined) throw new Error("KMS returned no ciphertext.");
+    return { body: kmsHandoffBody(reply.CiphertextBlob, context, sealed) };
+  };
+}
+
+/** The KMS key people's tokens are sealed with, from `LGTMOOSE_HANDOFF_KMS_KEY`. */
+export function handoffKmsKeyFromEnv(env: Readonly<Record<string, string | undefined>>): string {
+  const key = env.LGTMOOSE_HANDOFF_KMS_KEY?.trim();
+  if (key === undefined || key === "") throw new Error("LGTMOOSE_HANDOFF_KMS_KEY is not set.");
+  return key;
+}
+
+/**
+ * The personal providers the broker leases for, from `LGTMOOSE_PERSONAL_PROVIDERS` (set by the
+ * stack when any provider is personal): each one's harness, auth methods and concurrency.
+ * Undefined when it isn't set, or names none: personal credentials are off.
+ */
+export function personalProvidersFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, PersonalProvider> | undefined {
+  const config = readChainConfig(env[PERSONAL_PROVIDERS_ENV]);
+  return config === undefined ? undefined : personalProvidersOf(config);
 }
 
 /** 1 while one of a provider's pinned models can't be called, 0 when a check finds all can. */

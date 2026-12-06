@@ -1,7 +1,8 @@
 /**
  * @lgtmoose/core holds the deterministic parts of a review: no model calls, no I/O.
  * The finding schema (NIC-808), finding fingerprints with convergence dedupe (NIC-814), the
- * review decision (NIC-815) and the verifier's verdict schema (NIC-829) are here.
+ * review decision (NIC-815), the verifier's verdict schema (NIC-829) and the merge of findings
+ * about the same issue (NIC-1220) are here.
  */
 
 export { SEVERITIES, isSeverity, severityRank, type Severity } from "./severity.js";
@@ -58,6 +59,25 @@ export {
   type KnownFinding,
 } from "./fingerprint.js";
 export {
+  MAX_LISTED_PLACES,
+  NEAR_BODY,
+  NEAR_BODY_TITLE,
+  NEAR_LINES,
+  NEAR_TITLE,
+  SAME_TITLE,
+  SAME_TITLE_BODY,
+  alsoAtText,
+  compareSpecificity,
+  looksDerived,
+  mergeSameIssue,
+  mergeable,
+  placeOf,
+  placeText,
+  sameIssue,
+  type FindingPlace,
+  type MergedFinding,
+} from "./merge.js";
+export {
   PULL_REQUEST_JOB_KINDS,
   REVIEW_JOB_KINDS,
   REVIEW_REQUESTS,
@@ -96,6 +116,13 @@ export {
   type TicketCoverageResult,
 } from "./ticket-coverage.js";
 export {
+  VERIFY_PLAN_LIMITS,
+  verifyPlanSchema,
+  verifyScenarioSchema,
+  type VerifyPlan,
+  type VerifyScenario,
+} from "./verify-plan.js";
+export {
   MAX_FINDINGS_PER_VERIFIER_RUN,
   recheckOutputSchema,
   recheckVerdictSchema,
@@ -130,3 +157,40 @@ export {
   type BootstrapCandidate,
   type BootstrapOutput,
 } from "./bootstrap.js";
+export {
+  MAX_DECLINE_REASON,
+  agentFindingSchema,
+  agentFindingsMarkdown,
+  agentRunSchema,
+  countsNote,
+  decisionCounts,
+  decisionLine,
+  outcomeLabel,
+  plainLine,
+  runStatusLabel,
+  TURNED_AWAY_REASONS,
+  answerOutcomes,
+  answerRequestSchema,
+  commitShaSchema,
+  runDecisionSchema,
+  runOutcomes,
+  type AgentFinding,
+  type AgentRun,
+  type AnswerOutcome,
+  type AnswerRequest,
+  type RunDecision,
+  type RunHold,
+  type RunOutcome,
+  type TurnedAwayReason,
+} from "./agent-findings.js";
+export {
+  BLOCKER_DETAILS,
+  BLOCKER_REASONS,
+  blockerLine,
+  blockerText,
+  isBlockerReason,
+  readBlocker,
+  type BlockerReason,
+  type BlockerText,
+  type FindingBlocker,
+} from "./finding-blocker.js";

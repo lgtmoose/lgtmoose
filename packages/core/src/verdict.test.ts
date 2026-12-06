@@ -5,10 +5,16 @@ import { MAX_FINDINGS_PER_VERIFIER_RUN, verdictSchema, verifierOutputSchema } fr
 describe("verifierOutputSchema", () => {
   const verdict = { id: "F1", confirmed: true, reason: "The guard is missing." };
 
-  it("accepts verdicts with an optional severity change", () => {
+  it("accepts verdicts with an optional severity change and a blocking trace", () => {
     expect(verifierOutputSchema.parse({ verdicts: [verdict] })).toEqual({ verdicts: [verdict] });
     const adjusted = { ...verdict, adjusted_severity: "nit" };
     expect(verdictSchema.parse(adjusted)).toEqual(adjusted);
+    const traced = {
+      ...verdict,
+      trace: { input: "[]", path: "total()", result: "the last price is skipped" },
+    };
+    expect(verdictSchema.parse(traced)).toEqual(traced);
+    expect(verdictSchema.safeParse({ ...verdict, trace: { input: "" } }).success).toBe(false);
   });
 
   it("refuses unknown fields, bad severities, empty reasons and too many verdicts", () => {

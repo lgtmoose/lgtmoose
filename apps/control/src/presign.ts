@@ -1,16 +1,21 @@
 import {
+  MAX_ATTEMPT_POSITION,
   assertRunId,
+  attemptOutcome,
   batchTranscriptKeys,
   batchUrlsSchema,
+  handoffKey,
+  personRefreshKey,
+  recordAttempt,
+  recordWaitedOnAuthor,
   runKeys,
-  wantsFallback,
   type BatchUrls,
 } from "@lgtmoose/pipeline";
 import { z } from "zod";
 
 /** Presigns one S3 request on the artifact bucket. */
 export type Presign = (
-  method: "GET" | "PUT",
+  method: "GET" | "PUT" | "DELETE",
   key: string,
   expiresInSeconds: number,
 ) => Promise<string>;
@@ -20,8 +25,14 @@ export interface PresignDeps {
   putText(key: string, body: string): Promise<void>;
 }
 
-/** What the map state passes for each batch. */
-export const presignEventSchema = z
+/**
+ * How long a personal token's handoff URLs last, at most (NIC-1230): long enough for a cold
+ * Fargate start, which reads the handoff first thing, and much shorter than the batch's other
+ * URLs. The handoff is gone as soon as the task has read it anyway.
+ */
+export const HANDOFF_URL_TTL_SECONDS = 15 * 60;
+
+const presignEventFields = z
   .object({
     runId: z.string().refine((id) => {
       try {
@@ -34,8 +45,28 @@ export const presignEventSchema = z
     index: z.number().int().min(0),
     /** A ChatGPT sign-in: also a PUT for the refreshed `auth.json` (`BatchUrls.credential`). */
     credentialRefresh: z.boolean().optional(),
+    /**
+     * A PR author's own token (NIC-1230): also a GET and a DELETE for the batch's sealed
+     * credential handoff (`BatchUrls.handoff`), which the broker wrote when it took the lease.
+     */
+    handoff: z.boolean().optional(),
+    /**
+     * With a handoff, required: the person's provider. Its handoff has its own key
+     * (`handoffKey`), and so does a refreshed `auth.json` (`personRefreshKey`), never the shared
+     * providers' one.
+     */
+    providerId: z
+      .string()
+      .regex(/^[a-z][a-z0-9-]{0,31}$/)
+      .optional(),
   })
   .strict();
+
+/** What the map state passes for each batch. */
+export const presignEventSchema = presignEventFields.refine(
+  (event) => event.handoff !== true || event.providerId !== undefined,
+  "a handoff needs its provider ID",
+);
 
 export type PresignEvent = z.infer<typeof presignEventSchema>;
 
@@ -55,7 +86,8 @@ export async function presignBatch(
   event: PresignEvent,
   expiresInSeconds: number,
 ): Promise<PresignResult> {
-  const { runId, index, credentialRefresh } = presignEventSchema.parse(event);
+  const { runId, index, credentialRefresh, handoff, providerId } = presignEventSchema.parse(event);
+  const handoffTtl = Math.min(expiresInSeconds, HANDOFF_URL_TTL_SECONDS);
   const keys = runKeys(runId);
   const transcripts: Record<string, string> = {};
   for (const key of batchTranscriptKeys(runId, index)) {
@@ -65,13 +97,31 @@ export async function presignBatch(
       expiresInSeconds,
     );
   }
+  const handoffObject =
+    handoff === true && providerId !== undefined ? handoffKey(runId, index, providerId) : undefined;
   const urls: BatchUrls = batchUrlsSchema.parse({
     checkout: await deps.presign("GET", keys.checkout, expiresInSeconds),
     input: await deps.presign("GET", keys.batchInput(index), expiresInSeconds),
     output: await deps.presign("PUT", keys.batchOutput(index), expiresInSeconds),
     transcripts,
     ...(credentialRefresh === true
-      ? { credential: await deps.presign("PUT", keys.batchCredential(index), expiresInSeconds) }
+      ? {
+          credential: await deps.presign(
+            "PUT",
+            handoff === true && providerId !== undefined
+              ? personRefreshKey(runId, index, providerId)
+              : keys.batchCredential(index),
+            expiresInSeconds,
+          ),
+        }
+      : {}),
+    ...(handoffObject !== undefined
+      ? {
+          handoff: {
+            get: await deps.presign("GET", handoffObject, handoffTtl),
+            delete: await deps.presign("DELETE", handoffObject, handoffTtl),
+          },
+        }
       : {}),
   });
   await deps.putText(keys.batchUrls(index), JSON.stringify(urls));
@@ -82,10 +132,20 @@ export async function presignBatch(
 export const outcomeEventSchema = z
   .object({
     action: z.literal("outcome"),
-    runId: presignEventSchema.shape.runId,
+    runId: presignEventFields.shape.runId,
     index: z.number().int().min(0),
-    /** The provider the attempt ran on, for the log. */
+    /** The provider the attempt ran on, for the log and the batch's record. */
     providerId: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+    /**
+     * The attempt's place in the batch's chain (`BatchAttempt.position`): with it, the attempt is
+     * recorded in the batch's `attempts/<position>.json` (NIC-1230). The first provider is 1; 0 is the PR
+     * author's own token.
+     */
+    position: z.number().int().min(1).max(MAX_ATTEMPT_POSITION).optional(),
+    /** The last provider in the chain: nothing comes after, so a failure there is final. */
+    last: z.boolean().optional(),
+    /** The attempt failed outright (its retries spent): no output to judge. */
+    failed: z.boolean().optional(),
   })
   .strict();
 
@@ -100,17 +160,73 @@ export type OutcomeEvent = z.infer<typeof outcomeEventSchema>;
 export async function checkOutcome(
   deps: {
     getText(key: string): Promise<string | undefined>;
+    /** Records the attempt; left out, nothing is recorded. */
+    putText?(key: string, body: string): Promise<void>;
     log(message: string, fields: Record<string, unknown>): void;
+    now?: () => Date;
   },
   event: OutcomeEvent,
 ): Promise<{ fallback: boolean }> {
-  const { runId, index, providerId } = outcomeEventSchema.parse(event);
-  const { fallback, reason } = wantsFallback(await deps.getText(runKeys(runId).batchOutput(index)));
+  const { runId, index, providerId, position, last, failed } = outcomeEventSchema.parse(event);
+  const hasNext = last !== true;
+  const { fallback, outcome, reason } =
+    failed === true
+      ? {
+          fallback: hasNext,
+          outcome: hasNext ? ("fell_back" as const) : ("failed" as const),
+          reason: "attempt failed",
+        }
+      : attemptOutcome(await deps.getText(runKeys(runId).batchOutput(index)), hasNext);
   deps.log(fallback ? "batch falls back to the next provider" : "batch done on this provider", {
     runId,
     index,
     providerId,
     reason,
   });
+  if (position !== undefined && deps.putText !== undefined) {
+    const putText = deps.putText.bind(deps);
+    await recordAttempt(
+      putText,
+      runId,
+      index,
+      { position, credential: { kind: "provider", providerId }, outcome, reason },
+      deps.now?.() ?? new Date(),
+      (message, fields) => deps.log(message, fields),
+    );
+  }
   return { fallback };
+}
+
+/**
+ * A batch that runs on its PR author's credentials only ended with every one limited or
+ * unusable (the workflow's `PersonalExhausted` step): recorded, so the post step says it waits on
+ * the author rather than that it failed.
+ */
+export const waitedOnAuthorEventSchema = z
+  .object({
+    action: z.literal("waited-on-author"),
+    runId: presignEventSchema.shape.runId,
+    index: z.number().int().min(0),
+  })
+  .strict();
+
+export type WaitedOnAuthorEvent = z.infer<typeof waitedOnAuthorEventSchema>;
+
+export async function waitedOnAuthor(
+  deps: {
+    putText(key: string, body: string): Promise<void>;
+    log(message: string, fields: Record<string, unknown>): void;
+    now?: () => Date;
+  },
+  event: WaitedOnAuthorEvent,
+): Promise<{ recorded: true }> {
+  const { runId, index } = waitedOnAuthorEventSchema.parse(event);
+  await recordWaitedOnAuthor(
+    (key, body) => deps.putText(key, body),
+    runId,
+    index,
+    deps.now?.() ?? new Date(),
+  );
+  deps.log("batch waits on the author's credentials", { runId, index });
+  return { recorded: true };
 }

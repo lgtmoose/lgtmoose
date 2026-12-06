@@ -19,6 +19,9 @@ import type { DashboardSession, DashboardStore } from "./dashboard-store.js";
 const ORIGIN = "https://d123.cloudfront.net";
 const KEY = Buffer.from("k".repeat(64));
 const NOW = new Date("2026-11-15T10:00:00Z");
+/** What `openFindings` was last asked for: its limit and pull request. */
+const findingsCalls: { limit: number; number: number | undefined }[] = [];
+const runsCalls: { limit: number; number: number | undefined }[] = [];
 
 function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSession> } {
   const sessions = new Map<string, DashboardSession>();
@@ -47,7 +50,8 @@ function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSessio
     async repoSummaries(repos) {
       return repos.map((repo) => ({ repo, openFindings: 1, blocking: 0, lastRunAt: undefined }));
     },
-    async openFindings(repos) {
+    async openFindings(repos, limit, number) {
+      findingsCalls.push({ limit, number });
       return repos.map((repo) => ({
         id: `f-${repo}`,
         repo,
@@ -60,10 +64,40 @@ function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSessio
         line: 1,
         source: "self" as const,
         sourceLogin: undefined,
+        status: "open" as const,
+        fixClaimedAt: undefined,
+        fixClaimedBy: undefined,
         createdAt: NOW.toISOString(),
+        recheckable: true,
       }));
     },
-    async recentRuns(repos) {
+    async answerTarget() {
+      return undefined;
+    },
+    async claimFix() {
+      return false;
+    },
+    async declineFinding() {
+      return false;
+    },
+    async latestDecision(repo, number) {
+      if (repo !== "acme/web") return "none";
+      // PR 2's newest run recorded a decision this version can't read.
+      if (number === 2) return "unknown";
+      return number === 1
+        ? {
+            runId: "5eba8380-0000-4000-8000-000000000000",
+            headSha: "b".repeat(40),
+            decision: "request_changes" as const,
+            blocking: 1,
+            shouldFix: 2,
+            nits: 0,
+            shadow: true,
+          }
+        : "none";
+    },
+    async recentRuns(repos, limit, number) {
+      runsCalls.push({ limit, number });
       return repos.map((repo) => ({
         id: `r-${repo}`,
         repo,
@@ -71,6 +105,7 @@ function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSessio
         headSha: "a".repeat(40),
         kind: "first",
         status: "succeeded",
+        turnedAway: undefined,
         costUsd: 0.5,
         filesDone: 1,
         filesTotal: 1,
@@ -78,6 +113,11 @@ function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSessio
         startedAt: undefined,
         finishedAt: undefined,
         createdAt: NOW.toISOString(),
+        decision: "comment" as const,
+        blocking: 0,
+        shouldFix: 1,
+        nits: 2,
+        shadow: true,
       }));
     },
     async providerUse(repos) {
@@ -120,11 +160,20 @@ function fakeGitHub(overrides: Partial<DashboardGitHub> = {}): DashboardGitHub &
     async login() {
       return "Alice";
     },
+    async identity() {
+      return { login: "Alice", id: 4242 };
+    },
     async orgRole(_token, org) {
       return org === "acme" ? "member" : "none";
     },
     async visibleRepos() {
       return { repos: ["acme/api", "acme/web"], writeRepos: ["acme/api"] };
+    },
+    async repoAccess() {
+      return "none" as const;
+    },
+    async membership() {
+      return "none" as const;
     },
     ...overrides,
   };
@@ -220,6 +269,8 @@ describe("dashboard sign-in", () => {
     const stored = store.sessions.get(sha256Hex(session ?? ""));
     expect(stored).toMatchObject({
       login: "Alice",
+      // The numeric ID (NIC-1231), which the person's own Claude token is stored under.
+      userId: 4242,
       orgs: ["acme"],
       repos: ["acme/api", "acme/web"],
     });
@@ -307,7 +358,7 @@ describe("dashboard sign-in", () => {
   it("logs and reports a GitHub failure without its details", async () => {
     const { deps, logs } = setup({
       github: fakeGitHub({
-        login: async () => {
+        identity: async () => {
           throw new Error("boom");
         },
       }),
@@ -387,8 +438,34 @@ describe("dashboard API", () => {
     const { deps, cookies } = await signedIn();
     const all = JSON.parse(
       (await handleDashboardRequest(deps, request("GET", "/api/findings", { cookies }))).body,
-    ) as { findings: { repo: string }[] };
+    ) as { findings: { repo: string; canAnswer: boolean }[] };
     expect(all.findings.map((f) => f.repo)).toEqual(["acme/api", "acme/web"]);
+    // The page's hint for Fixed and Decline (NIC-1142): write access at sign-in.
+    expect(all.findings.map((f) => f.canAnswer)).toEqual([true, false]);
+    // One PR's list is capped as the CLI's is (200), the repository-wide one at 500.
+    expect(findingsCalls.at(-1)).toEqual({ limit: 500, number: undefined });
+    const pr = await handleDashboardRequest(
+      deps,
+      request("GET", "/api/findings", { cookies, query: { repo: "acme/api", pr: "7" } }),
+    );
+    expect(pr.status).toBe(200);
+    expect(findingsCalls.at(-1)).toEqual({ limit: 200, number: 7 });
+    expect((JSON.parse(pr.body) as { findings: { recheckable: boolean }[] }).findings).toEqual([
+      expect.objectContaining({ recheckable: true, canAnswer: true }),
+    ]);
+    // A number past Postgres's integer is a bad request, not a failed query.
+    for (const number of ["2147483648", "0", "x"]) {
+      const response = await handleDashboardRequest(
+        deps,
+        request("GET", "/api/findings", { cookies, query: { repo: "acme/api", pr: number } }),
+      );
+      expect(response.status).toBe(400);
+    }
+    const largest = await handleDashboardRequest(
+      deps,
+      request("GET", "/api/findings", { cookies, query: { repo: "acme/api", pr: "2147483647" } }),
+    );
+    expect(largest.status).toBe(200);
     const one = JSON.parse(
       (
         await handleDashboardRequest(
@@ -405,6 +482,30 @@ describe("dashboard API", () => {
       );
       expect(response.status).toBe(404);
     }
+  });
+
+  it("gives one PR's latest decision with its findings, and its runs (NIC-1145)", async () => {
+    const { deps, cookies } = await signedIn();
+    const get = async (path: string, query: Record<string, string>) =>
+      handleDashboardRequest(deps, request("GET", path, { cookies, query }));
+    // One PR's findings come with its latest decision, null when it has none.
+    const decided = JSON.parse((await get("/api/findings", { repo: "acme/web", pr: "1" })).body);
+    expect(decided).toMatchObject({ decision: { decision: "request_changes", blocking: 1 } });
+    const none = JSON.parse((await get("/api/findings", { repo: "acme/api", pr: "1" })).body);
+    expect(none).toMatchObject({ decision: null });
+    // Recorded but not readable by this version: left out, so nothing is claimed.
+    const unknown = JSON.parse((await get("/api/findings", { repo: "acme/web", pr: "2" })).body);
+    expect(unknown).not.toHaveProperty("decision");
+    // The repository-wide list has none.
+    expect(JSON.parse((await get("/api/findings", {})).body)).not.toHaveProperty("decision");
+    // Runs filter by PR, each with what it decided; a bad number is a bad request.
+    const runs = JSON.parse((await get("/api/runs", { repo: "acme/web", pr: "1" })).body) as {
+      runs: { decision: string; shadow: boolean }[];
+    };
+    expect(runsCalls.at(-1)).toEqual({ limit: 50, number: 1 });
+    expect(runs.runs).toEqual([expect.objectContaining({ decision: "comment", shadow: true })]);
+    expect((await get("/api/runs", { repo: "acme/web", pr: "2147483648" })).status).toBe(400);
+    expect((await get("/api/runs", { repo: "acme/secret", pr: "1" })).status).toBe(404);
   });
 
   it("refuses a state-changing request from another origin", async () => {

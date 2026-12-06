@@ -1,41 +1,52 @@
 name: Evals
 
-# Runs the review pipeline with a real model on packages/evals' fixtures when a PR changes what
-# the model sees or how it runs: prompts and rule packs (packages/roles), harnesses
-# (packages/harness), the pipeline itself, learning, or the evals. It posts the report on the PR
-# (one comment, edited on each run) and fails when recall drops below packages/evals/baseline.json,
-# or the learning-speed scenarios (on the fast tier) show collateral, an untrusted learning in a
-# prompt, or a repeat rate above the baseline's, or the recheck closes a carried finding that
-# still holds (a recheck scenario that errored or gave no verdict fails it too).
+# Runs the review pipeline with a real model on packages/evals' fixtures, and the learning-speed
+# and recheck scenarios, only when someone starts it: Actions > Evals > Run workflow, on the branch
+# to test. It never runs on its own, because every run pays for model calls. Run it when a change
+# touches what the model sees or how it runs: prompts and rule packs (packages/roles), harnesses
+# (packages/harness), the pipeline, learning, the recheck or the evals.
 #
-# Model runs cost money and need a credential: set the ANTHROPIC_API_KEY or
-# CLAUDE_CODE_OAUTH_TOKEN repository secret to turn the job on. Without one (and on PRs from
-# forks, which get no secrets) the job skips and says so in its summary. The evals' own code is
-# tested without a model by the normal CI test job.
+# `only` runs just the fixtures and scenarios named, for a cheap spot check; such a run isn't
+# compared with packages/evals/baseline.json. A full run fails when recall drops below the
+# baseline, or the learning-speed scenarios (on the fast tier) show collateral, an untrusted
+# learning in a prompt, or a repeat rate above the baseline's, or the recheck closes a carried
+# finding that still holds (a recheck scenario that errored or gave no verdict fails it too).
+# With `pr`, the report is posted on that PR (one comment, edited on each run).
+#
+# It needs a model credential: the ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN repository
+# secret. Without one the job skips and says so in its summary. The evals' own code, and the
+# learning-speed and recheck scenarios without a model, are tested by the normal CI test job.
 on:
-  pull_request:
-    paths:
-      - packages/roles/**
-      # The finding schema's descriptions are part of the reviewer prompt.
-      - packages/core/src/finding.ts
-      - packages/harness/**
-      - packages/pipeline/**
-      # What the learning-speed scenarios exercise: the learnings store, policy and retrieval,
-      # the command parser and outcome learning.
-      - packages/learnings/**
-      - apps/control/src/commands.ts
-      - apps/control/src/outcome-learning.ts
-      # What the recheck scenarios exercise: picking carried findings and closing fixed ones.
-      - apps/control/src/recheck.ts
-      - packages/evals/**
-      - .github/workflows/evals.yml
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Fixtures or scenarios to run, separated by spaces (empty: all)"
+        type: string
+        default: ""
+      learning:
+        description: "Run the learning-speed scenarios"
+        type: boolean
+        default: true
+      recheck:
+        description: "Run the recheck scenarios"
+        type: boolean
+        default: true
+      verify_plan:
+        description: "Run the verification plan scenarios"
+        type: boolean
+        default: true
+      pr:
+        description: "PR number to post the report on (empty: the run summary only)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
   group: evals-${{ github.ref }}
-  cancel-in-progress: true
+  # A second run on the same branch waits: each was started on purpose.
+  cancel-in-progress: false
 
 jobs:
   evals:
@@ -54,13 +65,13 @@ jobs:
             echo "## LGTMoose evals skipped"
             echo
             echo "No model credential: set the ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN"
-            echo "repository secret to run the evals. PRs from forks get no secrets, so they skip too."
+            echo "repository secret to run the evals."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/checkout@v7
         if: env.HAS_CREDENTIAL == 'true'
         with:
-          # The job runs the PR's code and a model on it: don't leave a token in .git/config
+          # The job runs the branch's code and a model on it: don't leave a token in .git/config
           # that it could read. The report step passes its own GH_TOKEN.
           persist-credentials: false
       - uses: ./.github/actions/setup
@@ -84,22 +95,46 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Inputs reach the script as environment variables, never pasted into it.
+          ONLY: ${{ inputs.only }}
+          LEARNING: ${{ inputs.learning }}
+          RECHECK: ${{ inputs.recheck }}
+          VERIFY_PLAN: ${{ inputs.verify_plan }}
         run: |
+          args=(--out "$RUNNER_TEMP/evals")
+          # Split on whitespace without expanding globs, then check each name.
+          read -r -a names <<< "$ONLY"
+          for name in "${names[@]}"; do
+            if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "Not a fixture or scenario name: $name" >&2
+              exit 1
+            fi
+            args+=(--only "$name")
+          done
+          if [ "$LEARNING" != "true" ]; then args+=(--no-learning); fi
+          if [ "$RECHECK" != "true" ]; then args+=(--no-recheck); fi
+          if [ "$VERIFY_PLAN" != "true" ]; then args+=(--no-verify-plan); fi
           set +e
-          pnpm --filter @lgtmoose/evals run eval --out "$RUNNER_TEMP/evals"
+          pnpm --filter @lgtmoose/evals run eval "${args[@]}"
           echo "code=$?" >> "$GITHUB_OUTPUT"
 
       - name: Report
         if: env.HAS_CREDENTIAL == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ inputs.pr }}
           REPO: ${{ github.repository }}
         run: |
           report="$RUNNER_TEMP/evals/report.md"
           # No report when the evals couldn't start (bad fixtures or options); the last step fails.
           if [ ! -f "$report" ]; then exit 0; fi
           cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          # Posted on a PR only when one was named.
+          if [ -z "$PR" ]; then exit 0; fi
+          if [[ ! "$PR" =~ ^[0-9]+$ ]]; then
+            echo "pr is a PR number, not: $PR" >&2
+            exit 1
+          fi
           # One comment per PR, found by the marker the report starts with, and edited in place.
           existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- lgtmoose-evals -->"))) | .id' | head -n 1)

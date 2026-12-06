@@ -8,8 +8,12 @@ import { MIGRATIONS_FOLDER } from "./migrate.js";
 import * as schema from "./schema.js";
 import {
   DbCooldownStore,
+  PERSON_USAGE_PROVIDER,
+  WORKFLOW_USAGE_SOURCE,
+  batchUsageRows,
   insertProviderUsage,
   providerUsageRows,
+  replaceBatchUsage,
   type ProviderUsageAttempt,
 } from "./usage.js";
 
@@ -110,6 +114,156 @@ describe("insertProviderUsage", () => {
       ["plan", true, "api", null],
       ["api", false, null, "0.0421"],
     ]);
+  });
+});
+
+describe("batch attempts in provider_usage (NIC-1230)", () => {
+  const at = "2026-12-01T10:00:00.000Z";
+  const batches = [
+    {
+      index: 0,
+      role: "reviewer",
+      attempts: [
+        {
+          position: 0,
+          credential: { kind: "person" as const, userId: 583231, versionId: "pv1" },
+          outcome: "fell_back" as const,
+          reason: "plan_limit",
+          at,
+        },
+        {
+          position: 1,
+          credential: { kind: "provider" as const, providerId: "bedrock" },
+          outcome: "reviewed" as const,
+          reason: "reviewed",
+          at,
+        },
+      ],
+    },
+    {
+      index: 1,
+      role: "replyJudge",
+      attempts: [
+        {
+          position: 0,
+          credential: { kind: "person" as const, userId: 583231 },
+          outcome: "reviewed" as const,
+          reason: "reviewed",
+          at,
+        },
+      ],
+    },
+  ];
+
+  it("names the person by person_id, and a fallback by limit_hit, fell_back_to and personFallback", () => {
+    const rows = batchUsageRows("run", batches);
+    expect(rows.map((r) => [r.providerId, r.personId, r.limitHit, r.fellBackTo, r.role])).toEqual([
+      [PERSON_USAGE_PROVIDER, 583231, true, "bedrock", "reviewer"],
+      ["bedrock", null, false, null, "reviewer"],
+      [PERSON_USAGE_PROVIDER, 583231, false, null, "replyJudge"],
+    ]);
+    expect(rows[0]?.details).toMatchObject({
+      source: WORKFLOW_USAGE_SOURCE,
+      batchIndex: 0,
+      attempt: 0,
+      personFallback: "plan_limit",
+      secretVersionId: "pv1",
+    });
+    expect(rows[2]?.details).not.toHaveProperty("personFallback");
+  });
+
+  it("names a person's personal provider, with fell_back_to naming the next one", () => {
+    const rows = batchUsageRows("run", [
+      {
+        index: 0,
+        role: "reviewer",
+        attempts: [
+          {
+            position: 0,
+            credential: { kind: "person" as const, userId: 583231, providerId: "codex" },
+            outcome: "fell_back" as const,
+            reason: "plan_limit",
+            at,
+          },
+          {
+            position: 1,
+            credential: { kind: "person" as const, userId: 583231, providerId: "claude" },
+            outcome: "reviewed" as const,
+            reason: "reviewed",
+            at,
+          },
+        ],
+      },
+    ]);
+    expect(rows.map((r) => [r.providerId, r.personId, r.limitHit, r.fellBackTo])).toEqual([
+      ["codex", 583231, true, "claude"],
+      ["claude", 583231, false, null],
+    ]);
+  });
+
+  it("puts a batch's tokens and cost on the attempt that produced its output, and none on one that fell back", () => {
+    const usage = {
+      inputTokens: 1200,
+      outputTokens: 300,
+      cacheReadTokens: 40,
+      costUsd: 0.01234,
+    };
+    const rows = batchUsageRows("run", [{ ...batches[0]!, usage }]);
+    expect(rows.map((r) => [r.providerId, r.inputTokens, r.outputTokens, r.costUsd])).toEqual([
+      [PERSON_USAGE_PROVIDER, null, null, null],
+      ["bedrock", 1200, 300, "0.0123"],
+    ]);
+    expect(rows[0]?.limitHit).toBe(true);
+    expect(rows[1]?.details).toMatchObject({ cacheReadTokens: 40 });
+    // A batch with no output (its attempts all failed or fell back) carries no usage at all.
+    const failed = batchUsageRows("run", [
+      {
+        index: 2,
+        role: "reviewer",
+        attempts: [
+          {
+            position: 1,
+            credential: { kind: "provider" as const, providerId: "bedrock" },
+            outcome: "failed" as const,
+            reason: "no output",
+            at,
+          },
+        ],
+        usage,
+      },
+    ]);
+    expect(failed[0]).toMatchObject({ inputTokens: null, outputTokens: null, costUsd: null });
+  });
+
+  it("replaces what a run's post wrote before, and keeps the author's user ID on the PR", async () => {
+    const [pr] = await db
+      .insert(schema.pullRequests)
+      .values({
+        installationId: 1,
+        repo: "lgtmoose/personal",
+        number: 1,
+        author: "someone",
+        authorId: 583231,
+        headSha: "abc",
+        baseSha: "def",
+      })
+      .returning();
+    expect(pr?.authorId).toBe(583231);
+    const [run] = await db
+      .insert(schema.reviewRuns)
+      .values({ pullRequestId: pr?.id ?? "", headSha: "abc", kind: "first" })
+      .returning();
+    const runId = run?.id ?? "";
+    // Another writer's row for the run stays.
+    await insertProviderUsage(db, providerUsageRows(runId, "reviewer", attempts.slice(1)));
+    await replaceBatchUsage(db, runId, batchUsageRows(runId, batches));
+    await replaceBatchUsage(db, runId, batchUsageRows(runId, batches));
+    const rows = await db
+      .select()
+      .from(schema.providerUsage)
+      .where(eq(schema.providerUsage.runId, runId));
+    expect(rows.filter((r) => r.personId === 583231)).toHaveLength(2);
+    expect(rows).toHaveLength(4);
   });
 });
 

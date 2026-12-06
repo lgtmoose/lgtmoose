@@ -3,14 +3,19 @@ import { authorizeUrl, githubDashboard } from "./dashboard-github.js";
 
 type Call = { url: string; init: RequestInit };
 
-function fakeFetch(routes: Record<string, { status?: number; body: unknown }>) {
+function fakeFetch(
+  routes: Record<string, { status?: number; body: unknown; headers?: Record<string, string> }>,
+) {
   const calls: Call[] = [];
   const fetch = async (url: string, init: RequestInit) => {
     calls.push({ url, init });
     const path = url.replace(/^https:\/\/[^/]+/, "");
     const route = routes[path];
     if (route === undefined) return new Response("{}", { status: 404 });
-    return new Response(JSON.stringify(route.body), { status: route.status ?? 200 });
+    return new Response(JSON.stringify(route.body), {
+      status: route.status ?? 200,
+      ...(route.headers === undefined ? {} : { headers: route.headers }),
+    });
   };
   return { fetch, calls };
 }
@@ -113,5 +118,248 @@ describe("githubDashboard", () => {
     await expect(github.login("gho_secret")).rejects.toThrow(
       /^GitHub refused reading the signed-in user \(HTTP 500\)\.$/,
     );
+    await expect(github.identity("gho_secret")).rejects.toThrow(
+      /^GitHub refused reading the signed-in user \(HTTP 500\)\.$/,
+    );
+  });
+
+  it("reads the person's numeric user ID with their login (NIC-1231)", async () => {
+    const { fetch } = fakeFetch({ "/user": { body: { login: "Alice", id: 4242, name: "A" } } });
+    const github = githubDashboard({ fetch });
+    expect(await github.identity("gho_user")).toEqual({ login: "Alice", id: 4242 });
+  });
+});
+
+describe("membership (NIC-1140)", () => {
+  const PATH = "/user/memberships/orgs/acme";
+  const ask = (route: { status?: number; body: unknown; headers?: Record<string, string> }) =>
+    githubDashboard({ fetch: fakeFetch({ [PATH]: route }).fetch }).membership("t", "acme");
+
+  it("reads an active membership", async () => {
+    expect(await ask({ body: { state: "active", role: "member" } })).toBe("member");
+    expect(await ask({ body: { state: "pending", role: "member" } })).toBe("none");
+  });
+
+  it("says when the token can't be shown membership", async () => {
+    // A classic token with only repo: GitHub hides the membership.
+    expect(await ask({ status: 404, body: {}, headers: { "x-oauth-scopes": "repo" } })).toBe(
+      "unreadable",
+    );
+    // A 403 to a classic token whose scopes lack an org scope.
+    expect(await ask({ status: 403, body: {}, headers: { "x-oauth-scopes": "repo" } })).toBe(
+      "unreadable",
+    );
+  });
+
+  it("passes on any other 403 as GitHub's refusal, with its message", async () => {
+    const allowList = {
+      status: 403,
+      body: { message: "the `acme` organization has an IP allow list enabled" },
+    };
+    // A fine-grained token (no scopes header), or a classic one that has read:org.
+    for (const headers of [{}, { "x-oauth-scopes": "repo, read:org" }]) {
+      await expect(ask({ ...allowList, headers })).rejects.toMatchObject({
+        status: 403,
+        githubMessage: "the `acme` organization has an IP allow list enabled",
+      });
+    }
+  });
+
+  it("takes the user scope as able to read memberships", async () => {
+    expect(await ask({ status: 404, body: {}, headers: { "x-oauth-scopes": "repo, user" } })).toBe(
+      "none",
+    );
+    const refused = {
+      status: 403,
+      body: { message: "no" },
+      headers: { "x-oauth-scopes": "repo, user" },
+    };
+    await expect(ask(refused)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("is none when the token could see a membership and there isn't one", async () => {
+    expect(
+      await ask({ status: 404, body: {}, headers: { "x-oauth-scopes": "repo, read:org" } }),
+    ).toBe("none");
+    expect(await ask({ status: 404, body: {} })).toBe("none");
+  });
+
+  it("passes on SAML single sign-on and rate limits", async () => {
+    await expect(
+      ask({ status: 403, body: {}, headers: { "x-github-sso": "required" } }),
+    ).rejects.toMatchObject({ sso: true });
+    await expect(
+      ask({ status: 403, body: {}, headers: { "x-ratelimit-remaining": "0" } }),
+    ).rejects.toMatchObject({ rateLimited: true });
+  });
+});
+
+describe("repoAccess", () => {
+  const reply = (
+    permissions: Record<string, boolean>,
+    scopes: string | undefined,
+    isPrivate = true,
+  ) =>
+    githubDashboard({
+      fetch: fakeFetch({
+        "/repos/acme/app": {
+          body: { private: isPrivate, permissions },
+          ...(scopes === undefined ? {} : { headers: { "x-oauth-scopes": scopes } }),
+        },
+      }).fetch,
+    });
+
+  it("gives write only when the person may write and the token's scopes allow it", async () => {
+    const writer = { pull: true, push: true };
+    expect(await reply(writer, "gist, read:org, repo").repoAccess("t", "acme/app")).toBe("write");
+    expect(await reply({ pull: true, maintain: true }, "repo").repoAccess("t", "acme/app")).toBe(
+      "write",
+    );
+    // public_repo is enough for a public repository only.
+    expect(await reply(writer, "public_repo", false).repoAccess("t", "acme/app")).toBe("write");
+    expect(await reply(writer, "public_repo", true).repoAccess("t", "acme/app")).toBe(
+      "token-read-only",
+    );
+    // A classic token with no scopes, or a fine-grained token (no scopes header).
+    expect(await reply(writer, "").repoAccess("t", "acme/app")).toBe("token-read-only");
+    expect(await reply(writer, undefined).repoAccess("t", "acme/app")).toBe("token-read-only");
+    expect(await reply({ pull: true }, "repo").repoAccess("t", "acme/app")).toBe("read");
+    expect(await reply({}, "repo").repoAccess("t", "acme/app")).toBe("none");
+  });
+
+  it("is none when GitHub doesn't show the repository to the token", async () => {
+    const github = githubDashboard({ fetch: fakeFetch({}).fetch });
+    expect(await github.repoAccess("t", "acme/app")).toBe("none");
+  });
+
+  it("refuses a token GitHub rejects", async () => {
+    const github = githubDashboard({
+      fetch: fakeFetch({ "/repos/acme/app": { status: 401, body: {} } }).fetch,
+    });
+    await expect(github.repoAccess("t", "acme/app")).rejects.toThrow("HTTP 401");
+  });
+
+  it("says when GitHub asks for SAML single sign-on, or can't be reached", async () => {
+    const sso = githubDashboard({
+      fetch: fakeFetch({
+        "/repos/acme/app": {
+          status: 403,
+          body: {},
+          headers: { "x-github-sso": "required; url=https://github.com/orgs/acme/sso" },
+        },
+      }).fetch,
+    });
+    await expect(sso.repoAccess("t", "acme/app")).rejects.toMatchObject({
+      status: 403,
+      sso: true,
+    });
+    const down = githubDashboard({
+      fetch: async () => {
+        throw new TypeError("fetch failed");
+      },
+    });
+    await expect(down.repoAccess("t", "acme/app")).rejects.toMatchObject({ status: 0 });
+  });
+
+  it("doesn't follow a redirect, and says the repository moved", async () => {
+    const { fetch, calls } = fakeFetch({
+      "/repos/acme/app": {
+        status: 301,
+        body: {},
+        headers: { location: "https://api.github.com/repositories/1" },
+      },
+    });
+    await expect(githubDashboard({ fetch }).repoAccess("t", "acme/app")).rejects.toMatchObject({
+      status: 301,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.init.redirect).toBe("manual");
+  });
+
+  it("tells GitHub's rate limit from a refusal", async () => {
+    const limited = githubDashboard({
+      fetch: fakeFetch({
+        "/repos/acme/app": {
+          status: 403,
+          body: {},
+          headers: { "x-ratelimit-remaining": "0" },
+        },
+      }).fetch,
+    });
+    await expect(limited.repoAccess("t", "acme/app")).rejects.toMatchObject({
+      status: 403,
+      rateLimited: true,
+    });
+    const refused = githubDashboard({
+      fetch: fakeFetch({
+        "/repos/acme/app": { status: 403, body: {}, headers: { "x-ratelimit-remaining": "4000" } },
+      }).fetch,
+    });
+    await expect(refused.repoAccess("t", "acme/app")).rejects.toMatchObject({
+      rateLimited: false,
+    });
+  });
+});
+
+describe("a pull request's head (NIC-1244)", () => {
+  it("reads the PR's head commit with the person's token, and refuses one that isn't a SHA", async () => {
+    const HEAD = "a".repeat(40);
+    const { fetch, calls } = fakeFetch({
+      "/repos/acme/app/pulls/7": { body: { head: { sha: HEAD } } },
+      "/repos/acme/app/pulls/9": { body: { head: { sha: "main`" } } },
+    });
+    const github = githubDashboard({ fetch });
+    expect(await github.pullHead?.("ghp_person", "acme/app", 7)).toBe(HEAD);
+    expect(new Headers(calls[0]?.init.headers).get("authorization")).toBe("Bearer ghp_person");
+    await expect(github.pullHead?.("ghp_person", "acme/app", 9)).rejects.toThrow();
+    // A PR it can't read: an error, so no head is given.
+    await expect(github.pullHead?.("ghp_person", "acme/app", 8)).rejects.toThrow();
+  });
+});
+
+describe("decline.blocking_by reads (NIC-1203)", () => {
+  it("resolves the branch as a branch and reads the config at that commit, with the person's token", async () => {
+    const TIP = "1".repeat(40);
+    const config = Buffer.from("decline:\n  blocking_by: [bob]\n").toString("base64");
+    const { fetch, calls } = fakeFetch({
+      "/repos/acme/app/pulls/7": {
+        body: { base: { ref: "main", repo: { default_branch: "main" } } },
+      },
+      "/repos/acme/app/git/ref/heads/main": { body: { object: { sha: TIP } } },
+      [`/repos/acme/app/contents/.lgtmoose.yaml?ref=${TIP}`]: {
+        body: { content: config, encoding: "base64" },
+      },
+    });
+    const github = githubDashboard({ fetch });
+    expect(await github.pullBase?.("ghp_person", "acme/app", 7)).toEqual({
+      baseRef: "main",
+      defaultBranch: "main",
+    });
+    expect(await github.branchTip?.("ghp_person", "acme/app", "main")).toBe(TIP);
+    expect(await github.configAt?.("ghp_person", "acme/app", TIP)).toContain("blocking_by");
+    expect(calls.map(({ init }) => new Headers(init.headers).get("authorization"))).toEqual([
+      "Bearer ghp_person",
+      "Bearer ghp_person",
+      "Bearer ghp_person",
+    ]);
+    // No config: none. A PR or branch it can't read: an error, so the author isn't allowed.
+    expect(await github.configAt?.("ghp_person", "acme/app", "2".repeat(40))).toBeUndefined();
+    await expect(github.pullBase?.("ghp_person", "acme/app", 8)).rejects.toThrow();
+    await expect(github.branchTip?.("ghp_person", "acme/app", "gone")).rejects.toThrow();
+  });
+
+  it("throws GitHub's status when it refuses the config, before reading anything", async () => {
+    const TIP = "1".repeat(40);
+    const refusing = (status: number) =>
+      githubDashboard({
+        fetch: fakeFetch({
+          [`/repos/acme/app/contents/.lgtmoose.yaml?ref=${TIP}`]: { status, body: {} },
+        }).fetch,
+      });
+    for (const status of [401, 403, 500]) {
+      await expect(refusing(status).configAt?.("t", "acme/app", TIP)).rejects.toMatchObject({
+        status,
+      });
+    }
   });
 });

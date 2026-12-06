@@ -4,7 +4,7 @@ Runs the review pipeline (the one behind `lgtmoose review --dry-run`) on fixture
 
 ## Fixtures
 
-Each directory under `packages/evals/fixtures/` is one PR. The golden set (see [the fixtures list](https://github.com/lgtmoose/lgtmoose/blob/main/packages/evals/fixtures/README.md)) has 18 seeded bugs and 6 clean changes.
+Each directory under `packages/evals/fixtures/` is one PR. The golden set (see [the fixtures list](https://github.com/lgtmoose/lgtmoose/blob/main/packages/evals/fixtures/README.md)) has 19 seeded bugs and 10 clean changes. Five of them, tagged `test-hygiene`, check how findings about tests are rated: four clean changes whose tests a reviewer might rate too high, where a finding should be a nit at most, and one test that passes on broken code, a should-fix finding.
 
 - `base/`: the repository before the PR.
 - `head/` (optional): files the PR adds or changes, laid over `base/`.
@@ -43,32 +43,44 @@ pnpm --filter @lgtmoose/evals run eval --out /tmp/evals
 
 The run writes `report.md` and `report.json`, and exits 1 when recall is more than 5 points below `baseline.json`.
 
+### A spot check
+
+Run the evals when a change touches what the model sees or how it runs: prompts and rule packs (`packages/roles`), harnesses, the pipeline, learning, the recheck or the evals. A full run reviews every fixture and scenario, so for most changes run only the fixtures it's about, with `--only` (repeatable) and without the scenarios:
+
+```bash
+pnpm --filter @lgtmoose/evals run eval --no-learning --no-recheck --only clean-test-non-null --only test-assertion-never-runs --out /tmp/evals
+```
+
+A run with `--only` isn't compared with the baseline: read its report. Run the whole set now and then, such as before a release, and after a change that's meant to move the numbers.
+
+A `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` uses your Claude plan instead of API billing, within the plan's usage limits and terms.
+
 `--repeat <n>` runs each fixture n times. Recall stays the first run, so the baseline compares one run. A later run that fails is reported, each failure on its own line, and is not a miss. The report adds how often each expected finding was hit, and its cost and time are the sum of the runs.
 
-After a change that's meant to move the numbers, run it with `--update-baseline` and commit `baseline.json`. The committed baseline starts at 0, because no real run has been measured yet, so the gate passes until the first one is.
+After a change that's meant to move the numbers, run it with `--update-baseline` and commit `baseline.json`. The committed baseline is the first full run with a model, on 1 December 2026: recall 100% (19 of 19), no false positives, with sonnet on 29 fixtures. At 19 seeded bugs, one miss is about 5.3 points, more than the gate's 5, so a single miss fails a full run: rerun it, or use `--repeat`, before treating one as a real drop.
 
 ## Provider matrix
 
 To compare providers on the same fixtures, name them with `--providers`:
 
 ```bash
-pnpm evals --providers claude,chatgpt,cursor
+pnpm evals --providers claude,chatgpt,grok-build
 ```
 
 `pnpm evals` builds the package and runs it from the repository root. Each provider reviews every fixture in turn:
 
-| Provider    | Runs                         | Credential (from the environment)                                                                  |
-| ----------- | ---------------------------- | -------------------------------------------------------------------------------------------------- |
-| `claude`    | Claude Code (`claude -p`)    | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, Bedrock or Vertex                                  |
-| `agent-sdk` | the Claude Agent SDK         | `ANTHROPIC_API_KEY`, Bedrock or Vertex (not a claude.ai sign-in)                                   |
-| `chatgpt`   | the Codex CLI (`codex exec`) | `CODEX_AUTH_JSON` (a ChatGPT sign-in), `CODEX_ACCESS_TOKEN`, or `CODEX_API_KEY` / `OPENAI_API_KEY` |
-| `cursor`    | the Cursor CLI (`agent`)     | `CURSOR_API_KEY`                                                                                   |
+| Provider     | Runs                         | Credential (from the environment)                                                                  |
+| ------------ | ---------------------------- | -------------------------------------------------------------------------------------------------- |
+| `claude`     | Claude Code (`claude -p`)    | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, Bedrock or Vertex                                  |
+| `agent-sdk`  | the Claude Agent SDK         | `ANTHROPIC_API_KEY`, Bedrock or Vertex (not a claude.ai sign-in)                                   |
+| `chatgpt`    | the Codex CLI (`codex exec`) | `CODEX_AUTH_JSON` (a ChatGPT sign-in), `CODEX_ACCESS_TOKEN`, or `CODEX_API_KEY` / `OPENAI_API_KEY` |
+| `grok-build` | the Grok Build CLI (`agent`) | `CURSOR_API_KEY`                                                                                   |
 
 A provider without a credential is skipped, and the table says why. A rate or plan limit fails that batch: it's counted under "Limit hits", and the run goes on.
 
-- `--roles reviewer=claude` sets a provider per role, one configuration per flag (repeatable). Only the reviewer can be set today: the cross-file pass and the verifier have prompts but no step that runs them yet, so the flag refuses them rather than report numbers for a role that didn't run.
+- `--roles reviewer=claude,verifier=chatgpt` sets a provider per role, one configuration per flag (repeatable). The reviewer is required. Naming `verifier` checks each fixture's new findings before they're scored, so the table is the false-positive rate and recall with the verifier on. Leave it out for the same fixtures without it. The existing recall gate still applies to whichever you run. The cross-file pass has a prompt but no step yet, so the flag refuses it rather than report numbers for a role that didn't run.
 - `--model chatgpt=gpt-5-codex` sets one provider's model (repeatable). A bare `--model opus` is Claude Code's, as before. Without one, Claude Code runs `sonnet` and the others their own default.
-- `--claude`, `--codex` and `--cursor` point at the binaries when they aren't on `PATH`.
+- `--claude`, `--codex` and `--grok-build` point at the binaries when they aren't on `PATH`.
 
 A matrix run isn't gated on the baseline. It writes to `--out` (default `./eval-report`, which git ignores):
 
@@ -168,6 +180,19 @@ With a model, the evals run the scenarios after the learning ones, on the same f
 
 A scenario's JSON holds `description`, `expect`, `base`, `raised` and `later` (files laid over the commit before), and the `finding` as it was raised: `rule_category`, `severity` (blocking or should-fix), `path`, `line`, optional `start_line`, `title` and `body`.
 
+## Verification plans
+
+Each file in `packages/evals/verify-plan/` is one pull request of two commits, `base` and `head` (files laid over the base), with its `title` and `body`. `changed` lists case-insensitive patterns for the behaviour the head changes, and `unrelated` patterns for behaviour it leaves alone.
+
+Each scenario runs the control task's own code: `verifyPlanPrompt` builds the planner's prompt from a real clone, as the prepare step does, and the planner runs on the harness.
+
+- **Off-topic step:** a step that matches none of `changed`, or matches one of `unrelated`. Every step must refer to behaviour the PR changed. Any one fails the run, and such a run never becomes the baseline.
+- **Named tests:** the planner drops a test whose file isn't in the checkout, so the scenario shows as manual, as it does in a review. The report counts the scenarios covered by a test.
+
+Without a model, the normal test job runs the scenarios with a stub planner that plans from the changed files in its prompt, so CI checks that the prompt lists the change and the conventions, that off-topic steps are counted, and that a made-up test is dropped.
+
+With a model, the evals run the scenarios after the recheck ones, on the same fast model (`--learning-model`). `--no-verify-plan` leaves them out.
+
 ## CI
 
-In CI, `.github/workflows/evals.yml` runs this on PRs that touch prompts, rule packs, harnesses, the pipeline, the learnings package, outcome learning, the recheck or the evals. It needs an `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` repository secret, and skips without one. The learning-speed and recheck scenarios also run without a model, in the normal test job, on every PR.
+The evals never run on their own in CI, because every run pays for model calls. `.github/workflows/evals.yml` runs them only when someone starts it from the Actions tab (Evals > Run workflow), on the branch to test, with the `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` repository secret; it skips without one. Its `only` input runs just the fixtures and scenarios named, `learning`, `recheck` and `verify_plan` turn those scenarios off, and `pr` posts the report on that PR. The learning-speed, recheck and verification plan scenarios also run without a model, in the normal test job, on every PR.

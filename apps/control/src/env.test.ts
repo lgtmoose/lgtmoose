@@ -1,3 +1,4 @@
+import { chainConfigEnv, parseDeployConfig } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_BATCH_TIMEOUT_MS,
@@ -64,6 +65,18 @@ describe("readReviewSettings", () => {
       maxReplyJudgements: 10,
       maxExplanations: 5,
     });
+  });
+
+  it("reads the personal providers only when the stack set them (NIC-1230)", () => {
+    const config = parseDeployConfig({
+      region: "eu-west-2",
+      allowedOrgs: ["acme"],
+      providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+      personalCredentials: { claude: true },
+    });
+    const chain = readReviewSettings({ LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(config) }).chain;
+    expect(chain?.personalCredentials.claude).toBe(true);
+    expect(readReviewSettings({ LGTMOOSE_PERSONAL_PROVIDERS: "" }).chain).toBeUndefined();
   });
 
   it("reads the most explains answered by a model per run", () => {

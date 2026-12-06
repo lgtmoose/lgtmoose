@@ -1,6 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { FEEDBACK_REPORT_KEY, SECRET_NAMES, fetchStatus, planModelChecks } from "@lgtmoose/config";
+import { join } from "node:path";
+import {
+  FEEDBACK_REPORT_KEY,
+  HARNESS_SETUP_TIMEOUT_MS,
+  SECRET_NAMES,
+  fetchStatus,
+  planModelChecks,
+} from "@lgtmoose/config";
 import {
   ensureDashboardRole,
   ensureGatewayRole,
@@ -13,26 +20,32 @@ import {
   STALE_RESERVATION_MS,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER, runMigrations } from "@lgtmoose/db/migrate";
+import { reconcileCredentials } from "../access-gate.js";
+import { composeAuthorCredentials } from "../author-credentials.js";
 import { drizzleLearningStore, retireUnusedLearnings } from "@lgtmoose/learnings";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
 import { controlDepsFor } from "../aws.js";
+import { bootstrapRefusalFor } from "../bootstrap-start.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleConversationStore, githubConversation } from "../conversation-aws.js";
 import { conversationBatch } from "../conversation-lambda.js";
-import { checkCredentials } from "../credentials.js";
+import { checkCredentials, personalProvidersOf, sealWithFreshKey } from "../credentials.js";
 import { reportModel, reportProblem } from "../credentials-aws.js";
 import { healthCheck } from "../model-health.js";
 import { drizzleChecksWaits, drizzleDispatchStore } from "../dispatch-aws.js";
 import { collectFeedback } from "../feedback.js";
 import { drizzleFeedbackStore, githubFeedback } from "../feedback-aws.js";
+import { learnFromAnswers } from "../finding-answers.js";
+import { drizzleAnswerLearningStore } from "../outcome-learning-aws.js";
 import { embedderFor } from "../learnings.js";
 import { log } from "../log.js";
 import { metricsLine, reconcile } from "../reconcile.js";
 import { drizzleReconcileStore, githubReconcile } from "../reconcile-aws.js";
 import { settleStaleSpend } from "../spend.js";
+import { firstSharedFor } from "../env.js";
 import { drizzleReplyStore } from "../replies-aws.js";
 import { ticketSourceFor } from "../tickets.js";
 import { Docker, socketTransport } from "./docker.js";
@@ -57,6 +70,13 @@ const TICK_MS = 1_000;
 const HEARTBEAT_MS = 10_000;
 /** How often a runner looks for runners that stopped, to fail their runs. */
 const RECOVER_MS = 60_000;
+/** The model's limit on one batch (`BATCH_TIMEOUT` on AWS). */
+const BATCH_TIMEOUT_MS = 20 * 60_000;
+/**
+ * The longest a sandbox container runs before it's killed: the model's limit, the harness's own
+ * setup limit, which comes before the model's starts, and 10 minutes for the rest, as on AWS.
+ */
+const SANDBOX_TIMEOUT_MS = BATCH_TIMEOUT_MS + HARNESS_SETUP_TIMEOUT_MS + 10 * 60_000;
 
 const appSecretSchema = z.object({
   appId: z.coerce.number().int().positive(),
@@ -133,21 +153,29 @@ async function main(): Promise<void> {
     secret,
   });
   const tickets = ticketSourceFor(settings.tickets, secret);
-  const control = controlDepsFor({
-    app,
-    db,
-    store,
-    // Prepare and post report back to Step Functions only on AWS.
-    tokens: { succeed: async () => undefined, fail: async () => undefined },
-    shadow: config.shadow,
-    embedder,
-    ...(tickets === undefined ? {} : { tickets }),
-    maxPendingLearnings: config.learnings.maxPendingPerAuthor,
-    bootstrapMaxCostUsd: config.learnings.bootstrapMaxCostUsd,
-    repeatThreshold: config.learnings.repeatThreshold,
-    budgets: config.budgets,
-    commandAliases: config.commandAliases,
-  });
+  // People's own tokens (NIC-1230) in a subdirectory of their own, which the dashboard shares for
+  // its token form (NIC-1231): `<secrets dir>/person` unless set.
+  const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
+  const control = {
+    ...controlDepsFor({
+      app,
+      db,
+      store,
+      // Prepare and post report back to Step Functions only on AWS.
+      tokens: { succeed: async () => undefined, fail: async () => undefined },
+      shadow: config.shadow,
+      embedder,
+      ...(tickets === undefined ? {} : { tickets }),
+      maxPendingLearnings: config.learnings.maxPendingPerAuthor,
+      bootstrapMaxCostUsd: config.learnings.bootstrapMaxCostUsd,
+      repeatThreshold: config.learnings.repeatThreshold,
+      budgets: config.budgets,
+      commandAliases: config.commandAliases,
+      firstShared: firstSharedFor(config),
+    }),
+    // The access gate: whether a person's secret file is there, never its value.
+    authorCredentials: composeAuthorCredentials(personDir),
+  };
 
   const docker = new Docker(
     socketTransport(process.env.DOCKER_SOCKET?.trim() || "/var/run/docker.sock"),
@@ -164,26 +192,50 @@ async function main(): Promise<void> {
   // Sandboxes runners that have stopped left behind; never a live runner's.
   await removeStrandedSandboxes(docker, owner, await runners.live(staleMs));
 
-  const secrets = fileCredentialSecrets(secretsDir);
+  const secrets = fileCredentialSecrets(secretsDir, { personDir });
+  const personal = personalProvidersOf(config);
   const runBatch = dockerBatchRunner({
     docker,
     store,
     secrets,
     providers: settings.providers,
+    verifierProviders: settings.verifierProviders,
     image: required("LGTMOOSE_SANDBOX_IMAGE"),
     network,
     runnerId: owner,
     proxyUrl: process.env.LGTMOOSE_PROXY_URL?.trim() || "http://egress-proxy:3128",
-    timeoutMs: 30 * 60_000,
+    timeoutMs: SANDBOX_TIMEOUT_MS,
     memoryBytes: whole("LGTMOOSE_SANDBOX_MEMORY_MB", 4096, 512, 65_536) * 1024 * 1024,
     cpus: whole("LGTMOOSE_SANDBOX_CPUS", 2, 0.5, 64),
     leaseWaitMs: 3 * 60 * 60_000,
+    // PR authors' own tokens (NIC-1230), from the secrets directory, as on AWS.
+    ...(personal === undefined
+      ? {}
+      : {
+          personal: {
+            providers: settings.personalProviders,
+            verifierProviders: settings.personalVerifierProviders,
+            leaseWaitMs: 5 * 60_000,
+          },
+        }),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     log,
     broker: {
+      ...(personal === undefined
+        ? {}
+        : {
+            personal: {
+              providers: personal,
+              problem: (userId: number, providerId: string, reason: string) =>
+                log("personal credential problem", { audit: true, userId, providerId, reason }),
+              // No KMS here: a fresh AES key per lease, which the runner gives the container.
+              seal: sealWithFreshKey,
+            },
+          }),
       store,
       executionRunning: async (arn) => (await executions.status(arn)) === "RUNNING",
-      leaseTtlMs: 40 * 60_000,
+      // Longer than a sandbox may run, as `LEASE_TTL` on AWS.
+      leaseTtlMs: SANDBOX_TIMEOUT_MS + 10 * 60_000,
       now: Date.now,
       newToken: () => randomBytes(16).toString("hex"),
       random: Math.random,
@@ -205,9 +257,10 @@ async function main(): Promise<void> {
       runBatch,
       settings: {
         model: settings.reviewerModel,
-        batchTimeoutMs: 20 * 60_000,
+        batchTimeoutMs: BATCH_TIMEOUT_MS,
         maxReplyJudgements: config.maxReplyJudgements,
         maxExplanations: config.maxExplanations,
+        chain: config,
       },
       maxConcurrency: config.maxConcurrency,
       runnerAlive: async (id) => (await runners.live(staleMs)).has(id),
@@ -259,12 +312,15 @@ async function main(): Promise<void> {
     maxExplanations: config.maxExplanations,
     commandAliases: config.commandAliases,
     commandHint: config.commandHint,
+    // `verify-plan` posts a head's stored plan (NIC-1284).
+    storedPlan: (key: string) => store.getText(key),
     queue: sender,
     shadow: config.shadow,
     log,
   };
 
   // The scheduled Lambdas.
+  const credentialsAgain = reconcileCredentials(config, composeAuthorCredentials(personDir));
   const reconcileDeps = {
     github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
     store: drizzleReconcileStore(db),
@@ -278,6 +334,8 @@ async function main(): Promise<void> {
     shadow: config.shadow,
     lookbackMs: config.reconcileLookbackHours * 3_600_000,
     log,
+    // The access gate: PRs turned away for credentials, queued again once they're stored.
+    ...(credentialsAgain === undefined ? {} : { credentials: credentialsAgain }),
     // Bootstraps from review history (NIC-1080), asked for on the dashboard, run as executions
     // of the runner's workflow like reviews.
     bootstraps: {
@@ -287,6 +345,8 @@ async function main(): Promise<void> {
         return executions.arnOf(name);
       },
       maxCostUsd: config.learnings.bootstrapMaxCostUsd,
+      // Only personal providers: nothing to run a bootstrap's batches on.
+      ...bootstrapRefusalFor(config),
     },
   };
   const reconcileOnce = async () => {
@@ -309,9 +369,25 @@ async function main(): Promise<void> {
     counts.feedbackCommentsRead = feedback.feedbackCommentsRead;
     counts.categoriesFlagged = feedback.categoriesFlagged;
     counts.errors += feedback.errors;
+    // Findings declined from the CLI or the dashboard (NIC-1140): outcome learning.
+    const outcomes = control.outcomes;
+    if (outcomes !== undefined) {
+      await learnFromAnswers({
+        store: drizzleAnswerLearningStore(db),
+        rejected: (installationId, repo, rejected) =>
+          outcomes.rejectedResults?.(installationId, repo, rejected) ??
+          outcomes.rejected(installationId, repo, rejected),
+        log,
+      }).catch((error: unknown) => {
+        counts.errors += 1;
+        log("reconcile: answers not learned from", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
     // Spend caps (NIC-1079): settle runs post never reached, from their batches' outputs.
     await settleStaleSpend(
-      { store: postgresSpend(db), budgets: config.budgets },
+      { store: postgresSpend(db), budgets: config.budgets, firstShared: firstSharedFor(config) },
       store,
       new Date(),
       log,

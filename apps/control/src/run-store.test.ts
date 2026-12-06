@@ -1,7 +1,16 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import type { Finding } from "@lgtmoose/core";
-import { findingEvents, findings, pullRequests, reviewRuns } from "@lgtmoose/db";
+import {
+  dispatchedExecutions,
+  findingEvents,
+  findings,
+  pullRequestDispatches,
+  pullRequests,
+  reviewRuns,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
@@ -49,6 +58,29 @@ async function runRow(runId: string) {
 }
 
 describe("drizzleRunStore", () => {
+  it("reads a run for replies' duty carried onto an execution (NIC-1209)", async () => {
+    expect(await store.carriesConversation?.("arn:carried")).toBe(false);
+    const row = {
+      executionArn: "arn:carried",
+      repo: "acme/shop",
+      number: 41,
+      headSha: "a".repeat(40),
+      eventAt: new Date(),
+    };
+    await db.insert(dispatchedExecutions).values(row);
+    expect(await store.carriesConversation?.("arn:carried")).toBe(false);
+    await db
+      .update(dispatchedExecutions)
+      .set({ mergedRequest: { command: { kind: "review", actor: "lead" }, labels: [] } })
+      .where(eq(dispatchedExecutions.executionArn, "arn:carried"));
+    expect(await store.carriesConversation?.("arn:carried")).toBe(false);
+    await db
+      .update(dispatchedExecutions)
+      .set({ mergedRequest: { labels: [], conversation: true } })
+      .where(eq(dispatchedExecutions.executionArn, "arn:carried"));
+    expect(await store.carriesConversation?.("arn:carried")).toBe(true);
+  });
+
   it("counts succeeded automatic reviews since the count was reset", async () => {
     const automatic = await start("arn:exec:auto-1", 90);
     const requested = await start("arn:exec:auto-full", 90, "c".repeat(40));
@@ -72,6 +104,18 @@ describe("drizzleRunStore", () => {
     expect(await store.automaticReviews("Acme/Shop", 90)).toBe(1);
     await store.resetAutomaticReviews("Acme/Shop", 90);
     expect(await store.automaticReviews("acme/shop", 90)).toBe(0);
+    // The pause, read as it is now (any case of the repo name).
+    expect(await store.paused("Acme/Shop", 90)).toBe(false);
+    await db
+      .update(pullRequestDispatches)
+      .set({ pausedAt: new Date(), pausedBy: "lead" })
+      .where(eq(pullRequestDispatches.number, 90));
+    expect(await store.paused("Acme/Shop", 90)).toBe(true);
+    expect(await store.paused("acme/shop", 91)).toBe(false);
+    await db
+      .update(pullRequestDispatches)
+      .set({ pausedAt: null, pausedBy: null })
+      .where(eq(pullRequestDispatches.number, 90));
     const later = await start("arn:exec:auto-2", 90, "d".repeat(40));
     await db
       .update(reviewRuns)
@@ -113,6 +157,10 @@ describe("drizzleRunStore", () => {
 
   it("records the result on the run and the PR, and the next run edits the same comment", async () => {
     const run = await start("arn:exec:2", 2);
+    expect((await runRow(run.runId))?.repliesTakenAt).toBeNull();
+    // Recorded as prepare takes the PR's replies (NIC-1288).
+    await store.takingReplies(run.runId);
+    expect((await runRow(run.runId))?.repliesTakenAt).toBeInstanceOf(Date);
     await store.setPlan(run.runId, { filesTotal: 3, kind: "first", fromSha: undefined });
     await store.succeedRun(run.runId, {
       filesDone: 3,
@@ -255,6 +303,33 @@ describe("drizzleRunStore", () => {
   const prRow = async (id: string) =>
     (await db.select().from(pullRequests).where(eq(pullRequests.id, id)))[0];
 
+  // NIC-1206: a claims-only recheck decides with the head's review's completeness.
+  it("finds the head's latest posted review of the code, with its completeness", async () => {
+    const head = "e".repeat(40);
+    const first = await start("arn:exec:1206a", 1206, head);
+    expect(await store.headReview?.(first.pullRequestId, head)).toBeUndefined();
+    await store.setPlan(first.runId, { filesTotal: 2, kind: "first", fromSha: undefined });
+    await store.succeedRun(first.runId, { ...posted(head, 12), complete: false });
+    expect(await store.headReview?.(first.pullRequestId, head)).toEqual({
+      runId: first.runId,
+      complete: false,
+    });
+    // A later run that reviewed no code (a claims-only recheck) doesn't count.
+    const recheck = await start("arn:exec:1206b", 1206, head);
+    await store.setPlan(recheck.runId, {
+      filesTotal: 0,
+      kind: "incremental",
+      fromSha: head,
+      reviewsCode: false,
+    });
+    await store.succeedRun(recheck.runId, { ...posted(head, 12), complete: true });
+    expect(await store.headReview?.(first.pullRequestId, head)).toEqual({
+      runId: first.runId,
+      complete: false,
+    });
+    expect(await store.headReview?.(first.pullRequestId, "f".repeat(40))).toBeUndefined();
+  });
+
   it("records a run that posted even if it was superseded while posting", async () => {
     const run = await start("arn:exec:9", 9);
     await store.supersedeRun(run.runId);
@@ -285,6 +360,101 @@ describe("drizzleRunStore", () => {
     const newest = await start("arn:exec:12", 10);
     await store.succeedRun(newest.runId, posted("c".repeat(40), 7));
     expect(await prRow(newer.pullRequestId)).toMatchObject({ lastReviewedSha: "c".repeat(40) });
+  });
+
+  it("records what a run decided, quiet or not, and nothing for a covered run (NIC-1145)", async () => {
+    const posted = await start("arn:exec:decided-1", 41);
+    await store.succeedRun(posted.runId, {
+      filesDone: 1,
+      costUsd: undefined,
+      headSha: "a".repeat(40),
+      statusLabel: "lgtmoose: changes requested",
+      summaryCommentId: undefined,
+      review: { event: "COMMENT", id: 9 },
+      decision: {
+        outcome: "comment",
+        counts: { blocking: 0, should_fix: 2, nit: 1 },
+        holds: ["incomplete"],
+      },
+    });
+    expect(await runRow(posted.runId)).toMatchObject({
+      decision: "comment",
+      decisionBlocking: 0,
+      decisionShouldFix: 2,
+      decisionNits: 1,
+      decisionHolds: ["incomplete"],
+      reviewEvent: "COMMENT",
+    });
+    // A quiet run posts no review but still decided: the decision, without a review event.
+    const quiet = await start("arn:exec:decided-2", 42);
+    await store.succeedRun(quiet.runId, {
+      filesDone: 0,
+      costUsd: undefined,
+      headSha: "a".repeat(40),
+      statusLabel: "lgtmoose: approved",
+      summaryCommentId: undefined,
+      decision: { outcome: "approve", counts: { blocking: 0, should_fix: 0, nit: 3 }, holds: [] },
+    });
+    expect(await runRow(quiet.runId)).toMatchObject({
+      decision: "approve",
+      decisionNits: 3,
+      decisionHolds: [],
+      reviewEvent: null,
+      statusLabel: "lgtmoose: approved",
+    });
+    const covered = await start("arn:exec:decided-3", 43);
+    await store.coverRun(covered.runId, { filesDone: 0, costUsd: undefined });
+    expect(await runRow(covered.runId)).toMatchObject({ decision: null, decisionBlocking: null });
+  });
+
+  it("backfills an older run's decision from the review it recorded (NIC-1145)", async () => {
+    const reviewed = await start("arn:exec:backfill-1", 44);
+    const quiet = await start("arn:exec:backfill-2", 45);
+    const failed = await start("arn:exec:backfill-3", 46);
+    // COMMENT, by its label: a comment, an approval with approving off, a skipped decision, and
+    // a repository's own label (which can't be told apart).
+    const commented = await start("arn:exec:backfill-4", 47);
+    const approvedOff = await start("arn:exec:backfill-5", 48);
+    const skipped = await start("arn:exec:backfill-6", 49);
+    const custom = await start("arn:exec:backfill-7", 50);
+    for (const [run, statusLabel] of [
+      [commented, "Requires Changes"],
+      [approvedOff, "Approved"],
+      [skipped, null],
+      [custom, "lgtm: needs work"],
+    ] as const) {
+      await db
+        .update(reviewRuns)
+        .set({ status: "succeeded", reviewEvent: "COMMENT", statusLabel })
+        .where(eq(reviewRuns.id, run.runId));
+    }
+    await db
+      .update(reviewRuns)
+      .set({ status: "succeeded", reviewEvent: "REQUEST_CHANGES" })
+      .where(eq(reviewRuns.id, reviewed.runId));
+    await db.update(reviewRuns).set({ status: "succeeded" }).where(eq(reviewRuns.id, quiet.runId));
+    await db
+      .update(reviewRuns)
+      .set({ status: "failed", reviewEvent: "APPROVE" })
+      .where(eq(reviewRuns.id, failed.runId));
+    // The migration's own backfill statement, run again on these rows.
+    const migration = await readFile(join(MIGRATIONS_FOLDER, "0027_run-decisions.sql"), "utf8");
+    const backfill = migration
+      .split("--> statement-breakpoint")
+      .map((part) => part.replace(/^--.*$/gm, "").trim())
+      .find((part) => part.startsWith("UPDATE"));
+    expect(backfill).toBeDefined();
+    await db.execute(sql.raw(backfill ?? ""));
+    expect(await runRow(reviewed.runId)).toMatchObject({
+      decision: "request_changes",
+      decisionBlocking: null,
+    });
+    expect(await runRow(quiet.runId)).toMatchObject({ decision: null });
+    expect(await runRow(failed.runId)).toMatchObject({ decision: null });
+    expect(await runRow(commented.runId)).toMatchObject({ decision: "comment" });
+    expect(await runRow(approvedOff.runId)).toMatchObject({ decision: "approve" });
+    expect(await runRow(skipped.runId)).toMatchObject({ decision: null });
+    expect(await runRow(custom.runId)).toMatchObject({ decision: null });
   });
 
   it("marks a covered run covered, without touching its PR", async () => {
@@ -450,6 +620,25 @@ describe("drizzleRunStore", () => {
     expect(await runRow(failed.runId)).toMatchObject({ status: "failed" });
   });
 
+  it("turns away only a queued or running run, with its reason (NIC-1221)", async () => {
+    const run = await start("arn:exec:turned-1", 214);
+    await store.turnAwayRun(run.runId, "checks");
+    expect(await runRow(run.runId)).toMatchObject({ status: "turned_away", turnedAway: "checks" });
+    // Finished: kept as it is, as by `supersedeRun` and `failRun`.
+    await store.turnAwayRun(run.runId, "trigger");
+    await store.supersedeRun(run.runId);
+    await store.failRun("arn:exec:turned-1", "States.Timeout");
+    expect(await runRow(run.runId)).toMatchObject({
+      status: "turned_away",
+      turnedAway: "checks",
+      error: null,
+    });
+    const failed = await start("arn:exec:turned-2", 215);
+    await store.failRun("arn:exec:turned-2", "States.TaskFailed");
+    await store.turnAwayRun(failed.runId, "spend_cap");
+    expect(await runRow(failed.runId)).toMatchObject({ status: "failed", turnedAway: null });
+  });
+
   it("fails only an unfinished run of the execution", async () => {
     const run = await start("arn:exec:4", 4);
     await store.failRun("arn:exec:4", "States.TaskFailed");
@@ -537,6 +726,154 @@ describe("drizzleFindingStore", () => {
     ]);
   });
 
+  // NIC-1202: why each open finding can't close yet, as the run that last considered it saw it.
+  it("records why open findings can't close yet, by fingerprint, and reads it back", async () => {
+    const run = await start("arn:exec:findings:blocker", 1202);
+    await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+      { finding: finding("Waits"), fingerprint: "fpb:a" },
+      { finding: finding("Closed"), fingerprint: "fpb:b" },
+    ]);
+    const [, closed] = await findingStore.trackedFindings(run.pullRequestId);
+    await db
+      .update(findings)
+      .set({ status: "declined" })
+      .where(eq(findings.id, closed?.id ?? ""));
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      [
+        { fingerprint: "fpb:a", blocker: { reason: "fix_not_named", detail: "claim" } },
+        // Closed meanwhile: left as it is.
+        { fingerprint: "fpb:b", blocker: { reason: "recheck_limit" } },
+      ],
+      sha("2"),
+      new Date().toISOString(),
+    );
+    expect(await findingStore.trackedFindings(run.pullRequestId)).toMatchObject([
+      { fingerprint: "fpb:a", blocker: { reason: "fix_not_named", detail: "claim" } },
+    ]);
+    const rows = await db
+      .select({
+        fingerprint: findings.fingerprint,
+        blocker: findings.blocker,
+        sha: findings.blockerSha,
+        at: findings.blockerAt,
+      })
+      .from(findings)
+      .where(eq(findings.pullRequestId, run.pullRequestId))
+      .orderBy(findings.fingerprint);
+    expect(rows.map(({ at, ...row }) => ({ ...row, at: at instanceof Date }))).toEqual([
+      { fingerprint: "fpb:a", blocker: "fix_not_named", sha: sha("2"), at: true },
+      { fingerprint: "fpb:b", blocker: null, sha: null, at: false },
+    ]);
+    // A later run's reason replaces it, detail and all.
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      [{ fingerprint: "fpb:a", blocker: { reason: "still_present" } }],
+      sha("3"),
+      new Date().toISOString(),
+    );
+    const [again] = await findingStore.trackedFindings(run.pullRequestId);
+    expect(again?.blocker).toEqual({ reason: "still_present" });
+    expect(again).toMatchObject({ blockerSha: sha("3"), blockerAt: expect.any(String) });
+    // A person's decline said once is saved with no run's head, so later runs carry it.
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      [
+        {
+          fingerprint: "fpb:a",
+          blocker: { reason: "needs_other_decline", detail: "blocking" },
+          headless: true,
+        },
+      ],
+      sha("4"),
+      new Date().toISOString(),
+    );
+    const [held] = await findingStore.trackedFindings(run.pullRequestId);
+    expect(held?.blocker).toEqual({ reason: "needs_other_decline", detail: "blocking" });
+    expect(held?.blockerSha).toBeUndefined();
+  });
+
+  it("stamps a run's reasons with when it read the findings, and leaves newer answers", async () => {
+    const run = await start("arn:exec:findings:blocker-at", 1203);
+    await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+      { finding: finding("Plain"), fingerprint: "fpt:plain" },
+      { finding: finding("Claimed"), fingerprint: "fpt:claimed" },
+      { finding: finding("Held"), fingerprint: "fpt:held" },
+    ]);
+    // The run read them at `readAt`, by the database's clock.
+    const readAt = await findingStore.clock?.();
+    if (readAt === undefined) throw new Error("no clock");
+    const after = new Date(new Date(readAt).getTime() + 60_000);
+    // Meanwhile someone marked one fixed, and `ignore` recorded another's reason.
+    await db
+      .update(findings)
+      .set({ fixClaimedAt: after })
+      .where(eq(findings.fingerprint, "fpt:claimed"));
+    await db
+      .update(findings)
+      .set({ blocker: "needs_other_decline", blockerDetail: "blocking", blockerAt: after })
+      .where(eq(findings.fingerprint, "fpt:held"));
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      ["fpt:plain", "fpt:claimed", "fpt:held"].map((fingerprint) => ({
+        fingerprint,
+        blocker: { reason: "no_related_change" as const },
+      })),
+      sha("2"),
+      readAt,
+    );
+    const rows = await db
+      .select({
+        fingerprint: findings.fingerprint,
+        blocker: findings.blocker,
+        at: findings.blockerAt,
+      })
+      .from(findings)
+      .where(eq(findings.pullRequestId, run.pullRequestId))
+      .orderBy(findings.fingerprint);
+    expect(rows).toEqual([
+      { fingerprint: "fpt:claimed", blocker: null, at: null },
+      { fingerprint: "fpt:held", blocker: "needs_other_decline", at: after },
+      { fingerprint: "fpt:plain", blocker: "no_related_change", at: new Date(readAt) },
+    ]);
+  });
+
+  // Round 2: the database's clock has microseconds; a claim is kept to the millisecond. One in
+  // the same millisecond as the read may have come after it, so it counts as newer.
+  it("compares a claim with the read time at the database's precision", async () => {
+    const run = await start("arn:exec:findings:blocker-precision", 1204);
+    await findingStore.saveFindings(run.pullRequestId, run.runId, sha("1"), [
+      { finding: finding("Same ms"), fingerprint: "fpp:same" },
+      { finding: finding("Before"), fingerprint: "fpp:before" },
+    ]);
+    const readAt = await findingStore.clock?.();
+    if (readAt === undefined) throw new Error("no clock");
+    // Kept to the microsecond, not cut to a JavaScript Date's millisecond.
+    expect(readAt).toMatch(/\.\d{6}Z$/);
+    await db.execute(
+      sql`update findings set fix_claimed_at = date_trunc('milliseconds', ${readAt}::timestamptz) where fingerprint = 'fpp:same'`,
+    );
+    await db.execute(
+      sql`update findings set fix_claimed_at = date_trunc('milliseconds', ${readAt}::timestamptz) - interval '1 millisecond' where fingerprint = 'fpp:before'`,
+    );
+    await findingStore.setBlockers?.(
+      run.pullRequestId,
+      ["fpp:same", "fpp:before"].map((fingerprint) => ({
+        fingerprint,
+        blocker: { reason: "no_related_change" as const },
+      })),
+      sha("2"),
+      readAt,
+    );
+    const rows = await db.execute(
+      sql`select fingerprint, blocker, blocker_at = ${readAt}::timestamptz as exact from findings where pull_request_id = ${run.pullRequestId} order by fingerprint`,
+    );
+    expect(rows.rows).toEqual([
+      { fingerprint: "fpp:before", blocker: "no_related_change", exact: true },
+      { fingerprint: "fpp:same", blocker: null, exact: null },
+    ]);
+  });
+
   it("keeps the comment ID and never lowers severity when a finding is saved again", async () => {
     const run = await start("arn:exec:findings:3", 42);
     const save = (severity: Finding["severity"], githubCommentId?: number) =>
@@ -569,6 +906,185 @@ describe("drizzleFindingStore", () => {
     await findingStore.markOutdated([record?.id ?? ""], sha("3"));
     await save("blocking", 503);
     expect(await stored()).toEqual([["blocking", 503]]);
+  });
+
+  describe("findings raised in shadow mode (NIC-1141)", () => {
+    const number = 47;
+    const run = async (arn: string, shadow: boolean) => {
+      const started = await store.startRun({
+        installationId: 5,
+        repo: "acme/shop",
+        number,
+        author: "dev",
+        headSha: sha("1"),
+        baseSha: sha("b"),
+        executionArn: arn,
+      });
+      await store.recordShadow?.(started.runId, shadow);
+      return started;
+    };
+    const save = (runId: string, pr: string, title: string, githubCommentId?: number) =>
+      findingStore.saveFindings(pr, runId, sha("1"), [
+        {
+          finding: finding(title),
+          fingerprint: `fp:${title}`,
+          ...(githubCommentId === undefined ? {} : { githubCommentId }),
+        },
+      ]);
+    const row = async (title: string) =>
+      (
+        await db
+          .select()
+          .from(findings)
+          .where(eq(findings.fingerprint, `fp:${title}`))
+      )[0];
+    const answer = (findingId: string, at: Date) =>
+      db.insert(findingEvents).values({
+        findingId,
+        type: "replied",
+        actor: "human",
+        actorLogin: "dev",
+        sha: sha("2"),
+        createdAt: at,
+      });
+
+    it("records a run's mode, the latest attempt's", async () => {
+      // Shadow until its post says otherwise: older code finishing a run never records it.
+      const unrecorded = await store.startRun({
+        installationId: 5,
+        repo: "acme/shop",
+        number: 48,
+        author: "dev",
+        headSha: sha("1"),
+        baseSha: sha("b"),
+        executionArn: "arn:exec:shadow:default",
+      });
+      expect((await runRow(unrecorded.runId))?.shadow).toBe(true);
+      const started = await run("arn:exec:shadow:mode", true);
+      // A later attempt, before the review is out, records its own (a deploy changed it).
+      await store.recordShadow?.(started.runId, false);
+      expect((await runRow(started.runId))?.shadow).toBe(false);
+    });
+
+    it("retires unposted, unanswered ones, and leaves the rest", async () => {
+      const shadowRun = await run("arn:exec:shadow:1", true);
+      const pr = shadowRun.pullRequestId;
+      await save(shadowRun.runId, pr, "Shadow");
+      await save(shadowRun.runId, pr, "Shadow outdated");
+      await save(shadowRun.runId, pr, "Shadow answered");
+      // Answered, then raised again in shadow mode: the answer was about the earlier finding.
+      await save(shadowRun.runId, pr, "Answered before");
+      // Live: outside the diff (no comment), or with one deleted on GitHub since (ID kept).
+      const liveRun = await run("arn:exec:shadow:live", false);
+      await save(liveRun.runId, pr, "Live outside diff");
+      await save(liveRun.runId, pr, "Live", 901);
+
+      const id = async (title: string) => (await row(title))?.id ?? "";
+      await findingStore.markOutdated([await id("Shadow outdated")], sha("2"));
+      await answer(await id("Shadow answered"), new Date(Date.now() + 60_000));
+      await answer(await id("Answered before"), new Date(Date.now() - 60_000));
+
+      const unposted = async () =>
+        (await findingStore.trackedFindings(pr))
+          .filter((record) => record.unpostedShadow === true)
+          .map((record) => record.title)
+          .toSorted();
+      expect(await unposted()).toEqual(["Answered before", "Shadow", "Shadow outdated"]);
+
+      expect(await findingStore.retireShadowFindings?.(pr, sha("3"))).toBe(3);
+      // A retry retires none.
+      expect(await findingStore.retireShadowFindings?.(pr, sha("3"))).toBe(0);
+      // The note's count comes from what's stored: the same however often it's asked.
+      expect(await findingStore.retiredShadowFindings?.(pr)).toHaveLength(3);
+      expect(await findingStore.retiredShadowFindings?.(pr)).toHaveLength(3);
+
+      for (const title of ["Shadow", "Shadow outdated", "Answered before"]) {
+        expect((await row(title))?.status).toBe("shadow");
+      }
+      for (const title of ["Shadow answered", "Live outside diff", "Live"]) {
+        expect((await row(title))?.status).toBe("open");
+      }
+      const events = await db
+        .select({ type: findingEvents.type })
+        .from(findingEvents)
+        .where(eq(findingEvents.findingId, await id("Shadow")));
+      expect(events.map((event) => event.type).toSorted()).toEqual(["raised", "shadow_retired"]);
+      // The answered one is still tracked, and a recheck may close it.
+      expect(await unposted()).toEqual([]);
+      expect((await findingStore.trackedFindings(pr)).map((record) => record.title)).toContain(
+        "Shadow answered",
+      );
+      // Retired isn't closed by a person: a review raising one again isn't dropped.
+      expect(await findingStore.closedFindings(pr)).toEqual([]);
+
+      // Raised again by a live run: open, with its comment, and no longer counted in the note.
+      await save(liveRun.runId, pr, "Shadow", 902);
+      expect(await row("Shadow")).toMatchObject({ status: "open", githubCommentId: 902 });
+      expect(await unposted()).toEqual([]);
+      expect(await findingStore.retiredShadowFindings?.(pr)).toHaveLength(2);
+      // A retired one was never shown: raised again less severely, it takes the new severity.
+      await findingStore.saveFindings(pr, liveRun.runId, sha("3"), [
+        {
+          finding: { ...finding("Shadow outdated"), severity: "nit" },
+          fingerprint: "fp:Shadow outdated",
+          githubCommentId: 903,
+        },
+      ]);
+      expect(await row("Shadow outdated")).toMatchObject({ status: "open", severity: "nit" });
+      expect(await findingStore.retiredShadowFindings?.(pr)).toHaveLength(1);
+
+      // A full review that didn't review everything (a failed or capped batch, files left
+      // unreviewed) doesn't count as one.
+      const partial = await run("arn:exec:shadow:partial", false);
+      await db
+        .update(reviewRuns)
+        .set({
+          kind: "full",
+          status: "succeeded",
+          complete: false,
+          finishedAt: new Date(Date.now() + 120_000),
+        })
+        .where(eq(reviewRuns.id, partial.runId));
+      expect(await findingStore.retiredShadowFindings?.(pr)).toHaveLength(1);
+      // A complete full review that finished since: none left to mention.
+      const full = await run("arn:exec:shadow:full", false);
+      await db
+        .update(reviewRuns)
+        .set({
+          kind: "full",
+          status: "succeeded",
+          complete: true,
+          finishedAt: new Date(Date.now() + 120_000),
+        })
+        .where(eq(reviewRuns.id, full.runId));
+      expect(await findingStore.retiredShadowFindings?.(pr)).toHaveLength(0);
+    });
+
+    it("records whether the PR's review came from a live run", async () => {
+      const shadowRun = await run("arn:exec:shadow:review", true);
+      const succeed = (runId: string) =>
+        store.succeedRun(runId, {
+          filesDone: 0,
+          costUsd: undefined,
+          headSha: sha("1"),
+          statusLabel: "LGTMoose: approved",
+          summaryCommentId: undefined,
+          review: { event: "APPROVE", id: undefined },
+        });
+      await succeed(shadowRun.runId);
+      expect((await loaded(shadowRun.runId)).reviewLive).toBeUndefined();
+      const liveRun = await run("arn:exec:live:review", false);
+      await succeed(liveRun.runId);
+      expect((await loaded(liveRun.runId)).reviewLive).toBe(true);
+      // A label-only write (a covered run's) leaves it as the review it goes with.
+      const covered = await run("arn:exec:shadow:covered-label", true);
+      await store.coverRun(covered.runId, {
+        filesDone: 0,
+        costUsd: undefined,
+        pr: { headSha: sha("1"), statusLabel: "LGTMoose: approved", summaryCommentId: undefined },
+      });
+      expect((await loaded(covered.runId)).reviewLive).toBe(true);
+    });
   });
 
   it("keeps a finding's base-side name, unless a new one is given", async () => {

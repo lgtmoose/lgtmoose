@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -79,6 +79,24 @@ describe("prepareClaudeSession", () => {
       expect(await readFile(path!, "utf8")).toBe(key);
       expect(session.env.CLAUDE_CODE_USE_VERTEX).toBe("1");
       expect(JSON.stringify(session.env)).not.toContain("KEYMATERIAL");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("writes no key once a setup past its limit was abandoned", async () => {
+    const home = await mkdtemp(join(tmpdir(), "claude-session-test-"));
+    try {
+      const auth = claudeAuthEnv({
+        CLAUDE_CODE_USE_VERTEX: "1",
+        CLOUD_ML_REGION: "global",
+        GOOGLE_APPLICATION_CREDENTIALS_JSON: key,
+      });
+      const signal = AbortSignal.abort();
+      await expect(
+        prepareClaudeSession(home, { PATH: "/bin" }, auth, { signal }),
+      ).rejects.toThrow();
+      expect(await readdir(home)).not.toContain("google-credentials.json");
     } finally {
       await rm(home, { recursive: true, force: true });
     }

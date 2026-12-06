@@ -1,14 +1,36 @@
+import type { AuthorCredentialLookup } from "./author-credentials.js";
+import type { Carried } from "./job.js";
 import type { Budgets } from "@lgtmoose/config";
-import type { Finding, ReviewEvent } from "@lgtmoose/core";
+import type {
+  Finding,
+  FindingBlocker,
+  FindingPlace,
+  HoldReason,
+  ReviewEvent,
+  TurnedAwayReason,
+} from "@lgtmoose/core";
 import type { CloneOptions, Repo } from "@lgtmoose/git";
-import type { LearningsForBatch, PullReader, PullTarget } from "@lgtmoose/pipeline";
+import type { BatchAttempt, LearningsForBatch, PullReader, PullTarget } from "@lgtmoose/pipeline";
 import type { Poster, PullRef } from "@lgtmoose/poster";
 import type { TicketProvider } from "@lgtmoose/tickets";
 import type { ReviewThread, ReviewThreadReader } from "./threads.js";
 import type { Permission } from "./thread-policy.js";
 import type { ReplyStore } from "./replies.js";
 import type { BootstrapDeps } from "./bootstrap.js";
-import type { SpendStore } from "./spend.js";
+import type { BatchUsage, SpendStore } from "./spend.js";
+
+/** A run's decision as it's stored on the run (NIC-1145). */
+export interface RunDecisionRecord {
+  /**
+   * `skipped` when its head moved before it decided: recorded so every run of this version has
+   * a decision, telling it from a run from before decisions were kept. Never shown as one.
+   */
+  outcome: "approve" | "request_changes" | "comment" | "skipped";
+  /** The open findings `decide` counted: ours, other reviewers' verified ones and ticket gaps. */
+  counts: { blocking: number; should_fix: number; nit: number };
+  /** What kept it from approving, apart from findings (`decide`'s holds). */
+  holds: readonly HoldReason[];
+}
 
 /** The artifact bucket, as the control task uses it. Keys are full object keys. */
 export interface ArtifactStore {
@@ -48,6 +70,11 @@ export interface RunRecord {
   lastReviewEvent: ReviewEvent | undefined;
   /** That review's GitHub ID; undefined in shadow mode. */
   lastReviewId: number | undefined;
+  /**
+   * The review and label above came from a live run, so they're on GitHub (NIC-1141). Left out
+   * when they came from a shadow run, or it isn't known: a live run doesn't go by them then.
+   */
+  reviewLive?: boolean;
   /** The head the run reviews. */
   headSha: string;
   /** The execution the run belongs to. */
@@ -61,6 +88,15 @@ export interface FileRecord {
   /** The base side's version (the merge base's), when there is one. */
   baseBlobSha: string | undefined;
   depth: "full" | "move" | "mechanical";
+}
+
+/**
+ * What outcome learning did for one rejected finding: `skipped: "failed"` when it failed on it
+ * and should be tried again (NIC-1140); any other skip, or a proposal, counts as done.
+ */
+export interface RejectionResult {
+  findingId: string;
+  skipped?: string;
 }
 
 /** One of our findings recorded on a PR. */
@@ -86,6 +122,38 @@ export interface FindingRecord {
    * line is in. Undefined for rows recorded before it was kept.
    */
   basePath: string | undefined;
+  /**
+   * When a person said it's fixed, from the CLI or the dashboard (NIC-1140), as an ISO time: the
+   * recheck takes it first. Left out when nobody has, or the recheck has looked since.
+   */
+  fixClaimedAt?: string;
+  /**
+   * The head a recheck last checked this claim at without settling it (NIC-1201): it isn't taken
+   * again at that head. Left out when it hasn't been, or there's no claim.
+   */
+  fixClaimCheckedSha?: string;
+  /**
+   * Raised in shadow mode, never posted, and unanswered since (NIC-1141, `unpostedShadow`): a
+   * live run retires it (`retireShadowFindings`). Left out when it isn't.
+   */
+  unpostedShadow?: boolean;
+  /**
+   * Why it couldn't close yet when a run last considered it (NIC-1202). The recheck takes one
+   * that waited on the recheck limit (`recheck_limit`) first. Left out when no run has.
+   */
+  blocker?: FindingBlocker;
+  /**
+   * The head of the run that recorded `blocker`. Left out when a person's held `ignore` did,
+   * between runs, or there's no reason.
+   */
+  blockerSha?: string;
+  /** When `blocker` was said, as an ISO time: a fix claim at or after it makes it stale. */
+  blockerAt?: string;
+  /**
+   * The other places of the same issue (NIC-1220), at `raisedAtSha` like `line`: a re-raise at
+   * any of them matches this finding, and its recheck considers them all. Left out: one place.
+   */
+  alsoAt?: FindingPlace[];
 }
 
 /** A finding to record, with its inline comment's ID when it was posted inline. */
@@ -97,6 +165,8 @@ export interface FindingToSave {
   basePath?: string;
   /** The learnings in its batch's prompt (NIC-1081). */
   learningIds?: readonly string[];
+  /** Its other places, when it was merged from several (NIC-1220). */
+  alsoAt?: readonly FindingPlace[];
 }
 
 /** `findings` and `finding_events`, for our own findings. */
@@ -119,6 +189,18 @@ export interface FindingStore {
     headSha: string,
     findings: readonly FindingToSave[],
   ): Promise<void>;
+  /**
+   * Retires the PR's findings raised in shadow mode, never posted and unanswered since
+   * (NIC-1141, `unpostedShadow`): status `shadow`, with a `shadow_retired` event at `sha`.
+   * Nobody could see them, so on a live run they don't count. Returns how many this call retired;
+   * a second call retires none. Without it, nothing is retired.
+   */
+  retireShadowFindings?(pullRequestId: string, sha: string): Promise<number>;
+  /**
+   * The fingerprints of the PR's findings retired from shadow mode since its last full review
+   * (`retiredSinceFullReview`), for the summary's note. Without it, no note.
+   */
+  retiredShadowFindings?(pullRequestId: string): Promise<string[]>;
   /**
    * Follows what people did to our comments' review threads: an open or outdated finding whose
    * thread is resolved becomes `resolved_by_human`, and one resolved that way whose thread was
@@ -160,6 +242,41 @@ export interface FindingStore {
    * it was closed some other way (a person resolved or declined it, say).
    */
   closeFixed?(findingId: string, sha: string): Promise<"closed" | "ours" | "theirs">;
+  /**
+   * Clears the fix claims (NIC-1140) the run's recheck looked at, each only while it's still the
+   * claim the run saw (`fixClaimedAt`, an ISO time): a person who says it again meanwhile keeps
+   * theirs for the next run. Optional: without it, a claim stays until the finding closes.
+   */
+  clearFixClaims?(claims: readonly { findingId: string; fixClaimedAt: string }[]): Promise<void>;
+  /**
+   * Records that the run's recheck checked these fix claims at `headSha` without settling them
+   * (NIC-1201), each only while it's still the claim the run saw: the recheck doesn't take them
+   * again at that head (`FindingRecord.fixClaimCheckedSha`). A new claim clears it. Optional:
+   * without it, an unsettled claim is checked again on every run.
+   */
+  markFixClaimsChecked?(
+    claims: readonly { findingId: string; fixClaimedAt: string }[],
+    headSha: string,
+  ): Promise<void>;
+  /**
+   * Records why each of the PR's open or outdated findings can't close yet (NIC-1202), by
+   * fingerprint, as the run at `sha` saw it: what the summary, `lgtmoose findings` and the
+   * dashboard show. Stamped `asOf`, when the run read the findings (`clock`): a finding closed,
+   * marked fixed, or given a reason (a held `ignore`) after that is left as it is. Optional:
+   * without it, none is recorded.
+   */
+  setBlockers?(
+    pullRequestId: string,
+    /** `headless`: a person's decline said once, saved with no run's head (`RunBlocker`). */
+    blockers: readonly { fingerprint: string; blocker: FindingBlocker; headless?: boolean }[],
+    sha: string,
+    asOf: string,
+  ): Promise<void>;
+  /**
+   * The database's time now, as an ISO time (NIC-1202): what a run's reasons are stamped with,
+   * on the clock fix claims are stamped with. Optional: without it, the control task's clock.
+   */
+  clock?(): Promise<string>;
   /** Records that we replied on a finding's thread (`replied` or `dispute_answered`). */
   recordReply?(
     findingId: string,
@@ -185,6 +302,8 @@ export interface RunStore {
     repo: string;
     number: number;
     author: string;
+    /** The author's numeric GitHub user ID, when GitHub gave it (NIC-1230). */
+    authorId?: number;
     headSha: string;
     baseSha: string;
     executionArn: string;
@@ -192,6 +311,21 @@ export interface RunStore {
     eventAt?: Date;
   }): Promise<RunRecord>;
   getRun(runId: string): Promise<RunRecord | undefined>;
+  /**
+   * The PR's latest posted run at `headSha` that reviewed code (NIC-1206): a claims-only recheck
+   * there decides with its completeness and its tickets. `complete` as it recorded it (no failed,
+   * capped or unreviewed batch); false when it recorded none. Optional: without it, a claims-only
+   * recheck takes the head's review as incomplete.
+   */
+  headReview?(
+    pullRequestId: string,
+    headSha: string,
+  ): Promise<{ runId: string; complete: boolean } | undefined>;
+  /**
+   * Records that the run's prepare step is about to take the PR's pending replies and explains
+   * (NIC-1288). It takes no more after, so the dispatcher answers a later one beside it.
+   */
+  takingReplies(runId: string): Promise<void>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
   setPlan(
     runId: string,
@@ -199,6 +333,8 @@ export interface RunStore {
       filesTotal: number;
       kind: "first" | "incremental" | "full";
       fromSha: string | undefined;
+      /** False for a run kept from the code: one that only judges replies or answers explains. */
+      reviewsCode?: boolean;
     },
   ): Promise<void>;
   /**
@@ -212,9 +348,9 @@ export interface RunStore {
   /** Records file versions a posted run reviewed. Recording one twice is a no-op. */
   recordFiles(runId: string, files: readonly FileRecord[]): Promise<void>;
   /**
-   * The PR's runs since its last posted one that didn't post (stopped, superseded or failed),
-   * newest first, at most `limit`, leaving out `exceptRunId`. Their finished batches can be
-   * picked up.
+   * The PR's runs since its last posted one that didn't post (stopped, superseded, turned away
+   * or failed), newest first, at most `limit`, leaving out `exceptRunId`. Their finished batches
+   * can be picked up.
    */
   unpostedRuns(pullRequestId: string, exceptRunId: string, limit: number): Promise<string[]>;
   /**
@@ -237,10 +373,45 @@ export interface RunStore {
       summaryCommentId: number | undefined;
       /** The review this run posted: its event and ID. Undefined when it posted none. */
       review?: { event: ReviewEvent; id: number | undefined } | undefined;
+      /**
+       * It reviewed everything it set out to (NIC-1141): no failed or spend-capped batch, no
+       * file left unreviewed, no spend cap from the prepare step.
+       */
+      complete?: boolean;
+      /**
+       * What the run decided, and the open findings it counted (NIC-1145). Every run that
+       * succeeds has one, a quiet run included: it posted no new review, but it decided. Left
+       * out by older callers: a skipped decision (the head moved) is recorded as `skipped`.
+       */
+      decision?: RunDecisionRecord | undefined;
     },
   ): Promise<void>;
   /** Marks the execution's run failed, if it got as far as having one. */
   failRun(executionArn: string, error: string): Promise<void>;
+  /**
+   * Records which credential each attempt at the run's batches used, in `provider_usage`
+   * (NIC-1230): a PR author's own token by `person_id`, a provider by id, and why a batch fell
+   * back. The batch's `usage`, from its output, goes on the attempt that produced it. A retried
+   * post replaces what it recorded before. Left out (tests), nothing is recorded.
+   */
+  recordBatchCredentials?(
+    runId: string,
+    batches: readonly {
+      index: number;
+      role: string;
+      attempts: readonly BatchAttempt[];
+      usage?: BatchUsage | undefined;
+    }[],
+  ): Promise<void>;
+  /**
+   * PR authors' own tokens sitting out after a limit or refusal (NIC-1230), in
+   * `provider_cooldowns` under `person:<id>`: prepare doesn't name an author whose token is
+   * cooling down, and post puts one there. Left out, there are no cooldowns.
+   */
+  personCooldowns?: {
+    cooledUntil(keys: readonly string[], now: Date): Promise<Map<string, Date>>;
+    coolDown(key: string, until: Date, reason: string): Promise<void>;
+  };
   /**
    * Whether a run of the same PR for a later event has written PR-level state: it succeeded,
    * or it was covered and wrote the PR's outputs (`coverRun` with `pr`). Its summary comment
@@ -271,11 +442,32 @@ export interface RunStore {
   /** Marks a queued or running run superseded: a newer head or a close made it moot. */
   supersedeRun(runId: string): Promise<void>;
   /**
+   * Marks a queued or running run turned away (NIC-1221): its gate said no in the prepare step
+   * (its trigger, the wait for CI or a spend cap), so it reviews nothing, and `reason` says why.
+   * Everything that counts runs treats it as it does a superseded one. `job`, for a run turned
+   * away for its author's credentials: its job's kind and request, so the run the reconciler
+   * queues once they store one is the same (`turned_away_kind`, `turned_away_requested`,
+   * `turned_away_actor`).
+   */
+  turnAwayRun(
+    runId: string,
+    reason: TurnedAwayReason,
+    job?: { kind?: string; requested?: string; actor?: string },
+  ): Promise<void>;
+  /**
+   * Records whether the run's post is in shadow mode (NIC-1141), which decides whether its
+   * findings were posted. The post step calls it holding its claims, before it writes its review;
+   * once the review is out, no attempt calls it again.
+   */
+  recordShadow?(runId: string, shadow: boolean): Promise<void>;
+  /**
    * Succeeded automatic reviews of the pull request (`first` or `incremental`, not a full review
    * and not one a spend cap stopped) that started after `resume` or a review someone asked for.
    * The run that fulfills the request is not one of them. A failed run is not one of them.
    */
   automaticReviews(repo: string, number: number): Promise<number>;
+  /** Whether automatic reviews of the pull request are paused now (`@lgtmoose pause`). */
+  paused(repo: string, number: number): Promise<boolean>;
   /** Starts that count over and forgets a review someone asked for that hadn't started. */
   resetAutomaticReviews(repo: string, number: number): Promise<void>;
   /**
@@ -289,6 +481,12 @@ export interface RunStore {
   forgetRequestedReview(repo: string, number: number): Promise<void>;
   /** `runId` is the review someone asked for, so it does not count as an automatic one. */
   noteRequestedRun(repo: string, number: number, runId: string): Promise<void>;
+  /**
+   * Whether a run for replies or `explain` that was a duplicate of the execution put its duty on
+   * it (`DispatchedExecution.merged`, NIC-1209): a run its trigger turns away then answers them.
+   * Optional: without it, only the job's own `answersConversation` counts.
+   */
+  carriesConversation?(executionArn: string): Promise<boolean>;
 }
 
 /** Step Functions task tokens, for the prepare step (`waitForTaskToken`). */
@@ -365,6 +563,15 @@ export interface ControlDeps {
       repo: string,
       rejected: readonly { findingId: string; commentId?: number }[],
     ): Promise<void>;
+    /**
+     * `rejected`, with what it did for each finding (NIC-1140), so a caller can try again the
+     * ones it failed on. Optional: without it, every finding counts as done.
+     */
+    rejectedResults?(
+      installationId: number,
+      repo: string,
+      rejected: readonly { findingId: string; commentId?: number }[],
+    ): Promise<readonly RejectionResult[]>;
     fixed(fixes: readonly { findingId: string; commentId?: number }[]): Promise<void>;
   };
   /**
@@ -394,7 +601,12 @@ export interface ControlDeps {
    * Spend caps (NIC-1079): the ledger and the deploy config's `budgets`. Left out (tests, the
    * CLI), nothing is capped or recorded.
    */
-  spend?: { store: SpendStore; budgets: Budgets };
+  spend?: { store: SpendStore; budgets: Budgets; firstShared?: number };
+  /**
+   * The position a batch's first shared attempt is recorded at (`firstSharedFor`): the ones
+   * below are the author's personal providers. Left out, 1.
+   */
+  firstShared?: number;
   /**
    * Which head a PR's review waits for CI on (`review.wait_for_checks`, NIC-1078), kept with the
    * dispatcher's records so a check finishing on that head asks for a run again. Left out
@@ -407,6 +619,17 @@ export interface ControlDeps {
    */
   commandAliases?: readonly string[];
   /**
+   * Which personal providers a PR's author has a credential stored for (the access gate), by
+   * describing their secrets, never reading them. Left out (tests, the CLI): the author counts as
+   * having every one, and the broker finds out, as before the gate.
+   */
+  authorCredentials?: AuthorCredentialLookup;
+  /**
+   * The dashboard's origin, when it's deployed: the credentials notice links its Contributors
+   * page. Left out, or undefined: no link.
+   */
+  dashboardUrl?: () => Promise<string | undefined>;
+  /**
    * Shadow mode: nothing is written to GitHub. A recheck's fixes are logged with the reply each
    * would have had (NIC-1125), since shadow findings have no thread to write it in.
    */
@@ -418,6 +641,8 @@ export interface ChecksWait {
   headSha: string;
   since: Date;
   state: string | undefined;
+  /** The reviews someone asked for that wait (NIC-1204), if the waiting run asked for any. */
+  request?: Carried;
 }
 
 /** `pull_request_dispatches`' wait for CI. `repo` is passed as the job has it. */
@@ -425,8 +650,9 @@ export interface ChecksWaitStore {
   get(repo: string, number: number): Promise<ChecksWait | undefined>;
   /**
    * Records that the PR waits on `headSha`, with `state` as its check run's: since now, or
-   * since the wait on that head began when it was already waiting on it. Returns the wait as it
-   * was before (undefined when the PR wasn't waiting on this head).
+   * since the wait on that head began when it was already waiting on it. `request` is the review
+   * someone asked for that waits, if the run was one (NIC-1204). Returns the wait as it was
+   * before (undefined when the PR wasn't waiting on this head).
    */
   wait(
     repo: string,
@@ -434,6 +660,7 @@ export interface ChecksWaitStore {
     headSha: string,
     state: string,
     now: Date,
+    request?: Carried,
   ): Promise<ChecksWait | undefined>;
   /** The PR no longer waits: its review started, or nothing is to be waited for. */
   clear(repo: string, number: number): Promise<void>;

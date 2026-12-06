@@ -29,6 +29,11 @@ export type Profile = "lean" | "standard";
 
 export interface NetworkStackProps extends StackProps {
   profile: Profile;
+  /**
+   * A KMS interface endpoint in the sandbox subnets, for PR authors' own credentials (any
+   * personal provider, NIC-1230): their sandboxes decrypt their handoffs with KMS.
+   */
+  kmsEndpoint?: boolean;
 }
 
 /** Port the egress proxy (NIC-813) listens on. */
@@ -180,7 +185,11 @@ export class NetworkStack extends Stack {
       Port.tcp(443),
       "AWS services through VPC endpoints",
     );
-    for (const [name, service] of Object.entries(SANDBOX_INTERFACE_ENDPOINTS)) {
+    const endpoints: Record<string, InterfaceVpcEndpointAwsService> = {
+      ...SANDBOX_INTERFACE_ENDPOINTS,
+      ...(props.kmsEndpoint === true ? { Kms: InterfaceVpcEndpointAwsService.KMS } : {}),
+    };
+    for (const [name, service] of Object.entries(endpoints)) {
       vpc.addInterfaceEndpoint(`${name}Endpoint`, {
         service,
         subnets: this.sandboxSubnets,

@@ -9,6 +9,7 @@ A self-hosted, open-source AI pull request reviewer. You deploy it to your own A
 - [Architecture](architecture.md): the components, how a review runs, harnesses and fallback, security controls
 - [Configuration reference](configuration.md): every key in `lgtmoose.config.ts` and `.lgtmoose.yaml`
 - [Providers and auth](credentials.md): storing model credentials, Bedrock, Vertex AI, the credential broker
+- [Access](access.md): reviewing each person's PRs on their own credentials, and what a PR says when its author has none
 - [Vendor terms](providers.md): what each vendor's terms say about plan credentials and bot approvals
 - [Rule packs](rule-packs.md): the review criteria, and adding your own
 - [Commands](commands.md): `@lgtmoose` commands and replies on findings
@@ -46,10 +47,15 @@ pnpm lgtmoose deploy
 ```
 
 1. **`setup`** creates the GitHub App through GitHub's manifest flow, stores its keys in AWS Secrets Manager and writes `lgtmoose.config.ts`. It starts you on Amazon Bedrock, which needs no stored key. It ends by printing the App's handle, such as `@lgtmoose-acme`, which is what commands in PR comments use. To make the docs' `@lgtmoose` work too, add `commandAliases: ["lgtmoose"]` (see [Your App's handle](commands.md#your-apps-handle)).
-2. **`auth`** stores or checks a model provider's credential: `bedrock`, `claude`, `codex`, `cursor`, `api-key` or `vertex`. See [Providers and auth](credentials.md).
+2. **`auth`** stores or checks a model provider's credential: `bedrock`, `claude`, `codex`, `grok-build`, `api-key` or `vertex`. See [Providers and auth](credentials.md).
 3. **`deploy`** bootstraps the AWS CDK the first time, deploys every stack, points the App's webhook at the gateway and prints the App's install link.
 
-Install the App on the repositories you want reviewed. Reviews start in shadow mode; when you've checked a few in the artifact bucket's `shadow/` folder, set `shadow: false` in `lgtmoose.config.ts` and deploy again.
+Install the App on the repositories you want reviewed. Reviews start in shadow mode; when you've checked a few in the artifact bucket's `shadow/` folder, go live:
+
+1. Set `shadow: false` in `lgtmoose.config.ts` and deploy again.
+2. On each PR that's still open from shadow mode, comment `@lgtmoose full review` once.
+
+Findings raised in shadow mode were never posted, so they have no comment anyone could see, reply to or resolve. The first live run on a PR retires those nobody answered: they stop counting towards its decision, and each summary says how many until a full review runs. The dashboard stops counting them too, including on PRs merged during shadow mode. A full review then raises any that are still there, this time posted. Retired findings stay in the database with the status `shadow`, for the shadow period's figures; they count as neither fixed nor declined.
 
 Each command takes `--help`. To try a review on one PR without deploying, run `pnpm lgtmoose review owner/repo#123 --dry-run` with a Claude Code credential in the environment.
 
@@ -66,6 +72,7 @@ Each command takes `--help`. To try a review on one PR without deploying, run `p
 - `secretsmanager:GetSecretValue`, `CreateSecret` and `PutSecretValue` on `lgtmoose/*` (setup writes them)
 - `rds:DescribeDBInstances`, `DescribeDBClusters`, `ModifyDBInstance`, `ModifyDBCluster`, `StartDBInstance` and `StartDBCluster` (deploy checks the database's deletion protection, and destroy turns it off)
 - For `auth`: `secretsmanager:CreateSecret`, `UpdateSecret`, `TagResource` (also needed to create a tagged secret), `RestoreSecret`, `DeleteSecret` and `DescribeSecret` on `lgtmoose/provider/*`, and `secretsmanager:ListSecrets`, which can't be limited to a resource
+- For `auth claude --mine` and `auth remove --mine` (people's own Claude tokens): the same `CreateSecret`, `UpdateSecret`, `TagResource`, `RestoreSecret`, `DeleteSecret` and `DescribeSecret`, on `lgtmoose/person/*`, plus `UntagResource` there (a store that changes the auth method of a secret without one takes the new tag off again if the value doesn't land), plus `UpdateSecretVersionStage` there for the `AWSPREVIOUS` stage only (a condition `secretsmanager:VersionStage` = `AWSPREVIOUS`; a removal takes that stage off the token's version)
 - For `auth bedrock`: `bedrock:ListFoundationModels`, `bedrock:GetFoundationModelAvailability` and `bedrock:ListInferenceProfiles`. Model aliases such as `sonnet` are only hinted at: Claude Code picks the model at runtime, so pin model ids in `models` to have them checked
 - For deploy's [model checks](credentials.md#model-checks) on a Bedrock provider: `bedrock:GetInferenceProfile`, `bedrock:GetFoundationModel` and `bedrock:GetFoundationModelAvailability`. Without them, deploy warns that the models couldn't be checked and goes ahead
 

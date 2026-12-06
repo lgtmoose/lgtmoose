@@ -1,15 +1,24 @@
 # The gateway's Node server, for the docker compose deployment (deploy/compose). On AWS the same
 # code runs as a Lambda. Built from the repository root: docker build -f apps/gateway/Dockerfile .
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS build
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
 
 RUN corepack enable
 WORKDIR /repo
 COPY . .
-RUN pnpm install --frozen-lockfile --filter "@lgtmoose/gateway..." \
+# The deploy step installs prod dependencies from the lockfile. A filtered install leaves some of
+# those packages out of the store, and the deploy then resolves them again, which minimumReleaseAge
+# rejects for a locked version still under 3 days old. So install everything, as the sandbox does.
+RUN pnpm install --frozen-lockfile \
   && pnpm --filter "@lgtmoose/gateway..." run build \
-  && pnpm --filter @lgtmoose/gateway deploy --legacy --prod /out
+  && pnpm --filter @lgtmoose/gateway --frozen-lockfile deploy --legacy --prod /out
 
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+
+# The base image can lag Debian's security fixes, so apply what's pending (the image scans
+# fail on HIGH findings that have a fix).
+RUN apt-get update \
+  && apt-get upgrade -y --no-install-recommends \
+  && rm -rf /var/lib/apt/lists/*
 
 # npm, npx, corepack and yarn come with the base image, but the gateway runs only node.
 # Removing them takes their bundled packages, and those packages' advisories, out of the image.

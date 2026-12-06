@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { PROTECTED_CATEGORIES, isProtectedCategory } from "./categories.js";
 
 /**
  * Finding fingerprints: a stable identity for "this problem at this code", so a finding that's
@@ -19,18 +20,9 @@ import { createHash } from "node:crypto";
  * fingerprints never match by accident.
  */
 
-export const FINGERPRINT_VERSION = "fp1";
+export { PROTECTED_CATEGORIES, isProtectedCategory };
 
-/**
- * Categories where a wrongly dropped finding is expensive. They're only dropped on an exact
- * fingerprint match, never a fuzzy one.
- */
-export const PROTECTED_CATEGORIES: readonly string[] = [
-  "authz",
-  "tenant_scoping",
-  "money",
-  "secrets",
-];
+export const FINGERPRINT_VERSION = "fp1";
 
 /**
  * Whole words for those four topics. A suppressing learning with no category that uses one is
@@ -71,10 +63,6 @@ export function mentionsProtectedTopic(text: string): boolean {
     .match(/[a-z0-9]+/g);
   if (words === null) return false;
   return words.some((word) => PROTECTED_TOPIC_WORD.has(word));
-}
-
-export function isProtectedCategory(category: string): boolean {
-  return PROTECTED_CATEGORIES.includes(category);
 }
 
 /**
@@ -355,6 +343,11 @@ export interface KnownFinding {
 export interface Candidate<T> {
   finding: T;
   parts: FingerprintParts;
+  /**
+   * The parts at its other places, for a finding merged from several (NIC-1220): it's a
+   * duplicate when any of its places is. Its fingerprint stays the one at `parts`.
+   */
+  others?: readonly FingerprintParts[];
 }
 
 export interface DroppedFinding<T> {
@@ -377,7 +370,8 @@ export interface DedupeResult<T> {
  * Comments from other bots and humans have no rule
  * category, so they never match a finding exactly; they're matched fuzzily, which means a
  * protected finding is posted even if someone else already raised it. Candidates are also checked against each other,
- * in order, so two batches reporting the same problem post it once.
+ * in order, so two batches reporting the same problem post it once. A merged candidate
+ * (NIC-1220) is checked at each of its places (`Candidate.others`).
  */
 export function dedupeFindings<T>(
   candidates: readonly Candidate<T>[],
@@ -386,22 +380,28 @@ export function dedupeFindings<T>(
   const seen: KnownFinding[] = [...known];
   const exact = new Set(known.map((item) => item.fingerprint));
   const result: DedupeResult<T> = { kept: [], dropped: [] };
-  for (const { finding, parts } of candidates) {
+  for (const { finding, parts, others = [] } of candidates) {
     const print = fingerprint(parts);
-    if (exact.has(print)) {
-      result.dropped.push({ finding, reason: "exact", matched: print });
+    // A merged finding (NIC-1220) is a duplicate when any of its places is.
+    const places = [parts, ...others];
+    const matchedExactly = places.map((place) => fingerprint(place)).find((p) => exact.has(p));
+    if (matchedExactly !== undefined) {
+      result.dropped.push({ finding, reason: "exact", matched: matchedExactly });
       continue;
     }
     const similar = matchesExactlyOnly(parts.ruleCategory)
       ? undefined
-      : seen.find((item) => item.parts !== undefined && isSimilar(parts, item.parts));
+      : seen.find((item) => {
+          const known = item.parts;
+          return known !== undefined && places.some((place) => isSimilar(place, known));
+        });
     if (similar !== undefined) {
       result.dropped.push({ finding, reason: "similar", matched: similar.fingerprint });
       continue;
     }
     result.kept.push({ finding, fingerprint: print });
     exact.add(print);
-    seen.push({ fingerprint: print, parts });
+    for (const place of places) seen.push({ fingerprint: print, parts: place });
   }
   return result;
 }

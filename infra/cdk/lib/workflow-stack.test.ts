@@ -5,6 +5,7 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import {
   BOOTSTRAP_REQUEST_PREFIX,
   FEEDBACK_REPORT_KEY,
+  VERIFY_PLAN_KEY_PATTERN,
   SECRET_NAMES,
   STACK_OUTPUTS,
   parseDeployConfig,
@@ -303,7 +304,14 @@ describe("review state machine", () => {
       Default: "Batches",
     });
     expect(States.Batches).toMatchObject({ Type: "Map", ItemsPath: "$.prepared.batches" });
-    expect(States.Batches?.Next).toBe("Post");
+    expect(States.Batches?.Next).toBe("PlanVerification");
+    expect(States.PlanVerification?.Next).toBe("Verify?");
+    expect(States["Verify?"]).toMatchObject({
+      Choices: [{ Variable: "$.verification.run", BooleanEquals: true, Next: "Verify" }],
+      Default: "Post",
+    });
+    expect(States.Verify).toMatchObject({ Type: "Map", ItemsPath: "$.verification.batches" });
+    expect(States.Verify?.Next).toBe("Post");
     expect(States.Post).toMatchObject({ End: true });
     // A stop mustn't cut a post short: post reports on a task token instead of `.sync`.
     expect(States.Post?.Resource).toContain("ecs:runTask.waitForTaskToken");
@@ -382,17 +390,28 @@ describe("review state machine", () => {
       "runId.$": "$.runId",
       "index.$": "$.index",
       providerId: "claude",
+      // Recorded as the chain's first provider (NIC-1230).
+      position: 1,
     });
     expect(items["FallBack?"]).toMatchObject({
       Choices: [{ Variable: "$.outcome.fallback", BooleanEquals: true, Next: "Attempt-bedrock" }],
       Default: "BatchDone",
     });
-    // An attempt that failed outright moves on too.
-    expect(items.Attempt?.Catch?.[0]?.Next).toBe("Attempt-bedrock");
-    // The last provider's outcome stands, and a failure there fails the batch.
-    expect(items["Attempt-bedrock"]?.Next).toBeUndefined();
-    expect(items["Attempt-bedrock"]?.End).toBe(true);
-    expect(items["Attempt-bedrock"]?.Catch?.[0]?.Next).toBe("BatchFailed");
+    // An attempt that failed outright is recorded, then moves on too, recorded or not.
+    expect(items.Attempt?.Catch?.[0]?.Next).toBe("RecordFailed");
+    expect(items.RecordFailed?.Parameters).toMatchObject({ failed: true, position: 1 });
+    expect(items.RecordFailed?.Next).toBe("Attempt-bedrock");
+    expect(items.RecordFailed?.Catch?.[0]?.Next).toBe("Attempt-bedrock");
+    // The last provider's outcome stands: it's only recorded, and a failure there fails the batch.
+    expect(items["Attempt-bedrock"]?.Next).toBe("CheckOutcome-bedrock");
+    expect(items["CheckOutcome-bedrock"]?.Parameters).toMatchObject({
+      providerId: "bedrock",
+      position: 2,
+      last: true,
+    });
+    expect(items["CheckOutcome-bedrock"]?.Next).toBe("BatchDone-bedrock");
+    expect(items["Attempt-bedrock"]?.Catch?.[0]?.Next).toBe("RecordFailed-bedrock");
+    expect(items["RecordFailed-bedrock"]?.Next).toBe("BatchFailed");
     // Each provider's attempt runs its own sandbox task.
     const branch = items["Attempt-bedrock"]?.Branches?.[0]?.States ?? {};
     expect(branch["Review-bedrock"]?.Parameters?.TaskDefinition).toBe(
@@ -491,11 +510,18 @@ describe("review state machine", () => {
     // CDK leaves AssignPublicIp out for `assignPublicIp: false`; RunTask defaults it to DISABLED.
     expect(network.AssignPublicIp ?? "DISABLED").toBe("DISABLED");
     expect(network.Subnets.length).toBeGreaterThan(0);
-    // Every task the machine starts: no public addresses anywhere.
-    const all = [...Object.values(definition().States), ...Object.values(batchStates())].filter(
-      (s) => s.Resource?.includes("ecs:runTask"),
-    );
-    expect(all).toHaveLength(4);
+    // Every task the machine starts: no public addresses anywhere. The verifier's sandbox is
+    // the second map (NIC-1239); plan verification is the extra control task.
+    const verifyStates =
+      definition().States.Verify?.ItemProcessor?.States.AttemptVerify?.Branches?.[0]?.States ?? {};
+    const all = [
+      ...Object.values(definition().States),
+      ...Object.values(batchStates()),
+      ...Object.values(verifyStates),
+    ].filter((s) => s.Resource?.includes("ecs:runTask"));
+    expect(all).toHaveLength(6);
+    // The verifier's task runs the provider's deep-tier model.
+    expect(overrides(verifyStates.ReviewVerify).LGTMOOSE_MODEL).toBe("opus");
     for (const state of all) {
       expect(JSON.stringify(state.Parameters?.NetworkConfiguration)).not.toContain("ENABLED");
     }
@@ -523,7 +549,8 @@ describe("review state machine", () => {
       MaxAttempts: 0,
     });
     expect(attempt?.Retry?.[1]).toMatchObject({ ErrorEquals: ["States.ALL"], BackoffRate: 2 });
-    expect(review?.TimeoutSeconds).toBe(30 * 60);
+    // The model's 20 minutes, the harness's 5 of setup and 10 of overhead.
+    expect(review?.TimeoutSeconds).toBe(35 * 60);
     // The attempt retries as a whole, so the sandbox task itself doesn't.
     expect(review?.Retry).toBeUndefined();
     expect(States.Post?.Retry?.flatMap((r) => r.ErrorEquals)).not.toContain("States.ALL");
@@ -532,7 +559,7 @@ describe("review state machine", () => {
 
   it("marks the run failed and posts nothing when a step fails", () => {
     const { States } = definition();
-    for (const name of ["Prepare", "Batches", "Post"]) {
+    for (const name of ["Prepare", "Batches", "PlanVerification", "Verify", "Post"]) {
       expect(States[name]?.Catch).toEqual([
         expect.objectContaining({ ErrorEquals: ["States.ALL"], Next: "MarkFailed" }),
       ]);
@@ -542,7 +569,9 @@ describe("review state machine", () => {
     // A batch that fails for good, on every provider, leaves no output; the review is
     // incomplete, not failed.
     const items = States.Batches?.ItemProcessor?.States ?? {};
-    expect(items["Attempt-bedrock"]?.Catch?.[0]?.Next).toBe("BatchFailed");
+    expect(items["Attempt-bedrock"]?.Catch?.[0]?.Next).toBe("RecordFailed-bedrock");
+    expect(items["RecordFailed-bedrock"]?.Next).toBe("BatchFailed");
+    expect(items["RecordFailed-bedrock"]?.Catch?.[0]?.Next).toBe("BatchFailed");
     expect(items.BatchFailed?.Type).toBe("Pass");
   });
 
@@ -574,8 +603,8 @@ describe("review state machine", () => {
     const env =
       (fn?.[1].Properties.Environment as { Variables?: Record<string, unknown> } | undefined)
         ?.Variables ?? {};
-    // One attempt (30 minutes) plus room to start, inside the one-hour session.
-    expect(env.LGTMOOSE_URL_TTL_SECONDS).toBe("2700");
+    // One attempt (35 minutes) plus room to start, inside the one-hour session.
+    expect(env.LGTMOOSE_URL_TTL_SECONDS).toBe("3000");
     expect(env.LGTMOOSE_PRESIGNER_SESSION_SECONDS).toBe("3600");
     const presignerId = getAttId(env.LGTMOOSE_PRESIGNER_ROLE_ARN);
     expect(resources[presignerId]?.Properties.MaxSessionDuration).toBe(3600);
@@ -587,6 +616,12 @@ describe("review state machine", () => {
     const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
     expect(s3.length).toBeGreaterThan(0);
     for (const statement of s3) {
+      if (actions([statement]).includes("s3:ListBucket")) {
+        // Listing the bucket, unconditioned (NIC-1230): a missing output is NoSuchKey.
+        expect(actions([statement])).toEqual(["s3:ListBucket"]);
+        expect(statement.Condition).toBeUndefined();
+        continue;
+      }
       for (const resource of [statement.Resource].flat()) {
         expect(JSON.stringify(resource)).toContain("/runs/*");
       }
@@ -768,7 +803,7 @@ describe("conversation", () => {
     expect(env).toMatchObject({ LGTMOOSE_SHADOW: "true" });
   });
 
-  it("may send to the job queue and read the database and App secrets, and nothing else", () => {
+  it("may send to the job queue, read the database and App secrets and the heads' plans, and nothing else", () => {
     const [, fn] = conversation();
     const granted = statements(getAttId(fn.Properties.Role));
     const sends = granted.filter((s) => actions([s]).includes("sqs:SendMessage"));
@@ -777,9 +812,23 @@ describe("conversation", () => {
     ]);
     const secrets = granted.filter((s) => actions([s]).includes("secretsmanager:GetSecretValue"));
     expect(secrets).toHaveLength(2);
-    expect(actions(granted).some((a) => a.startsWith("s3:") || a.startsWith("states:"))).toBe(
-      false,
-    );
+    expect(actions(granted).some((a) => a.startsWith("states:"))).toBe(false);
+    // In the artifact bucket, it reads the heads' verification plans (NIC-1284) and nothing else.
+    const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
+    expect(s3).toHaveLength(2);
+    // A listing under `runs/heads/` only, so a missing plan is NoSuchKey; it reads no object.
+    const list = s3.find((statement) => actions([statement]).includes("s3:ListBucket"));
+    const get = s3.find((statement) => statement !== list);
+    if (list === undefined || get === undefined) throw new Error("no listing or no read");
+    expect(actions([list])).toEqual(["s3:ListBucket"]);
+    expect(list.Condition).toEqual({ StringLike: { "s3:prefix": ["runs/heads/*"] } });
+    // GetObject on the plans and nothing else.
+    expect(actions([get])).toEqual(["s3:GetObject"]);
+    const objects = JSON.stringify(get.Resource);
+    expect(objects).toContain(`/${VERIFY_PLAN_KEY_PATTERN}`);
+    expect(objects.replaceAll(`/${VERIFY_PLAN_KEY_PATTERN}`, "")).not.toMatch(/\/\*"|\/runs\//);
+    const env = (fn.Properties.Environment as { Variables: Record<string, unknown> }).Variables;
+    expect(env).toHaveProperty("ARTIFACT_BUCKET");
     expect(actions(granted).some((a) => a.startsWith("bedrock:"))).toBe(false);
   });
 });
@@ -849,6 +898,7 @@ describe("reconciler", () => {
     }
     const reads = s3.filter((s) => !writes.includes(s));
     expect(reads.length).toBeGreaterThan(0);
+    const seenObjects: string[] = [];
     for (const statement of reads) {
       const granted = actions([statement]);
       expect(
@@ -866,10 +916,14 @@ describe("reconciler", () => {
         (part) => part.startsWith("/") && part.length > 1,
       );
       for (const object of objects) {
-        expect(["/runs/*/batches/*/output.json", `/${BOOTSTRAP_REQUEST_PREFIX}*`]).toContain(
-          object,
-        );
+        expect([
+          "/runs/*/batches/*/output.json",
+          // Attempt records: batches a PR author's plan paid for aren't charged (NIC-1230).
+          "/runs/*/batches/*/attempts/*",
+          `/${BOOTSTRAP_REQUEST_PREFIX}*`,
+        ]).toContain(object);
       }
+      if (granted.includes("s3:GetObject*")) seenObjects.push(...objects);
       if (granted.includes("s3:DeleteObject")) {
         expect(objects).toEqual([`/${BOOTSTRAP_REQUEST_PREFIX}*`]);
       }
@@ -878,6 +932,10 @@ describe("reconciler", () => {
         expect(JSON.stringify(statement.Condition)).toContain(BOOTSTRAP_REQUEST_PREFIX);
       }
     }
+    // It reads batch outputs and attempt records, to settle stale runs (NIC-1079, NIC-1230).
+    expect(seenObjects).toEqual(
+      expect.arrayContaining(["/runs/*/batches/*/output.json", "/runs/*/batches/*/attempts/*"]),
+    );
   });
 
   it("writes the feedback report to the artifact bucket, with the config's settings", () => {

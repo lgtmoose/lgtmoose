@@ -29,7 +29,22 @@ export const verdictSchema = z
       .enum(SEVERITIES)
       .optional()
       .describe(
-        "Only when confirmed and the reviewer's severity is wrong: blocking, should_fix or nit, as the instructions define them.",
+        "Only when confirmed and the reviewer's severity is too high: a lower one, blocking, should_fix or nit, as the instructions define them. Never a higher one.",
+      ),
+    trace: z
+      .object({
+        input: z.string().min(1).max(500).describe("The input that triggers the problem."),
+        path: z
+          .string()
+          .min(1)
+          .max(500)
+          .describe("The path through the code, naming the files and functions."),
+        result: z.string().min(1).max(500).describe("The wrong result that input produces."),
+      })
+      .strict()
+      .optional()
+      .describe(
+        "When confirming a blocking finding: the input, then the path, then the wrong result. Leave it out otherwise.",
       ),
   })
   .strict();

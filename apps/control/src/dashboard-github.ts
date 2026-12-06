@@ -1,3 +1,5 @@
+import { forbiddenMembership, membershipRefusal } from "@lgtmoose/config";
+import { commitShaSchema } from "@lgtmoose/core";
 import { z } from "zod";
 
 /**
@@ -19,6 +21,11 @@ export interface DashboardGitHub {
   /** The token's own login. */
   login(token: string): Promise<string>;
   /**
+   * The token's own login and numeric user ID (NIC-1231), for sign-in: a person's own Claude
+   * token is stored under the ID, which a rename doesn't change.
+   */
+  identity(token: string): Promise<{ login: string; id: number }>;
+  /**
    * The token's person's role in `org`, from their active membership: `admin` is an owner;
    * `none` when they aren't an active member.
    */
@@ -33,7 +40,65 @@ export interface DashboardGitHub {
     owners: ReadonlySet<string>,
     limit: number,
   ): Promise<{ repos: string[]; writeRepos: string[] }>;
+  /**
+   * What the token may do on `repo` (owner/name) (NIC-1140): the person's own permission as
+   * GitHub reports it, limited by what the token itself can do.
+   *
+   * - `write`: the person has push, maintain or admin, and the token is a classic or OAuth token
+   *   whose scopes (`X-OAuth-Scopes`) include `repo`, or `public_repo` on a public repository.
+   *   `gh auth token` is one.
+   * - `token-read-only`: the person could write, but the token can't be shown to: a classic
+   *   token without those scopes, or a fine-grained or App token, whose permissions GitHub
+   *   doesn't report. Such a token can list, not answer.
+   * - `read`: the person can see the repository and no more. `none`: GitHub answers 404.
+   */
+  repoAccess(token: string, repo: string): Promise<RepoAccess>;
+  /**
+   * Whether the token's person is an active member of `org` (NIC-1140), as sign-in asks:
+   * `unreadable` when the token can't be shown membership: a classic token whose
+   * `X-OAuth-Scopes` lack an org scope (GitHub answers 403 or 404). Any other 403 (a
+   * fine-grained token without the Members permission, an IP allow list, an OAuth app
+   * restriction) is thrown, with GitHub's message.
+   */
+  membership(token: string, org: string): Promise<"member" | "none" | "unreadable">;
+  /**
+   * The PR's base branch and the repository's default branch, read now with the person's token
+   * (NIC-1203). Optional: without it, the author exception isn't available.
+   */
+  pullBase?(
+    token: string,
+    repo: string,
+    number: number,
+  ): Promise<{ baseRef: string; defaultBranch: string }>;
+  /**
+   * The PR's head commit now, read with the person's token (NIC-1244), so `findings --gate` can
+   * tell whether the latest decision is at it. Optional: without it, no head is given.
+   */
+  pullHead?(token: string, repo: string, number: number): Promise<string>;
+  /**
+   * The PR's head and base commits now, read with the person's token, for `lgtmoose plan`
+   * (NIC-1284): the plan is the head's, and whether the repo turned it on is read at the base.
+   * Optional: without it, no plan is given.
+   */
+  pullCommits?(
+    token: string,
+    repo: string,
+    number: number,
+  ): Promise<{ headSha: string; baseSha: string }>;
+  /**
+   * The commit `branch` points at now, from `git/ref/heads/<branch>` (never a tag of the same
+   * name), with the person's token (NIC-1203).
+   */
+  branchTip?(token: string, repo: string, branch: string): Promise<string>;
+  /**
+   * The repo config at commit `sha`, with the person's token: undefined when there's none.
+   * Parsed by the caller. Any other refusal throws a `DashboardGitHubError` with its status.
+   */
+  configAt?(token: string, repo: string, sha: string): Promise<string | undefined>;
 }
+
+/** What a token may do on a repository (see `DashboardGitHub.repoAccess`). */
+export type RepoAccess = "write" | "token-read-only" | "read" | "none";
 
 /** The URL GitHub's sign-in starts at. */
 export function authorizeUrl(input: {
@@ -63,6 +128,10 @@ const tokenReply = z.union([
 ]);
 
 const userReply = z.object({ login: z.string().min(1) });
+const identityReply = z.object({
+  login: z.string().min(1),
+  id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
 const membershipReply = z.object({ state: z.string(), role: z.string().optional() });
 const installationsReply = z.object({
   installations: z.array(
@@ -88,15 +157,74 @@ const repositoriesReply = z.object({
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
-/** Raised when a GitHub call fails; its message never holds a token or the reply body. */
+/**
+ * Raised when a GitHub call fails; its message never holds a token or the reply body. `status`
+ * is 0 when GitHub couldn't be reached. `sso` is set when GitHub asks for the token to be
+ * authorized for an organization's SAML single sign-on (`X-GitHub-SSO`).
+ */
 export class DashboardGitHubError extends Error {
-  constructor(what: string, status: number) {
-    super(`GitHub refused ${what} (HTTP ${status}).`);
+  readonly status: number;
+  readonly sso: boolean;
+  /** GitHub's rate limit, not a refusal: a 403 or 429 with no requests left or a Retry-After. */
+  readonly rateLimited: boolean;
+  /** The token's scopes from `X-OAuth-Scopes`, for a classic or OAuth token; null otherwise. */
+  readonly oauthScopes: string | null;
+  /**
+   * GitHub's own `message` for a refusal (an IP allow list, an OAuth app restriction), at most
+   * 200 characters: for the person to read, kept out of the error's message.
+   */
+  readonly githubMessage: string | undefined;
+  constructor(
+    what: string,
+    status: number,
+    sso = false,
+    rateLimited = false,
+    details: { oauthScopes?: string | null; githubMessage?: string } = {},
+  ) {
+    super(
+      status === 0
+        ? `GitHub couldn't be reached for ${what}.`
+        : `GitHub refused ${what} (HTTP ${status}).`,
+    );
     this.name = "DashboardGitHubError";
+    this.status = status;
+    this.sso = sso;
+    this.rateLimited = rateLimited;
+    this.oauthScopes = details.oauthScopes ?? null;
+    this.githubMessage = details.githubMessage;
   }
 }
 
+const messageReply = z.object({ message: z.string() });
+/** A pull request's base, and its repository's default branch (NIC-1203). */
+const pullBaseReply = z.object({
+  base: z.object({ ref: z.string(), repo: z.object({ default_branch: z.string() }) }),
+});
+/** A pull request's head commit: hex only. */
+const pullHeadReply = z.object({ head: z.object({ sha: commitShaSchema }) });
+/** A pull request's head and base commits: hex only. */
+const pullCommitsReply = z.object({
+  head: z.object({ sha: commitShaSchema }),
+  base: z.object({ sha: commitShaSchema }),
+});
+/** A git ref: the commit it points at. */
+const refReply = z.object({ object: z.object({ sha: z.string() }) });
+/** One file from the contents API. */
+const contentReply = z.object({ content: z.string(), encoding: z.string() });
+
 const PAGE = 100;
+
+const repoReply = z.object({
+  private: z.boolean().optional(),
+  permissions: z
+    .object({
+      admin: z.boolean().optional(),
+      maintain: z.boolean().optional(),
+      push: z.boolean().optional(),
+      pull: z.boolean().optional(),
+    })
+    .optional(),
+});
 
 export function githubDashboard(
   options: { apiUrl?: string; webUrl?: string; timeoutMs?: number; fetch?: Fetch } = {},
@@ -106,18 +234,57 @@ export function githubDashboard(
   const fetchFn: Fetch = options.fetch ?? ((url, init) => fetch(url, init));
   const timeout = options.timeoutMs ?? 10_000;
   const get = async (token: string, path: string, what: string): Promise<Response> => {
-    const response = await fetchFn(`${api}${path}`, {
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: `Bearer ${token}`,
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "lgtmoose-dashboard",
-      },
-      signal: AbortSignal.timeout(timeout),
-    });
-    if (!response.ok && response.status !== 404)
+    let response: Response;
+    try {
+      response = await fetchFn(`${api}${path}`, {
+        headers: {
+          accept: "application/vnd.github+json",
+          authorization: `Bearer ${token}`,
+          "x-github-api-version": "2022-11-28",
+          "user-agent": "lgtmoose-dashboard",
+        },
+        // Never followed, so the token never goes on; a redirect is answered below.
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeout),
+      });
+    } catch {
+      // A timeout or the network: GitHub couldn't be reached.
+      throw new DashboardGitHubError(what, 0);
+    }
+    // GitHub redirects a renamed or transferred repository (301): it has moved.
+    if (response.status >= 300 && response.status < 400) {
       throw new DashboardGitHubError(what, response.status);
+    }
+    if (!response.ok && response.status !== 404) {
+      const limited =
+        (response.status === 403 || response.status === 429) &&
+        (response.headers.get("x-ratelimit-remaining") === "0" ||
+          response.headers.has("retry-after"));
+      const message = messageReply.safeParse(await response.json().catch(() => undefined));
+      throw new DashboardGitHubError(
+        what,
+        response.status,
+        response.headers.has("x-github-sso"),
+        limited,
+        {
+          oauthScopes: response.headers.get("x-oauth-scopes"),
+          ...(message.success ? { githubMessage: message.data.message.slice(0, 200) } : {}),
+        },
+      );
+    }
     return response;
+  };
+  /** A pull request as GitHub gives it, with the person's token; an error for one it won't. */
+  const readPull = async (token: string, repo: string, number: number): Promise<unknown> => {
+    const [owner = "", name = ""] = repo.split("/");
+    const what = "reading a pull request";
+    const response = await get(
+      token,
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${number}`,
+      what,
+    );
+    if (!response.ok) throw new DashboardGitHubError(what, response.status);
+    return response.json();
   };
   return {
     async exchangeCode(input) {
@@ -148,6 +315,13 @@ export function githubDashboard(
         throw new DashboardGitHubError("reading the signed-in user", response.status);
       return userReply.parse(await response.json()).login;
     },
+    async identity(token) {
+      const response = await get(token, "/user", "reading the signed-in user");
+      if (!response.ok)
+        throw new DashboardGitHubError("reading the signed-in user", response.status);
+      const { login, id } = identityReply.parse(await response.json());
+      return { login, id };
+    },
     async orgRole(token, org) {
       const response = await get(
         token,
@@ -158,6 +332,105 @@ export function githubDashboard(
       const reply = membershipReply.safeParse(await response.json());
       if (!reply.success || reply.data.state !== "active") return "none";
       return reply.data.role === "admin" ? "admin" : "member";
+    },
+    async membership(token, org) {
+      let response: Response;
+      try {
+        response = await get(
+          token,
+          `/user/memberships/orgs/${encodeURIComponent(org)}`,
+          "reading an org membership",
+        );
+      } catch (error) {
+        // A classic token whose scopes lack an org scope: it can't be shown memberships. Any
+        // other 403 (an IP allow list, an OAuth app restriction) is GitHub refusing: passed on.
+        if (
+          error instanceof DashboardGitHubError &&
+          error.status === 403 &&
+          forbiddenMembership({
+            sso: error.sso,
+            rateLimited: error.rateLimited,
+            scopes: error.oauthScopes,
+          }) === "unreadable"
+        ) {
+          return "unreadable";
+        }
+        throw error;
+      }
+      if (response.status === 404) {
+        // Not a member, or a classic token GitHub won't show it to: its scopes say which.
+        return membershipRefusal(response.headers.get("x-oauth-scopes"));
+      }
+      const reply = membershipReply.safeParse(await response.json());
+      return reply.success && reply.data.state === "active" ? "member" : "none";
+    },
+    async pullBase(token, repo, number) {
+      const pull = pullBaseReply.parse(await readPull(token, repo, number));
+      return { baseRef: pull.base.ref, defaultBranch: pull.base.repo.default_branch };
+    },
+    async pullHead(token, repo, number) {
+      return pullHeadReply.parse(await readPull(token, repo, number)).head.sha;
+    },
+    async pullCommits(token, repo, number) {
+      const pull = pullCommitsReply.parse(await readPull(token, repo, number));
+      return { headSha: pull.head.sha, baseSha: pull.base.sha };
+    },
+    async branchTip(token, repo, branch) {
+      const [owner = "", name = ""] = repo.split("/");
+      const what = "reading the default branch";
+      const encoded = branch.split("/").map(encodeURIComponent).join("/");
+      const response = await get(
+        token,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/git/ref/heads/${encoded}`,
+        what,
+      );
+      if (!response.ok) throw new DashboardGitHubError(what, response.status);
+      return refReply.parse(await response.json()).object.sha;
+    },
+    async configAt(token, repo, sha) {
+      const [owner = "", name = ""] = repo.split("/");
+      const what = "reading the repo config";
+      const response = await get(
+        token,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/contents/.lgtmoose.yaml?ref=${encodeURIComponent(sha)}`,
+        what,
+      );
+      if (response.status === 404) return undefined;
+      // Any other refusal says why, by its status, before anything is parsed.
+      if (!response.ok) throw new DashboardGitHubError(what, response.status);
+      const file = contentReply.parse(await response.json());
+      if (file.encoding !== "base64") throw new Error("The repo config isn't base64-encoded.");
+      return Buffer.from(file.content, "base64").toString("utf8");
+    },
+    async repoAccess(token, repo) {
+      const [owner = "", name = ""] = repo.split("/");
+      const response = await get(
+        token,
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+        "reading a repository",
+      );
+      if (!response.ok) return "none";
+      const can = repoReply.safeParse(await response.json());
+      if (!can.success) return "none";
+      const permissions = can.data.permissions;
+      // A public repository answers anyone; only a token GitHub says can pull it reads it.
+      if (permissions?.pull !== true) return "none";
+      if (
+        permissions.push !== true &&
+        permissions.maintain !== true &&
+        permissions.admin !== true
+      ) {
+        return "read";
+      }
+      // The person may write; may the token? Only a classic or OAuth token says (its scopes).
+      // A fine-grained or App token's permissions aren't reported, so it can't be shown to.
+      const scopes = response.headers.get("x-oauth-scopes");
+      if (scopes === null) return "token-read-only";
+      const granted = new Set(scopes.split(",").map((scope) => scope.trim()));
+      if (granted.has("repo") || (can.data.private === false && granted.has("public_repo"))) {
+        return "write";
+      }
+      return "token-read-only";
     },
     async visibleRepos(token, owners, limit) {
       const repos = new Set<string>();

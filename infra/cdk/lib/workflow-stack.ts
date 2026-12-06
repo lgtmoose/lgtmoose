@@ -1,6 +1,14 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CfnOutput, Duration, Fn, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import {
+  ArnFormat,
+  CfnOutput,
+  Duration,
+  Fn,
+  RemovalPolicy,
+  Stack,
+  type StackProps,
+} from "aws-cdk-lib";
 import { Alarm, ComparisonOperator, Metric, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
 import type { ISecurityGroup, IVpc, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import {
@@ -15,7 +23,8 @@ import {
   Secret as EcsSecret,
   type ContainerDefinition,
 } from "aws-cdk-lib/aws-ecs";
-import { Effect, PolicyStatement } from "aws-cdk-lib/aws-iam";
+import { Effect, PolicyStatement, type IGrantable } from "aws-cdk-lib/aws-iam";
+import { Key } from "aws-cdk-lib/aws-kms";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
@@ -28,22 +37,33 @@ import type { Construct } from "constructs";
 import {
   credentialConcurrency,
   BOOTSTRAP_REQUEST_PREFIX,
+  PERSON_SECRET_PREFIX,
   FEEDBACK_REPORT_KEY,
+  VERIFY_PLAN_KEY_PATTERN,
   CLI_COMMAND,
   modelFor,
+  chainConfigEnv,
+  personalChainForRole,
+  personalChainOf,
+  personalProviders,
   planModelChecks,
   providerModelEnv,
   SECRET_NAMES,
   STACK_OUTPUTS,
+  type ChainConfig,
   type DeployConfig,
 } from "@lgtmoose/config";
-import { lgtmooseFunction } from "./lambda.js";
+import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
+import { ORIGIN_PARAMETER_NAME } from "./dashboard-stack.js";
+import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
 import { bedrockStatements, modelCheckStatements } from "./bedrock.js";
 import {
   BATCH_TIMEOUT,
+  handoffContextCondition,
   RUN_PREFIX,
   ReviewWorkflow,
+  type PersonalReviewProvider,
   type ReviewProvider,
 } from "./review-workflow.js";
 import { partialArnHidesName, secretArnPattern, secretId } from "./secret-ref.js";
@@ -107,8 +127,16 @@ function noProxy(region: string): string {
 export interface WorkflowStackProps extends StackProps {
   profile: Profile;
   providers: DeployConfig["providers"];
-  /** The provider that reviews the batches; it must be one of `providers`. */
-  reviewerProviderId: string;
+  /**
+   * The provider that reviews the batches; it must be one of `providers`. Unset only with no
+   * shared provider: then batches run on their author's personal providers alone.
+   */
+  reviewerProviderId?: string;
+  /**
+   * The provider the verifier starts on (`roles.verifier`). Unset: the reviewer. It must be
+   * one of `providers`.
+   */
+  verifierProviderId?: string;
   /** The reviewer's model; empty for the harness's default. */
   reviewerModel: string;
   /** Sandbox tasks per review at once. */
@@ -180,12 +208,24 @@ export interface WorkflowStackProps extends StackProps {
    */
   tickets?: DeployConfig["tickets"];
   /**
-   * Build the sandbox image with the Cursor CLI even though its checksum isn't recorded
+   * Build the sandbox image with the Grok Build CLI even though its checksum isn't recorded
    * (`sandboxBuildArgs`). Off by default.
    */
-  allowUnverifiedCursor?: boolean;
+  allowUnverifiedGrokBuild?: boolean;
   /** Where the control and sandbox images come from (`images` in the deploy config). */
   images?: DeployConfig["images"];
+  /**
+   * The config's providers, `personalCredentials`, `access` and `roles`, for PR authors' own
+   * credentials (personal providers, NIC-1230). With any personal provider, a sandbox task
+   * definition for each (no secret), and the broker's personal leases. Left out, or with no
+   * personal provider: none of it. `providers` above are the shared ones only.
+   */
+  chain?: ChainConfig;
+  /**
+   * The dashboard is deployed: the credentials notice links its Contributors page, by the origin
+   * in its SSM parameter (`ORIGIN_PARAMETER_NAME`), which the control task may read.
+   */
+  dashboard?: boolean;
 }
 
 /**
@@ -214,6 +254,8 @@ export class WorkflowStack extends Stack {
   readonly controlTaskDefinition: FargateTaskDefinition;
   /** Provider id → its sandbox task definition. */
   readonly sandboxTaskDefinitions: ReadonlyMap<string, FargateTaskDefinition>;
+  /** Personal provider id → its sandbox task definition (NIC-1230). */
+  readonly personalSandboxTaskDefinitions: ReadonlyMap<string, FargateTaskDefinition>;
   readonly reviewWorkflow: ReviewWorkflow;
   readonly dispatchFunction: NodejsFunction;
   /** Provider id → the alarm on its credential's `CredentialProblem`. */
@@ -233,6 +275,23 @@ export class WorkflowStack extends Stack {
     const lean = props.profile === "lean";
     const retention = lean ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH;
     const embeddings = props.embeddings ?? { provider: "none" };
+    // The personal providers, in the order a batch tries them (`personalChainOf`).
+    const chainConfig = props.chain;
+    const personalById = new Map(
+      (chainConfig === undefined ? [] : personalProviders(chainConfig)).map((provider) => [
+        provider.id,
+        provider,
+      ]),
+    );
+    const personal =
+      chainConfig === undefined
+        ? []
+        : (personalChainOf(chainConfig)?.providers ?? []).flatMap((id) => {
+            const provider = personalById.get(id);
+            return provider === undefined ? [] : [provider];
+          });
+    const chainEnv =
+      chainConfig === undefined || personal.length === 0 ? undefined : chainConfigEnv(chainConfig);
 
     this.cluster = new Cluster(this, "Cluster", { vpc: props.vpc });
 
@@ -246,7 +305,10 @@ export class WorkflowStack extends Stack {
       file: "infra/sandbox/Dockerfile",
       buildArgs:
         images.source === "build"
-          ? sandboxBuildArgs(props.providers, props.allowUnverifiedCursor ?? false)
+          ? sandboxBuildArgs(
+              [...props.providers, ...personal],
+              props.allowUnverifiedGrokBuild ?? false,
+            )
           : {},
     });
 
@@ -278,12 +340,47 @@ export class WorkflowStack extends Stack {
         LGTMOOSE_BOOTSTRAP_MAX_COST_USD: String(props.bootstrapMaxCostUsd ?? 5),
         LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD: String(props.repeatThreshold ?? 2),
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
+        // Name each eligible PR author for their own credentials (NIC-1230), and the access gate.
+        ...(chainEnv === undefined ? {} : { LGTMOOSE_PERSONAL_PROVIDERS: chainEnv }),
+        ...(props.dashboard === true
+          ? { LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER: ORIGIN_PARAMETER_NAME }
+          : {}),
       },
     });
     const controlRole = this.controlTaskDefinition.taskRole;
+    this.describePersonSecrets(controlRole, props);
+    if (props.dashboard === true) {
+      // The credentials notice's link: the dashboard's origin, nothing else in SSM.
+      controlRole.addToPrincipalPolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["ssm:GetParameter"],
+          resources: [
+            this.formatArn({
+              service: "ssm",
+              resource: "parameter",
+              resourceName: ORIGIN_PARAMETER_NAME.slice(1),
+            }),
+          ],
+        }),
+      );
+    }
     props.githubAppSecret.grantRead(controlRole);
     props.databaseSecret.grantRead(controlRole);
     props.artifactBucket.grantReadWrite(controlRole);
+    // The control task reads and writes the whole bucket, except PR authors' sealed tokens
+    // (NIC-1230): only the broker writes those, and only a task's presigned URLs read them. Nor
+    // their refreshed ChatGPT sign-ins, which a task writes and only the broker reads.
+    controlRole.addToPrincipalPolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["s3:*"],
+        resources: [
+          props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`),
+          props.artifactBucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`),
+        ],
+      }),
+    );
     // Learnings are ranked in the control task, never in the sandbox: only it may embed.
     if (embeddings.provider === "bedrock") {
       controlRole.addToPrincipalPolicy(
@@ -365,14 +462,97 @@ export class WorkflowStack extends Stack {
     }
     this.sandboxTaskDefinitions = sandboxes;
 
+    // PR authors' own credentials (NIC-1230): one task definition per personal provider, with no
+    // secret. Each task gets its author's credential from the batch's sealed, one-time handoff,
+    // and only the CLI's environment ever holds it. Its role, like every sandbox's, reads no
+    // secret.
+    const personalSandboxes: PersonalReviewProvider[] = [];
+    const personalDefinitions = new Map<string, FargateTaskDefinition>();
+    let handoffKey: Key | undefined;
+    if (personal.length > 0) {
+      // The key handoffs are sealed with: the broker may only encrypt with it, and these tasks'
+      // roles may only decrypt, both only under the handoff context
+      // `{ run, batch, person, provider }`. Nothing that opens a handoff travels in the state
+      // machine or the task's overrides.
+      handoffKey = new Key(this, "PersonalHandoffKey", {
+        description: "Seals PR authors' own credentials for the one sandbox task that runs each.",
+        enableKeyRotation: true,
+        removalPolicy: RemovalPolicy.DESTROY,
+        pendingWindow: Duration.days(7),
+      });
+    }
+    for (const provider of personal) {
+      const definition = this.taskDefinition(`PersonalSandbox-${provider.id}`, {
+        cpu: 2048,
+        memoryLimitMiB: 4096,
+        ephemeralStorageGiB: 30,
+      });
+      const container = this.container(definition, "sandbox", {
+        image: sandboxImage,
+        retention,
+        environment: {
+          // The handoff's context names it: a task opens only its own provider's handoffs.
+          LGTMOOSE_PROVIDER: provider.id,
+          LGTMOOSE_HARNESS: provider.harness,
+          // The handoff says which of `authMethods` the person stored.
+          LGTMOOSE_AUTH: provider.auth,
+          LGTMOOSE_CREDENTIAL_SOURCE: "handoff",
+          HTTPS_PROXY: props.proxyUrl,
+          // KMS through its VPC endpoint, to open the handoff.
+          NO_PROXY: `${noProxy(this.region)},kms.${this.region}.amazonaws.com`,
+          AWS_REGION: this.region,
+          LGTMOOSE_MODEL: modelFor(provider, "standard") ?? "default",
+          LGTMOOSE_FAST_MODEL: modelFor(provider, "fast") ?? "default",
+          ...(provider.thinkingTokens?.standard === undefined
+            ? {}
+            : { LGTMOOSE_THINKING_TOKENS: String(provider.thinkingTokens.standard) }),
+          ...(provider.thinkingTokens?.fast === undefined
+            ? {}
+            : { LGTMOOSE_FAST_THINKING_TOKENS: String(provider.thinkingTokens.fast) }),
+        },
+      });
+      definition.taskRole.addToPrincipalPolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["kms:Decrypt"],
+          resources: [handoffKey!.keyArn],
+          // Only its own provider's handoffs.
+          conditions: handoffContextCondition(provider.id),
+        }),
+      );
+      personalDefinitions.set(provider.id, definition);
+      personalSandboxes.push({
+        providerId: provider.id,
+        sandbox: { taskDefinition: definition, container },
+        refresh: provider.authMethods.includes("chatgpt-login"),
+      });
+    }
+    this.personalSandboxTaskDefinitions = personalDefinitions;
+    // The verifier's personal chain (NIC-1239): `roles.verifier` first, each on its deep-tier
+    // model, for runs that wait on their author's credentials and never use the shared ones.
+    const sandboxOf = new Map(personalSandboxes.map((sandbox) => [sandbox.providerId, sandbox]));
+    const personalVerifiers: PersonalReviewProvider[] =
+      chainConfig === undefined
+        ? []
+        : personalChainForRole(chainConfig, personal, "verifier").flatMap((provider) => {
+            const sandbox = sandboxOf.get(provider.id);
+            const model = modelFor(provider, "deep");
+            return sandbox === undefined
+              ? []
+              : [{ ...sandbox, ...(model === undefined ? {} : { model }) }];
+          });
+
     // A batch is reviewed on the reviewer's provider, then on the others in config order when it
     // hits a limit there (`providerChain` in @lgtmoose/config).
     const reviewer = props.providers.find((provider) => provider.id === props.reviewerProviderId);
-    if (reviewer === undefined) {
+    if (reviewer === undefined && props.providers.length > 0) {
       throw new Error(`No sandbox task for the reviewer provider ${props.reviewerProviderId}.`);
     }
-    const chain = [reviewer, ...props.providers.filter((provider) => provider.id !== reviewer.id)];
-    const reviewProviders: ReviewProvider[] = chain.map((provider) => {
+    const chain =
+      reviewer === undefined
+        ? []
+        : [reviewer, ...props.providers.filter((provider) => provider.id !== reviewer.id)];
+    const toReviewProvider = (provider: (typeof chain)[number], model?: string): ReviewProvider => {
       const taskDefinition = sandboxes.get(provider.id);
       const container = sandboxContainers.get(provider.id);
       if (taskDefinition === undefined || container === undefined) {
@@ -382,6 +562,7 @@ export class WorkflowStack extends Stack {
       return {
         providerId: provider.id,
         sandbox: { taskDefinition, container },
+        ...(model === undefined ? {} : { model }),
         ...(secret === undefined
           ? {}
           : {
@@ -392,7 +573,17 @@ export class WorkflowStack extends Stack {
               },
             }),
       };
-    });
+    };
+    const reviewProviders = chain.map((provider) => toReviewProvider(provider));
+    const verifierId = props.verifierProviderId ?? props.reviewerProviderId;
+    const verifier = props.providers.find((provider) => provider.id === verifierId) ?? reviewer;
+    const verifierChain =
+      verifier === undefined
+        ? []
+        : [verifier, ...props.providers.filter((provider) => provider.id !== verifier.id)];
+    const verifierProviders = verifierChain.map((provider) =>
+      toReviewProvider(provider, modelFor(provider, "deep")),
+    );
     this.reviewWorkflow = new ReviewWorkflow(this, "Review", {
       cluster: this.cluster,
       retention,
@@ -401,11 +592,22 @@ export class WorkflowStack extends Stack {
       controlSubnets: props.controlSubnets,
       controlSecurityGroup: props.controlSecurityGroup,
       providers: reviewProviders,
+      verifierProviders,
       sandboxSubnets: props.sandboxSubnets,
       sandboxSecurityGroup: props.sandboxSecurityGroup,
       maxConcurrency: props.maxConcurrency,
       batchStaggerSeconds: props.batchStaggerSeconds,
       auditRetention: lean ? RetentionDays.THREE_MONTHS : RetentionDays.ONE_YEAR,
+      ...(chainEnv === undefined || handoffKey === undefined
+        ? {}
+        : {
+            personal: {
+              providers: personalSandboxes,
+              verifierProviders: personalVerifiers,
+              handoffKey,
+              chainEnv,
+            },
+          }),
     });
 
     const health = this.credentialHealth(props, retention);
@@ -549,7 +751,8 @@ export class WorkflowStack extends Stack {
    * @lgtmoose/control). It reads and answers comments as the GitHub App, so it holds the App's
    * credentials and runs in the app subnets with the control security group, for the database
    * and GitHub. It holds no model credential, and can't start executions: a review a command
-   * asks for goes on the job queue for the dispatcher.
+   * asks for goes on the job queue for the dispatcher. In the artifact bucket it reads only the
+   * heads' verification plans, which `verify-plan` posts.
    */
   private conversation(props: WorkflowStackProps, retention: RetentionDays): NodejsFunction {
     const fn = lgtmooseFunction(this, "ConversationFunction", {
@@ -565,6 +768,8 @@ export class WorkflowStack extends Stack {
         DATABASE_SECRET_ARN: props.databaseSecret.secretArn,
         DATABASE_NAME: props.databaseName,
         GITHUB_APP_SECRET_ARN: secretId(props.githubAppSecret),
+        // Where `verify-plan` reads a head's stored plan (NIC-1284).
+        ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         LGTMOOSE_SHADOW: String(props.shadow),
         LGTMOOSE_MAX_PENDING_LEARNINGS: String(props.maxPendingLearnings ?? 5),
         LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD: String(props.repeatThreshold ?? 2),
@@ -585,6 +790,27 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
+    // `verify-plan` posts a head's stored plan (NIC-1284): GetObject on those keys and nothing
+    // else. Listing under `runs/heads/` only makes S3 answer a key not there yet with NoSuchKey
+    // (no plan stored) rather than AccessDenied; it reads no object.
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["s3:ListBucket"],
+        resources: [props.artifactBucket.bucketArn],
+        conditions: { StringLike: { "s3:prefix": ["runs/heads/*"] } },
+      }),
+    );
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["s3:GetObject"],
+        resources: [props.artifactBucket.arnForObjects(VERIFY_PLAN_KEY_PATTERN)],
+      }),
+    );
+    if (props.artifactBucket.encryptionKey !== undefined) {
+      props.artifactBucket.encryptionKey.grantDecrypt(fn);
+    }
     fn.addEventSource(
       new SqsEventSource(this.conversationQueue, {
         batchSize: 5,
@@ -593,6 +819,38 @@ export class WorkflowStack extends Stack {
       }),
     );
     return fn;
+  }
+
+  /**
+   * The access gate (with a provider marked personal): `role` may describe people's secrets
+   * (`lgtmoose/person/*`), to tell whether a PR's author stored one, and is denied reading any,
+   * whatever else grants it. The broker alone reads them.
+   */
+  private describePersonSecrets(role: IGrantable, props: WorkflowStackProps): void {
+    // Providers marked personal only: the deprecated `personalCredentials.claude` has no gate.
+    if (!(props.chain?.providers ?? []).some((provider) => provider.credentials === "personal")) {
+      return;
+    }
+    const personSecrets = this.formatArn({
+      service: "secretsmanager",
+      resource: "secret",
+      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+      resourceName: `${PERSON_SECRET_PREFIX}*`,
+    });
+    role.grantPrincipal.addToPrincipalPolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["secretsmanager:DescribeSecret"],
+        resources: [personSecrets],
+      }),
+    );
+    role.grantPrincipal.addToPrincipalPolicy(
+      new PolicyStatement({
+        effect: Effect.DENY,
+        actions: ["secretsmanager:GetSecretValue"],
+        resources: [personSecrets],
+      }),
+    );
   }
 
   /**
@@ -622,6 +880,10 @@ export class WorkflowStack extends Stack {
         RECONCILE_LOOKBACK_HOURS: String(props.reconcileLookbackHours),
         // Spend caps' prices, to settle runs post never reached (NIC-1079).
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
+        // Where a batch's shared attempts start, after its personal providers' (NIC-1230).
+        ...(props.chain === undefined || personalProviders(props.chain).length === 0
+          ? {}
+          : { LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(props.chain) }),
         // Feedback signals: the acceptance report goes to the artifact bucket.
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         // Bootstraps from review history (NIC-1080) run on the review workflow.
@@ -646,9 +908,12 @@ export class WorkflowStack extends Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
     });
+    // It reads the personal providers too: fails synth past Lambda's 4 KB, as the broker does.
+    checkEnvironmentSize(fn, "reconcile Lambda");
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
+    this.describePersonSecrets(fn, props);
     // The feedback report only: nothing else in the bucket.
     props.artifactBucket.grantPut(fn, FEEDBACK_REPORT_KEY);
     // The CLI's bootstrap requests (NIC-1080): listed, read and removed under their prefix only.
@@ -672,8 +937,10 @@ export class WorkflowStack extends Stack {
     }
     this.reviewWorkflow.stateMachine.grantStartExecution(fn);
     // Batch outputs only, read-only: their reported usage settles runs post never reached
-    // (NIC-1079). Not inputs, checkouts or transcripts.
+    // (NIC-1079). Not inputs, checkouts or transcripts. And each batch's attempt records, so a
+    // batch a PR author's own plan paid for isn't charged to the deployment (NIC-1230).
     props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/output.json`);
+    props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/attempts/*`);
     new Schedule(this, "ReconcileSchedule", {
       description: "Runs the reconciler.",
       schedule: ScheduleExpression.rate(Duration.minutes(props.reconcileIntervalMinutes)),

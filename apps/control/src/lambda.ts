@@ -1,10 +1,17 @@
-import { PutObjectCommand, GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  PutObjectCommand,
+  GetObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import {
   checkOutcome,
   presignBatch,
+  waitedOnAuthor,
   type OutcomeEvent,
+  type WaitedOnAuthorEvent,
   type PresignEvent,
   type PresignResult,
 } from "./presign.js";
@@ -95,12 +102,13 @@ function isMissing(error: unknown): boolean {
 
 /**
  * Two calls per batch attempt from the map: presign its URLs (`presignBatch`), and after the
- * attempt, check its output for whether to try the next provider (`checkOutcome`). Both use the
+ * attempt, check its output for whether to try the next provider (`checkOutcome`). A third once
+ * a batch on its author's credentials only ran out of them (`waitedOnAuthor`). All use the
  * presigner role, which may read `runs/*`.
  */
 export async function handler(
-  event: PresignEvent | OutcomeEvent,
-): Promise<PresignResult | { fallback: boolean }> {
+  event: PresignEvent | OutcomeEvent | WaitedOnAuthorEvent,
+): Promise<PresignResult | { fallback: boolean } | { recorded: true }> {
   const bucket = process.env.ARTIFACT_BUCKET;
   const roleArn = process.env.LGTMOOSE_PRESIGNER_ROLE_ARN;
   if (!bucket) throw new Error("ARTIFACT_BUCKET is not set.");
@@ -109,6 +117,22 @@ export async function handler(
   const session = wholeSeconds("LGTMOOSE_PRESIGNER_SESSION_SECONDS");
   const credentials = await presignerCredentials(roleArn, session, ttl);
   const client = new S3Client({ credentials });
+  const putText = async (key: string, body: string) => {
+    await client.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        Body: body,
+        ContentType: "application/json",
+      }),
+    );
+  };
+  const log = (message: string, fields: Record<string, unknown>) => {
+    process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
+  };
+  if ("action" in event && event.action === "waited-on-author") {
+    return waitedOnAuthor({ putText, log }, event);
+  }
   if ("action" in event) {
     return checkOutcome(
       {
@@ -117,37 +141,32 @@ export async function handler(
             const reply = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
             return await reply.Body?.transformToString("utf8");
           } catch (error) {
+            // The presigner role may list the bucket, so a missing one (an attempt that wrote
+            // no output) is NoSuchKey. AccessDenied is a real error.
             if (isMissing(error)) return undefined;
             throw error;
           }
         },
-        log: (message, fields) => {
-          process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
-        },
+        // The attempt's record (NIC-1230), under runs/ like everything it writes.
+        putText,
+        log,
       },
       event,
     );
   }
   return presignBatch(
     {
-      presign: (method, key, expiresIn) =>
-        getSignedUrl(
-          client,
-          method === "GET"
-            ? new GetObjectCommand({ Bucket: bucket, Key: key })
-            : new PutObjectCommand({ Bucket: bucket, Key: key }),
-          { expiresIn },
-        ),
-      putText: async (key, body) => {
-        await client.send(
-          new PutObjectCommand({
-            Bucket: bucket,
-            Key: key,
-            Body: body,
-            ContentType: "application/json",
-          }),
-        );
+      presign: (method, key, expiresIn) => {
+        const input = { Bucket: bucket, Key: key };
+        const command = {
+          GET: () => new GetObjectCommand(input),
+          PUT: () => new PutObjectCommand(input),
+          // A PR author's sealed token, which its task deletes once read (NIC-1230).
+          DELETE: () => new DeleteObjectCommand(input),
+        }[method]();
+        return getSignedUrl(client, command, { expiresIn });
       },
+      putText,
     },
     event,
     ttl,

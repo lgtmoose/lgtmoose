@@ -38,6 +38,11 @@ export interface RecheckTarget {
   /** The code around the cited lines when the finding was raised. */
   excerpt?: CodeExcerpt;
   /**
+   * Where `excerpt` comes from when it isn't `path` at `raisedAtSha`: for an old-side finding
+   * (NIC-1201), the file's base-side name at the base the finding was raised against.
+   */
+  excerptFrom?: { path: string; commit: string };
+  /**
    * The cited line was edited or deleted since it was raised (NIC-1124), such as by a committed
    * suggestion: the recheck checks the code that replaced it.
    */
@@ -47,6 +52,43 @@ export interface RecheckTarget {
    * more (a force-push dropped it), so the diff can't say what came after it.
    */
   raisedCommitGone?: boolean;
+  /**
+   * The cited line is on the old side of the diff (NIC-1201): code the pull request removed or
+   * changed, in the base's version of the file. The recheck checks the code at the latest commit.
+   */
+  oldSide?: boolean;
+  /**
+   * Someone said it's fixed (NIC-1201): a "gone" verdict must name, by its full repository path,
+   * the changed file that holds the fix, which may not be the cited one.
+   */
+  nameTheFix?: boolean;
+  /**
+   * Its file is one the review skips (NIC-1201), with the planner's reason (`generated`,
+   * `lockfile`, `vendored`, …): its diff isn't shown, and the prompt says why.
+   */
+  fileSkipped?: string;
+  /**
+   * The same issue's other places (NIC-1220), when it was merged from several reports: line
+   * numbers when it was raised, like `line`. It is gone only when it's gone at every place.
+   */
+  alsoAt?: { path: string; line: number; startLine?: number; oldSide?: boolean }[];
+}
+
+/**
+ * A claimed finding's own diff (NIC-1201): from the commit it was raised at (or the PR's merge
+ * base when that commit is gone), so its fix is in view without widening the main diff.
+ */
+export interface ClaimDiff {
+  sinceSha: string;
+  /** The findings it's for, by their ids (`F1`, …). */
+  ids: readonly string[];
+  /** `sinceSha` is the PR's merge base: their commit isn't in the branch's history. */
+  fromMergeBase?: boolean;
+  /** With `fromMergeBase`: because their commit's history couldn't be read, not known gone. */
+  historyUnread?: boolean;
+  /** `sinceSha` is where the main diff starts too: their diff is the main one, not repeated. */
+  inMain?: boolean;
+  diff: string;
 }
 
 export interface RecheckPromptInput {
@@ -68,6 +110,12 @@ export interface RecheckPromptInput {
    * the branch's history.
    */
   sinceIsMergeBase?: boolean;
+  /** The claimed findings' own diffs, each under its own heading after the main one. */
+  claimDiffs?: readonly ClaimDiff[];
+  /** No main diff: only claimed findings, nothing new since the last review. */
+  noMainDiff?: boolean;
+  /** Claimed findings raised where the main diff starts (`F1`, …): their diff is the main one. */
+  claimsInMain?: readonly string[];
 }
 
 const OUTPUT_SCHEMA = JSON.stringify(z.toJSONSchema(recheckOutputSchema), null, 2);
@@ -104,21 +152,36 @@ Return only a JSON object that matches this JSON Schema, with no other text:
 ${OUTPUT_SCHEMA}
 \`\`\``;
 
+function rangeText(line: number, startLine: number | undefined): string {
+  return startLine === undefined || startLine === line
+    ? `line ${line}`
+    : `lines ${startLine}-${line}`;
+}
+
 function renderTarget(target: RecheckTarget): string {
-  const range =
-    target.startLine === undefined || target.startLine === target.line
-      ? `line ${target.line}`
-      : `lines ${target.startLine}-${target.line}`;
+  const range = rangeText(target.line, target.startLine);
+  // NIC-1220: one issue reported at several places, merged into this finding.
+  const also = (target.alsoAt ?? []).map(
+    (place) =>
+      `also_at: ${place.path} ${rangeText(place.line, place.startLine)}${place.oldSide === true ? " (old side)" : ""}`,
+  );
   const fields = [
     `rule_category: ${target.ruleCategory}`,
     `severity: ${target.severity}`,
     `where: ${target.path} ${range}, when raised at ${target.raisedAtSha}`,
+    ...also,
     `title: ${target.title}`,
     "",
     "body:",
     target.body,
   ].join("\n");
   const parts = [`## Finding ${target.id}`, "", wrapUntrusted("finding", fields)];
+  if (also.length > 0) {
+    parts.push(
+      "",
+      "This is one problem reported at several places: `where` and each `also_at` (line numbers when it was raised). Check every place. It is gone only if it is gone at all of them; if it is still there at any place, it is still there.",
+    );
+  }
   if (target.raisedCommitGone === true) {
     parts.push(
       "",
@@ -131,19 +194,93 @@ function renderTarget(target: RecheckTarget): string {
       "The cited line has been edited or deleted since. Find the code that replaced it at the latest commit, and check whether the problem is still there.",
     );
   }
+  // Whether the excerpt below is printed: only then is the code "quoted below".
+  const quoted = target.excerpt !== undefined && target.excerpt.lines.length > 0;
+  if (target.fileSkipped !== undefined) parts.push("", skippedNote(target.fileSkipped));
+  if (target.oldSide === true) {
+    parts.push(
+      "",
+      `The cited line is on the old side of the diff: code the pull request removed or changed, so its line number is in the base's version of the file${quoted ? ", quoted below" : ". That version couldn't be read, so the code isn't quoted here"}. The finding is about what removing or changing that code did. That code being gone at the latest commit is not a fix: it is fixed only if what it did (a check, a guard, a behaviour) was put back somewhere, or another change made it unnecessary. Your reason must name, by its full repository path, the file that does that. Otherwise the problem is still there.`,
+    );
+  }
+  if (target.nameTheFix === true) {
+    parts.push(
+      "",
+      "Someone says this one is fixed. That is a claim, not evidence. It counts as fixed only if your reason names, by its full repository path (for example packages/app/src/file.ts), a file the pull request changed that holds the fix. The fix may be in another file than the cited one, such as a source file that generated code is built from. If you can't name such a file, say it is still there.",
+    );
+  }
   const { excerpt } = target;
   if (excerpt !== undefined && excerpt.lines.length > 0) {
     const code = excerpt.lines
       .map((line, i) => `${String(excerpt.startLine + i).padStart(5)}  ${line}`)
       .join("\n");
+    const from = target.excerptFrom ?? { path: target.path, commit: target.raisedAtSha };
     parts.push(
       "",
-      "The code when it was raised:",
+      target.excerptFrom === undefined
+        ? "The code when it was raised:"
+        : "The code it cited, in the base's version of the file:",
       "",
-      wrapUntrusted("code", code, { path: target.path, commit: target.raisedAtSha }),
+      wrapUntrusted("code", code, { path: from.path, commit: from.commit }),
     );
   }
   return parts.join("\n");
+}
+
+/** Why a finding's file has no diff below, by the planner's skip reason. */
+function skippedNote(reason: string): string {
+  if (reason === "generated") {
+    return "Its file is generated, so its diff isn't shown below. A fix would be in what it is generated from.";
+  }
+  // The planner's built-in skips by name; `config` (the repo's `skip:` globs) is its rules.
+  const what: Record<string, string> = {
+    lockfile: "a lockfile",
+    vendored: "vendored code",
+    minified: "minified",
+    "build-output": "build output",
+    binary: "a binary file",
+  };
+  const kind = what[reason];
+  return kind === undefined
+    ? "Its file is skipped by the repository's rules, so its diff isn't shown below."
+    : `Its file is ${kind}, which the review skips, so its diff isn't shown below.`;
+}
+
+/** A claim section's diff, or where to find it. */
+function claimDiffBody(section: ClaimDiff): string {
+  if (section.inMain === true) return "Their diff is the main diff above.";
+  return section.diff.trim() === "" ? "No diff is available." : wrapUntrusted("diff", section.diff);
+}
+
+/** The main diff's note for claims raised where it starts. */
+function claimsInMainNote(ids: readonly string[]): string {
+  const one = ids.length === 1;
+  return `${ids.join(", ")} ${one ? "was" : "were"} raised where this diff starts: ${one ? "its" : "their"} diff is here, and only a change in it can be the fix.`;
+}
+
+/** What a claim section's diff can show about the fix. */
+function claimNote(section: ClaimDiff): string {
+  if (section.fromMergeBase !== true) {
+    return "Only a change in this diff, made after the finding was raised, can be its fix.";
+  }
+  const why =
+    section.historyUnread === true
+      ? "The history of the commit it was raised at couldn't be read on this run"
+      : "The commit it was raised at is no longer in the branch's history";
+  return `${why}: judge from the code at the latest commit, and name the file that holds the fix.`;
+}
+
+/** A claimed finding's own diff, under its own heading. */
+function claimSection(section: ClaimDiff, headSha: string): string {
+  const range = `(${section.sinceSha}..${headSha})`;
+  const which = section.ids.join(", ");
+  return [
+    section.fromMergeBase === true
+      ? `# What the pull request changes, from its merge base, for ${which} ${range}`
+      : `# What changed since ${which} ${section.ids.length === 1 ? "was" : "were"} raised ${range}`,
+    claimNote(section),
+    claimDiffBody(section),
+  ].join("\n\n");
 }
 
 function diffHeading(input: RecheckPromptInput): string {
@@ -170,14 +307,22 @@ export function buildRecheckPrompt(input: RecheckPromptInput): string {
       `The pull request's latest commit is ${input.headSha}. This run has ${count} finding${count === 1 ? "" : "s"}. Give a verdict for each.`,
       ...input.targets.map(renderTarget),
     ].join("\n\n"),
-    [
-      diffHeading(input),
-      ...(input.fixAfterRaised === true
-        ? [
-            "Each finding says the commit it was raised at (`when raised at`). For a finding whose commit is still in the branch's history, only a change made after that commit can be its fix: code that was already there when it was raised, or a change from before, doesn't count. For one marked as no longer in the history, judge only from the code at the latest commit.",
-          ]
-        : []),
-      input.diff.trim() === "" ? "No diff is available." : wrapUntrusted("diff", input.diff),
-    ].join("\n\n"),
+    ...(input.noMainDiff === true
+      ? []
+      : [
+          [
+            diffHeading(input),
+            ...((input.claimsInMain ?? []).length > 0
+              ? [claimsInMainNote(input.claimsInMain ?? [])]
+              : []),
+            ...(input.fixAfterRaised === true
+              ? [
+                  "Each finding says the commit it was raised at (`when raised at`). For a finding whose commit is still in the branch's history, only a change made after that commit can be its fix: code that was already there when it was raised, or a change from before, doesn't count. For one marked as no longer in the history, judge only from the code at the latest commit.",
+                ]
+              : []),
+            input.diff.trim() === "" ? "No diff is available." : wrapUntrusted("diff", input.diff),
+          ].join("\n\n"),
+        ]),
+    ...(input.claimDiffs ?? []).map((section) => claimSection(section, input.headSha)),
   ].join("\n\n")}\n`;
 }

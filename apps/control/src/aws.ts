@@ -5,12 +5,25 @@ import { join } from "node:path";
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
 import { S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import { awsAuthorCredentials } from "./author-credentials.js";
 import { SendTaskFailureCommand, SendTaskSuccessCommand, SFNClient } from "@aws-sdk/client-sfn";
-import { SEVERITIES, severityRank, type ReviewEvent } from "@lgtmoose/core";
+import {
+  SEVERITIES,
+  readBlocker,
+  severityRank,
+  type FindingBlocker,
+  type FindingPlace,
+  type ReviewEvent,
+} from "@lgtmoose/core";
 import {
   filesReviewed,
   findingEvents,
   findings,
+  DbCooldownStore,
+  batchUsageRows,
+  dispatchedExecutions,
+  replaceBatchUsage,
   postgresSpend,
   pullRequestDispatches,
   pullRequests,
@@ -29,7 +42,20 @@ import {
   appJwt,
   repoPath,
 } from "@lgtmoose/poster";
-import { and, asc, count, desc, eq, gt, inArray, isNull, max, ne, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  inArray,
+  isNull,
+  max,
+  ne,
+  sql,
+} from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
@@ -37,10 +63,12 @@ import pg from "pg";
 import { z } from "zod";
 import { drizzleLearningStore, proposeLearning } from "@lgtmoose/learnings";
 import { drizzleReplyStore } from "./replies-aws.js";
+import { carriedSchema } from "./job.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { githubBootstrap } from "./bootstrap-github.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { databaseTls } from "./database.js";
+import { retiredSinceFullReview, unpostedShadow } from "./shadow-findings.js";
 import type { ControlEnv, EmbeddingsSettings, TicketSettings } from "./env.js";
 import { ticketSourceFor } from "./tickets.js";
 import { embedderFor, learningsRetriever } from "./learnings.js";
@@ -167,10 +195,20 @@ async function recordOnPr(
     .where(eq(pullRequests.id, run.pullRequestId))
     .for("update");
   if (await newerRunPosted(tx, run)) return;
+  // Whether the review it records was on GitHub (NIC-1141): a shadow run's wasn't. Only with a
+  // review: a label-only write (a covered run's) leaves it as the review it goes with.
+  const [mode] =
+    pr.review === undefined
+      ? []
+      : await tx
+          .select({ shadow: reviewRuns.shadow })
+          .from(reviewRuns)
+          .where(eq(reviewRuns.id, run.runId));
   await tx
     .update(pullRequests)
     .set({
       lastReviewedSha: pr.headSha,
+      ...(mode === undefined ? {} : { reviewShadow: mode.shadow }),
       ...(pr.review === undefined
         ? {}
         : { lastReviewEvent: pr.review.event, lastReviewId: pr.review.id ?? null }),
@@ -193,6 +231,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
         statusLabel: pullRequests.statusLabel,
         lastReviewEvent: pullRequests.lastReviewEvent,
         lastReviewId: pullRequests.lastReviewId,
+        reviewShadow: pullRequests.reviewShadow,
         headSha: reviewRuns.headSha,
         executionArn: reviewRuns.executionArn,
       })
@@ -209,6 +248,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           statusLabel: row.statusLabel ?? undefined,
           lastReviewEvent: REVIEW_EVENTS.find((event) => event === row.lastReviewEvent),
           lastReviewId: row.lastReviewId ?? undefined,
+          ...(row.reviewShadow === false ? { reviewLive: true } : {}),
           headSha: row.headSha,
           executionArn: row.executionArn ?? undefined,
         };
@@ -249,6 +289,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           repo: input.repo,
           number: input.number,
           author: input.author,
+          ...(input.authorId === undefined ? {} : { authorId: input.authorId }),
           headSha: input.headSha,
           baseSha: input.baseSha,
         })
@@ -257,6 +298,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           set: {
             installationId: input.installationId,
             author: input.author,
+            ...(input.authorId === undefined ? {} : { authorId: input.authorId }),
             headSha: input.headSha,
             baseSha: input.baseSha,
             updatedAt: now(),
@@ -282,10 +324,36 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
       return recorded;
     },
     getRun: record,
+    async headReview(pullRequestId, headSha) {
+      const [row] = await db
+        .select({ id: reviewRuns.id, complete: reviewRuns.complete })
+        .from(reviewRuns)
+        .where(
+          and(
+            eq(reviewRuns.pullRequestId, pullRequestId),
+            eq(reviewRuns.headSha, headSha),
+            eq(reviewRuns.status, "succeeded"),
+            // Runs from before it was kept reviewed code.
+            sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+          ),
+        )
+        .orderBy(desc(reviewRuns.createdAt))
+        .limit(1);
+      return row === undefined ? undefined : { runId: row.id, complete: row.complete === true };
+    },
+    async takingReplies(runId) {
+      await db.update(reviewRuns).set({ repliesTakenAt: now() }).where(eq(reviewRuns.id, runId));
+    },
     async setPlan(runId, plan) {
       await db
         .update(reviewRuns)
-        .set({ filesTotal: plan.filesTotal, kind: plan.kind, fromSha: plan.fromSha ?? null })
+        .set({
+          filesTotal: plan.filesTotal,
+          kind: plan.kind,
+          fromSha: plan.fromSha ?? null,
+          // A run kept from the code (one for replies or `explain`) doesn't review it (NIC-1204).
+          reviewsCode: plan.reviewsCode ?? true,
+        })
         .where(eq(reviewRuns.id, runId));
     },
     async reviewedFiles(pullRequestId) {
@@ -344,6 +412,10 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
         .limit(limit);
       return rows.map((row) => row.id);
     },
+    async recordBatchCredentials(runId, batches) {
+      await replaceBatchUsage(db, runId, batchUsageRows(runId, batches));
+    },
+    personCooldowns: new DbCooldownStore(db),
     async succeedRun(runId, result) {
       await db.transaction(async (tx) => {
         // It posted, so it succeeded, even if it was superseded or failed while posting.
@@ -359,7 +431,21 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
               : { reviewEvent: result.review.event, reviewId: result.review.id ?? null }),
             filesDone: result.filesDone,
             costUsd: result.costUsd === undefined ? null : result.costUsd.toFixed(4),
-            finishedAt: now(),
+            ...(result.complete === undefined ? {} : { complete: result.complete }),
+            // What it decided (NIC-1145), quiet or not. In this same write, so a retry of the
+            // post sets the same values again.
+            ...(result.decision === undefined
+              ? {}
+              : {
+                  decision: result.decision.outcome,
+                  decisionBlocking: result.decision.counts.blocking,
+                  decisionShouldFix: result.decision.counts.should_fix,
+                  decisionNits: result.decision.counts.nit,
+                  decisionHolds: [...result.decision.holds],
+                }),
+            // The database's clock, as the retire events' (NIC-1141): what a full review finished
+            // after is compared with when findings were retired.
+            finishedAt: sql`now()`,
           })
           .where(eq(reviewRuns.id, runId))
           .returning({ runId: reviewRuns.id, pullRequestId: reviewRuns.pullRequestId });
@@ -392,7 +478,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
       return newerRunPosted(db, run);
     },
     async failRun(executionArn, error) {
-      // A run that already finished (or was superseded) keeps its status.
+      // A run that already finished (or was superseded or turned away) keeps its status.
       await db
         .update(reviewRuns)
         .set({ status: "failed", error, finishedAt: now() })
@@ -403,11 +489,28 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           ),
         );
     },
+    async recordShadow(runId, shadow) {
+      await db.update(reviewRuns).set({ shadow }).where(eq(reviewRuns.id, runId));
+    },
     async supersedeRun(runId) {
       // A run that already finished (or failed) keeps its status.
       await db
         .update(reviewRuns)
         .set({ status: "superseded", finishedAt: now() })
+        .where(and(eq(reviewRuns.id, runId), inArray(reviewRuns.status, ["queued", "running"])));
+    },
+    async turnAwayRun(runId, reason, job) {
+      // As `supersedeRun` (NIC-1221): a run that already finished keeps its status.
+      await db
+        .update(reviewRuns)
+        .set({
+          status: "turned_away",
+          turnedAway: reason,
+          finishedAt: now(),
+          ...(job?.kind === undefined ? {} : { turnedAwayKind: job.kind }),
+          ...(job?.requested === undefined ? {} : { turnedAwayRequested: job.requested }),
+          ...(job?.actor === undefined ? {} : { turnedAwayActor: job.actor }),
+        })
         .where(and(eq(reviewRuns.id, runId), inArray(reviewRuns.status, ["queued", "running"])));
     },
     async automaticReviews(repo, number) {
@@ -439,6 +542,18 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           ),
         );
       return row?.reviews ?? 0;
+    },
+    async paused(repo, number) {
+      const [row] = await db
+        .select({ pausedAt: pullRequestDispatches.pausedAt })
+        .from(pullRequestDispatches)
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, repo.toLowerCase()),
+            eq(pullRequestDispatches.number, number),
+          ),
+        );
+      return row?.pausedAt !== undefined && row.pausedAt !== null;
     },
     async resetAutomaticReviews(repo, number) {
       await writeReviewCount(repo, number, {
@@ -488,11 +603,51 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           ),
         );
     },
+    async carriesConversation(executionArn) {
+      const [row] = await db
+        .select({ merged: dispatchedExecutions.mergedRequest })
+        .from(dispatchedExecutions)
+        .where(eq(dispatchedExecutions.executionArn, executionArn))
+        .limit(1);
+      return carriedSchema.safeParse(row?.merged).data?.conversation === true;
+    },
   };
 }
 
 /** Rows per insert, to stay well under Postgres's limit on bound parameters. */
 const INSERT_CHUNK = 500;
+
+/** A row's stored reason it can't close yet (NIC-1202), when it has one this version reads. */
+function blockerOf(row: { blocker: string | null; blockerDetail: string | null }): {
+  blocker?: FindingBlocker;
+} {
+  const blocker = readBlocker(row.blocker, row.blockerDetail);
+  return blocker === undefined ? {} : { blocker };
+}
+
+/** A row's other places of the same issue (NIC-1220), well formed ones only. */
+function alsoAtOf(row: { alsoAt: unknown }): { alsoAt?: FindingPlace[] } {
+  if (!Array.isArray(row.alsoAt)) return {};
+  const places = row.alsoAt.flatMap((item: unknown): FindingPlace[] => {
+    if (typeof item !== "object" || item === null) return [];
+    const { path, line, start_line: startLine, side } = item as Record<string, unknown>;
+    if (
+      typeof path !== "string" ||
+      !Number.isInteger(line) ||
+      (side !== "LEFT" && side !== "RIGHT")
+    )
+      return [];
+    return [
+      {
+        path,
+        line: line as number,
+        ...(Number.isInteger(startLine) ? { start_line: startLine as number } : {}),
+        side,
+      },
+    ];
+  });
+  return places.length === 0 ? {} : { alsoAt: places };
+}
 
 /** Our own findings in `findings`, with a `finding_events` row for each change. */
 export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()): FindingStore {
@@ -528,13 +683,14 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 raisedAtSha: row.raisedAtSha,
                 githubCommentId: row.githubCommentId ?? undefined,
                 basePath: row.basePath ?? undefined,
+                ...alsoAtOf(row),
               },
             ],
       );
     },
     async trackedFindings(pullRequestId) {
       const rows = await db
-        .select()
+        .select({ ...getTableColumns(findings), unpostedShadow: unpostedShadow() })
         .from(findings)
         .where(
           and(
@@ -566,9 +722,69 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 status: row.status,
                 githubCommentId: row.githubCommentId ?? undefined,
                 basePath: row.basePath ?? undefined,
+                ...(row.fixClaimedAt === null
+                  ? {}
+                  : { fixClaimedAt: row.fixClaimedAt.toISOString() }),
+                ...(row.fixClaimedAt === null || row.fixClaimCheckedSha === null
+                  ? {}
+                  : { fixClaimCheckedSha: row.fixClaimCheckedSha }),
+                ...(row.unpostedShadow === true ? { unpostedShadow: true } : {}),
+                ...alsoAtOf(row),
+                ...blockerOf(row),
+                ...(row.blocker === null || row.blockerSha === null
+                  ? {}
+                  : { blockerSha: row.blockerSha }),
+                ...(row.blocker === null || row.blockerAt === null
+                  ? {}
+                  : { blockerAt: row.blockerAt.toISOString() }),
               },
             ],
       );
+    },
+    async setBlockers(pullRequestId, blockers, sha, asOf) {
+      // NIC-1202: one update per reason and detail, each by fingerprint, open or outdated only,
+      // stamped when the run read them. One marked fixed or given a reason since keeps what it
+      // has: the run never saw that.
+      // At the database's precision: never through a JavaScript Date, which keeps milliseconds.
+      const at = sql`${asOf}::timestamptz`;
+      const groups = Map.groupBy(
+        blockers,
+        ({ blocker, headless }) =>
+          `${blocker.reason}\u0000${blocker.detail ?? ""}\u0000${headless === true}`,
+      );
+      for (const group of groups.values()) {
+        const [{ blocker, headless }] = group as [(typeof group)[number]];
+        await db
+          .update(findings)
+          .set({
+            blocker: blocker.reason,
+            blockerDetail: blocker.detail ?? null,
+            // A person's decline said once: no run's head, so later runs carry it.
+            blockerSha: headless === true ? null : sha,
+            blockerAt: at,
+          })
+          .where(
+            and(
+              eq(findings.pullRequestId, pullRequestId),
+              eq(findings.source, "self"),
+              inArray(findings.status, ["open", "outdated"]),
+              inArray(
+                findings.fingerprint,
+                group.map((entry) => entry.fingerprint),
+              ),
+              // A claim is kept to the millisecond: one in the read's millisecond may have come
+              // after the read, so it counts as newer. A reason is compared exactly.
+              sql`coalesce(${findings.fixClaimedAt} < date_trunc('milliseconds', ${at}), true) and coalesce(${findings.blockerAt} <= ${at}, true)`,
+            ),
+          );
+      }
+    },
+    async clock() {
+      // ISO, to the microsecond, in UTC: what JavaScript and Postgres both read.
+      const result = (await db.execute(
+        sql`select to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at`,
+      )) as unknown as { rows: { at: unknown }[] };
+      return String(result.rows[0]?.at);
     },
     async saveFindings(pullRequestId, runId, headSha, posted) {
       if (posted.length === 0) return;
@@ -579,32 +795,38 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
             .values(
               posted
                 .slice(i, i + INSERT_CHUNK)
-                .map(({ finding, fingerprint, githubCommentId, basePath, learningIds }) => ({
-                  pullRequestId,
-                  runId,
-                  fingerprint,
-                  ruleCategory: finding.rule_category,
-                  severity: finding.severity,
-                  path: finding.path,
-                  line: finding.line,
-                  startLine: finding.start_line ?? null,
-                  side: finding.side,
-                  title: finding.title,
-                  body: finding.body,
-                  raisedAtSha: headSha,
-                  githubCommentId: githubCommentId ?? null,
-                  basePath: basePath ?? null,
-                  learningIds:
-                    learningIds === undefined || learningIds.length === 0 ? null : [...learningIds],
-                })),
+                .map(
+                  ({ finding, fingerprint, githubCommentId, basePath, learningIds, alsoAt }) => ({
+                    pullRequestId,
+                    runId,
+                    fingerprint,
+                    ruleCategory: finding.rule_category,
+                    severity: finding.severity,
+                    path: finding.path,
+                    line: finding.line,
+                    startLine: finding.start_line ?? null,
+                    side: finding.side,
+                    title: finding.title,
+                    body: finding.body,
+                    raisedAtSha: headSha,
+                    githubCommentId: githubCommentId ?? null,
+                    basePath: basePath ?? null,
+                    learningIds:
+                      learningIds === undefined || learningIds.length === 0
+                        ? null
+                        : [...learningIds],
+                    alsoAt: alsoAt === undefined || alsoAt.length === 0 ? null : [...alsoAt],
+                  }),
+                ),
             )
             .onConflictDoUpdate({
               target: [findings.pullRequestId, findings.fingerprint],
               set: {
                 runId,
                 // Never lowered: the enum runs from blocking to nit, so the least is the most
-                // severe.
-                severity: sql`least(${findings.severity}, excluded.severity)`,
+                // severe. One retired from shadow mode (NIC-1141) was never shown, so it's raised
+                // as new, at the severity raised now.
+                severity: sql`case when ${findings.status} = 'shadow' then excluded.severity else least(${findings.severity}, excluded.severity) end`,
                 // Reopened (from outdated): the new comment's ID, or none if it wasn't posted
                 // inline, since the old comment is on code that's gone. Still open: kept unless
                 // there's a new one.
@@ -613,6 +835,8 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 basePath: sql`coalesce(excluded.base_path, ${findings.basePath})`,
                 // The batch that raised it this time: its learnings are the ones that count.
                 learningIds: sql`excluded.learning_ids`,
+                // Its places as raised now (NIC-1220), like its line.
+                alsoAt: sql`excluded.also_at`,
                 line: sql`excluded.line`,
                 startLine: sql`excluded.start_line`,
                 side: sql`excluded.side`,
@@ -620,10 +844,15 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 body: sql`excluded.body`,
                 raisedAtSha: headSha,
                 status: "open",
+                // A fix claim (NIC-1140) is about the finding as it stood: raised again from fixed
+                // or retired, it's a new finding nobody has said is fixed.
+                fixClaimedAt: sql`case when ${findings.status} in ('open', 'outdated') then ${findings.fixClaimedAt} end`,
+                fixClaimedBy: sql`case when ${findings.status} in ('open', 'outdated') then ${findings.fixClaimedBy} end`,
                 updatedAt: now(),
               },
-              // A finding someone declined, disputed or resolved stays that way.
-              setWhere: inArray(findings.status, ["open", "outdated", "fixed"]),
+              // A finding someone declined, disputed or resolved stays that way. One retired from
+              // shadow mode (NIC-1141) is raised again, now as a posted finding.
+              setWhere: inArray(findings.status, ["open", "outdated", "fixed", "shadow"]),
             })
             .returning({ id: findings.id });
           // Every row may have hit a declined, disputed or resolved finding, left as it was.
@@ -638,6 +867,33 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
           );
         }
       });
+    },
+    async retireShadowFindings(pullRequestId, sha) {
+      return db.transaction(async (tx) => {
+        const rows = await tx
+          .update(findings)
+          .set({ status: "shadow", updatedAt: now() })
+          .where(and(eq(findings.pullRequestId, pullRequestId), unpostedShadow()))
+          .returning({ id: findings.id });
+        if (rows.length > 0) {
+          await tx.insert(findingEvents).values(
+            rows.map((row) => ({
+              findingId: row.id,
+              type: "shadow_retired" as const,
+              actor: "self",
+              sha,
+            })),
+          );
+        }
+        return rows.length;
+      });
+    },
+    async retiredShadowFindings(pullRequestId) {
+      const rows = await db
+        .select({ fingerprint: findings.fingerprint })
+        .from(findings)
+        .where(and(eq(findings.pullRequestId, pullRequestId), retiredSinceFullReview()));
+      return rows.map((row) => row.fingerprint);
     },
     markOutdated: (ids, sha) => moveStatus(ids, "open", "outdated", "outdated", sha),
     reopen: (ids, sha) => moveStatus(ids, "outdated", "open", "raised", sha),
@@ -658,7 +914,14 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
         return db.transaction(async (tx) => {
           const rows = await tx
             .update(findings)
-            .set({ status: to, updatedAt: now() })
+            .set({
+              status: to,
+              // Open again after a person resolved it (NIC-1140): any earlier fix claim is spent.
+              ...(to === "open"
+                ? { fixClaimedAt: null, fixClaimedBy: null, fixClaimCheckedSha: null }
+                : {}),
+              updatedAt: now(),
+            })
             .where(
               and(
                 eq(findings.pullRequestId, pullRequestId),
@@ -779,6 +1042,37 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
         .insert(findingEvents)
         .values({ findingId, type, actor: "self", sha, githubCommentId: commentId });
     },
+    async clearFixClaims(claims) {
+      for (const claim of claims) {
+        await db
+          .update(findings)
+          .set({
+            fixClaimedAt: null,
+            fixClaimedBy: null,
+            fixClaimCheckedSha: null,
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(findings.id, claim.findingId),
+              eq(findings.fixClaimedAt, new Date(claim.fixClaimedAt)),
+            ),
+          );
+      }
+    },
+    async markFixClaimsChecked(claims, headSha) {
+      for (const claim of claims) {
+        await db
+          .update(findings)
+          .set({ fixClaimCheckedSha: headSha, updatedAt: now() })
+          .where(
+            and(
+              eq(findings.id, claim.findingId),
+              eq(findings.fixClaimedAt, new Date(claim.fixClaimedAt)),
+            ),
+          );
+      }
+    },
     async fixedCommentIds(pullRequestId) {
       const rows = await db
         .select({ id: findings.githubCommentId })
@@ -874,6 +1168,13 @@ export async function awsControlDeps(
     budgets?: Budgets;
     /** `commandAliases` (`LGTMOOSE_COMMAND_ALIASES`), for check runs that name the handle. */
     commandAliases?: readonly string[];
+    /**
+     * The SSM parameter holding the dashboard's origin (`LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER`),
+     * when the dashboard is deployed: the credentials notice links its Contributors page.
+     */
+    dashboardOriginParameter?: string;
+    /** Where a batch's shared attempts start (`firstSharedFor`). Left out, 1. */
+    firstShared?: number;
   },
 ): Promise<ControlDeps & { close(): Promise<void> }> {
   const secrets = new SecretsManagerClient({});
@@ -945,8 +1246,43 @@ export async function awsControlDeps(
         : { repeatThreshold: options.repeatThreshold }),
       ...(options.budgets === undefined ? {} : { budgets: options.budgets }),
       ...(options.commandAliases === undefined ? {} : { commandAliases: options.commandAliases }),
+      ...(options.firstShared === undefined ? {} : { firstShared: options.firstShared }),
     }),
+    // The access gate describes people's secrets, never reads them.
+    authorCredentials: awsAuthorCredentials((command) => secrets.send(command)),
+    ...(options.dashboardOriginParameter === undefined
+      ? {}
+      : { dashboardUrl: dashboardOrigin(options.dashboardOriginParameter) }),
     close: () => pool.end(),
+  };
+}
+
+/** How long the dashboard's origin may take to read: the notice goes without its link after. */
+export const DASHBOARD_ORIGIN_TIMEOUT_MS = 3_000;
+
+/**
+ * The dashboard's origin from its SSM parameter, read once (and again after a failure). A read
+ * that takes longer than `timeoutMs` is given up, so a slow SSM never holds up the prepare step.
+ */
+export function dashboardOrigin(
+  name: string,
+  ssm: Pick<SSMClient, "send"> = new SSMClient({}),
+  timeoutMs = DASHBOARD_ORIGIN_TIMEOUT_MS,
+): () => Promise<string | undefined> {
+  let once: Promise<string | undefined> | undefined;
+  return () => {
+    if (once !== undefined) return once;
+    const read = ssm
+      .send(new GetParameterCommand({ Name: name }), {
+        abortSignal: AbortSignal.timeout(timeoutMs),
+      })
+      .then((reply) => reply.Parameter?.Value?.trim() || undefined);
+    once = read;
+    // Attached once, as it's made: a failed read is forgotten, unless a newer one took its place.
+    read.catch(() => {
+      if (once === read) once = undefined;
+    });
+    return read;
   };
 }
 
@@ -969,6 +1305,8 @@ export interface ControlParts {
   budgets?: Budgets;
   /** `commandAliases` (NIC-1119): a check run names the first when the App's slug can't be read. */
   commandAliases?: readonly string[];
+  /** Where a batch's shared attempts start (`firstSharedFor`). Left out, 1. */
+  firstShared?: number;
 }
 
 /**
@@ -1005,6 +1343,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     tokens: parts.tokens,
     ...(parts.commandAliases === undefined ? {} : { commandAliases: parts.commandAliases }),
     shadow: parts.shadow,
+    ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
     async github(installationId) {
       const token = installationTokenProvider({
         appId: app.appId,
@@ -1153,10 +1492,24 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
       },
       learnings: learningStore,
       maxCostUsd: parts.bootstrapMaxCostUsd ?? BOOTSTRAP_DEFAULTS.maxCostUsd,
+      // A bootstrap leaves out commands to these; without the slug, the aliases still count.
+      handles: async () => [
+        ...(await slug().then(
+          (name) => [name],
+          (error: unknown) => {
+            log("bootstrap app slug unread, using the aliases", {
+              error: error instanceof Error ? error.name : "unknown",
+            });
+            return [];
+          },
+        )),
+        ...(parts.commandAliases ?? []),
+      ],
     },
     spend: {
       store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0]),
       budgets: parts.budgets ?? budgetsSchema.parse({}),
+      ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
     },
     checksWaits: drizzleChecksWaits(db),
   };

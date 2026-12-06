@@ -27,6 +27,16 @@ An entry that can't be used, such as an unknown id, a bad file or a file that's 
 
 They live in `packages/roles/rulepacks/`.
 
+## Severity
+
+A rule's severity is where its findings start. The reviewer prompt defines the three levels:
+
+- `blocking`: merging would break something: wrong results, crashes, data loss, a security hole, a broken build or deploy.
+- `should_fix`: a real problem that isn't immediately breaking, such as missing error handling on a likely path or a missing test for new behaviour.
+- `nit`: a small, optional improvement a rule pack or convention file asks for.
+
+Findings about tests have a cap. A finding about how a test is written (its structure or names, assertion style, waits, non-null assertions, setup and teardown, or a request to cover more cases) is a `nit` at most, under the generic pack's `test-style` rule. It's `should_fix` or `blocking` only when the test could pass while the code under test is wrong, such as an assertion that never runs, and the finding must say how. A missing test for new behaviour stays `should_fix`. The generic pack also says that an exception thrown in a test fails it, and that a suggested fix must never weaken what a test checks; the TypeScript pack says a `!` in a test isn't an unsafe cast, and the React pack that `act()` with a synchronous callback needs no `await`. The cap is in the prompts and packs, not in code, and the `test-hygiene` eval fixtures check it (see [Evals](evals.md)).
+
 ## Pack format
 
 A pack is a markdown file with YAML front matter. The body after the front matter is optional guidance for the whole pack. The description and body are shown to the reviewer as plain paragraphs: headings, lists, quotes and code fences in them are kept as text, so they never change the prompt's structure. Put code in rule examples, which are shown as code.

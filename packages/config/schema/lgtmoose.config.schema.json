@@ -42,23 +42,52 @@
             "enum": [
               "claude-code",
               "codex",
-              "cursor-agent",
+              "grok-build",
               "agent-sdk"
             ],
-            "description": "The agent that runs the review: claude-code, codex, cursor-agent or agent-sdk."
+            "description": "The agent that runs the review: claude-code, codex, grok-build or agent-sdk."
           },
-          "auth": {
+          "credentials": {
+            "default": "shared",
+            "description": "shared: one credential for the deployment, reviewing everyone's PRs. personal: each PR author stores their own (lgtmoose auth <harness> --mine), used only for the PRs they open.",
             "type": "string",
             "enum": [
-              "oauth-token",
-              "api-key",
-              "bedrock",
-              "vertex",
-              "chatgpt-login",
-              "access-token",
-              "service-account"
+              "shared",
+              "personal"
+            ]
+          },
+          "auth": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "oauth-token",
+                  "api-key",
+                  "bedrock",
+                  "vertex",
+                  "chatgpt-login",
+                  "access-token",
+                  "service-account"
+                ]
+              },
+              {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "oauth-token",
+                    "api-key",
+                    "bedrock",
+                    "vertex",
+                    "chatgpt-login",
+                    "access-token",
+                    "service-account"
+                  ]
+                }
+              }
             ],
-            "description": "How the harness signs in. Each harness accepts only some methods."
+            "description": "How the harness signs in. Each harness accepts only some methods. A personal provider may list several: what a person may store for it, such as [\"oauth-token\", \"api-key\"]."
           },
           "models": {
             "description": "Model per tier (fast, standard, deep). Tiers left out use the harness default: haiku, sonnet and opus for Claude Code and the Agent SDK, the CLI's own model for Codex and Cursor.",
@@ -77,7 +106,7 @@
             }
           },
           "thinkingTokens": {
-            "description": "Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Cursor ignore it.",
+            "description": "Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it.",
             "type": "object",
             "propertyNames": {
               "type": "string",
@@ -624,6 +653,80 @@
       "required": [
         "provider"
       ],
+      "additionalProperties": false
+    },
+    "personalCredentials": {
+      "default": {
+        "claude": false,
+        "concurrency": 2
+      },
+      "description": "Deprecated: use a provider with credentials: \"personal\" and the access block. claude: true still works for one release, as a personal Claude provider with access notify, shared, shared.",
+      "type": "object",
+      "properties": {
+        "claude": {
+          "default": false,
+          "description": "Review a PR on its author's own Claude token (lgtmoose auth claude --mine), when they stored one. The provider chain stays the fallback.",
+          "type": "boolean"
+        },
+        "concurrency": {
+          "default": 2,
+          "description": "Sandbox tasks one person's token may run at once, across reviews. The default, 2, matches other plan credentials. Batches past it wait 5 minutes for a slot, then use the provider chain.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "models": {
+          "description": "Model per tier (fast, standard, deep) on a person's token. Tiers left out use Claude Code's aliases: haiku, sonnet and opus.",
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "enum": [
+              "fast",
+              "standard",
+              "deep"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[\\w.:@/[\\]-]{1,128}$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "access": {
+      "description": "Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/access.md.",
+      "type": "object",
+      "properties": {
+        "whenMissing": {
+          "default": "block",
+          "description": "An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers.",
+          "type": "string",
+          "enum": [
+            "block",
+            "notify"
+          ]
+        },
+        "whenLimited": {
+          "default": "next-personal",
+          "description": "An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot (a little over an hour), then leave the batch unreviewed. wait: the same, on one only (roles.reviewer's when they stored it, else their first). shared: move to the shared providers.",
+          "type": "string",
+          "enum": [
+            "next-personal",
+            "wait",
+            "shared"
+          ]
+        },
+        "bots": {
+          "default": "skip",
+          "description": "PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers.",
+          "type": "string",
+          "enum": [
+            "skip",
+            "shared"
+          ]
+        }
+      },
       "additionalProperties": false
     },
     "dashboard": {

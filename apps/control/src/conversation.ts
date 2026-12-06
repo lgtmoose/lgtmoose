@@ -1,4 +1,5 @@
-import type { ReviewJob, Severity } from "@lgtmoose/core";
+import { ConfigError } from "@lgtmoose/config";
+import type { FindingBlocker, ReviewJob, Severity } from "@lgtmoose/core";
 import {
   approveLearning,
   forgetLearning,
@@ -10,6 +11,7 @@ import {
   type OrgRole,
   type Permission,
 } from "@lgtmoose/learnings";
+import { headKeys } from "@lgtmoose/pipeline";
 import { inline } from "@lgtmoose/summary";
 import {
   addressesDocsHandle,
@@ -20,9 +22,23 @@ import {
   type Command,
 } from "./commands.js";
 import { describeFinding } from "./explain.js";
+import { VERIFY_PLAN_OFF, parseStoredPlan, verifyPlanReply } from "./verify-plan.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
-import { resolutionHeld } from "./thread-policy.js";
+import {
+  authorMayDeclineBlocking,
+  declineRefusal,
+  type AuthorDecline,
+  type DeclineSource,
+} from "./author-decline.js";
+import {
+  authorDeclineDetail,
+  authorNeverClears,
+  authorWithoutWriteAccess,
+  resolutionHeld,
+  withHint,
+  type HeldReason,
+} from "./thread-policy.js";
 
 /**
  * The conversation handler: comment jobs the dispatcher forwards, on a path that doesn't clone
@@ -67,6 +83,13 @@ export interface PullInfo {
   headSha: string;
   /** The base commit: where the repo config is read. Left out by older fakes. */
   baseSha?: string;
+  /**
+   * The PR's base branch and the repository's default branch (NIC-1203): `decline.blocking_by`
+   * applies only to a PR based on the default branch, as GitHub says when it's checked. Left
+   * out, it doesn't apply.
+   */
+  baseRef?: string;
+  defaultBranch?: string;
   author: string;
   open: boolean;
 }
@@ -87,6 +110,23 @@ export interface ConversationGitHub {
    * Optional: without it, no bot's comment counts.
    */
   trustedBots?(repo: string, baseSha: string): Promise<readonly string[]>;
+  /**
+   * The commit `branch` points at now, from `git/ref/heads/<branch>` (never a tag of the same
+   * name), for `decline.blocking_by` (NIC-1203). Optional: without it, nobody is listed.
+   */
+  branchTip?(repo: string, branch: string): Promise<string>;
+  /**
+   * The logins the repo config at commit `sha` lets decline a blocking finding on their own PR
+   * (`decline.blocking_by`, NIC-1203), lowercased. Throws a `ConfigError` when the config there
+   * is invalid. Optional: without it, nobody.
+   */
+  declineBlockingBy?(repo: string, sha: string): Promise<readonly string[]>;
+  /**
+   * Whether the repo config at `baseSha` turns on the verification plan (`verify_plan.enabled`,
+   * NIC-1284). Throws a `ConfigError` when the config there is invalid. Optional: without it,
+   * `verify-plan` is refused.
+   */
+  verifyPlanEnabled?(repo: string, baseSha: string): Promise<boolean>;
   /** The paths the PR changes, at head. */
   files(repo: string, number: number): Promise<string[]>;
   /** The collaborators API: a login's permission on the repository; `none` when unread. */
@@ -137,6 +177,19 @@ export interface ConversationStore {
   setPaused(repo: string, number: number, by: string | undefined): Promise<void>;
   /** Whether a run posted for the PR at this head (it was reviewed). */
   reviewedHead(repo: string, number: number, headSha: string): Promise<boolean>;
+  /**
+   * Whether one of our open or outdated findings on the PR is marked fixed and no recheck has
+   * checked that claim at `headSha` (NIC-1206): a `review` of a reviewed head rechecks those.
+   * Only claims the recheck can take count. In `shadow` mode an unanswered shadow finding does,
+   * as the recheck takes it there. Optional: without it, a reviewed head is only ever "already
+   * reviewed".
+   */
+  pendingFixClaims?(
+    repo: string,
+    number: number,
+    headSha: string,
+    shadow: boolean,
+  ): Promise<boolean>;
   /** Our finding whose inline comment is `commentId`. */
   findingByComment(
     repo: string,
@@ -150,6 +203,13 @@ export interface ConversationStore {
    * when it wasn't open or outdated any more.
    */
   decline(findingId: string, login: string, commentId: number): Promise<boolean>;
+  /**
+   * Records that the PR's author's `ignore` didn't count (NIC-1202) as the open finding's reason
+   * it can't close yet: it needs someone else's decline. Not while a fix claim waits for a
+   * recheck: one not checked at `headSha`, the PR's head as GitHub gives it now. Optional:
+   * without it, the next run doesn't know.
+   */
+  heldDecline?(findingId: string, blocker: FindingBlocker, headSha: string): Promise<void>;
   /**
    * The reply that last declined or disputed the finding, as the reply judge stored it
    * (redacted; untrusted), for `remember` (NIC-1081). Undefined when there's none on record.
@@ -217,6 +277,12 @@ export interface ConversationDeps {
       rejected: readonly { findingId: string; commentId?: number }[],
     ): Promise<void>;
   };
+  /**
+   * Reads a head's stored verification plan by its key (`headKeys(...).verifyPlan`, NIC-1284),
+   * undefined when none is stored. `verify-plan` posts a stored plan itself and queues a run only
+   * when there's none. Left out, `verify-plan` replies that the plan couldn't be read.
+   */
+  storedPlan?(key: string): Promise<string | undefined>;
   /** The job queue, for reviews a command asks for. */
   queue: { send(job: ReviewJob): Promise<void> };
   /** In shadow mode nothing is written to GitHub: reactions and replies are logged. */
@@ -419,14 +485,24 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
       reply: "Only the pull request's author or someone with write access can ask for a review.",
     };
   }
-  if (
-    !full &&
-    (await context.deps.store.reviewedHead(context.job.repo, context.job.prNumber, pull.headSha))
-  ) {
-    return {
-      ok: true,
-      reply: `${short(pull.headSha)} is already reviewed. \`@${context.slug} full review\` reviews the whole PR again.`,
-    };
+  const { store } = context.deps;
+  const { repo, prNumber } = context.job;
+  // A reviewed head with findings marked fixed since: only those claims are rechecked (NIC-1206).
+  let claimsOnly = false;
+  if (!full && (await store.reviewedHead(repo, prNumber, pull.headSha))) {
+    claimsOnly =
+      (await store.pendingFixClaims?.(
+        repo,
+        prNumber,
+        pull.headSha,
+        context.deps.shadow === true,
+      )) === true;
+    if (!claimsOnly) {
+      return {
+        ok: true,
+        reply: `${short(pull.headSha)} is already reviewed. \`@${context.slug} full review\` reviews the whole PR again.`,
+      };
+    }
   }
   await queueRequestedReview(
     context.deps,
@@ -434,7 +510,11 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
     pull.headSha,
     context.comment.author,
     context.sourceKey,
-    { full, ...(context.commentId === undefined ? {} : { commentId: context.commentId }) },
+    {
+      full,
+      ...(claimsOnly ? { claimsOnly } : {}),
+      ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
+    },
   );
   return { ok: true };
 }
@@ -446,12 +526,13 @@ async function queueRequestedReview(
   headSha: string,
   actor: string,
   sourceKey: string,
-  options: { full: boolean; commentId?: number },
+  options: { full: boolean; claimsOnly?: boolean; commentId?: number },
 ): Promise<void> {
   const now = deps.now?.() ?? new Date();
   await deps.queue.send({
     kind: "pr_updated",
     requested: options.full ? "full_review" : "review",
+    ...(options.claimsOnly === true ? { claimsOnly: true as const } : {}),
     // A redelivery dedupes on the queue and in the dispatcher.
     deliveryId: `command-${sourceKey}-${options.full ? "full" : "review"}`,
     installationId: job.installationId,
@@ -555,6 +636,136 @@ async function explainCommand(
   return { ok: true, reply: found.slice(0, 3).map(describeFinding).join("\n\n---\n\n") };
 }
 
+/**
+ * `verify-plan` (NIC-1284): asks for a run that posts the head's verification plan as a comment
+ * on the PR. That run reviews no code, changes no decision and posts no check run: it reuses the
+ * plan stored for the head, or makes one if there's none. Who may ask follows `explain`: the PR's
+ * author or someone with write access, since a plan may cost model time. Only on an open PR
+ * whose repo config at the base turns the plan on.
+ */
+async function verifyPlanCommand(context: Context): Promise<Outcome> {
+  const { deps, job, github } = context;
+  const pull = await context.pull();
+  if (!pull.open) {
+    return { ok: false, reply: "This pull request is closed, so it gets no verification plan." };
+  }
+  if (!sameLogin(context.comment.author, pull.author) && !(await hasWrite(context))) {
+    return {
+      ok: false,
+      reply:
+        "Only the pull request's author or someone with write access can ask for a verification plan.",
+    };
+  }
+  const cantRead = (what: string, error?: Error | string): Outcome => {
+    deps.log(`verify-plan: ${what} couldn't be read`, {
+      repo: job.repo,
+      prNumber: job.prNumber,
+      ...(error === undefined ? {} : { error: error instanceof Error ? error.message : error }),
+    });
+    return {
+      ok: false,
+      reply: `The ${what} couldn't be read, so no verification plan was posted.`,
+    };
+  };
+  const baseSha = pull.baseSha;
+  if (baseSha === undefined || github.verifyPlanEnabled === undefined) {
+    return cantRead("repo config at the base");
+  }
+  let enabled: boolean;
+  try {
+    enabled = await github.verifyPlanEnabled(job.repo, baseSha);
+  } catch (error) {
+    // As the dashboard's plan route says it.
+    if (error instanceof ConfigError) {
+      return {
+        ok: false,
+        reply:
+          "The repo config at the pull request's base is invalid, so no verification plan was posted.",
+      };
+    }
+    return cantRead("repo config at the base", error instanceof Error ? error : String(error));
+  }
+  if (!enabled) return { ok: false, reply: VERIFY_PLAN_OFF };
+  if (deps.storedPlan === undefined) return cantRead("stored verification plan");
+  let stored: string | undefined;
+  try {
+    stored = await deps.storedPlan(headKeys(job.repo, job.prNumber, pull.headSha).verifyPlan);
+  } catch (error) {
+    return cantRead("stored verification plan", error instanceof Error ? error : String(error));
+  }
+  // A plan stored for the head is posted here: no run, credential gate or spend cap.
+  const plan = parseStoredPlan(stored);
+  if (plan !== undefined) return { ok: true, reply: verifyPlanReply(pull.headSha, plan, true) };
+  // None yet: a plan-only run makes it and posts it (it takes no replies or explains). The
+  // dispatcher runs one per head at a time (NIC-1291): a request while it runs is answered by
+  // its post.
+  const now = deps.now?.() ?? new Date();
+  await deps.queue.send({
+    kind: "pr_updated",
+    requested: "verify_plan",
+    // One comment asks once: a redelivery dedupes on the queue and in the dispatcher.
+    deliveryId: `verify-plan-${context.sourceKey}`,
+    installationId: job.installationId,
+    repo: job.repo,
+    prNumber: job.prNumber,
+    headSha: pull.headSha,
+    actor: context.comment.author,
+    ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
+    receivedAt: now.toISOString(),
+    eventAt: job.eventAt ?? now.toISOString(),
+  });
+  return { ok: true };
+}
+
+/** What `ignore` says when the PR's author can't ignore the finding (NIC-1203). */
+function authorCantIgnore(ruleCategory: string, check: AuthorDecline | undefined): string {
+  if (authorNeverClears(ruleCategory)) {
+    return "A protected finding can't be ignored by the pull request's author. Someone else with write access can.";
+  }
+  return withHint(
+    "A blocking finding can't be ignored by the pull request's author. Someone else with write access can.",
+    check === undefined ? undefined : declineRefusal(check),
+  );
+}
+
+/**
+ * `decline.blocking_by` as the conversation Lambda reads it, with the App's token: the PR's base
+ * and the default branch as GitHub says now, the branch's tip resolved as a branch, and the
+ * config at that commit.
+ */
+function conversationDeclineSource(github: ConversationGitHub): DeclineSource {
+  return {
+    async pullBase(repo, number) {
+      const pull = await github.pull(repo, number);
+      if (pull.baseRef === undefined || pull.defaultBranch === undefined) {
+        throw new Error("GitHub didn't give the base or default branch.");
+      }
+      return { baseRef: pull.baseRef, defaultBranch: pull.defaultBranch };
+    },
+    async branchTip(repo, branch) {
+      if (github.branchTip === undefined) throw new Error("The branch can't be resolved.");
+      return github.branchTip(repo, branch);
+    },
+    async declineList(repo, sha) {
+      if (github.declineBlockingBy === undefined) throw new Error("The repo config can't be read.");
+      return github.declineBlockingBy(repo, sha);
+    },
+  };
+}
+
+/** What `ignore` says when it doesn't count, by why. */
+function ignoreHeldReply(
+  held: HeldReason,
+  ruleCategory: string,
+  check: AuthorDecline | undefined,
+): string {
+  if (held === "author") return authorCantIgnore(ruleCategory, check);
+  if (held === "author_without_write_access") {
+    return authorWithoutWriteAccess(ruleCategory, "ignore");
+  }
+  return "A blocking finding can only be ignored by someone with write access.";
+}
+
 async function ignoreCommand(context: Context): Promise<Outcome> {
   const root = context.comment.threadRootId;
   const commentId = context.commentId;
@@ -570,21 +781,44 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
   if (finding.status !== "open" && finding.status !== "outdated") {
     return { ok: true, reply: `This finding is already ${finding.status.replaceAll("_", " ")}.` };
   }
-  // Same rule as resolving its thread: a finding that holds a merge isn't self-service.
+  // Same rule as resolving its thread: a finding that holds a merge isn't self-service. The
+  // author list is checked live, and only once write access is known (`resolutionHeld`).
   const pull = await context.pull();
+  let check: AuthorDecline | undefined;
   const held = await resolutionHeld(
     finding,
     context.comment.author,
     pull.author,
     context.permission,
+    context.github.declineBlockingBy === undefined
+      ? undefined
+      : async () => {
+          check = await authorMayDeclineBlocking(
+            conversationDeclineSource(context.github),
+            context.job.repo,
+            context.job.prNumber,
+            pull.author,
+            (message, fields) => context.deps.log(message, fields),
+          );
+          return check.allowed;
+        },
   );
   if (held !== undefined) {
+    // The PR's author's: the finding's reason it can't close yet (NIC-1202). Never fails `ignore`.
+    const detail = authorDeclineDetail(finding.ruleCategory, held);
+    if (detail !== undefined) {
+      await context.deps.store
+        .heldDecline?.(finding.id, { reason: "needs_other_decline", detail }, pull.headSha)
+        .catch((error: unknown) =>
+          context.deps.log("held decline not recorded", {
+            findingId: finding.id,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+    }
     return {
       ok: false,
-      reply:
-        held === "author"
-          ? "A blocking finding can't be ignored by the pull request's author. Someone else with write access can."
-          : "A blocking finding can only be ignored by someone with write access.",
+      reply: ignoreHeldReply(held, finding.ruleCategory, check),
     };
   }
   const declined = await context.deps.store.decline(finding.id, context.comment.author, commentId);
@@ -782,6 +1016,8 @@ async function run(context: Context, command: Command): Promise<Outcome> {
       return pauseCommand(context, false);
     case "explain":
       return explainCommand(context, command.at);
+    case "verify_plan":
+      return verifyPlanCommand(context);
     case "ignore":
       return ignoreCommand(context);
     case "remember":

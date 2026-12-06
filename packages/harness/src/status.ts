@@ -7,7 +7,7 @@ import { HeadTail } from "./headtail.js";
  * linear in the text's length.
  */
 
-/** connect-rpc codes, by the HTTP status they map to. Cursor's API speaks connect. */
+/** connect-rpc codes, by the HTTP status they map to. Grok Build's API speaks connect. */
 const CONNECT_CODES: Readonly<Record<string, number>> = {
   unauthenticated: 401,
   resource_exhausted: 429,

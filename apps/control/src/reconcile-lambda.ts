@@ -8,9 +8,16 @@ import {
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { SQSClient } from "@aws-sdk/client-sqs";
-import { BOOTSTRAP_REQUEST_PREFIX } from "@lgtmoose/config";
+import {
+  BOOTSTRAP_REQUEST_PREFIX,
+  PERSONAL_PROVIDERS_ENV,
+  readChainConfig,
+} from "@lgtmoose/config";
+import { reconcileCredentials } from "./access-gate.js";
+import { awsAuthorCredentials } from "./author-credentials.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import {
+  bootstrapRefusalOf,
   bootstrapRequestFileSchema,
   type BootstrapRequestFile,
   type BootstrapStarter,
@@ -28,12 +35,14 @@ import { z } from "zod";
 import { databasePool, parseSecret, readSecret } from "./database.js";
 import { GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
 import {
+  firstSharedFor,
   readBootstrapMaxCost,
   readMaxPendingLearnings,
   readReconcileEnv,
   readRepeatThreshold,
 } from "./env.js";
-import { outcomeLearner } from "./outcome-learning-aws.js";
+import { drizzleAnswerLearningStore, outcomeLearner } from "./outcome-learning-aws.js";
+import { learnFromAnswers, type AnswerLearningDeps } from "./finding-answers.js";
 import { collectFeedback, type FeedbackDeps } from "./feedback.js";
 import { drizzleFeedbackStore, githubFeedback } from "./feedback-aws.js";
 import { log } from "./log.js";
@@ -64,8 +73,10 @@ type LambdaDeps = ReconcileDeps & {
    * The spend ledger and the batch outputs (read-only), to settle runs post never reached
    * (NIC-1079). Without a bucket, such runs settle at their estimate.
    */
-  spend: { store: SpendStore; budgets: Budgets };
+  spend: { store: SpendStore; budgets: Budgets; firstShared: number };
   runOutputs: { getText(key: string): Promise<string | undefined> };
+  /** Findings declined from the CLI or the dashboard, for outcome learning (NIC-1140). */
+  answers: AnswerLearningDeps;
 };
 
 let deps: Promise<LambdaDeps> | undefined;
@@ -123,6 +134,10 @@ function reconcileDeps(): Promise<LambdaDeps> {
     // An idle connection can drop while the container is frozen; the next query reconnects.
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     const db = drizzle({ client: pool });
+    const credentials = reconcileCredentials(
+      readChainConfig(process.env[PERSONAL_PROVIDERS_ENV]),
+      awsAuthorCredentials((command) => secrets.send(command)),
+    );
     const bucket = env.artifactBucket;
     const s3 = new S3Client({});
     const maxPending = readMaxPendingLearnings(process.env);
@@ -191,11 +206,23 @@ function reconcileDeps(): Promise<LambdaDeps> {
               ? {}
               : { incoming: () => takeBootstrapRequests(s3, bucket, log) }),
             maxCostUsd: readBootstrapMaxCost(process.env) ?? BOOTSTRAP_DEFAULTS.maxCostUsd,
+            ...bootstrapRefusalOf(process.env),
           };
     return {
       feedback,
+      answers: {
+        store: drizzleAnswerLearningStore(db),
+        rejected: (installationId: number, repo: string, rejected) =>
+          outcomes.rejectedResults?.(installationId, repo, rejected) ??
+          outcomes.rejected(installationId, repo, rejected),
+        log,
+      } satisfies AnswerLearningDeps,
       ...(bootstraps === undefined ? {} : { bootstraps }),
-      spend: { store: postgresSpend(db), budgets: readBudgets(process.env) },
+      spend: {
+        store: postgresSpend(db),
+        budgets: readBudgets(process.env),
+        firstShared: firstSharedFor(readChainConfig(process.env[PERSONAL_PROVIDERS_ENV])),
+      },
       runOutputs:
         bucket === undefined ? { getText: async () => undefined } : s3ArtifactStore(s3, bucket),
       github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
@@ -206,6 +233,8 @@ function reconcileDeps(): Promise<LambdaDeps> {
       shadow: env.shadow,
       lookbackMs: env.lookbackHours * 3_600_000,
       log,
+      // The access gate: PRs turned away for credentials, queued again once they're stored.
+      ...(credentials === undefined ? {} : { credentials }),
     };
   })().catch((error: unknown) => {
     // Try again on the next invocation rather than keep a failed setup.
@@ -235,6 +264,16 @@ export async function handler(): Promise<ReconcileCounts> {
     counts.feedbackCommentsRead = feedback.feedbackCommentsRead;
     counts.categoriesFlagged = feedback.categoriesFlagged;
     counts.errors += feedback.errors;
+  }
+  // Findings declined from the CLI or the dashboard (NIC-1140): outcome learning, as a decline
+  // on a thread gets. A failure is logged and counted, never thrown.
+  try {
+    await learnFromAnswers(ready.answers);
+  } catch (error) {
+    counts.errors += 1;
+    log("reconcile: answers not learned from", {
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
   // Spend caps (NIC-1079): runs a newer push stopped, or that failed after their batches ran,
   // are settled at what their batches reported. Logged, never thrown.

@@ -9,10 +9,12 @@ import type { FixtureScore } from "./score.js";
 import type { EvalProvider } from "./providers.js";
 
 /**
- * The roles the review pipeline runs today. The others (`crossFile`, `verifier`, …) have
- * prompts but no step that runs them yet, so an assignment naming one would measure nothing.
+ * The roles a matrix run can measure. The reviewer always runs. The verifier runs when the
+ * assignment names one, on the findings the reviewer just made (NIC-1239). The others
+ * (`crossFile`, …) have prompts but no step that runs them yet, so an assignment naming one
+ * would measure nothing.
  */
-export const EVALUATED_ROLES: readonly Role[] = ["reviewer"];
+export const EVALUATED_ROLES: readonly Role[] = ["reviewer", "verifier"];
 
 /** One configuration to evaluate: a provider for each role. */
 export interface Assignment {
@@ -52,8 +54,9 @@ export function assignmentsFromProviders(
 
 /**
  * `--roles reviewer=claude,verifier=chatgpt`: one configuration with a provider per role. The
- * reviewer is required; a role the pipeline doesn't run yet is refused, so a table never shows
- * numbers for a role that didn't run.
+ * reviewer is required. The verifier is optional and, when named, checks the reviewer's new
+ * findings before they're scored. A role the pipeline doesn't run yet is refused, so a table
+ * never shows numbers for a role that didn't run.
  */
 export function assignmentFromRoles(
   spec: string,
@@ -245,6 +248,8 @@ export async function runMatrix(
     }
     const reviewer = options.providers[assignment.roles.reviewer ?? ""];
     if (reviewer === undefined) throw new Error(`${assignment.label} has no reviewer.`);
+    const verifierId = assignment.roles.verifier;
+    const verifier = verifierId === undefined ? undefined : options.providers[verifierId];
     options.progress?.(`Running ${assignment.label}…`);
     const model = models.reviewer ?? "";
     const scores = await runFixtures(fixtures, {
@@ -254,6 +259,14 @@ export async function runMatrix(
       workRoot: options.workRoot,
       ...(options.repeat === undefined ? {} : { repeat: options.repeat }),
       ...(options.progress === undefined ? {} : { progress: options.progress }),
+      ...(verifier === undefined
+        ? {}
+        : {
+            verifier: {
+              harness: options.harnessFor(verifier, assignment),
+              model: models.verifier ?? "",
+            },
+          }),
     });
     const report = buildReport(scores, model, startedAt);
     await options.onReport?.(assignment, report);
