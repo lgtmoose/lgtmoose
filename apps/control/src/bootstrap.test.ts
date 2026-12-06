@@ -4370,6 +4370,31 @@ describe("review round 23 (NIC-1236)", () => {
   });
 });
 
+/**
+ * How much longer `run` takes on one input 8 times the base size than on 8 inputs of the base size,
+ * so a test checks how the time grows rather than how fast this machine is. Both sides do the same
+ * work over the same amount of memory, so a linear pass gives about 1 and a quadratic one about 8.
+ * Pick a base size that takes a few milliseconds for 8 runs, so one pause can't decide a side. The
+ * sides are timed in pairs, so load slows both alike, and the result is the median of the pairs'
+ * ratios after a warm-up pair.
+ */
+function timeGrowth(run: (text: string) => void, make: (size: number) => string, size: number) {
+  const factor = 8;
+  const smalls = Array.from({ length: factor }, () => make(size));
+  const large = [make(factor * size)];
+  const timed = (texts: string[]) => {
+    const started = performance.now();
+    for (const text of texts) run(text);
+    return performance.now() - started;
+  };
+  const ratios: number[] = [];
+  for (let pair = 0; pair <= 7; pair++) {
+    const ratio = timed(large) / timed(smalls);
+    if (pair > 0) ratios.push(ratio);
+  }
+  return ratios.sort((x, y) => x - y)[ratios.length >> 1] ?? 0;
+}
+
 describe("review round 24 (NIC-1236)", () => {
   const permissions: Record<string, Permission> = { "dana-dev": "write", "eli-dev": "write" };
   const permission = async (login: string): Promise<Permission> => permissions[login] ?? "read";
@@ -4462,17 +4487,21 @@ describe("review round 24 (NIC-1236)", () => {
     const tag = "details";
     // Within the body clip (`MAX_BODY_CHARS`), so every tag is closed.
     const n = Math.floor((65_536 - 100) / `<${tag}></${tag}>`.length);
-    const nested = `Use a map here please now. ${`<${tag}>`.repeat(n)}x${`</${tag}>`.repeat(n)}`;
-    const unclosed = `Use a map here please now. ${"<!--".repeat(16_000)}`;
-    let started = performance.now();
+    const nesting = (count: number) =>
+      `Use a map here please now. ${`<${tag}>`.repeat(count)}x${`</${tag}>`.repeat(count)}`;
+    const unclosing = (count: number) => `Use a map here please now. ${"<!--".repeat(count)}`;
+    const nested = nesting(n);
+    const unclosed = unclosing(16_000);
     expect(withoutElements(nested, tag)).toBe("Use a map here please now. ");
     expect(withoutElements(nested.replaceAll(tag, "blockquote"), "blockquote")).toBe(
       "Use a map here please now. ",
     );
-    expect(performance.now() - started).toBeLessThan(50);
-    started = performance.now();
     expect(withoutHtmlComments(unclosed)).toBe("Use a map here please now. ");
-    expect(performance.now() - started).toBeLessThan(50);
+    // One input 8 times longer takes about as long as 8 of the base size in one pass, and about 8
+    // times as long with a rescan per tag. 3 is well clear of both.
+    const removeTag = (text: string) => withoutElements(text, tag);
+    expect(timeGrowth(removeTag, nesting, 2 * n)).toBeLessThan(3);
+    expect(timeGrowth(withoutHtmlComments, unclosing, 64_000)).toBeLessThan(3);
     // And as a context comment's prompt text.
     for (const body of [nested, unclosed]) {
       const { kept } = await selectComments(
