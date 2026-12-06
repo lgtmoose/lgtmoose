@@ -696,7 +696,8 @@ async function verifyPlanCommand(context: Context): Promise<Outcome> {
   // A plan stored for the head is posted here: no run, credential gate or spend cap.
   const plan = parseStoredPlan(stored);
   if (plan !== undefined) return { ok: true, reply: verifyPlanReply(pull.headSha, plan, true) };
-  // None yet: a plan-only run makes it and posts it (it takes no replies or explains).
+  // None yet: a plan-only run makes it and posts it (it takes no replies or explains). The
+  // dispatcher starts one per head (NIC-1291): a request while it runs is answered by its post.
   const now = deps.now?.() ?? new Date();
   await deps.queue.send({
     kind: "pr_updated",
