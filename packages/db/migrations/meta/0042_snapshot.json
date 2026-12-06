@@ -1,5 +1,5 @@
 {
-  "id": "68edf97c-f701-4197-b26a-5a6a3c9fe759",
+  "id": "9956a2c9-e352-469b-b582-a4a287122982",
   "prevId": "52124c9f-a15c-4b63-a65b-465e76a462df",
   "version": "7",
   "dialect": "postgresql",
@@ -1289,6 +1289,31 @@
           "onUpdate": "no action"
         }
       },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.learning_sync_checks": {
+      "name": "learning_sync_checks",
+      "schema": "",
+      "columns": {
+        "repo": {
+          "name": "repo",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "checked_at": {
+          "name": "checked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},

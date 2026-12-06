@@ -46,4 +46,14 @@ describe("drizzleLearningSyncStore", () => {
     expect(await store.latest("acme/shop")).toBeUndefined();
     expect(await store.latest("acme/other")).toMatchObject({ prNumber: 5 });
   });
+
+  it("lists repositories with an unsettled push, and when each was last checked", async () => {
+    expect(await store.unsettledRepos()).toEqual(new Set(["acme/other"]));
+    const before = new Date(Date.now() - 1000);
+    expect(await store.checkedSince(before)).toEqual(new Set());
+    await store.markChecked("acme/shop");
+    await store.markChecked("acme/shop");
+    expect(await store.checkedSince(before)).toEqual(new Set(["acme/shop"]));
+    expect(await store.checkedSince(new Date(Date.now() + 60_000))).toEqual(new Set());
+  });
 });

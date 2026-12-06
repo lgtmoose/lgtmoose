@@ -1017,3 +1017,13 @@ export const learningSyncs = pgTable(
   },
   (t) => [index("learning_syncs_repo_idx").on(t.repo, t.createdAt)],
 );
+
+/**
+ * When the learnings sync (NIC-838) last checked each repository, so a daily run checks each
+ * about once a month and picks up where the last run's time ran out.
+ */
+export const learningSyncChecks = pgTable("learning_sync_checks", {
+  /** owner/name, lower case. */
+  repo: text("repo").primaryKey(),
+  checkedAt: timestamp("checked_at", { withTimezone: true }).notNull(),
+});

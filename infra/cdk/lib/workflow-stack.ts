@@ -27,7 +27,7 @@ import { Effect, PolicyStatement, type IGrantable } from "aws-cdk-lib/aws-iam";
 import { Key } from "aws-cdk-lib/aws-kms";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
-import { Schedule, ScheduleExpression, ScheduleTargetInput } from "aws-cdk-lib/aws-scheduler";
+import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
 import { LambdaInvoke } from "aws-cdk-lib/aws-scheduler-targets";
 import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
 import type { IBucket } from "aws-cdk-lib/aws-s3";
@@ -80,6 +80,7 @@ export const DATABASE_CA_FILE = "/etc/ssl/rds-global-bundle.pem";
 const DISPATCH_HANDLER = join(REPO_ROOT, "apps/control/src/dispatch-lambda.ts");
 const CREDENTIAL_HEALTH_HANDLER = join(REPO_ROOT, "apps/control/src/credential-health-lambda.ts");
 const RECONCILE_HANDLER = join(REPO_ROOT, "apps/control/src/reconcile-lambda.ts");
+const LEARNINGS_SYNC_HANDLER = join(REPO_ROOT, "apps/control/src/learnings-sync-lambda.ts");
 const CONVERSATION_HANDLER = join(REPO_ROOT, "apps/control/src/conversation-lambda.ts");
 
 /** The conversation Lambda's limit per batch: a few GitHub calls per command. */
@@ -635,6 +636,7 @@ export class WorkflowStack extends Stack {
     this.conversationQueue = this.conversationQueueOf();
     this.dispatchFunction = this.dispatcher(props, retention);
     this.reconcileFunction = this.reconciler(props, retention);
+    this.learningsSync(props, retention);
     this.conversationFunction = this.conversation(props, retention);
 
     const subnetIds = (selection: SubnetSelection) =>
@@ -947,17 +949,50 @@ export class WorkflowStack extends Stack {
       // The next run is soon; a failed one isn't retried.
       target: new LambdaInvoke(fn, { retryAttempts: 0 }),
     });
-    // The learnings sync PR (NIC-838), monthly, on the same Lambda: `LEARNINGS_SYNC_TASK` in
-    // reconcile-lambda.ts. Retried, since a reconcile run may hold the one concurrent slot.
-    new Schedule(this, "LearningsSyncSchedule", {
-      description: "Opens or updates the learnings sync PR in repositories that opt in.",
-      schedule: ScheduleExpression.cron({ day: "1", hour: "6", minute: "17" }),
-      target: new LambdaInvoke(fn, {
-        input: ScheduleTargetInput.fromObject({ task: "learnings-sync" }),
-        retryAttempts: 5,
+    return fn;
+  }
+
+  /**
+   * The learnings sync (NIC-838): daily, it opens or updates the learnings sync PR in each
+   * repository that opts in and is due (about monthly), and retires what a merged one removed
+   * (`syncLearnings` in @lgtmoose/control). Its own function, so a long run never holds up the
+   * reconciler. Like the reconciler it runs in the app subnets with the control security group,
+   * holds the GitHub App's credentials and no model credential. One at a time; each run starts
+   * repositories for 10 minutes and the next picks up the rest.
+   */
+  private learningsSync(props: WorkflowStackProps, retention: RetentionDays): void {
+    const fn = lgtmooseFunction(this, "LearningsSyncFunction", {
+      entry: LEARNINGS_SYNC_HANDLER,
+      description: "Opens or updates the learnings sync PR in repositories that opt in, daily.",
+      memorySize: 256,
+      timeout: Duration.minutes(15),
+      reservedConcurrentExecutions: 1,
+      vpc: props.vpc,
+      vpcSubnets: props.controlSubnets,
+      securityGroups: [props.controlSecurityGroup],
+      environment: {
+        DATABASE_SECRET_ARN: props.databaseSecret.secretArn,
+        DATABASE_NAME: props.databaseName,
+        GITHUB_APP_SECRET_ARN: secretId(props.githubAppSecret),
+        ALLOWED_ORGS: props.allowedOrgs.join(","),
+        LGTMOOSE_SHADOW: String(props.shadow),
+        // Lets Node verify the RDS server certificate.
+        NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+      },
+      bundling: { externalModules: ["pg-native"] },
+      logGroup: new LogGroup(this, "LearningsSyncLogs", {
+        retention,
+        removalPolicy: RemovalPolicy.DESTROY,
       }),
     });
-    return fn;
+    props.databaseSecret.grantRead(fn);
+    props.githubAppSecret.grantRead(fn);
+    new Schedule(this, "LearningsSyncSchedule", {
+      description: "Runs the learnings sync.",
+      schedule: ScheduleExpression.cron({ hour: "6", minute: "17" }),
+      // Tomorrow's run picks up what this one didn't reach.
+      target: new LambdaInvoke(fn, { retryAttempts: 0 }),
+    });
   }
 
   /**

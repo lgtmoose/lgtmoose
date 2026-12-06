@@ -1,3 +1,8 @@
+CREATE TABLE "learning_sync_checks" (
+	"repo" text PRIMARY KEY NOT NULL,
+	"checked_at" timestamp with time zone NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "learning_syncs" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"repo" text NOT NULL,

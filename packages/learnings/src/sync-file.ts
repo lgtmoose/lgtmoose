@@ -22,6 +22,15 @@ const KIND_TITLES: Record<LearningKind, string> = {
 /** A learning ID as the marker holds it: a UUID from Postgres, or a test store's ID. */
 const ID = "[a-z0-9][a-z0-9-]{0,63}";
 const MARKER = new RegExp(`<!--\\s*learning:(${ID})\\s*-->`, "g");
+const WHOLE_ID = new RegExp(`^${ID}$`);
+
+/**
+ * Whether a marker can hold this learning ID. One it can't would never be read back from the
+ * file, so the sync never records it, and never retires it.
+ */
+export function isLearningMarkerId(id: string): boolean {
+  return WHOLE_ID.test(id);
+}
 
 /**
  * One line of untrusted text: whitespace folded, and `&` and `<` escaped, so the text can't

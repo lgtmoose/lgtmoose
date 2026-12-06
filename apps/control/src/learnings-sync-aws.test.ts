@@ -1,5 +1,6 @@
 import { GitHubClient } from "@lgtmoose/poster";
 import { describe, expect, it } from "vitest";
+import { SyncWriteRefused } from "./learnings-sync.js";
 import { installationLearningsSync } from "./learnings-sync-aws.js";
 
 /** A fetch that answers `METHOD path` from `replies` (404 otherwise), and records each request. */
@@ -22,34 +23,73 @@ const client = (fetchFn: typeof fetch) =>
   new GitHubClient({ token: async () => "t", fetch: fetchFn });
 
 describe("installationLearningsSync", () => {
-  it("commits the file on the default branch's tip and creates the branch when it's missing", async () => {
-    const { fetchFn, asked } = fakeFetch({
-      "POST /repos/acme/shop/git/trees": { status: 201, body: { sha: "tree-2" } },
-      "POST /repos/acme/shop/git/commits": { status: 201, body: { sha: "commit-2" } },
-      "PATCH /repos/acme/shop/git/refs/heads/lgtmoose/learnings-sync": {
-        status: 422,
-        body: { message: "Reference does not exist" },
-      },
-      "POST /repos/acme/shop/git/refs": { status: 201, body: { ref: "x" } },
-    });
-    const github = installationLearningsSync(client(fetchFn), () => {});
-    const sha = await github.commit(
+  const commit = (fetchFn: typeof fetch) =>
+    installationLearningsSync(client(fetchFn), () => {}).commit(
       "acme/shop",
       "lgtmoose/learnings-sync",
       { sha: "main-1", treeSha: "tree-1" },
       { path: ".lgtmoose/learnings.md", content: "# x\n" },
       "Sync",
     );
-    expect(sha).toBe("commit-2");
+  const objects = {
+    "POST /repos/acme/shop/git/trees": { status: 201, body: { sha: "tree-2" } },
+    "POST /repos/acme/shop/git/commits": { status: 201, body: { sha: "commit-2" } },
+  };
+
+  it("commits the file on the default branch's tip and creates the branch when it's missing", async () => {
+    const { fetchFn, asked } = fakeFetch({
+      ...objects,
+      "POST /repos/acme/shop/git/refs": { status: 201, body: { ref: "x" } },
+    });
+    expect(await commit(fetchFn)).toBe("commit-2");
+    expect(asked.map((request) => request.key)).toEqual([
+      "POST /repos/acme/shop/git/trees",
+      "POST /repos/acme/shop/git/commits",
+      "GET /repos/acme/shop/git/ref/heads/lgtmoose/learnings-sync",
+      "POST /repos/acme/shop/git/refs",
+    ]);
     expect(asked.map((request) => request.body)).toEqual([
       {
         base_tree: "tree-1",
         tree: [{ path: ".lgtmoose/learnings.md", mode: "100644", type: "blob", content: "# x\n" }],
       },
       { message: "Sync", tree: "tree-2", parents: ["main-1"] },
-      { sha: "commit-2", force: true },
+      undefined,
       { ref: "refs/heads/lgtmoose/learnings-sync", sha: "commit-2" },
     ]);
+  });
+
+  it("moves the branch when it exists, and reads a 422 as a refusal, not a missing branch", async () => {
+    const ref = "/repos/acme/shop/git/ref/heads/lgtmoose/learnings-sync";
+    const refs = "/repos/acme/shop/git/refs/heads/lgtmoose/learnings-sync";
+    const moved = fakeFetch({
+      ...objects,
+      [`GET ${ref}`]: { body: { ref: "x" } },
+      [`PATCH ${refs}`]: { body: { ref: "x" } },
+    });
+    expect(await commit(moved.fetchFn)).toBe("commit-2");
+    expect(moved.asked.at(-1)).toEqual({
+      key: `PATCH ${refs}`,
+      body: { sha: "commit-2", force: true },
+    });
+
+    const ruleset = fakeFetch({
+      ...objects,
+      [`GET ${ref}`]: { body: { ref: "x" } },
+      [`PATCH ${refs}`]: { status: 422, body: { message: "Repository rule violations found" } },
+    });
+    await expect(commit(ruleset.fetchFn)).rejects.toBeInstanceOf(SyncWriteRefused);
+    expect(ruleset.asked.map((request) => request.key)).not.toContain(
+      "POST /repos/acme/shop/git/refs",
+    );
+  });
+
+  it("reads an empty repository as having no default branch", async () => {
+    const { fetchFn } = fakeFetch({
+      "GET /repos/acme/empty": { body: { default_branch: "main" } },
+    });
+    const github = installationLearningsSync(client(fetchFn), () => {});
+    expect(await github.defaultBranch("acme/empty")).toBeUndefined();
   });
 
   it("reads a merged PR and the open sync PR from the repository's own branch", async () => {

@@ -75,6 +75,7 @@ export {
   type OrgRole,
 } from "./store.js";
 export {
+  isLearningMarkerId,
   LEARNINGS_FILE_PATH,
   learningIdsInFile,
   ownedBy,

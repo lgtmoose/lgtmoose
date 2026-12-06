@@ -833,12 +833,40 @@ describe("conversation", () => {
   });
 });
 
+describe("learnings sync", () => {
+  function syncFunction() {
+    const entry = Object.entries(resources).find(
+      ([, r]) =>
+        r.Type === "AWS::Lambda::Function" &&
+        JSON.stringify(r.Properties.Description ?? "").includes("learnings sync PR"),
+    );
+    if (entry === undefined) throw new Error("no learnings sync function");
+    return entry;
+  }
+
+  it("runs daily on its own function, apart from the reconciler", () => {
+    const [id, fn] = syncFunction();
+    template.hasResourceProperties("AWS::Scheduler::Schedule", {
+      ScheduleExpression: "cron(17 6 * * ? *)",
+      Target: { Arn: { "Fn::GetAtt": [id, "Arn"] } },
+    });
+    expect(fn.Properties.VpcConfig).toBeDefined();
+    expect(fn.Properties.ReservedConcurrentExecutions).toBe(1);
+    expect(fn.Properties.Timeout).toBe(900);
+    const env = (fn.Properties.Environment as { Variables: Record<string, unknown> }).Variables;
+    expect(env).toMatchObject({ ALLOWED_ORGS: "lgtmoose", LGTMOOSE_SHADOW: "true" });
+    // No queue, bucket or workflow: only the database and GitHub.
+    expect(env.JOB_QUEUE_URL).toBeUndefined();
+    expect(env.ARTIFACT_BUCKET).toBeUndefined();
+  });
+});
+
 describe("reconciler", () => {
   function reconciler() {
     const entry = Object.entries(resources).find(
       ([, r]) =>
         r.Type === "AWS::Lambda::Function" &&
-        JSON.stringify(r.Properties.Environment).includes("ALLOWED_ORGS"),
+        JSON.stringify(r.Properties.Environment).includes("RECONCILE_LOOKBACK_HOURS"),
     );
     if (entry === undefined) throw new Error("no reconciler function");
     return entry;
@@ -852,17 +880,6 @@ describe("reconciler", () => {
       Target: {
         Arn: { "Fn::GetAtt": [id, "Arn"] },
         RetryPolicy: { MaximumRetryAttempts: 0 },
-      },
-    });
-  });
-
-  it("runs the learnings sync monthly, with its task as input", () => {
-    const [id] = reconciler();
-    template.hasResourceProperties("AWS::Scheduler::Schedule", {
-      ScheduleExpression: "cron(17 6 1 * ? *)",
-      Target: {
-        Arn: { "Fn::GetAtt": [id, "Arn"] },
-        Input: JSON.stringify({ task: "learnings-sync" }),
       },
     });
   });

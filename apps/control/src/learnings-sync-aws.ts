@@ -1,4 +1,4 @@
-import { learningSyncs } from "@lgtmoose/db";
+import { learningSyncChecks, learningSyncs } from "@lgtmoose/db";
 import {
   GitHubClient,
   GitHubError,
@@ -6,20 +6,24 @@ import {
   installationTokenProvider,
   repoPath,
 } from "@lgtmoose/poster";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, gte, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./database.js";
 import { collaboratorPermission, orgRole } from "./github-access.js";
-import type {
-  LearningSyncRecord,
-  LearningSyncStore,
-  LearningsSyncGitHub,
-  LearningsSyncRepos,
+import {
+  SyncWriteRefused,
+  type LearningSyncRecord,
+  type LearningSyncStore,
+  type LearningsSyncGitHub,
+  type LearningsSyncRepos,
 } from "./learnings-sync.js";
 import type { GitHubAppCredentials } from "./reconcile-aws.js";
 import { fileTextAt } from "./repo-config.js";
 
-/** `learning_syncs` (NIC-838): the commits the learnings sync pushed. */
+/**
+ * `learning_syncs` and `learning_sync_checks` (NIC-838): the commits the learnings sync pushed,
+ * and when it last checked each repository.
+ */
 export function drizzleLearningSyncStore(
   db: Db,
   now: () => Date = () => new Date(),
@@ -57,6 +61,27 @@ export function drizzleLearningSyncStore(
         .update(learningSyncs)
         .set({ settledAt: now() })
         .where(and(eq(learningSyncs.id, id), isNull(learningSyncs.settledAt)));
+    },
+    async unsettledRepos() {
+      const rows = await db
+        .selectDistinct({ repo: learningSyncs.repo })
+        .from(learningSyncs)
+        .where(isNull(learningSyncs.settledAt));
+      return new Set(rows.map((row) => row.repo));
+    },
+    async checkedSince(since) {
+      const rows = await db
+        .select({ repo: learningSyncChecks.repo })
+        .from(learningSyncChecks)
+        .where(gte(learningSyncChecks.checkedAt, since));
+      return new Set(rows.map((row) => row.repo));
+    },
+    async markChecked(repo) {
+      const at = now();
+      await db
+        .insert(learningSyncChecks)
+        .values({ repo, checkedAt: at })
+        .onConflictDoUpdate({ target: learningSyncChecks.repo, set: { checkedAt: at } });
     },
   };
 }
@@ -149,9 +174,15 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
     },
     async defaultBranch(repo) {
       const name = repoReply.parse(await github.request("GET", base(repo))).default_branch;
-      const branch = branchReply.parse(
-        await github.request("GET", `${base(repo)}/branches/${encodeURIComponent(name)}`),
-      );
+      let reply: unknown;
+      try {
+        reply = await github.request("GET", `${base(repo)}/branches/${encodeURIComponent(name)}`);
+      } catch (error) {
+        // An empty repository names a default branch that doesn't exist yet.
+        if (error instanceof GitHubError && error.status === 404) return undefined;
+        throw error;
+      }
+      const branch = branchReply.parse(reply);
       return { name, sha: branch.commit.sha, treeSha: branch.commit.commit.tree.sha };
     },
     fileAt: (repo, path, ref) => fileTextAt(github, repo, path, ref),
@@ -188,23 +219,40 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
           parents: [from.sha],
         }),
       ).sha;
-      // Move the branch, or create it when it isn't there yet (GitHub answers 422).
+      // Move the branch, or create it when it isn't there yet. A 422 on either is GitHub
+      // refusing the update, such as for a ruleset.
+      let exists = true;
       try {
-        await github.request("PATCH", `${base(repo)}/git/refs/heads/${branch}`, {
-          sha: commit,
-          force: true,
-        });
+        await github.request("GET", `${base(repo)}/git/ref/heads/${branch}`);
       } catch (error) {
-        if (!(error instanceof GitHubError && error.status === 422)) throw error;
-        await github.request("POST", `${base(repo)}/git/refs`, {
-          ref: `refs/heads/${branch}`,
-          sha: commit,
-        });
+        if (!(error instanceof GitHubError && error.status === 404)) throw error;
+        exists = false;
+      }
+      try {
+        if (exists) {
+          await github.request("PATCH", `${base(repo)}/git/refs/heads/${branch}`, {
+            sha: commit,
+            force: true,
+          });
+        } else {
+          await github.request("POST", `${base(repo)}/git/refs`, {
+            ref: `refs/heads/${branch}`,
+            sha: commit,
+          });
+        }
+      } catch (error) {
+        if (error instanceof GitHubError && error.status === 422) {
+          throw new SyncWriteRefused(error.message);
+        }
+        throw error;
       }
       return commit;
     },
     async createPull(repo, pull) {
       return numberReply.parse(await github.request("POST", `${base(repo)}/pulls`, pull)).number;
+    },
+    async closePull(repo, number) {
+      await github.request("PATCH", `${base(repo)}/pulls/${number}`, { state: "closed" });
     },
     permissions: (repo, login) => collaboratorPermission(github, split(repo), login, log),
     orgRoles: (org, login) => orgRole(github, org, login, log),

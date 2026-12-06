@@ -478,18 +478,8 @@ async function main(): Promise<void> {
     ),
     scheduled("reconcile", config.reconcileIntervalMinutes * 60_000, reconcileOnce, 60_000),
     scheduled("credential health", 6 * 3_600_000, health, 30_000),
-    // Checked daily, run every 28 days between all runners: about monthly. A timer can't wait a
-    // month (Node caps one at about 24.8 days), and the gap is kept in `local_schedules`.
-    every(
-      "learnings sync",
-      24 * 3_600_000,
-      () =>
-        runExclusive(pool, "learnings sync", 27.5 * 24 * 3_600_000, () =>
-          syncLearnings(learningsSync),
-        ),
-      log,
-      10 * 60_000,
-    ),
+    // Daily, as on AWS: each repository is checked about once a month (`SYNC_INTERVAL_MS`).
+    scheduled("learnings sync", 24 * 3_600_000, () => syncLearnings(learningsSync), 10 * 60_000),
     scheduled(
       "retention sweep",
       24 * 3_600_000,

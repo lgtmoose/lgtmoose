@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Learning } from "./store.js";
-import { learningIdsInFile, renderLearningsFile } from "./sync-file.js";
+import { isLearningMarkerId, learningIdsInFile, renderLearningsFile } from "./sync-file.js";
 
 let next = 0;
 function learning(overrides: Partial<Learning> = {}): Learning {
@@ -106,5 +106,15 @@ describe("learningIdsInFile", () => {
       "- <!-- learning:'; drop table --> nor this",
     ].join("\n");
     expect([...learningIdsInFile(text)]).toEqual(["0b6c3c1e-6a43-4b8e-9d3e-1f2a3b4c5d6e", "abc"]);
+  });
+});
+
+describe("isLearningMarkerId", () => {
+  it("accepts the IDs a marker can hold, and nothing else", () => {
+    expect(isLearningMarkerId("0b6c3c1e-6a43-4b8e-9d3e-1f2a3b4c5d6e")).toBe(true);
+    expect(isLearningMarkerId("learning-1")).toBe(true);
+    expect(isLearningMarkerId("0B6C3C1E-6A43")).toBe(false);
+    expect(isLearningMarkerId("a b")).toBe(false);
+    expect(isLearningMarkerId("")).toBe(false);
   });
 });
