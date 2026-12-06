@@ -13,7 +13,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { added, asksFor, carriedSchema, type Carried } from "./job.js";
 import type { Db } from "./database.js";
 import { log } from "./log.js";
-import { describeStatus, errorName } from "./sfn.js";
+import { describeDelivery, describeStatus, errorName } from "./sfn.js";
 import type { DispatchDeps, DispatchStore, Executions } from "./dispatch.js";
 import type { ChecksWait, ChecksWaitStore } from "./ports.js";
 import { needsTrustedResolver } from "./thread-policy.js";
@@ -42,6 +42,7 @@ export function sfnExecutions(
       }
     },
     status: (executionArn) => describeStatus(client, executionArn),
+    deliveryOf: (executionArn) => describeDelivery(client, executionArn),
     async stop(executionArn, cause) {
       try {
         await client.send(new StopExecutionCommand({ executionArn, cause }));
