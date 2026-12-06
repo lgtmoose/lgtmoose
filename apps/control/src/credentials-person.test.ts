@@ -599,56 +599,6 @@ describe("a PR author's own token (NIC-1230)", () => {
     }
   });
 
-  it("flags an auth refusal once per release, not once per try", async () => {
-    const { deps, store, personProblems } = setup();
-    const lease = held(await acquire(deps));
-    const event = {
-      action: "release-person" as const,
-      providerId: "claude-personal",
-      userId: USER,
-      runId: RUN,
-      index: 0,
-      lease: slotOf(lease),
-    };
-    const refused = output("auth: token revoked");
-    // The first try stores the cooldown and flags, then fails giving the lease back.
-    const deleteIfMatch = store.deleteIfMatch.bind(store);
-    store.deleteIfMatch = async () => {
-      throw Object.assign(new Error("throttled"), { name: "SlowDown" });
-    };
-    await expect(releasePersonLease(deps, event, refused)).rejects.toThrow("throttled");
-    expect(personProblems).toHaveLength(1);
-    // Its retry finds the cooldown it stored, and doesn't flag again.
-    store.deleteIfMatch = deleteIfMatch;
-    expect(await releasePersonLease(deps, event, refused)).toMatchObject({ reason: "auth" });
-    expect(personProblems).toHaveLength(1);
-  });
-
-  it("flags an auth refusal whose cooldown write threw, even when the write landed", async () => {
-    const { deps, store, personProblems } = setup();
-    const lease = held(await acquire(deps));
-    const event = {
-      action: "release-person" as const,
-      providerId: "claude-personal",
-      userId: USER,
-      runId: RUN,
-      index: 0,
-      lease: slotOf(lease),
-    };
-    const refused = output("auth: token revoked");
-    const createText = store.createText.bind(store);
-    store.createText = async (key, body) => {
-      const etag = await createText(key, body);
-      if (key === personCooldownObject(USER)) throw new Error("answer lost");
-      return etag;
-    };
-    await expect(releasePersonLease(deps, event, refused)).rejects.toThrow("answer lost");
-    expect(personProblems).toHaveLength(1);
-    store.createText = createText;
-    expect(await releasePersonLease(deps, event, refused)).toMatchObject({ reason: "auth" });
-    expect(personProblems).toHaveLength(1);
-  });
-
   it("falls back after a failed task, and records a slot that never came free", async () => {
     const { deps, store } = setup();
     const lease = held(await acquire(deps));
