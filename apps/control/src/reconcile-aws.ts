@@ -260,12 +260,18 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
               : notInArray(pullRequests.number, [...openNumbers]),
           ),
         )
-        .orderBy(asc(pullRequests.updatedAt), asc(pullRequests.number))
+        .orderBy(desc(pullRequests.updatedAt), desc(pullRequests.number))
         .limit(limit);
       return rows.map((row) => row.number);
     },
-    async markClosedOutOfReview(repo, numbers) {
-      if (numbers.length === 0) return 0;
+    async markClosedOutOfReview(repo, which) {
+      if ("numbers" in which && which.numbers.length === 0) return 0;
+      const only =
+        "numbers" in which ? inArray(pullRequests.number, [...which.numbers]) : undefined;
+      const except =
+        "except" in which && which.except.length > 0
+          ? notInArray(pullRequests.number, [...which.except])
+          : undefined;
       const marked = await db
         .update(pullRequests)
         .set({ outOfReview: true })
@@ -273,7 +279,8 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
           and(
             sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
             eq(pullRequests.outOfReview, false),
-            inArray(pullRequests.number, [...numbers]),
+            only,
+            except,
           ),
         )
         .returning({ id: pullRequests.id });

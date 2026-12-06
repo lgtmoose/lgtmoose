@@ -299,12 +299,47 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     expect(await store.closedCandidates?.("ACME/drafts", [], 5)).toEqual([1]);
     expect(await store.closedCandidates?.("ACME/drafts", [], 0)).toEqual([]);
     // Marked in one write, only the numbers given, and only once.
-    expect(await store.markClosedOutOfReview?.("ACME/drafts", [])).toBe(0);
-    expect(await store.markClosedOutOfReview?.("ACME/drafts", [2])).toBe(0);
-    expect(await store.markClosedOutOfReview?.("ACME/drafts", [1])).toBe(1);
+    expect(await store.markClosedOutOfReview?.("ACME/drafts", { numbers: [] })).toBe(0);
+    expect(await store.markClosedOutOfReview?.("ACME/drafts", { numbers: [2] })).toBe(0);
+    expect(await store.markClosedOutOfReview?.("ACME/drafts", { numbers: [1] })).toBe(1);
     expect((await store.pullRequests("acme/drafts")).get(1)).toMatchObject({ outOfReview: true });
-    expect(await store.markClosedOutOfReview?.("acme/drafts", [1])).toBe(0);
+    expect(await store.markClosedOutOfReview?.("acme/drafts", { numbers: [1] })).toBe(0);
     expect(await store.closedCandidates?.("acme/drafts", [], 5)).toEqual([]);
+  });
+});
+
+describe("closed PRs", () => {
+  it("lists candidates most recently updated first, and marks all but the ones excepted", async () => {
+    const ids = new Map<number, string>();
+    for (const number of [1, 2, 3]) {
+      const run = await runs.startRun({
+        installationId: 5,
+        repo: "acme/closed",
+        number,
+        author: "dev",
+        authorId: 583231,
+        headSha: X,
+        baseSha: "b".repeat(40),
+        executionArn: `arn:closed-${number}`,
+        eventAt: new Date("2026-11-14T10:00:00Z"),
+      });
+      ids.set(number, run.pullRequestId);
+    }
+    // #2 was updated last, then #3, then #1.
+    const at = (number: number, time: string) =>
+      db
+        .update(pullRequests)
+        .set({ updatedAt: new Date(time) })
+        .where(eq(pullRequests.id, ids.get(number) ?? ""));
+    await at(1, "2026-11-14T10:00:00Z");
+    await at(3, "2026-11-14T11:00:00Z");
+    await at(2, "2026-11-14T12:00:00Z");
+    expect(await store.closedCandidates?.("acme/closed", [], 5)).toEqual([2, 3, 1]);
+    expect(await store.closedCandidates?.("acme/closed", [3], 1)).toEqual([2]);
+    expect(await store.markClosedOutOfReview?.("acme/closed", { except: [2] })).toBe(2);
+    expect(await store.closedCandidates?.("acme/closed", [], 5)).toEqual([2]);
+    expect(await store.markClosedOutOfReview?.("acme/closed", { except: [] })).toBe(1);
+    expect(await store.closedCandidates?.("acme/closed", [], 5)).toEqual([]);
   });
 });
 

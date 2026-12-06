@@ -184,15 +184,18 @@ export interface ReconcileStore {
   markOutOfReview?(pullRequestId: string, outOfReview: boolean): Promise<void>;
   /**
    * Up to `limit` of the repository's PRs that aren't among `openNumbers` and aren't yet marked as
-   * out of review, by number, the least recently updated first: the PRs that may have closed.
+   * out of review, by number, the most recently updated first: the PRs that may have closed.
    * Optional, with `markClosedOutOfReview`: without both, closed PRs aren't recorded.
    */
   closedCandidates?(repo: string, openNumbers: readonly number[], limit: number): Promise<number[]>;
   /**
-   * Records the repository's PRs `numbers` (closed on GitHub) as out of review, in one write, those
-   * not yet marked. Returns how many it marked.
+   * Records the repository's PRs as closed on GitHub (out of review), in one write, those not yet
+   * marked: the PRs `numbers`, or every PR not among `except`. Returns how many it marked.
    */
-  markClosedOutOfReview?(repo: string, numbers: readonly number[]): Promise<number>;
+  markClosedOutOfReview?(
+    repo: string,
+    which: { numbers: readonly number[] } | { except: readonly number[] },
+  ): Promise<number>;
 }
 
 /** A PR turned away for its author's credentials (the access gate). */
@@ -224,9 +227,12 @@ function waitHead(wait: CredentialsWaitRow): string {
 
 /**
  * The most PRs missing from a repository's open list that one reconcile reads on their own before
- * recording them closed. The rest wait for the next sweep.
+ * recording them closed, the most recently updated first. Past it, the rest are recorded unread.
  */
 export const MAX_CLOSED_CHECKS = 20;
+
+/** How many of those reads run at once. */
+const CLOSED_CHECK_CONCURRENCY = 5;
 
 /** The most authors whose credentials one reconcile looks up, across installations. */
 export const MAX_CREDENTIAL_LOOKUPS = 25;
@@ -530,10 +536,17 @@ async function recordOutOfReview(
  * Records a recorded PR GitHub no longer lists as open as out of review: it's closed, so the
  * Waiting on credentials list leaves it out even when its close webhook was lost or it has no
  * dispatch row. A PR missing from `open` isn't always closed: it may have opened after the list
- * was read, or been skipped when another PR closed between two of its pages. So each one, up to
- * `MAX_CLOSED_CHECKS`, is read on its own first, and only those still closed are marked, in one
- * write. A reopened PR is in `open`, and `recordOutOfReview` puts it back in review. A read or
- * write that fails is counted and logged; the next sweep tries again.
+ * was read, or been skipped when another PR closed between two of its pages. So each one is read
+ * on its own first, and only those still closed are marked, in one write.
+ *
+ * Past `MAX_CLOSED_CHECKS` (a backlog, such as the first sweep after a deploy), only the most
+ * recently updated ones are read, since a PR opened mid-sweep is among them, and every other one is
+ * marked unread, in one write. An open PR that paging skipped and that isn't read is marked wrongly,
+ * until the next sweep lists it and `recordOutOfReview` puts it back in review.
+ *
+ * Reads stop at the first that fails (a rate limit, say): it's counted and logged once, and the PRs
+ * in the read set not read aren't marked. A write that fails is counted and logged. The next sweep
+ * tries again.
  */
 async function recordClosedOutOfReview(
   deps: ReconcileDeps,
@@ -545,31 +558,56 @@ async function recordClosedOutOfReview(
   const { store } = deps;
   if (store.closedCandidates === undefined || store.markClosedOutOfReview === undefined) return;
   try {
-    const candidates = await store.closedCandidates(
-      repo,
-      open.map((pull) => pull.number),
-      MAX_CLOSED_CHECKS,
-    );
-    const closed: number[] = [];
-    for (const number of candidates) {
-      try {
-        if (!(await github.pullOpen(repo, number))) closed.push(number);
-      } catch (error) {
-        counts.errors += 1;
-        deps.log("reconcile: pull request state not read", {
-          repo,
-          prNumber: number,
-          error: reason(error),
-        });
-      }
+    const openNumbers = open.map((pull) => pull.number);
+    const candidates = await store.closedCandidates(repo, openNumbers, MAX_CLOSED_CHECKS + 1);
+    if (candidates.length === 0) return;
+    const toRead = candidates.slice(0, MAX_CLOSED_CHECKS);
+    const { closed, error } = await readClosed(github, repo, toRead);
+    if (error !== undefined) {
+      counts.errors += 1;
+      deps.log("reconcile: pull request states not read", { repo, error: reason(error) });
     }
-    if (closed.length === 0) return;
-    const marked = await store.markClosedOutOfReview(repo, closed);
+    const backlog = candidates.length > MAX_CLOSED_CHECKS;
+    if (!backlog && closed.size === 0) return;
+    const marked = await store.markClosedOutOfReview(
+      repo,
+      backlog
+        ? { except: [...openNumbers, ...toRead.filter((number) => !closed.has(number))] }
+        : { numbers: [...closed] },
+    );
     if (marked > 0) deps.log("reconcile: closed PRs recorded out of review", { repo, marked });
   } catch (error) {
     counts.errors += 1;
     deps.log("reconcile: closed PRs not recorded out of review", { repo, error: reason(error) });
   }
+}
+
+/**
+ * Of the PRs `numbers`, those GitHub reads as closed, a few reads at a time. Stops at the first read
+ * that fails, and returns its error: the PRs not read by then aren't in `closed`.
+ */
+async function readClosed(
+  github: InstallationGitHub,
+  repo: string,
+  numbers: readonly number[],
+): Promise<{ closed: Set<number>; error?: unknown }> {
+  const closed = new Set<number>();
+  let failure: { error: unknown } | undefined;
+  let next = 0;
+  const worker = async () => {
+    while (failure === undefined) {
+      const number = numbers[next];
+      next += 1;
+      if (number === undefined) return;
+      try {
+        if (!(await github.pullOpen(repo, number))) closed.add(number);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: CLOSED_CHECK_CONCURRENCY }, worker));
+  return failure === undefined ? { closed } : { closed, error: failure.error };
 }
 
 interface RepoContext {
