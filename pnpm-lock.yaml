@@ -95,6 +95,9 @@ importers:
       '@lgtmoose/poster':
         specifier: workspace:*
         version: link:../../packages/poster
+      '@lgtmoose/summary':
+        specifier: workspace:*
+        version: link:../../packages/summary
       zod:
         specifier: ^4.6.7
         version: 4.6.7

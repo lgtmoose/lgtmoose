@@ -174,15 +174,16 @@ export function debounceSeconds(
 export const CHECKS_DEBOUNCE_SECONDS = 20;
 
 /**
- * Whether a job runs on a paused PR: a person's review or explain command does, and so does a
- * label added (it may be the repo's review trigger, NIC-1077, which the prepare step checks). A
- * push, and a run for replies, don't.
+ * Whether a job runs on a paused PR: a person's review, explain or verify-plan command does, and
+ * so does a label added (it may be the repo's review trigger, NIC-1077, which the prepare step
+ * checks). A push, and a run for replies, don't.
  */
 export function runsWhenPaused(job: Pick<ReviewJob, "kind" | "requested">): boolean {
   return (
     job.requested === "review" ||
     job.requested === "full_review" ||
     job.requested === "explain" ||
+    job.requested === "verify_plan" ||
     job.kind === "pr_labeled"
   );
 }
@@ -467,10 +468,12 @@ async function review(
   // A run for replies or an explain is a run of its own even when the head was reviewed, like
   // a full review: it judges the replies (or explains the findings) waiting, then posts. So is a
   // claims-only recheck (NIC-1206): the head was reviewed, and only its fix claims are checked.
+  // So is a run for `verify-plan` (NIC-1284), which posts the head's plan.
   if (
     job.requested === "full_review" ||
     job.requested === "replies" ||
     job.requested === "explain" ||
+    job.requested === "verify_plan" ||
     job.claimsOnly === true
   ) {
     return fullReview(deps, job, eventAt);
@@ -604,10 +607,14 @@ async function fullReview(
   // what it claims (NIC-1210), and the review is left to them. Beside one still preparing, it's a
   // duplicate as before, its duty carried onto them: that run takes the replies itself, or
   // answers them if its trigger turns it away (`carriesConversation`).
-  const conversation = job.requested === "replies" || job.requested === "explain";
+  // A run for `verify-plan` (NIC-1284) always starts, and only answers: no other run posts the
+  // plan as a comment, so it's never a duplicate of one.
+  const planAsked = job.requested === "verify_plan";
+  const conversation = job.requested === "replies" || job.requested === "explain" || planAsked;
   const runningOthers = others.filter((_, index) => statuses[index] === "RUNNING");
   const besideRunning =
-    conversation && runningOthers.length > 0 && (await pastPreparing(deps, runningOthers));
+    planAsked ||
+    (conversation && runningOthers.length > 0 && (await pastPreparing(deps, runningOthers)));
   const { blocked, pushes, alongside, running } =
     job.requested === "full_review" || job.claimsOnly === true
       ? await takeable(deps, job, unstopped, name)
@@ -653,8 +660,8 @@ async function fullReview(
  * (`runState`): that's the head's review. Otherwise `pushes` are executions that won't review it
  * as asked (plain pushes waiting out their debounce, a label's run its gate turned away, a run
  * for replies still preparing), for a requested review to stop and take over; and `alongside`
- * are runs planned only to answer replies and explains (reviewing no code), which it leaves to
- * answer them, running beside them without taking any.
+ * are runs planned or started only to answer replies, explains and `verify-plan` (reviewing no
+ * code), which it leaves to answer them, running beside them without taking any.
  */
 async function takeable(
   deps: DispatchDeps,
@@ -683,12 +690,20 @@ async function takeable(
     running.map((execution) => deps.store.runState(execution.executionArn)),
   );
   if (states.includes("reviewing")) return { blocked: true, pushes: [], alongside: [], running };
+  // A run started only to answer (`answersOnly`: beside the head's runs, or for `verify-plan`,
+  // NIC-1284) is left to answer while it prepares too: what it was asked, the plan's comment
+  // among it, is its own, so stopping it would lose that.
+  const answering = (execution: DispatchedExecution, index: number) =>
+    states[index] === "conversation" ||
+    (states[index] === "preparing" && execution.request?.answersOnly === true);
   return {
     blocked: false,
     pushes: running.filter(
-      (_, index) => states[index] === "waiting" || states[index] === "preparing",
+      (execution, index) =>
+        !answering(execution, index) &&
+        (states[index] === "waiting" || states[index] === "preparing"),
     ),
-    alongside: running.filter((_, index) => states[index] === "conversation"),
+    alongside: running.filter(answering),
     running,
   };
 }

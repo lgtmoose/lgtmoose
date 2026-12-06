@@ -72,6 +72,8 @@ function fakeDeps(
     baseRef?: string;
     /** The App's slug; `lgtmoose` when left out. */
     slug?: string;
+    /** `verify_plan.enabled` at the base (NIC-1284); left out, the fake can't read it. */
+    verifyPlan?: boolean | "invalid";
   } = {},
 ) {
   const reviewsRead: number[] = [];
@@ -131,6 +133,19 @@ function fakeDeps(
                   ]);
                 }
                 return lists?.[ref] ?? [];
+              },
+            }),
+        ...(options.verifyPlan === undefined
+          ? {}
+          : {
+              verifyPlanEnabled: async (_repo: string, baseSha: string) => {
+                asked.push(`plan@${baseSha}`);
+                if (options.verifyPlan === "invalid") {
+                  throw new ConfigError(".lgtmoose.yaml", [
+                    { path: "verify_plan.enabled", message: "must be true or false" },
+                  ]);
+                }
+                return options.verifyPlan === true;
               },
             }),
         files: async () => ["src/a.ts", "docs/b.md"],
@@ -626,6 +641,67 @@ describe("handleConversation", () => {
     await handleConversation(closed.deps, job());
     expect(closed.queued).toEqual([]);
     expect(closed.replies[0]?.body).toContain("closed");
+  });
+
+  describe("verify-plan (NIC-1284)", () => {
+    it("asks for a run that posts the head's plan, for the author, with only a reaction", async () => {
+      const f = fakeDeps(from("author", "@lgtmoose verify-plan"), { verifyPlan: true });
+      expect(await handleConversation(f.deps, job())).toMatchObject({ ok: true, replied: false });
+      // Read at the PR's base, which the PR can't change.
+      expect(f.asked).toContain(`plan@${"b".repeat(40)}`);
+      expect(f.queued).toEqual([
+        expect.objectContaining({
+          kind: "pr_updated",
+          requested: "verify_plan",
+          deliveryId: "verify-plan-500",
+          headSha: HEAD,
+          actor: "author",
+          commentId: 500,
+        }),
+      ]);
+      expect(f.reactions).toEqual(["500:+1"]);
+      // On a reviewed head too: the plan is what's asked for, not a review.
+      const reviewed = fakeDeps(from("maint", "@lgtmoose verify-plan"), {
+        verifyPlan: true,
+        reviewed: true,
+        permissions: { maint: "write" },
+      });
+      await handleConversation(reviewed.deps, job());
+      expect(reviewed.queued).toMatchObject([{ requested: "verify_plan" }]);
+    });
+
+    it("is refused on a repo that hasn't opted in, and when its config can't be read", async () => {
+      for (const verifyPlan of [false, undefined] as const) {
+        const f = fakeDeps(
+          from("author", "@lgtmoose verify-plan"),
+          verifyPlan === undefined ? {} : { verifyPlan },
+        );
+        expect(await handleConversation(f.deps, job())).toMatchObject({ ok: false });
+        expect(f.queued).toEqual([]);
+        expect(f.replies[0]?.body).toContain("Verification plans are off for this repository");
+        expect(f.replies[0]?.body).toContain("verify_plan.enabled");
+      }
+      const invalid = fakeDeps(from("author", "@lgtmoose verify-plan"), { verifyPlan: "invalid" });
+      expect(await handleConversation(invalid.deps, job())).toMatchObject({ ok: false });
+      expect(invalid.queued).toEqual([]);
+      expect(invalid.replies[0]?.body).toContain("couldn't be read");
+    });
+
+    it("follows explain's rule on who may ask, and queues nothing on a closed PR", async () => {
+      const visitor = fakeDeps(from("visitor", "@lgtmoose verify-plan"), { verifyPlan: true });
+      expect(await handleConversation(visitor.deps, job())).toMatchObject({ ok: false });
+      expect(visitor.queued).toEqual([]);
+      expect(visitor.replies[0]?.body).toContain("author or someone with write access");
+      // Who asked is read before the config.
+      expect(visitor.asked).not.toContain(`plan@${"b".repeat(40)}`);
+      const closed = fakeDeps(from("author", "@lgtmoose verify-plan"), {
+        verifyPlan: true,
+        open: false,
+      });
+      await handleConversation(closed.deps, job());
+      expect(closed.queued).toEqual([]);
+      expect(closed.replies[0]?.body).toContain("closed");
+    });
   });
 
   it("pauses and resumes for someone with write access only", async () => {

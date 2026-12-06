@@ -40,6 +40,7 @@ import type { Construct } from "constructs";
 import {
   DASHBOARD_CSP,
   FEEDBACK_REPORT_KEY,
+  VERIFY_PLAN_KEY_PATTERN,
   PERSON_CREDENTIAL_KIND,
   PERSON_RECOVERY_DAYS,
   PERSON_CREDENTIAL_TAGS,
@@ -92,7 +93,10 @@ export interface DashboardStackProps extends StackProps {
   apiSecurityGroup: ISecurityGroup;
   databaseSecret: ISecret;
   databaseName: string;
-  /** Holds the feedback report; the API may read that one key and nothing else. */
+  /**
+   * Holds the feedback report and each head's verification plan; the API may read those keys and
+   * nothing else.
+   */
   artifactBucket: IBucket;
   allowedOrgs: readonly string[];
   /** The deploy config's `budgets` (NIC-1079), shown against spend on the Usage page. */
@@ -179,6 +183,8 @@ export class DashboardStack extends Stack {
     signingKey.grantRead(this.apiFunction);
     // The acceptance report only: not transcripts, run data or anything else in the bucket.
     props.artifactBucket.grantRead(this.apiFunction, FEEDBACK_REPORT_KEY);
+    // Each head's verification plan, for `lgtmoose plan` (NIC-1284): those keys and no others.
+    props.artifactBucket.grantRead(this.apiFunction, VERIFY_PLAN_KEY_PATTERN);
     // People's own Claude tokens (NIC-1231): the token form creates, replaces, tags and removes
     // `lgtmoose/person/*` secrets, and the Contributors page describes them. Never a value: no
     // GetSecretValue here, and an explicit deny in case another policy ever grants one. Which

@@ -649,6 +649,50 @@ describe("dispatch: pause and requested reviews", () => {
     );
   });
 
+  it("always starts a run for verify-plan that only answers, paused or beside a run (NIC-1284)", async () => {
+    const f = fakeDeps();
+    f.pausedPrs.add("acme/shop#12");
+    // A push's run for NEW still waiting out its debounce: a reply would be a duplicate of it.
+    await dispatch(f.deps, job({ requested: "review", actor: "author", deliveryId: "c-r" }));
+    const plan = job({ requested: "verify_plan", deliveryId: "verify-plan-501", eventAt: T3 });
+    expect(await dispatch(f.deps, plan)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "verify-plan-501")),
+      stopped: [],
+    });
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "c-r"))}`);
+    expect(f.executions.get(nameOf(NEW, "verify-plan-501"))?.input).toMatchObject({
+      requested: "verify_plan",
+      conversationOnly: true,
+      debounceSeconds: 0,
+    });
+    expect(must(f.recorded.get(arn(nameOf(NEW, "verify-plan-501")))).request).toEqual({
+      labels: [],
+      conversation: true,
+      answersOnly: true,
+    });
+    // A redelivery is that run.
+    expect(await dispatch(f.deps, plan)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "verify-plan-501")),
+    });
+  });
+
+  it("leaves a run for verify-plan still preparing to post its plan beside a review (NIC-1284)", async () => {
+    const f = fakeDeps();
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    await dispatch(f.deps, job({ requested: "verify_plan", deliveryId: "p-1", eventAt: T2 }));
+    f.runs.set(arn(nameOf(NEW, "p-1")), "preparing");
+    const asked = job({ requested: "review", actor: "lead", deliveryId: "c-r", eventAt: T3 });
+    expect(await dispatch(f.deps, asked)).toMatchObject({ action: "retried" });
+    expect(f.calls).not.toContain(`stop ${arn(nameOf(NEW, "p-1"))}`);
+    // That run answers what it took: the review carries no duty for it.
+    const input = f.executions.get(nameOf(NEW, "c-r"))?.input;
+    expect(input).toMatchObject({ requested: "review" });
+    expect(input).not.toHaveProperty("answersConversation");
+  });
+
   it("answers a reply beside a push run its trigger turned away (NIC-1209)", async () => {
     const f = fakeDeps();
     // The push's run for NEW, still running: `on_push: manual` turned it away.

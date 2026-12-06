@@ -1509,6 +1509,11 @@ export async function prepare(
     delete asked.claimsOnly;
     job = asked;
   }
+  // A run for `verify-plan` (NIC-1284) only answers, however it was started: it reviews no code,
+  // waits for no CI and posts no check run.
+  if (job.requested === "verify_plan" && job.conversationOnly !== true) {
+    job = { ...job, conversationOnly: true };
+  }
   // A bot's or a fork's PR the access gate skips: before its trigger, which could post a check
   // run asking for a label or a command that would never review it.
   if (skipsBotOrFork(settings.chain, pr)) {
@@ -1887,25 +1892,28 @@ export async function prepare(
               ) + 1,
           };
     // The verification plan (NIC-1242), after every other batch. A conversation-only run has no
-    // summary to show it in; a claims-only recheck (NIC-1206), like a run for replies, reviews no
-    // code, so it shows the head's plan and never makes one.
-    const verifyPlan = conversationOnly
-      ? {}
-      : await prepareVerifyPlan(deps, repo, prepared, {
-          index:
-            Math.max(
-              -1,
-              ...prepared.jobs.map((batch) => batch.index),
-              ...judges.map((j) => j.index),
-              ...tickets.batches.map((ticket) => ticket.index),
-              ...explains.flatMap((explain) =>
-                explain.index === undefined ? [] : [explain.index],
-              ),
-              ...(recheck === undefined ? [] : [recheck.index]),
-            ) + 1,
-          answersOnly: answersOnly || claimsOnly,
-          ...(tickets.read === undefined ? {} : { tickets: tickets.read }),
-        });
+    // summary to show it in, unless it's for `verify-plan` (NIC-1284): that one posts the head's
+    // plan as a comment, and makes one when there's none. A claims-only recheck (NIC-1206), like
+    // a run for replies, reviews no code, so it shows the head's plan and never makes one.
+    const planAsked = job.requested === "verify_plan";
+    const verifyPlan =
+      conversationOnly && !planAsked
+        ? {}
+        : await prepareVerifyPlan(deps, repo, prepared, {
+            index:
+              Math.max(
+                -1,
+                ...prepared.jobs.map((batch) => batch.index),
+                ...judges.map((j) => j.index),
+                ...tickets.batches.map((ticket) => ticket.index),
+                ...explains.flatMap((explain) =>
+                  explain.index === undefined ? [] : [explain.index],
+                ),
+                ...(recheck === undefined ? [] : [recheck.index]),
+              ) + 1,
+            answersOnly: !planAsked && (answersOnly || claimsOnly),
+            ...(tickets.read === undefined ? {} : { tickets: tickets.read }),
+          });
     const planBatch = verifyPlan.batch;
     // What the caps let run, reserved before anything is dispatched: people's replies and
     // explains first, then tickets, then the review's batches in plan order (riskiest first),

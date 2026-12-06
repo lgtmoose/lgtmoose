@@ -1,0 +1,5 @@
+---
+"lgtmoose": minor
+---
+
+`@lgtmoose verify-plan` posts the verification plan for the PR's head commit as a comment, and `lgtmoose plan <owner/repo>#<n> --format md` prints it for a coding agent. Both show the plan the summary shows for that commit, rendered the same way (escaped and capped), and say it's a plan, never a result. The command, for the PR's author or someone with write access, starts a run that only answers: it reuses the plan stored for the head, makes one only when there's none, and never reviews code, changes the decision or posts a check run. The CLI reads the stored plan through the dashboard API with your GitHub token, checked as for `lgtmoose findings`, and when there's none yet says so instead of starting a run. Both are refused on a repository that hasn't turned on `verify_plan.enabled` in `.lgtmoose.yaml` at the PR's base. The dashboard API may now read each head's plan in the artifact bucket (`runs/heads/*/verify-plan.json`), and under docker compose its database login reads them through a view of those artifacts only.

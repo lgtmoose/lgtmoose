@@ -20,6 +20,7 @@ import {
   type Command,
 } from "./commands.js";
 import { describeFinding } from "./explain.js";
+import { VERIFY_PLAN_OFF } from "./verify-plan.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
 import {
@@ -118,6 +119,12 @@ export interface ConversationGitHub {
    * is invalid. Optional: without it, nobody.
    */
   declineBlockingBy?(repo: string, sha: string): Promise<readonly string[]>;
+  /**
+   * Whether the repo config at `baseSha` turns on the verification plan (`verify_plan.enabled`,
+   * NIC-1284). Throws a `ConfigError` when the config there is invalid. Optional: without it,
+   * `verify-plan` is refused.
+   */
+  verifyPlanEnabled?(repo: string, baseSha: string): Promise<boolean>;
   /** The paths the PR changes, at head. */
   files(repo: string, number: number): Promise<string[]>;
   /** The collaborators API: a login's permission on the repository; `none` when unread. */
@@ -621,6 +628,62 @@ async function explainCommand(
   return { ok: true, reply: found.slice(0, 3).map(describeFinding).join("\n\n---\n\n") };
 }
 
+/**
+ * `verify-plan` (NIC-1284): asks for a run that posts the head's verification plan as a comment
+ * on the PR. That run reviews no code, changes no decision and posts no check run: it reuses the
+ * plan stored for the head, or makes one if there's none. Who may ask follows `explain`: the PR's
+ * author or someone with write access, since a plan may cost model time. Only on an open PR
+ * whose repo config at the base turns the plan on.
+ */
+async function verifyPlanCommand(context: Context): Promise<Outcome> {
+  const { deps, job, github } = context;
+  const pull = await context.pull();
+  if (!pull.open) {
+    return { ok: false, reply: "This pull request is closed, so it gets no verification plan." };
+  }
+  if (!sameLogin(context.comment.author, pull.author) && !(await hasWrite(context))) {
+    return {
+      ok: false,
+      reply:
+        "Only the pull request's author or someone with write access can ask for a verification plan.",
+    };
+  }
+  let enabled = false;
+  if (pull.baseSha !== undefined && github.verifyPlanEnabled !== undefined) {
+    try {
+      enabled = await github.verifyPlanEnabled(job.repo, pull.baseSha);
+    } catch (error) {
+      deps.log("verify-plan: the repo config couldn't be read", {
+        repo: job.repo,
+        prNumber: job.prNumber,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return {
+        ok: false,
+        reply:
+          "The repo config at the base couldn't be read, so no verification plan was asked for.",
+      };
+    }
+  }
+  if (!enabled) return { ok: false, reply: VERIFY_PLAN_OFF };
+  const now = deps.now?.() ?? new Date();
+  await deps.queue.send({
+    kind: "pr_updated",
+    requested: "verify_plan",
+    // One comment asks once: a redelivery dedupes on the queue and in the dispatcher.
+    deliveryId: `verify-plan-${context.sourceKey}`,
+    installationId: job.installationId,
+    repo: job.repo,
+    prNumber: job.prNumber,
+    headSha: pull.headSha,
+    actor: context.comment.author,
+    ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
+    receivedAt: now.toISOString(),
+    eventAt: job.eventAt ?? now.toISOString(),
+  });
+  return { ok: true };
+}
+
 /** What `ignore` says when the PR's author can't ignore the finding (NIC-1203). */
 function authorCantIgnore(ruleCategory: string, check: AuthorDecline | undefined): string {
   if (authorNeverClears(ruleCategory)) {
@@ -920,6 +983,8 @@ async function run(context: Context, command: Command): Promise<Outcome> {
       return pauseCommand(context, false);
     case "explain":
       return explainCommand(context, command.at);
+    case "verify_plan":
+      return verifyPlanCommand(context);
     case "ignore":
       return ignoreCommand(context);
     case "remember":

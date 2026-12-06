@@ -2,6 +2,7 @@ import { verifyPlanSchema, type VerifyPlan } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import { batchOutputSchema, headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
 import { buildVerifyPlanPrompt, readConventionFilesAt, type PlannedTicket } from "@lgtmoose/roles";
+import { inline, renderVerifyPlan } from "@lgtmoose/summary";
 import { z } from "zod";
 import type { ArtifactStore } from "./ports.js";
 
@@ -18,6 +19,11 @@ import type { ArtifactStore } from "./ports.js";
  * - **Post** (`verifyPlanFor`) reads the plan, keeps the first one made at this head for every
  *   later run there, and hands it to `finishReview` for the summary. Nothing in the decision
  *   reads it.
+ *
+ * `@lgtmoose verify-plan` (NIC-1284) asks for a run that only answers: it reuses the head's
+ * plan, or makes one, and posts it as a comment (`verifyPlanReply`). `lgtmoose plan` reads the
+ * head's plan through the dashboard API (`parseStoredPlan`). Both render it with the summary's
+ * renderer.
  */
 
 /** The longest a planner run may take: it reads the PR's change and its tests. */
@@ -37,9 +43,11 @@ export interface VerifyPlanJob {
 
 const cachedSchema = z.object({ version: z.literal(1), plan: verifyPlanSchema });
 
-/** The plan kept for this head, if any. A plan that doesn't validate counts as none. */
-async function cachedPlan(store: ArtifactStore, key: string): Promise<VerifyPlan | undefined> {
-  const text = await store.getText(key);
+/**
+ * A head's plan from its stored text (`headKeys().verifyPlan`). One that doesn't validate counts
+ * as none: it's model output.
+ */
+export function parseStoredPlan(text: string | undefined): VerifyPlan | undefined {
   if (text === undefined) return undefined;
   try {
     const parsed = cachedSchema.safeParse(JSON.parse(text));
@@ -47,6 +55,33 @@ async function cachedPlan(store: ArtifactStore, key: string): Promise<VerifyPlan
   } catch {
     return undefined;
   }
+}
+
+/** The plan kept for this head, if any. A plan that doesn't validate counts as none. */
+async function cachedPlan(store: ArtifactStore, key: string): Promise<VerifyPlan | undefined> {
+  return parseStoredPlan(await store.getText(key));
+}
+
+/** What `verify-plan` says on a repository that hasn't turned the plan on (NIC-1284). */
+export const VERIFY_PLAN_OFF =
+  "Verification plans are off for this repository. They're turned on with `verify_plan.enabled: true` in `.lgtmoose.yaml` on the base branch.";
+
+/**
+ * The comment a `verify-plan` run posts (NIC-1284): the head's plan, rendered as the summary
+ * renders it (escaped and capped, under a heading that says it's a plan, not a result), or why
+ * there's none.
+ */
+export function verifyPlanReply(
+  headSha: string,
+  plan: VerifyPlan | undefined,
+  enabled: boolean,
+): string {
+  const at = inline(headSha.slice(0, 7));
+  if (!enabled) return VERIFY_PLAN_OFF;
+  if (plan === undefined || plan.scenarios.length === 0) {
+    return `No verification plan could be made for ${at} this time. Asking again tries once more.`;
+  }
+  return `Verification plan for ${at}.\n\n${renderVerifyPlan(plan)}`;
 }
 
 /**

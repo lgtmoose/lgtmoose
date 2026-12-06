@@ -131,7 +131,10 @@ export function carriedOf(job: WorkflowJob): Carried {
       : [];
   const asked = merged({ labels: job.carriedLabels ?? [] }, { labels: own }, command);
   const conversation =
-    job.requested === "replies" || job.requested === "explain" || job.answersConversation === true;
+    job.requested === "replies" ||
+    job.requested === "explain" ||
+    job.requested === "verify_plan" ||
+    job.answersConversation === true;
   if (!conversation) return asked;
   return job.conversationOnly === true
     ? { ...asked, conversation: true, answersOnly: true }

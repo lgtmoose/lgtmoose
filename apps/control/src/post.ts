@@ -85,7 +85,7 @@ import {
 } from "./recheck.js";
 import { JUDGE_REPLY_MARKER } from "./replies.js";
 import { ticketReview } from "./tickets.js";
-import { verifyPlanFor } from "./verify-plan.js";
+import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
 import { commandHandle, readManifest, type RunManifest } from "./prepare.js";
 import { applyVerification } from "./verify.js";
@@ -135,8 +135,9 @@ async function learnFromOutcomes(
 
 /**
  * The post step of a conversation-only run (`RunManifest.conversationOnly`, NIC-1077): a run for
- * replies or `explain` while the PR's code waits for a review trigger. It writes what the reply
- * judge and the explainer came to, and nothing else: no review, check run (the prepare step
+ * replies or `explain` while the PR's code waits for a review trigger, or for `verify-plan`
+ * (NIC-1284). It writes what the reply judge and the explainer came to, and a `verify-plan`
+ * run's plan, and nothing else: no review, check run (the prepare step
  * posted "Waiting for a trigger"), summary or label. A fix the judge saw isn't closed, since no
  * review of this run read its file: it gets the "wasn't reviewed again" reply. The run ends
  * superseded, so the PR's last reviewed head stays put and its new commits stay unreviewed.
@@ -267,6 +268,27 @@ async function postConversation(
     progress.explanations = true;
     await save();
   }
+  // `verify-plan` (NIC-1284): the head's plan, kept for later runs at this head if this run made
+  // it, posted as a comment on the PR. Nothing else reads it: no decision, summary or check run.
+  if (manifest.requested === "verify_plan" && !progress.verifyPlan) {
+    if (writer !== undefined) {
+      const plan =
+        manifest.verifyPlan === undefined
+          ? undefined
+          : await verifyPlanFor(deps.store, runId, manifest.review, manifest.verifyPlan);
+      await writer.comment(
+        target,
+        `${verifyPlanReply(pr.headSha, plan, manifest.review.config.verify_plan?.enabled === true)}\n\n${JUDGE_REPLY_MARKER}`,
+      );
+      deps.log("verification plan posted", {
+        runId,
+        planned: plan !== undefined,
+        reused: manifest.verifyPlan?.plan !== undefined,
+      });
+    }
+    progress.verifyPlan = true;
+    await save();
+  }
   await deps.runs.supersedeRun(runId);
   await deps.store.deleteIfMatch(keys.reviewClaim, claim.etag).catch((release: unknown) => {
     deps.log("releasing a claim failed", {
@@ -347,6 +369,8 @@ interface PostProgress {
   replies?: boolean;
   /** The run's `explain`s are answered (`answerExplanations`). */
   explanations?: boolean;
+  /** A `verify-plan` run's comment is posted (NIC-1284). */
+  verifyPlan?: boolean;
   /** The recheck's fixed findings all got their thread replies (NIC-1120). */
   rechecks?: boolean;
   /** The recheck's fixed findings whose thread reply is written (or can't ever be). */
@@ -376,6 +400,7 @@ const postProgressSchema = z.object({
   findings: z.boolean().optional(),
   replies: z.boolean().optional(),
   explanations: z.boolean().optional(),
+  verifyPlan: z.boolean().optional(),
   rechecks: z.boolean().optional(),
   rechecksReplied: z.array(z.string()).optional(),
   rechecksResolved: z.array(z.string()).optional(),
