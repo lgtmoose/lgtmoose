@@ -1,8 +1,10 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
+import { VERIFY_PLAN_KEY_PATTERN } from "@lgtmoose/config";
 import { findingEvents, findings, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
+import { headKeys } from "@lgtmoose/pipeline";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -82,6 +84,9 @@ function freshRepo() {
     tags: {} as Record<string, string | undefined>,
     /** A status GitHub answers the config read with, when it refuses it. */
     configRefused: undefined as number | undefined,
+    /** The PR's head on GitHub now (NIC-1244), and a status GitHub refuses reading it with. */
+    head: "c".repeat(40),
+    headRefused: undefined as number | undefined,
     reads: [] as string[],
   };
 }
@@ -133,6 +138,13 @@ const github: DashboardGitHub = {
   async pullBase(token, repo, number) {
     repoState.reads.push(`pull:${token}:${repo}#${number}`);
     return { baseRef: repoState.baseRef, defaultBranch: repoState.defaultBranch };
+  },
+  async pullHead(token, repo, number) {
+    repoState.reads.push(`head:${token}:${repo}#${number}`);
+    if (repoState.headRefused !== undefined) {
+      throw new DashboardGitHubError("reading a pull request", repoState.headRefused);
+    }
+    return repoState.head;
   },
   async branchTip(token, _repo, branch) {
     repoState.reads.push(`tip:${token}:${branch}`);
@@ -230,6 +242,125 @@ beforeEach(async () => {
   pullId = pull?.id ?? "";
 });
 
+describe("the head's verification plan with a token (NIC-1284)", () => {
+  const HEAD = "c".repeat(40);
+  const BASE = "b".repeat(40);
+  const plan = {
+    scenarios: [
+      {
+        goal: "Saving keeps the note",
+        steps: ["Change the quantity of a line with a note"],
+        expected: "The note is still there",
+      },
+    ],
+  };
+  /** The repo config at the PR's base, and what was read. */
+  let config: string | undefined;
+  let stored: Map<string, string>;
+  let reads: string[];
+
+  function planDeps(): DashboardDeps {
+    return {
+      ...deps,
+      github: {
+        ...github,
+        async pullCommits(token, repo, number) {
+          reads.push(`pull:${token}:${repo}#${number}`);
+          return { headSha: HEAD, baseSha: BASE };
+        },
+        async configAt(token, _repo, sha) {
+          reads.push(`config:${token}:${sha}`);
+          return config;
+        },
+      },
+      async verifyPlan(key) {
+        reads.push(`plan:${key}`);
+        return stored.get(key);
+      },
+    };
+  }
+
+  const ask = (token: string, query: Record<string, string>, using = planDeps()) =>
+    handleDashboardRequest(using, request("GET", "/api/verify-plan", withToken(token, { query })));
+  const key = headKeys("acme/api", 232, HEAD).verifyPlan;
+
+  beforeEach(() => {
+    config = "verify_plan:\n  enabled: true\n";
+    stored = new Map();
+    reads = [];
+  });
+
+  it("gives the plan stored for the PR's head on GitHub now, opted in at its base", async () => {
+    stored.set(key, JSON.stringify({ version: 1, plan }));
+    const reply = await ask(READER, { repo: "acme/api", pr: "232" });
+    expect(reply.status).toBe(200);
+    expect(JSON.parse(reply.body)).toEqual({ headSha: HEAD, plan });
+    expect(reads).toEqual([
+      `pull:${READER}:acme/api#232`,
+      `config:${READER}:${BASE}`,
+      `plan:${key}`,
+    ]);
+  });
+
+  it("gives null when the head has no plan yet, or one that doesn't validate", async () => {
+    expect(JSON.parse((await ask(READER, { repo: "acme/api", pr: "232" })).body)).toEqual({
+      headSha: HEAD,
+      plan: null,
+    });
+    stored.set(key, JSON.stringify({ version: 1, plan: { scenarios: [{ goal: "no steps" }] } }));
+    expect(JSON.parse((await ask(READER, { repo: "acme/api", pr: "232" })).body)).toMatchObject({
+      plan: null,
+    });
+  });
+
+  it("refuses a repo that hasn't opted in, or whose config is invalid, without reading a plan", async () => {
+    stored.set(key, JSON.stringify({ version: 1, plan }));
+    for (const text of [undefined, "verify_plan:\n  enabled: false\n"]) {
+      config = text;
+      const reply = await ask(READER, { repo: "acme/api", pr: "232" });
+      expect(reply.status).toBe(409);
+      expect(JSON.parse(reply.body).error).toContain("Verification plans are off");
+    }
+    config = "verify_plan:\n  enabled: maybe\n";
+    const invalid = await ask(READER, { repo: "acme/api", pr: "232" });
+    expect(invalid.status).toBe(409);
+    expect(JSON.parse(invalid.body).error).toContain("invalid");
+    expect(reads.filter((read) => read.startsWith("plan:"))).toEqual([]);
+  });
+
+  it("checks the asker's access as the findings list does, before reading anything", async () => {
+    stored.set(key, JSON.stringify({ version: 1, plan }));
+    expect((await ask(STRANGER, { repo: "acme/api", pr: "232" })).status).toBe(404);
+    expect((await ask(OUTSIDER, { repo: "acme/api", pr: "232" })).status).toBe(404);
+    expect((await ask(NO_READ_ORG, { repo: "acme/api", pr: "232" })).status).toBe(403);
+    expect((await ask(READER, { repo: "other/api", pr: "232" })).status).toBe(404);
+    expect((await ask(READER, { repo: "acme/api" })).status).toBe(400);
+    expect((await ask("not a token", { repo: "acme/api", pr: "232" })).status).toBe(401);
+    expect(reads).toEqual([]);
+    // Without a token, it's not a session route either.
+    const session = await handleDashboardRequest(
+      planDeps(),
+      request("GET", "/api/verify-plan", { query: { repo: "acme/api", pr: "232" } }),
+    );
+    expect(session.status).toBe(401);
+    expect(reads).toEqual([]);
+  });
+
+  it("reads keys the dashboard's IAM grant covers (VERIFY_PLAN_KEY_PATTERN)", () => {
+    const escaped = VERIFY_PLAN_KEY_PATTERN.split("*").map((part) =>
+      part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+    );
+    expect(key).toMatch(new RegExp(`^${escaped.join(".+")}$`));
+  });
+
+  it("says so where the dashboard can't read plans", async () => {
+    const without = planDeps();
+    delete without.verifyPlan;
+    const reply = await ask(READER, { repo: "acme/api", pr: "232" }, without);
+    expect(reply.status).toBe(501);
+  });
+});
+
 describe("a PR's decision and runs with a token (NIC-1145)", () => {
   const runs = drizzleRunStore(db);
 
@@ -293,6 +424,51 @@ describe("a PR's decision and runs with a token (NIC-1145)", () => {
         holds: ["incomplete"],
       },
     });
+  });
+
+  it("gives the PR's head on GitHub now, read with the person's token (NIC-1244)", async () => {
+    await decidedRun("arn:h:1", "c".repeat(40), { outcome: "approve", blocking: 0 }, NOW);
+    const ask = async () =>
+      JSON.parse((await get("/api/findings", READER, { repo: "acme/api", pr: "232" })).body) as {
+        headSha?: string;
+        decision: { headSha: string };
+      };
+    expect(await ask()).toMatchObject({
+      headSha: "c".repeat(40),
+      decision: { headSha: "c".repeat(40) },
+    });
+    expect(repoState.reads).toContain(`head:${READER}:acme/api#232`);
+
+    // Pushed, and no webhook has reached LGTMoose yet: GitHub's head, not the one it recorded.
+    repoState.head = "e".repeat(40);
+    expect(await ask()).toMatchObject({
+      headSha: "e".repeat(40),
+      decision: { headSha: "c".repeat(40) },
+    });
+
+    // GitHub can't give it: left out, and the findings still listed.
+    for (const status of [0, 404, 502]) {
+      repoState.headRefused = status;
+      const refused = await get("/api/findings", READER, { repo: "acme/api", pr: "232" });
+      expect(refused.status).toBe(200);
+      expect(JSON.parse(refused.body)).not.toHaveProperty("headSha");
+      expect(JSON.parse(refused.body)).toHaveProperty("decision");
+    }
+  });
+
+  it("gives no head when the GitHub port can't read one (NIC-1244)", async () => {
+    await decidedRun("arn:h:2", "c".repeat(40), { outcome: "approve", blocking: 0 }, NOW);
+    const withoutHead: DashboardGitHub = { ...github };
+    delete withoutHead.pullHead;
+    const reply = await handleDashboardRequest(
+      { ...deps, github: withoutHead },
+      request(
+        "GET",
+        "/api/findings",
+        withToken(READER, { query: { repo: "acme/api", pr: "232" } }),
+      ),
+    );
+    expect(JSON.parse(reply.body)).not.toHaveProperty("headSha");
   });
 
   it("lists the PR's runs, newest first, each with what it decided", async () => {

@@ -257,6 +257,22 @@ export const repoConfigSchema = z
       .prefault({})
       .describe("The three status labels LGTMoose keeps on a PR: pending, changes and approved."),
     /**
+     * A suggested plan for confirming the change works, in the summary (NIC-1242). Off unless the
+     * repository opts in. Read at the PR's base, like the rest of this file.
+     */
+    verify_plan: z
+      .object({
+        enabled: z
+          .boolean()
+          .default(false)
+          .describe(
+            "true: the summary has a How to verify section, three to eight scenarios with steps and the expected result, each marked as covered by an existing test or manual. Made once per head commit on the fast tier. Advice only: it never changes the decision.",
+          ),
+      })
+      .strict()
+      .prefault({})
+      .describe("A suggested verification plan in the summary."),
+    /**
      * Spend caps for this repository (NIC-1079): lower than the deployment's, never higher. Read
      * at the PR's base, like the rest of this file, so a PR can't change its own.
      */

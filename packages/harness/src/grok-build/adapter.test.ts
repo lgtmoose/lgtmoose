@@ -11,19 +11,39 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { HARNESS_SETUP_TIMEOUT_MS } from "@lgtmoose/config";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { HarnessError } from "../harness.js";
-import { cursorResult, FakeCursor, type FakeCursorResponse } from "../testing/fake-cursor.js";
+import type * as Process from "../process.js";
+import { runProcess } from "../process.js";
+import {
+  grokBuildResult,
+  FakeGrokBuild,
+  type FakeGrokBuildResponse,
+} from "../testing/fake-grok-build.js";
 import { MemoryTranscriptStore } from "../transcript.js";
 import {
-  CursorHarness,
-  cursorArgs,
-  MAX_CURSOR_ARG_PROMPT_BYTES,
-  MAX_CURSOR_PROMPT_BYTES,
-  type CursorHarnessOptions,
+  GrokBuildHarness,
+  grokBuildArgs,
+  MAX_GROK_BUILD_ARG_PROMPT_BYTES,
+  MAX_GROK_BUILD_PROMPT_BYTES,
+  type GrokBuildHarnessOptions,
 } from "./adapter.js";
-import { CURSOR_DENIED_TOOLS, cursorPermissions } from "./policy.js";
+import { GROK_BUILD_DENIED_TOOLS, grokBuildPermissions } from "./policy.js";
+import type * as Workspace from "./workspace.js";
+import { copyWorkspace } from "./workspace.js";
+
+// Records each run's time limit; the real process still runs.
+vi.mock("../process.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof Process>();
+  return { ...actual, runProcess: vi.fn(actual.runProcess) };
+});
+// Passes through to the real copy unless a test delays it.
+vi.mock("./workspace.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof Workspace>();
+  return { ...actual, copyWorkspace: vi.fn(actual.copyWorkspace) };
+});
 
 const API_KEY = "key_cursor_test_0123456789abcdef";
 
@@ -31,18 +51,21 @@ const schema = z.object({
   findings: z.array(z.object({ title: z.string(), suggestion: z.string().optional() })),
 });
 
-let fake: FakeCursor | undefined;
+let fake: FakeGrokBuild | undefined;
 let store: MemoryTranscriptStore;
 let cwd: string;
 let tmpRoot: string;
 
 beforeEach(async () => {
   store = new MemoryTranscriptStore();
-  cwd = await mkdtemp(join(tmpdir(), "lgtmoose-cursor-cwd-"));
-  tmpRoot = await mkdtemp(join(tmpdir(), "lgtmoose-cursor-tmp-"));
+  cwd = await mkdtemp(join(tmpdir(), "lgtmoose-grok-build-cwd-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), "lgtmoose-grok-build-tmp-"));
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.mocked(copyWorkspace).mockReset();
+  vi.mocked(runProcess).mockReset();
   await fake?.destroy();
   fake = undefined;
   await rm(cwd, { recursive: true, force: true });
@@ -50,11 +73,11 @@ afterEach(async () => {
 });
 
 async function harnessFor(
-  responses: readonly FakeCursorResponse[],
-  options: Partial<CursorHarnessOptions> = {},
-): Promise<CursorHarness> {
-  fake = await FakeCursor.create(responses);
-  return new CursorHarness({
+  responses: readonly FakeGrokBuildResponse[],
+  options: Partial<GrokBuildHarnessOptions> = {},
+): Promise<GrokBuildHarness> {
+  fake = await FakeGrokBuild.create(responses);
+  return new GrokBuildHarness({
     transcripts: store,
     binaryPath: fake.binaryPath,
     env: {
@@ -70,7 +93,7 @@ async function harnessFor(
 }
 
 function run(
-  harness: CursorHarness,
+  harness: GrokBuildHarness,
   overrides: { model?: string; tier?: "fast" | "deep"; prompt?: string; timeoutMs?: number } = {},
 ) {
   return harness.run({
@@ -96,9 +119,9 @@ async function failure(promise: Promise<unknown>): Promise<HarnessError> {
 
 const ANSWER = JSON.stringify({ findings: [{ title: "Off by one" }] });
 
-describe("cursorArgs", () => {
+describe("grokBuildArgs", () => {
   it("runs print mode in read-only ask mode, never with --force or MCP approval", () => {
-    const args = cursorArgs({ model: "sonnet-4.5", prompt: "-p looks like a flag" });
+    const args = grokBuildArgs({ model: "sonnet-4.5", prompt: "-p looks like a flag" });
     expect(args).toEqual([
       "--print",
       "--output-format",
@@ -119,7 +142,7 @@ describe("cursorArgs", () => {
   });
 
   it("resumes a chat for the repair retry", () => {
-    expect(cursorArgs({ resumeSessionId: "chat-1", prompt: "fix" }).slice(-4)).toEqual([
+    expect(grokBuildArgs({ resumeSessionId: "chat-1", prompt: "fix" }).slice(-4)).toEqual([
       "--resume",
       "chat-1",
       "--",
@@ -128,9 +151,38 @@ describe("cursorArgs", () => {
   });
 });
 
-describe("CursorHarness", () => {
+describe("GrokBuildHarness", () => {
+  it("starts the deadline after setup", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    const setup = vi.mocked(copyWorkspace);
+    const real = setup.getMockImplementation()!;
+    // Copying the checkout is slow.
+    setup.mockImplementationOnce(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return real(...args);
+    });
+    const result = await run(harness);
+    expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });
+    // Without the setup's half second taken off.
+    expect(vi.mocked(runProcess).mock.lastCall![0].timeoutMs).toBeGreaterThan(9_600);
+  });
+
+  it("fails as timeout when setup passes its own limit", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // Setup never finishes; its limit passes while it runs.
+    vi.mocked(copyWorkspace).mockImplementationOnce(() => {
+      vi.advanceTimersByTime(HARNESS_SETUP_TIMEOUT_MS);
+      return new Promise(() => {});
+    });
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("timeout");
+    expect(error.message).toContain("Setting up the run took longer");
+    expect(runProcess).not.toHaveBeenCalled();
+  });
+
   it("returns validated output, usage and the transcript", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     const result = await run(harness);
     expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });
     expect(result.usage).toEqual({
@@ -144,7 +196,7 @@ describe("CursorHarness", () => {
   });
 
   it("passes only the key, PATH, proxy and hardening variables, in a fresh home", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     await run(harness);
     const [call] = await fake!.calls();
     expect(call?.env.CURSOR_API_KEY).toBe(API_KEY);
@@ -160,8 +212,8 @@ describe("CursorHarness", () => {
   it("makes a fresh copy for each run, which the repair attempt reuses", async () => {
     await writeFile(join(cwd, "a.ts"), "export {};");
     const harness = await harnessFor([
-      { stdout: cursorResult("not json") },
-      { stdout: cursorResult(ANSWER) },
+      { stdout: grokBuildResult("not json") },
+      { stdout: grokBuildResult(ANSWER) },
     ]);
     await run(harness);
     // A later run on the same path sees the checkout as it is now.
@@ -176,8 +228,8 @@ describe("CursorHarness", () => {
   });
 
   it("keeps concurrent runs on one checkout apart", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
-    const prompt = "x".repeat(MAX_CURSOR_ARG_PROMPT_BYTES + 1);
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    const prompt = "x".repeat(MAX_GROK_BUILD_ARG_PROMPT_BYTES + 1);
     await Promise.all([run(harness, { prompt }), run(harness, { prompt })]);
     const calls = await fake!.calls();
     expect(calls[0]?.cwd).not.toBe(calls[1]?.cwd);
@@ -190,7 +242,7 @@ describe("CursorHarness", () => {
   });
 
   it("fails as a process error when the checkout can't be copied", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     const error = await failure(
       harness.run({
         prompt: "p",
@@ -208,7 +260,7 @@ describe("CursorHarness", () => {
   });
 
   it("allows reads of the workspace copy only, and denies the tools and roots", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     await run(harness);
     const [call] = await fake!.calls();
     const config = JSON.parse(call?.cliConfig ?? "{}") as {
@@ -219,13 +271,13 @@ describe("CursorHarness", () => {
     expect(config.permissions?.allow).toEqual([`Read(${workspace}/**)`]);
     expect(config.permissions?.allow).not.toContain("Read(**)");
     expect(config.permissions?.deny).toEqual(
-      expect.arrayContaining([...CURSOR_DENIED_TOOLS, "Read(/proc/**)", "Read(~/**)"]),
+      expect.arrayContaining([...GROK_BUILD_DENIED_TOOLS, "Read(/proc/**)", "Read(~/**)"]),
     );
   });
 
   it("denies the roots that don't hold the workspace, and no root that does", () => {
-    const sandbox = cursorPermissions("/tmp/lgtmoose-cursor-x/checkout");
-    expect(sandbox.allow).toEqual(["Read(/tmp/lgtmoose-cursor-x/checkout/**)"]);
+    const sandbox = grokBuildPermissions("/tmp/lgtmoose-grok-build-x/checkout");
+    expect(sandbox.allow).toEqual(["Read(/tmp/lgtmoose-grok-build-x/checkout/**)"]);
     expect(sandbox.deny).toEqual(
       expect.arrayContaining([
         "Read(/proc/**)",
@@ -236,7 +288,7 @@ describe("CursorHarness", () => {
     );
     expect(sandbox.deny).not.toContain("Read(/tmp/**)");
     // A sibling whose name only starts the same is still denied.
-    expect(cursorPermissions("/homework/x").deny).toContain("Read(/home/**)");
+    expect(grokBuildPermissions("/homework/x").deny).toContain("Read(/home/**)");
   });
 
   it("runs on a copy without .git, .cursor, .claude or rule files, leaving the checkout alone", async () => {
@@ -254,7 +306,7 @@ describe("CursorHarness", () => {
     await writeFile(join(cwd, "pkg", "a.ts"), "export {};");
     await writeFile(join(cwd, "src.ts"), "");
     const before = (await readdir(cwd, { recursive: true })).sort();
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     await run(harness);
     const [call] = await fake!.calls();
     expect(call?.cwd).not.toBe(cwd);
@@ -272,7 +324,7 @@ describe("CursorHarness", () => {
     // A link to a config dir under a skipped name, and an absolute one back into the checkout.
     await symlink("config", join(cwd, ".cursor"));
     await symlink(join(cwd, "README.md"), join(cwd, "abs"));
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     await run(harness);
     const [call] = await fake!.calls();
     expect(call?.checkoutEntries).toEqual(["README.md", "config", "docs"]);
@@ -282,7 +334,7 @@ describe("CursorHarness", () => {
   });
 
   it("replaces NULs in a prompt with U+FFFD and sends it as usual", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     const result = await run(harness, { prompt: "Review this batch.\0 The diff has a NUL." });
     expect(result.output.findings).toHaveLength(1);
     const [call] = await fake!.calls();
@@ -294,8 +346,8 @@ describe("CursorHarness", () => {
   });
 
   it("writes no NUL into a long prompt's task file", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
-    const prompt = `\0${"x".repeat(MAX_CURSOR_ARG_PROMPT_BYTES)}`;
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    const prompt = `\0${"x".repeat(MAX_GROK_BUILD_ARG_PROMPT_BYTES)}`;
     await run(harness, { prompt });
     const [call] = await fake!.calls();
     expect(call?.argv.at(-1)).toMatch(/lgtmoose-task-[\w-]+\/prompt-1\.md/);
@@ -304,8 +356,8 @@ describe("CursorHarness", () => {
   });
 
   it("puts a prompt too long for one argument in a task file in the workspace", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
-    const prompt = "x".repeat(MAX_CURSOR_ARG_PROMPT_BYTES + 1);
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    const prompt = "x".repeat(MAX_GROK_BUILD_ARG_PROMPT_BYTES + 1);
     await run(harness, { prompt });
     const [call] = await fake!.calls();
     const arg = call?.argv.at(-1) ?? "";
@@ -315,7 +367,7 @@ describe("CursorHarness", () => {
   });
 
   it("describes the schema in the prompt, the last argument", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     await run(harness);
     const [call] = await fake!.calls();
     const prompt = call?.argv.at(-1) ?? "";
@@ -326,26 +378,26 @@ describe("CursorHarness", () => {
 
   it("maps the tier to a model, and a run's model wins", async () => {
     const models = { fast: "gpt-5-mini", deep: "opus-4.5" };
-    let harness = await harnessFor([{ stdout: cursorResult(ANSWER) }], { models });
+    let harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }], { models });
     await run(harness, { tier: "deep" });
     expect((await fake!.calls())[0]?.argv).toContain("opus-4.5");
     await fake!.destroy();
 
-    harness = await harnessFor([{ stdout: cursorResult(ANSWER) }], { models });
+    harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }], { models });
     await run(harness, { tier: "fast", model: "sonnet-4.5" });
     const argv = (await fake!.calls())[0]?.argv ?? [];
     expect(argv[argv.indexOf("--model") + 1]).toBe("sonnet-4.5");
     await fake!.destroy();
 
-    harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
+    harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     await run(harness);
     expect((await fake!.calls())[0]?.argv).not.toContain("--model");
   });
 
   it("repairs invalid output once, resuming the chat", async () => {
     const harness = await harnessFor([
-      { stdout: cursorResult('{"findings": [{"name": 1}]}', "chat-9") },
-      { stdout: cursorResult(`\`\`\`json\n${ANSWER}\n\`\`\``, "chat-9") },
+      { stdout: grokBuildResult('{"findings": [{"name": 1}]}', "chat-9") },
+      { stdout: grokBuildResult(`\`\`\`json\n${ANSWER}\n\`\`\``, "chat-9") },
     ]);
     const result = await run(harness);
     expect(result.output.findings[0]?.title).toBe("Off by one");
@@ -361,7 +413,7 @@ describe("CursorHarness", () => {
   });
 
   it("fails with invalid_output after the repair retry also fails", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult("not json") }]);
+    const harness = await harnessFor([{ stdout: grokBuildResult("not json") }]);
     const error = await failure(run(harness));
     expect(error.kind).toBe("invalid_output");
     expect(error.transcriptKeys).toHaveLength(2);
@@ -369,7 +421,7 @@ describe("CursorHarness", () => {
 
   it("refuses output that contains the key", async () => {
     const leak = JSON.stringify({ findings: [{ title: `key ${API_KEY}` }] });
-    const harness = await harnessFor([{ stdout: cursorResult(leak) }]);
+    const harness = await harnessFor([{ stdout: grokBuildResult(leak) }]);
     const error = await failure(run(harness));
     expect(error.kind).toBe("invalid_output");
     expect(error.message).not.toContain(API_KEY);
@@ -545,7 +597,7 @@ describe("CursorHarness", () => {
   });
 
   it("fails without a key before starting the CLI", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }], {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }], {
       env: { PATH: process.env.PATH },
     });
     expect((await failure(run(harness))).kind).toBe("auth");
@@ -553,8 +605,8 @@ describe("CursorHarness", () => {
   });
 
   it("refuses a prompt too large to review, so the chain moves on", async () => {
-    const harness = await harnessFor([{ stdout: cursorResult(ANSWER) }]);
-    const error = await failure(run(harness, { prompt: "x".repeat(MAX_CURSOR_PROMPT_BYTES) }));
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    const error = await failure(run(harness, { prompt: "x".repeat(MAX_GROK_BUILD_PROMPT_BYTES) }));
     expect(error.kind).toBe("input_too_large");
     expect(await fake!.calls()).toEqual([]);
   });
@@ -569,9 +621,9 @@ describe("CursorHarness", () => {
           result: JSON.stringify({ findings: Array.from({ length: 60 }, () => ({ name: 1 })) }),
         })}\n`,
       },
-      { stdout: cursorResult(ANSWER) },
+      { stdout: grokBuildResult(ANSWER) },
     ]);
-    const prompt = "x".repeat(MAX_CURSOR_ARG_PROMPT_BYTES - 1000);
+    const prompt = "x".repeat(MAX_GROK_BUILD_ARG_PROMPT_BYTES - 1000);
     const result = await run(harness, { prompt });
     expect(result.output.findings).toHaveLength(1);
     const calls = await fake!.calls();

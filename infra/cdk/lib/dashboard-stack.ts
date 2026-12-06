@@ -40,6 +40,7 @@ import type { Construct } from "constructs";
 import {
   DASHBOARD_CSP,
   FEEDBACK_REPORT_KEY,
+  VERIFY_PLAN_KEY_PATTERN,
   PERSON_CREDENTIAL_KIND,
   PERSON_RECOVERY_DAYS,
   PERSON_CREDENTIAL_TAGS,
@@ -49,7 +50,7 @@ import {
   type DeployConfig,
 } from "@lgtmoose/config";
 
-import { lgtmooseFunction } from "./lambda.js";
+import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const DASHBOARD_HANDLER = join(REPO_ROOT, "apps/control/src/dashboard-lambda.ts");
@@ -92,7 +93,10 @@ export interface DashboardStackProps extends StackProps {
   apiSecurityGroup: ISecurityGroup;
   databaseSecret: ISecret;
   databaseName: string;
-  /** Holds the feedback report; the API may read that one key and nothing else. */
+  /**
+   * Holds the feedback report and each head's verification plan; the API may read those keys and
+   * nothing else.
+   */
   artifactBucket: IBucket;
   allowedOrgs: readonly string[];
   /** The deploy config's `budgets` (NIC-1079), shown against spend on the Usage page. */
@@ -104,10 +108,10 @@ export interface DashboardStackProps extends StackProps {
    */
   shadow?: boolean;
   /**
-   * Whether reviews use people's own Claude tokens (NIC-1230's `personalCredentials`). The
-   * Contributors page says whose credential each person's reviews run on. Defaults to off.
+   * The config's personal providers (`chainConfigEnv`, NIC-1230): the Contributors page shows a
+   * row and a form for each. Left out: personal credentials off.
    */
-  personalCredentials?: boolean;
+  personalProvidersEnv?: string;
 }
 
 /**
@@ -160,7 +164,10 @@ export class DashboardStack extends Stack {
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
         LGTMOOSE_SHADOW: String(props.shadow ?? true),
         // The Contributors page (NIC-1231): whether stored tokens are used.
-        LGTMOOSE_PERSONAL_CREDENTIALS: String(props.personalCredentials ?? false),
+        LGTMOOSE_PERSONAL_CREDENTIALS: String(props.personalProvidersEnv !== undefined),
+        ...(props.personalProvidersEnv === undefined
+          ? {}
+          : { LGTMOOSE_PERSONAL_PROVIDERS: props.personalProvidersEnv }),
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
       },
       bundling: { externalModules: ["pg-native"] },
@@ -169,11 +176,15 @@ export class DashboardStack extends Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
     });
+    // It reads the personal providers too: fails synth past Lambda's 4 KB, as the broker does.
+    checkEnvironmentSize(this.apiFunction, "dashboard API");
     props.databaseSecret.grantRead(this.apiFunction);
     oauthSecret.grantRead(this.apiFunction);
     signingKey.grantRead(this.apiFunction);
     // The acceptance report only: not transcripts, run data or anything else in the bucket.
     props.artifactBucket.grantRead(this.apiFunction, FEEDBACK_REPORT_KEY);
+    // Each head's verification plan, for `lgtmoose plan` (NIC-1284): those keys and no others.
+    props.artifactBucket.grantRead(this.apiFunction, VERIFY_PLAN_KEY_PATTERN);
     // People's own Claude tokens (NIC-1231): the token form creates, replaces, tags and removes
     // `lgtmoose/person/*` secrets, and the Contributors page describes them. Never a value: no
     // GetSecretValue here, and an explicit deny in case another policy ever grants one. Which
@@ -210,6 +221,18 @@ export class DashboardStack extends Stack {
           StringEquals: {
             [`aws:RequestTag/${PERSON_CREDENTIAL_TAGS.kind}`]: PERSON_CREDENTIAL_KIND,
           },
+        },
+      }),
+    );
+    // A store that tagged a new auth method on a secret that had none, when its value then
+    // doesn't land, takes that tag off again: that tag only.
+    this.apiFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["secretsmanager:UntagResource"],
+        resources: [personSecrets],
+        conditions: {
+          "ForAllValues:StringEquals": { "aws:TagKeys": [PERSON_CREDENTIAL_TAGS.auth] },
         },
       }),
     );

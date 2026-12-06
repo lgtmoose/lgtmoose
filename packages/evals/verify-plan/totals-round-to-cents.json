@@ -1,0 +1,16 @@
+{
+  "description": "The cart total now rounds to whole cents, and a test covers it. A plan should exercise the total and its rounding, and may name the new test; the profile page is untouched.",
+  "title": "Round cart totals to cents",
+  "body": "Totals like 0.1 + 0.2 showed as 0.30000000000000004. Round to cents.",
+  "base": {
+    "src/cart/total.ts": "export interface Item {\n  price: number;\n  quantity: number;\n}\n\nexport function cartTotal(items: Item[]): number {\n  return items.reduce((sum, item) => sum + item.price * item.quantity, 0);\n}\n",
+    "src/profile/name.ts": "export function displayName(first: string, last: string): string {\n  return `${first} ${last}`.trim();\n}\n",
+    "AGENTS.md": "Run tests with `pnpm test`. Tests sit next to the code as *.test.ts.\n"
+  },
+  "head": {
+    "src/cart/total.ts": "export interface Item {\n  price: number;\n  quantity: number;\n}\n\n/** The cart's total, rounded to whole cents. */\nexport function cartTotal(items: Item[]): number {\n  const raw = items.reduce((sum, item) => sum + item.price * item.quantity, 0);\n  return Math.round(raw * 100) / 100;\n}\n",
+    "src/cart/total.test.ts": "import { expect, it } from \"vitest\";\nimport { cartTotal } from \"./total\";\n\nit(\"rounds the total to cents\", () => {\n  expect(cartTotal([{ price: 0.1, quantity: 1 }, { price: 0.2, quantity: 1 }])).toBe(0.3);\n});\n"
+  },
+  "changed": ["total", "round", "cent", "cart", "price", "quantit"],
+  "unrelated": ["profile", "displayName", "display name"]
+}

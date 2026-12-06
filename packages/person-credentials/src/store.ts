@@ -8,10 +8,12 @@ import {
   ListSecretVersionIdsCommand,
   RestoreSecretCommand,
   TagResourceCommand,
+  UntagResourceCommand,
   UpdateSecretCommand,
   UpdateSecretVersionStageCommand,
 } from "@aws-sdk/client-secrets-manager";
 import {
+  LEGACY_PERSONAL_PROVIDER_ID,
   PERSON_CREDENTIAL_KIND,
   PERSON_CREDENTIAL_TAGS,
   PERSON_RECOVERY_DAYS,
@@ -22,28 +24,55 @@ import {
   parsePersonFirstStored,
   personFirstStoredTag,
   personTokenFirstStored,
+  type AuthMethod,
 } from "@lgtmoose/config";
-import { PersonTokenError, normalizePersonToken, personTokenFingerprint } from "./token.js";
+import {
+  PersonTokenError,
+  normalizePersonCredential,
+  personTokenFingerprint,
+  type PersonCredential,
+} from "./token.js";
 
 /**
- * One person's own Claude token (NIC-1230), stored as `lgtmoose/person/<github user id>`. Whoever
- * calls this has already checked, with the person's own GitHub token, that `userId` is theirs:
- * the CLI (`lgtmoose auth claude --mine`) and the dashboard's form (NIC-1231) both do. Nothing
- * here ever returns or logs the value.
+ * The secret name of one person's credential for one personal provider:
+ * `lgtmoose/person/<github user id>/<provider id>`.
+ */
+export function personCredentialName(userId: number, providerId: string): string {
+  return SECRET_NAMES.personProvider(userId, providerId);
+}
+
+/**
+ * The names a person's credential for `providerId` may be under, newest first: its own, and for
+ * the deprecated personal Claude provider (`LEGACY_PERSONAL_PROVIDER_ID`) the old Claude-only
+ * `lgtmoose/person/<github user id>`, read until `lgtmoose migrate person-secrets` moves it.
+ */
+export function personCredentialNames(userId: number, providerId: string): string[] {
+  const name = personCredentialName(userId, providerId);
+  return providerId === LEGACY_PERSONAL_PROVIDER_ID ? [name, SECRET_NAMES.person(userId)] : [name];
+}
+
+/**
+ * One person's own credentials, one per personal provider (`credentials: "personal"`), stored as
+ * `lgtmoose/person/<github user id>/<provider id>`. Whoever calls this has already checked, with
+ * the person's own GitHub token, that `userId` is theirs: the CLI (`lgtmoose auth <harness>
+ * --mine`) and the dashboard's form (NIC-1231) both do. Nothing here ever returns or logs the
+ * value.
  */
 export interface PersonCredentialStore {
   /**
-   * Stores the token (trimmed and checked) as the person's, replacing any earlier one. In a
+   * Stores the credential (trimmed and checked for its harness and auth) as the person's for
+   * `credential.providerId`, replacing any earlier one. In a
    * compose secrets directory, `runnerCannotRead` lists the paths the runner (uid
    * `COMPOSE_RUNNER_UID`) can't read yet, when they couldn't be given to it: until they are
    * `chown`ed, reviews don't use the token. `tagged: false`: its tags weren't updated (the
-   * login, and when it was first stored). `dateTagged: false`: only that date wasn't (it
-   * couldn't be read first), so its expiry counts from now. `firstStoredAt`: the same token was
+   * login, and when it was first stored). `dateTagged: false`: only that date wasn't, so
+   * its expiry counts from now (no store returns it now: one that can't read the tags fails). `firstStoredAt`: the same token was
    * stored again, and kept this earlier date as when it was first stored.
    */
   store(
     userId: number,
     login: string,
+    credential: PersonCredential,
     token: string,
     options?: ChangeOptions,
   ): Promise<{
@@ -60,11 +89,15 @@ export interface PersonCredentialStore {
    * scheduled for deletion, with a recovery window of `PERSON_RECOVERY_DAYS` (storing a token
    * within it restores the secret, holding the tombstone, before writing the new token). Until
    * then the token's version is still in the secret, readable by its version ID by whoever may
-   * read the secret: removing doesn't revoke a token with Anthropic.
+   * read the secret: removing doesn't revoke a token with the vendor. For the deprecated personal
+   * Claude provider, the old Claude-only secret is removed too.
    */
-  remove(userId: number, options?: ChangeOptions): Promise<RemoveOutcome>;
-  /** Whether one is stored, when, and under which login. Never the value. */
-  describe(userId: number): Promise<PersonCredentialInfo | undefined>;
+  remove(userId: number, providerId: string, options?: ChangeOptions): Promise<RemoveOutcome>;
+  /**
+   * Whether one is stored for `providerId`, when, under which login and for which auth method.
+   * Never the value.
+   */
+  describe(userId: number, providerId: string): Promise<PersonCredentialInfo | undefined>;
 }
 
 export type StoreOutcome = "created" | "updated" | "restored";
@@ -97,12 +130,31 @@ export interface PersonCredentialInfo {
   versionStoredAt?: Date | undefined;
   /** The login when it was stored, as tagged. */
   login: string | undefined;
+  /**
+   * The auth method it was stored for, as tagged. The old Claude-only secret is `oauth-token`.
+   * Undefined when the tag is missing.
+   */
+  auth?: AuthMethod | undefined;
+  /** It's the old Claude-only secret (`lgtmoose/person/<id>`), not yet migrated. */
+  legacy?: true;
 }
 
-/** The tags on a person's token's secret (`PERSON_CREDENTIAL_TAGS`). */
+/**
+ * The tags that set a person's secret's auth method alone. With the kind tag: the dashboard's role
+ * may tag a person's secret only with it (`aws:RequestTag/lgtmoose:kind`).
+ */
+export function authTags(auth: string): { Key: string; Value: string }[] {
+  return [
+    { Key: PERSON_CREDENTIAL_TAGS.kind, Value: PERSON_CREDENTIAL_KIND },
+    { Key: PERSON_CREDENTIAL_TAGS.auth, Value: auth },
+  ];
+}
+
+/** The tags on a person's credential's secret (`PERSON_CREDENTIAL_TAGS`). */
 export function personCredentialTags(
   userId: number,
   login: string,
+  credential: PersonCredential,
   /** The `firstStored` tag's value (`personFirstStoredTag`), when it's written. */
   firstStored?: string,
 ): { Key: string; Value: string }[] {
@@ -111,8 +163,9 @@ export function personCredentialTags(
     { Key: PERSON_CREDENTIAL_TAGS.kind, Value: PERSON_CREDENTIAL_KIND },
     { Key: PERSON_CREDENTIAL_TAGS.person, Value: String(assertGitHubUserId(userId)) },
     { Key: PERSON_CREDENTIAL_TAGS.login, Value: login },
-    { Key: PERSON_CREDENTIAL_TAGS.harness, Value: "claude-code" },
-    { Key: PERSON_CREDENTIAL_TAGS.auth, Value: "oauth-token" },
+    { Key: PERSON_CREDENTIAL_TAGS.provider, Value: credential.providerId },
+    { Key: PERSON_CREDENTIAL_TAGS.harness, Value: credential.harness },
+    { Key: PERSON_CREDENTIAL_TAGS.auth, Value: credential.auth },
     ...(firstStored === undefined
       ? []
       : [{ Key: PERSON_CREDENTIAL_TAGS.firstStored, Value: firstStored }]),
@@ -155,6 +208,7 @@ type Command =
   | ListSecretVersionIdsCommand
   | RestoreSecretCommand
   | TagResourceCommand
+  | UntagResourceCommand
   | UpdateSecretCommand
   | UpdateSecretVersionStageCommand;
 
@@ -237,6 +291,23 @@ export class PersonStoreNoTimeError extends Error {
 }
 
 /**
+ * A removal of the personal Claude provider's credential removed its own secret but not the old
+ * Claude-only one (`lgtmoose/person/<id>`). That one would be read again once the provider's own
+ * is deleted, so the person is told to remove it again; a retry removes only what's left.
+ */
+export class PersonLegacyNotRemovedError extends Error {
+  constructor(name: string, cause: unknown) {
+    super(
+      `Removed your credential, but not your old Claude token in ${name}, which reviews could ` +
+        "use again once the new one is deleted. Remove it again (lgtmoose auth remove --mine, " +
+        "or the dashboard).",
+      { cause },
+    );
+    this.name = "PersonLegacyNotRemovedError";
+  }
+}
+
+/**
  * A store restored a removed secret and couldn't put the new token in or schedule the deletion
  * again, and Secrets Manager didn't say what the secret now holds. It may be the tombstone (no
  * token) or, for a secret removed before tombstones, the old token: the person should check.
@@ -307,10 +378,13 @@ async function tombstoned(
  */
 const UNDO_CALLS = 2;
 /**
- * The most calls a store makes from restoring on: restore, update, at least one check whether a
- * failed update landed, and `undoRestore`'s. A store doesn't restore without time for them all.
+ * The most calls a store makes from restoring on: restore, the auth tag, update, at least one
+ * check whether a failed update landed, and `undoRestore`'s. A store doesn't restore without time
+ * for them all.
  */
-const RESTORE_PATH_CALLS = 1 + 1 + 1 + UNDO_CALLS;
+const RESTORE_PATH_CALLS = 1 + 1 + 1 + 1 + UNDO_CALLS;
+/** An existing secret, not restored: the auth tag, then the update. */
+const UPDATE_PATH_CALLS = 2;
 /** Before anything: create, then at least the restore and update. */
 const STORE_FIRST_CALLS = 3;
 /**
@@ -425,6 +499,15 @@ export function boundedSender(
   };
 }
 
+/**
+ * People's credentials in AWS Secrets Manager. `removeSecret` removes one secret by name, as
+ * `remove` does (the tombstone, then the deletion): `lgtmoose migrate person-secrets` uses it
+ * for an old Claude-only secret it has copied.
+ */
+export type SecretsManagerPersonStore = PersonCredentialStore & {
+  removeSecret(name: string): Promise<RemoveOutcome>;
+};
+
 export function secretsManagerPersonStore(
   client: PersonSecretsSender,
   options: {
@@ -438,7 +521,7 @@ export function secretsManagerPersonStore(
     /** Logs what went wrong without failing the call (`console.warn` by default). */
     warn?: PersonStoreWarn;
   } = {},
-): PersonCredentialStore {
+): SecretsManagerPersonStore {
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const warn: PersonStoreWarn =
@@ -450,9 +533,9 @@ export function secretsManagerPersonStore(
   const timeFor = (deadline: number | undefined, calls: number) =>
     deadline === undefined || deadline - Date.now() >= calls * call;
   return {
-    async store(userId, login, token, { deadline } = {}) {
-      const name = SECRET_NAMES.person(userId);
-      const value = normalizePersonToken(token);
+    async store(userId, login, credential, token, { deadline } = {}) {
+      const name = personCredentialName(userId, credential.providerId);
+      const value = normalizePersonCredential(credential.harness, credential.auth, token);
       const checkedLogin = checkLogin(login);
       // Never the token: 12 hex characters of its hash, to tell whether it's stored again.
       const fingerprint = personTokenFingerprint(value, name);
@@ -463,11 +546,13 @@ export function secretsManagerPersonStore(
         personCredentialTags(
           userId,
           checkedLogin,
+          credential,
           personFirstStoredTag(fingerprint, firstStoredAt, versionId),
         );
       const description =
-        `Claude token of GitHub user ${userId} (${login}), for reviews of their own pull ` +
-        "requests. Written by lgtmoose auth claude --mine; read by the credential broker only.";
+        `${credential.harness} ${credential.auth} of GitHub user ${userId} (${login}) for ` +
+        `provider ${credential.providerId}, for reviews of their own pull requests. Written by ` +
+        "lgtmoose auth --mine; read by the credential broker only.";
       // Create, restore and update, at least.
       if (!timeFor(deadline, STORE_FIRST_CALLS)) throw new PersonStoreNoTimeError();
       let outcome: StoreOutcome;
@@ -487,6 +572,58 @@ export function secretsManagerPersonStore(
         if (errorName(error) !== "ResourceExistsException" && !scheduled) throw error;
         outcome = scheduled ? "restored" : "updated";
       }
+      // Its tags first: the broker takes the auth method from its tag, so a store that changes
+      // the method tags it before the value, and a failed or skipped tag changes nothing. They
+      // also hold the same token's first date (`firstStored`). Describing works on a secret
+      // scheduled for deletion.
+      if (
+        !timeFor(deadline, 1 + (outcome === "restored" ? RESTORE_PATH_CALLS : UPDATE_PATH_CALLS))
+      ) {
+        throw new PersonStoreNoTimeError();
+      }
+      // Unreadable, the store is refused, nothing changed: without the method stored now, a
+      // new one tagged first couldn't be put back if the value then didn't land.
+      const existing =
+        (await sender.send(new DescribeSecretCommand({ SecretId: name }))).Tags ?? [];
+      const previousAuth = existing.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value;
+      const retag = previousAuth !== credential.auth;
+      let firstStoredAt = new Date();
+      // The same token's earlier first date, when one was found and kept.
+      let kept: Date | undefined;
+      // A tag with another fingerprint is another token's (or, written before fingerprints were
+      // keyed per secret, unreadable as this one's): this token starts its date now.
+      const earlier = parsePersonFirstStored(
+        existing.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
+      );
+      if (earlier?.fingerprint === fingerprint) {
+        firstStoredAt = earlier.at;
+        kept = earlier.at;
+      }
+      // After a new method was tagged but its value didn't land: the old method's tag back, so the
+      // old value still reads, or none when it had none. A restored secret goes back up for
+      // deletion instead.
+      const putBackAuth = async () => {
+        if (outcome !== "updated" || !retag) return;
+        if (!timeFor(deadline, 1)) return;
+        try {
+          await sender.send(
+            previousAuth === undefined
+              ? new UntagResourceCommand({
+                  SecretId: name,
+                  TagKeys: [PERSON_CREDENTIAL_TAGS.auth],
+                })
+              : new TagResourceCommand({
+                  SecretId: name,
+                  Tags: authTags(previousAuth),
+                }),
+          );
+        } catch (error) {
+          warn("Couldn't put back the auth method's tag after a failed store", {
+            secret: name,
+            error: errorName(error),
+          });
+        }
+      };
       // A secret scheduled for deletion can't take a new value (Secrets Manager refuses any change
       // to it but a restore), so it's restored first, then updated. Removing a token overwrote it
       // with the tombstone first, so what a restore brings back is no token: a store killed or
@@ -503,6 +640,24 @@ export function secretsManagerPersonStore(
           throw error;
         }
       }
+      if (retag) {
+        if (outcome === "updated" && !timeFor(deadline, UPDATE_PATH_CALLS)) {
+          throw new PersonStoreNoTimeError();
+        }
+        try {
+          await sender.send(
+            new TagResourceCommand({
+              SecretId: name,
+              Tags: authTags(credential.auth),
+            }),
+          );
+        } catch (error) {
+          // It may have landed anyway (a timeout).
+          if (outcome === "restored") await undoRestore(sender, name, error);
+          else await putBackAuth();
+          throw error;
+        }
+      }
       try {
         await sender.send(
           new UpdateSecretCommand({
@@ -515,178 +670,234 @@ export function secretsManagerPersonStore(
       } catch (error) {
         // It may have landed anyway (a timeout, a dropped connection): then all is well. If not,
         // a restored secret goes back up for deletion: it holds no token (the tombstone), or,
-        // removed before tombstones, possibly the old one.
-        // Only a restore keeps back time for `undoRestore` after the checks.
-        const reserve = outcome === "restored" ? UNDO_CALLS : 0;
+        // removed before tombstones, possibly the old one. An existing one gets its method back.
+        // Time is kept back for `undoRestore`, or for putting the method back.
+        let reserve = 0;
+        if (outcome === "restored") reserve = UNDO_CALLS;
+        else if (retag) reserve = 1;
         const landed = await versionLanded(sender, name, versionId, sleep, deadline, call, reserve);
         if (landed !== true) {
           if (outcome === "restored") await undoRestore(sender, name, error);
+          else await putBackAuth();
           throw error;
         }
       }
-      // The token is stored. Then its tags: the login may have changed since it was first stored,
-      // and `firstStored` keeps the date the same token was first stored (its expiry counts from
-      // then), or starts it now for a new token. Either way a failed or skipped tag is said in
-      // `tagged`: the login on it may be old, and the date falls back to this version's.
-      if (!timeFor(deadline, 2)) return { outcome, tagged: false };
-      // Undefined when the existing tag couldn't be read: then `firstStored` isn't written, since
-      // a date written now could overwrite the same token's first one.
-      let firstStoredAt: Date | undefined = new Date();
-      // The same token's earlier first date, when one was found and kept.
-      let kept: Date | undefined;
-      try {
-        const { Tags } = await sender.send(new DescribeSecretCommand({ SecretId: name }));
-        // A tag with another fingerprint is another token's (or, written before fingerprints
-        // were keyed per secret, unreadable as this one's): this token starts its date now.
-        const earlier = parsePersonFirstStored(
-          Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.firstStored)?.Value,
-        );
-        if (earlier?.fingerprint === fingerprint) {
-          firstStoredAt = earlier.at;
-          kept = earlier.at;
-        }
-      } catch {
-        firstStoredAt = undefined;
-      }
+      // The token is stored, under its method. Then the rest of its tags: the login may have
+      // changed since it was first stored, and `firstStored` keeps the date the same token was
+      // first stored (its expiry counts from then), or starts it now for a new token. Either way a
+      // failed or skipped tag is said in `tagged`: the login on it may be old, and the date falls
+      // back to this version's.
+      if (!timeFor(deadline, 1)) return { outcome, tagged: false };
       try {
         await sender.send(
           new TagResourceCommand({
             SecretId: name,
-            Tags:
-              firstStoredAt === undefined
-                ? personCredentialTags(userId, checkedLogin)
-                : tagsWith(firstStoredAt),
+            Tags: tagsWith(firstStoredAt),
           }),
         );
       } catch {
         return { outcome, tagged: false };
       }
-      // The login is tagged, but not the date: it falls back to this version's until a retry.
-      if (firstStoredAt === undefined) return { outcome, dateTagged: false };
       // Only once the tag holding it was written.
       return kept === undefined ? { outcome } : { outcome, firstStoredAt: kept };
     },
-    async remove(userId, { deadline } = {}) {
-      const name = SECRET_NAMES.person(userId);
-      // The tombstone, then the delete.
-      if (!timeFor(deadline, REMOVE_CALLS)) throw new PersonStoreNoTimeError();
-      // First overwrite the token with the tombstone, so that restoring the secret (a store
-      // within the recovery window) never brings the token back. If that fails, nothing is
-      // deleted: the failure is reported, and the token stays as it was.
-      const tombstone = randomUUID();
-      try {
-        await sender.send(
-          new UpdateSecretCommand({
-            SecretId: name,
-            SecretString: PERSON_TOKEN_TOMBSTONE,
-            Description: PERSON_REMOVED_DESCRIPTION,
-            ClientRequestToken: tombstone,
-          }),
-        );
-      } catch (error) {
-        if (errorName(error) === "ResourceNotFoundException") return { status: "missing" };
-        if (scheduledForDeletion(error)) return { status: "already-removed" };
-        // A refusal changed nothing: say so. A timeout or a dropped connection may have landed.
-        if (!mayHaveLanded(error)) throw error;
-        // Keeping back the delete's call.
-        const landed = await versionLanded(sender, name, tombstone, sleep, deadline, call, 1);
-        if (landed !== true) {
-          // Not confirmed. If the secret holds the tombstone after all (by its description),
-          // the token is no longer used: removed, though not scheduled. Otherwise it may still
-          // be in use, and that is what the person is told.
-          const holds = await tombstoned(sender, name);
-          if (holds === "scheduled") return { status: "already-removed" };
-          if (holds !== "tombstone") throw new PersonTokenStateUnknownError(name, error, "remove");
-          // It holds the tombstone: schedule the deletion too, with time for it.
-          if (timeFor(deadline, 1)) {
-            try {
-              const { DeletionDate } = await sender.send(
-                new DeleteSecretCommand({
-                  SecretId: name,
-                  RecoveryWindowInDays: PERSON_RECOVERY_DAYS,
-                }),
-              );
-              return {
-                status: "removed",
-                ...(DeletionDate === undefined ? {} : { deletionDate: DeletionDate }),
-              };
-            } catch {
-              // Not scheduled: said below.
-            }
-          }
-          warn("person token tombstoned but not scheduled for deletion", {
-            secret: name,
-            error: errorName(error) ?? "error",
-          });
-          return { status: "removed", scheduled: false };
+    async remove(userId, providerId, options = {}) {
+      const names = personCredentialNames(userId, providerId);
+      // Time for every name's removal, or none is started.
+      if (!timeFor(options.deadline, names.length * REMOVE_CALLS)) {
+        throw new PersonStoreNoTimeError();
+      }
+      // Each name on its own: one that fails doesn't stop the other. Either failing is thrown:
+      // reviews read the old Claude-only name again once the provider's own is deleted, so it
+      // must go too. A retry finds the removed one already removed.
+      const outcomes: RemoveOutcome[] = [];
+      const failures: { name: string; error: unknown }[] = [];
+      for (const name of names) {
+        try {
+          outcomes.push(await removeOne(name, options));
+        } catch (error) {
+          failures.push({ name, error });
         }
       }
-      // Before the delete, since a secret scheduled for deletion takes no change; and only with
-      // time left for it and the delete.
-      if (timeFor(deadline, UNSTAGE_CALLS + 1)) {
-        await unstagePrevious(sender, name, tombstone, warn);
-      } else {
-        warn(KEEPS_PREVIOUS, { secret: name, reason: "no-time" });
-      }
-      try {
-        const { DeletionDate } = await sender.send(
-          new DeleteSecretCommand({ SecretId: name, RecoveryWindowInDays: PERSON_RECOVERY_DAYS }),
-        );
-        return {
-          status: "removed",
-          ...(DeletionDate === undefined ? {} : { deletionDate: DeletionDate }),
-        };
-      } catch (error) {
-        if (errorName(error) === "ResourceNotFoundException") return { status: "missing" };
-        if (scheduledForDeletion(error)) return { status: "already-removed" };
-        // The tombstone landed, so the token is no longer used, whatever the delete did.
-        // Removing again schedules it.
+      const [failed] = failures;
+      if (failed === undefined) return combineRemoves(outcomes);
+      if (failed.name !== names[0])
+        throw new PersonLegacyNotRemovedError(failed.name, failed.error);
+      throw failed.error;
+    },
+    removeSecret: (name) => removeOne(name, {}),
+    async describe(userId, providerId) {
+      const [own, legacy] = personCredentialNames(userId, providerId);
+      const info = await describeOne(own!);
+      // The old Claude-only name only while the provider's own was never made: one removed
+      // (scheduled, or holding the tombstone) means none, never the old token again.
+      if (info !== "missing" || legacy === undefined) return info === "missing" ? undefined : info;
+      const old = await describeOne(legacy);
+      return old === "missing" || old === undefined
+        ? undefined
+        : { ...old, auth: "oauth-token", legacy: true };
+    },
+  };
+
+  async function removeOne(name: string, { deadline }: ChangeOptions): Promise<RemoveOutcome> {
+    // The tombstone, then the delete.
+    if (!timeFor(deadline, REMOVE_CALLS)) throw new PersonStoreNoTimeError();
+    // First overwrite the token with the tombstone, so that restoring the secret (a store
+    // within the recovery window) never brings the token back. If that fails, nothing is
+    // deleted: the failure is reported, and the token stays as it was.
+    const tombstone = randomUUID();
+    try {
+      await sender.send(
+        new UpdateSecretCommand({
+          SecretId: name,
+          SecretString: PERSON_TOKEN_TOMBSTONE,
+          Description: PERSON_REMOVED_DESCRIPTION,
+          ClientRequestToken: tombstone,
+        }),
+      );
+    } catch (error) {
+      if (errorName(error) === "ResourceNotFoundException") return { status: "missing" };
+      if (scheduledForDeletion(error)) return { status: "already-removed" };
+      // A refusal changed nothing: say so. A timeout or a dropped connection may have landed.
+      if (!mayHaveLanded(error)) throw error;
+      // Keeping back the delete's call.
+      const landed = await versionLanded(sender, name, tombstone, sleep, deadline, call, 1);
+      if (landed !== true) {
+        // Not confirmed. If the secret holds the tombstone after all (by its description),
+        // the token is no longer used: removed, though not scheduled. Otherwise it may still
+        // be in use, and that is what the person is told.
+        const holds = await tombstoned(sender, name);
+        if (holds === "scheduled") return { status: "already-removed" };
+        if (holds !== "tombstone") throw new PersonTokenStateUnknownError(name, error, "remove");
+        // It holds the tombstone: schedule the deletion too, with time for it.
+        if (timeFor(deadline, 1)) {
+          try {
+            const { DeletionDate } = await sender.send(
+              new DeleteSecretCommand({
+                SecretId: name,
+                RecoveryWindowInDays: PERSON_RECOVERY_DAYS,
+              }),
+            );
+            return {
+              status: "removed",
+              ...(DeletionDate === undefined ? {} : { deletionDate: DeletionDate }),
+            };
+          } catch {
+            // Not scheduled: said below.
+          }
+        }
         warn("person token tombstoned but not scheduled for deletion", {
           secret: name,
           error: errorName(error) ?? "error",
         });
         return { status: "removed", scheduled: false };
       }
-    },
-    async describe(userId) {
-      const name = SECRET_NAMES.person(userId);
-      let secret;
-      try {
-        secret = await sender.send(new DescribeSecretCommand({ SecretId: name }));
-      } catch (error) {
-        if (errorName(error) === "ResourceNotFoundException") return undefined;
-        throw error;
-      }
-      // Scheduled for deletion, or a tombstone a removal left (restored by a store that then
-      // failed): no token.
-      if (secret.DeletedDate !== undefined) return undefined;
-      if (secret.Description === PERSON_REMOVED_DESCRIPTION) return undefined;
-      const current = Object.entries(secret.VersionIdsToStages ?? {}).find(([, stages]) =>
-        stages.includes("AWSCURRENT"),
-      )?.[0];
-      if (current === undefined) return undefined;
-      const versions = await sender.send(
-        new ListSecretVersionIdsCommand({ SecretId: name, IncludeDeprecated: false }),
+    }
+    // Before the delete, since a secret scheduled for deletion takes no change; and only with
+    // time left for it and the delete.
+    if (timeFor(deadline, UNSTAGE_CALLS + 1)) {
+      await unstagePrevious(sender, name, tombstone, warn);
+    } else {
+      warn(KEEPS_PREVIOUS, { secret: name, reason: "no-time" });
+    }
+    try {
+      const { DeletionDate } = await sender.send(
+        new DeleteSecretCommand({ SecretId: name, RecoveryWindowInDays: PERSON_RECOVERY_DAYS }),
       );
-      const versionStoredAt = versions.Versions?.find(
-        (version) => version.VersionId === current,
-      )?.CreatedDate;
       return {
-        storedAt: personTokenFirstStored(secret.Tags, current, versionStoredAt),
-        versionStoredAt,
-        login: secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.login)?.Value,
+        status: "removed",
+        ...(DeletionDate === undefined ? {} : { deletionDate: DeletionDate }),
       };
-    },
-  };
+    } catch (error) {
+      if (errorName(error) === "ResourceNotFoundException") return { status: "missing" };
+      if (scheduledForDeletion(error)) return { status: "already-removed" };
+      // The tombstone landed, so the token is no longer used, whatever the delete did.
+      // Removing again schedules it.
+      warn("person token tombstoned but not scheduled for deletion", {
+        secret: name,
+        error: errorName(error) ?? "error",
+      });
+      return { status: "removed", scheduled: false };
+    }
+  }
+
+  /** One name's credential: undefined when it holds none, "missing" when there's no secret. */
+  async function describeOne(name: string): Promise<PersonCredentialInfo | "missing" | undefined> {
+    let secret;
+    try {
+      secret = await sender.send(new DescribeSecretCommand({ SecretId: name }));
+    } catch (error) {
+      if (errorName(error) === "ResourceNotFoundException") return "missing";
+      throw error;
+    }
+    // Scheduled for deletion, or a tombstone a removal left (restored by a store that then
+    // failed): no token.
+    if (secret.DeletedDate !== undefined) return undefined;
+    if (secret.Description === PERSON_REMOVED_DESCRIPTION) return undefined;
+    const current = Object.entries(secret.VersionIdsToStages ?? {}).find(([, stages]) =>
+      stages.includes("AWSCURRENT"),
+    )?.[0];
+    if (current === undefined) return undefined;
+    const versions = await sender.send(
+      new ListSecretVersionIdsCommand({ SecretId: name, IncludeDeprecated: false }),
+    );
+    const versionStoredAt = versions.Versions?.find(
+      (version) => version.VersionId === current,
+    )?.CreatedDate;
+    return {
+      storedAt: personTokenFirstStored(secret.Tags, current, versionStoredAt),
+      versionStoredAt,
+      login: secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.login)?.Value,
+      auth: secret.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value as
+        AuthMethod | undefined,
+    };
+  }
 }
 
 /**
- * The file a person's token is kept in under docker compose: its secret name with `/` written
- * as `__` (`lgtmoose__person__<id>`), as for every secret there. The login goes beside it, in
- * `<file>.login`, since a file has no tags.
+ * One removal's outcome from several names' (a person's credential, and for the deprecated
+ * personal Claude provider its old secret too): removed when any was, with the first deletion
+ * date, and `scheduled: false` when any wasn't scheduled; else already removed when any was;
+ * else missing.
  */
-export function personSecretFile(dir: string, userId: number): string {
-  return join(dir, SECRET_NAMES.person(userId).replaceAll("/", "__"));
+function combineRemoves(outcomes: readonly RemoveOutcome[]): RemoveOutcome {
+  const removed = outcomes.filter(
+    (outcome): outcome is Extract<RemoveOutcome, { status: "removed" }> =>
+      outcome.status === "removed",
+  );
+  if (removed.length > 0) {
+    const date = removed.find((outcome) => outcome.deletionDate !== undefined)?.deletionDate;
+    return {
+      status: "removed",
+      ...(date === undefined ? {} : { deletionDate: date }),
+      ...(removed.some((outcome) => outcome.scheduled === false) ? { scheduled: false } : {}),
+    };
+  }
+  if (outcomes.some((outcome) => outcome.status === "already-removed")) {
+    return { status: "already-removed" };
+  }
+  return { status: "missing" };
+}
+
+/**
+ * The file a person's credential is kept in under docker compose: its secret name with `/`
+ * written as `__` (`lgtmoose__person__<id>__<provider id>`), as for every secret there. The
+ * login and the auth method go beside it, in `<file>.login` and `<file>.auth`, since a file has
+ * no tags. Without a provider id, the deprecated Claude-only file (`lgtmoose__person__<id>`).
+ */
+export function personSecretFile(dir: string, userId: number, providerId?: string): string {
+  const name =
+    providerId === undefined
+      ? SECRET_NAMES.person(userId)
+      : personCredentialName(userId, providerId);
+  return join(dir, name.replaceAll("/", "__"));
+}
+
+/** The files a person's credential for `providerId` may be in, newest first (`personCredentialNames`). */
+function personSecretFiles(dir: string, userId: number, providerId: string): string[] {
+  return personCredentialNames(userId, providerId).map((name) =>
+    join(dir, name.replaceAll("/", "__")),
+  );
 }
 
 async function replaceFile(file: string, body: string): Promise<void> {
@@ -740,22 +951,36 @@ export function secretsDirPersonStore(
   options: SecretsDirOptions = {},
 ): PersonCredentialStore {
   return {
-    async store(userId, login, token) {
-      const file = personSecretFile(dir, userId);
-      const value = normalizePersonToken(token);
+    async store(userId, login, credential, token) {
+      const file = personSecretFile(dir, userId, credential.providerId);
+      const value = normalizePersonCredential(credential.harness, credential.auth, token);
       const name = checkLogin(login);
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const existed = await stat(file).then(
         () => true,
         () => false,
       );
-      await replaceFile(file, value);
+      // The method first, as on AWS: the runner reads the value under it. A value that then
+      // can't be written puts the old method back.
+      const previousAuth = await readFile(`${file}.auth`, "utf8").catch(() => undefined);
+      await replaceFile(`${file}.auth`, credential.auth);
+      try {
+        await replaceFile(file, value);
+      } catch (error) {
+        await (
+          previousAuth === undefined
+            ? rm(`${file}.auth`, { force: true })
+            : replaceFile(`${file}.auth`, previousAuth)
+        ).catch(() => undefined);
+        throw error;
+      }
       await replaceFile(`${file}.login`, name);
       const blocked = await giveToRunner(
         [
           { path: dir, dir: true },
           { path: file, dir: false },
           { path: `${file}.login`, dir: false },
+          { path: `${file}.auth`, dir: false },
         ],
         options,
       );
@@ -764,30 +989,42 @@ export function secretsDirPersonStore(
         ...(blocked.length === 0 ? {} : { runnerCannotRead: blocked }),
       };
     },
-    async remove(userId) {
-      const file = personSecretFile(dir, userId);
-      const existed = await stat(file).then(
-        () => true,
-        () => false,
-      );
-      await rm(file, { force: true });
-      await rm(`${file}.login`, { force: true });
-      return existed ? { status: "removed" } : { status: "missing" };
-    },
-    async describe(userId) {
-      const file = personSecretFile(dir, userId);
-      let storedAt: Date;
-      try {
-        storedAt = (await stat(file)).mtime;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-        throw error;
+    async remove(userId, providerId) {
+      let removed = false;
+      for (const file of personSecretFiles(dir, userId, providerId)) {
+        const existed = await stat(file).then(
+          () => true,
+          () => false,
+        );
+        await rm(file, { force: true });
+        await rm(`${file}.login`, { force: true });
+        await rm(`${file}.auth`, { force: true });
+        removed ||= existed;
       }
-      const login = await readFile(`${file}.login`, "utf8").then(
-        (text) => text.trim() || undefined,
-        () => undefined,
-      );
-      return { storedAt, login };
+      return removed ? { status: "removed" } : { status: "missing" };
+    },
+    async describe(userId, providerId) {
+      const [own, legacy] = personSecretFiles(dir, userId, providerId);
+      for (const file of [own, legacy]) {
+        if (file === undefined) continue;
+        let storedAt: Date;
+        try {
+          storedAt = (await stat(file)).mtime;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
+        }
+        const beside = (suffix: string) =>
+          readFile(`${file}.${suffix}`, "utf8").then(
+            (text) => text.trim() || undefined,
+            () => undefined,
+          );
+        const login = await beside("login");
+        if (file === legacy) return { storedAt, login, auth: "oauth-token", legacy: true };
+        const auth = (await beside("auth")) as AuthMethod | undefined;
+        return { storedAt, login, ...(auth === undefined ? {} : { auth }) };
+      }
+      return undefined;
     },
   };
 }

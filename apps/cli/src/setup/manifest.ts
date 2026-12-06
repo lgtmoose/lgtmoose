@@ -40,8 +40,10 @@ const PERMISSIONS = {
   members: "read",
   pull_requests: "write",
   issues: "write",
+  // Write includes read: post the review's check, wait for CI, and read a failing check's
+  // output and annotations. No separate read grant.
   checks: "write",
-  // Commit statuses, for CI that reports with them (`review.wait_for_checks`).
+  // Commit statuses: waiting on CI, and a failed status's description.
   statuses: "read",
 } as const satisfies Record<string, Access>;
 

@@ -43,7 +43,7 @@ import {
 } from "@lgtmoose/config";
 import { lgtmooseFunction } from "./lambda.js";
 import { POSTGRES_PORT, type Profile } from "./network-stack.js";
-import { HANDOFF_PREFIX } from "@lgtmoose/pipeline";
+import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX, PERSON_WAITED_PREFIX } from "@lgtmoose/pipeline";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 export const MIGRATIONS_DIR = join(REPO_ROOT, "packages/db/migrations");
@@ -207,6 +207,17 @@ export class DataStack extends Stack {
         // A PR author's sealed token (NIC-1230) is deleted when its task reads it and when its
         // lease ends; this is the backstop for one nobody deleted (S3's shortest expiry).
         { id: "CredentialHandoffs", prefix: HANDOFF_PREFIX, expiration: Duration.days(1) },
+        // A person's refreshed sign-in is kept as long as a run's own objects (the shared
+        // providers' refreshes included): one the broker couldn't store at release waits for
+        // the next lease on that slot, maybe days later. Only the broker may read it.
+        {
+          id: "CredentialRefreshes",
+          prefix: PERSON_REFRESH_PREFIX,
+          expiration: Duration.days(ARTIFACT_RETENTION_DAYS),
+        },
+        // A run's "waited out" markers on a person's credentials: read only while the run lasts
+        // (a day at most). Their own prefix, so no lease or cooldown expires with them.
+        { id: "PersonWaitMarkers", prefix: PERSON_WAITED_PREFIX, expiration: Duration.days(2) },
       ],
       removalPolicy: purge ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN,
       // CloudFormation can't delete a bucket with objects in it.

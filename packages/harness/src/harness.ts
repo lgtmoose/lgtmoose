@@ -1,9 +1,10 @@
+import { HARNESS_SETUP_TIMEOUT_MS } from "@lgtmoose/config";
 import type { z } from "zod";
 
 export interface HarnessRunOptions<T> {
   /**
    * The full task for the model. Sent on stdin, never on the command line, except to
-   * cursor-agent: its CLI takes the prompt only as an argument, so a prompt that fits in one
+   * grok-build: its CLI takes the prompt only as an argument, so a prompt that fits in one
    * goes there, and a longer one goes in a task file the model reads. That's acceptable because a
    * sandbox task is single-tenant: the only other processes that could read its argv are the
    * CLI's own, and the prompt is PR content, not a secret. The credential never goes on argv.
@@ -28,7 +29,10 @@ export interface HarnessRunOptions<T> {
   schema: z.ZodType<T>;
   /** Model name or alias, passed to the CLI as is. */
   model: string;
-  /** Deadline for the whole run, the repair retry included. */
+  /**
+   * Deadline for the whole run, the repair retry included. It starts once the run is set up, so
+   * it covers the model's run; setup has its own limit (`HARNESS_SETUP_TIMEOUT_MS`).
+   */
   timeoutMs: number;
   /** Groups the transcripts of this run. A random UUID when omitted. */
   runId?: string;
@@ -40,7 +44,7 @@ export interface HarnessRunOptions<T> {
   /**
    * Cap on thinking tokens. Claude Code and the Agent SDK send it as `MAX_THINKING_TOKENS`,
    * which that CLI turns into a fixed budget and raises to 1024 when it's lower. Unset keeps
-   * the model's own thinking. Codex and Cursor ignore it.
+   * the model's own thinking. Codex and Grok Build ignore it.
    */
   thinkingTokens?: number;
 }
@@ -93,7 +97,7 @@ export interface Harness {
  * - `transcript`: the run finished but its transcript couldn't be saved.
  * - `rate_limit`: the provider is throttling requests; the same credential works again soon.
  * - `plan_limit`: the plan's usage or spend limit is used up; try another provider.
- * - `input_too_large`: this harness can't take a prompt that big (cursor-agent's task-file cap);
+ * - `input_too_large`: this harness can't take a prompt that big (grok-build's task-file cap);
  *   another provider may.
  *
  * The fallback chain moves to the next provider on `auth`, `rate_limit`, `plan_limit` and
@@ -143,5 +147,44 @@ export class HarnessError extends Error {
     this.retryAfterSeconds = options.retryAfterSeconds;
     this.resetsAt = options.resetsAt;
     this.authHandBackError = options.authHandBackError;
+  }
+}
+
+/**
+ * Runs a harness's setup, failing as `timeout` once it takes longer than
+ * `HARNESS_SETUP_TIMEOUT_MS`, so a slow setup can't outlast the sandbox's outer limits. The run's
+ * own time limit starts after it.
+ *
+ * A setup can't be stopped, so one past the limit runs on while the run cleans up. `setup` gets a
+ * signal that's aborted at the limit: check it before writing a credential. `cleanUp` runs again
+ * once an abandoned setup settles, for anything it wrote after the run's own cleanup; it must
+ * not throw.
+ */
+export async function withinSetupLimit<T>(
+  setup: (signal: AbortSignal) => Promise<T>,
+  cleanUp: () => Promise<void>,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(
+        new HarnessError(
+          "timeout",
+          `Setting up the run took longer than ${HARNESS_SETUP_TIMEOUT_MS} ms.`,
+        ),
+      );
+    }, HARNESS_SETUP_TIMEOUT_MS);
+  });
+  const running = setup(controller.signal);
+  try {
+    return await Promise.race([running, limit]);
+  } finally {
+    clearTimeout(timer);
+    if (controller.signal.aborted) {
+      const again = (): Promise<void> => cleanUp();
+      void running.then(again, again);
+    }
   }
 }

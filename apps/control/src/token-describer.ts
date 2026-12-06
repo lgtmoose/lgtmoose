@@ -4,16 +4,18 @@ import type {
   RemoveOutcome,
   StoreOutcome,
   ChangeOptions,
+  PersonCredential,
 } from "@lgtmoose/person-credentials";
 
 /**
- * Describing people's Claude tokens for the Contributors page (NIC-1231), bounded per process
+ * Describing people's credentials for the Contributors page (NIC-1231), one per person per
+ * personal provider, bounded per process
  * (one per Lambda instance):
  *
  * - **At most `permits` calls at once** (`DESCRIBE_PERMITS`), whatever the pages do. A permit is
  *   taken before `describe` is called and given back only when that call settles: a page that
  *   stops waiting never frees one early.
- * - **One call per person at a time.** A page that asks while a call for that person is running
+ * - **One call per person and provider at a time.** A page that asks while a call for that person is running
  *   shares it, unless the token was stored or removed since that call started.
  * - **Answers kept for `ttlMs`** (`DESCRIBE_CACHE_MS`), per user ID: only when it was stored and
  *   the login, never a token, which `describe` doesn't have.
@@ -108,11 +110,19 @@ export function permits(count: number, options: { now?: () => number; timer?: Ti
 }
 
 export interface TokenDescriber {
-  /** The person's token's description, `undefined` without one, or `LATE` past `deadline`. */
-  describe(userId: number, deadline: number): Promise<PersonCredentialInfo | undefined | Late>;
+  /**
+   * The person's credential for `providerId`: its description, `undefined` without one, or
+   * `LATE` past `deadline`.
+   */
+  describe(
+    userId: number,
+    providerId: string,
+    deadline: number,
+  ): Promise<PersonCredentialInfo | undefined | Late>;
   store(
     userId: number,
     login: string,
+    credential: PersonCredential,
     token: string,
     options?: ChangeOptions,
   ): Promise<{
@@ -121,8 +131,11 @@ export interface TokenDescriber {
     dateTagged?: false;
     firstStoredAt?: Date;
   }>;
-  remove(userId: number, options?: ChangeOptions): Promise<RemoveOutcome>;
+  remove(userId: number, providerId: string, options?: ChangeOptions): Promise<RemoveOutcome>;
 }
+
+/** One person's credential for one provider: what the cache and the generations are kept by. */
+const keyOf = (userId: number, providerId: string) => `${userId}/${providerId}`;
 
 export function tokenDescriber(
   store: PersonCredentialStore,
@@ -145,7 +158,7 @@ export function tokenDescriber(
   const gate = permits(options.permits ?? DESCRIBE_PERMITS, { now, timer });
   // When each person's token was last stored, or removed (and when that began): what the next
   // answers should agree with.
-  const lastChange = new Map<number, { at: number; began: number; stored: boolean }>();
+  const lastChange = new Map<string, { at: number; began: number; stored: boolean }>();
   // What to make of `info` for this person. An answer that contradicts a change just made may
   // only be Secrets Manager not having caught up yet: it's neither kept nor shown, and the page
   // gets what the change did instead. That includes, after a store, a current version written
@@ -153,11 +166,11 @@ export function tokenDescriber(
   // when the current version was written. The date shown can be older: the same token, stored
   // again, keeps the date it was first stored.)
   const settled = (
-    userId: number,
+    key: string,
     info: PersonCredentialInfo | undefined,
     written: Date | undefined,
   ): { keep: boolean; answer: PersonCredentialInfo | undefined } => {
-    const change = lastChange.get(userId);
+    const change = lastChange.get(key);
     if (change === undefined || now() - change.at >= settleMs) return { keep: true, answer: info };
     if (!change.stored) {
       return info === undefined ? { keep: true, answer: info } : { keep: false, answer: undefined };
@@ -170,51 +183,52 @@ export function tokenDescriber(
     }
     return { keep: true, answer: info };
   };
-  const kept = new Map<number, { at: number; info: PersonCredentialInfo | undefined }>();
+  const kept = new Map<string, { at: number; info: PersonCredentialInfo | undefined }>();
   const running = new Map<
-    number,
+    string,
     { generation: number; call: Promise<PersonCredentialInfo | undefined> }
   >();
-  const generations = new Map<number, number>();
-  const generation = (userId: number) => generations.get(userId) ?? 0;
-  const changed = (userId: number) => {
-    generations.set(userId, generation(userId) + 1);
-    kept.delete(userId);
+  const generations = new Map<string, number>();
+  const generation = (key: string) => generations.get(key) ?? 0;
+  const changed = (key: string) => {
+    generations.set(key, generation(key) + 1);
+    kept.delete(key);
   };
   // A call already running for this person, read since their token last changed.
-  const current = (userId: number) => {
-    const entry = running.get(userId);
-    return entry !== undefined && entry.generation === generation(userId) ? entry.call : undefined;
+  const current = (key: string) => {
+    const entry = running.get(key);
+    return entry !== undefined && entry.generation === generation(key) ? entry.call : undefined;
   };
-  const fresh = (userId: number) => {
-    const entry = kept.get(userId);
+  const fresh = (key: string) => {
+    const entry = kept.get(key);
     return entry !== undefined && now() - entry.at < ttlMs ? entry : undefined;
   };
 
   return {
-    async describe(userId, deadline) {
-      const cached = fresh(userId);
+    async describe(userId, providerId, deadline) {
+      const key = keyOf(userId, providerId);
+      const cached = fresh(key);
       if (cached !== undefined) return cached.info;
-      const shared = current(userId);
+      const shared = current(key);
       if (shared !== undefined) return shared;
       if (!(await gate.acquire(deadline))) return LATE;
       // Someone may have started or finished one while this waited for its permit.
-      const meanwhile = fresh(userId) ?? current(userId);
+      const meanwhile = fresh(key) ?? current(key);
       if (meanwhile !== undefined) {
         gate.release();
         return "info" in meanwhile ? meanwhile.info : meanwhile;
       }
-      const started = generation(userId);
+      const started = generation(key);
       // All in one continuation, in this order: keep the answer, stop sharing the call, and only
       // then give the permit back. A lookup for the same person that was waiting for a permit
       // then finds the answer kept, rather than slipping in between and making a second call.
       const finish = () => {
-        if (running.get(userId)?.call === call) running.delete(userId);
+        if (running.get(key)?.call === call) running.delete(key);
         // The permit comes back when the call settles, never sooner.
         gate.release();
       };
       const call: Promise<PersonCredentialInfo | undefined> = bounded(
-        store.describe(userId),
+        store.describe(userId, providerId),
         callTimeoutMs,
         timer,
       ).then(
@@ -225,13 +239,18 @@ export function tokenDescriber(
             const info =
               described === undefined
                 ? undefined
-                : { storedAt: described.storedAt, login: described.login };
+                : {
+                    storedAt: described.storedAt,
+                    login: described.login,
+                    ...(described.auth === undefined ? {} : { auth: described.auth }),
+                    ...(described.legacy === true ? { legacy: true as const } : {}),
+                  };
             // Not kept if the token was stored or removed while it ran, nor if it says the
             // opposite of a change just made: then the page gets what that change did, not
             // what Secrets Manager still shows (stored, with no date known yet; or none).
             const written = described?.versionStoredAt ?? described?.storedAt;
-            const { keep, answer } = settled(userId, info, written);
-            if (keep && generation(userId) === started) kept.set(userId, { at: now(), info });
+            const { keep, answer } = settled(key, info, written);
+            if (keep && generation(key) === started) kept.set(key, { at: now(), info });
             return answer;
           } finally {
             finish();
@@ -243,29 +262,31 @@ export function tokenDescriber(
         },
       );
       call.catch(() => undefined);
-      running.set(userId, { generation: started, call });
+      running.set(key, { generation: started, call });
       return call;
     },
-    async store(userId, login, token, options) {
+    async store(userId, login, credential, token, options) {
+      const key = keyOf(userId, credential.providerId);
       const began = now();
-      changed(userId);
+      changed(key);
       try {
-        const result = await store.store(userId, login, token, options);
-        lastChange.set(userId, { at: now(), began, stored: true });
+        const result = await store.store(userId, login, credential, token, options);
+        lastChange.set(key, { at: now(), began, stored: true });
         return result;
       } finally {
-        changed(userId);
+        changed(key);
       }
     },
-    async remove(userId, options) {
+    async remove(userId, providerId, options) {
+      const key = keyOf(userId, providerId);
       const began = now();
-      changed(userId);
+      changed(key);
       try {
-        const result = await store.remove(userId, options);
-        lastChange.set(userId, { at: now(), began, stored: false });
+        const result = await store.remove(userId, providerId, options);
+        lastChange.set(key, { at: now(), began, stored: false });
         return result;
       } finally {
-        changed(userId);
+        changed(key);
       }
     },
   };

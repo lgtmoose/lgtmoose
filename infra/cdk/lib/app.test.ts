@@ -1,6 +1,11 @@
 import type { CloudAssembly } from "aws-cdk-lib/cx-api";
 import { Match, Template } from "aws-cdk-lib/assertions";
-import { STACK_NAMES, STACK_OUTPUTS, parseDeployConfig } from "@lgtmoose/config";
+import {
+  STACK_NAMES,
+  STACK_OUTPUTS,
+  parseDeployConfig,
+  type ProviderConfig,
+} from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { LGTMOOSE_VERSION, buildApp, reviewerModel, type LgtmooseStacks } from "./app.js";
 import { EXAMPLE_CONFIG } from "./load-config.js";
@@ -72,17 +77,26 @@ describe("buildApp", () => {
 });
 
 describe("reviewerModel", () => {
+  const provider = (
+    id: string,
+    harness: ProviderConfig["harness"],
+    auth: ProviderConfig["auth"],
+    models?: ProviderConfig["models"],
+  ): ProviderConfig => ({
+    id,
+    harness,
+    credentials: "shared",
+    auth,
+    authMethods: [auth],
+    ...(models === undefined ? {} : { models }),
+  });
+
   it("uses the provider's standard tier, else the harness's default", () => {
-    expect(
-      reviewerModel({
-        id: "c",
-        harness: "claude-code",
-        auth: "api-key",
-        models: { standard: "opus" },
-      }),
-    ).toBe("opus");
-    expect(reviewerModel({ id: "c", harness: "claude-code", auth: "api-key" })).toBe("sonnet");
-    expect(reviewerModel({ id: "x", harness: "codex", auth: "api-key" })).toBe("");
-    expect(reviewerModel({ id: "s", harness: "agent-sdk", auth: "bedrock" })).toBe("sonnet");
+    expect(reviewerModel(provider("c", "claude-code", "api-key", { standard: "opus" }))).toBe(
+      "opus",
+    );
+    expect(reviewerModel(provider("c", "claude-code", "api-key"))).toBe("sonnet");
+    expect(reviewerModel(provider("x", "codex", "api-key"))).toBe("");
+    expect(reviewerModel(provider("s", "agent-sdk", "bedrock"))).toBe("sonnet");
   });
 });

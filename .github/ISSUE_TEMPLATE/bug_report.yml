@@ -27,7 +27,7 @@ body:
       options:
         - claude-code
         - codex
-        - cursor-agent
+        - grok-build
         - agent-sdk
         - bedrock
         - not sure
