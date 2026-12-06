@@ -622,19 +622,22 @@ async function closeForReplies(
   return {
     ...writes,
     closed: Math.max(0, writes.closed - notOurs.size),
-    writes: writes.writes.map((write) => {
-      if (ours(write)) return write;
-      const {
-        threadId: _threadId,
-        learning: _learning,
-        reply: _reply,
-        replyEvent: _replyEvent,
-        ...rest
-      } = write;
-      return rest.threadRootId === undefined
-        ? rest
-        : { ...rest, reply: ALREADY_CLOSED_REPLY, replyEvent: "replied" as const };
-    }),
+    writes: writes.writes.map((write) =>
+      ours(write)
+        ? write
+        : {
+            findingId: write.findingId,
+            commentId: write.commentId,
+            author: write.author,
+            ...(write.threadRootId === undefined
+              ? {}
+              : {
+                  threadRootId: write.threadRootId,
+                  reply: ALREADY_CLOSED_REPLY,
+                  replyEvent: "replied" as const,
+                }),
+          },
+    ),
     ...(writes.rejected === undefined ? {} : { rejected: writes.rejected.filter(ours) }),
     ...(writes.fixed === undefined ? {} : { fixed: writes.fixed.filter(ours) }),
   };
