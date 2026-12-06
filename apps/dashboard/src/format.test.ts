@@ -13,6 +13,7 @@ import {
   MAX_PR_NUMBER,
   answerRefusal,
   answerState,
+  authLabel,
   count,
   declineReasonProblem,
   duration,
@@ -23,6 +24,7 @@ import {
   runsOnLabel,
   refillAfter,
   removeConfirmText,
+  revokeAdvice,
   sameView,
   tokenChangeMessage,
   tokenFormState,
@@ -235,8 +237,8 @@ describe("the Contributors page (NIC-1231)", () => {
 
   it("says whose credential reviews run on, and 'Couldn't check' rather than guessing", () => {
     const row = { bot: false, you: false, userId: 7, token: "stored", runsOn: "own" };
-    expect(runsOnLabel(row)).toBe("Own Claude token");
-    expect(runsOnLabel({ ...row, token: "none", runsOn: "shared" })).toBe("Shared provider");
+    expect(runsOnLabel(row)).toBe("Own credential");
+    expect(runsOnLabel({ ...row, token: "none", runsOn: "shared" })).toBe("None stored");
     // The store didn't answer: not "Shared provider", which could be wrong.
     expect(runsOnLabel({ ...row, token: "unknown", runsOn: "unknown" })).toBe("Couldn't check");
     expect(runsOnLabel({ ...row, bot: true, runsOn: "shared" })).toBe("Shared provider (bot)");
@@ -247,8 +249,8 @@ describe("the Contributors page (NIC-1231)", () => {
         expect(runsOnLabel({ ...row, bot: true, token, runsOn })).toBe("Shared provider (bot)");
       }
     }
-    // A year old: refused, so not "Own Claude token".
-    expect(runsOnLabel({ ...row, runsOn: "expired" })).toBe("Expired token: shared provider");
+    // A year old: refused, so not "Own credential".
+    expect(runsOnLabel({ ...row, runsOn: "expired" })).toBe("Expired token: not used");
     expect(runsOnLabel({ ...row, token: "unavailable", runsOn: "unknown" })).toBe(NOT_HERE);
     // Docker compose with personal tokens off: everyone's on the shared provider, said so.
     expect(runsOnLabel({ ...row, token: "unavailable", runsOn: "shared" })).toBe("Shared provider");
@@ -280,7 +282,7 @@ describe("the Contributors page (NIC-1231)", () => {
     // The page uses it, has no password field, and masks the field with CSS.
     const dir = fileURLToPath(new URL(".", import.meta.url));
     const app = await readFile(join(dir, "app.ts"), "utf8");
-    expect(app).toContain('el("input", tokenInputAttributes())');
+    expect(app).toContain('el("input", tokenInputAttributes(');
     expect(app).not.toMatch(/type: "password"/);
     const css = await readFile(join(dir, "app.css"), "utf8");
     expect(css).toMatch(/\.masked \{\s*-webkit-text-security: disc;/);
@@ -402,8 +404,9 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(removeConfirmText(14)).not.toMatch(/erase/i);
     const dir = fileURLToPath(new URL(".", import.meta.url));
     const app = await readFile(join(dir, "app.ts"), "utf8");
-    expect(app).toContain("removeConfirmText(data.recoveryDays)");
-    expect(app).toContain("tokenChangeMessage(action, body)");
+    expect(app).toContain("removeConfirmText(data.recoveryDays,");
+    expect(app).toContain("tokenChangeMessage(action, body, {");
+    expect(app).toContain("removeCommand: provider.removeCommand");
     expect(app).not.toMatch(/recovered for 7 days/);
   });
 
@@ -444,6 +447,53 @@ describe("the Contributors page (NIC-1231)", () => {
     const dir = fileURLToPath(new URL(".", import.meta.url));
     const app = await readFile(join(dir, "app.ts"), "utf8");
     expect(app).toContain('if (action === "store" && refillAfter(code)');
+  });
+});
+
+describe("personal providers on the Contributors page (NIC-1230)", () => {
+  it("names each kind of credential, and builds each one's field without a password type", () => {
+    expect(authLabel("api-key")).toBe("API key");
+    expect(authLabel("chatgpt-login")).toBe("ChatGPT sign-in (auth.json)");
+    const key = tokenInputAttributes("api-key");
+    expect(key).toMatchObject({ type: "text", class: "masked", "aria-label": "API key" });
+    expect(JSON.stringify(key).toLowerCase()).not.toContain("password");
+    expect(tokenInputAttributes()).toMatchObject({ placeholder: "sk-ant-oat…" });
+  });
+
+  it("says where to revoke by provider, and shows no expiry for a credential without one", () => {
+    const codex = { name: "your codex credential", harness: "codex" };
+    expect(removeConfirmText(7, codex)).toMatch(/^Remove your codex credential\?/);
+    expect(removeConfirmText(7, codex)).toContain("revoke it with OpenAI");
+    expect(removeConfirmText(7, codex)).not.toContain("Anthropic");
+    expect(tokenChangeMessage("remove", { status: "removed" }, { harness: "codex" })).toContain(
+      "OpenAI",
+    );
+    // An Anthropic API key is revoked in the Anthropic Console, not claude.ai.
+    const key = { name: "your claude-api credential", harness: "claude-code", auth: "api-key" };
+    expect(removeConfirmText(7, key)).toContain("Anthropic Console");
+    expect(removeConfirmText(7, key)).not.toContain("claude.ai");
+    expect(revokeAdvice("claude-code", "oauth-token")).toContain("claude.ai");
+    expect(revokeAdvice("codex", "api-key")).toContain("OpenAI");
+    // So is one for the Agent SDK.
+    expect(revokeAdvice("agent-sdk", "api-key")).toContain("Anthropic Console");
+    expect(revokeAdvice("agent-sdk", "api-key")).not.toContain("claude.ai");
+    // One for a provider the config no longer has names no vendor.
+    expect(revokeAdvice("unknown", "api-key")).toBe(
+      "If it may have leaked, revoke it where it was issued too.",
+    );
+    // The command to retry a removal names the provider.
+    const command = "pnpm lgtmoose auth remove --mine --id codex";
+    expect(
+      tokenChangeMessage(
+        "remove",
+        { status: "removed", scheduled: false },
+        { harness: "codex", removeCommand: command },
+      ),
+    ).toContain(`Remove it again with ${command} to schedule it.`);
+    const form = { manage: "dashboard", canChange: true };
+    expect(
+      tokenFormState(form, { token: "stored", storedAt: "2026-11-01T10:00:00Z" }),
+    ).toMatchObject({ status: expect.not.stringContaining("Expires") });
   });
 });
 

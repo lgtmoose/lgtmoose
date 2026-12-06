@@ -97,6 +97,15 @@ export class ShadowPoster implements Poster {
     return { id: commentId, created: commentId === undefined };
   }
 
+  async editMarkedComment(
+    pull: PullRef,
+    marker: string,
+    body: string,
+  ): Promise<"edited" | "unchanged" | "none"> {
+    await this.record(pull, "marked-comment-edit", { marker, body });
+    return "none";
+  }
+
   async markersAt(
     _pull: PullRef,
     _commitId: string,

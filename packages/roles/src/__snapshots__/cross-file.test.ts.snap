@@ -121,6 +121,12 @@ Return only a JSON object that matches this JSON Schema, with no other text:
             "description": "Replacement code for the lines from start_line (or line) to line, when a small fix is clear. Code only, no fences.",
             "type": "string",
             "maxLength": 4000
+          },
+          "explains_check": {
+            "description": "The name of a CI signal this finding explains, copied exactly. Leave it out when the finding does not explain a CI failure.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
           }
         },
         "required": [

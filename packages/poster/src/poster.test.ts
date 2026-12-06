@@ -383,6 +383,31 @@ describe("GitHubPoster", () => {
     });
   });
 
+  it("edits a marked comment only when there is one, and only when it changes", async () => {
+    const marker = "lgtmoose:credentials-required";
+    const { poster: p, calls } = poster([
+      { status: 200, body: [{ id: 5, body: "someone else" }] },
+      {
+        status: 200,
+        body: [{ id: 6, body: `old\n\n<!-- ${marker} -->`, user: { type: "Bot" } }],
+      },
+      { status: 200, body: { id: 6 } },
+      {
+        status: 200,
+        body: [{ id: 6, body: `new\n\n<!-- ${marker} -->`, user: { type: "Bot" } }],
+      },
+    ]);
+    expect(await p.editMarkedComment(PULL, marker, "new")).toBe("none");
+    expect(await p.editMarkedComment(PULL, marker, "new")).toBe("edited");
+    expect(calls[2]).toMatchObject({
+      method: "PATCH",
+      url: "https://api.github.com/repos/acme/app/issues/comments/6",
+      body: { body: `new\n\n<!-- ${marker} -->` },
+    });
+    expect(await p.editMarkedComment(PULL, marker, "new")).toBe("unchanged");
+    expect(calls).toHaveLength(4);
+  });
+
   it("matches only the App's own comment when it knows the App's ID", async () => {
     const fake = fakeFetch([
       {

@@ -119,4 +119,4 @@ These need a person, or a real repository with the App installed:
 - A full review on a real PR: clone, model call, posted review and check run.
 - The review-thread sync through GitHub's GraphQL API (resolving a thread on a real LGTMoose comment).
 - That the egress proxy lets the sandbox reach each provider's hosts and nothing else.
-- The Cursor CLI tarball checksums, recorded when a Cursor provider is first built.
+- The Grok Build CLI tarball checksums, recorded when a Grok Build provider is first built.

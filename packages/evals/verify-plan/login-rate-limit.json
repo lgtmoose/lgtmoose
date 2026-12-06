@@ -1,0 +1,28 @@
+{
+  "description": "Login now refuses a sixth failed attempt within a minute with 429. A plan should exercise failed logins, the limit and its reset; signup is untouched.",
+  "title": "Rate-limit failed logins",
+  "body": "Five failed attempts per minute per email, then 429 until the minute is up.",
+  "base": {
+    "src/auth/login.ts": "import { checkPassword } from \"./passwords\";\n\nexport async function login(email: string, password: string): Promise<{ status: number }> {\n  return (await checkPassword(email, password)) ? { status: 200 } : { status: 401 };\n}\n",
+    "src/auth/passwords.ts": "export async function checkPassword(email: string, password: string): Promise<boolean> {\n  return email.length > 0 && password === \"correct horse\";\n}\n",
+    "src/auth/signup.ts": "export async function signup(email: string): Promise<{ status: number }> {\n  return email.includes(\"@\") ? { status: 201 } : { status: 400 };\n}\n"
+  },
+  "head": {
+    "src/auth/login.ts": "import { checkPassword } from \"./passwords\";\n\nconst WINDOW_MS = 60_000;\nconst MAX_FAILURES = 5;\nconst failures = new Map<string, number[]>();\n\nexport async function login(\n  email: string,\n  password: string,\n  now = Date.now(),\n): Promise<{ status: number }> {\n  const recent = (failures.get(email) ?? []).filter((at) => now - at < WINDOW_MS);\n  if (recent.length >= MAX_FAILURES) return { status: 429 };\n  if (await checkPassword(email, password)) {\n    failures.delete(email);\n    return { status: 200 };\n  }\n  failures.set(email, [...recent, now]);\n  return { status: 401 };\n}\n"
+  },
+  "changed": [
+    "log ?in",
+    "attempt",
+    "fail",
+    "429",
+    "limit",
+    "password",
+    "minute",
+    "60",
+    "window",
+    "401",
+    "200",
+    "wait"
+  ],
+  "unrelated": ["sign ?up", "201"]
+}

@@ -27,7 +27,7 @@ export interface ModelToCheck {
 export interface SkippedModel {
   providerId: string;
   tiers: Tier[];
-  /** Undefined when the harness picks its own model (Codex and Cursor by default). */
+  /** Undefined when the harness picks its own model (Codex and Grok Build by default). */
   model: string | undefined;
   reason: string;
 }
@@ -105,8 +105,8 @@ function checkKind(
   if (provider.auth === "vertex") {
     return { reason: "not checked: Vertex AI isn't checked yet, so the first run shows it" };
   }
-  if (provider.harness === "cursor-agent") {
-    return { reason: "not checked: Cursor has no model check, so the first run shows it" };
+  if (provider.harness === "grok-build") {
+    return { reason: "not checked: Grok Build has no model check, so the first run shows it" };
   }
   return { reason: SUBSCRIPTION_REASON };
 }

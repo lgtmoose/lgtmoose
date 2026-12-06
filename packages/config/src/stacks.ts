@@ -57,11 +57,11 @@ export const CDK_CONTEXT = {
    */
   purge: "lgtmoose:purge",
   /**
-   * Builds the sandbox image with the Cursor CLI although its checksum isn't recorded yet. The
-   * same as `LGTMOOSE_ALLOW_UNVERIFIED_CURSOR=1`; without either, a cursor-agent provider fails
+   * Builds the sandbox image with the Grok Build CLI although its checksum isn't recorded yet. The
+   * same as `LGTMOOSE_ALLOW_UNVERIFIED_GROK_BUILD=1`; without either, a grok-build provider fails
    * synth until the checksum is in packages/harness/src/version.ts.
    */
-  allowUnverifiedCursor: "lgtmoose:allowUnverifiedCursor",
+  allowUnverifiedGrokBuild: "lgtmoose:allowUnverifiedGrokBuild",
 } as const;
 
 /**
@@ -69,6 +69,13 @@ export const CDK_CONTEXT = {
  * `lgtmoose feedback report` and the dashboard to read.
  */
 export const FEEDBACK_REPORT_KEY = "reports/feedback/latest.json";
+
+/**
+ * The keys of each head's verification plan in the artifact bucket (NIC-1242, `headKeys` in
+ * @lgtmoose/pipeline), as an IAM pattern: the dashboard API reads these for `lgtmoose plan`
+ * (NIC-1284), and nothing else under `runs/`.
+ */
+export const VERIFY_PLAN_KEY_PATTERN = "runs/heads/*/verify-plan.json";
 
 /**
  * Where `lgtmoose learnings bootstrap` leaves its requests in the artifact bucket (NIC-1080), one

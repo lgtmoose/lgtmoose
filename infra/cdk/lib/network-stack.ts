@@ -30,8 +30,8 @@ export type Profile = "lean" | "standard";
 export interface NetworkStackProps extends StackProps {
   profile: Profile;
   /**
-   * A KMS interface endpoint in the sandbox subnets, for PR authors' own tokens
-   * (`personalCredentials.claude`, NIC-1230): their sandbox decrypts its handoff with KMS.
+   * A KMS interface endpoint in the sandbox subnets, for PR authors' own credentials (any
+   * personal provider, NIC-1230): their sandboxes decrypt their handoffs with KMS.
    */
   kmsEndpoint?: boolean;
 }

@@ -169,7 +169,7 @@ describe("writeReplies", () => {
   it("resolves, replies with our marker, records the reply and marks the replies", async () => {
     const calls: string[] = [];
     const marked: Record<string, string[]> = {};
-    const replied = await writeReplies(
+    const { replied } = await writeReplies(
       {
         version: 1,
         judged: ["r1"],
@@ -212,6 +212,7 @@ describe("writeReplies", () => {
             marked.failed = [...ids];
           },
         },
+        runId: "run-1",
         log: () => {},
       },
     );
@@ -223,5 +224,71 @@ describe("writeReplies", () => {
       "learn We allow this in scripts.",
     ]);
     expect(marked).toEqual({ judged: ["r1"], skipped: ["r3"], failed: ["r2"] });
+  });
+
+  it("marks the replies with the run, so the store leaves those another run holds (NIC-1210)", async () => {
+    const marked: { what: string; ids: readonly string[]; runId: string | undefined }[] = [];
+    await writeReplies(
+      { version: 1, judged: ["r1"], failed: ["r2"], skipped: ["r3"], closed: 0, writes: [] },
+      {
+        reply: async () => {},
+        resolveThread: async () => {},
+        recordReply: async () => {},
+        replies: {
+          finish: async (ids, status, runId) => {
+            marked.push({ what: status, ids, runId });
+          },
+          failed: async (ids, runId) => {
+            marked.push({ what: "failed", ids, runId });
+          },
+        },
+        runId: "run-1",
+        log: () => {},
+      },
+    );
+    expect(marked).toEqual([
+      { what: "judged", ids: ["r1"], runId: "run-1" },
+      { what: "skipped", ids: ["r3"], runId: "run-1" },
+      { what: "failed", ids: ["r2"], runId: "run-1" },
+    ]);
+  });
+
+  it("checks each write right before it, and skips one another run took (NIC-1210)", async () => {
+    const calls: string[] = [];
+    await writeReplies(
+      {
+        version: 1,
+        judged: [],
+        failed: [],
+        skipped: [],
+        closed: 1,
+        writes: [
+          { findingId: "f1", threadId: "t1", threadRootId: 100, commentId: 501, author: "dev" },
+          { findingId: "f2", threadRootId: 200, reply: "Ours.", commentId: 502, author: "dev" },
+        ],
+      },
+      {
+        reply: async (root) => {
+          calls.push(`reply ${root}`);
+        },
+        resolveThread: async (id) => {
+          calls.push(`resolve ${id}`);
+        },
+        recordReply: async (id) => {
+          calls.push(`record ${id}`);
+        },
+        replies: {
+          finish: async () => {},
+          failed: async () => {},
+          stillHeld: async (runId, commentIds) => {
+            calls.push(`check ${runId} ${commentIds.join(",")}`);
+            return new Set(commentIds.filter((id) => id !== 501));
+          },
+        },
+        runId: "run-1",
+        log: () => {},
+      },
+    );
+    expect(calls).toEqual(["check run-1 501", "check run-1 502", "reply 200", "record f2"]);
   });
 });

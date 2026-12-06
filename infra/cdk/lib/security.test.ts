@@ -6,7 +6,7 @@ import { appWithoutBundling } from "./test-utils.js";
 
 /**
  * The sandbox controls in SECURITY.md, checked on the synthesised stacks with a provider of each
- * harness and auth kind at once (Cursor's sandbox image needs its recorded checksum to synth, so
+ * harness and auth kind at once (Grok Build's sandbox image needs its recorded checksum to synth, so
  * it's left out here): the model sandbox can't reach GitHub and can't read GitHub or database
  * secrets. The network side (no route out, only the proxy and VPC endpoints) is in
  * network-stack.test.ts, and the proxy's refusal of hosts off its list in

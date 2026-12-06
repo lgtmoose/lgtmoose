@@ -8,14 +8,21 @@ import { describe, expect, it } from "vitest";
 import { run } from "../cli.js";
 import type { LearningsDeps } from "./learnings.js";
 
-function fakeDeps(options: { deployed?: boolean; cap?: number } = {}) {
+function fakeDeps(options: { deployed?: boolean; cap?: number; personalOnly?: boolean } = {}) {
   const puts: { region: string; bucket: string; key: string; body: string }[] = [];
   const deps: LearningsDeps = {
     loadConfig: async () =>
       parseDeployConfig({
         region: "eu-west-1",
         allowedOrgs: ["acme"],
-        providers: [{ id: "claude", harness: "claude-code", auth: "oauth-token" }],
+        providers: [
+          {
+            id: "claude",
+            harness: "claude-code",
+            auth: "oauth-token",
+            ...(options.personalOnly === true ? { credentials: "personal" } : {}),
+          },
+        ],
         ...(options.cap === undefined ? {} : { learnings: { bootstrapMaxCostUsd: options.cap } }),
       }),
     stacks: () => ({
@@ -78,6 +85,14 @@ describe("lgtmoose learnings bootstrap", () => {
     const result = await learnings(["bootstrap", "--repo", "acme/shop"], undeployed.deps);
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("deploy first");
+  });
+
+  it("refuses a deployment with only personal providers, which has nothing to run it on", async () => {
+    const { deps, puts } = fakeDeps({ personalOnly: true });
+    const result = await learnings(["bootstrap", "--repo", "acme/shop"], deps);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('add a provider with credentials: "shared"');
+    expect(puts).toHaveLength(0);
   });
 
   it("shows its help", async () => {

@@ -202,6 +202,17 @@ describe("postgresExecutions", () => {
     expect(await executions.start("pr-1-abc", { head: "abc" })).toEqual({ started: false });
   });
 
+  it("reads the delivery an execution was started for, also once it ended", async () => {
+    await executions.start("pr-4-abc", { deliveryId: "verify-plan-9" });
+    const arn = executions.arnOf("pr-4-abc");
+    await executions.finish(arn, "FAILED");
+    expect(await executions.deliveryOf(arn)).toBe("verify-plan-9");
+    await executions.start("pr-4-none", { head: "abc" });
+    expect(await executions.deliveryOf(executions.arnOf("pr-4-none"))).toBeUndefined();
+    await executions.finish(executions.arnOf("pr-4-none"), "SUCCEEDED");
+    expect(await executions.deliveryOf(executions.arnOf("never"))).toBeUndefined();
+  });
+
   it("stops only a running execution, and a stopped one stays stopped", async () => {
     await executions.start("pr-2-abc", {});
     const arn = executions.arnOf("pr-2-abc");

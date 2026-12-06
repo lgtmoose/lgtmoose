@@ -74,6 +74,14 @@ export const findingSchema = z
       .describe(
         "Replacement code for the lines from start_line (or line) to line, when a small fix is clear. Code only, no fences.",
       ),
+    explains_check: z
+      .string()
+      .min(1)
+      .max(100)
+      .optional()
+      .describe(
+        "The name of a CI signal this finding explains, copied exactly. Leave it out when the finding does not explain a CI failure.",
+      ),
   })
   .refine((finding) => finding.start_line === undefined || finding.start_line <= finding.line, {
     message: "start_line must not come after line",

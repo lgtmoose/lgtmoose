@@ -33,6 +33,14 @@ describe("findingSchema", () => {
     expect(findingSchema.safeParse({ ...finding, side: "LEFT" }).success).toBe(true);
   });
 
+  it("keeps explains_check when it names a CI signal (NIC-1240)", () => {
+    expect(findingSchema.parse({ ...finding, explains_check: "test" })).toEqual({
+      ...finding,
+      explains_check: "test",
+    });
+    expect(findingSchema.safeParse({ ...finding, explains_check: "" }).success).toBe(false);
+  });
+
   it.each([
     ["an unknown severity", { severity: "critical" }],
     ["an unknown side", { side: "BOTH" }],

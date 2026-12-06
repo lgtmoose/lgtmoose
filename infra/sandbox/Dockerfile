@@ -3,9 +3,9 @@
 # .dockerignore keeps node_modules, build output and git data out. It holds no GitHub token. The
 # control plane hands each task one model credential.
 #
-# Claude Code, the Codex CLI and the Cursor CLI are pinned to exact versions, because the
+# Claude Code, the Codex CLI and the Grok Build CLI are pinned to exact versions, because the
 # harness's flags, tool rules and output parsing were checked against them. Change each together
-# with CLAUDE_CODE_VERSION, CODEX_VERSION or CURSOR_AGENT_VERSION in
+# with CLAUDE_CODE_VERSION, CODEX_VERSION or GROK_BUILD_VERSION in
 # packages/harness/src/version.ts (a test checks they match), and check the flags again.
 FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
 
@@ -19,25 +19,27 @@ RUN pnpm install --frozen-lockfile \
   && pnpm --filter "@lgtmoose/sandbox..." run build \
   && pnpm --filter @lgtmoose/sandbox --frozen-lockfile deploy --legacy --prod /out
 
-# The Cursor CLI, installed only when the Workflow stack passes INSTALL_CURSOR_AGENT=1 (some
-# provider uses cursor-agent), with CURSOR_AGENT_VERSION and the target platform's
-# CURSOR_AGENT_SHA256 from packages/harness/src/version.ts. It isn't on npm: this is the build
+# The Grok Build CLI, installed only when the Workflow stack passes INSTALL_GROK_BUILD=1 (some
+# provider uses grok-build), with GROK_BUILD_VERSION and the target platform's
+# GROK_BUILD_SHA256 from packages/harness/src/version.ts. It isn't on npm: this is the build
 # its installer (https://cursor.com/install) downloads, fetched directly so the version is pinned
 # and the final image needs no curl. Without a checksum the build fails, since an unverified
-# binary would run with a model key, unless ALLOW_UNVERIFIED_CURSOR=1 is passed too. Without
-# INSTALL_CURSOR_AGENT this stage leaves an empty directory and downloads nothing.
-FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS cursor
+# binary would run with a model key, unless ALLOW_UNVERIFIED_GROK_BUILD=1 is passed too. Without
+# INSTALL_GROK_BUILD this stage leaves an empty directory and downloads nothing.
+# The download host, the binary names (agent, cursor-agent) and CURSOR_API_KEY are the ones the
+# CLI used before it became Grok Build; whether they changed is not confirmed yet.
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS grok-build
 
-ARG INSTALL_CURSOR_AGENT=
-ARG CURSOR_AGENT_VERSION=
-ARG CURSOR_AGENT_SHA256=
-ARG ALLOW_UNVERIFIED_CURSOR=
+ARG INSTALL_GROK_BUILD=
+ARG GROK_BUILD_VERSION=
+ARG GROK_BUILD_SHA256=
+ARG ALLOW_UNVERIFIED_GROK_BUILD=
 ARG TARGETARCH
 RUN set -eu; \
-  mkdir -p /opt/cursor-agent; \
-  if [ "${INSTALL_CURSOR_AGENT}" != "1" ]; then exit 0; fi; \
-  if [ -z "${CURSOR_AGENT_VERSION}" ]; then \
-    echo "INSTALL_CURSOR_AGENT=1 needs CURSOR_AGENT_VERSION" >&2; \
+  mkdir -p /opt/grok-build; \
+  if [ "${INSTALL_GROK_BUILD}" != "1" ]; then exit 0; fi; \
+  if [ -z "${GROK_BUILD_VERSION}" ]; then \
+    echo "INSTALL_GROK_BUILD=1 needs GROK_BUILD_VERSION" >&2; \
     exit 1; \
   fi; \
   apt-get update; \
@@ -49,18 +51,18 @@ RUN set -eu; \
     *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
   esac; \
   curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/agent.tar.gz \
-    "https://downloads.cursor.com/lab/${CURSOR_AGENT_VERSION}/linux/${arch}/agent-cli-package.tar.gz"; \
-  if [ -n "${CURSOR_AGENT_SHA256}" ]; then \
-    echo "${CURSOR_AGENT_SHA256}  /tmp/agent.tar.gz" | sha256sum -c -; \
-  elif [ "${ALLOW_UNVERIFIED_CURSOR}" = "1" ]; then \
-    echo "warning: the Cursor CLI tarball is not verified (ALLOW_UNVERIFIED_CURSOR=1)" >&2; \
+    "https://downloads.cursor.com/lab/${GROK_BUILD_VERSION}/linux/${arch}/agent-cli-package.tar.gz"; \
+  if [ -n "${GROK_BUILD_SHA256}" ]; then \
+    echo "${GROK_BUILD_SHA256}  /tmp/agent.tar.gz" | sha256sum -c -; \
+  elif [ "${ALLOW_UNVERIFIED_GROK_BUILD}" = "1" ]; then \
+    echo "warning: the Grok Build CLI tarball is not verified (ALLOW_UNVERIFIED_GROK_BUILD=1)" >&2; \
   else \
-    echo "CURSOR_AGENT_SHA256 is not set; set it, or ALLOW_UNVERIFIED_CURSOR=1 to skip" >&2; \
+    echo "GROK_BUILD_SHA256 is not set; set it, or ALLOW_UNVERIFIED_GROK_BUILD=1 to skip" >&2; \
     exit 1; \
   fi; \
-  tar -xzf /tmp/agent.tar.gz -C /opt/cursor-agent --strip-components=1 --no-same-owner; \
-  chmod -R go-w /opt/cursor-agent; \
-  test -x /opt/cursor-agent/cursor-agent
+  tar -xzf /tmp/agent.tar.gz -C /opt/grok-build --strip-components=1 --no-same-owner; \
+  chmod -R go-w /opt/grok-build; \
+  test -x /opt/grok-build/cursor-agent
 
 FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 
@@ -84,13 +86,13 @@ RUN npm install --global "@openai/codex@${CODEX_VERSION}" \
   && npm cache clean --force \
   && codex --version
 
-# Empty unless the cursor stage installed the CLI. On the read-only root filesystem it can't
+# Empty unless the grok-build stage installed the CLI. On the read-only root filesystem it can't
 # update itself. `agent --version` checks it runs.
-ARG INSTALL_CURSOR_AGENT=
-COPY --from=cursor /opt/cursor-agent /opt/cursor-agent
-RUN if [ "${INSTALL_CURSOR_AGENT}" = "1" ]; then \
-    ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/agent \
-    && ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent \
+ARG INSTALL_GROK_BUILD=
+COPY --from=grok-build /opt/grok-build /opt/grok-build
+RUN if [ "${INSTALL_GROK_BUILD}" = "1" ]; then \
+    ln -s /opt/grok-build/cursor-agent /usr/local/bin/agent \
+    && ln -s /opt/grok-build/cursor-agent /usr/local/bin/cursor-agent \
     && HOME=/tmp agent --version; \
   fi
 

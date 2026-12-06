@@ -53,6 +53,16 @@ export interface Poster {
     commentId?: number,
     marker?: string,
   ): Promise<SummaryCommentResult>;
+  /**
+   * Edits our comment carrying `marker` (see `upsertSummaryComment`) to `body`, if the PR has
+   * one: never creates it. `edited` when it changed, `unchanged` when it already said that,
+   * `none` without such a comment (always, in shadow mode, which records the edit).
+   */
+  editMarkedComment(
+    pull: PullRef,
+    marker: string,
+    body: string,
+  ): Promise<"edited" | "unchanged" | "none">;
   /** Status label calls for this PR, for `syncStatusLabel`. */
   labels(pull: PullRef): LabelClient;
   /**
@@ -397,6 +407,28 @@ export class GitHubPoster implements Poster {
       { body },
     );
     return { id: comment.id, created: true };
+  }
+
+  async editMarkedComment(
+    pull: PullRef,
+    marker: string,
+    body: string,
+  ): Promise<"edited" | "unchanged" | "none"> {
+    const tag = reviewMarkerComment(marker);
+    const full = `${body}\n\n${tag}`;
+    if (full.length > GITHUB_BODY_LIMIT) throw new Error("The comment is too long.");
+    const comments = await this.github.list<ListedComment>(
+      `${repoPath(pull)}/issues/${pull.pull}/comments`,
+    );
+    const found = comments.find(
+      (candidate) => this.ours(candidate) && candidate.body?.includes(tag) === true,
+    );
+    if (found === undefined) return "none";
+    if (found.body === full) return "unchanged";
+    await this.github.request("PATCH", `${repoPath(pull)}/issues/comments/${found.id}`, {
+      body: full,
+    });
+    return "edited";
   }
 
   labels(pull: PullRef): LabelClient {
