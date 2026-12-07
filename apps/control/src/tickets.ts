@@ -234,7 +234,12 @@ export async function prepareTickets(
     };
   }
   const keys = headKeys(`${target.owner}/${target.repo}`, target.number, pr.headSha);
-  const files = prepared.files.map((file) => ({ path: file.path, status: file.status }));
+  // The whole PR, though an incremental review plans only what moved since: a requirement met
+  // in an earlier commit is still met (NIC-1307). The prompt caps the list (`MAX_FILES`).
+  const files = (prepared.prFiles ?? prepared.files).map((file) => ({
+    path: file.path,
+    status: file.status,
+  }));
   const jobs: TicketJob[] = [];
   const batches: { index: number; prompt: string }[] = [];
   const read: PlannedTicket[] = [];

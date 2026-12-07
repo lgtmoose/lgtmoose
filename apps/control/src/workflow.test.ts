@@ -6089,6 +6089,17 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(row).toMatchObject({ status: "open", fixClaimCheckedSha: headSha });
   });
 
+  /** Unpacks run `runId`'s checkout with the remote gone, as the sandbox has it. */
+  async function sandboxCheckout(h: ReturnType<typeof harness>, runId: string, name: string) {
+    const archive = join(root, `${name}.tar.gz`);
+    await writeFile(archive, h.files.get(runKeys(runId).checkout) ?? Buffer.alloc(0));
+    const out = join(root, name);
+    await mkdir(out);
+    // `exec` here names the execution ARN: the shell one is the module's.
+    await promisify(execFile)("tar", ["-xzf", archive, "-C", out]);
+    return out;
+  }
+
   describe("named checks on a claims-only run (NIC-1241)", () => {
     const CHECK = {
       name: "migration-rollback",
@@ -6357,17 +6368,6 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       return input.prompt ?? "";
     }
 
-    /** Unpacks run `runId`'s checkout with the remote gone, as the sandbox has it. */
-    async function sandboxCheckout(h: ReturnType<typeof harness>, runId: string, name: string) {
-      const archive = join(root, `${name}.tar.gz`);
-      await writeFile(archive, h.files.get(runKeys(runId).checkout) ?? Buffer.alloc(0));
-      const out = join(root, name);
-      await mkdir(out);
-      // `exec` here names the execution ARN: the shell one is the module's.
-      await promisify(execFile)("tar", ["-xzf", archive, "-C", out]);
-      return out;
-    }
-
     it("asks the checks about the whole PR on an incremental run, with every file's diff in the checkout", async () => {
       await withCheck();
       const { h } = rechecking();
@@ -6463,6 +6463,125 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         status: "turned_away",
         turnedAway: "nothing_to_recheck",
       });
+    });
+  });
+
+  describe("ticket coverage on an incremental run (NIC-1307)", () => {
+    /** Links ENG-7 to every run, with the PR's author a member so its ticket is read. */
+    function withTicket(h: ReturnType<typeof harness>) {
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const client = await github(installationId);
+        const { reader } = client;
+        return {
+          ...client,
+          reader: {
+            ...reader,
+            pull: async (target) => ({ ...(await reader.pull(target)), association: "MEMBER" }),
+          },
+        };
+      };
+      h.deps.tickets = {
+        provider: {
+          name: "Linear",
+          find: () => [{ key: "ENG-7", source: "title" as const }],
+          fetch: async (key) => ({
+            key,
+            title: "Add the orders table",
+            description: "A migration adds the orders table.",
+            url: "https://linear.app/acme/issue/ENG-7",
+            updatedAt: "2026-11-01T00:00:00.000Z",
+            comments: [],
+            children: [],
+          }),
+        },
+        maxPerPullRequest: 2,
+      };
+    }
+
+    /** The migration is reviewed in run 1; then a commit touches only another file. */
+    async function incremental(h: ReturnType<typeof harness>) {
+      headSha = await commit({ "migrations/0002.sql": "create table t (id int);\n" }, "migrate");
+      await run(h, 1);
+      headSha = await commit({ "src/app.ts": "export const app = 1;\n" }, "app");
+      const second = await run(h, 2);
+      expect(second.manifest.review.kind).toBe("incremental");
+      expect(second.manifest.review.files.map((file) => file.path)).toEqual(["src/app.ts"]);
+      return second;
+    }
+
+    it("lists every file the PR changes in the ticket checker's prompt, with every file's diff in the checkout", async () => {
+      const { h } = rechecking();
+      withTicket(h);
+      const second = await incremental(h);
+      const index = second.manifest.tickets?.tickets[0]?.index;
+      if (index === undefined) throw new Error("no ticket batch");
+      expect(second.prepared.batches.map((batch) => batch.index)).toContain(index);
+      const input = JSON.parse(
+        h.objects.get(runKeys(second.prepared.runId).batchInput(index)) ?? "{}",
+      ) as { prompt?: string };
+      for (const path of ["migrations/0002.sql", "src/app.ts", "src/total.ts"]) {
+        expect(input.prompt).toContain(JSON.stringify(path));
+      }
+      // The sandbox can diff the whole PR, the migration it didn't plan included.
+      const out = await sandboxCheckout(h, second.prepared.runId, "ticket-incremental");
+      await rm(remote, { recursive: true, force: true });
+      const diff = await git(out, "diff", baseSha, "HEAD");
+      expect(diff).toContain("create table t");
+      expect(diff).toContain("export const app = 1;");
+      expect(diff).toContain(LOOP);
+    });
+
+    /** Each run's last `readBlobs`, which is the seal's: the blobs it gave the checkout. */
+    function sealedBlobs(h: ReturnType<typeof harness>): string[][] {
+      const sealed: string[][] = [];
+      const clone = h.deps.clone.bind(h.deps);
+      h.deps.clone = async (options) => {
+        const repo = await clone(options);
+        const at = sealed.length;
+        return {
+          ...repo,
+          async readBlobs(blobs) {
+            sealed[at] = [...blobs];
+            return repo.readBlobs(blobs);
+          },
+        };
+      };
+      return sealed;
+    }
+
+    /** Both sides' blobs of every file the PR changes, as a whole-PR seal reads them. */
+    async function wholePrBlobs(): Promise<string[]> {
+      return (
+        await git(
+          work,
+          "rev-parse",
+          `${baseSha}:src/total.ts`,
+          `${headSha}:src/total.ts`,
+          `${headSha}:migrations/0002.sql`,
+          `${headSha}:src/app.ts`,
+        )
+      ).split("\n");
+    }
+
+    it("seals the checkout with every file the PR changes when a ticket checker runs", async () => {
+      const { h } = rechecking();
+      withTicket(h);
+      const sealed = sealedBlobs(h);
+      const second = await incremental(h);
+      expect(second.manifest.tickets?.tickets[0]?.index).toBeDefined();
+      expect(second.manifest.checks).toBeUndefined();
+      expect(sealed[1]).toEqual(expect.arrayContaining(await wholePrBlobs()));
+    });
+
+    it("seals only the planned files when no ticket checker or checks batch runs", async () => {
+      const { h } = rechecking();
+      const sealed = sealedBlobs(h);
+      const second = await incremental(h);
+      expect(second.manifest.tickets).toBeUndefined();
+      expect(second.manifest.checks).toBeUndefined();
+      const [planned] = (await git(work, "rev-parse", `${headSha}:src/app.ts`)).split("\n");
+      expect(sealed[1]).toEqual([planned]);
     });
   });
 

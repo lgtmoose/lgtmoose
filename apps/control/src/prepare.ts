@@ -520,10 +520,10 @@ export function planPersonalBatch(
  * then stops it fetching more: sandboxes can't reach GitHub, so a lazy fetch would only hang
  * on the egress proxy. Commands that need other history fail at once instead.
  *
- * The planned files' blobs, and with `wholePr` (a named-checks batch runs, NIC-1241) those of
- * every file the PR changes, both sides: the checks judge the whole PR with `git diff <merge
- * base> HEAD`, though an incremental review plans only what moved since. That's what a full
- * review fetches anyway.
+ * The planned files' blobs, and with `wholePr` (a named-checks batch runs, NIC-1241, or a
+ * ticket checker does, NIC-1307) those of every file the PR changes, both sides: the checks and
+ * the ticket checker judge the whole PR with `git diff <merge base> HEAD`, though an
+ * incremental review plans only what moved since. That's what a full review fetches anyway.
  */
 export async function sealCheckout(
   repo: Repo,
@@ -2216,7 +2216,12 @@ export async function prepare(
       }
     }
 
-    await sealCheckout(repo, planned, { wholePr: checksManifest?.index !== undefined });
+    // A checks batch or a ticket checker that runs, after the spend cap, reads the whole PR with
+    // `git diff <merge base> HEAD` (NIC-1241, NIC-1307).
+    const ticketsRun = tickets.batches.some((ticket) => spent.runs(ticket.index));
+    await sealCheckout(repo, planned, {
+      wholePr: checksManifest?.index !== undefined || ticketsRun,
+    });
     const archive = join(work.dir, "checkout.tar.gz");
     await deps.archive(checkout, archive);
     await deps.store.putFile(keys.checkout, archive, "application/gzip");

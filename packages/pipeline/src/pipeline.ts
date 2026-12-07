@@ -488,8 +488,9 @@ export interface PreparedReview {
   /**
    * Every file the PR changes against the merge base, whatever `kind` (`ReviewDiff.prFiles`,
    * without hunks): `files` is only part of it on an incremental review. The named checks
-   * (NIC-1241) judge the whole PR from these, and the checkout is sealed with their blobs when
-   * they run. Undefined in runs prepared before it was added: `files` stands in.
+   * (NIC-1241) and the ticket checker (NIC-1307) judge the whole PR from these, and the checkout
+   * is sealed with their blobs when either runs. Undefined in runs prepared before it was added:
+   * `files` stands in.
    */
   prFiles?: PrFile[];
   plan: Plan;
