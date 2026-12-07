@@ -9,6 +9,7 @@ import {
   overridesChanged,
   prepareNamedChecks,
   recordNamedCheckDecision,
+  CHECK_FROM_LAST_DECISION,
   type ChecksManifest,
 } from "./named-checks.js";
 import type { ArtifactStore } from "./ports.js";
@@ -149,6 +150,72 @@ describe("check overrides (NIC-1241)", () => {
     expect(errored[0]).toMatchObject({ overridden: false, effect: "blocking" });
   });
 
+  it("counts any override of a check the base still asks as a change when the head has no decision", async () => {
+    const checks = memoryNamedCheckStore();
+    await checks.saveOverride(REPO, 7, { ...rollback, login: "lead" }, [rollback]);
+    const overrides = await checks.overrides(REPO, 7);
+    // A decision at an earlier commit only: none at this head.
+    const earlier = [
+      {
+        headSha: "e".repeat(40),
+        name: rollback.name,
+        instruction: rollback.instruction,
+        mode: rollback.mode,
+        result: "fail" as const,
+        overridden: true,
+      },
+    ];
+    expect(decisionChangedBy(earlier, overrides, HEAD, [rollback])).toBe(true);
+    expect(decisionChangedBy([], overrides, HEAD, [rollback])).toBe(true);
+    // Not once the base stops asking it, or asks it differently.
+    expect(decisionChangedBy([], overrides, HEAD, [])).toBe(false);
+    expect(
+      decisionChangedBy([], overrides, HEAD, [{ ...rollback, instruction: "Another question." }]),
+    ).toBe(false);
+  });
+
+  it("on a claims-only run, settles a check its batch didn't answer from the head's last decision", async () => {
+    const checks = memoryNamedCheckStore();
+    const review = prepared([rollback, openapi]);
+    await checks.recordDecision(REPO, 7, [
+      { headSha: HEAD, ...rollback, result: "pass", overridden: false },
+      {
+        headSha: HEAD,
+        ...openapi,
+        instruction: "An older question.",
+        result: "pass",
+        overridden: false,
+      },
+    ]);
+    // The batch didn't finish: no output at all.
+    const failedBatch: ChecksManifest = { defined: [rollback, openapi], index: 1 };
+    const settled = await namedCheckReview(memoryStore(), checks, RUN, review, failedBatch, {
+      claimsOnly: true,
+    });
+    expect(settled).toEqual([
+      expect.objectContaining({
+        name: "migration-rollback",
+        result: "pass",
+        reason: CHECK_FROM_LAST_DECISION,
+      }),
+      // Asked differently then: no result to keep, so inconclusive.
+      expect.objectContaining({ name: "openapi", result: "inconclusive" }),
+    ]);
+    // Not on a run that isn't claims-only: its own batch is what counts.
+    const plain = await namedCheckReview(memoryStore(), checks, RUN, review, failedBatch);
+    expect(plain[0]).toMatchObject({ result: "inconclusive" });
+    // Nor at another commit's decision.
+    const moved = await namedCheckReview(
+      memoryStore(),
+      checks,
+      RUN,
+      { ...review, pr: { ...review.pr, headSha: "f".repeat(40) } } as PreparedReview,
+      failedBatch,
+      { claimsOnly: true },
+    );
+    expect(moved[0]).toMatchObject({ result: "inconclusive" });
+  });
+
   it("records what a posted decision settled, with each check's instruction", async () => {
     const checks = memoryNamedCheckStore();
     const review = prepared([rollback]);
@@ -181,7 +248,9 @@ describe("check overrides (NIC-1241)", () => {
     await checks.saveOverride(REPO, 7, { ...rollback, login: "lead" }, [rollback]);
     expect(await overridesChanged(checks, review, manifest)).toBe(true);
     expect(
-      decisionChangedBy(await checks.decided(REPO, 7), await checks.overrides(REPO, 7), HEAD),
+      decisionChangedBy(await checks.decided(REPO, 7), await checks.overrides(REPO, 7), HEAD, [
+        rollback,
+      ]),
     ).toBe(true);
     // Decided again with it and posted: nothing more changes.
     await recordNamedCheckDecision(
@@ -192,7 +261,9 @@ describe("check overrides (NIC-1241)", () => {
     );
     expect(await overridesChanged(checks, review, manifest)).toBe(false);
     expect(
-      decisionChangedBy(await checks.decided(REPO, 7), await checks.overrides(REPO, 7), HEAD),
+      decisionChangedBy(await checks.decided(REPO, 7), await checks.overrides(REPO, 7), HEAD, [
+        rollback,
+      ]),
     ).toBe(false);
     // A run with a checks batch posts anyway; this only looks at a reused result.
     expect(await overridesChanged(checks, review, { defined: [rollback], index: 2 })).toBe(false);

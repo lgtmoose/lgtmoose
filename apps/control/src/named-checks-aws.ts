@@ -1,6 +1,6 @@
 import type { CheckResult } from "@lgtmoose/core";
 import { namedCheckDecisions, namedCheckOverrides } from "@lgtmoose/db";
-import { and, asc, eq, notInArray } from "drizzle-orm";
+import { and, asc, eq, notInArray, sql } from "drizzle-orm";
 import type { Db } from "./database.js";
 import {
   MAX_CHECK_OVERRIDES,
@@ -18,6 +18,15 @@ const RESULTS = new Set(["pass", "fail", "inconclusive"]);
  * a mode or result the code doesn't know is left out, not trusted.
  */
 export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
+  /**
+   * Holds the PR's named-check lock until the transaction ends, so two decisions recorded for one
+   * PR at once (two runs posting) take turns: a delete and insert of the same rows at once would
+   * otherwise fail one of them with a unique violation. Overrides need none: they're upserted.
+   */
+  const lockPr = (tx: Pick<Db, "execute">, repo: string, n: number) =>
+    tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`lgtmoose:named-checks:${repo.toLowerCase()}#${n}`}, 0))`,
+    );
   const pr = (
     table: typeof namedCheckOverrides | typeof namedCheckDecisions,
     repo: string,
@@ -108,6 +117,7 @@ export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
     },
     async recordDecision(repo, prNumber, checks) {
       await db.transaction(async (tx) => {
+        await lockPr(tx, repo, prNumber);
         await tx.delete(namedCheckDecisions).where(pr(namedCheckDecisions, repo, prNumber));
         if (checks.length === 0) return;
         await tx.insert(namedCheckDecisions).values(

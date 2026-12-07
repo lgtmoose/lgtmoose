@@ -2272,7 +2272,11 @@ async function postRun(
     const checks =
       manifest.checks === undefined
         ? undefined
-        : await namedCheckReview(deps.store, deps.namedChecks, runId, prepared, manifest.checks);
+        : await namedCheckReview(deps.store, deps.namedChecks, runId, prepared, manifest.checks, {
+            // A claims-only recheck (NIC-1206) keeps the head's last decision for a check its
+            // batch didn't answer.
+            claimsOnly: manifest.reviewedBefore !== undefined,
+          });
     settledChecks = checks;
     // The head's verification plan (NIC-1242), on a repository that opted in: advice for the
     // summary, never part of the decision.
@@ -3240,12 +3244,15 @@ async function postRun(
   // What the decision settled for the named checks (NIC-1241), only now it's posted (or recorded
   // in shadow mode): a run that failed, went stale or was superseded never gets here. Not
   // recorded, a claims-only run at this head takes any override as a change, and decides again.
-  if (manifest.checks !== undefined && settledChecks !== undefined) {
+  // A run that asked no checks (the base branch turned them all off) records that too, so the
+  // head's last decision has none. A conversation-only run never posts a decision, so it's left
+  // out.
+  if (manifest.conversationOnly !== true) {
     await recordNamedCheckDecision(
       deps.namedChecks,
       prepared,
-      manifest.checks,
-      settledChecks,
+      manifest.checks ?? { defined: [] },
+      settledChecks ?? [],
     ).catch((error: unknown) => {
       deps.log("named checks' decision not recorded", {
         runId,

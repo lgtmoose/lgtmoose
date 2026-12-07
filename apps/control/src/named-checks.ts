@@ -237,12 +237,21 @@ function overriddenNames(settled: readonly { name: string; overridden: boolean }
 
 const repoOf = (prepared: PreparedReview) => `${prepared.target.owner}/${prepared.target.repo}`;
 
+/** The reason a check settled from the head's last decision gives. */
+export const CHECK_FROM_LAST_DECISION = "As this commit's last decision settled it.";
+
 /**
  * The run's settled checks for `finishReview`. A result made this run is kept for later runs at
  * this head, until the questions or the base change, only when it answers every check: a partial
  * one is asked again. A batch that didn't finish leaves every check inconclusive, with the
  * manifest's note as the reason when it has one (a spend cap). Without a `NamedCheckStore`, no
  * override applies.
+ *
+ * A claims-only run (`claimsOnly`, NIC-1206) only decides again: a check its batch didn't answer
+ * (the batch failed, answered part, or a spend cap left it out) takes the result the head's last
+ * posted decision gave it, when that decision asked the same question in the same mode. Only a
+ * check with no such result is inconclusive, so a failed batch can't turn an approved head into
+ * one that asks for changes.
  */
 export async function namedCheckReview(
   store: ArtifactStore,
@@ -250,6 +259,7 @@ export async function namedCheckReview(
   runId: string,
   prepared: PreparedReview,
   manifest: ChecksManifest,
+  options: { claimsOnly?: boolean } = {},
 ): Promise<SettledCheck[]> {
   const { target, pr } = prepared;
   let results = manifest.results;
@@ -271,8 +281,39 @@ export async function namedCheckReview(
     }
   }
   const overrides = (await checks?.overrides(repoOf(prepared), target.number)) ?? [];
-  return settleChecks(manifest.defined, results, overrides).map((check) =>
-    results === undefined && manifest.note !== undefined
+  const answered = new Set((results ?? []).map((row) => row.name.toLowerCase()));
+  const fromDecision: NamedCheckResult[] = [];
+  if (
+    options.claimsOnly === true &&
+    checks !== undefined &&
+    !answersAll(manifest.defined, results ?? [])
+  ) {
+    const decided = (await checks.decided(repoOf(prepared), target.number)).filter(
+      (check) => check.headSha === pr.headSha,
+    );
+    for (const check of manifest.defined) {
+      if (answered.has(check.name)) continue;
+      const row = decided.find(
+        (candidate) =>
+          candidate.name === check.name &&
+          candidate.instruction === check.instruction &&
+          candidate.mode === check.mode,
+      );
+      if (row !== undefined) {
+        fromDecision.push({
+          name: check.name,
+          result: row.result,
+          reason: CHECK_FROM_LAST_DECISION,
+        });
+      }
+    }
+  }
+  const settledFrom = fromDecision.length === 0 ? results : [...(results ?? []), ...fromDecision];
+  return settleChecks(manifest.defined, settledFrom, overrides).map((check) =>
+    results === undefined &&
+    manifest.note !== undefined &&
+    !answered.has(check.name) &&
+    !fromDecision.some((row) => row.name === check.name)
       ? { ...check, reason: manifest.note }
       : check,
   );
@@ -309,26 +350,36 @@ export async function recordNamedCheckDecision(
  * Whether `overrides` would clear a different set of the checks the PR's last decision at
  * `headSha` settled than that decision did: a check it didn't count as overridden that one now
  * clears (its instruction and mode the same, and not a pass), or one it did that none clears now.
- * False with no decision at that head.
+ * Only checks the base branch still asks (`current`, those not off) count. With no decision at
+ * that head, as `overridesChanged` takes it, any override of a check the base still asks counts
+ * as a change.
  */
 export function decisionChangedBy(
   decided: readonly DecidedCheck[],
   overrides: readonly StoredCheckOverride[],
   headSha: string,
+  current: readonly { name: string; instruction: string; mode: string }[],
 ): boolean {
-  return decided
-    .filter((check) => check.headSha === headSha)
-    .some((check) => {
-      const clears =
-        check.result !== "pass" &&
-        overrides.some(
-          (override) =>
-            override.name.toLowerCase() === check.name &&
-            override.instruction === check.instruction &&
-            override.mode === check.mode,
-        );
-      return clears !== check.overridden;
-    });
+  const asked = (check: { name: string; instruction: string; mode: string }) =>
+    current.some(
+      (now) =>
+        now.name.toLowerCase() === check.name.toLowerCase() &&
+        now.instruction === check.instruction &&
+        now.mode === check.mode,
+    );
+  const atHead = decided.filter((check) => check.headSha === headSha);
+  if (atHead.length === 0) return overrides.some(asked);
+  return atHead.filter(asked).some((check) => {
+    const clears =
+      check.result !== "pass" &&
+      overrides.some(
+        (override) =>
+          override.name.toLowerCase() === check.name &&
+          override.instruction === check.instruction &&
+          override.mode === check.mode,
+      );
+    return clears !== check.overridden;
+  });
 }
 
 /**

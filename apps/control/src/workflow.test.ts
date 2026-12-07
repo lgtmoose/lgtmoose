@@ -6067,14 +6067,20 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     };
 
     /** The base branch asks the check; the feature branch is rebased onto it. */
-    async function withCheck() {
+    const SECOND = {
+      name: "openapi",
+      instruction: "An API change updates the OpenAPI file.",
+      mode: "error" as const,
+    };
+    const yamlOf = (checks: { name: string; instruction: string; mode: string }[]) =>
+      `checks:\n${checks.map((check) => `  - name: ${check.name}\n    instruction: ${check.instruction}\n    mode: ${check.mode}\n`).join("")}`;
+
+    /** The base branch asks `checks` (the one check by default). */
+    async function withCheck(
+      checks: { name: string; instruction: string; mode: string }[] = [CHECK],
+    ) {
       await git(work, "checkout", "--quiet", "main");
-      baseSha = await commit(
-        {
-          ".lgtmoose.yaml": `checks:\n  - name: ${CHECK.name}\n    instruction: ${CHECK.instruction}\n    mode: error\n`,
-        },
-        "add a check",
-      );
+      baseSha = await commit({ ".lgtmoose.yaml": yamlOf(checks) }, "add a check");
       await git(work, "checkout", "--quiet", "feature");
       await git(work, "rebase", "--quiet", "main");
       await git(work, "push", "--quiet", "--force", "--all", "origin");
@@ -6104,7 +6110,14 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
             JSON.stringify({
               version: 1,
               index: batch.index,
-              checks: { results: [{ name: CHECK.name, result: "fail", reason: "No down." }] },
+              // CHECK fails; any other check passes.
+              checks: {
+                results: (manifest.checks?.defined ?? []).map((check) =>
+                  check.name === CHECK.name
+                    ? { name: check.name, result: "fail", reason: "No down." }
+                    : { name: check.name, result: "pass", reason: "Updated." },
+                ),
+              },
               transcriptKeys: [],
             }),
           );
@@ -6218,6 +6231,42 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         expect.objectContaining({ reason: "spend_cap", note: CHECK_SPEND_CAP_NOTE }),
       ]);
       expect(spend.reserved.has(prepared.runId)).toBe(false);
+    });
+
+    it("keeps an approved head approved when a claims-only run's checks batch fails", async () => {
+      await withCheck([CHECK, SECOND]);
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      // The failing check is overridden: the head is approved.
+      await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK, SECOND]);
+      expect((await checked(h, 1)).posted).toMatchObject({ event: "APPROVE" });
+      // The head's kept result has expired with the bucket's objects, so a claims-only run (an
+      // override's, say) asks the checks again, and that batch fails.
+      h.objects.delete(headKeys("acme/shop", 7, headSha).namedChecks);
+      const again = await checked(h, 2, claimsOnlyJob, false);
+      expect(again.manifest?.checks?.index).toBeDefined();
+      expect(again.posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("records an empty decision for a head once the base turns every check off", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      await checked(h, 1);
+      expect(await checks.decided("acme/shop", 7)).toHaveLength(1);
+      // The base branch turns the check off; the head is reviewed again.
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": yamlOf([{ ...CHECK, mode: "off" }]) }, "off");
+      await git(work, "checkout", "--quiet", "feature");
+      await git(work, "rebase", "--quiet", "main");
+      await git(work, "push", "--quiet", "--force", "--all", "origin");
+      headSha = await git(work, "rev-parse", "HEAD");
+      const off = await checked(h, 2);
+      expect(off.manifest?.checks).toBeUndefined();
+      expect(off.posted).toMatchObject({ event: "APPROVE" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([]);
     });
 
     it("asks the checks again on a full review, though the head's result is kept", async () => {

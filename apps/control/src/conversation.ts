@@ -514,14 +514,9 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
       )) === true;
     // Or overrides saved since its decision that change which named checks count (NIC-1241):
     // one saved while that review was posting, say. The claims-only run decides again with them.
-    if (!claimsOnly && context.deps.namedChecks !== undefined) {
-      const checks = context.deps.namedChecks;
-      claimsOnly = decisionChangedBy(
-        await checks.decided(repo, prNumber),
-        await checks.overrides(repo, prNumber),
-        pull.headSha,
-      );
-    }
+    // Only checks the base branch still asks count, as prepare reads them: a check it turned off
+    // or changed would leave that run nothing to decide, and it would be turned away.
+    if (!claimsOnly) claimsOnly = await overridesUndecided(context, pull);
     if (!claimsOnly) {
       return {
         ok: true,
@@ -542,6 +537,40 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
     },
   );
   return { ok: true };
+}
+
+/**
+ * Whether the PR's overrides change which of the base branch's current named checks the head's
+ * last posted decision counted (`decisionChangedBy`). False when overrides can't be read here,
+ * or the base's checks can't be read.
+ */
+async function overridesUndecided(
+  context: Context,
+  pull: { headSha: string; baseSha?: string },
+): Promise<boolean> {
+  const checks = context.deps.namedChecks;
+  const { github } = context;
+  if (checks === undefined || github.namedChecksAt === undefined || pull.baseSha === undefined) {
+    return false;
+  }
+  const { repo, prNumber } = context.job;
+  let current: readonly { name: string; instruction: string; mode: string }[];
+  try {
+    current = (await github.namedChecksAt(repo, pull.baseSha)).filter(
+      (check) => check.mode !== "off",
+    );
+  } catch (error) {
+    context.deps.log("named checks not read", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+  return decisionChangedBy(
+    await checks.decided(repo, prNumber),
+    await checks.overrides(repo, prNumber),
+    pull.headSha,
+    current,
+  );
 }
 
 /** Queues the review a command asked for. One comment asks once: the delivery ID dedupes. */
@@ -1066,7 +1095,7 @@ async function run(context: Context, command: Command): Promise<Outcome> {
  * asks for a claims-only run (NIC-1206), which decides again with the override, so the summary,
  * label and check run change there; otherwise the next review applies it. Same permission as
  * declining a blocking finding: write access, and the pull request's author only when
- * `decline.blocking_by` allows it. Not in a thread.
+ * `decline.blocking_by` allows it. Not in a thread, and not on a closed PR.
  */
 async function overrideCommand(context: Context, checkName: string): Promise<Outcome> {
   if (context.kind === "review_comment") {
@@ -1084,6 +1113,10 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
     return { ok: false, reply: "Overriding a check needs write access." };
   }
   const pull = await context.pull();
+  // A closed PR isn't reviewed, so an override there would never count: refused, as `review` is.
+  if (!pull.open) {
+    return { ok: false, reply: "This pull request is closed, so it isn't reviewed." };
+  }
   if (sameLogin(context.comment.author, pull.author)) {
     if (context.github.declineBlockingBy === undefined) {
       return {
@@ -1169,7 +1202,7 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
     });
     return { ok: false, reply: "The override couldn't be recorded. Try again." };
   }
-  if (pull.open && (await context.deps.store.reviewedHead(repo, prNumber, pull.headSha))) {
+  if (await context.deps.store.reviewedHead(repo, prNumber, pull.headSha)) {
     // Decided again at this head: a claims-only run, with no claim to recheck, posts a new
     // decision when the override changes which checks count.
     await queueRequestedReview(
@@ -1186,7 +1219,7 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
     );
     return {
       ok: true,
-      reply: `Recorded. \`${found.name}\` no longer counts while its question and mode stay the same. The decision for ${short(pull.headSha)} is being made again with it.`,
+      reply: `Recorded. \`${found.name}\` no longer counts while its question and mode stay the same. The decision for ${short(pull.headSha)} is being made again with it. If a review already under way posts without it, \`@${context.slug} review\` decides again with it.`,
     };
   }
   // Not reviewed yet: the review under way, or the next one, applies it. One already posting may
