@@ -1809,6 +1809,34 @@ describe("override (NIC-1241)", () => {
     ]);
   });
 
+  it("keeps the override of a check the base turned off when another is overridden, and drops one it removed", async () => {
+    const openapi = {
+      name: "openapi",
+      instruction: "The OpenAPI file is updated.",
+      mode: "error" as const,
+    };
+    const store = memoryNamedCheckStore();
+    await store.saveOverride("acme/shop", 12, { ...openapi, login: "lead" }, [...checks, openapi]);
+    const overrideRollback = async (
+      base: { name: string; instruction: string; mode: "off" | "warning" | "error" }[],
+    ) => {
+      const f = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+        permissions: { maintainer: "write" },
+        checks: base,
+      });
+      f.deps.namedChecks = store;
+      expect(await handleConversation(f.deps, job())).toMatchObject({ ok: true });
+      return (await store.overrides("acme/shop", 12)).map((row) => row.name).toSorted();
+    };
+    // The base turns openapi off; then someone overrides another check.
+    expect(await overrideRollback([...checks, { ...openapi, mode: "off" }])).toEqual([
+      "migration-rollback",
+      "openapi",
+    ]);
+    // Once the base no longer defines it at all, its override goes.
+    expect(await overrideRollback(checks)).toEqual(["migration-rollback"]);
+  });
+
   it("refuses a check that passed at the head, and records nothing", async () => {
     const store = memoryNamedCheckStore();
     await store.recordDecision("acme/shop", 12, [decided("pass")]);

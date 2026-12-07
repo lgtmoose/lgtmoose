@@ -59,7 +59,8 @@ export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
       const names = defined.map((check) => check.name.toLowerCase());
       const name = override.name.toLowerCase();
       await db.transaction(async (tx) => {
-        // Checks the base branch no longer defines: their overrides can never apply again.
+        // Checks the base branch no longer defines at all (`defined` includes those turned off):
+        // their overrides can never apply again. One turned off keeps its override.
         await tx
           .delete(namedCheckOverrides)
           .where(

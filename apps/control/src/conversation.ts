@@ -1196,7 +1196,9 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
         mode: found.mode === "error" ? "error" : "warning",
         login: context.comment.author,
       },
-      checks.filter((check) => check.mode !== "off"),
+      // Every check the base defines, those turned off included: an override of one turned off
+      // applies again when it's turned back on unchanged.
+      checks,
     );
   } catch (error) {
     context.deps.log("check override not saved", {

@@ -81,7 +81,9 @@ export interface NamedCheckStore {
   overrides(repo: string, prNumber: number): Promise<StoredCheckOverride[]>;
   /**
    * Records an override, replacing an earlier one for the same check, and drops those for checks
-   * `defined` (the base branch's checks that aren't off) no longer has.
+   * `defined` (every check the base branch defines, turned off or not) no longer has. One turned
+   * off keeps its override: it applies again once the check is back with the same question and
+   * mode.
    */
   saveOverride(
     repo: string,
