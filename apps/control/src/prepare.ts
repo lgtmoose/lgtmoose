@@ -69,6 +69,7 @@ import {
 import {
   CHECK_SPEND_CAP_NOTE,
   NAMED_CHECKS_TIMEOUT_MS,
+  overridesChanged,
   prepareNamedChecks,
   type ChecksManifest,
 } from "./named-checks.js";
@@ -1912,8 +1913,10 @@ export async function prepare(
     // in the checker's prompt, the credential never does. They're part of a code review, so a
     // conversation-only run or a claims-only recheck has none.
     // A claims-only recheck (NIC-1206) changes only findings' states: it decides with the head's
-    // review's completeness and its tickets, as that review ended them, and checks none itself.
-    // With that review or its tickets unreadable, the head's review counts as incomplete.
+    // review's completeness and its tickets, as that review ended them, and checks no tickets
+    // itself. It does settle the base branch's named checks (NIC-1241, below), so its decision
+    // still counts them and the PR's overrides. With that review or its tickets unreadable, the
+    // head's review counts as incomplete.
     let reviewedBefore: { complete: boolean } | undefined;
     let ticketsBefore: Awaited<ReturnType<typeof prepareTickets>> = { batches: [] };
     if (claimsOnly) {
@@ -1958,7 +1961,7 @@ export async function prepare(
     // Named checks, one batch for every question the base branch still runs, after the tickets'.
     // A conversation-only run has none, the same as tickets. A claims-only recheck (NIC-1206)
     // decides again, so it settles the base branch's checks too: it reuses the head's result
-    // unless those checks changed since.
+    // unless those checks changed since or none was kept, and applies the PR's overrides.
     const checksPrepared = conversationOnly
       ? {}
       : await prepareNamedChecks(
@@ -2151,8 +2154,11 @@ export async function prepare(
     if (recheck !== undefined && keptRecheck === undefined) {
       notRunNow(recheck, spent.runs(recheck.index) ? "review_capped" : "spend_cap");
     }
-    // A claims-only recheck (NIC-1206) with no recheck to run, and no reply or explain to answer,
-    // has nothing new to post: turned away here, not posting the same decision again. When its
+    // A claims-only recheck (NIC-1206) with no recheck to run, no reply or explain to answer, and
+    // no named-check work (a checks batch that runs, or overrides that now clear a different set
+    // of checks than the head's last decision counted) has nothing new to post: turned away here,
+    // not posting the same decision again. A checks batch counts, so a run that reserved one
+    // never ends turned away having paid for it. When its
     // build took no claim, the claims it read and left out for a reason that holds at this head
     // (`settledClaims`) are marked checked here, so the next `review` says the head is reviewed
     // instead of asking for another run like this one. One the spend cap left out stays
@@ -2161,7 +2167,9 @@ export async function prepare(
       claimsOnly &&
       keptRecheck === undefined &&
       keptJudges.length === 0 &&
-      keptExplains.length === 0
+      keptExplains.length === 0 &&
+      checksManifest?.index === undefined &&
+      !(await overridesChanged(deps.store, prepared, checksManifest))
     ) {
       if (recheck === undefined && firstBuild !== undefined) {
         const claims = settledClaims(firstBuild, pr.headSha);

@@ -138,6 +138,12 @@ export function headKeys(repo: string, prNumber: number, headSha: string) {
      */
     namedChecks: `${root}named-checks.json`,
     /**
+     * Which named checks the last decision posted at this head counted as overridden (NIC-1241).
+     * A claims-only run (NIC-1206) decides again when the PR's overrides now clear a different
+     * set, so an `override` on a reviewed head takes effect there.
+     */
+    namedChecksApplied: `${root}named-checks-applied.json`,
+    /**
      * The verification planner's plan for this head (NIC-1242): later runs at this head, those
      * that only answer replies included, show it again instead of making a new one.
      */

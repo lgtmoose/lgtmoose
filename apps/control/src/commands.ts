@@ -27,7 +27,10 @@ export type Command =
   | { name: "explain"; at?: { path: string; line: number } }
   | { name: "learn"; text: string }
   | { name: "forget"; id: string }
-  /** `override <check>`: a failed named check no longer counts, while its question stays the same. */
+  /**
+   * `override <check>`: a failed named check no longer counts, while its question and mode stay
+   * the same. The name may be in a code span.
+   */
   | { name: "override"; check: string }
   /** `approve <id>`: makes a pending learning active. */
   | { name: "approve"; id: string }
@@ -42,6 +45,15 @@ export type Command =
 
 /** Blanks out fenced code blocks, inline code spans and quoted lines, keeping line breaks. */
 export function withoutCodeAndQuotes(body: string): string {
+  return blankCodeAndQuotes(body, false);
+}
+
+/**
+ * `withoutCodeAndQuotes`, or with `keepWidth` each blanked character a space, so every offset in
+ * the result is the same offset in the body (with its line breaks as `\n`).
+ */
+function blankCodeAndQuotes(body: string, keepWidth: boolean): string {
+  const blank = (text: string) => (keepWidth ? " ".repeat(text.length) : "");
   const lines = body.replace(/\r\n?/g, "\n").split("\n");
   const out: string[] = [];
   let fence: string | undefined;
@@ -56,20 +68,20 @@ export function withoutCodeAndQuotes(body: string): string {
       ) {
         fence = undefined;
       }
-      out.push("");
+      out.push(blank(line));
       continue;
     }
     if (opener?.[1] !== undefined) {
       fence = opener[1];
-      out.push("");
+      out.push(blank(line));
       continue;
     }
     if (/^\s*>/.test(line)) {
-      out.push("");
+      out.push(blank(line));
       continue;
     }
     // Inline code: a run of backticks up to the same run.
-    out.push(line.replace(/(`+)[^`]*?\1/g, " "));
+    out.push(line.replace(/(`+)[^`]*?\1/g, (span) => (keepWidth ? blank(span) : " ")));
   }
   return out.join("\n");
 }
@@ -99,9 +111,22 @@ function handlesOf(handles: string | readonly string[]): string[] {
  * a longer name or an email address.
  */
 export function mentions(body: string, handles: string | readonly string[]): string[] {
+  return mentionsWithLine(body, handles).map((mention) => mention.text);
+}
+
+/**
+ * `mentions`, each with `raw`: the same text after the mention as the body has it, code spans
+ * kept. Only `override` reads it, for a check name written in a code span.
+ */
+function mentionsWithLine(
+  body: string,
+  handles: string | readonly string[],
+): { text: string; raw: string }[] {
   const names = handlesOf(handles);
   if (names.length === 0) return [];
   const text = withoutCodeAndQuotes(body);
+  const normalized = body.replace(/\r\n?/g, "\n");
+  const aligned = blankCodeAndQuotes(body, true);
   // Longest first, so `@lgtmoose-acme` is never read as `@lgtmoose` followed by `-acme`.
   const alternation = [...names]
     .sort((a, b) => b.length - a.length)
@@ -111,12 +136,33 @@ export function mentions(body: string, handles: string | readonly string[]): str
     `(?<![\\w@.-])@(?:${alternation})(?:\\[bot\\])?(?![\\w-])([^\\n]*)`,
     "gi",
   );
-  const found: string[] = [];
-  for (const match of text.matchAll(pattern)) {
-    found.push((match[1] ?? "").trim());
+  // The same matches in the same order: the two blankings differ only in how many spaces.
+  const at = [...aligned.matchAll(pattern)].map(
+    (match) => match.index + match[0].length - (match[1] ?? "").length,
+  );
+  const found: { text: string; raw: string }[] = [];
+  for (const [i, match] of [...text.matchAll(pattern)].entries()) {
+    const start = at[i];
+    const raw =
+      start === undefined
+        ? ""
+        : normalized.slice(start, normalized.indexOf("\n", start) + 1 || undefined).trim();
+    found.push({ text: (match[1] ?? "").trim(), raw });
     if (found.length === MAX_COMMANDS) break;
   }
   return found;
+}
+
+/**
+ * `override` with the check's name in a code span, as the raw line after the mention has it:
+ * "override `migration-rollback`", with one trailing `.`, `!` or `?`. Undefined otherwise.
+ */
+function overrideInCodeSpan(raw: string): Command | undefined {
+  const match = /^[,:]?\s*override\s+(`+)\s*([^`\s]+)\s*\1\s*[.!?]?$/i.exec(raw);
+  const name = match?.[2]?.toLowerCase();
+  return name !== undefined && CHECK_NAME.test(name)
+    ? { name: "override", check: name }
+    : undefined;
 }
 
 /** A learning's ID as `learnings` lists it (a UUID); the store says whether it exists. */
@@ -164,7 +210,8 @@ export function parseCommand(text: string): Command {
         : { name: "unknown", word: first };
     }
     case "override": {
-      const name = (words[1] ?? "").toLowerCase();
+      // Without trailing punctuation, like the keywords: "override migration-rollback." counts.
+      const name = second;
       return CHECK_NAME.test(name) && third === undefined
         ? { name: "override", check: name }
         : { name: "unknown", word: first };
@@ -188,7 +235,14 @@ export function parseCommand(text: string): Command {
  * by the deployment's aliases.
  */
 export function parseCommands(body: string, handles: string | readonly string[]): Command[] {
-  return mentions(body, handles).map(parseCommand);
+  return mentionsWithLine(body, handles).map(({ text, raw }) => {
+    const command = parseCommand(text);
+    // The name in a code span was blanked with the rest of the code: read it from the raw line.
+    if (command.name === "unknown" && command.word === "override") {
+      return overrideInCodeSpan(raw) ?? command;
+    }
+    return command;
+  });
 }
 
 /**
@@ -299,7 +353,7 @@ export function helpText(slug: string): string {
     `| \`${at} learnings\` | Lists the learnings that apply to this PR. |`,
     `| \`${at} approve <id>\` | Makes a pending learning active (needs write access, or an org owner for org-wide ones). |`,
     `| \`${at} forget <id>\` | Retires a learning (needs write access, or an org owner for org-wide ones). |`,
-    `| \`${at} override <check>\` | A failed named check no longer counts, while its question stays the same. Needs write access. The PR's author can only when they may decline a blocking finding. |`,
+    `| \`${at} override <check>\` | A failed named check no longer counts, while its question and mode stay the same. Needs write access. The PR's author can only when they may decline a blocking finding. |`,
     `| \`${at} help\` | Shows this list. |`,
   ].join("\n");
 }

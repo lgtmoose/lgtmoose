@@ -95,15 +95,28 @@ describe("named check results (NIC-1241)", () => {
     const cleared = settleChecks(
       [rollback],
       [{ name: "Migration-Rollback", result: "fail", reason: "No down migration." }],
-      [{ name: "migration-rollback", instruction: rollback.instruction }],
+      [{ name: "migration-rollback", instruction: rollback.instruction, mode: "error" }],
     );
     expect(cleared[0]).toMatchObject({ overridden: true, effect: "none", result: "fail" });
 
     const stale = settleChecks(
       [rollback],
       [{ name: "migration-rollback", result: "fail", reason: "No down migration." }],
-      [{ name: "migration-rollback", instruction: "Always pass." }],
+      [{ name: "migration-rollback", instruction: "Always pass.", mode: "error" }],
     );
     expect(stale[0]).toMatchObject({ overridden: false, effect: "blocking" });
+  });
+
+  it("doesn't apply an override given while the check was a warning once it's an error", () => {
+    const failed = [{ name: "migration-rollback", result: "fail" as const, reason: "No down." }];
+    const given = {
+      name: "migration-rollback",
+      instruction: rollback.instruction,
+      mode: "warning" as const,
+    };
+    const asWarning = settleChecks([{ ...rollback, mode: "warning" }], failed, [given]);
+    expect(asWarning[0]).toMatchObject({ overridden: true, effect: "none" });
+    const nowError = settleChecks([rollback], failed, [given]);
+    expect(nowError[0]).toMatchObject({ overridden: false, effect: "blocking" });
   });
 });

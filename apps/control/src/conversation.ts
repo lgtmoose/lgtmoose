@@ -1053,9 +1053,11 @@ async function run(context: Context, command: Command): Promise<Outcome> {
 
 /**
  * `override <check>` (NIC-1241): a failed or inconclusive named check no longer counts, while
- * its question on the base branch stays the same. The next review applies it; this one doesn't
- * re-run. Same permission as declining a blocking finding: write access, and the pull request's
- * author only when `decline.blocking_by` allows it. Not in a thread.
+ * its question and mode on the base branch stay the same. On a head that's already reviewed, it
+ * asks for a claims-only run (NIC-1206), which decides again with the override, so the summary,
+ * label and check run change there; otherwise the next review applies it. Same permission as
+ * declining a blocking finding: write access, and the pull request's author only when
+ * `decline.blocking_by` allows it. Not in a thread.
  */
 async function overrideCommand(context: Context, checkName: string): Promise<Outcome> {
   if (context.kind === "review_comment") {
@@ -1124,20 +1126,48 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
     };
   }
   try {
-    await saveCheckOverride(store, context.job.repo, context.job.prNumber, {
-      name: found.name,
-      instruction: found.instruction,
-      login: context.comment.author,
-    });
+    await saveCheckOverride(
+      store,
+      context.job.repo,
+      context.job.prNumber,
+      {
+        name: found.name,
+        instruction: found.instruction,
+        mode: found.mode === "error" ? "error" : "warning",
+        login: context.comment.author,
+      },
+      checks.filter((check) => check.mode !== "off"),
+    );
   } catch (error) {
     context.deps.log("check override not saved", {
       error: error instanceof Error ? error.message : String(error),
     });
     return { ok: false, reply: "The override couldn't be recorded. Try again." };
   }
+  const { repo, prNumber } = context.job;
+  if (pull.open && (await context.deps.store.reviewedHead(repo, prNumber, pull.headSha))) {
+    // Decided again at this head: a claims-only run, with no claim to recheck, posts a new
+    // decision when the override changes which checks count.
+    await queueRequestedReview(
+      context.deps,
+      context.job,
+      pull.headSha,
+      context.comment.author,
+      context.sourceKey,
+      {
+        full: false,
+        claimsOnly: true,
+        ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
+      },
+    );
+    return {
+      ok: true,
+      reply: `Recorded. \`${found.name}\` no longer counts while its question and mode stay the same. The decision for ${short(pull.headSha)} is being made again with it.`,
+    };
+  }
   return {
     ok: true,
-    reply: `Recorded. The next review won't count \`${found.name}\` while its question stays the same.`,
+    reply: `Recorded. The next review won't count \`${found.name}\` while its question and mode stay the same.`,
   };
 }
 

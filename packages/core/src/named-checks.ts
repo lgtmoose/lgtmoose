@@ -56,10 +56,14 @@ export interface DefinedCheck {
   mode: "warning" | "error";
 }
 
-/** A stored override: the check's name and the instruction it was given for. */
+/**
+ * A stored override: the check's name, and the instruction and mode it was given for. It applies
+ * only while both are the same, so a warning overridden and then made an error counts again.
+ */
 export interface CheckOverride {
   name: string;
   instruction: string;
+  mode: "warning" | "error";
 }
 
 /** One check after plain code has matched the model's answer and any override. */
@@ -98,8 +102,8 @@ export function checksFingerprint(
 
 /**
  * Each defined check with the model's result, or inconclusive when the batch didn't finish or
- * didn't answer it. An override whose instruction still matches clears a result that isn't a
- * pass. A pass is a pass either way. Inconclusive is never turned into a pass.
+ * didn't answer it. An override whose instruction and mode still match clears a result that
+ * isn't a pass. A pass is a pass either way. Inconclusive is never turned into a pass.
  */
 export function settleChecks(
   defined: readonly DefinedCheck[],
@@ -121,7 +125,9 @@ export function settleChecks(
       result !== "pass" &&
       overrides.some(
         (override) =>
-          override.name.toLowerCase() === check.name && override.instruction === check.instruction,
+          override.name.toLowerCase() === check.name &&
+          override.instruction === check.instruction &&
+          override.mode === check.mode,
       );
     let effect: CheckEffect = "should_fix";
     if (overridden || result === "pass") effect = "none";

@@ -217,6 +217,31 @@ describe("parseCommand", () => {
       name: "override",
       check: "migration-rollback",
     });
+    // Trailing punctuation is left off the name, as off a keyword.
+    for (const text of ["override migration-rollback.", "override migration-rollback!"]) {
+      expect(parseCommand(text)).toEqual({ name: "override", check: "migration-rollback" });
+    }
+  });
+
+  it("reads an override's check name from a code span on the command's own line", () => {
+    const override = { name: "override", check: "migration-rollback" };
+    expect(parseCommands("@lgtmoose override `migration-rollback`", "lgtmoose")).toEqual([
+      override,
+    ]);
+    expect(
+      parseCommands("Sure.\r\n> quoted\n`x` @lgtmoose override `Migration-Rollback`.", "lgtmoose"),
+    ).toEqual([override]);
+    // Only the command's own line, and only a name the config allows.
+    expect(parseCommands("@lgtmoose override\n`migration-rollback`", "lgtmoose")).toEqual([
+      { name: "unknown", word: "override" },
+    ]);
+    expect(parseCommands("@lgtmoose override `not a name`", "lgtmoose")).toEqual([
+      { name: "unknown", word: "override" },
+    ]);
+    // Other commands still ignore code spans.
+    expect(parseCommands("@lgtmoose forget `abc`", "lgtmoose")).toEqual([
+      { name: "unknown", word: "forget" },
+    ]);
   });
 
   it("takes anything else as unknown", () => {

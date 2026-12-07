@@ -74,7 +74,11 @@ export interface SummaryChecks {
   rows: readonly {
     name: string;
     result: "pass" | "fail" | "inconclusive";
-    /** What a result that isn't a pass counts as, before an override clears it. */
+    /**
+     * What the check counts as, with any override applied: `none` for a pass or an overridden
+     * check, else `blocking` for an error check and `should_fix` for a warning. An overridden row
+     * shows as "Overridden".
+     */
     effect: "blocking" | "should_fix" | "none";
     overridden: boolean;
     reason: string;

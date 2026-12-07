@@ -45,6 +45,7 @@ import {
   type PostAttempt,
 } from "./post.js";
 import { RESUME_RUNS, prepare, readManifest, type RunManifest } from "./prepare.js";
+import { saveCheckOverride } from "./named-checks.js";
 import { settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
 import { POST_FAILED, PREPARE_FAILED, runCommand, type StepDeps } from "./run.js";
 
@@ -6056,6 +6057,125 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     // Nothing posted, and the claim isn't asked for again at this head.
     expect(writes).toHaveLength(posts);
     expect(row).toMatchObject({ status: "open", fixClaimCheckedSha: headSha });
+  });
+
+  describe("named checks on a claims-only run (NIC-1241)", () => {
+    const CHECK = {
+      name: "migration-rollback",
+      instruction: "A migration has a rollback.",
+      mode: "error" as const,
+    };
+
+    /** The base branch asks the check; the feature branch is rebased onto it. */
+    async function withCheck() {
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit(
+        {
+          ".lgtmoose.yaml": `checks:\n  - name: ${CHECK.name}\n    instruction: ${CHECK.instruction}\n    mode: error\n`,
+        },
+        "add a check",
+      );
+      await git(work, "checkout", "--quiet", "feature");
+      await git(work, "rebase", "--quiet", "main");
+      await git(work, "push", "--quiet", "--force", "--all", "origin");
+      headSha = await git(work, "rev-parse", "HEAD");
+    }
+
+    /**
+     * Prepares and posts run `n`: the checks batch fails the check, or writes nothing with
+     * `checksFinish: false` (it didn't finish), and every other batch finds nothing.
+     */
+    async function checked(
+      h: ReturnType<typeof harness>,
+      n: number,
+      job: Parameters<typeof prepare>[1] = JOB,
+      checksFinish = true,
+    ) {
+      const prepared = await prepare(h.deps, job, exec(n), SETTINGS);
+      // A run turned away writes no manifest and posts nothing.
+      if (prepared.superseded) return { prepared, manifest: undefined, posted: undefined };
+      const manifest = readManifest(h.objects.get(runKeys(prepared.runId).prepared) ?? "");
+      for (const batch of prepared.batches) {
+        const key = runKeys(prepared.runId).batchOutput(batch.index);
+        if (batch.index === manifest.checks?.index) {
+          if (!checksFinish) continue;
+          h.objects.set(
+            key,
+            JSON.stringify({
+              version: 1,
+              index: batch.index,
+              checks: { results: [{ name: CHECK.name, result: "fail", reason: "No down." }] },
+              transcriptKeys: [],
+            }),
+          );
+        } else {
+          h.objects.set(key, JSON.stringify(output({ index: batch.index, findings: [] })));
+        }
+      }
+      return { prepared, manifest, posted: await post(h.deps, prepared.runId) };
+    }
+
+    function spending(h: ReturnType<typeof harness>) {
+      const spend = memorySpend();
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+      return spend;
+    }
+
+    it("turns a claims-only run away without reserving anything when the head's checks are kept", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const spend = spending(h);
+      const first = await checked(h, 1);
+      expect(first.manifest?.checks?.index).toBeDefined();
+      expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      // The head's result is reused: no checks batch, and nothing else to do.
+      const { prepared } = await checked(h, 2, claimsOnlyJob);
+      expect(prepared.batches).toEqual([]);
+      expect(h.runs.runs.get(prepared.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "nothing_to_recheck",
+      });
+      expect(spend.reserved.has(prepared.runId)).toBe(false);
+    });
+
+    it("runs and posts a claims-only run whose only batch is the checks, never turning it away after reserving it", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const spend = spending(h);
+      // The head's checks batch didn't finish, so nothing was kept for the head.
+      const first = await checked(h, 1, JOB, false);
+      expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      const { prepared, manifest, posted } = await checked(h, 2, claimsOnlyJob);
+      expect(prepared.superseded).toBe(false);
+      const index = manifest?.checks?.index;
+      expect(index).toBeDefined();
+      expect(prepared.batches.map((batch) => batch.index)).toEqual([index]);
+      expect(spend.reserved.get(prepared.runId)?.dispatched).toEqual([{ index, tier: "fast" }]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      // Whatever a claims-only run reserved, it wasn't turned away after.
+      for (const [runId] of spend.reserved) {
+        expect(h.runs.runs.get(runId)?.status).not.toBe("turned_away");
+      }
+    });
+
+    it("decides again on a claims-only run when an override changes which checks count, once", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const first = await checked(h, 1);
+      expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      // `@lgtmoose override migration-rollback`, then the claims-only run it asks for.
+      await saveCheckOverride(h.deps.store, "acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
+      const again = await checked(h, 2, claimsOnlyJob);
+      expect(again.prepared.superseded).toBe(false);
+      expect(again.prepared.batches).toEqual([]);
+      expect(again.posted).toMatchObject({ event: "APPROVE" });
+      // The same override asked again changes nothing: turned away, nothing posted.
+      const third = await checked(h, 3, claimsOnlyJob);
+      expect(h.runs.runs.get(third.prepared.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "nothing_to_recheck",
+      });
+    });
   });
 
   /** Run 1 raises a finding, a fix lands elsewhere, run 2 reviews it still there; then it's claimed. */

@@ -792,8 +792,24 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
-    // Named-check overrides (NIC-1241): read and written under `runs/checks/` only.
-    props.artifactBucket.grantReadWrite(fn, `${RUN_PREFIX}checks/*`);
+    // Named-check overrides (NIC-1241): GetObject and PutObject under `runs/checks/` only, and no
+    // deletes. Listing under that prefix only makes S3 answer a PR with no override yet with
+    // NoSuchKey rather than AccessDenied; it lists nothing else in the bucket.
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["s3:GetObject", "s3:PutObject"],
+        resources: [props.artifactBucket.arnForObjects(`${RUN_PREFIX}checks/*`)],
+      }),
+    );
+    fn.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ["s3:ListBucket"],
+        resources: [props.artifactBucket.bucketArn],
+        conditions: { StringLike: { "s3:prefix": [`${RUN_PREFIX}checks/*`] } },
+      }),
+    );
     // `verify-plan` posts a head's stored plan (NIC-1284): GetObject on those keys and nothing
     // else. Listing under `runs/heads/` only makes S3 answer a key not there yet with NoSuchKey
     // (no plan stored) rather than AccessDenied; it reads no object.
@@ -812,8 +828,9 @@ export class WorkflowStack extends Stack {
         resources: [props.artifactBucket.arnForObjects(VERIFY_PLAN_KEY_PATTERN)],
       }),
     );
+    // Reading the plans and overrides, and writing overrides.
     if (props.artifactBucket.encryptionKey !== undefined) {
-      props.artifactBucket.encryptionKey.grantDecrypt(fn);
+      props.artifactBucket.encryptionKey.grantEncryptDecrypt(fn);
     }
     fn.addEventSource(
       new SqsEventSource(this.conversationQueue, {

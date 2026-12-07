@@ -814,33 +814,43 @@ describe("conversation", () => {
     expect(secrets).toHaveLength(2);
     expect(actions(granted).some((a) => a.startsWith("states:"))).toBe(false);
     const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
-    // In the artifact bucket, it reads the heads' verification plans (NIC-1284): a listing under
-    // `runs/heads/` only, so a missing plan is NoSuchKey, and GetObject on the plans.
-    const list = s3.find(
-      (statement) =>
-        JSON.stringify(statement.Condition ?? null) ===
-        JSON.stringify({ StringLike: { "s3:prefix": ["runs/heads/*"] } }),
+    // In the artifact bucket: exactly these actions, none a wildcard (no `s3:List*`) and no
+    // deletes.
+    expect(new Set(actions(s3))).toEqual(
+      new Set(["s3:GetObject", "s3:PutObject", "s3:ListBucket"]),
     );
-    const get = s3.find((statement) =>
-      JSON.stringify(statement.Resource).includes(`/${VERIFY_PLAN_KEY_PATTERN}`),
-    );
-    if (list === undefined || get === undefined) throw new Error("no listing or no read");
-    expect(actions([list])).toEqual(["s3:ListBucket"]);
-    expect(actions([get])).toEqual(["s3:GetObject"]);
-    // It reads and writes named-check overrides (NIC-1241), and nothing else in the bucket.
-    const checks = s3.filter((statement) => statement !== list && statement !== get);
-    expect(checks.length).toBeGreaterThan(0);
-    for (const statement of checks) {
-      const objects = (JSON.stringify(statement.Resource).match(/\/[^"\\]*?(?=")/g) ?? []).filter(
+    expect(actions(granted).filter((a) => a.includes("*"))).toEqual([]);
+    const objectsOf = (statement: (typeof s3)[number]) =>
+      (JSON.stringify(statement.Resource).match(/\/[^"\\]*?(?=")/g) ?? []).filter(
         (part) => part.startsWith("/") && part.length > 1,
       );
-      for (const object of objects) expect(object).toContain("/runs/checks/");
-      if (actions([statement]).includes("s3:ListBucket")) {
-        expect(JSON.stringify(statement.Condition)).toContain("runs/checks/");
+    for (const statement of s3) {
+      const acts = actions([statement]);
+      if (acts.includes("s3:ListBucket")) {
+        // A listing only under the heads' plans (NIC-1284) or the overrides (NIC-1241), so a
+        // missing key is NoSuchKey; never one of the whole bucket.
+        expect(acts).toEqual(["s3:ListBucket"]);
+        const prefixes = (statement.Condition as { StringLike?: { "s3:prefix"?: string[] } })
+          ?.StringLike?.["s3:prefix"];
+        expect(prefixes?.length).toBeGreaterThan(0);
+        for (const prefix of prefixes ?? []) {
+          expect(["runs/heads/*", "runs/checks/*"]).toContain(prefix);
+        }
+        continue;
       }
+      // GetObject on the heads' plans and the overrides; PutObject on the overrides only.
+      for (const object of objectsOf(statement)) {
+        if (acts.includes("s3:PutObject")) expect(object).toBe("/runs/checks/*");
+        else expect([`/${VERIFY_PLAN_KEY_PATTERN}`, "/runs/checks/*"]).toContain(object);
+      }
+      expect(objectsOf(statement).length).toBeGreaterThan(0);
     }
-    const objects = JSON.stringify(get.Resource);
-    expect(objects.replaceAll(`/${VERIFY_PLAN_KEY_PATTERN}`, "")).not.toMatch(/\/\*"|\/runs\//);
+    expect(
+      s3.some((statement) =>
+        JSON.stringify(statement.Resource).includes(`/${VERIFY_PLAN_KEY_PATTERN}`),
+      ),
+    ).toBe(true);
+    expect(s3.some((statement) => actions([statement]).includes("s3:PutObject"))).toBe(true);
     const env = (fn.Properties.Environment as { Variables: Record<string, unknown> }).Variables;
     expect(env).toHaveProperty("ARTIFACT_BUCKET");
     expect(actions(granted).some((a) => a.startsWith("bedrock:"))).toBe(false);

@@ -1,4 +1,5 @@
 import { ConfigError } from "@lgtmoose/config";
+import { checkOverridesKey } from "@lgtmoose/pipeline";
 import type { FindingBlocker, ReviewJob } from "@lgtmoose/core";
 import { memoryLearningStore, type OrgRole, type Permission } from "@lgtmoose/learnings";
 import { describe, expect, it } from "vitest";
@@ -1802,6 +1803,57 @@ describe("override (NIC-1241)", () => {
     expect(saved).toContain("migration-rollback");
     expect(saved).toContain("A migration has a rollback.");
     expect(saved).toContain("maintainer");
+    // The head isn't reviewed yet: nothing is queued, the next review applies it.
+    expect(f.queued).toEqual([]);
+  });
+
+  it("records the check's mode, and keeps no override for a check the base no longer has", async () => {
+    const store = artifacts();
+    store.objects.set(checkOverridesKey("acme/shop", 12), {
+      text: JSON.stringify({
+        version: 1,
+        overrides: [{ name: "gone", instruction: "Old.", mode: "error", login: "lead" }],
+      }),
+      etag: "0",
+    });
+    const f = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+      permissions: { maintainer: "write" },
+      checks,
+    });
+    f.deps.artifacts = store;
+    await handleConversation(f.deps, job());
+    const saved = JSON.parse(store.objects.get(checkOverridesKey("acme/shop", 12))?.text ?? "{}");
+    expect(saved.overrides).toEqual([
+      {
+        name: "migration-rollback",
+        instruction: "A migration has a rollback.",
+        mode: "error",
+        login: "maintainer",
+      },
+    ]);
+  });
+
+  it("on a reviewed head, asks for a claims-only run that decides again with the override", async () => {
+    const store = artifacts();
+    const f = fakeDeps(from("maintainer", "@lgtmoose override `migration-rollback`"), {
+      permissions: { maintainer: "write" },
+      checks,
+      reviewed: true,
+    });
+    f.deps.artifacts = store;
+    expect(await handleConversation(f.deps, job())).toMatchObject({ ok: true, replied: true });
+    expect(f.queued).toEqual([
+      expect.objectContaining({
+        kind: "pr_updated",
+        requested: "review",
+        claimsOnly: true,
+        repo: "acme/shop",
+        prNumber: 12,
+        actor: "maintainer",
+      }),
+    ]);
+    expect(f.replies[0]?.body).toContain("is being made again");
+    expect(f.replies[0]?.body).not.toContain("next review");
   });
 
   it("refuses the pull request's author unless decline.blocking_by allows them, and refuses a thread", async () => {
