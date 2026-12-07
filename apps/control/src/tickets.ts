@@ -83,6 +83,13 @@ export interface TicketJob {
   updatedAt?: string;
   /** Its checker batch in this run. Left out when it's reused or wasn't read. */
   index?: number;
+  /**
+   * The checklist cache version its checker batch was built for (`COVERAGE_CACHE_VERSION`), set
+   * with `index`. The post step keeps the checklist under this version, not its own: a run an
+   * older build prepared can be posted by a newer one. Missing in runs prepared before it was
+   * added, which are kept as version 1.
+   */
+  cacheVersion?: number;
   /** A checklist from an earlier run at this head, for this version of the ticket. */
   coverage?: TicketCoverageResult;
   /** Why it has no checklist (it couldn't be read). Plain code text. */
@@ -117,8 +124,10 @@ export const OUTSIDE_AUTHOR_NOTICE =
   "Ticket coverage runs only for pull requests by the repository's owners, members and collaborators.";
 
 /**
- * The version of a kept checklist. Version 1 checklists were made from an incremental review's
- * files only, not the whole PR (NIC-1307): they aren't reused.
+ * The version of a kept checklist, recorded with each ticket batch when it's built
+ * (`TicketJob.cacheVersion`) and kept under that version when the run posts. Version 1
+ * checklists were made from an incremental review's files only, not the whole PR (NIC-1307):
+ * they aren't reused. A run prepared before the version was recorded keeps version 1.
  */
 export const COVERAGE_CACHE_VERSION = 2;
 
@@ -298,7 +307,7 @@ export async function prepareTickets(
         files,
       }),
     });
-    jobs.push({ ...job, index });
+    jobs.push({ ...job, index, cacheVersion: COVERAGE_CACHE_VERSION });
   }
   if (jobs.length === 0) return { batches: [] };
   deps.log("tickets linked", {
@@ -381,7 +390,9 @@ export async function ticketReview(
         try {
           await store.putText(
             keys.ticketCoverage(job.key),
-            JSON.stringify({ version: COVERAGE_CACHE_VERSION, updatedAt: job.updatedAt, coverage }),
+            // The version its batch was built for: a run an older build prepared, posted by
+            // this one, keeps its checklist under the older version.
+            JSON.stringify({ version: job.cacheVersion ?? 1, updatedAt: job.updatedAt, coverage }),
           );
         } catch {
           // Not kept: the next run at this head checks the ticket again.

@@ -2151,6 +2151,7 @@ export async function prepare(
               if (ticket.index === undefined || spent.runs(ticket.index)) return ticket;
               const rest = { ...ticket, note: TICKET_SPEND_CAP_NOTE };
               delete rest.index;
+              delete rest.cacheVersion;
               return rest;
             }),
           };

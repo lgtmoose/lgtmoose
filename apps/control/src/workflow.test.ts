@@ -6098,8 +6098,9 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
 
   /**
    * The blobs each run's seal gave its checkout, one entry per clone that read blobs, in order:
-   * a prepare's last `readBlobs` is the seal's (a post's clone reads none). The harness's clone already holds every PR blob (`reviewDiff`
-   * reads them all), so the checkout can't show what the seal added; its blob list can.
+   * a prepare's last `readBlobs` is the seal's (a post's clone reads none). The harness's clone
+   * already holds every PR blob (`reviewDiff` reads them all), so the checkout can't show what
+   * the seal added; its blob list can.
    */
   function sealedBlobs(h: ReturnType<typeof harness>): string[][] {
     const sealed: string[][] = [];
