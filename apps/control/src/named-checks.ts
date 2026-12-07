@@ -1,5 +1,6 @@
 import { NAMED_CHECK_LIMITS } from "@lgtmoose/config";
 import {
+  CHECK_UNFINISHED,
   checksFingerprint,
   namedChecksOutputSchema,
   settleChecks,
@@ -321,12 +322,13 @@ export async function namedCheckReview(
     }
   }
   const settledFrom = fromDecision.length === 0 ? results : [...(results ?? []), ...fromDecision];
+  // A check the batch didn't finish, and no decision settled: the manifest's note (a spend cap),
+  // or that it didn't finish, though another check took the head's last decision.
   return settleChecks(manifest.defined, settledFrom, overrides).map((check) =>
     results === undefined &&
-    manifest.note !== undefined &&
     !answered.has(check.name) &&
     !fromDecision.some((row) => row.name === check.name)
-      ? { ...check, reason: manifest.note }
+      ? { ...check, reason: manifest.note ?? CHECK_UNFINISHED }
       : check,
   );
 }
@@ -365,7 +367,9 @@ export async function recordNamedCheckDecision(
  * Whether `overrides` would clear a different set of the checks the PR's last decision at
  * `headSha` settled than that decision did: a check it didn't count as overridden that one now
  * clears (its instruction and mode the same, and not a pass), or one it did that none clears now.
- * Only checks the base branch still asks (`current`, those not off) count.
+ * Only checks the base branch still asks (`current`, those not off) count. A check it asks that
+ * the decision didn't ask in that form (added since, or its instruction or mode changed) is a
+ * change too, overrides or not: that decision is out of date.
  *
  * With no decision recorded at that head, any override of a check the base still asks counts:
  * the head's decision may have been posted but not recorded, and an earlier head's result says
@@ -387,6 +391,19 @@ export function decisionChangedBy(
     );
   const atHead = decided.filter((check) => check.headSha === headSha);
   if (atHead.length === 0) return overrides.some(asked);
+  // A check the base asks that the head's decision didn't ask in that form (added, or its
+  // instruction or mode changed): that decision is out of date, and a claims-only run asks it
+  // again (the head's kept result no longer matches) and decides again.
+  const unasked = current.some(
+    (now) =>
+      !atHead.some(
+        (check) =>
+          check.name.toLowerCase() === now.name.toLowerCase() &&
+          check.instruction === now.instruction &&
+          check.mode === now.mode,
+      ),
+  );
+  if (unasked) return true;
   return atHead.filter(asked).some((check) => {
     const clears =
       check.result !== "pass" &&

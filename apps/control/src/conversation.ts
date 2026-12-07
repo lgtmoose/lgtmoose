@@ -512,10 +512,11 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
         pull.headSha,
         context.deps.shadow === true,
       )) === true;
-    // Or overrides saved since its decision that change which named checks count (NIC-1241):
-    // one saved while that review was posting, say. The claims-only run decides again with them.
-    // Only checks the base branch still asks count, as prepare reads them: a check it turned off
-    // or changed would leave that run nothing to decide, and it would be turned away.
+    // Or a decision the named checks have moved past (NIC-1241): overrides saved since that
+    // change which checks count (one saved while that review was posting, say), or a check the
+    // base branch added or changed since. The claims-only run decides again; for a changed
+    // check, prepare finds no kept result and asks it again. A check the base turned off counts
+    // for nothing, as prepare reads them.
     if (!claimsOnly) claimsOnly = await overridesUndecided(context, pull);
     if (!claimsOnly) {
       return {
@@ -1203,9 +1204,11 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
     return { ok: false, reply: "The override couldn't be recorded. Try again." };
   }
   if (await context.deps.store.reviewedHead(repo, prNumber, pull.headSha)) {
-    // The head's last decision already counts it (the same override again): nothing to decide
-    // again, and a claims-only run would be turned away without posting. Overrides that can't be
-    // read back queue the run anyway; its prepare decides.
+    // The head's last decision already counts it (the same override again), and asked the
+    // base's checks as they are now: nothing to decide again, and a claims-only run would be
+    // turned away without posting. A check added or changed since counts as a change
+    // (`decisionChangedBy`). Overrides that can't be read back queue the run anyway; its prepare
+    // decides.
     const current = checks.filter((check) => check.mode !== "off");
     const changed = await store.overrides(repo, prNumber).then(
       (overrides) => decisionChangedBy(decided, overrides, pull.headSha, current),

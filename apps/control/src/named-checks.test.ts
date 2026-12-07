@@ -1,4 +1,4 @@
-import type { NamedCheckResult } from "@lgtmoose/core";
+import { CHECK_UNFINISHED, type NamedCheckResult } from "@lgtmoose/core";
 import { headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import {
@@ -181,6 +181,67 @@ describe("check overrides (NIC-1241)", () => {
     expect(
       decisionChangedBy([], overrides, HEAD, [{ ...rollback, instruction: "Another question." }]),
     ).toBe(false);
+  });
+
+  it("says a check didn't finish on a claims-only run when another took the head's last decision", async () => {
+    const checks = memoryNamedCheckStore();
+    const review = prepared([rollback, openapi]);
+    // Only migration-rollback has a row at the head.
+    await checks.recordDecision(REPO, 7, [
+      { headSha: HEAD, base: baseOf(review), ...rollback, result: "pass", overridden: false },
+    ]);
+    const settled = await namedCheckReview(
+      memoryStore(),
+      checks,
+      RUN,
+      review,
+      { defined: [rollback, openapi], index: 1 },
+      { claimsOnly: true },
+    );
+    expect(settled).toEqual([
+      expect.objectContaining({ name: "migration-rollback", reason: CHECK_FROM_LAST_DECISION }),
+      expect.objectContaining({
+        name: "openapi",
+        result: "inconclusive",
+        reason: CHECK_UNFINISHED,
+      }),
+    ]);
+  });
+
+  it("counts a check the base added or changed since the head's decision as a change", async () => {
+    const checks = memoryNamedCheckStore();
+    await checks.saveOverride(REPO, 7, { ...rollback, login: "lead" }, [rollback]);
+    const overrides = await checks.overrides(REPO, 7);
+    const review = prepared([rollback]);
+    const atHead = [
+      {
+        headSha: HEAD,
+        base: baseOf(review),
+        ...rollback,
+        result: "fail" as const,
+        overridden: true,
+      },
+    ];
+    // As asked then: the decision already counts the override.
+    expect(decisionChangedBy(atHead, overrides, HEAD, [rollback])).toBe(false);
+    const changed = { ...rollback, instruction: "A migration has a tested rollback." };
+    for (const now of [
+      [changed],
+      [{ ...rollback, mode: "warning" as const }],
+      [rollback, openapi],
+    ]) {
+      expect(decisionChangedBy(atHead, overrides, HEAD, now)).toBe(true);
+      // With no overrides at all, too: the decision is out of date.
+      expect(decisionChangedBy(atHead, [], HEAD, now)).toBe(true);
+    }
+    // Prepare agrees, on a result kept for the changed check.
+    await checks.recordDecision(REPO, 7, atHead);
+    expect(
+      await overridesChanged(checks, prepared([changed]), {
+        defined: [changed],
+        results: [failed("migration-rollback")],
+      }),
+    ).toBe(true);
   });
 
   it("on a claims-only run, settles a check its batch didn't answer from the head's last decision", async () => {

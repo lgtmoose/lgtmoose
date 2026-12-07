@@ -1941,6 +1941,51 @@ describe("override (NIC-1241)", () => {
     );
   });
 
+  it("decides again when the base changed or added a check since the head's decision", async () => {
+    const asked = { name: "migration-rollback", instruction: "A migration has a rollback." };
+    const variants: { name: string; instruction: string; mode: "error" | "warning" | "off" }[][] = [
+      [{ ...asked, mode: "error", instruction: "A migration has a tested rollback." }],
+      [{ ...asked, mode: "warning" }],
+      [
+        ...checks,
+        { name: "openapi", instruction: "The OpenAPI file is updated.", mode: "error" as const },
+      ],
+    ];
+    for (const now of variants) {
+      const store = memoryNamedCheckStore();
+      // The head's decision failed the check, as it was asked then, and counted an override.
+      await store.saveOverride(
+        "acme/shop",
+        12,
+        { ...checks[0], login: "lead" } as Parameters<typeof store.saveOverride>[2],
+        checks,
+      );
+      await store.recordDecision("acme/shop", 12, [decided("fail", true)]);
+      const override = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+        permissions: { maintainer: "write" },
+        checks: now,
+        reviewed: true,
+      });
+      override.deps.namedChecks = store;
+      expect(await handleConversation(override.deps, job())).toMatchObject({ ok: true });
+      expect(override.queued).toEqual([
+        expect.objectContaining({ requested: "review", claimsOnly: true }),
+      ]);
+      expect(override.replies[0]?.body).toContain("is being made again");
+      const review = fakeDeps(from("maintainer", "@lgtmoose review"), {
+        permissions: { maintainer: "write" },
+        reviewed: true,
+        pendingFixClaims: false,
+        checks: now,
+      });
+      review.deps.namedChecks = store;
+      await handleConversation(review.deps, job());
+      expect(review.queued).toEqual([
+        expect.objectContaining({ requested: "review", claimsOnly: true }),
+      ]);
+    }
+  });
+
   it("says `review` has nothing to decide again when the store can't be read", async () => {
     const store = memoryNamedCheckStore();
     await store.saveOverride(
