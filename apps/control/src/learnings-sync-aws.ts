@@ -107,7 +107,9 @@ const pullReply = z.object({
   merged: z.boolean().default(false),
   merge_commit_sha: z.string().nullable().optional(),
   merged_by: z.object({ login: z.string() }).nullable().optional(),
+  head: z.object({ sha: z.string() }),
 });
+const compareReply = z.object({ status: z.string() });
 const pullsReply = z.array(z.object({ number: z.number().int().positive() }));
 const shaReply = z.object({ sha: z.string() });
 const numberReply = z.object({ number: z.number().int().positive() });
@@ -195,7 +197,24 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
         merged: reply.merged,
         mergeCommitSha: reply.merge_commit_sha ?? undefined,
         mergedBy: reply.merged_by?.login ?? undefined,
+        headSha: reply.head.sha,
       };
+    },
+    async isAncestor(repo, ancestor, head) {
+      let reply: unknown;
+      try {
+        reply = await github.request(
+          "GET",
+          `${base(repo)}/compare/${encodeURIComponent(ancestor)}...${encodeURIComponent(head)}`,
+        );
+      } catch (error) {
+        // A commit GitHub doesn't know isn't in the head's history.
+        if (error instanceof GitHubError && error.status === 404) return false;
+        throw error;
+      }
+      // `ahead`: head has commits on top of ancestor; `behind` or `diverged`: it doesn't hold it.
+      const { status } = compareReply.parse(reply);
+      return status === "identical" || status === "ahead";
     },
     async openPull(repo, branch) {
       const head = `${split(repo).owner}:${branch}`;

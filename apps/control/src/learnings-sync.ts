@@ -21,8 +21,9 @@ import { GitHubError } from "@lgtmoose/poster";
  *
  * - **Opt-in, with a permission of its own.** A GitHub App can't limit Contents write to one
  *   branch, so the sync needs the App to have Contents: write and Pull requests: write, and runs
- *   only where a repository asks for it. An installation without them is logged, counted and
- *   skipped before any repository is read. A write GitHub refuses (pushing the branch or closing
+ *   only where a repository asks for it. An installation without them is logged and counted,
+ *   and none of its repositories is synced; its repositories are still listed so a sync PR
+ *   merged there is settled, which needs only reads. A write GitHub refuses (pushing the branch or closing
  *   the PR) skips that repository until it's due again; a refused or failed read is an error,
  *   tried again the next run. The rest of the run goes on.
  * - **One branch.** It only ever writes `SYNC_BRANCH`, reset to the default branch's tip with
@@ -42,7 +43,10 @@ import { GitHubError } from "@lgtmoose/poster";
  *   A push stays unsettled, for the next run, when a permission couldn't be read.
  *   A learning made after the push isn't recorded, so it's never retired for being missing.
  *   A push is recorded only if its PR is still open after the branch moved: one merged or
- *   closed meanwhile is settled against what it actually merged first.
+ *   closed meanwhile is settled against what it actually merged first. And a merged PR
+ *   retires anything only if the recorded commit is in the history of the head it merged:
+ *   GitHub moves a PR's head after a branch update asynchronously, so a PR can still merge
+ *   an older push. One that didn't is settled without retiring anything.
  *   An archived repository is still settled, but never synced. One no installation lists any
  *   more (removed from the installation, renamed, deleted, transferred) can't be read, so its
  *   pending push is dropped and a merge there retires nothing.
@@ -96,6 +100,8 @@ export interface SyncPull {
   mergeCommitSha: string | undefined;
   /** For a merged PR: who merged it. */
   mergedBy: string | undefined;
+  /** The PR's head commit: for a merged PR, the head it merged. */
+  headSha: string | undefined;
 }
 
 /** One installation's calls. */
@@ -113,6 +119,11 @@ export interface LearningsSyncRepos {
   /** A file's text at a commit or branch; undefined when there's none. */
   fileAt(repo: string, path: string, ref: string): Promise<string | undefined>;
   pull(repo: string, number: number): Promise<SyncPull>;
+  /**
+   * Whether `ancestor` is `head` or in its history. False for a commit GitHub doesn't know;
+   * any other failure throws.
+   */
+  isAncestor(repo: string, ancestor: string, head: string): Promise<boolean>;
   /** The open PR from `branch` in the repository itself, if any. */
   openPull(repo: string, branch: string): Promise<number | undefined>;
   /**
@@ -415,7 +426,21 @@ async function settle(
   if (record === undefined) return undefined;
   const pull = await github.pull(repo, record.prNumber);
   if (pull.state === "open") return record;
-  if (pull.merged) counts.learningsRetired += await retireRemoved(deps, github, repo, record, pull);
+  if (pull.merged) {
+    // Only a merge of the recorded push (with any edits on top) speaks for its learnings. A
+    // failed compare throws, so the push stays unsettled and the next run asks again.
+    const mergedPush =
+      pull.headSha !== undefined && (await github.isAncestor(repo, record.commitSha, pull.headSha));
+    if (mergedPush) await retireRemoved(deps, github, repo, record, pull, counts);
+    else {
+      deps.log("learnings sync: merged PR didn't merge the recorded push, nothing retired", {
+        repo,
+        pr: record.prNumber,
+        commit: record.commitSha,
+        head: pull.headSha,
+      });
+    }
+  }
   await deps.store.settle(record.id);
   return undefined;
 }
@@ -461,11 +486,13 @@ async function syncRepo(
   if ((await github.fileAt(repo, LEARNINGS_FILE_PATH, base.sha)) === content) {
     // The default branch has it already. An open PR proposes something older: merged, it
     // would write stale learnings back, so it's closed.
-    if (open !== undefined) {
-      await write(() => github.closePull(repo, open.prNumber));
-      await deps.store.settle(open.id);
+    // One with no record (say the run stopped after opening it) is closed too.
+    const stale = open?.prNumber ?? (await github.openPull(repo, SYNC_BRANCH));
+    if (stale !== undefined) {
+      await write(() => github.closePull(repo, stale));
+      if (open !== undefined) await deps.store.settle(open.id);
       counts.pullsClosed += 1;
-      deps.log("learnings sync: stale PR closed", { repo, pr: open.prNumber });
+      deps.log("learnings sync: stale PR closed", { repo, pr: stale });
     }
     counts.unchanged += 1;
     return true;
@@ -526,7 +553,7 @@ async function syncRepo(
  * Retires the recorded learnings a merged sync PR removed: those in `record` whose IDs are
  * missing from the file at the merge commit, that still belong to `repo`. Each is retired as
  * `forget` by whoever merged, with the same access check. A merge that removed the file
- * retires nothing.
+ * retires nothing. Each one is counted as it's retired, so a failure partway counts those done.
  */
 async function retireRemoved(
   deps: LearningsSyncDeps,
@@ -534,15 +561,16 @@ async function retireRemoved(
   repo: string,
   record: LearningSyncRecord,
   pull: SyncPull,
-): Promise<number> {
-  if (pull.mergeCommitSha === undefined || pull.mergedBy === undefined) return 0;
+  counts: LearningsSyncCounts,
+): Promise<void> {
+  if (pull.mergeCommitSha === undefined || pull.mergedBy === undefined) return;
   const merged = await github.fileAt(repo, LEARNINGS_FILE_PATH, pull.mergeCommitSha);
   if (merged === undefined) {
     deps.log("learnings sync: merged PR has no learnings file, nothing retired", {
       repo,
       pr: record.prNumber,
     });
-    return 0;
+    return;
   }
   const kept = learningIdsInFile(merged);
   const policy = {
@@ -552,13 +580,12 @@ async function retireRemoved(
     permissions: (_sourceRepo: string, login: string) => github.permissions(repo, login),
     orgRoles: github.orgRoles,
   };
-  let retired = 0;
   for (const id of record.learningIds) {
     if (kept.has(id)) continue;
     const learning = await deps.learnings.get(id);
     if (learning === undefined || !ownedBy(learning, repo)) continue;
     const result = await forgetLearning(policy, id, { login: pull.mergedBy });
-    if (result.outcome === "done") retired += 1;
+    if (result.outcome === "done") counts.learningsRetired += 1;
     else if (result.outcome === "refused") {
       deps.log("learnings sync: learning not retired", {
         repo,
@@ -568,5 +595,4 @@ async function retireRemoved(
       });
     }
   }
-  return retired;
 }

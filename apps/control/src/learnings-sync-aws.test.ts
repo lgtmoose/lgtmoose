@@ -118,6 +118,7 @@ describe("installationLearningsSync", () => {
           merged: true,
           merge_commit_sha: "m1",
           merged_by: { login: "maya" },
+          head: { sha: "h1" },
         },
       },
       "GET /repos/acme/shop/pulls?state=open&head=acme%3Algtmoose%2Flearnings-sync&per_page=1": {
@@ -130,8 +131,28 @@ describe("installationLearningsSync", () => {
       merged: true,
       mergeCommitSha: "m1",
       mergedBy: "maya",
+      headSha: "h1",
     });
     expect(await github.openPull("acme/shop", "lgtmoose/learnings-sync")).toBe(9);
+  });
+
+  it("tells whether the recorded push is in a head's history", async () => {
+    const compare = "GET /repos/acme/shop/compare";
+    const { fetchFn } = fakeFetch({
+      [`${compare}/c2...c2`]: { body: { status: "identical" } },
+      [`${compare}/c2...edit`]: { body: { status: "ahead" } },
+      [`${compare}/c2...c1`]: { body: { status: "behind" } },
+      [`${compare}/c2...other`]: { body: { status: "diverged" } },
+      [`${compare}/c2...broken`]: { status: 502, body: { message: "Bad gateway" } },
+    });
+    const github = installationLearningsSync(client(fetchFn), () => {});
+    expect(await github.isAncestor("acme/shop", "c2", "c2")).toBe(true);
+    expect(await github.isAncestor("acme/shop", "c2", "edit")).toBe(true);
+    expect(await github.isAncestor("acme/shop", "c2", "c1")).toBe(false);
+    expect(await github.isAncestor("acme/shop", "c2", "other")).toBe(false);
+    // Unknown to GitHub (404): not in the history.
+    expect(await github.isAncestor("acme/shop", "c2", "gone")).toBe(false);
+    await expect(github.isAncestor("acme/shop", "c2", "broken")).rejects.toThrow();
   });
 
   it("tells a failed permission read from no access", async () => {

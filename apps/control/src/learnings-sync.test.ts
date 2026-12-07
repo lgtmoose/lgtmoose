@@ -1,6 +1,7 @@
 import {
   LEARNINGS_FILE_PATH,
   memoryLearningStore,
+  renderLearningsFile,
   type NewLearning,
   type Permission,
 } from "@lgtmoose/learnings";
@@ -37,12 +38,21 @@ interface FakeRepo {
   archived?: boolean;
   /** Runs as a commit is made, before the branch moves. */
   onCommit?: () => void;
+  /** The sync branch's tip, and each commit's parent. */
+  branchHead?: string;
+  parents: Map<string, string>;
 }
 
 function fakeRepo(config: string | undefined): FakeRepo {
   const files = new Map<string, string>();
   if (config !== undefined) files.set(".lgtmoose.yaml", config);
-  return { files: new Map([["main-1", files]]), tip: "main-1", pulls: new Map(), commits: [] };
+  return {
+    files: new Map([["main-1", files]]),
+    tip: "main-1",
+    pulls: new Map(),
+    commits: [],
+    parents: new Map(),
+  };
 }
 
 /** Sets the default branch's config, as a push to it would. */
@@ -97,6 +107,13 @@ function fakeGitHub(
         if (pull === undefined) throw new Error("no such PR");
         return pull;
       },
+      async isAncestor(name, ancestor, head) {
+        const { parents } = repo(name);
+        for (let at: string | undefined = head; at !== undefined; at = parents.get(at)) {
+          if (at === ancestor) return true;
+        }
+        return false;
+      },
       async openPull(name) {
         for (const [number, pull] of repo(name).pulls) if (pull.state === "open") return number;
         return undefined;
@@ -113,6 +130,8 @@ function fakeGitHub(
         files.set(file.path, file.content);
         target.files.set(sha, files);
         target.commits.push({ branch, content: file.content });
+        target.parents.set(sha, base.sha);
+        target.branchHead = sha;
         return sha;
       },
       async createPull(name) {
@@ -126,6 +145,7 @@ function fakeGitHub(
           merged: false,
           mergeCommitSha: undefined,
           mergedBy: undefined,
+          headSha: undefined,
         });
         return number;
       },
@@ -135,6 +155,7 @@ function fakeGitHub(
           merged: false,
           mergeCommitSha: undefined,
           mergedBy: undefined,
+          headSha: undefined,
         });
       },
       async permissions(_repo, login) {
@@ -246,14 +267,34 @@ function setup(
   };
 }
 
-/** Merges the sync PR: the branch's file, as edited, lands on main at a new commit. */
-function merge(repo: FakeRepo, number: number, file: string, mergedBy = "maya") {
+/**
+ * Merges the sync PR: the branch's file, as edited, lands on main at a new commit. The PR's
+ * head is the sync branch's tip, with the edit on top, unless `head` says otherwise.
+ */
+function merge(
+  repo: FakeRepo,
+  number: number,
+  file: string,
+  mergedBy = "maya",
+  head: string | undefined = repo.branchHead,
+) {
+  let headSha = head;
+  if (head !== undefined && head === repo.branchHead) {
+    headSha = `edit-${number}`;
+    repo.parents.set(headSha, head);
+  }
   const sha = `merge-${number}`;
   const files = new Map(repo.files.get(repo.tip ?? ""));
   files.set(LEARNINGS_FILE_PATH, file);
   repo.files.set(sha, files);
   repo.tip = sha;
-  repo.pulls.set(number, { state: "closed", merged: true, mergeCommitSha: sha, mergedBy });
+  repo.pulls.set(number, {
+    state: "closed",
+    merged: true,
+    mergeCommitSha: sha,
+    mergedBy,
+    headSha,
+  });
 }
 
 describe("syncLearnings", () => {
@@ -540,6 +581,7 @@ describe("syncLearnings", () => {
       merged: false,
       mergeCommitSha: undefined,
       mergedBy: undefined,
+      headSha: undefined,
     });
     expect(store.rows.at(-1)).toMatchObject({ prNumber: 101, settled: false });
     later();
@@ -676,6 +718,7 @@ describe("syncLearnings", () => {
       merged: false,
       mergeCommitSha: undefined,
       mergedBy: undefined,
+      headSha: undefined,
     });
     const { deps, learnings, store } = setup({ "acme/shop": shop });
     await learnings.insert(learning(), []);
@@ -821,5 +864,111 @@ describe("syncLearnings", () => {
       errors: 2,
     });
     expect(other.commits).toHaveLength(1);
+  });
+
+  it("retires nothing when the merged head isn't the recorded push", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, store, later, tick, logs } = setup(
+      { "acme/shop": shop },
+      { permissions: { maya: "write" } },
+    );
+    const a = (await learnings.insert(learning({ text: "A." }), [])).learning;
+    await syncLearnings(deps);
+    const c1 = shop.branchHead;
+    const fileA = shop.commits[0]?.content ?? "";
+
+    // B is added and pushed to #100 as C2; GitHub still has C1 as the PR's head when it's
+    // merged, so the merge has only A.
+    const b = (await learnings.insert(learning({ text: "B." }), [])).learning;
+    later();
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+    expect(store.rows.at(-1)).toMatchObject({ prNumber: 100, commitSha: shop.branchHead });
+    merge(shop, 100, fileA, "maya", c1);
+
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0, errors: 0 });
+    expect((await learnings.get(a.id))?.status).toBe("active");
+    expect((await learnings.get(b.id))?.status).toBe("active");
+    expect(store.rows.every((row) => row.settled)).toBe(true);
+    expect(logs).toContain(
+      "learnings sync: merged PR didn't merge the recorded push, nothing retired",
+    );
+  });
+
+  it("leaves a merged push unsettled when the head can't be compared", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, store, tick } = setup(
+      { "acme/shop": shop },
+      { permissions: { maya: "write" } },
+    );
+    const removed = (await learnings.insert(learning({ text: "Remove me." }), [])).learning;
+    await syncLearnings(deps);
+    merge(shop, 100, "# LGTMoose learnings\n");
+    const github = deps.github;
+    let failing = true;
+    deps.github = {
+      ...github,
+      forInstallation: async (id) => {
+        const repos = await github.forInstallation(id);
+        return {
+          ...repos,
+          isAncestor: async (...args) => {
+            if (failing) throw new GitHubError(502, "Bad gateway", "GET", "/compare");
+            return repos.isAncestor(...args);
+          },
+        };
+      },
+    };
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0, errors: 1 });
+    expect(store.rows[0]?.settled).toBe(false);
+
+    failing = false;
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 1, errors: 0 });
+    expect((await learnings.get(removed.id))?.status).toBe("retired");
+  });
+
+  it("closes a stale open sync PR that has no record", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, store } = setup({ "acme/shop": shop });
+    await learnings.insert(learning(), []);
+    // The default branch has the file already, and an open sync PR nobody recorded.
+    const content = renderLearningsFile(
+      "acme/shop",
+      await learnings.list({ org: "acme", repo: "acme/shop", status: "active" }),
+    );
+    shop.files.get("main-1")?.set(LEARNINGS_FILE_PATH, content);
+    shop.pulls.set(9, {
+      state: "open",
+      merged: false,
+      mergeCommitSha: undefined,
+      mergedBy: undefined,
+      headSha: undefined,
+    });
+    expect(await syncLearnings(deps)).toMatchObject({ unchanged: 1, pullsClosed: 1, errors: 0 });
+    expect(shop.pulls.get(9)?.state).toBe("closed");
+    expect(store.rows).toEqual([]);
+  });
+
+  it("counts the learnings retired before a settle fails partway", async () => {
+    const shop = fakeRepo(ENABLED);
+    // The merger's permission can be read once, for the first learning, not the second.
+    let reads = 0;
+    const permissions: Record<string, Permission | "unreadable"> = {};
+    Object.defineProperty(permissions, "maya", {
+      enumerable: true,
+      get: () => (reads++ === 0 ? "write" : "unreadable"),
+    });
+    const { deps, learnings, tick } = setup({ "acme/shop": shop }, { permissions });
+    const one = (await learnings.insert(learning({ text: "One." }), [])).learning;
+    const two = (await learnings.insert(learning({ text: "Two." }), [])).learning;
+    await syncLearnings(deps);
+    merge(shop, 100, "# LGTMoose learnings\n");
+    const get = learnings.get.bind(learnings);
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 1, errors: 1 });
+    const statuses = [(await get(one.id))?.status, (await get(two.id))?.status];
+    expect(statuses).toEqual(expect.arrayContaining(["active", "retired"]));
   });
 });
