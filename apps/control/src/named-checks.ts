@@ -377,7 +377,8 @@ export async function recordNamedCheckDecision(
  * posted but not recorded, and an earlier head's result says nothing about this one. Once a run
  * records its decision, its rows match the checks it asked, so this settles. `review`, `override`
  * and a claims-only run's prepare (`overridesChanged`) all decide by this rule, so `review` never
- * queues a run prepare turns away.
+ * queues a run prepare turns away as having nothing to recheck. Prepare can still turn it away
+ * for the spend cap, when the cap leaves out the checks batch a changed check needs.
  */
 export function decisionChangedBy(
   decided: readonly DecidedCheck[],
