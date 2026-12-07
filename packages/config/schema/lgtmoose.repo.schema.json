@@ -283,6 +283,19 @@
       },
       "additionalProperties": false
     },
+    "verify_plan": {
+      "description": "A suggested verification plan in the summary.",
+      "default": {},
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "true: the summary has a How to verify section, three to eight scenarios with steps and the expected result, each marked as covered by an existing test or manual. Made once per head commit on the fast tier. Advice only: it never changes the decision.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "budgets": {
       "description": "Spend caps for this repository. They can only lower the deployment's caps, never raise them.",
       "default": {},

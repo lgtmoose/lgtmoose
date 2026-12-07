@@ -5,6 +5,7 @@ import {
   batchOutputSchema,
   batchRunId,
   batchUrlsSchema,
+  parseHandoffPayload,
   runBatch,
   runBootstrap,
   runExplain,
@@ -13,8 +14,10 @@ import {
   runRecheck,
   runTicketCheck,
   runVerifier,
+  runVerifyPlan,
   type BatchOutput,
   type BatchUrls,
+  type HandoffPayload,
 } from "@lgtmoose/pipeline";
 
 export interface SandboxDeps {
@@ -36,8 +39,8 @@ export interface SandboxDeps {
   harness(
     transcripts: TranscriptStore,
     onAuthRefreshed: (credential: string) => Promise<void>,
-    /** The PR author's own token, from the batch's handoff (`handoff`). */
-    handedOver?: string,
+    /** The PR author's own credential and its auth method, from the batch's handoff. */
+    handedOver?: HandoffPayload,
   ): Harness;
   /**
    * How this task opens its credential handoff, for a task that runs a PR author's own token
@@ -107,7 +110,7 @@ async function takeHandoff(
   deps: SandboxDeps,
   urls: BatchUrls,
   input: { runId: string; index: number },
-): Promise<string | undefined> {
+): Promise<HandoffPayload | undefined> {
   if (deps.handoff === undefined) {
     if (urls.handoff !== undefined) {
       throw new Error("This task doesn't run a person's token, but its batch has a handoff.");
@@ -132,9 +135,11 @@ async function takeHandoff(
     // The broker deletes it when the lease is given back; say so, and go on.
     deps.log("the credential handoff couldn't be deleted yet", { status: deleted.status });
   }
-  const token = await deps.handoff.open(sealed, { runId: input.runId, index: input.index });
-  deps.log("took the credential handoff");
-  return token;
+  const payload = parseHandoffPayload(
+    await deps.handoff.open(sealed, { runId: input.runId, index: input.index }),
+  );
+  deps.log("took the credential handoff", { auth: payload.auth });
+  return payload;
 }
 
 /** Transcripts go to their presigned PUTs. A key without one is logged and dropped. */
@@ -329,6 +334,34 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
     deps.log("comments distilled", {
       index: input.index,
       candidates: output.candidates?.length,
+      error: output.error,
+    });
+    return output;
+  }
+  if (input.role === "plan") {
+    const planned = await runVerifyPlan(
+      harness,
+      { index: input.index, prompt: input.prompt },
+      {
+        cwd: checkout,
+        model: input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model),
+        timeoutMs: input.timeoutMs,
+        runId: batchRunId(input.runId, input.index),
+        ...thinkingCap(deps, input.tier),
+      },
+    );
+    const output: BatchOutput = batchOutputSchema.parse({
+      version: 1,
+      index: input.index,
+      ...(planned.plan === undefined ? {} : { plan: planned.plan }),
+      ...(planned.error === undefined ? {} : { error: planned.error.slice(0, 4000) }),
+      transcriptKeys: planned.transcriptKeys.slice(0, 3),
+      ...(planned.usage === undefined ? {} : { usage: planned.usage }),
+    });
+    await put(deps, urls.output, JSON.stringify(output));
+    deps.log("verification plan made", {
+      index: input.index,
+      scenarios: output.plan?.scenarios.length,
       error: output.error,
     });
     return output;

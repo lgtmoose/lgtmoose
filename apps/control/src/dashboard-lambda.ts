@@ -1,7 +1,7 @@
 import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
-import { FEEDBACK_REPORT_KEY } from "@lgtmoose/config";
+import { FEEDBACK_REPORT_KEY, PERSONAL_PROVIDERS_ENV, readChainConfig } from "@lgtmoose/config";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -10,8 +10,14 @@ import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import { githubDashboard } from "./dashboard-github.js";
 import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./dashboard-http.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
-import { drizzleContributorStore } from "./dashboard-contributors.js";
+import { drizzleWaitingStore } from "./dashboard-waiting.js";
+import {
+  drizzleContributorStore,
+  providerViews,
+  type PersonalProviderView,
+} from "./dashboard-contributors.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
+import { bootstrapRefusalOf } from "./bootstrap-start.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { readBudgets } from "./spend.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
@@ -46,6 +52,19 @@ export interface DashboardEnv {
   shadow: boolean;
   /** `LGTMOOSE_PERSONAL_CREDENTIALS`: reviews use people's own tokens. Only "true" is on. */
   personalCredentials: boolean;
+  /**
+   * `LGTMOOSE_PERSONAL_PROVIDERS` (`chainConfigEnv`): the personal providers the page shows a
+   * row and a form for. Left out, the personal Claude provider.
+   */
+  personalProviders?: PersonalProviderView[];
+}
+
+/** The personal providers in `LGTMOOSE_PERSONAL_PROVIDERS`, as the Contributors page shows them. */
+function personalProvidersEnv(env: Record<string, string | undefined>): {
+  personalProviders?: PersonalProviderView[];
+} {
+  const chain = readChainConfig(env[PERSONAL_PROVIDERS_ENV]);
+  return chain === undefined ? {} : { personalProviders: providerViews(chain) };
 }
 
 export function readDashboardEnv(
@@ -70,6 +89,7 @@ export function readDashboardEnv(
     artifactBucket: value("ARTIFACT_BUCKET"),
     shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
     personalCredentials: env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true",
+    ...personalProvidersEnv(env),
   };
 }
 
@@ -126,11 +146,17 @@ function dashboardDeps(): Promise<DashboardDeps> {
     return {
       store: drizzleDashboardStore(db, { live: !env.shadow }),
       learnings: drizzleLearningStore(db),
-      bootstraps: { store: drizzleBootstrapStore(db), maxPrs: BOOTSTRAP_DEFAULTS.maxPrs },
+      bootstraps: {
+        store: drizzleBootstrapStore(db),
+        maxPrs: BOOTSTRAP_DEFAULTS.maxPrs,
+        ...bootstrapRefusalOf(process.env),
+      },
+      waiting: drizzleWaitingStore(db),
       // People's own Claude tokens (NIC-1231): this role may write and describe
       // `lgtmoose/person/*`, never read one; whose is decided from the session.
       contributors: {
         store: drizzleContributorStore(db),
+        ...(env.personalProviders === undefined ? {} : { providers: env.personalProviders }),
         // Created once per instance, so its describer (`describerFor`: 8 calls at once, shared
         // calls, a 90 s cache) is shared by every page this instance serves.
         // Its own client, bounded so a whole store (restore, update, checking whether a failed
@@ -152,6 +178,19 @@ function dashboardDeps(): Promise<DashboardDeps> {
           return text === undefined ? undefined : (JSON.parse(text) as unknown);
         } catch (error) {
           // No report until the reconciler has written one.
+          if (error instanceof NoSuchKey) return undefined;
+          throw error;
+        }
+      },
+      // A head's verification plan (NIC-1284): this role may read those keys and no other.
+      async verifyPlan(key: string) {
+        try {
+          const object = await s3.send(
+            new GetObjectCommand({ Bucket: env.artifactBucket, Key: key }),
+          );
+          return await object.Body?.transformToString("utf8");
+        } catch (error) {
+          // None made for the head yet.
           if (error instanceof NoSuchKey) return undefined;
           throw error;
         }

@@ -1,4 +1,12 @@
-import { effectiveCaps, tierPrices } from "@lgtmoose/config";
+import {
+  PERSON_EVENT_BUDGET,
+  effectiveCaps,
+  personalChainForRole,
+  personalProviders,
+  sharedProviders,
+  tierPrices,
+  type ChainConfig,
+} from "@lgtmoose/config";
 import type { Finding, Verdict } from "@lgtmoose/core";
 import {
   batchInputSchema,
@@ -19,7 +27,13 @@ import {
 } from "@lgtmoose/roles";
 import { readOutcome } from "./outcomes.js";
 import type { ControlDeps } from "./ports.js";
-import { readManifest, type PrepareSettings, type RunManifest } from "./prepare.js";
+import {
+  capPersonalBatches,
+  readManifest,
+  type PersonBatch,
+  type PrepareSettings,
+  type RunManifest,
+} from "./prepare.js";
 import { planSpend, type PlannedBatch } from "./spend.js";
 
 /**
@@ -30,10 +44,15 @@ import { planSpend, type PlannedBatch } from "./spend.js";
  * is never dropped or lowered.
  */
 
-/** What the state machine maps over. `run` is false when there is nothing to dispatch. */
+/**
+ * What the state machine maps over. `run` is false when there is nothing to dispatch. A batch
+ * names `person` when the run waits on its author's credentials (`RunManifest.authorOnly`): it
+ * runs on their personal chain only, and is skipped, its findings left unverified, when none of
+ * their credentials comes free. Never on the shared providers.
+ */
 export interface VerifyOutput {
   run: boolean;
-  batches: { index: number }[];
+  batches: { index: number; person?: PersonBatch }[];
 }
 
 type Slot = NonNullable<RunManifest["verification"]>["slots"][number];
@@ -84,6 +103,11 @@ export function applyVerification(
   carried: PreparedReview["carried"],
   verification: NonNullable<RunManifest["verification"]>,
   verdictsByRun: ReadonlyMap<number, readonly Verdict[] | undefined>,
+  /**
+   * The verifier runs recorded as having run out of their author's credentials
+   * (`recordWaitedOnAuthor`). Any other run with no verdicts failed, and isn't counted here.
+   */
+  waitedOnAuthor: ReadonlySet<number> = new Set(),
 ): { outcomes: BatchOutcome[]; carried: PreparedReview["carried"]; notice: string } | undefined {
   const findings: Finding[] = [];
   for (const slot of verification.slots) {
@@ -118,10 +142,18 @@ export function applyVerification(
     verification.skipped === 0
       ? ""
       : ` A spend cap kept ${verification.skipped === 1 ? "1 verifier run" : `${verification.skipped} verifier runs`} from starting.`;
+  // Verifier runs that waited on the author's credentials and got none (never the shared ones).
+  const waited = verification.runs.filter(
+    (run) => verdictsByRun.get(run.index) === undefined && waitedOnAuthor.has(run.index),
+  ).length;
+  const skipped =
+    waited === 0
+      ? ""
+      : ` ${waited === 1 ? "1 verifier run was" : `${waited} verifier runs were`} skipped: the author's own credentials were limited or unavailable.`;
   return {
     outcomes: nextOutcomes,
     carried: nextCarried,
-    notice: `${verificationNotice(settled.stats)}${cap}`,
+    notice: `${verificationNotice(settled.stats)}${cap}${skipped}`,
   };
 }
 
@@ -137,14 +169,50 @@ function nextIndex(manifest: RunManifest): number {
       explain.index === undefined ? [] : [explain.index],
     ),
     ...(manifest.recheck === undefined ? [] : [manifest.recheck.index]),
+    ...(manifest.verifyPlan?.index === undefined ? [] : [manifest.verifyPlan.index]),
   ];
   return Math.max(-1, ...used) + 1;
 }
 
-function outputOf(verification: NonNullable<RunManifest["verification"]>): VerifyOutput {
+/**
+ * The verifier's batches' person: the run's (`authorOnly.person`), but under `whenLimited: "wait"`
+ * (`stayWhenLimited`) on the one credential the verifier waits on, the first of the author's
+ * stored providers (`authorOnly.stored`) in `roles.verifier`'s order, not the reviewer's.
+ */
+export function verifierPerson(
+  authorOnly: Pick<NonNullable<RunManifest["authorOnly"]>, "person" | "stored"> | undefined,
+  chain: ChainConfig | undefined,
+): PersonBatch | undefined {
+  const person = authorOnly?.person;
+  const ids = authorOnly?.stored;
+  if (person?.stayWhenLimited !== true || chain === undefined || ids === undefined) return person;
+  const stored = personalProviders(chain).filter((p) => ids.includes(p.id));
+  const [first] = personalChainForRole(chain, stored, "verifier");
+  return first === undefined ? person : { ...person, providers: [first.id] };
+}
+
+function outputOf(
+  verification: NonNullable<RunManifest["verification"]>,
+  manifest: Pick<RunManifest, "authorOnly">,
+  chain: ChainConfig | undefined,
+): VerifyOutput {
+  const person = verifierPerson(manifest.authorOnly, chain);
+  const batches = verification.runs.map((run) =>
+    person === undefined ? { index: run.index } : { index: run.index, person },
+  );
   return {
     run: verification.runs.length > 0,
-    batches: verification.runs.map((run) => ({ index: run.index })),
+    // The review batches spent part of the run's personal event budget; the verifier's batches
+    // get what's left, so the whole run stays within the execution's history. Past it, a batch
+    // tries once (`onePass`) or ends waiting on the author unrun (`exhausted`), never on the
+    // shared providers. The same plan every time, so a retried step returns what it did.
+    batches:
+      person === undefined
+        ? batches
+        : capPersonalBatches(
+            batches,
+            manifest.authorOnly?.personalEventsLeft ?? PERSON_EVENT_BUDGET,
+          ).batches,
   };
 }
 
@@ -155,14 +223,25 @@ function outputOf(verification: NonNullable<RunManifest["verification"]>): Verif
 export async function planVerification(
   deps: ControlDeps,
   runId: string,
-  settings: Pick<PrepareSettings, "model" | "batchTimeoutMs">,
+  settings: Pick<PrepareSettings, "model" | "batchTimeoutMs" | "chain">,
 ): Promise<VerifyOutput> {
   const keys = runKeys(runId);
   const text = await deps.store.getText(keys.prepared);
   if (text === undefined) throw new Error(`Run ${runId} has no prepared review.`);
   const manifest = readManifest(text);
-  if (manifest.verification !== undefined) return outputOf(manifest.verification);
+  if (manifest.verification !== undefined)
+    return outputOf(manifest.verification, manifest, settings.chain);
   if (manifest.conversationOnly === true) return { run: false, batches: [] };
+  // The verifier runs on the shared providers, or, for a run that waits on its author, on their
+  // personal chain (`authorOnly.person`). A deployment with only personal providers has no
+  // shared one: without the author's, there's nothing to run it on.
+  if (
+    manifest.authorOnly?.person === undefined &&
+    settings.chain !== undefined &&
+    sharedProviders(settings.chain).length === 0
+  ) {
+    return { run: false, batches: [] };
+  }
 
   const prepared = manifest.review;
   const read = await Promise.all(
@@ -293,6 +372,7 @@ export async function planVerification(
     findings: findings.length,
     runs: verification.runs.length,
     skipped: verification.skipped,
+    ...(written.authorOnly?.person === undefined ? {} : { onTheAuthors: true }),
   });
-  return outputOf(verification);
+  return outputOf(verification, written, settings.chain);
 }

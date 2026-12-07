@@ -5,6 +5,7 @@ import {
   type Finding,
   type FindingBlocker,
   type Severity,
+  type VerifyPlan,
 } from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
 import type { Plan, ReadingDepth, SkipReason, SkippedFile } from "@lgtmoose/planner";
@@ -96,6 +97,11 @@ export interface SummaryInput {
   tickets?: TicketCoverage;
   /** Named checks from the base branch (NIC-1241). Left out when the repository configures none. */
   checks?: SummaryChecks;
+  /**
+   * The verification plan (NIC-1242), on a repository that opted in. Model output: rendered as
+   * escaped text, under a heading that says it's a plan, not a result.
+   */
+  verifyPlan?: VerifyPlan;
   /** Convention files that matched but were left out of the prompt to stay within limits. */
   conventionFilesOmitted?: readonly string[];
   /**
@@ -262,19 +268,40 @@ const COVERAGE_TEXT: Record<TicketCoverageLevel, string> = {
 /** Missing requirements listed per ticket. */
 const MISSING_PER_TICKET = 5;
 
+/**
+ * The longest the verification plan's section may be. Scenarios past it are counted, not shown;
+ * the schema's own caps keep one scenario well under it.
+ */
+export const VERIFY_PLAN_SECTION_LIMIT = 6_000;
+
 /** How much detail to render; lower levels are tried when the comment is too long. */
 interface Detail {
   walkthrough: boolean;
   fileRows: boolean;
   fileTable: boolean;
   findingRows: number;
+  verifyPlan: boolean;
 }
 
 const DETAIL_LEVELS: readonly Detail[] = [
-  { walkthrough: true, fileRows: true, fileTable: true, findingRows: Number.POSITIVE_INFINITY },
-  { walkthrough: true, fileRows: false, fileTable: true, findingRows: 100 },
-  { walkthrough: false, fileRows: false, fileTable: true, findingRows: 25 },
-  { walkthrough: false, fileRows: false, fileTable: false, findingRows: 0 },
+  {
+    walkthrough: true,
+    fileRows: true,
+    fileTable: true,
+    findingRows: Number.POSITIVE_INFINITY,
+    verifyPlan: true,
+  },
+  // The plan is advice: it goes first, before any file row, finding or the walkthrough.
+  {
+    walkthrough: true,
+    fileRows: true,
+    fileTable: true,
+    findingRows: Number.POSITIVE_INFINITY,
+    verifyPlan: false,
+  },
+  { walkthrough: true, fileRows: false, fileTable: true, findingRows: 100, verifyPlan: false },
+  { walkthrough: false, fileRows: false, fileTable: true, findingRows: 25, verifyPlan: false },
+  { walkthrough: false, fileRows: false, fileTable: false, findingRows: 0, verifyPlan: false },
 ];
 
 function count(n: number, one: string, many = `${one}s`): string {
@@ -590,6 +617,43 @@ function renderChecks(checks: SummaryChecks, handle: string | undefined): string
   return lines.join("\n");
 }
 
+/**
+ * The verification plan (NIC-1242): each scenario's goal, whether an existing test covers it,
+ * its steps and what to expect. Every piece is model output, so it's escaped as text. The heading
+ * and the note say it's a suggested plan that nothing ran, so it can't read as a result. The
+ * `verify-plan` command and `lgtmoose plan` (NIC-1284) render the head's plan with it too, so all
+ * three show the same text.
+ */
+export function renderVerifyPlan(plan: VerifyPlan): string {
+  const head = [
+    "### How to verify (suggested plan)",
+    "",
+    "_A plan to confirm the change works, suggested from the diff. Nothing here was run, and it doesn't affect the decision._",
+  ].join("\n");
+  const blocks: string[] = [];
+  let length = head.length;
+  for (const [i, scenario] of plan.scenarios.entries()) {
+    const covered =
+      scenario.test === undefined
+        ? "manual"
+        : `covered by an existing test: ${inline(clip(scenario.test, 200))}`;
+    const block = [
+      `${i + 1}. **${inline(clip(scenario.goal, 200))}** (${covered})`,
+      ...scenario.steps.map((step, j) => `   ${j + 1}. ${inline(clip(step, 300))}`),
+      "",
+      `   _Expected:_ ${inline(clip(scenario.expected, 300))}`,
+    ].join("\n");
+    if (length + block.length + 2 > VERIFY_PLAN_SECTION_LIMIT) {
+      const left = plan.scenarios.length - i;
+      blocks.push(`…and ${count(left, "more scenario")}.`);
+      break;
+    }
+    blocks.push(block);
+    length += block.length + 2;
+  }
+  return [head, ...blocks].join("\n\n");
+}
+
 /** How each file was handled, for the changes table. */
 function reviewColumn(plan: SummaryInput["plan"]): Map<string, string> {
   const review = new Map<string, string>();
@@ -691,6 +755,13 @@ function renderAt(
   if (input.checks !== undefined && input.checks.rows.length > 0) {
     sections.push(renderChecks(input.checks, input.commandHandle));
   }
+  if (
+    detail.verifyPlan &&
+    input.verifyPlan !== undefined &&
+    input.verifyPlan.scenarios.length > 0
+  ) {
+    sections.push(renderVerifyPlan(input.verifyPlan));
+  }
   const learnings = renderLearningsApplied(input.learningsApplied ?? []);
   if (learnings !== undefined) sections.push(learnings);
   const usage = renderUsage(input.usage ?? []);
@@ -711,6 +782,9 @@ function cutAt(input: SummaryInput, detail: Detail): string[] {
   else if (!detail.fileRows && input.files.length > GROUP_FILES_OVER) cut.push("the per-file rows");
   if (input.findings.length > detail.findingRows) {
     cut.push(detail.findingRows === 0 ? "the findings list" : "part of the findings list");
+  }
+  if (!detail.verifyPlan && (input.verifyPlan?.scenarios.length ?? 0) > 0) {
+    cut.push("the verification plan");
   }
   return cut;
 }

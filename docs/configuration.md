@@ -15,10 +15,11 @@ One per install, in your checkout. `lgtmoose setup` writes it; `lgtmoose deploy`
 | `allowedOrgs` (required) | list of string matching `^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`, at least 1 |  | GitHub orgs or users whose repositories LGTMoose reviews. Others are ignored. |
 | `providers` (required) | list of object, at least 1 |  | Model providers in fallback order: a rate limit, a used-up plan or a rejected credential moves a run to the next one. |
 | `providers[].id` (required) | string matching `^[a-z][a-z0-9-]{0,31}$` |  | Your name for the provider. Its credential is stored as lgtmoose/provider/&lt;id&gt;, and roles refer to it. |
-| `providers[].harness` (required) | `"claude-code"` or `"codex"` or `"cursor-agent"` or `"agent-sdk"` |  | The agent that runs the review: claude-code, codex, cursor-agent or agent-sdk. |
-| `providers[].auth` (required) | `"oauth-token"` or `"api-key"` or `"bedrock"` or `"vertex"` or `"chatgpt-login"` or `"access-token"` or `"service-account"` |  | How the harness signs in. Each harness accepts only some methods. |
+| `providers[].harness` (required) | `"claude-code"` or `"codex"` or `"grok-build"` or `"agent-sdk"` |  | The agent that runs the review: claude-code, codex, grok-build or agent-sdk. |
+| `providers[].credentials` | `"shared"` or `"personal"` | `"shared"` | shared: one credential for the deployment, reviewing everyone's PRs. personal: each PR author stores their own (lgtmoose auth &lt;harness&gt; --mine), used only for the PRs they open. |
+| `providers[].auth` (required) | any |  | How the harness signs in. Each harness accepts only some methods. A personal provider may list several: what a person may store for it, such as ["oauth-token", "api-key"]. |
 | `providers[].models` | map of `"fast"` or `"standard"` or `"deep"` to string matching `^[\w.:@/[\]-]{1,128}$` |  | Model per tier (fast, standard, deep). Tiers left out use the harness default: haiku, sonnet and opus for Claude Code and the Agent SDK, the CLI's own model for Codex and Cursor. |
-| `providers[].thinkingTokens` | map of `"fast"` or `"standard"` or `"deep"` to integer, 1024 to 128000 |  | Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Cursor ignore it. |
+| `providers[].thinkingTokens` | map of `"fast"` or `"standard"` or `"deep"` to integer, 1024 to 128000 |  | Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it. |
 | `providers[].vertex` | object |  | Google Cloud settings, for auth: "vertex" only. |
 | `providers[].vertex.region` | string matching <code>^(global&#124;us&#124;eu&#124;[a-z&#93;+-[a-z&#93;+\d+)$</code> | `"global"` | CLOUD_ML_REGION: global, a multi-region (us, eu) or a region (us-east5). |
 | `providers[].vertex.projectId` | string matching `^[a-z][a-z0-9-]{4,28}[a-z0-9]$` |  | Google Cloud project. Defaults to the stored service-account key's project_id. |
@@ -85,13 +86,17 @@ One per install, in your checkout. `lgtmoose setup` writes it; `lgtmoose deploy`
 | `tickets.maxPerPullRequest` | integer, 1 to 10 | `3` | The most tickets checked per pull request, in the order they're named. Each costs one fast-tier model run per commit reviewed. |
 | `tickets.teamKeys` | list of string matching `^[A-Za-z][A-Za-z0-9]{0,9}$` | `[]` | Only these teams' ticket keys count, such as ENG for ENG-123. Empty: any key the provider knows. |
 | `tickets.detailsOnPublicRepos` | boolean | `false` | Show tickets' titles, links and requirements in the summary on public repositories too. Off: a public repository's summary shows only each key, its coverage level and how many core requirements look missing. |
-| `personalCredentials` | object | `{"claude":false,"concurrency":2}` | Personal credentials: review each PR on its author's own stored Claude token. Off by default; see docs/credentials.md. |
+| `personalCredentials` | object | `{"claude":false,"concurrency":2}` | Deprecated: use a provider with credentials: "personal" and the access block. claude: true still works for one release, as a personal Claude provider with access notify, shared, shared. |
 | `personalCredentials.claude` | boolean | `false` | Review a PR on its author's own Claude token (lgtmoose auth claude --mine), when they stored one. The provider chain stays the fallback. |
 | `personalCredentials.concurrency` | integer, 1 to 4 | `2` | Sandbox tasks one person's token may run at once, across reviews. The default, 2, matches other plan credentials. Batches past it wait 5 minutes for a slot, then use the provider chain. |
 | `personalCredentials.models` | map of `"fast"` or `"standard"` or `"deep"` to string matching `^[\w.:@/[\]-]{1,128}$` |  | Model per tier (fast, standard, deep) on a person's token. Tiers left out use Claude Code's aliases: haiku, sonnet and opus. |
+| `access` | object |  | Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/access.md. |
+| `access.whenMissing` | `"block"` or `"notify"` | `"block"` | An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers. |
+| `access.whenLimited` | `"next-personal"` or `"wait"` or `"shared"` | `"next-personal"` | An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot (a little over an hour), then leave the batch unreviewed. wait: the same, on one only (roles.reviewer's when they stored it, else their first). shared: move to the shared providers. |
+| `access.bots` | `"skip"` or `"shared"` | `"skip"` | PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers. |
 | `dashboard` | boolean | `true` | Deploy the dashboard (Lgtmoose-Dashboard): a CloudFront site where members of allowedOrgs sign in with GitHub and see open findings and review runs for the repositories they can see. false: no dashboard stack. |
 
-Each harness accepts only some `auth` methods: `claude-code` takes `oauth-token`, `api-key`, `bedrock` and `vertex`; `codex` takes `chatgpt-login`, `access-token` and `api-key`; `cursor-agent` takes `api-key` and `service-account`; `agent-sdk` takes `api-key`, `bedrock` and `vertex`. See [Providers and auth](credentials.md).
+Each harness accepts only some `auth` methods: `claude-code` takes `oauth-token`, `api-key`, `bedrock` and `vertex`; `codex` takes `chatgpt-login`, `access-token` and `api-key`; `grok-build` takes `api-key` and `service-account`; `agent-sdk` takes `api-key`, `bedrock` and `vertex`. See [Providers and auth](credentials.md).
 
 ## `.lgtmoose.yaml`: per repository
 
@@ -130,6 +135,8 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `labels.pending` | string | `"Ready for Review"` | Set when a review holds for a person: it was incomplete, or flagged a prompt-injection attempt. |
 | `labels.changes` | string | `"Requires Changes"` | Set when blocking or should-fix findings are open. |
 | `labels.approved` | string | `"Approved"` | Set when no blocking or should-fix finding is open, also with gate.approve: false. |
+| `verify_plan` | object | `{}` | A suggested verification plan in the summary. |
+| `verify_plan.enabled` | boolean | `false` | true: the summary has a How to verify section, three to eight scenarios with steps and the expected result, each marked as covered by an existing test or manual. Made once per head commit on the fast tier. Advice only: it never changes the decision. |
 | `budgets` | object | `{}` | Spend caps for this repository. They can only lower the deployment's caps, never raise them. |
 | `budgets.per_pull_request` | object | `{}` | Caps per PR per UTC day. |
 | `budgets.per_pull_request.runs_per_day` | integer, 1 to 1000 |  | Most review runs that call a model, per PR per UTC day. |

@@ -30,10 +30,18 @@ describe("parseRepoConfigYaml", () => {
       decline: { blocking_by: [] },
       checks: [],
       labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "Approved" },
+      verify_plan: { enabled: false },
       budgets: { per_pull_request: {} },
     };
     expect(parseRepoConfigYaml(undefined)).toEqual(expected);
     expect(parseRepoConfigYaml("")).toEqual(expected);
+  });
+
+  it("opts in to the verification plan (NIC-1242)", () => {
+    expect(parseRepoConfigYaml("verify_plan:\n  enabled: true\n").verify_plan).toEqual({
+      enabled: true,
+    });
+    expect(() => parseRepoConfigYaml("verify_plan:\n  enabled: yes please\n")).toThrow(ConfigError);
   });
 
   it("reads who may decline blocking findings, lowercased, as GitHub logins (NIC-1203)", () => {

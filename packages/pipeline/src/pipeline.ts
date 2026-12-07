@@ -1,3 +1,5 @@
+import { lstat } from "node:fs/promises";
+import { isAbsolute, join, normalize, sep } from "node:path";
 import { parseRepoConfigYaml, type RepoConfig } from "@lgtmoose/config";
 import {
   bootstrapOutputSchema,
@@ -20,6 +22,7 @@ import {
   missingCore,
   namedChecksOutputSchema,
   ticketCoverageSchema,
+  verifyPlanSchema,
   type BootstrapCandidate,
   type Explanation,
   type Finding,
@@ -33,6 +36,7 @@ import {
   type NamedChecksOutput,
   type SettledCheck,
   type TicketCoverageResult,
+  type VerifyPlan,
   type FingerprintParts,
   type KnownFinding,
   type ReviewDecision,
@@ -62,6 +66,7 @@ import {
   NAMED_CHECKS_TIER,
   TICKET_CHECKER_TIER,
   VERIFIER_TIER,
+  VERIFY_PLANNER_TIER,
   buildReviewerParts,
   buildVerifierPrompt,
   clipBatchNotes,
@@ -294,11 +299,23 @@ export interface FinishOptions {
    */
   checks?: readonly SettledCheck[];
   /**
+   * The verification plan for this head (NIC-1242), on a repository that opted in. Model output,
+   * shown in the summary as a plan: nothing in the decision reads it.
+   */
+  verifyPlan?: VerifyPlan;
+  /**
    * Review batches a spend cap kept from running (NIC-1079), and what the summary says about it:
    * which cap and when it resets. They count as not reviewed, so the review is incomplete and
    * their files are reviewed by the next run, but not as failed.
    */
   spendCap?: { batches: readonly number[]; reason: string };
+  /**
+   * Batches that ran on the PR author's own credentials only (`access.whenLimited` of
+   * `next-personal` or `wait`) and ended with every one limited, busy or unusable, as the
+   * workflow recorded (`runKeys().batchWaitedOnAuthor`): the summary says they wait on the
+   * author, and the review is incomplete. Any other batch with no output keeps its own error.
+   */
+  waitedOnAuthor?: { batches: readonly number[] };
   /** Notes for the summary about how the run started (`SummaryInput.notices`), such as CI. */
   notices?: readonly string[];
   /**
@@ -318,10 +335,19 @@ export interface FinishOptions {
    * findings list says so, and who can unblock it. Left out: it says nothing of the kind.
    */
   blockers?: ReadonlyMap<string, FindingBlocker>;
+  /**
+   * For a run that reviews no code at a head reviewed before (a claims-only recheck, NIC-1206):
+   * whether that head's review was complete. It changes only findings' states, so an incomplete
+   * review stays incomplete: the run neither approves past it nor calls itself complete.
+   */
+  reviewedBefore?: { complete: boolean };
 }
 
 /** What a batch a spend cap kept from running reports as its error. */
 export const SPEND_CAP_ERROR = "not run: a spend cap was reached";
+
+/** What a batch that ran out of its author's own credentials reports as its error (`waitedOnAuthor`). */
+export const AUTHOR_CREDENTIALS_ERROR = "not reviewed: waiting on the author's credentials";
 
 /**
  * The tickets a PR names and how the ticket checker found the PR covers them (NIC-839), for the
@@ -1420,6 +1446,77 @@ export async function runNamedChecks(
   }
 }
 
+/** What the verification planner's run came to: a plan, or why it failed. */
+export interface VerifyPlanOutcome {
+  index: number;
+  plan?: VerifyPlan;
+  error?: string;
+  transcriptKeys: string[];
+  usage?: HarnessUsage;
+}
+
+/**
+ * The plan with each scenario's `test` kept only when its file (`path > name`, or a bare path)
+ * is a regular file in `dir`, the checkout at head: the planner may name a test it never read.
+ * One that isn't there shows as manual. A path outside the checkout never counts.
+ */
+export async function keepExistingTests(plan: VerifyPlan, dir: string): Promise<VerifyPlan> {
+  const exists = async (test: string): Promise<boolean> => {
+    const path = normalize((test.split(" > ")[0] ?? "").trim());
+    if (path === "" || path === "." || isAbsolute(path) || path.split(sep).includes("..")) {
+      return false;
+    }
+    try {
+      return (await lstat(join(dir, path))).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const scenarios = await Promise.all(
+    plan.scenarios.map(async (scenario) => {
+      if (scenario.test === undefined || (await exists(scenario.test))) return scenario;
+      const manual = { ...scenario };
+      delete manual.test;
+      return manual;
+    }),
+  );
+  return { ...plan, scenarios };
+}
+
+/**
+ * Runs the verification planner (NIC-1242) on the pull request (its prompt from
+ * `buildVerifyPlanPrompt`), on the fast tier, in the checkout at head (`cwd`). A test it names
+ * that isn't a file there is dropped (`keepExistingTests`). A failed run is an outcome with
+ * `error`, never a throw.
+ */
+export async function runVerifyPlan(
+  harness: Harness,
+  job: { index: number; prompt: string },
+  options: Omit<RunBatchOptions, "system">,
+): Promise<VerifyPlanOutcome> {
+  try {
+    const result = await harness.run({
+      prompt: job.prompt,
+      cwd: options.cwd,
+      schema: verifyPlanSchema,
+      model: options.model,
+      timeoutMs: options.timeoutMs,
+      runId: options.runId,
+      ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
+      tier: VERIFY_PLANNER_TIER,
+    });
+    return {
+      index: job.index,
+      plan: await keepExistingTests(result.output, options.cwd),
+      transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
+      ...(result.usage === undefined ? {} : { usage: result.usage }),
+    };
+  } catch (error) {
+    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
+    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+  }
+}
+
 /** What the explainer's run on one finding came to: an answer, or why it failed. */
 export interface ExplainOutcome {
   index: number;
@@ -1519,6 +1616,7 @@ export async function finishReview(
   const { pr, plan, config } = prepared;
   const byIndex = new Map(outcomes.map((outcome) => [outcome.index, outcome]));
   const capped = new Set(options.spendCap?.batches ?? []);
+  const waitedOnAuthor = new Set(options.waitedOnAuthor?.batches ?? []);
   const batches: BatchReport[] = [];
   const inline: Finding[] = [];
   const body: Finding[] = [];
@@ -1573,7 +1671,10 @@ export async function finishReview(
     };
     const batch = plan.batches.find((candidate) => candidate.index === job.index);
     if (outcome?.findings === undefined || batch === undefined) {
-      batches.push({ ...report, error: outcome?.error ?? "the batch produced no result" });
+      const error = waitedOnAuthor.has(job.index)
+        ? AUTHOR_CREDENTIALS_ERROR
+        : (outcome?.error ?? "the batch produced no result");
+      batches.push({ ...report, error });
       continue;
     }
     place(outcome.findings.map(cited), batch);
@@ -1733,8 +1834,16 @@ export async function finishReview(
 
   const unreviewed = unreviewedReasons(plan.skipped);
   const cappedBatches = batches.filter((batch) => batch.error === SPEND_CAP_ERROR).length;
-  const failedBatches = batches.filter((batch) => batch.error !== undefined).length - cappedBatches;
-  const complete = failedBatches === 0 && cappedBatches === 0 && unreviewed.length === 0;
+  const waitingBatches = batches.filter((batch) => batch.error === AUTHOR_CREDENTIALS_ERROR).length;
+  const failedBatches =
+    batches.filter((batch) => batch.error !== undefined).length - cappedBatches - waitingBatches;
+  const incompleteBefore = options.reviewedBefore?.complete === false;
+  const complete =
+    failedBatches === 0 &&
+    cappedBatches === 0 &&
+    waitingBatches === 0 &&
+    unreviewed.length === 0 &&
+    !incompleteBefore;
   // Retired from shadow mode and not raised again by this run (NIC-1141); none to mention on a
   // full review that reviewed everything: the one the note asks for. Post records the same test
   // as the run's `complete`.
@@ -1768,6 +1877,20 @@ export async function finishReview(
   const reasons = [
     ...(decision.outcome === "skipped" ? ["the PR's head moved during the run"] : []),
     ...(failedBatches > 0 ? [`${count(failedBatches, "batch", "batches")} failed`] : []),
+    // Said only when nothing else says why it's incomplete.
+    ...(incompleteBefore &&
+    failedBatches === 0 &&
+    cappedBatches === 0 &&
+    waitingBatches === 0 &&
+    unreviewed.length === 0 &&
+    options.spendCap === undefined
+      ? ["the review of this commit was incomplete, and this run only rechecked fix claims"]
+      : []),
+    ...(waitingBatches > 0
+      ? [
+          `${count(waitingBatches, "batch", "batches")} waiting on the author's own credentials: every one they stored was limited or unavailable`,
+        ]
+      : []),
     ...(cappedBatches > 0 || (options.spendCap !== undefined && decision.outcome !== "skipped")
       ? [
           options.spendCap?.reason ??
@@ -1823,6 +1946,7 @@ export async function finishReview(
               })),
             },
           }),
+      ...(options.verifyPlan === undefined ? {} : { verifyPlan: options.verifyPlan }),
       // The team's learnings this run's prompts had (NIC-1081), so people see them at work.
       learningsApplied: [...new Set(prepared.jobs.flatMap((job) => job.learningIds ?? []))],
       ...(options.notices === undefined || options.notices.length === 0

@@ -164,6 +164,33 @@ describe("batch attempts (NIC-1230)", () => {
     expect(await readAttempts(get, RUN, 3)).toEqual([]);
   });
 
+  it("reads the round that ended a batch after a wait for its author's credentials", async () => {
+    // Round 1: A (position 0) hit a limit, B (1) fell back. Round 2, after the wait: A reviews,
+    // and its record replaces round 1's. B's older record is past the attempt that stopped.
+    const records = new Map<string, string>();
+    const put = (attempt: BatchAttempt) =>
+      records.set(runKeys(RUN).batchAttempt(3, attempt.position), JSON.stringify(attempt));
+    const get = async (key: string) => records.get(key);
+    const person = (providerId: string) => ({ kind: "person" as const, userId: 42, providerId });
+    put({
+      position: 1,
+      credential: person("b"),
+      outcome: "fell_back",
+      reason: "no output",
+      at: AT,
+    });
+    put({
+      position: 0,
+      credential: person("a"),
+      outcome: "reviewed",
+      reason: "reviewed",
+      at: "2026-12-01T10:06:00.000Z",
+    });
+    const attempts = await readAttempts(get, RUN, 3, 2);
+    expect(attempts.map((a) => a.position)).toEqual([0]);
+    expect(paidByPerson(attempts)).toBe(true);
+  });
+
   it("says a batch was paid by its author's plan when it ended on their token, reviewed or failed", () => {
     const person = (outcome: BatchAttempt["outcome"]): BatchAttempt => ({
       position: 0,
@@ -183,6 +210,17 @@ describe("batch attempts (NIC-1230)", () => {
     // A timeout on the author's token, with nothing after, was still their plan's run.
     expect(paidByPerson([person("failed")])).toBe(true);
     expect(paidByPerson([person("fell_back"), provider])).toBe(false);
+    // A trailing personal fell_back: a shared attempt may have run unrecorded, so it's the
+    // deployment's. Kept off the shared providers (the access gate, `authorOnly`), nothing
+    // shared ran after it, so it's the person's.
+    expect(paidByPerson([person("fell_back")])).toBe(false);
+    expect(paidByPerson([person("fell_back"), person("fell_back")])).toBe(false);
+    expect(paidByPerson([person("fell_back")], true)).toBe(true);
+    expect(paidByPerson([person("fell_back"), person("fell_back")], true)).toBe(true);
+    expect(paidByPerson([person("fell_back"), provider], true)).toBe(false);
+    expect(paidByPerson([provider], true)).toBe(false);
+    // Author-only with no attempt (past the plan, nothing stored, every slot busy): the person's.
+    expect(paidByPerson([], true)).toBe(true);
     expect(paidByPerson([provider])).toBe(false);
     expect(paidByPerson([])).toBe(false);
   });

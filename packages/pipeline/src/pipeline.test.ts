@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CiSignal } from "./ci.js";
 import type { PullComment, PullReader, PullRequest } from "./pull.js";
 import {
+  AUTHOR_CREDENTIALS_ERROR,
   finishReview,
   prepareReview,
   runReview,
@@ -517,6 +518,70 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(report.complete).toBe(true);
     expect(report.batches).toMatchObject([{ index: 0, done: true }]);
     expect(report.reviewedFiles.map((file) => file.path).toSorted()).toEqual(ALL.toSorted());
+  });
+
+  // NIC-1206: a claims-only recheck keeps the head's review's completeness, said once.
+  it("keeps an incomplete earlier review incomplete, giving its reason only when none other is", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const index = prepared.jobs[0]?.index ?? 0;
+    const said = "the review of this commit was incomplete";
+    const ran = [{ index, findings: [], transcriptKeys: [] }];
+    const before = await finishReview(repo, prepared, ran, headSha, {
+      reviewedBefore: { complete: false },
+    });
+    expect(before.complete).toBe(false);
+    expect(before.decision.event).not.toBe("APPROVE");
+    expect(before.summary).toContain(said);
+    expect(
+      (await finishReview(repo, prepared, ran, headSha, { reviewedBefore: { complete: true } }))
+        .complete,
+    ).toBe(true);
+    // A failed batch says why already.
+    const failed = await finishReview(repo, prepared, [], headSha, {
+      reviewedBefore: { complete: false },
+    });
+    expect(failed.summary).toContain("1 batch failed");
+    expect(failed.summary).not.toContain(said);
+  });
+
+  it("says a batch that ran out of its author's own credentials waits on them, not that it failed", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const index = prepared.jobs[0]?.index ?? 0;
+    expect(prepared.jobs[0]?.prompt).toBeDefined();
+    const failed = await finishReview(repo, prepared, [], headSha);
+    expect(failed.summary).toContain("1 batch failed");
+    // Another batch's error stands: only one recorded as waiting on its author says so.
+    const crashed = await finishReview(
+      repo,
+      prepared,
+      [{ index, error: "the sandbox crashed", transcriptKeys: [] }],
+      headSha,
+      { waitedOnAuthor: { batches: [] } },
+    );
+    expect(crashed.batches).toMatchObject([{ index, error: "the sandbox crashed" }]);
+    expect(crashed.summary).not.toContain("waiting on the author");
+
+    const report = await finishReview(repo, prepared, [], headSha, {
+      waitedOnAuthor: { batches: [index] },
+    });
+    expect(report.complete).toBe(false);
+    expect(report.batches).toMatchObject([{ index, error: AUTHOR_CREDENTIALS_ERROR }]);
+    expect(report.summary).not.toContain("1 batch failed");
+    expect(report.summary).toContain("1 batch waiting on the author");
+    expect(report.summary).toContain("every one they stored was limited or unavailable");
+    // A batch that reviewed on them stands as it is.
+    const reviewed = await finishReview(
+      repo,
+      prepared,
+      [{ index, findings: [], transcriptKeys: [] }],
+      headSha,
+      {
+        waitedOnAuthor: { batches: [index] },
+      },
+    );
+    expect(reviewed.complete).toBe(true);
   });
 
   it("counts linked tickets' missing core requirements as capped should-fix gaps", async () => {

@@ -6,6 +6,7 @@
  */
 export {
   SPEND_CAP_ERROR,
+  AUTHOR_CREDENTIALS_ERROR,
   finishReview,
   prepareReview,
   runBatch,
@@ -16,6 +17,9 @@ export {
   runNamedChecks,
   runTicketCheck,
   runVerifier,
+  runVerifyPlan,
+  keepExistingTests,
+  type VerifyPlanOutcome,
   type BootstrapOutcome,
   type ExplainOutcome,
   reviewedBlobOf,
@@ -64,10 +68,13 @@ export {
   MAX_ATTEMPT_POSITION,
   attemptOutcome,
   batchAttemptSchema,
+  firstSharedPosition,
   paidByPerson,
   parseAttempt,
   readAttempts,
   recordAttempt,
+  recordWaitedOnAuthor,
+  waitedOnAuthor,
   type BatchAttempt,
   batchInputSchema,
   batchOutputSchema,
@@ -84,15 +91,22 @@ export {
 } from "./workflow.js";
 export {
   HANDOFF_PREFIX,
+  PERSON_REFRESH_PREFIX,
   PERSON_LEASE_PREFIX,
+  PERSON_WAITED_PREFIX,
   handoffContext,
   handoffKey,
+  personRefreshKey,
+  handoffPayload,
+  parseHandoffPayload,
+  type HandoffPayload,
   kmsHandoffBody,
   newHandoffKey,
   openHandoff,
   parseKmsHandoff,
   sealHandoff,
   type HandoffContext,
+  type HandoffTarget,
 } from "./handoff.js";
 export { FileTranscriptStore } from "./transcripts.js";
 export {

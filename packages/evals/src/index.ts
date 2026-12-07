@@ -78,6 +78,19 @@ export {
   type RecheckScore,
   type RecheckTotals,
 } from "./recheck.js";
+export {
+  loadVerifyPlanScenarios,
+  renderVerifyPlanMarkdown,
+  runVerifyPlanScenario,
+  runVerifyPlanScenarios,
+  scorePlan,
+  verifyPlanScenarioSchema,
+  verifyPlanTotals,
+  type VerifyPlanRunOptions,
+  type VerifyPlanScenario,
+  type VerifyPlanScore,
+  type VerifyPlanTotals,
+} from "./verify-plan.js";
 export { checkLearningBaseline, type LearningReport } from "./report.js";
 export {
   EVALUATED_ROLES,

@@ -20,10 +20,11 @@ describe("named-check fixtures (NIC-1241)", () => {
         id: "fake",
         run: async (input) => {
           prompt = input.prompt;
+          // Through the schema, as a harness does, so the output is the run's `T`.
           return {
-            output: {
+            output: input.schema.parse({
               results: [{ name: fixture.check, result: fixture.result, reason: "From the diff." }],
-            },
+            }),
             transcriptKey: "t",
           };
         },

@@ -41,31 +41,36 @@ export const DENIED_ROOTS = [
  *   reads; the diff and file contents are in the prompt, and the Read tool covers the rest);
  * - no web fetches and no MCP tools.
  */
-export const CURSOR_DENIED_TOOLS = ["Write(**)", "Shell(*)", "WebFetch(*)", "Mcp(*:*)"] as const;
+export const GROK_BUILD_DENIED_TOOLS = [
+  "Write(**)",
+  "Shell(*)",
+  "WebFetch(*)",
+  "Mcp(*:*)",
+] as const;
 
 /**
  * The run's permissions for a workspace at `workspace` (a real, absolute path). Reads are an
- * allowlist of the workspace alone, given as an absolute glob, which Cursor's permission and
+ * allowlist of the workspace alone, given as an absolute glob, which Grok Build's permission and
  * sandbox docs describe (https://cursor.com/docs/agent/security/run-modes); confirm against the
  * pinned CLI in the smoke test (NIC-853). There is no `Read(**)`: unlike Claude Code's
  * `--restricted`, it isn't confined to the workspace, so a prompt-injected model could read the
  * key from `/proc/self/environ` and encode it into a finding.
  */
-export function cursorPermissions(workspace: string): { allow: string[]; deny: string[] } {
+export function grokBuildPermissions(workspace: string): { allow: string[]; deny: string[] } {
   const denied = DENIED_ROOTS.filter((dir) => !isInside(dir, workspace));
   return {
     allow: [`Read(${workspace}/**)`],
-    deny: [...CURSOR_DENIED_TOOLS, ...denied.map((dir) => `Read(${dir}/**)`), "Read(~/**)"],
+    deny: [...GROK_BUILD_DENIED_TOOLS, ...denied.map((dir) => `Read(${dir}/**)`), "Read(~/**)"],
   };
 }
 
 /** The run's `cli-config.json`, for a workspace at `workspace` (a real, absolute path). */
-export function cursorCliConfig(workspace: string): string {
+export function grokBuildCliConfig(workspace: string): string {
   return `${JSON.stringify(
     {
       version: 1,
       editor: { vimMode: false },
-      permissions: cursorPermissions(workspace),
+      permissions: grokBuildPermissions(workspace),
     },
     null,
     2,

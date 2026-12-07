@@ -5,7 +5,7 @@ import { workflowJobSchema } from "../job.js";
 import type { ControlDeps } from "../ports.js";
 import { fail } from "../fail.js";
 import { post } from "../post.js";
-import { prepare, type PrepareSettings } from "../prepare.js";
+import { prepare, type PersonBatch, type PrepareSettings } from "../prepare.js";
 import { POST_FAILED, PREPARE_FAILED, VERIFY_FAILED } from "../run.js";
 import { planVerification } from "../verify.js";
 
@@ -56,8 +56,19 @@ export type BatchRunner = (batch: {
   runId: string;
   index: number;
   executionArn: string;
-  /** The PR author whose own Claude token the batch tries first (`PrepareOutput.person`). */
-  person?: { userId: number };
+  /**
+   * The PR author whose own credentials the batch tries first, and on which personal providers
+   * (`PrepareOutput.batches[].person`).
+   */
+  person?: {
+    userId: number;
+    providers?: readonly string[];
+    waitWhenLimited?: boolean;
+    stayWhenLimited?: boolean;
+    moveOnWhenLimited?: boolean;
+    onePass?: boolean;
+    exhausted?: boolean;
+  };
 }) => Promise<void>;
 
 export interface LocalWorkflowDeps {
@@ -231,7 +242,7 @@ export async function runExecution(
 
   // The verifier, once the review's findings exist (NIC-1239). A failed batch leaves no verdict,
   // and post keeps that finding. Planning failing for good fails the run, as prepare does.
-  let verification: { batches: { index: number }[] } = { batches: [] };
+  let verification: { batches: { index: number; person?: PersonBatch }[] } = { batches: [] };
   try {
     verification = await retried("verify", () =>
       planVerification(control, prepared.runId, deps.settings),
@@ -243,7 +254,13 @@ export async function runExecution(
   await eachLimited(verification.batches, deps.maxConcurrency, async (batch) => {
     if (!(await running())) return;
     try {
-      await deps.runBatch({ runId: prepared.runId, index: batch.index, executionArn: arn });
+      await deps.runBatch({
+        runId: prepared.runId,
+        index: batch.index,
+        executionArn: arn,
+        // A run that waits on its author verifies on their credentials only.
+        ...(batch.person === undefined ? {} : { person: batch.person }),
+      });
     } catch (error) {
       control.log("verifier batch failed", {
         executionArn: arn,

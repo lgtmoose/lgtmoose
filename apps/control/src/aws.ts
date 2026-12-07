@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
 import { S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import { awsAuthorCredentials } from "./author-credentials.js";
 import { SendTaskFailureCommand, SendTaskSuccessCommand, SFNClient } from "@aws-sdk/client-sfn";
 import {
   SEVERITIES,
@@ -20,6 +22,7 @@ import {
   findings,
   DbCooldownStore,
   batchUsageRows,
+  dispatchedExecutions,
   replaceBatchUsage,
   postgresSpend,
   pullRequestDispatches,
@@ -60,6 +63,7 @@ import pg from "pg";
 import { z } from "zod";
 import { drizzleLearningStore, proposeLearning } from "@lgtmoose/learnings";
 import { drizzleReplyStore } from "./replies-aws.js";
+import { carriedSchema } from "./job.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { githubBootstrap } from "./bootstrap-github.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
@@ -320,6 +324,26 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
       return recorded;
     },
     getRun: record,
+    async headReview(pullRequestId, headSha) {
+      const [row] = await db
+        .select({ id: reviewRuns.id, complete: reviewRuns.complete })
+        .from(reviewRuns)
+        .where(
+          and(
+            eq(reviewRuns.pullRequestId, pullRequestId),
+            eq(reviewRuns.headSha, headSha),
+            eq(reviewRuns.status, "succeeded"),
+            // Runs from before it was kept reviewed code.
+            sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+          ),
+        )
+        .orderBy(desc(reviewRuns.createdAt))
+        .limit(1);
+      return row === undefined ? undefined : { runId: row.id, complete: row.complete === true };
+    },
+    async takingReplies(runId) {
+      await db.update(reviewRuns).set({ repliesTakenAt: now() }).where(eq(reviewRuns.id, runId));
+    },
     async setPlan(runId, plan) {
       await db
         .update(reviewRuns)
@@ -475,11 +499,18 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
         .set({ status: "superseded", finishedAt: now() })
         .where(and(eq(reviewRuns.id, runId), inArray(reviewRuns.status, ["queued", "running"])));
     },
-    async turnAwayRun(runId, reason) {
+    async turnAwayRun(runId, reason, job) {
       // As `supersedeRun` (NIC-1221): a run that already finished keeps its status.
       await db
         .update(reviewRuns)
-        .set({ status: "turned_away", turnedAway: reason, finishedAt: now() })
+        .set({
+          status: "turned_away",
+          turnedAway: reason,
+          finishedAt: now(),
+          ...(job?.kind === undefined ? {} : { turnedAwayKind: job.kind }),
+          ...(job?.requested === undefined ? {} : { turnedAwayRequested: job.requested }),
+          ...(job?.actor === undefined ? {} : { turnedAwayActor: job.actor }),
+        })
         .where(and(eq(reviewRuns.id, runId), inArray(reviewRuns.status, ["queued", "running"])));
     },
     async automaticReviews(repo, number) {
@@ -511,6 +542,18 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           ),
         );
       return row?.reviews ?? 0;
+    },
+    async paused(repo, number) {
+      const [row] = await db
+        .select({ pausedAt: pullRequestDispatches.pausedAt })
+        .from(pullRequestDispatches)
+        .where(
+          and(
+            eq(pullRequestDispatches.repo, repo.toLowerCase()),
+            eq(pullRequestDispatches.number, number),
+          ),
+        );
+      return row?.pausedAt !== undefined && row.pausedAt !== null;
     },
     async resetAutomaticReviews(repo, number) {
       await writeReviewCount(repo, number, {
@@ -559,6 +602,14 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             eq(pullRequestDispatches.number, number),
           ),
         );
+    },
+    async carriesConversation(executionArn) {
+      const [row] = await db
+        .select({ merged: dispatchedExecutions.mergedRequest })
+        .from(dispatchedExecutions)
+        .where(eq(dispatchedExecutions.executionArn, executionArn))
+        .limit(1);
+      return carriedSchema.safeParse(row?.merged).data?.conversation === true;
     },
   };
 }
@@ -1117,6 +1168,13 @@ export async function awsControlDeps(
     budgets?: Budgets;
     /** `commandAliases` (`LGTMOOSE_COMMAND_ALIASES`), for check runs that name the handle. */
     commandAliases?: readonly string[];
+    /**
+     * The SSM parameter holding the dashboard's origin (`LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER`),
+     * when the dashboard is deployed: the credentials notice links its Contributors page.
+     */
+    dashboardOriginParameter?: string;
+    /** Where a batch's shared attempts start (`firstSharedFor`). Left out, 1. */
+    firstShared?: number;
   },
 ): Promise<ControlDeps & { close(): Promise<void> }> {
   const secrets = new SecretsManagerClient({});
@@ -1188,8 +1246,43 @@ export async function awsControlDeps(
         : { repeatThreshold: options.repeatThreshold }),
       ...(options.budgets === undefined ? {} : { budgets: options.budgets }),
       ...(options.commandAliases === undefined ? {} : { commandAliases: options.commandAliases }),
+      ...(options.firstShared === undefined ? {} : { firstShared: options.firstShared }),
     }),
+    // The access gate describes people's secrets, never reads them.
+    authorCredentials: awsAuthorCredentials((command) => secrets.send(command)),
+    ...(options.dashboardOriginParameter === undefined
+      ? {}
+      : { dashboardUrl: dashboardOrigin(options.dashboardOriginParameter) }),
     close: () => pool.end(),
+  };
+}
+
+/** How long the dashboard's origin may take to read: the notice goes without its link after. */
+export const DASHBOARD_ORIGIN_TIMEOUT_MS = 3_000;
+
+/**
+ * The dashboard's origin from its SSM parameter, read once (and again after a failure). A read
+ * that takes longer than `timeoutMs` is given up, so a slow SSM never holds up the prepare step.
+ */
+export function dashboardOrigin(
+  name: string,
+  ssm: Pick<SSMClient, "send"> = new SSMClient({}),
+  timeoutMs = DASHBOARD_ORIGIN_TIMEOUT_MS,
+): () => Promise<string | undefined> {
+  let once: Promise<string | undefined> | undefined;
+  return () => {
+    if (once !== undefined) return once;
+    const read = ssm
+      .send(new GetParameterCommand({ Name: name }), {
+        abortSignal: AbortSignal.timeout(timeoutMs),
+      })
+      .then((reply) => reply.Parameter?.Value?.trim() || undefined);
+    once = read;
+    // Attached once, as it's made: a failed read is forgotten, unless a newer one took its place.
+    read.catch(() => {
+      if (once === read) once = undefined;
+    });
+    return read;
   };
 }
 
@@ -1212,6 +1305,8 @@ export interface ControlParts {
   budgets?: Budgets;
   /** `commandAliases` (NIC-1119): a check run names the first when the App's slug can't be read. */
   commandAliases?: readonly string[];
+  /** Where a batch's shared attempts start (`firstSharedFor`). Left out, 1. */
+  firstShared?: number;
 }
 
 /**
@@ -1248,6 +1343,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     tokens: parts.tokens,
     ...(parts.commandAliases === undefined ? {} : { commandAliases: parts.commandAliases }),
     shadow: parts.shadow,
+    ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
     async github(installationId) {
       const token = installationTokenProvider({
         appId: app.appId,
@@ -1413,6 +1509,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     spend: {
       store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0]),
       budgets: parts.budgets ?? budgetsSchema.parse({}),
+      ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
     },
     checksWaits: drizzleChecksWaits(db),
   };

@@ -21,14 +21,14 @@ export function shellQuote(value: string): string {
 
 /**
  * Sets up a run's private home (`home`, already created): the Bash guard script, the CLI's
- * config and temp dirs, and an inline Google key written with mode 0600. Everything is removed
- * with the home after the run.
+ * config and temp dirs, and an inline Google key written with mode 0600, unless `signal` was
+ * aborted first. Everything is removed with the home after the run.
  */
 export async function prepareClaudeSession(
   home: string,
   source: Source,
   auth: ClaudeAuthEnv,
-  options: { scrubSubprocessEnv?: boolean } = {},
+  options: { scrubSubprocessEnv?: boolean; signal?: AbortSignal } = {},
 ): Promise<ClaudeSession> {
   const guardPath = join(home, "guard.cjs");
   await writeFile(guardPath, guardScript());
@@ -41,6 +41,9 @@ export async function prepareClaudeSession(
     ...hardeningEnv(home, options.scrubSubprocessEnv ?? false),
   };
   if (auth.googleCredentials !== undefined) {
+    // A setup past its limit (`withinSetupLimit`) writes no key: the run may have removed the
+    // home already.
+    options.signal?.throwIfAborted();
     const keyPath = join(home, "google-credentials.json");
     // A new file in the run's fresh home: the umask can only narrow 0600. `wx` refuses to
     // write through anything already there.

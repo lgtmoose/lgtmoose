@@ -307,6 +307,12 @@ export function postgresExecutions(db: Database) {
     async status(arn: string): Promise<string | undefined> {
       return (await read(arn))?.status;
     },
+    /** The `deliveryId` of the job the execution was started with, if there is one. */
+    async deliveryOf(arn: string): Promise<string | undefined> {
+      const input = (await read(arn))?.input;
+      if (typeof input !== "object" || input === null || !("deliveryId" in input)) return undefined;
+      return typeof input.deliveryId === "string" ? input.deliveryId : undefined;
+    },
     /** Stops a running execution; one that has ended, or never started, is left as it is. */
     async stop(arn: string, cause: string): Promise<void> {
       await db

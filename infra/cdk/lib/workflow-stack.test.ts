@@ -5,6 +5,7 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import {
   BOOTSTRAP_REQUEST_PREFIX,
   FEEDBACK_REPORT_KEY,
+  VERIFY_PLAN_KEY_PATTERN,
   SECRET_NAMES,
   STACK_OUTPUTS,
   parseDeployConfig,
@@ -548,7 +549,8 @@ describe("review state machine", () => {
       MaxAttempts: 0,
     });
     expect(attempt?.Retry?.[1]).toMatchObject({ ErrorEquals: ["States.ALL"], BackoffRate: 2 });
-    expect(review?.TimeoutSeconds).toBe(30 * 60);
+    // The model's 20 minutes, the harness's 5 of setup and 10 of overhead.
+    expect(review?.TimeoutSeconds).toBe(35 * 60);
     // The attempt retries as a whole, so the sandbox task itself doesn't.
     expect(review?.Retry).toBeUndefined();
     expect(States.Post?.Retry?.flatMap((r) => r.ErrorEquals)).not.toContain("States.ALL");
@@ -601,8 +603,8 @@ describe("review state machine", () => {
     const env =
       (fn?.[1].Properties.Environment as { Variables?: Record<string, unknown> } | undefined)
         ?.Variables ?? {};
-    // One attempt (30 minutes) plus room to start, inside the one-hour session.
-    expect(env.LGTMOOSE_URL_TTL_SECONDS).toBe("2700");
+    // One attempt (35 minutes) plus room to start, inside the one-hour session.
+    expect(env.LGTMOOSE_URL_TTL_SECONDS).toBe("3000");
     expect(env.LGTMOOSE_PRESIGNER_SESSION_SECONDS).toBe("3600");
     const presignerId = getAttId(env.LGTMOOSE_PRESIGNER_ROLE_ARN);
     expect(resources[presignerId]?.Properties.MaxSessionDuration).toBe(3600);
@@ -801,7 +803,7 @@ describe("conversation", () => {
     expect(env).toMatchObject({ LGTMOOSE_SHADOW: "true" });
   });
 
-  it("may send to the job queue, read the secrets, and read and write only named-check overrides", () => {
+  it("may send to the job queue, read the database and App secrets, read the heads' plans, and read and write only named-check overrides", () => {
     const [, fn] = conversation();
     const granted = statements(getAttId(fn.Properties.Role));
     const sends = granted.filter((s) => actions([s]).includes("sqs:SendMessage"));
@@ -810,10 +812,25 @@ describe("conversation", () => {
     ]);
     const secrets = granted.filter((s) => actions([s]).includes("secretsmanager:GetSecretValue"));
     expect(secrets).toHaveLength(2);
-    // Named-check overrides (NIC-1241), and nothing else in the bucket.
+    expect(actions(granted).some((a) => a.startsWith("states:"))).toBe(false);
     const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
-    expect(s3.length).toBeGreaterThan(0);
-    for (const statement of s3) {
+    // In the artifact bucket, it reads the heads' verification plans (NIC-1284): a listing under
+    // `runs/heads/` only, so a missing plan is NoSuchKey, and GetObject on the plans.
+    const list = s3.find(
+      (statement) =>
+        JSON.stringify(statement.Condition ?? null) ===
+        JSON.stringify({ StringLike: { "s3:prefix": ["runs/heads/*"] } }),
+    );
+    const get = s3.find((statement) =>
+      JSON.stringify(statement.Resource).includes(`/${VERIFY_PLAN_KEY_PATTERN}`),
+    );
+    if (list === undefined || get === undefined) throw new Error("no listing or no read");
+    expect(actions([list])).toEqual(["s3:ListBucket"]);
+    expect(actions([get])).toEqual(["s3:GetObject"]);
+    // It reads and writes named-check overrides (NIC-1241), and nothing else in the bucket.
+    const checks = s3.filter((statement) => statement !== list && statement !== get);
+    expect(checks.length).toBeGreaterThan(0);
+    for (const statement of checks) {
       const objects = (JSON.stringify(statement.Resource).match(/\/[^"\\]*?(?=")/g) ?? []).filter(
         (part) => part.startsWith("/") && part.length > 1,
       );
@@ -822,7 +839,10 @@ describe("conversation", () => {
         expect(JSON.stringify(statement.Condition)).toContain("runs/checks/");
       }
     }
-    expect(actions(granted).some((a) => a.startsWith("states:"))).toBe(false);
+    const objects = JSON.stringify(get.Resource);
+    expect(objects.replaceAll(`/${VERIFY_PLAN_KEY_PATTERN}`, "")).not.toMatch(/\/\*"|\/runs\//);
+    const env = (fn.Properties.Environment as { Variables: Record<string, unknown> }).Variables;
+    expect(env).toHaveProperty("ARTIFACT_BUCKET");
     expect(actions(granted).some((a) => a.startsWith("bedrock:"))).toBe(false);
   });
 });

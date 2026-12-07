@@ -46,9 +46,9 @@ export function releaseContext(ref: string, root: string = tmpdir()): string {
 
 /**
  * A task image, for arm64: built from this checkout with `build`, or a release's image with
- * `images: { source: "release" }`. Build args (the sandbox's Cursor CLI) only apply to local
- * builds; a release's sandbox image is built without the Cursor CLI, and the config refuses
- * cursor-agent with it.
+ * `images: { source: "release" }`. Build args (the sandbox's Grok Build CLI) only apply to local
+ * builds; a release's sandbox image is built without the Grok Build CLI, and the config refuses
+ * grok-build with it.
  */
 export function taskImage(
   images: DeployConfig["images"],

@@ -62,6 +62,12 @@ export {
   type NamedChecksPromptInput,
 } from "./named-checks.js";
 export {
+  VERIFY_PLANNER_TIER,
+  buildVerifyPlanPrompt,
+  type PlannedTicket,
+  type VerifyPlanInput,
+} from "./verify-plan.js";
+export {
   REPLY_JUDGE_TIER,
   buildReplyJudgePrompt,
   type JudgedFinding,

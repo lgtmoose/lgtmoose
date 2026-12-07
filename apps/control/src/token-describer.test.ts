@@ -2,6 +2,9 @@ import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LATE, permits, tokenDescriber, untilDeadline } from "./token-describer.js";
 
+/** The provider every lookup here is for. */
+const CRED = { providerId: "p", harness: "claude-code" as const, auth: "oauth-token" as const };
+
 /** The Contributors page's token lookups (NIC-1231): permits, shared calls, cache, deadlines. */
 
 const STORED = new Date("2026-11-01T00:00:00Z");
@@ -54,7 +57,7 @@ describe("token lookups under load", () => {
     const page = (users: number[]) => {
       const deadline = Date.now() + 1000;
       return Promise.all(
-        users.map((id) => untilDeadline(describer.describe(id, deadline), deadline)),
+        users.map((id) => untilDeadline(describer.describe(id, "p", deadline), deadline)),
       );
     };
     // Three pages, a little apart: the same 8 people on each, and 8 more on the last.
@@ -79,7 +82,7 @@ describe("token lookups under load", () => {
     const deadline = begin + 150;
     const results = Promise.all(
       // The describer's own answers: LATE only for lookups that never started.
-      range(1, 20).map((id) => describer.describe(id, deadline)),
+      range(1, 20).map((id) => describer.describe(id, "p", deadline)),
     );
     await vi.advanceTimersByTimeAsync(2000);
     const answers = await results;
@@ -101,7 +104,7 @@ describe("token lookups under load", () => {
       const deadline = Date.now() + 50;
       const answers = Promise.all(
         range(1, 12).map((id) =>
-          untilDeadline(describer.describe(id, deadline), deadline).catch(() => "failed"),
+          untilDeadline(describer.describe(id, "p", deadline), deadline).catch(() => "failed"),
         ),
       );
       await vi.advanceTimersByTimeAsync(500);
@@ -121,9 +124,9 @@ describe("token lookups under load", () => {
     const describer = tokenDescriber(store, { permits: 1 });
     const deadline = Date.now() + 10_000;
     const answers = Promise.all([
-      describer.describe(1, deadline),
-      describer.describe(1, deadline),
-      describer.describe(1, deadline),
+      describer.describe(1, "p", deadline),
+      describer.describe(1, "p", deadline),
+      describer.describe(1, "p", deadline),
     ]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(await answers).toEqual(
@@ -153,14 +156,14 @@ describe("token lookups under load", () => {
     };
     const describer = tokenDescriber(store, { permits: 1, now });
     const deadline = Date.now() + 10_000;
-    const first = describer.describe(1, deadline).catch((error: unknown) => error);
+    const first = describer.describe(1, "p", deadline).catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(10);
     broken = true;
     release(undefined);
     expect(await first).toBeInstanceOf(Error);
     broken = false;
     // The permit came back: the next person's lookup runs.
-    const second = describer.describe(2, deadline);
+    const second = describer.describe(2, "p", deadline);
     await vi.advanceTimersByTimeAsync(10);
     expect(await second).toBeUndefined();
     expect(starts).toBe(2);
@@ -182,8 +185,8 @@ describe("token lookups under load", () => {
     // One permit, so person 2 waits for person 1's.
     const describer = tokenDescriber(store, { permits: 1, callTimeoutMs: 5000 });
     const deadline = Date.now() + 60_000;
-    const first = describer.describe(1, deadline).catch((error: unknown) => error);
-    const second = describer.describe(2, deadline);
+    const first = describer.describe(1, "p", deadline).catch((error: unknown) => error);
+    const second = describer.describe(2, "p", deadline);
     await vi.advanceTimersByTimeAsync(4999);
     expect(starts).toEqual([1]);
     await vi.advanceTimersByTimeAsync(1);
@@ -266,7 +269,7 @@ describe("token lookups across a store or remove", () => {
 
   for (const change of ["store", "remove"] as const) {
     const run = (describer: ReturnType<typeof tokenDescriber>) =>
-      change === "store" ? describer.store(1, "user1", TOKEN) : describer.remove(1);
+      change === "store" ? describer.store(1, "user1", CRED, TOKEN) : describer.remove(1, "p");
 
     it(`doesn't keep a lookup that starts during a ${change} and answers after it`, async () => {
       const s = steppedStore();
@@ -274,7 +277,7 @@ describe("token lookups across a store or remove", () => {
       const describer = tokenDescriber(s.store);
       const changing = run(describer);
       // Starts while the change is running: reads the old state.
-      const old = describer.describe(1, later);
+      const old = describer.describe(1, "p", later);
       await s.release(change);
       await changing;
       await s.release("describe");
@@ -283,7 +286,7 @@ describe("token lookups across a store or remove", () => {
       const said = change === "store" ? { storedAt: undefined, login: undefined } : undefined;
       expect(await old).toEqual(said);
       // Not kept: the next lookup asks again, and sees the new state.
-      const next = describer.describe(1, later);
+      const next = describer.describe(1, "p", later);
       await s.release("describe");
       const after = change === "store" ? { storedAt: s.storedAt(), login: "user1" } : undefined;
       expect(await next).toEqual(after);
@@ -294,13 +297,13 @@ describe("token lookups across a store or remove", () => {
       const s = steppedStore();
       s.setToken(change === "remove");
       const describer = tokenDescriber(s.store);
-      const first = describer.describe(1, later);
+      const first = describer.describe(1, "p", later);
       // Running before the change starts.
       await settle();
       expect(s.calls()).toBe(1);
       const changing = run(describer);
       // Asked while the change runs: a lookup of its own, not the one from before.
-      const second = describer.describe(1, later);
+      const second = describer.describe(1, "p", later);
       await settle();
       expect(s.calls()).toBe(2);
       await s.release("describe");
@@ -310,7 +313,7 @@ describe("token lookups across a store or remove", () => {
       await first;
       await second;
       // And neither is kept: both started before the change finished.
-      const third = describer.describe(1, later);
+      const third = describer.describe(1, "p", later);
       await s.release("describe");
       await third;
       expect(s.calls()).toBe(3);
@@ -343,20 +346,23 @@ describe("token lookups across a store or remove", () => {
       },
     };
     const describer = tokenDescriber(store);
-    await describer.store(1, "user1", TOKEN);
+    await describer.store(1, "user1", CRED, TOKEN);
     // The answer right after the store lags, and isn't kept...
     // (It says what the store did, stored with no date yet, rather than the lagging "none".)
-    expect(await describer.describe(1, later)).toEqual({ storedAt: undefined, login: undefined });
+    expect(await describer.describe(1, "p", later)).toEqual({
+      storedAt: undefined,
+      login: undefined,
+    });
     // ...so the next page load asks again, and shows the token.
-    expect(await describer.describe(1, later)).toEqual({ storedAt, login: "user1" });
+    expect(await describer.describe(1, "p", later)).toEqual({ storedAt, login: "user1" });
     expect(calls).toBe(2);
     // An answer that agrees is kept as usual.
-    await describer.describe(1, later);
+    await describer.describe(1, "p", later);
     expect(calls).toBe(2);
-    await describer.remove(1);
+    await describer.remove(1, "p");
     // Lagging after the remove: it still shows the token, but the answer is the remove's: none.
-    expect(await describer.describe(1, later)).toBeUndefined();
-    expect(await describer.describe(1, later)).toBeUndefined();
+    expect(await describer.describe(1, "p", later)).toBeUndefined();
+    expect(await describer.describe(1, "p", later)).toBeUndefined();
     expect(calls).toBe(4);
   });
 
@@ -378,15 +384,21 @@ describe("token lookups across a store or remove", () => {
       },
     };
     const describer = tokenDescriber(store);
-    await describer.store(1, "user1", TOKEN);
-    expect(await describer.describe(1, later)).toEqual({ storedAt: undefined, login: "user1" });
-    expect(await describer.describe(1, later)).toEqual({ storedAt: undefined, login: "user1" });
+    await describer.store(1, "user1", CRED, TOKEN);
+    expect(await describer.describe(1, "p", later)).toEqual({
+      storedAt: undefined,
+      login: "user1",
+    });
+    expect(await describer.describe(1, "p", later)).toEqual({
+      storedAt: undefined,
+      login: "user1",
+    });
     expect(calls).toBe(2);
     // Caught up: the new date (within the clock skew of the store's start), and kept.
     lagging = false;
     storedAt = new Date(Date.now() - 3000);
-    expect(await describer.describe(1, later)).toEqual({ storedAt, login: "user1" });
-    await describer.describe(1, later);
+    expect(await describer.describe(1, "p", later)).toEqual({ storedAt, login: "user1" });
+    await describer.describe(1, "p", later);
     expect(calls).toBe(3);
   });
 
@@ -407,10 +419,10 @@ describe("token lookups across a store or remove", () => {
       },
     };
     const describer = tokenDescriber(store);
-    await describer.store(1, "user1", TOKEN);
+    await describer.store(1, "user1", CRED, TOKEN);
     // Only what the page reads, the first date, and kept.
-    expect(await describer.describe(1, later)).toEqual({ storedAt: first, login: "user1" });
-    await describer.describe(1, later);
+    expect(await describer.describe(1, "p", later)).toEqual({ storedAt: first, login: "user1" });
+    await describer.describe(1, "p", later);
     expect(calls).toBe(1);
   });
 
@@ -432,20 +444,20 @@ describe("token lookups across a store or remove", () => {
       },
     };
     const describer = tokenDescriber(store, { ttlMs: 1000, now: () => clock });
-    const first = await describer.describe(1, later);
+    const first = await describer.describe(1, "p", later);
     expect(first).toEqual({ storedAt: STORED, login: "user1" });
     expect(JSON.stringify(first)).not.toContain(TOKEN);
     clock = 999;
-    await describer.describe(1, later);
+    await describer.describe(1, "p", later);
     expect(calls).toBe(1);
     clock = 1000;
-    await describer.describe(1, later);
+    await describer.describe(1, "p", later);
     expect(calls).toBe(2);
     fail = true;
     clock = 5000;
-    await expect(describer.describe(2, later)).rejects.toThrow("ThrottlingException");
+    await expect(describer.describe(2, "p", later)).rejects.toThrow("ThrottlingException");
     fail = false;
-    await describer.describe(2, later);
+    await describer.describe(2, "p", later);
     expect(calls).toBe(4);
   });
 });

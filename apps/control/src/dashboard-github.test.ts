@@ -301,6 +301,22 @@ describe("repoAccess", () => {
   });
 });
 
+describe("a pull request's head (NIC-1244)", () => {
+  it("reads the PR's head commit with the person's token, and refuses one that isn't a SHA", async () => {
+    const HEAD = "a".repeat(40);
+    const { fetch, calls } = fakeFetch({
+      "/repos/acme/app/pulls/7": { body: { head: { sha: HEAD } } },
+      "/repos/acme/app/pulls/9": { body: { head: { sha: "main`" } } },
+    });
+    const github = githubDashboard({ fetch });
+    expect(await github.pullHead?.("ghp_person", "acme/app", 7)).toBe(HEAD);
+    expect(new Headers(calls[0]?.init.headers).get("authorization")).toBe("Bearer ghp_person");
+    await expect(github.pullHead?.("ghp_person", "acme/app", 9)).rejects.toThrow();
+    // A PR it can't read: an error, so no head is given.
+    await expect(github.pullHead?.("ghp_person", "acme/app", 8)).rejects.toThrow();
+  });
+});
+
 describe("decline.blocking_by reads (NIC-1203)", () => {
   it("resolves the branch as a branch and reads the config at that commit, with the person's token", async () => {
     const TIP = "1".repeat(40);

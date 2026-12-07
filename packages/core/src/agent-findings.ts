@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { TURNED_AWAY_REASONS, type AgentFinding, type RunDecision } from "./agent-markdown.js";
+import { TURNED_AWAY_REASONS } from "./agent-markdown.js";
 import { BLOCKER_REASONS } from "./finding-blocker.js";
 
 /**
@@ -93,20 +93,18 @@ export const agentFindingSchema = z.object({
 });
 
 // The schema and the plain `AgentFinding` (which the browser bundle uses) must describe the same
-// object: the same keys, and each assignable to the other. A field one adds, drops or retypes
-// that the other misses fails the type check here.
-type Parsed = z.infer<typeof agentFindingSchema>;
-type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
-const sameKeys: Same<keyof Parsed, keyof AgentFinding> = true;
-const parsedIsFinding = (value: Parsed): AgentFinding => value;
-const findingIsParsed = (value: AgentFinding): Parsed => value;
-void [sameKeys, parsedIsFinding, findingIsParsed];
+// object: the same keys, and each assignable to the other. agent-findings.test.ts checks that
+// at the type check, so a field one adds, drops or retypes that the other misses fails it.
 
 /** What a review run decided (NIC-1145). */
 export const runOutcomes = ["approve", "request_changes", "comment"] as const;
 
-/** A commit SHA: hex only, so it can't carry anything else into the output. */
-const commitSha = z.string().regex(/^[0-9a-f]{7,40}$/);
+/**
+ * A commit SHA: hex only, so it can't carry anything else into the output. Also the PR head the
+ * findings reply gives (NIC-1244), so the two compare alike.
+ */
+export const commitShaSchema = z.string().regex(/^[0-9a-f]{7,40}$/);
+const commitSha = commitShaSchema;
 const count = z.number().int().nonnegative();
 
 /** A pull request's latest decision, as the findings API gives it (NIC-1145). */
@@ -127,12 +125,8 @@ export const runDecisionSchema = z.object({
   finishedAt: z.string().optional(),
 });
 
-// As for findings: the schema and the plain `RunDecision` the browser bundle uses must match.
-type ParsedDecision = z.infer<typeof runDecisionSchema>;
-const sameDecisionKeys: Same<keyof ParsedDecision, keyof RunDecision> = true;
-const parsedIsDecision = (value: ParsedDecision): RunDecision => value;
-const decisionIsParsed = (value: RunDecision): ParsedDecision => value;
-void [sameDecisionKeys, parsedIsDecision, decisionIsParsed];
+// As for findings: the schema and the plain `RunDecision` the browser bundle uses must match
+// (agent-findings.test.ts).
 
 /** One review run of a pull request, as `GET /api/runs` lists it (NIC-1145). */
 export const agentRunSchema = z.object({
