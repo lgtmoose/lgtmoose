@@ -19,8 +19,8 @@ import type { ArtifactStore } from "./ports.js";
  *
  * - **Prepare** (`prepareNamedChecks`), in the control task: reads `checks` from the repo config
  *   already taken from the base branch, reuses a complete result cached for this head while the
- *   questions and the merge base are unchanged (never for a full review), and otherwise adds one
- *   sandbox batch.
+ *   questions, the merge base and the base ref are unchanged (never for a full review), and
+ *   otherwise adds one sandbox batch.
  * - **The sandbox** runs it on the fast tier and writes pass, fail or inconclusive per check.
  * - **Post** (`namedCheckReview`) reads the result, keeps a complete one for later runs at this
  *   head, applies overrides, and hands the settled rows to `finishReview`. Once the decision is
@@ -267,9 +267,10 @@ export const CHECK_FROM_LAST_DECISION = "As this commit's last decision settled 
  *
  * A claims-only run (`claimsOnly`, NIC-1206) only decides again: a check its batch didn't answer
  * (the batch failed, answered part, or a spend cap left it out) takes the result the head's last
- * posted decision gave it, when that decision asked the same question in the same mode. Only a
- * check with no such result is inconclusive, so a failed batch can't turn an approved head into
- * one that asks for changes.
+ * posted decision gave it, when that decision asked the same question against the same base, in
+ * whatever mode (the model never sees it: the result stands, counted in the mode asked now).
+ * Only a check with no such result is inconclusive, so a failed batch can't turn an approved
+ * head into one that asks for changes.
  */
 export async function namedCheckReview(
   store: ArtifactStore,
@@ -315,10 +316,7 @@ export async function namedCheckReview(
     for (const check of manifest.defined) {
       if (answered.has(check.name)) continue;
       const row = decided.find(
-        (candidate) =>
-          candidate.name === check.name &&
-          candidate.instruction === check.instruction &&
-          candidate.mode === check.mode,
+        (candidate) => candidate.name === check.name && candidate.instruction === check.instruction,
       );
       if (row !== undefined) {
         fromDecision.push({

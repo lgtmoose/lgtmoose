@@ -253,6 +253,34 @@ describe("check overrides (NIC-1241)", () => {
     ).toBe(true);
   });
 
+  it("on a claims-only run, settles from the head's last decision though the check's mode changed since", async () => {
+    const checks = memoryNamedCheckStore();
+    const asWarning = { ...rollback, mode: "warning" as const };
+    // The head was decided with the check as a warning, and it passed.
+    const before = prepared([asWarning]);
+    await checks.recordDecision(REPO, 7, [
+      { headSha: HEAD, base: baseOf(before), ...asWarning, result: "pass", overridden: false },
+    ]);
+    // The base makes it an error; the claims-only run's batch fails.
+    const settled = await namedCheckReview(
+      memoryStore(),
+      checks,
+      RUN,
+      prepared([rollback]),
+      { defined: [rollback], index: 1 },
+      { claimsOnly: true },
+    );
+    expect(settled).toEqual([
+      expect.objectContaining({
+        name: "migration-rollback",
+        mode: "error",
+        result: "pass",
+        reason: CHECK_FROM_LAST_DECISION,
+        effect: "none",
+      }),
+    ]);
+  });
+
   it("on a claims-only run, settles a check its batch didn't answer from the head's last decision", async () => {
     const checks = memoryNamedCheckStore();
     const review = prepared([rollback, openapi]);
