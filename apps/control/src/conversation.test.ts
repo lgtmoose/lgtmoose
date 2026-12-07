@@ -9,6 +9,7 @@ import {
   type ConversationDeps,
   type StoredFinding,
 } from "./conversation.js";
+import { memoryNamedCheckStore } from "./named-checks.js";
 
 const HEAD = "c".repeat(40);
 /** Where the fake resolves the default branch, `main`, as a branch (NIC-1203). */
@@ -72,6 +73,8 @@ function fakeDeps(
     baseRef?: string;
     /** The App's slug; `lgtmoose` when left out. */
     slug?: string;
+    /** Named checks at the PR's base (NIC-1241). Left out, the fake can't read them. */
+    checks?: { name: string; instruction: string; mode: "off" | "warning" | "error" }[];
     /** `verify_plan.enabled` at the base (NIC-1284); left out, the fake can't read it. */
     verifyPlan?: boolean | "invalid";
     /**
@@ -138,6 +141,14 @@ function fakeDeps(
                   ]);
                 }
                 return lists?.[ref] ?? [];
+              },
+            }),
+        ...(options.checks === undefined
+          ? {}
+          : {
+              namedChecksAt: async (_repo: string, sha: string) => {
+                asked.push(`checks@${sha}`);
+                return options.checks ?? [];
               },
             }),
         ...(options.verifyPlan === undefined
@@ -1733,5 +1744,399 @@ describe("command handles (NIC-1119)", () => {
     });
     expect(plain.queued).toEqual([]);
     expect(plain.replies).toEqual([]);
+  });
+});
+
+describe("override (NIC-1241)", () => {
+  const checks = [
+    {
+      name: "migration-rollback",
+      instruction: "A migration has a rollback.",
+      mode: "error" as const,
+    },
+  ];
+  const decided = (result: "pass" | "fail", overridden = false, headSha = HEAD) => ({
+    headSha,
+    base: "{}",
+    name: "migration-rollback",
+    instruction: "A migration has a rollback.",
+    mode: "error" as const,
+    result,
+    overridden,
+  });
+
+  it("records an override from someone with write access, in the database, with the check's mode", async () => {
+    const store = memoryNamedCheckStore();
+    const f = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+      permissions: { maintainer: "write" },
+      checks,
+    });
+    f.deps.namedChecks = store;
+    expect(await handleConversation(f.deps, job())).toMatchObject({ ok: true, replied: true });
+    expect(f.replies[0]?.body).toContain("Recorded");
+    expect(f.asked).toContain(`checks@${"b".repeat(40)}`);
+    expect(await store.overrides("acme/shop", 12)).toEqual([
+      {
+        name: "migration-rollback",
+        instruction: "A migration has a rollback.",
+        mode: "error",
+        login: "maintainer",
+      },
+    ]);
+    // The head isn't reviewed yet: nothing is queued. The reply says what applies it, and what to
+    // do if a review already posting missed it.
+    expect(f.queued).toEqual([]);
+    expect(f.replies[0]?.body).toContain(`next decision on ${HEAD.slice(0, 7)}`);
+    expect(f.replies[0]?.body).toContain("`@lgtmoose review` decides again");
+  });
+
+  it("keeps no override for a check the base no longer has", async () => {
+    const store = memoryNamedCheckStore();
+    await store.saveOverride(
+      "acme/shop",
+      12,
+      { name: "gone", instruction: "Old.", mode: "error", login: "lead" },
+      [{ name: "gone" }],
+    );
+    const f = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+      permissions: { maintainer: "write" },
+      checks,
+    });
+    f.deps.namedChecks = store;
+    await handleConversation(f.deps, job());
+    expect((await store.overrides("acme/shop", 12)).map((row) => row.name)).toEqual([
+      "migration-rollback",
+    ]);
+  });
+
+  it("keeps the override of a check the base turned off when another is overridden, and drops one it removed", async () => {
+    const openapi = {
+      name: "openapi",
+      instruction: "The OpenAPI file is updated.",
+      mode: "error" as const,
+    };
+    const store = memoryNamedCheckStore();
+    await store.saveOverride("acme/shop", 12, { ...openapi, login: "lead" }, [...checks, openapi]);
+    const overrideRollback = async (
+      base: { name: string; instruction: string; mode: "off" | "warning" | "error" }[],
+    ) => {
+      const f = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+        permissions: { maintainer: "write" },
+        checks: base,
+      });
+      f.deps.namedChecks = store;
+      expect(await handleConversation(f.deps, job())).toMatchObject({ ok: true });
+      return (await store.overrides("acme/shop", 12)).map((row) => row.name).toSorted();
+    };
+    // The base turns openapi off; then someone overrides another check.
+    expect(await overrideRollback([...checks, { ...openapi, mode: "off" }])).toEqual([
+      "migration-rollback",
+      "openapi",
+    ]);
+    // Once the base no longer defines it at all, its override goes.
+    expect(await overrideRollback(checks)).toEqual(["migration-rollback"]);
+  });
+
+  it("refuses a check that passed at the head, and records nothing", async () => {
+    const store = memoryNamedCheckStore();
+    await store.recordDecision("acme/shop", 12, [decided("pass")]);
+    const f = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+      permissions: { maintainer: "write" },
+      checks,
+      reviewed: true,
+    });
+    f.deps.namedChecks = store;
+    expect(await handleConversation(f.deps, job())).toMatchObject({ ok: false });
+    expect(f.replies[0]?.body).toContain(`passed at ${HEAD.slice(0, 7)}`);
+    expect(await store.overrides("acme/shop", 12)).toEqual([]);
+    expect(f.queued).toEqual([]);
+    // One that passed at an earlier commit can still be overridden here.
+    await store.recordDecision("acme/shop", 12, [decided("pass", false, "e".repeat(40))]);
+    const again = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+      permissions: { maintainer: "write" },
+      checks,
+    });
+    again.deps.namedChecks = store;
+    expect(await handleConversation(again.deps, job())).toMatchObject({ ok: true });
+  });
+
+  it("on a reviewed head, asks for a claims-only run that decides again with the override", async () => {
+    const store = memoryNamedCheckStore();
+    await store.recordDecision("acme/shop", 12, [decided("fail")]);
+    const f = fakeDeps(from("maintainer", "@lgtmoose override `migration-rollback`"), {
+      permissions: { maintainer: "write" },
+      checks,
+      reviewed: true,
+    });
+    f.deps.namedChecks = store;
+    expect(await handleConversation(f.deps, job())).toMatchObject({ ok: true, replied: true });
+    expect(f.queued).toEqual([
+      expect.objectContaining({
+        kind: "pr_updated",
+        requested: "review",
+        claimsOnly: true,
+        repo: "acme/shop",
+        prNumber: 12,
+        actor: "maintainer",
+      }),
+    ]);
+    expect(f.replies[0]?.body).toContain("is being made again");
+    // The run it queued may be dropped beside a review already under way: the reply says what then.
+    expect(f.replies[0]?.body).toContain(
+      "If a review already under way posts without it, `@lgtmoose review` decides again with it.",
+    );
+  });
+
+  it("refuses an override on a closed pull request, and records nothing", async () => {
+    const store = memoryNamedCheckStore();
+    const f = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+      permissions: { maintainer: "write" },
+      checks,
+      open: false,
+    });
+    f.deps.namedChecks = store;
+    expect(await handleConversation(f.deps, job())).toMatchObject({ ok: false });
+    expect(f.replies[0]?.body).toContain("closed");
+    expect(await store.overrides("acme/shop", 12)).toEqual([]);
+    expect(f.queued).toEqual([]);
+  });
+
+  it("lets `review` decide again when the head has no recorded decision and an override applies", async () => {
+    const store = memoryNamedCheckStore();
+    await store.saveOverride(
+      "acme/shop",
+      12,
+      { ...checks[0], login: "lead" } as Parameters<typeof store.saveOverride>[2],
+      checks,
+    );
+    const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+      permissions: { maintainer: "write" },
+      reviewed: true,
+      pendingFixClaims: false,
+      checks,
+    });
+    f.deps.namedChecks = store;
+    await handleConversation(f.deps, job());
+    expect(f.queued).toEqual([expect.objectContaining({ requested: "review", claimsOnly: true })]);
+  });
+
+  it("decides again when the head's decision wasn't recorded and an earlier head's passed", async () => {
+    const store = memoryNamedCheckStore();
+    // The check passed at an earlier commit; this head's decision posted but wasn't recorded.
+    await store.recordDecision("acme/shop", 12, [decided("pass", false, "e".repeat(40))]);
+    const override = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+      permissions: { maintainer: "write" },
+      checks,
+      reviewed: true,
+    });
+    override.deps.namedChecks = store;
+    expect(await handleConversation(override.deps, job())).toMatchObject({ ok: true });
+    expect(override.queued).toEqual([
+      expect.objectContaining({ requested: "review", claimsOnly: true }),
+    ]);
+    expect(override.replies[0]?.body).toContain("is being made again");
+    // `review` agrees: it decides again too, rather than saying the head is reviewed.
+    const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+      permissions: { maintainer: "write" },
+      reviewed: true,
+      pendingFixClaims: false,
+      checks,
+    });
+    f.deps.namedChecks = store;
+    await handleConversation(f.deps, job());
+    expect(f.queued).toEqual([expect.objectContaining({ requested: "review", claimsOnly: true })]);
+  });
+
+  it("doesn't queue a re-decision for an override the head's decision already counts", async () => {
+    const store = memoryNamedCheckStore();
+    await store.saveOverride(
+      "acme/shop",
+      12,
+      { ...checks[0], login: "lead" } as Parameters<typeof store.saveOverride>[2],
+      checks,
+    );
+    await store.recordDecision("acme/shop", 12, [decided("fail", true)]);
+    const f = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+      permissions: { maintainer: "write" },
+      checks,
+      reviewed: true,
+    });
+    f.deps.namedChecks = store;
+    expect(await handleConversation(f.deps, job())).toMatchObject({ ok: true, replied: true });
+    expect(f.queued).toEqual([]);
+    expect(f.replies[0]?.body).toContain(
+      `The decision for ${HEAD.slice(0, 7)} already reflects it.`,
+    );
+  });
+
+  it("decides again when the base changed or added a check since the head's decision", async () => {
+    const asked = { name: "migration-rollback", instruction: "A migration has a rollback." };
+    const variants: { name: string; instruction: string; mode: "error" | "warning" | "off" }[][] = [
+      [{ ...asked, mode: "error", instruction: "A migration has a tested rollback." }],
+      [{ ...asked, mode: "warning" }],
+      [
+        ...checks,
+        { name: "openapi", instruction: "The OpenAPI file is updated.", mode: "error" as const },
+      ],
+    ];
+    for (const now of variants) {
+      const store = memoryNamedCheckStore();
+      // The head's decision failed the check, as it was asked then, and counted an override.
+      await store.saveOverride(
+        "acme/shop",
+        12,
+        { ...checks[0], login: "lead" } as Parameters<typeof store.saveOverride>[2],
+        checks,
+      );
+      await store.recordDecision("acme/shop", 12, [decided("fail", true)]);
+      const override = fakeDeps(from("maintainer", "@lgtmoose override migration-rollback"), {
+        permissions: { maintainer: "write" },
+        checks: now,
+        reviewed: true,
+      });
+      override.deps.namedChecks = store;
+      expect(await handleConversation(override.deps, job())).toMatchObject({ ok: true });
+      expect(override.queued).toEqual([
+        expect.objectContaining({ requested: "review", claimsOnly: true }),
+      ]);
+      expect(override.replies[0]?.body).toContain("is being made again");
+      const review = fakeDeps(from("maintainer", "@lgtmoose review"), {
+        permissions: { maintainer: "write" },
+        reviewed: true,
+        pendingFixClaims: false,
+        checks: now,
+      });
+      review.deps.namedChecks = store;
+      await handleConversation(review.deps, job());
+      expect(review.queued).toEqual([
+        expect.objectContaining({ requested: "review", claimsOnly: true }),
+      ]);
+    }
+  });
+
+  it("decides again when the base adds a check after the head was decided with none", async () => {
+    const store = memoryNamedCheckStore();
+    // The head was reviewed while the base asked no checks: an empty decision, no rows.
+    await store.recordDecision("acme/shop", 12, []);
+    const reviewed = () => {
+      const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+        permissions: { maintainer: "write" },
+        reviewed: true,
+        pendingFixClaims: false,
+        checks,
+      });
+      f.deps.namedChecks = store;
+      return f;
+    };
+    // Then the base adds an error-mode check.
+    const f = reviewed();
+    await handleConversation(f.deps, job());
+    expect(f.queued).toEqual([expect.objectContaining({ requested: "review", claimsOnly: true })]);
+    // Once that run records its decision, which asked the check, `review` has nothing to redo.
+    await store.recordDecision("acme/shop", 12, [decided("fail")]);
+    const again = reviewed();
+    await handleConversation(again.deps, job());
+    expect(again.queued).toEqual([]);
+    expect(again.replies[0]?.body).toContain("is already reviewed");
+  });
+
+  it("says `review` has nothing to decide again when the store can't be read", async () => {
+    const store = memoryNamedCheckStore();
+    await store.saveOverride(
+      "acme/shop",
+      12,
+      { ...checks[0], login: "lead" } as Parameters<typeof store.saveOverride>[2],
+      checks,
+    );
+    store.decided = async () => {
+      throw new Error("connection reset");
+    };
+    const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+      permissions: { maintainer: "write" },
+      reviewed: true,
+      pendingFixClaims: false,
+      checks,
+    });
+    f.deps.namedChecks = store;
+    await handleConversation(f.deps, job());
+    expect(f.queued).toEqual([]);
+    expect(f.replies[0]?.body).toContain("is already reviewed");
+  });
+
+  it("says the head is reviewed once the base turns every check off, though an override is unapplied", async () => {
+    const store = memoryNamedCheckStore();
+    await store.recordDecision("acme/shop", 12, [decided("fail")]);
+    await store.saveOverride(
+      "acme/shop",
+      12,
+      { ...checks[0], login: "lead" } as Parameters<typeof store.saveOverride>[2],
+      checks,
+    );
+    const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+      permissions: { maintainer: "write" },
+      reviewed: true,
+      pendingFixClaims: false,
+      checks: [
+        { name: "migration-rollback", instruction: "A migration has a rollback.", mode: "off" },
+      ],
+    });
+    f.deps.namedChecks = store;
+    await handleConversation(f.deps, job());
+    expect(f.queued).toEqual([]);
+    expect(f.replies[0]?.body).toContain("is already reviewed");
+  });
+
+  it("lets `review` on a reviewed head decide again when an override saved since changes it", async () => {
+    const store = memoryNamedCheckStore();
+    // The head's decision counted the check; an override was saved while it was posting.
+    await store.recordDecision("acme/shop", 12, [decided("fail")]);
+    await store.saveOverride(
+      "acme/shop",
+      12,
+      { ...checks[0], login: "lead" } as Parameters<typeof store.saveOverride>[2],
+      checks,
+    );
+    const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+      permissions: { maintainer: "write" },
+      reviewed: true,
+      pendingFixClaims: false,
+      checks,
+    });
+    f.deps.namedChecks = store;
+    await handleConversation(f.deps, job());
+    expect(f.queued).toEqual([expect.objectContaining({ requested: "review", claimsOnly: true })]);
+    // Once a decision counted it, `review` says the head is reviewed, as before.
+    await store.recordDecision("acme/shop", 12, [decided("fail", true)]);
+    const again = fakeDeps(from("maintainer", "@lgtmoose review"), {
+      permissions: { maintainer: "write" },
+      reviewed: true,
+      pendingFixClaims: false,
+      checks,
+    });
+    again.deps.namedChecks = store;
+    await handleConversation(again.deps, job());
+    expect(again.queued).toEqual([]);
+    expect(again.replies[0]?.body).toContain("is already reviewed");
+  });
+
+  it("refuses the pull request's author unless decline.blocking_by allows them, and refuses a thread", async () => {
+    const author = fakeDeps(from("author", "@lgtmoose override migration-rollback"), {
+      permissions: { author: "write" },
+      pullAuthor: "author",
+      checks,
+    });
+    author.deps.namedChecks = memoryNamedCheckStore();
+    expect(await handleConversation(author.deps, job())).toMatchObject({ ok: false });
+    expect(author.replies[0]?.body).toContain("decline.blocking_by");
+
+    const thread = fakeDeps(
+      from("maintainer", "@lgtmoose override migration-rollback", { threadRootId: 1 }),
+      { permissions: { maintainer: "write" }, checks },
+    );
+    thread.deps.namedChecks = memoryNamedCheckStore();
+    expect(
+      await handleConversation(thread.deps, job({ kind: "review_comment", commentId: 9 })),
+    ).toMatchObject({ ok: false });
+    expect(thread.replies[0]?.body).toContain("not in a thread");
   });
 });

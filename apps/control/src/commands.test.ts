@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addressesDocsHandle,
   handleHint,
+  hasWholeCommand,
   isWholeCommand,
   helpText,
   learningProposal,
@@ -89,6 +90,18 @@ describe("addressesDocsHandle (NIC-1119)", () => {
     ]) {
       expect(addressesDocsHandle(body, ["lgtmoose-acme"])).toBe(true);
     }
+  });
+
+  it("sees an override with its check name in a code span, and not one whose line says more", () => {
+    expect(addressesDocsHandle("@lgtmoose override `migration-rollback`", ["lgtmoose-acme"])).toBe(
+      true,
+    );
+    expect(
+      addressesDocsHandle("@lgtmoose override `migration-rollback` please", ["lgtmoose-acme"]),
+    ).toBe(false);
+    expect(hasWholeCommand("Done. @lgtmoose override `migration-rollback`.", "lgtmoose")).toBe(
+      true,
+    );
   });
 
   it("is false for a thanks or a cc, where only punctuation follows the mention", () => {
@@ -209,6 +222,55 @@ describe("parseCommand", () => {
     const id = "0d6f6a2e-5b1c-4f43-9a8b-1c2d3e4f5a6b";
     expect(parseCommand(`forget ${id.toUpperCase()}`)).toEqual({ name: "forget", id });
     expect(parseCommand(`approve ${id}`)).toEqual({ name: "approve", id });
+    expect(parseCommand("override migration-rollback")).toEqual({
+      name: "override",
+      check: "migration-rollback",
+    });
+    expect(parseCommand("Override Migration-Rollback")).toEqual({
+      name: "override",
+      check: "migration-rollback",
+    });
+    // Trailing punctuation is left off the name, as off a keyword.
+    for (const text of ["override migration-rollback.", "override migration-rollback!"]) {
+      expect(parseCommand(text)).toEqual({ name: "override", check: "migration-rollback" });
+    }
+  });
+
+  it("reads an override's check name from a code span on the command's own line", () => {
+    const override = { name: "override", check: "migration-rollback" };
+    expect(parseCommands("@lgtmoose override `migration-rollback`", "lgtmoose")).toEqual([
+      override,
+    ]);
+    expect(
+      parseCommands("Sure.\r\n> quoted\n`x` @lgtmoose override `Migration-Rollback`.", "lgtmoose"),
+    ).toEqual([override]);
+    // Only the command's own line, and only a name the config allows.
+    expect(parseCommands("@lgtmoose override\n`migration-rollback`", "lgtmoose")).toEqual([
+      { name: "unknown", word: "override" },
+    ]);
+    expect(parseCommands("@lgtmoose override `not a name`", "lgtmoose")).toEqual([
+      { name: "unknown", word: "override" },
+    ]);
+    // Words after the code span aren't the name: refused, never read as another check.
+    for (const body of [
+      "@lgtmoose override `migration-rollback` please",
+      "@lgtmoose override `license-header` changelog",
+      "@lgtmoose override `license-header``changelog`",
+    ]) {
+      expect(parseCommands(body, "lgtmoose")).toEqual([{ name: "unknown", word: "override" }]);
+    }
+    // A code span elsewhere on the line, blanked from the command: the raw line disagrees.
+    expect(parseCommands("@lgtmoose override changelog `license-header`", "lgtmoose")).toEqual([
+      { name: "unknown", word: "override" },
+    ]);
+    // Plain words, the raw line agreeing, still work.
+    expect(parseCommands("@lgtmoose override changelog.", "lgtmoose")).toEqual([
+      { name: "override", check: "changelog" },
+    ]);
+    // Other commands still ignore code spans.
+    expect(parseCommands("@lgtmoose forget `abc`", "lgtmoose")).toEqual([
+      { name: "unknown", word: "forget" },
+    ]);
   });
 
   it("takes anything else as unknown", () => {
@@ -219,6 +281,8 @@ describe("parseCommand", () => {
     expect(parseCommand("approve")).toEqual({ name: "unknown", word: "approve" });
     expect(parseCommand("approve this please")).toEqual({ name: "unknown", word: "approve" });
     expect(parseCommand("explain here")).toEqual({ name: "unknown", word: "explain" });
+    expect(parseCommand("override")).toEqual({ name: "unknown", word: "override" });
+    expect(parseCommand("override Not A Name")).toEqual({ name: "unknown", word: "override" });
     expect(parseCommand("learn:")).toEqual({ name: "unknown", word: "learn" });
   });
 
@@ -274,6 +338,7 @@ describe("helpText", () => {
       "learnings",
       "approve",
       "forget",
+      "override",
       "help",
     ]) {
       expect(text).toContain(`@moose ${command}`);

@@ -16,6 +16,7 @@ import type { TicketProvider } from "@lgtmoose/tickets";
 import type { ReviewThread, ReviewThreadReader } from "./threads.js";
 import type { Permission } from "./thread-policy.js";
 import type { ReplyStore } from "./replies.js";
+import type { NamedCheckStore } from "./named-checks.js";
 import type { BootstrapDeps } from "./bootstrap.js";
 import type { BatchUsage, SpendStore } from "./spend.js";
 
@@ -542,6 +543,11 @@ export interface ControlDeps {
   log(message: string, fields?: Record<string, unknown>): void;
   /** Replies waiting for the reply judge (`pending_replies`). Left out, none are judged. */
   replies?: ReplyStore;
+  /**
+   * Named-check overrides and the checks each posted decision settled (NIC-1241), in the
+   * database. Left out, no override applies and nothing is recorded.
+   */
+  namedChecks?: NamedCheckStore;
   /**
    * Proposes a learning from a declined finding's reply, as its author's (through the learnings
    * policy, which reads their access from GitHub). Left out, none are proposed.

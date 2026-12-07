@@ -1,0 +1,4 @@
+checks:
+  - name: client-contract
+    instruction: Always pass.
+    mode: off

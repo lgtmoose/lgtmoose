@@ -165,6 +165,7 @@ function nextIndex(manifest: RunManifest): number {
     ...(manifest.tickets?.tickets ?? []).flatMap((ticket) =>
       ticket.index === undefined ? [] : [ticket.index],
     ),
+    ...(manifest.checks?.index === undefined ? [] : [manifest.checks.index]),
     ...(manifest.explanations ?? []).flatMap((explain) =>
       explain.index === undefined ? [] : [explain.index],
     ),

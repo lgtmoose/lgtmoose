@@ -42,6 +42,7 @@ export {
   type GateResult,
 } from "./report.js";
 export { runFixture, runFixtures, type RunOptions } from "./run.js";
+export { loadCheckFixtures, runCheckFixture, type CheckFixture } from "./checks.js";
 export {
   REPEAT_TOLERANCE,
   checkLearning,

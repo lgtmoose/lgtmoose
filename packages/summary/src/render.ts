@@ -66,6 +66,25 @@ export interface TicketCoverage {
   notice?: string;
 }
 
+/**
+ * Named checks (NIC-1241). `reason` is model output, or a fixed sentence when the batch didn't
+ * answer. Names come from the repository's config, which only allows a short lowercase id.
+ */
+export interface SummaryChecks {
+  rows: readonly {
+    name: string;
+    result: "pass" | "fail" | "inconclusive";
+    /**
+     * What the check counts as, with any override applied: `none` for a pass or an overridden
+     * check, else `blocking` for an error check and `should_fix` for a warning. An overridden row
+     * shows as "Overridden".
+     */
+    effect: "blocking" | "should_fix" | "none";
+    overridden: boolean;
+    reason: string;
+  }[];
+}
+
 export interface SummaryInput {
   /** The commit the review is for. */
   headSha: string;
@@ -80,6 +99,8 @@ export interface SummaryInput {
   walkthrough?: string;
   /** Only when a ticket provider is configured. */
   tickets?: TicketCoverage;
+  /** Named checks from the base branch (NIC-1241). Left out when the repository configures none. */
+  checks?: SummaryChecks;
   /**
    * The verification plan (NIC-1242), on a repository that opted in. Model output: rendered as
    * escaped text, under a heading that says it's a plan, not a result.
@@ -574,6 +595,32 @@ function renderTickets(tickets: TicketCoverage): string {
   return lines.join("\n");
 }
 
+const CHECK_RESULT = { pass: "Pass", fail: "Fail", inconclusive: "Inconclusive" } as const;
+const CHECK_EFFECT = { blocking: "Blocking", should_fix: "Should fix", none: "—" } as const;
+
+/** A check name as the config allows it, so it can sit in a code span without being escaped. */
+const CHECK_NAME = /^[a-z][a-z0-9-]{0,39}$/;
+
+/** The named-check table. Reasons are model output, so they're escaped. */
+function renderChecks(checks: SummaryChecks, handle: string | undefined): string {
+  const lines = ["### Checks", "", "| Check | Result | Counts as |", "| --- | --- | --- |"];
+  for (const row of checks.rows) {
+    const name = CHECK_NAME.test(row.name) ? `\`${row.name}\`` : "a check";
+    const reason = row.reason === "" ? "" : `<br>${inline(clip(row.reason, 300))}`;
+    const counts = row.overridden ? "Overridden" : CHECK_EFFECT[row.effect];
+    lines.push(`| ${name} | ${CHECK_RESULT[row.result]}${reason} | ${counts} |`);
+  }
+  const command =
+    handle !== undefined && SLUG.test(handle)
+      ? `\`@${handle} override\` and the check's name`
+      : "`override` and the check's name";
+  lines.push(
+    "",
+    `_An error check that fails or is inconclusive blocks the merge. A warning check that fails or is inconclusive is a should-fix. Inconclusive never counts as a pass. Someone with write access can clear one with ${command}. The pull request's author can only when \`decline.blocking_by\` lets them decline a blocking finding._`,
+  );
+  return lines.join("\n");
+}
+
 /**
  * The verification plan (NIC-1242): each scenario's goal, whether an existing test covers it,
  * its steps and what to expect. Every piece is model output, so it's escaped as text. The heading
@@ -709,6 +756,9 @@ function renderAt(
   const findings = renderFindings(input.findings, detail.findingRows, input.blockers);
   if (findings !== undefined) sections.push(findings);
   if (input.tickets !== undefined) sections.push(renderTickets(input.tickets));
+  if (input.checks !== undefined && input.checks.rows.length > 0) {
+    sections.push(renderChecks(input.checks, input.commandHandle));
+  }
   if (
     detail.verifyPlan &&
     input.verifyPlan !== undefined &&

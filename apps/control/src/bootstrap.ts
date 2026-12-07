@@ -32,7 +32,7 @@ import {
 } from "@lgtmoose/config";
 import { z } from "zod";
 import type { BootstrapStore } from "./bootstrap-store.js";
-import { DOCS_HANDLE, isWholeCommand, mentions, parseCommand } from "./commands.js";
+import { DOCS_HANDLE, hasWholeCommand, parseCommand } from "./commands.js";
 import type { ControlDeps } from "./ports.js";
 import { reserveSpend, runCost, spendAlerts } from "./spend.js";
 import type { PrepareOutput, PrepareSettings } from "./prepare.js";
@@ -916,7 +916,7 @@ export async function selectComments(
         // clipped first, so the work on its quotes and blockquotes stays bounded.
         const body = comment.body.slice(0, MAX_BODY_CHARS);
         // A command to LGTMoose anywhere in it ("Thanks! @lgtmoose learn: …") isn't a remark.
-        if (mentions(body, handles).some(isWholeCommand)) return undefined;
+        if (hasWholeCommand(body, handles)) return undefined;
         const raw = readComment(body);
         const whole = withoutCommand(raw, handles, bots, people)?.trim();
         if (whole === undefined) return undefined;

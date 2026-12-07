@@ -220,6 +220,43 @@
       },
       "additionalProperties": false
     },
+    "checks": {
+      "default": [],
+      "description": "Pass/fail questions about the whole pull request. Each has a name, an instruction and a mode: off, warning or error. Read from the base branch. At most 20. An error that fails or is inconclusive blocks the merge; a warning that fails or is inconclusive is a should-fix. Inconclusive is never a pass.",
+      "maxItems": 20,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,39}$",
+            "description": "The check's name: lowercase, cited by @lgtmoose override."
+          },
+          "instruction": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "The question the check asks about the whole pull request, such as whether a migration has a rollback."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "warning",
+              "error"
+            ],
+            "description": "off: don't run it. warning: a failure is a should-fix. error: a failure blocks the merge. Inconclusive is never a pass."
+          }
+        },
+        "required": [
+          "name",
+          "instruction",
+          "mode"
+        ],
+        "additionalProperties": false
+      }
+    },
     "labels": {
       "description": "The three status labels LGTMoose keeps on a PR: pending, changes and approved.",
       "default": {},

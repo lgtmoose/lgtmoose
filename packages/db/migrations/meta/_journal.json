@@ -292,8 +292,15 @@
     {
       "idx": 41,
       "version": "7",
-      "when": 1796568588270,
-      "tag": "0042_learning-syncs",
+      "when": 1796668354502,
+      "tag": "0042_named-check-overrides",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796683356430,
+      "tag": "0043_learning-syncs",
       "breakpoints": true
     }
   ]

@@ -71,6 +71,21 @@ describe("batchOutputSchema", () => {
     ).toBe(false);
   });
 
+  it("takes a named-check batch's results, and only valid ones (NIC-1241)", () => {
+    const base = { version: 1, index: 5, transcriptKeys: [] };
+    const checks = {
+      results: [{ name: "migration-rollback", result: "inconclusive", reason: "No migration." }],
+    };
+    expect(batchOutputSchema.safeParse({ ...base, checks }).success).toBe(true);
+    expect(batchOutputSchema.safeParse({ ...base, checks, findings: [] }).success).toBe(false);
+    expect(
+      batchOutputSchema.safeParse({
+        ...base,
+        checks: { results: [{ ...checks.results[0], result: "approved" }] },
+      }).success,
+    ).toBe(false);
+  });
+
   it("takes a ticket checker's coverage instead, and only a valid one", () => {
     const base = { version: 1, index: 4, transcriptKeys: [] };
     const coverage = { requirements: [{ text: "Round to cents", core: true, status: "met" }] };

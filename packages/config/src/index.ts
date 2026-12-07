@@ -94,14 +94,18 @@ export {
   type Tier,
 } from "./deploy.js";
 export {
+  CHECK_MODES,
+  CHECK_NAME,
   DEFAULT_CONVENTIONS,
   DEFAULT_TRIGGER_LABEL,
+  NAMED_CHECK_LIMITS,
   REVIEW_TRIGGERS,
   parseRepoConfig,
   parseDeclineList,
   parseRepoConfigYaml,
   repoConfigSchema,
   statusLabels,
+  type CheckMode,
   type RepoConfig,
   type RepoConfigInput,
   type ReviewTrigger,

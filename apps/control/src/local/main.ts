@@ -28,6 +28,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
 import { controlDepsFor } from "../aws.js";
+import { drizzleNamedCheckStore } from "../named-checks-aws.js";
 import { bootstrapRefusalFor } from "../bootstrap-start.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleConversationStore, githubConversation } from "../conversation-aws.js";
@@ -318,6 +319,8 @@ async function main(): Promise<void> {
     storedPlan: (key: string) => store.getText(key),
     queue: sender,
     shadow: config.shadow,
+    // Named-check overrides (NIC-1241).
+    namedChecks: drizzleNamedCheckStore(db),
     log,
   };
 

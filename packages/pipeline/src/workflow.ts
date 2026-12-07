@@ -4,6 +4,7 @@ import {
   explanationSchema,
   findingSchema,
   judgementSchema,
+  namedChecksOutputSchema,
   ticketCoverageSchema,
   verifierOutputSchema,
   verifyPlanSchema,
@@ -132,6 +133,12 @@ export function headKeys(repo: string, prNumber: number, headSha: string) {
       return `${root}tickets/${key}.json`;
     },
     /**
+     * The named-check batch's results at this head (NIC-1241), with the fingerprint of the
+     * checks and the base they were made against. Reused until those change, never by a full
+     * review. Kept only when it answers every check.
+     */
+    namedChecks: `${root}named-checks.json`,
+    /**
      * The verification planner's plan for this head (NIC-1242): later runs at this head, those
      * that only answer replies included, show it again instead of making a new one.
      */
@@ -206,12 +213,23 @@ export const batchInputSchema = z
      * `explanation`, or the bootstrapper on a batch of a repository's past review comments
      * (`buildBootstrapPrompt`, NIC-1080), whose output is `candidates`, the recheck on our open
      * findings the new commits may have fixed (`buildRecheckPrompt`, NIC-1120), or the verifier
-     * on this run's new findings (`buildVerifierPrompt`, NIC-1239). Both of those return
-     * `verdicts`. Or the verification planner on the pull request (`buildVerifyPlanPrompt`,
-     * NIC-1242), whose output is a `plan`.
+     * on this run's new findings (`buildVerifierPrompt`, NIC-1239). The recheck and the verifier
+     * return `verdicts`. The named checks (`buildNamedChecksPrompt`, NIC-1241) return `checks`.
+     * Or the verification planner on the pull request (`buildVerifyPlanPrompt`, NIC-1242), whose
+     * output is a `plan`.
      */
     role: z
-      .enum(["reviewer", "judge", "ticket", "explain", "bootstrap", "recheck", "verifier", "plan"])
+      .enum([
+        "reviewer",
+        "judge",
+        "ticket",
+        "explain",
+        "bootstrap",
+        "recheck",
+        "verifier",
+        "checks",
+        "plan",
+      ])
       .optional(),
     /**
      * The model tier: the judge runs on `fast`. The sandbox then runs its provider's fast model
@@ -473,6 +491,11 @@ export const batchOutputSchema = z
     judgement: judgementSchema.optional(),
     /** The ticket checker's checklist, for a ticket batch (`BatchInput.role`). Model output. */
     coverage: ticketCoverageSchema.optional(),
+    /**
+     * The named-check batch's results (`BatchInput.role` `checks`, NIC-1241). Model output:
+     * pass, fail or inconclusive per check. Plain code decides what that counts as.
+     */
+    checks: namedChecksOutputSchema.optional(),
     /** The explainer's answer, for an explain batch (`BatchInput.role`). Model output. */
     explanation: explanationSchema.optional(),
     /**
@@ -501,6 +524,7 @@ export const batchOutputSchema = z
         output.findings,
         output.judgement,
         output.coverage,
+        output.checks,
         output.explanation,
         output.candidates,
         output.verdicts,
@@ -509,7 +533,7 @@ export const batchOutputSchema = z
       ].filter((part) => part !== undefined).length === 1,
     {
       message:
-        "a batch output has exactly one of findings, a judgement, a coverage, an explanation, candidates, verdicts, a plan or an error",
+        "a batch output has exactly one of findings, a judgement, a coverage, checks, an explanation, candidates, verdicts, a plan or an error",
     },
   )
   .refine((output) => output.notes === undefined || output.findings !== undefined, {

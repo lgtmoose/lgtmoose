@@ -1,4 +1,4 @@
-import { ConfigError } from "@lgtmoose/config";
+import { ConfigError, type CheckMode } from "@lgtmoose/config";
 import type { FindingBlocker, ReviewJob, Severity } from "@lgtmoose/core";
 import {
   approveLearning,
@@ -21,6 +21,7 @@ import {
   parseCommands,
   type Command,
 } from "./commands.js";
+import { decisionChangedBy, type NamedCheckStore } from "./named-checks.js";
 import { describeFinding } from "./explain.js";
 import { VERIFY_PLAN_OFF, parseStoredPlan, verifyPlanReply } from "./verify-plan.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
@@ -121,6 +122,15 @@ export interface ConversationGitHub {
    * is invalid. Optional: without it, nobody.
    */
   declineBlockingBy?(repo: string, sha: string): Promise<readonly string[]>;
+  /**
+   * Named checks in `.lgtmoose.yaml` at commit `sha` (the PR's base, NIC-1241). Throws a
+   * `ConfigError` when the config there is invalid. Optional: without it, an override can't be
+   * confirmed.
+   */
+  namedChecksAt?(
+    repo: string,
+    sha: string,
+  ): Promise<readonly { name: string; instruction: string; mode: CheckMode }[]>;
   /**
    * Whether the repo config at `baseSha` turns on the verification plan (`verify_plan.enabled`,
    * NIC-1284). Throws a `ConfigError` when the config there is invalid. Optional: without it,
@@ -289,6 +299,11 @@ export interface ConversationDeps {
   shadow: boolean;
   log(message: string, fields?: Record<string, unknown>): void;
   now?: () => Date;
+  /**
+   * Named-check overrides and the checks the PR's last decision settled (NIC-1241), in the
+   * database. Left out, `override` says it can't be recorded.
+   */
+  namedChecks?: NamedCheckStore;
 }
 
 export type ConversationResult =
@@ -497,6 +512,13 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
         pull.headSha,
         context.deps.shadow === true,
       )) === true;
+    // Or a decision the named checks have moved past (NIC-1241): overrides saved since that
+    // change which checks count (one saved while that review was posting, say), or a check the
+    // base branch added or changed since. The claims-only run decides again: for a changed
+    // instruction, prepare finds no kept result and asks it again; for a new mode alone, it
+    // reuses the result and counts it in that mode. A check the base turned off or removed
+    // doesn't count, as prepare reads them.
+    if (!claimsOnly) claimsOnly = await overridesUndecided(context, pull);
     if (!claimsOnly) {
       return {
         ok: true,
@@ -517,6 +539,39 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
     },
   );
   return { ok: true };
+}
+
+/**
+ * Whether the PR's overrides change which of the base branch's current named checks the head's
+ * last posted decision counted (`decisionChangedBy`). False when overrides or decisions can't be
+ * read here, or the base's checks can't be read.
+ */
+async function overridesUndecided(
+  context: Context,
+  pull: { headSha: string; baseSha?: string },
+): Promise<boolean> {
+  const checks = context.deps.namedChecks;
+  const { github } = context;
+  if (checks === undefined || github.namedChecksAt === undefined || pull.baseSha === undefined) {
+    return false;
+  }
+  const { repo, prNumber } = context.job;
+  try {
+    const current = (await github.namedChecksAt(repo, pull.baseSha)).filter(
+      (check) => check.mode !== "off",
+    );
+    return decisionChangedBy(
+      await checks.decided(repo, prNumber),
+      await checks.overrides(repo, prNumber),
+      pull.headSha,
+      current,
+    );
+  } catch (error) {
+    context.deps.log("named checks not read", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
 }
 
 /** Queues the review a command asked for. One comment asks once: the delivery ID dedupes. */
@@ -1030,7 +1085,174 @@ async function run(context: Context, command: Command): Promise<Outcome> {
       return approveCommand(context, command.id);
     case "learnings":
       return learningsCommand(context);
+    case "override":
+      return overrideCommand(context, command.check);
   }
+}
+
+/**
+ * `override <check>` (NIC-1241): a failed or inconclusive named check no longer counts, while
+ * its question and mode on the base branch stay the same. On a head that's already reviewed, it
+ * asks for a claims-only run (NIC-1206), which decides again with the override, so the summary,
+ * label and check run change there; otherwise the next review applies it. Same permission as
+ * declining a blocking finding: write access, and the pull request's author only when
+ * `decline.blocking_by` allows it. Not in a thread, and not on a closed PR.
+ */
+async function overrideCommand(context: Context, checkName: string): Promise<Outcome> {
+  if (context.kind === "review_comment") {
+    return {
+      ok: false,
+      reply: "`override` works in a pull request comment or a review, not in a thread.",
+    };
+  }
+  const store = context.deps.namedChecks;
+  if (store === undefined || context.github.namedChecksAt === undefined) {
+    return { ok: false, reply: "An override can't be recorded here." };
+  }
+  const permission = await context.permission(context.comment.author);
+  if (RANK[permission] < RANK.write) {
+    return { ok: false, reply: "Overriding a check needs write access." };
+  }
+  const pull = await context.pull();
+  // A closed PR isn't reviewed, so an override there would never count: refused, as `review` is.
+  if (!pull.open) {
+    return { ok: false, reply: "This pull request is closed, so it isn't reviewed." };
+  }
+  if (sameLogin(context.comment.author, pull.author)) {
+    if (context.github.declineBlockingBy === undefined) {
+      return {
+        ok: false,
+        reply:
+          "The pull request's author can override a check only when `decline.blocking_by` lets them decline a blocking finding.",
+      };
+    }
+    const check = await authorMayDeclineBlocking(
+      conversationDeclineSource(context.github),
+      context.job.repo,
+      context.job.prNumber,
+      pull.author,
+      (message, fields) => context.deps.log(message, fields),
+    );
+    if (!check.allowed) {
+      const detail = declineRefusal(check);
+      return {
+        ok: false,
+        reply: [
+          "The pull request's author can override a check only when `decline.blocking_by` lets them decline a blocking finding.",
+          ...(detail === undefined ? [] : [detail]),
+        ].join(" "),
+      };
+    }
+  }
+  if (pull.baseSha === undefined) {
+    return {
+      ok: false,
+      reply: "The pull request's base can't be read, so the check can't be confirmed.",
+    };
+  }
+  let checks: readonly { name: string; instruction: string; mode: CheckMode }[];
+  try {
+    checks = await context.github.namedChecksAt(context.job.repo, pull.baseSha);
+  } catch (error) {
+    context.deps.log("named checks not read", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { ok: false, reply: "The repository's checks couldn't be read." };
+  }
+  const found = checks.find(
+    (check) => check.name.toLowerCase() === checkName && check.mode !== "off",
+  );
+  if (found === undefined) {
+    return {
+      ok: false,
+      reply: `\`${checkName}\` isn't a check on this pull request's base branch.`,
+    };
+  }
+  const { repo, prNumber } = context.job;
+  // A check the last decision at this head found passing, on the same question and mode, has
+  // nothing to override: refused, so the reply never says it changed something.
+  const decided = await store.decided(repo, prNumber);
+  const passed = decided.some(
+    (check) =>
+      check.headSha === pull.headSha &&
+      check.name === found.name &&
+      check.instruction === found.instruction &&
+      check.mode === found.mode &&
+      check.result === "pass",
+  );
+  if (passed) {
+    return {
+      ok: false,
+      reply: `\`${found.name}\` passed at ${short(pull.headSha)}, so there's nothing to override.`,
+    };
+  }
+  try {
+    await store.saveOverride(
+      repo,
+      prNumber,
+      {
+        name: found.name,
+        instruction: found.instruction,
+        mode: found.mode === "error" ? "error" : "warning",
+        login: context.comment.author,
+      },
+      // Every check the base defines, those turned off included: an override of one turned off
+      // applies again when it's turned back on unchanged.
+      checks,
+    );
+  } catch (error) {
+    context.deps.log("check override not saved", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { ok: false, reply: "The override couldn't be recorded. Try again." };
+  }
+  if (await context.deps.store.reviewedHead(repo, prNumber, pull.headSha)) {
+    // The head's last decision already counts it (the same override again), and asked the
+    // base's checks as they are now: nothing to decide again, and a claims-only run would be
+    // turned away without posting. A check added or changed since counts as a change
+    // (`decisionChangedBy`). Overrides that can't be read back queue the run anyway; its prepare
+    // decides.
+    const current = checks.filter((check) => check.mode !== "off");
+    const changed = await store.overrides(repo, prNumber).then(
+      (overrides) => decisionChangedBy(decided, overrides, pull.headSha, current),
+      (error: unknown) => {
+        context.deps.log("check overrides not read", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return true;
+      },
+    );
+    if (!changed) {
+      return {
+        ok: true,
+        reply: `Recorded. \`${found.name}\` no longer counts while its question and mode stay the same. The decision for ${short(pull.headSha)} already reflects it.`,
+      };
+    }
+    // Decided again at this head: a claims-only run, with no claim to recheck, posts a new
+    // decision when the override changes which checks count.
+    await queueRequestedReview(
+      context.deps,
+      context.job,
+      pull.headSha,
+      context.comment.author,
+      context.sourceKey,
+      {
+        full: false,
+        claimsOnly: true,
+        ...(context.commentId === undefined ? {} : { commentId: context.commentId }),
+      },
+    );
+    return {
+      ok: true,
+      reply: `Recorded. \`${found.name}\` no longer counts while its question and mode stay the same. The decision for ${short(pull.headSha)} is being made again with it. If a review already under way posts without it, \`@${context.slug} review\` decides again with it.`,
+    };
+  }
+  // Not reviewed yet: the review under way, or the next one, applies it. One already posting may
+  // have read the overrides before this one; then `review` decides again with it.
+  return {
+    ok: true,
+    reply: `Recorded. \`${found.name}\` won't count in the next decision on ${short(pull.headSha)} while its question and mode stay the same. If a review already under way posts without it, \`@${context.slug} review\` decides again with it.`,
+  };
 }
 
 /**

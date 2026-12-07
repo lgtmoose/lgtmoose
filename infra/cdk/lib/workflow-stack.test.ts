@@ -830,6 +830,15 @@ describe("conversation", () => {
     const env = (fn.Properties.Environment as { Variables: Record<string, unknown> }).Variables;
     expect(env).toHaveProperty("ARTIFACT_BUCKET");
     expect(actions(granted).some((a) => a.startsWith("bedrock:"))).toBe(false);
+    // No wildcard action anywhere (no `s3:List*`), and nothing on named-check overrides, which
+    // are in the database (NIC-1241); nor any KMS grant to write with: the bucket is S3-managed.
+    expect(actions(granted).filter((a) => a.includes("*"))).toEqual([]);
+    expect(JSON.stringify(s3)).not.toContain("runs/checks");
+    expect(
+      actions(granted).filter(
+        (a) => a.startsWith("kms:Encrypt") || a.startsWith("kms:GenerateDataKey"),
+      ),
+    ).toEqual([]);
   });
 });
 

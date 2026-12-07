@@ -483,6 +483,65 @@ export const pendingReplies = pgTable(
   ],
 );
 
+/**
+ * Named-check overrides (NIC-1241): `@lgtmoose override <check>` on a pull request. One row per
+ * PR and check, replaced when the check is overridden again. It applies while the check's
+ * instruction and mode on the base branch are the ones recorded here. Kept in the database, not
+ * the artifact bucket, whose objects expire. `repo` is `owner/name` in lowercase.
+ */
+export const namedCheckOverrides = pgTable(
+  "named_check_overrides",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    repo: text("repo").notNull(),
+    prNumber: integer("pr_number").notNull(),
+    /** The check's name, as the config gives it (lowercase). */
+    name: text("name").notNull(),
+    instruction: text("instruction").notNull(),
+    /** `warning` or `error`: the check's mode when it was overridden. */
+    mode: text("mode").notNull(),
+    /** Who overrode it. */
+    login: text("login").notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex("named_check_overrides_pr_name_key").on(t.repo, t.prNumber, t.name)],
+);
+
+/**
+ * The named checks as the pull request's last posted decision settled them (NIC-1241), one row
+ * per check, replaced by each decision posted: the commit and base, the run, the result, and
+ * whether an override cleared it. `override` reads it to refuse a check that passed, and a claims-only run (NIC-1206)
+ * to tell whether the overrides now clear a different set of checks at that commit.
+ */
+export const namedCheckDecisions = pgTable(
+  "named_check_decisions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    repo: text("repo").notNull(),
+    prNumber: integer("pr_number").notNull(),
+    headSha: text("head_sha").notNull(),
+    /**
+     * The base the decision's checks were asked against: its merge base and base branch. A
+     * claims-only run falls back on a row only for the same base.
+     */
+    base: text("base").notNull(),
+    /**
+     * The run that posted the decision. A run that posts later than a newer run doesn't replace
+     * that run's rows (by `review_runs.created_at`). Null once the run is deleted.
+     */
+    runId: uuid("run_id").references(() => reviewRuns.id, { onDelete: "set null" }),
+    name: text("name").notNull(),
+    instruction: text("instruction").notNull(),
+    mode: text("mode").notNull(),
+    /** `pass`, `fail` or `inconclusive`. */
+    result: text("result").notNull(),
+    overridden: boolean("overridden").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("named_check_decisions_pr_name_key").on(t.repo, t.prNumber, t.name)],
+);
+
 export const learnings = pgTable(
   "learnings",
   {

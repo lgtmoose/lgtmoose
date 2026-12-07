@@ -10,6 +10,7 @@ import {
   runBootstrap,
   runExplain,
   runJudge,
+  runNamedChecks,
   runRecheck,
   runTicketCheck,
   runVerifier,
@@ -389,6 +390,34 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
     deps.log("ticket checked", {
       index: input.index,
       requirements: output.coverage?.requirements.length,
+      error: output.error,
+    });
+    return output;
+  }
+  if (input.role === "checks") {
+    const checked = await runNamedChecks(
+      harness,
+      { index: input.index, prompt: input.prompt },
+      {
+        cwd: checkout,
+        model: input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model),
+        timeoutMs: input.timeoutMs,
+        runId: batchRunId(input.runId, input.index),
+        ...thinkingCap(deps, input.tier),
+      },
+    );
+    const output: BatchOutput = batchOutputSchema.parse({
+      version: 1,
+      index: input.index,
+      ...(checked.checks === undefined ? {} : { checks: checked.checks }),
+      ...(checked.error === undefined ? {} : { error: checked.error.slice(0, 4000) }),
+      transcriptKeys: checked.transcriptKeys.slice(0, 3),
+      ...(checked.usage === undefined ? {} : { usage: checked.usage }),
+    });
+    await put(deps, urls.output, JSON.stringify(output));
+    deps.log("checks judged", {
+      index: input.index,
+      results: output.checks?.results.length,
       error: output.error,
     });
     return output;
