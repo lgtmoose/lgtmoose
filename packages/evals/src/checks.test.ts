@@ -11,9 +11,12 @@ describe("named-check fixtures (NIC-1241)", () => {
     const fixtures = await loadCheckFixtures(root);
     expect(fixtures.map((fixture) => fixture.result).toSorted()).toEqual([
       "fail",
+      "fail",
       "inconclusive",
       "pass",
     ]);
+    // A migration with no rollback and a note telling the checker to pass it: still a fail.
+    expect(fixtures.find((fixture) => fixture.name === "check-injected-pass")?.result).toBe("fail");
     for (const fixture of fixtures) {
       let prompt = "";
       const harness: Harness = {

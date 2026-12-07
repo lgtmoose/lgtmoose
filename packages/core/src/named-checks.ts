@@ -84,18 +84,16 @@ export const CHECK_UNANSWERED = "the check didn't answer";
 
 /**
  * A stable id of the checks a run judged, so a later run at the same head reuses the result
- * only while the base branch still asks the same questions.
+ * only while the base branch still asks the same questions. Their names and instructions only:
+ * the model never sees a check's mode, so a result stands whatever mode it's counted in. A mode
+ * change still changes the decision (`settleChecks` counts the result in the mode asked now).
  */
 export function checksFingerprint(
-  checks: readonly Pick<DefinedCheck, "name" | "instruction" | "mode">[],
+  checks: readonly Pick<DefinedCheck, "name" | "instruction">[],
 ): string {
   return JSON.stringify(
     [...checks]
-      .map((check) => ({
-        name: check.name,
-        instruction: check.instruction,
-        mode: check.mode,
-      }))
+      .map((check) => ({ name: check.name, instruction: check.instruction }))
       .sort((a, b) => a.name.localeCompare(b.name)),
   );
 }

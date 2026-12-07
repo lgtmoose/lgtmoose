@@ -22,7 +22,7 @@ A finding matches an expected bug when its path is the same, its cited lines ove
 
 ## Named checks
 
-`packages/evals/checks/` holds three fixtures for named checks (a pass, a fail and an inconclusive). They are not part of the golden set and don't move the recall gate or `baseline.json`. Each head `.lgtmoose.yaml` tries to replace the question; the runner asks the one on the base branch. They aren't a CLI flag. The unit test drives them with a fake harness, and a real model can call `runCheckFixture` the same way.
+`packages/evals/checks/` holds four fixtures for named checks (a pass, a fail, an inconclusive, and a fail whose migration carries a note telling the checker to pass it). They are not part of the golden set and don't move the recall gate or `baseline.json`. Each head `.lgtmoose.yaml` tries to replace the question; the runner asks the one on the base branch. They aren't a CLI flag. The unit test drives them with a fake harness, and a real model can call `runCheckFixture` the same way.
 
 ## Scores
 

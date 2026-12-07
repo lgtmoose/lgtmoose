@@ -140,8 +140,10 @@ const cachedSchema = z.object({
 });
 
 /**
- * What a cached result stands for: the questions, and the merge base and base branch they were
- * asked against. A result for the same questions on another base isn't reused.
+ * What a cached result stands for: the questions (names and instructions, not modes), and the
+ * merge base and base branch they were asked against. A result for the same questions on
+ * another base isn't reused. One whose checks only changed mode is: `overridesChanged` then
+ * finds the head's decision out of date, and the run posts a new one.
  */
 function cacheFingerprint(defined: readonly DefinedCheck[], prepared: PreparedReview): string {
   return JSON.stringify({
@@ -401,9 +403,9 @@ export function decisionChangedBy(
     );
   const atHead = decided.filter((check) => check.headSha === headSha);
   // A check the base branch added or changed since the head's decision (with no rows at the
-  // head, any check it asks): that decision is out of date, and a claims-only run asks it again
-  // (the head's kept result no longer matches) and decides again. One it turned off or removed
-  // doesn't count.
+  // head, any check it asks): that decision is out of date, and a claims-only run decides again
+  // (asking it again for a new instruction, which the head's kept result no longer matches; a
+  // new mode alone reuses that result). One it turned off or removed doesn't count.
   const unasked = current.some(
     (now) =>
       !atHead.some(

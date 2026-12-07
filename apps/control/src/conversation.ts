@@ -514,9 +514,10 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
       )) === true;
     // Or a decision the named checks have moved past (NIC-1241): overrides saved since that
     // change which checks count (one saved while that review was posting, say), or a check the
-    // base branch added or changed since. The claims-only run decides again; for a changed
-    // check, prepare finds no kept result and asks it again. A check the base turned off or
-    // removed doesn't count, as prepare reads them.
+    // base branch added or changed since. The claims-only run decides again: for a changed
+    // instruction, prepare finds no kept result and asks it again; for a new mode alone, it
+    // reuses the result and counts it in that mode. A check the base turned off or removed
+    // doesn't count, as prepare reads them.
     if (!claimsOnly) claimsOnly = await overridesUndecided(context, pull);
     if (!claimsOnly) {
       return {

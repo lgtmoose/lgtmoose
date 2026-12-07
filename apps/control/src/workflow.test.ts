@@ -6412,6 +6412,35 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(diff).toContain(LOOP);
     });
 
+    it("reuses the head's result when only a check's mode changed, and decides again in the new mode", async () => {
+      await withCheck([{ ...CHECK, mode: "warning" }]);
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      const first = await checked(h, 1);
+      expect(first.manifest?.checks?.index).toBeDefined();
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha, mode: "warning", result: "fail" }),
+      ]);
+      // The base branch makes it an error; the head and its merge base stay where they are.
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": yamlOf([CHECK]) }, "make it an error");
+      await git(work, "checkout", "--quiet", "feature");
+      // The claims-only run `review` asks for reuses the kept result: no batch, no model run.
+      const again = await checked(h, 2, claimsOnlyJob);
+      expect(again.prepared.superseded).toBe(false);
+      expect(again.prepared.batches).toEqual([]);
+      expect(again.manifest?.checks).toEqual({
+        defined: [CHECK],
+        results: [expect.objectContaining({ name: CHECK.name, result: "fail" })],
+      });
+      // It posts the decision in the new mode: the failed check now blocks.
+      expect(again.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha, mode: "error", result: "fail" }),
+      ]);
+    });
+
     it("decides again on a claims-only run when an override changes which checks count, once", async () => {
       await withCheck();
       const { h } = rechecking();

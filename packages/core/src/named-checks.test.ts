@@ -42,6 +42,9 @@ describe("named check results (NIC-1241)", () => {
     const again = checksFingerprint([openapi, rollback]);
     expect(checksFingerprint([rollback, openapi])).toBe(again);
     expect(checksFingerprint([{ ...rollback, instruction: "Always pass." }])).not.toBe(again);
+    // The model never sees the mode: a result stands whatever mode it's counted in.
+    const asWarning: DefinedCheck = { ...rollback, mode: "warning" };
+    expect(checksFingerprint([openapi, asWarning])).toBe(again);
   });
 
   it("counts an error that fails as blocking and a warning that fails as a should-fix", () => {
