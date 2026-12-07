@@ -114,9 +114,8 @@ export interface ConversationEnv {
   /** Nothing is written to GitHub in shadow mode. Anything but "false" is on. */
   shadow: boolean;
   /**
-   * `ARTIFACT_BUCKET`: where named-check overrides are stored (NIC-1241), and where `verify-plan`
-   * reads a head's stored plan (NIC-1284). Without it, `override` can't, and `verify-plan` replies
-   * that the plan couldn't be read.
+   * `ARTIFACT_BUCKET`: where `verify-plan` reads a head's stored plan (NIC-1284). Without it,
+   * `verify-plan` replies that the plan couldn't be read.
    */
   artifactBucket?: string;
 }

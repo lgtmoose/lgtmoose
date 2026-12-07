@@ -752,8 +752,7 @@ export class WorkflowStack extends Stack {
    * credentials and runs in the app subnets with the control security group, for the database
    * and GitHub. It holds no model credential, and can't start executions: a review a command
    * asks for goes on the job queue for the dispatcher. In the artifact bucket it reads only the
-   * heads' verification plans, which `verify-plan` posts, and reads and writes named-check
-   * overrides.
+   * heads' verification plans, which `verify-plan` posts.
    */
   private conversation(props: WorkflowStackProps, retention: RetentionDays): NodejsFunction {
     const fn = lgtmooseFunction(this, "ConversationFunction", {
@@ -769,8 +768,7 @@ export class WorkflowStack extends Stack {
         DATABASE_SECRET_ARN: props.databaseSecret.secretArn,
         DATABASE_NAME: props.databaseName,
         GITHUB_APP_SECRET_ARN: secretId(props.githubAppSecret),
-        // Where `verify-plan` reads a head's stored plan (NIC-1284), and where named-check
-        // overrides live, under runs/checks/ (NIC-1241).
+        // Where `verify-plan` reads a head's stored plan (NIC-1284).
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         LGTMOOSE_SHADOW: String(props.shadow),
         LGTMOOSE_MAX_PENDING_LEARNINGS: String(props.maxPendingLearnings ?? 5),
@@ -792,24 +790,6 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
-    // Named-check overrides (NIC-1241): GetObject and PutObject under `runs/checks/` only, and no
-    // deletes. Listing under that prefix only makes S3 answer a PR with no override yet with
-    // NoSuchKey rather than AccessDenied; it lists nothing else in the bucket.
-    fn.addToRolePolicy(
-      new PolicyStatement({
-        effect: Effect.ALLOW,
-        actions: ["s3:GetObject", "s3:PutObject"],
-        resources: [props.artifactBucket.arnForObjects(`${RUN_PREFIX}checks/*`)],
-      }),
-    );
-    fn.addToRolePolicy(
-      new PolicyStatement({
-        effect: Effect.ALLOW,
-        actions: ["s3:ListBucket"],
-        resources: [props.artifactBucket.bucketArn],
-        conditions: { StringLike: { "s3:prefix": [`${RUN_PREFIX}checks/*`] } },
-      }),
-    );
     // `verify-plan` posts a head's stored plan (NIC-1284): GetObject on those keys and nothing
     // else. Listing under `runs/heads/` only makes S3 answer a key not there yet with NoSuchKey
     // (no plan stored) rather than AccessDenied; it reads no object.
@@ -828,9 +808,8 @@ export class WorkflowStack extends Stack {
         resources: [props.artifactBucket.arnForObjects(VERIFY_PLAN_KEY_PATTERN)],
       }),
     );
-    // Reading the plans and overrides, and writing overrides.
     if (props.artifactBucket.encryptionKey !== undefined) {
-      props.artifactBucket.encryptionKey.grantEncryptDecrypt(fn);
+      props.artifactBucket.encryptionKey.grantDecrypt(fn);
     }
     fn.addEventSource(
       new SqsEventSource(this.conversationQueue, {

@@ -7,7 +7,14 @@ import {
   personChainCooldownKey,
   statusLabels,
 } from "@lgtmoose/config";
-import type { Finding, FindingBlocker, FindingPlace, ReviewEvent, Verdict } from "@lgtmoose/core";
+import type {
+  Finding,
+  FindingBlocker,
+  FindingPlace,
+  ReviewEvent,
+  SettledCheck,
+  Verdict,
+} from "@lgtmoose/core";
 import {
   changedPaths,
   diffCommits,
@@ -84,7 +91,7 @@ import {
   type RecheckWrites,
 } from "./recheck.js";
 import { JUDGE_REPLY_MARKER } from "./replies.js";
-import { namedCheckReview } from "./named-checks.js";
+import { namedCheckReview, recordNamedCheckDecision } from "./named-checks.js";
 import { ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
@@ -2139,6 +2146,8 @@ async function postRun(
   // To make the decision again once the claims are held, should the recheck saved by then
   // differ from this attempt's plan: the findings it can close, and the report from them.
   let stillOpen: (EarlierFinding & { id: string })[] = [];
+  // The named checks the decision settled (NIC-1241), recorded once it's posted.
+  let settledChecks: SettledCheck[] | undefined;
   let finishWith:
     ((open: (EarlierFinding & { id: string })[]) => Promise<ReviewReport>) | undefined;
   try {
@@ -2263,7 +2272,8 @@ async function postRun(
     const checks =
       manifest.checks === undefined
         ? undefined
-        : await namedCheckReview(deps.store, runId, prepared, manifest.checks);
+        : await namedCheckReview(deps.store, deps.namedChecks, runId, prepared, manifest.checks);
+    settledChecks = checks;
     // The head's verification plan (NIC-1242), on a repository that opted in: advice for the
     // summary, never part of the decision.
     const verifyPlan =
@@ -3227,6 +3237,22 @@ async function postRun(
   }
 
   await record();
+  // What the decision settled for the named checks (NIC-1241), only now it's posted (or recorded
+  // in shadow mode): a run that failed, went stale or was superseded never gets here. Not
+  // recorded, a claims-only run at this head takes any override as a change, and decides again.
+  if (manifest.checks !== undefined && settledChecks !== undefined) {
+    await recordNamedCheckDecision(
+      deps.namedChecks,
+      prepared,
+      manifest.checks,
+      settledChecks,
+    ).catch((error: unknown) => {
+      deps.log("named checks' decision not recorded", {
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
   await releaseLogged(headClaim, head.etag);
   // A PR turned away for its author's credentials, now reviewed on them: its notice says so.
   // Only once the review is posted (not for a conversation-only or superseded run), and only

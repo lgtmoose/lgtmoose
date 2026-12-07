@@ -153,16 +153,35 @@ function mentionsWithLine(
   return found;
 }
 
+/** `override` and a code span right after it: the span's backticks, its text, and what follows. */
+const OVERRIDE_SPAN = /^[,:]?\s*override\s+(`+)([^`]*?)\1(.*)$/is;
+
+const notOverride: Command = { name: "unknown", word: "override" };
+
 /**
- * `override` with the check's name in a code span, as the raw line after the mention has it:
- * "override `migration-rollback`", with one trailing `.`, `!` or `?`. Undefined otherwise.
+ * The command after a mention, from its text with code blanked (`text`) and as the body has it
+ * (`raw`). Only `override` reads `raw`: with a code span right after it, the check's name is the
+ * span's text, and nothing but one `.`, `!` or `?` may follow ("override `migration-rollback`").
+ * Otherwise the raw line must read as the same command as the blanked one: a code span elsewhere
+ * on the line, blanked out of `text`, would make them differ ("override a `b`"). Any other
+ * `override` is refused as unknown, never read as some other check.
  */
-function overrideInCodeSpan(raw: string): Command | undefined {
-  const match = /^[,:]?\s*override\s+(`+)\s*([^`\s]+)\s*\1\s*[.!?]?$/i.exec(raw);
-  const name = match?.[2]?.toLowerCase();
-  return name !== undefined && CHECK_NAME.test(name)
-    ? { name: "override", check: name }
-    : undefined;
+function commandOf(text: string, raw: string): Command {
+  const command = parseCommand(text);
+  if (command.name !== "override" && !(command.name === "unknown" && command.word === "override")) {
+    return command;
+  }
+  const span = OVERRIDE_SPAN.exec(raw);
+  if (span !== null) {
+    const name = (span[2] ?? "").trim().toLowerCase();
+    return CHECK_NAME.test(name) && /^\s*[.!?]?\s*$/.test(span[3] ?? "")
+      ? { name: "override", check: name }
+      : notOverride;
+  }
+  const plain = parseCommand(raw);
+  return command.name === "override" && plain.name === "override" && plain.check === command.check
+    ? command
+    : notOverride;
 }
 
 /** A learning's ID as `learnings` lists it (a UUID); the store says whether it exists. */
@@ -235,13 +254,21 @@ export function parseCommand(text: string): Command {
  * by the deployment's aliases.
  */
 export function parseCommands(body: string, handles: string | readonly string[]): Command[] {
-  return mentionsWithLine(body, handles).map(({ text, raw }) => {
-    const command = parseCommand(text);
-    // The name in a code span was blanked with the rest of the code: read it from the raw line.
-    if (command.name === "unknown" && command.word === "override") {
-      return overrideInCodeSpan(raw) ?? command;
+  return mentionsWithLine(body, handles).map(({ text, raw }) => commandOf(text, raw));
+}
+
+/**
+ * Whether any mention of `handles` in the body is followed by a whole command
+ * (`isWholeCommand`), `override` with its name in a code span included, and an `override` the
+ * raw line disagrees with excluded.
+ */
+export function hasWholeCommand(body: string, handles: string | readonly string[]): boolean {
+  return mentionsWithLine(body, handles).some(({ text, raw }) => {
+    if (parseCommand(text).name !== "override" && !/^[,:]?\s*override\b/i.test(text)) {
+      return isWholeCommand(text);
     }
-    return command;
+    if (commandOf(text, raw).name !== "override") return false;
+    return OVERRIDE_SPAN.test(raw) || isWholeCommand(text);
   });
 }
 
@@ -253,7 +280,7 @@ export function parseCommands(body: string, handles: string | readonly string[])
  */
 export function addressesDocsHandle(body: string, handles: readonly string[]): boolean {
   if (handlesOf(handles).some((handle) => handle.toLowerCase() === DOCS_HANDLE)) return false;
-  return mentions(body, DOCS_HANDLE).some(isWholeCommand);
+  return hasWholeCommand(body, DOCS_HANDLE);
 }
 
 /**

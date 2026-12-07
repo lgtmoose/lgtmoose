@@ -1,14 +1,15 @@
+import { NAMED_CHECK_LIMITS } from "@lgtmoose/config";
 import {
   checksFingerprint,
   namedChecksOutputSchema,
   settleChecks,
+  type CheckResult,
   type DefinedCheck,
   type NamedCheckResult,
   type SettledCheck,
 } from "@lgtmoose/core";
-import { checkOverridesKey, headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
+import { headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
 import { buildNamedChecksPrompt } from "@lgtmoose/roles";
-import { NAMED_CHECK_LIMITS } from "@lgtmoose/config";
 import { z } from "zod";
 import type { ArtifactStore } from "./ports.js";
 
@@ -16,14 +17,17 @@ import type { ArtifactStore } from "./ports.js";
  * Named checks in the review workflow (NIC-1241).
  *
  * - **Prepare** (`prepareNamedChecks`), in the control task: reads `checks` from the repo config
- *   already taken from the base branch, reuses a result cached for this head while those
- *   questions are unchanged, and otherwise adds one sandbox batch.
+ *   already taken from the base branch, reuses a complete result cached for this head while the
+ *   questions and the merge base are unchanged (never for a full review), and otherwise adds one
+ *   sandbox batch.
  * - **The sandbox** runs it on the fast tier and writes pass, fail or inconclusive per check.
  * - **Post** (`namedCheckReview`) reads the result, keeps a complete one for later runs at this
- *   head, applies overrides, records which it applied, and hands the settled rows to
- *   `finishReview`.
- * - **`override`** records an override; on a reviewed head it asks for a claims-only run, which
- *   decides again when the overrides now clear a different set of checks (`overridesChanged`).
+ *   head, applies overrides, and hands the settled rows to `finishReview`. Once the decision is
+ *   posted, `recordNamedCheckDecision` stores what it settled.
+ * - **`override`** records an override in the database (`NamedCheckStore`), where it doesn't
+ *   expire with the artifact bucket's objects. On a reviewed head it asks for a claims-only run,
+ *   which decides again when the overrides now clear a different set of checks
+ *   (`overridesChanged`).
  */
 
 /** The longest the named-check batch may take: it reads the pull request's change once. */
@@ -31,6 +35,9 @@ export const NAMED_CHECKS_TIMEOUT_MS = 5 * 60_000;
 
 /** What the summary says when a spend cap kept the batch from running. */
 export const CHECK_SPEND_CAP_NOTE = "Not checked: a spend cap was reached.";
+
+/** The most overrides kept for a pull request: one per check the config may define. */
+export const MAX_CHECK_OVERRIDES = NAMED_CHECK_LIMITS.checks;
 
 /** Active checks as the run's manifest records them. `off` is already left out. */
 export interface ChecksManifest {
@@ -43,43 +50,92 @@ export interface ChecksManifest {
   note?: string;
 }
 
+/** An override as stored: the check, the instruction and mode it was given for, and who. */
+export interface StoredCheckOverride {
+  name: string;
+  instruction: string;
+  mode: "warning" | "error";
+  login: string;
+}
+
+/** One check as a posted decision settled it. */
+export interface DecidedCheck {
+  headSha: string;
+  name: string;
+  instruction: string;
+  mode: "warning" | "error";
+  result: CheckResult;
+  overridden: boolean;
+}
+
+/**
+ * Overrides and the last posted decision's checks, per pull request (`repo` is `owner/name`, in
+ * any case). Kept in the database: the artifact bucket's objects expire.
+ */
+export interface NamedCheckStore {
+  /** The PR's overrides, at most `MAX_CHECK_OVERRIDES`, the newest last. */
+  overrides(repo: string, prNumber: number): Promise<StoredCheckOverride[]>;
+  /**
+   * Records an override, replacing an earlier one for the same check, and drops those for checks
+   * `defined` (the base branch's checks that aren't off) no longer has.
+   */
+  saveOverride(
+    repo: string,
+    prNumber: number,
+    override: StoredCheckOverride,
+    defined: readonly { name: string }[],
+  ): Promise<void>;
+  /** The checks as the PR's last posted decision settled them. */
+  decided(repo: string, prNumber: number): Promise<DecidedCheck[]>;
+  /** Replaces the PR's decided checks with a decision just posted at `headSha`. */
+  recordDecision(repo: string, prNumber: number, checks: readonly DecidedCheck[]): Promise<void>;
+}
+
+/** A `NamedCheckStore` in memory, for tests and local runs without a database. */
+export function memoryNamedCheckStore(): NamedCheckStore & {
+  rows: Map<string, StoredCheckOverride[]>;
+  decisions: Map<string, DecidedCheck[]>;
+} {
+  const rows = new Map<string, StoredCheckOverride[]>();
+  const decisions = new Map<string, DecidedCheck[]>();
+  const key = (repo: string, prNumber: number) => `${repo.toLowerCase()}#${prNumber}`;
+  return {
+    rows,
+    decisions,
+    overrides: async (repo, prNumber) =>
+      (rows.get(key(repo, prNumber)) ?? []).slice(-MAX_CHECK_OVERRIDES),
+    async saveOverride(repo, prNumber, override, defined) {
+      const names = new Set(defined.map((check) => check.name.toLowerCase()));
+      const prior = rows.get(key(repo, prNumber)) ?? [];
+      rows.set(key(repo, prNumber), [
+        ...prior.filter((row) => names.has(row.name) && row.name !== override.name.toLowerCase()),
+        { ...override, name: override.name.toLowerCase() },
+      ]);
+    },
+    decided: async (repo, prNumber) => decisions.get(key(repo, prNumber)) ?? [],
+    async recordDecision(repo, prNumber, checks) {
+      decisions.set(key(repo, prNumber), [...checks]);
+    },
+  };
+}
+
 const cachedSchema = z.object({
   version: z.literal(1),
   fingerprint: z.string(),
   results: namedChecksOutputSchema.shape.results,
 });
 
-/** The most overrides kept for a pull request: one per check the config may define. */
-export const MAX_CHECK_OVERRIDES = NAMED_CHECK_LIMITS.checks;
-
-const overrideRowSchema = z.object({
-  name: z.string(),
-  instruction: z.string(),
-  mode: z.enum(["warning", "error"]),
-  login: z.string(),
-});
-
-/** The stored object. Rows are checked one by one, so one bad or extra row loses no other. */
-const overridesSchema = z.object({
-  version: z.literal(1),
-  overrides: z.array(z.unknown()),
-});
-
-export type StoredCheckOverride = z.infer<typeof overrideRowSchema>;
-
-/** The valid rows, the newest `MAX_CHECK_OVERRIDES` of them. */
-function overrideRows(rows: readonly unknown[]): StoredCheckOverride[] {
-  const valid = rows.flatMap((row) => {
-    const parsed = overrideRowSchema.safeParse(row);
-    return parsed.success ? [parsed.data] : [];
+/**
+ * What a cached result stands for: the questions, and the merge base and base branch they were
+ * asked against. A result for the same questions on another base isn't reused.
+ */
+function cacheFingerprint(defined: readonly DefinedCheck[], prepared: PreparedReview): string {
+  return JSON.stringify({
+    checks: checksFingerprint(defined),
+    mergeBase: prepared.mergeBase,
+    baseRef: prepared.pr.baseRef,
   });
-  return valid.slice(-MAX_CHECK_OVERRIDES);
 }
-
-const appliedSchema = z.object({
-  version: z.literal(1),
-  overridden: z.array(z.string()),
-});
 
 async function cachedResults(
   store: ArtifactStore,
@@ -100,12 +156,14 @@ async function cachedResults(
 
 /**
  * The pull request's named checks for this run, with one batch when they haven't been judged at
- * this head for the current questions. Nothing when the base branch configures none that run.
+ * this head for the current questions and base. A full review (`full`) always asks again.
+ * Nothing when the base branch configures none that run.
  */
 export async function prepareNamedChecks(
   deps: { store: ArtifactStore; log(message: string, fields?: Record<string, unknown>): void },
   prepared: PreparedReview,
   index: number,
+  options: { full?: boolean } = {},
 ): Promise<{ manifest?: ChecksManifest; batch?: { index: number; prompt: string } }> {
   const defined: DefinedCheck[] = [];
   for (const check of prepared.config.checks) {
@@ -114,13 +172,15 @@ export async function prepareNamedChecks(
   }
   if (defined.length === 0) return {};
   const { pr, target } = prepared;
-  const fingerprint = checksFingerprint(defined);
   const cacheKey = headKeys(
     `${target.owner}/${target.repo}`,
     target.number,
     pr.headSha,
   ).namedChecks;
-  const cached = await cachedResults(deps.store, cacheKey, fingerprint);
+  const cached =
+    options.full === true
+      ? undefined
+      : await cachedResults(deps.store, cacheKey, cacheFingerprint(defined, prepared));
   if (cached !== undefined) {
     deps.log("named checks reused", { checks: defined.length });
     return { manifest: { defined, results: cached } };
@@ -161,106 +221,47 @@ export async function readNamedCheckResults(
   }
 }
 
-/** Overrides recorded for the pull request. Empty when there are none or the object is bad. */
-export async function readCheckOverrides(
-  store: ArtifactStore,
-  repo: string,
-  prNumber: number,
-): Promise<StoredCheckOverride[]> {
-  const text = await store.getText(checkOverridesKey(repo, prNumber));
-  if (text === undefined) return [];
-  try {
-    const parsed = overridesSchema.safeParse(JSON.parse(text));
-    return parsed.success ? overrideRows(parsed.data.overrides) : [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Records an override, replacing an earlier one for the same check. Rows for checks the base
- * branch no longer defines (`defined`, its checks that aren't off) are dropped, so the object
- * never holds more than one row per defined check. Retries a raced write. Throws when it still
- * can't, so the command can say so.
- */
-export async function saveCheckOverride(
-  store: ArtifactStore,
-  repo: string,
-  prNumber: number,
-  override: StoredCheckOverride,
-  defined: readonly { name: string }[],
-): Promise<void> {
-  const names = new Set(defined.map((check) => check.name.toLowerCase()));
-  const key = checkOverridesKey(repo, prNumber);
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const current = await store.getTagged(key);
-    let parsed: ReturnType<typeof overridesSchema.safeParse> | undefined;
-    if (current !== undefined) {
-      try {
-        parsed = overridesSchema.safeParse(JSON.parse(current.text));
-      } catch {
-        parsed = undefined;
-      }
-    }
-    const prior = parsed?.success === true ? overrideRows(parsed.data.overrides) : [];
-    const overrides = [
-      ...prior.filter(
-        (row) =>
-          names.has(row.name.toLowerCase()) &&
-          row.name.toLowerCase() !== override.name.toLowerCase(),
-      ),
-      override,
-    ].slice(-MAX_CHECK_OVERRIDES);
-    const body = JSON.stringify({ version: 1, overrides });
-    if (current === undefined) {
-      if ((await store.createText(key, body)) !== undefined) return;
-      continue;
-    }
-    if ((await store.replaceText(key, body, current.etag)) !== undefined) return;
-  }
-  throw new Error("The check override wasn't saved.");
-}
-
 /** Whether `results` answer every one of `defined`, so they can stand for the head. */
 function answersAll(defined: readonly DefinedCheck[], results: readonly NamedCheckResult[]) {
   const answered = new Set(results.map((row) => row.name.toLowerCase()));
   return defined.every((check) => answered.has(check.name.toLowerCase()));
 }
 
-/** The names of the checks an override clears, sorted, as `namedChecksApplied` records them. */
-function overriddenNames(settled: readonly SettledCheck[]): string[] {
+/** The names of the checks an override clears, sorted. */
+function overriddenNames(settled: readonly { name: string; overridden: boolean }[]): string[] {
   return settled
     .filter((check) => check.overridden)
     .map((check) => check.name)
     .toSorted();
 }
 
+const repoOf = (prepared: PreparedReview) => `${prepared.target.owner}/${prepared.target.repo}`;
+
 /**
  * The run's settled checks for `finishReview`. A result made this run is kept for later runs at
- * this head, until the questions change, only when it answers every check: a partial one is
- * asked again. A batch that didn't finish leaves every check inconclusive, with the manifest's
- * note as the reason when it has one (a spend cap). Which checks an override cleared is recorded
- * for the head, for `overridesChanged`.
+ * this head, until the questions or the base change, only when it answers every check: a partial
+ * one is asked again. A batch that didn't finish leaves every check inconclusive, with the
+ * manifest's note as the reason when it has one (a spend cap). Without a `NamedCheckStore`, no
+ * override applies.
  */
 export async function namedCheckReview(
   store: ArtifactStore,
+  checks: NamedCheckStore | undefined,
   runId: string,
   prepared: PreparedReview,
   manifest: ChecksManifest,
 ): Promise<SettledCheck[]> {
   const { target, pr } = prepared;
-  const repo = `${target.owner}/${target.repo}`;
-  const head = headKeys(repo, target.number, pr.headSha);
   let results = manifest.results;
   if (results === undefined && manifest.index !== undefined) {
     results = await readNamedCheckResults(store, runId, manifest.index);
     if (results !== undefined && answersAll(manifest.defined, results)) {
       try {
         await store.putText(
-          head.namedChecks,
+          headKeys(repoOf(prepared), target.number, pr.headSha).namedChecks,
           JSON.stringify({
             version: 1,
-            fingerprint: checksFingerprint(manifest.defined),
+            fingerprint: cacheFingerprint(manifest.defined, prepared),
             results,
           }),
         );
@@ -269,49 +270,87 @@ export async function namedCheckReview(
       }
     }
   }
-  const overrides = await readCheckOverrides(store, repo, target.number);
-  const settled = settleChecks(manifest.defined, results, overrides).map((check) =>
+  const overrides = (await checks?.overrides(repoOf(prepared), target.number)) ?? [];
+  return settleChecks(manifest.defined, results, overrides).map((check) =>
     results === undefined && manifest.note !== undefined
       ? { ...check, reason: manifest.note }
       : check,
   );
-  try {
-    await store.putText(
-      head.namedChecksApplied,
-      JSON.stringify({ version: 1, overridden: overriddenNames(settled) }),
-    );
-  } catch {
-    // Not recorded: a claims-only run at this head decides again when any override applies.
-  }
-  return settled;
+}
+
+/**
+ * Stores the checks a decision settled, once it's posted (or recorded, in shadow mode): what
+ * `override` and `overridesChanged` read. A run that fails, goes stale or is superseded before
+ * then records nothing.
+ */
+export async function recordNamedCheckDecision(
+  checks: NamedCheckStore | undefined,
+  prepared: PreparedReview,
+  manifest: ChecksManifest,
+  settled: readonly SettledCheck[],
+): Promise<void> {
+  if (checks === undefined) return;
+  const instructions = new Map(manifest.defined.map((check) => [check.name, check.instruction]));
+  await checks.recordDecision(
+    repoOf(prepared),
+    prepared.target.number,
+    settled.map((check) => ({
+      headSha: prepared.pr.headSha,
+      name: check.name,
+      instruction: instructions.get(check.name) ?? "",
+      mode: check.mode,
+      result: check.result,
+      overridden: check.overridden,
+    })),
+  );
+}
+
+/**
+ * Whether `overrides` would clear a different set of the checks the PR's last decision at
+ * `headSha` settled than that decision did: a check it didn't count as overridden that one now
+ * clears (its instruction and mode the same, and not a pass), or one it did that none clears now.
+ * False with no decision at that head.
+ */
+export function decisionChangedBy(
+  decided: readonly DecidedCheck[],
+  overrides: readonly StoredCheckOverride[],
+  headSha: string,
+): boolean {
+  return decided
+    .filter((check) => check.headSha === headSha)
+    .some((check) => {
+      const clears =
+        check.result !== "pass" &&
+        overrides.some(
+          (override) =>
+            override.name.toLowerCase() === check.name &&
+            override.instruction === check.instruction &&
+            override.mode === check.mode,
+        );
+      return clears !== check.overridden;
+    });
 }
 
 /**
  * Whether the PR's overrides now clear a different set of checks at this head than its last
- * posted decision counted (`namedChecksApplied`): then a claims-only run (NIC-1206) has a new
- * decision to post, though it has no claim to recheck. Only with a result reused for the head
- * (`manifest.results`); a run with a checks batch posts anyway. With nothing recorded, any
- * override that clears a check counts as a change.
+ * posted decision there counted: then a claims-only run (NIC-1206) has a new decision to post,
+ * though it has no claim to recheck. Only with a result reused for the head
+ * (`manifest.results`); a run with a checks batch posts anyway. With no decision recorded at this
+ * head, any override that clears a check counts as a change.
  */
 export async function overridesChanged(
-  store: ArtifactStore,
+  checks: NamedCheckStore | undefined,
   prepared: PreparedReview,
   manifest: ChecksManifest | undefined,
 ): Promise<boolean> {
-  if (manifest?.results === undefined) return false;
-  const { target, pr } = prepared;
-  const repo = `${target.owner}/${target.repo}`;
-  const overrides = await readCheckOverrides(store, repo, target.number);
+  if (checks === undefined || manifest?.results === undefined) return false;
+  const repo = repoOf(prepared);
+  const overrides = await checks.overrides(repo, prepared.target.number);
   const now = overriddenNames(settleChecks(manifest.defined, manifest.results, overrides));
-  let before: string[] = [];
-  const text = await store.getText(headKeys(repo, target.number, pr.headSha).namedChecksApplied);
-  if (text !== undefined) {
-    try {
-      const parsed = appliedSchema.safeParse(JSON.parse(text));
-      if (parsed.success) before = parsed.data.overridden.toSorted();
-    } catch {
-      // Unreadable: taken as nothing applied.
-    }
-  }
+  const before = overriddenNames(
+    (await checks.decided(repo, prepared.target.number)).filter(
+      (check) => check.headSha === prepared.pr.headSha,
+    ),
+  );
   return JSON.stringify(now) !== JSON.stringify(before);
 }

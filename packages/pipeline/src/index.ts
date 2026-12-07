@@ -81,7 +81,6 @@ export {
   batchRunId,
   batchTranscriptKeys,
   batchUrlsSchema,
-  checkOverridesKey,
   headKeys,
   runKeys,
   wantsFallback,

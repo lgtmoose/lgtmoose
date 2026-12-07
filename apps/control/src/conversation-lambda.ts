@@ -6,7 +6,7 @@ import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poste
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { drizzleConversationStore, githubConversation, sqsJobQueue } from "./conversation-aws.js";
-import { s3ArtifactStore } from "./s3-store.js";
+import { drizzleNamedCheckStore } from "./named-checks-aws.js";
 import { handleConversation, type ConversationDeps } from "./conversation.js";
 import { drizzleReplyStore } from "./replies-aws.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
@@ -152,9 +152,8 @@ function conversationDeps(): Promise<ConversationDeps> {
       ...storedPlan(env.artifactBucket),
       queue: sqsJobQueue(new SQSClient({}), env.jobQueueUrl),
       shadow: env.shadow,
-      ...(env.artifactBucket === undefined
-        ? {}
-        : { artifacts: s3ArtifactStore(new S3Client({}), env.artifactBucket) }),
+      // Named-check overrides (NIC-1241), in the database.
+      namedChecks: drizzleNamedCheckStore(db),
       log,
     };
   })().catch((error: unknown) => {

@@ -21,8 +21,7 @@ import {
   parseCommands,
   type Command,
 } from "./commands.js";
-import { saveCheckOverride } from "./named-checks.js";
-import type { ArtifactStore } from "./ports.js";
+import { decisionChangedBy, type NamedCheckStore } from "./named-checks.js";
 import { describeFinding } from "./explain.js";
 import { VERIFY_PLAN_OFF, parseStoredPlan, verifyPlanReply } from "./verify-plan.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
@@ -301,10 +300,10 @@ export interface ConversationDeps {
   log(message: string, fields?: Record<string, unknown>): void;
   now?: () => Date;
   /**
-   * Where named-check overrides are stored (NIC-1241). Left out, `override` says it can't be
-   * recorded.
+   * Named-check overrides and the checks the PR's last decision settled (NIC-1241), in the
+   * database. Left out, `override` says it can't be recorded.
    */
-  artifacts?: ArtifactStore;
+  namedChecks?: NamedCheckStore;
 }
 
 export type ConversationResult =
@@ -513,6 +512,16 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
         pull.headSha,
         context.deps.shadow === true,
       )) === true;
+    // Or overrides saved since its decision that change which named checks count (NIC-1241):
+    // one saved while that review was posting, say. The claims-only run decides again with them.
+    if (!claimsOnly && context.deps.namedChecks !== undefined) {
+      const checks = context.deps.namedChecks;
+      claimsOnly = decisionChangedBy(
+        await checks.decided(repo, prNumber),
+        await checks.overrides(repo, prNumber),
+        pull.headSha,
+      );
+    }
     if (!claimsOnly) {
       return {
         ok: true,
@@ -1066,7 +1075,7 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
       reply: "`override` works in a pull request comment or a review, not in a thread.",
     };
   }
-  const store = context.deps.artifacts;
+  const store = context.deps.namedChecks;
   if (store === undefined || context.github.namedChecksAt === undefined) {
     return { ok: false, reply: "An override can't be recorded here." };
   }
@@ -1125,11 +1134,27 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
       reply: `\`${checkName}\` isn't a check on this pull request's base branch.`,
     };
   }
+  const { repo, prNumber } = context.job;
+  // A check the last decision at this head found passing, on the same question and mode, has
+  // nothing to override: refused, so the reply never says it changed something.
+  const passed = (await store.decided(repo, prNumber)).some(
+    (check) =>
+      check.headSha === pull.headSha &&
+      check.name === found.name &&
+      check.instruction === found.instruction &&
+      check.mode === found.mode &&
+      check.result === "pass",
+  );
+  if (passed) {
+    return {
+      ok: false,
+      reply: `\`${found.name}\` passed at ${short(pull.headSha)}, so there's nothing to override.`,
+    };
+  }
   try {
-    await saveCheckOverride(
-      store,
-      context.job.repo,
-      context.job.prNumber,
+    await store.saveOverride(
+      repo,
+      prNumber,
       {
         name: found.name,
         instruction: found.instruction,
@@ -1144,7 +1169,6 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
     });
     return { ok: false, reply: "The override couldn't be recorded. Try again." };
   }
-  const { repo, prNumber } = context.job;
   if (pull.open && (await context.deps.store.reviewedHead(repo, prNumber, pull.headSha))) {
     // Decided again at this head: a claims-only run, with no claim to recheck, posts a new
     // decision when the override changes which checks count.
@@ -1165,9 +1189,11 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
       reply: `Recorded. \`${found.name}\` no longer counts while its question and mode stay the same. The decision for ${short(pull.headSha)} is being made again with it.`,
     };
   }
+  // Not reviewed yet: the review under way, or the next one, applies it. One already posting may
+  // have read the overrides before this one; then `review` decides again with it.
   return {
     ok: true,
-    reply: `Recorded. The next review won't count \`${found.name}\` while its question and mode stay the same.`,
+    reply: `Recorded. \`${found.name}\` won't count in the next decision on ${short(pull.headSha)} while its question and mode stay the same. If a review already under way posts without it, \`@${context.slug} review\` decides again with it.`,
   };
 }
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addressesDocsHandle,
   handleHint,
+  hasWholeCommand,
   isWholeCommand,
   helpText,
   learningProposal,
@@ -89,6 +90,18 @@ describe("addressesDocsHandle (NIC-1119)", () => {
     ]) {
       expect(addressesDocsHandle(body, ["lgtmoose-acme"])).toBe(true);
     }
+  });
+
+  it("sees an override with its check name in a code span, and not one whose line says more", () => {
+    expect(addressesDocsHandle("@lgtmoose override `migration-rollback`", ["lgtmoose-acme"])).toBe(
+      true,
+    );
+    expect(
+      addressesDocsHandle("@lgtmoose override `migration-rollback` please", ["lgtmoose-acme"]),
+    ).toBe(false);
+    expect(hasWholeCommand("Done. @lgtmoose override `migration-rollback`.", "lgtmoose")).toBe(
+      true,
+    );
   });
 
   it("is false for a thanks or a cc, where only punctuation follows the mention", () => {
@@ -237,6 +250,22 @@ describe("parseCommand", () => {
     ]);
     expect(parseCommands("@lgtmoose override `not a name`", "lgtmoose")).toEqual([
       { name: "unknown", word: "override" },
+    ]);
+    // Words after the code span aren't the name: refused, never read as another check.
+    for (const body of [
+      "@lgtmoose override `migration-rollback` please",
+      "@lgtmoose override `license-header` changelog",
+      "@lgtmoose override `license-header``changelog`",
+    ]) {
+      expect(parseCommands(body, "lgtmoose")).toEqual([{ name: "unknown", word: "override" }]);
+    }
+    // A code span elsewhere on the line, blanked from the command: the raw line disagrees.
+    expect(parseCommands("@lgtmoose override changelog `license-header`", "lgtmoose")).toEqual([
+      { name: "unknown", word: "override" },
+    ]);
+    // Plain words, the raw line agreeing, still work.
+    expect(parseCommands("@lgtmoose override changelog.", "lgtmoose")).toEqual([
+      { name: "override", check: "changelog" },
     ]);
     // Other commands still ignore code spans.
     expect(parseCommands("@lgtmoose forget `abc`", "lgtmoose")).toEqual([

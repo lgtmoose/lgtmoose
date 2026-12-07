@@ -134,15 +134,10 @@ export function headKeys(repo: string, prNumber: number, headSha: string) {
     },
     /**
      * The named-check batch's results at this head (NIC-1241), with the fingerprint of the
-     * checks they were made from. Reused until the base branch's checks change.
+     * checks and the base they were made against. Reused until those change, never by a full
+     * review. Kept only when it answers every check.
      */
     namedChecks: `${root}named-checks.json`,
-    /**
-     * Which named checks the last decision posted at this head counted as overridden (NIC-1241).
-     * A claims-only run (NIC-1206) decides again when the PR's overrides now clear a different
-     * set, so an `override` on a reviewed head takes effect there.
-     */
-    namedChecksApplied: `${root}named-checks-applied.json`,
     /**
      * The verification planner's plan for this head (NIC-1242): later runs at this head, those
      * that only answer replies included, show it again instead of making a new one.
@@ -160,17 +155,6 @@ export function headKeys(repo: string, prNumber: number, headSha: string) {
       return `${root}explanations/${findingId}.json`;
     },
   };
-}
-
-/**
- * Where a pull request's named-check overrides are stored (NIC-1241). Not under the head: an
- * override stands on later commits while the check's instruction is unchanged. `repo` is
- * owner/name, lowercased here.
- */
-export function checkOverridesKey(repo: string, prNumber: number): string {
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`Not owner/name: ${repo}`);
-  if (!Number.isSafeInteger(prNumber) || prNumber <= 0) throw new Error("Not a PR number.");
-  return `${RUN_PREFIX}checks/${repo.toLowerCase()}/${prNumber}.json`;
 }
 
 /** The harness run ID for a batch: its transcripts are grouped under it. */

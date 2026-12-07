@@ -45,7 +45,7 @@ import {
   type PostAttempt,
 } from "./post.js";
 import { RESUME_RUNS, prepare, readManifest, type RunManifest } from "./prepare.js";
-import { saveCheckOverride } from "./named-checks.js";
+import { CHECK_SPEND_CAP_NOTE, memoryNamedCheckStore } from "./named-checks.js";
 import { settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
 import { POST_FAILED, PREPARE_FAILED, runCommand, type StepDeps } from "./run.js";
 
@@ -6158,13 +6158,92 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       }
     });
 
+    it("records the decision's checks only once it's posted: a failed post leaves them, and a repeat override decides again", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      await checked(h, 1);
+      const before = await checks.decided("acme/shop", 7);
+      await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
+      // The claims-only run builds its decision, then posting the review fails.
+      const prepared = await prepare(h.deps, claimsOnlyJob, exec(2), SETTINGS);
+      expect(prepared.superseded).toBe(false);
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const real = await github(installationId);
+        return {
+          ...real,
+          poster: (runId, pull) => ({
+            ...real.poster(runId, pull),
+            submitReview: async () => {
+              throw new Error("GitHub 502");
+            },
+          }),
+        };
+      };
+      await expect(post(h.deps, prepared.runId)).rejects.toThrow("GitHub 502");
+      expect(await checks.decided("acme/shop", 7)).toEqual(before);
+      // The same override asked again: the head's decision still doesn't count it, so the
+      // claims-only run it asks for decides again.
+      h.deps.github = github;
+      // The failed attempt's claim on the head's post has expired.
+      h.objects.delete(headKeys("acme/shop", 7, headSha).reviewClaim);
+      await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
+      const again = await checked(h, 3, claimsOnlyJob);
+      expect(again.prepared.superseded).toBe(false);
+      expect(again.posted).toMatchObject({ event: "APPROVE" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha, overridden: true }),
+      ]);
+    });
+
+    it("turns a claims-only run away for the spend cap when the cap leaves out its checks batch", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      // The head's checks batch didn't finish, so the claims-only run needs one; the cap has no room.
+      await checked(h, 1, JOB, false);
+      const spend = memorySpend({ monthUsd: 100 });
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+      const logs: Record<string, unknown>[] = [];
+      h.deps.log = (message, fields) => {
+        if (message === "claims-only recheck: nothing to recheck") logs.push(fields ?? {});
+      };
+      const { prepared } = await checked(h, 2, claimsOnlyJob);
+      expect(h.runs.runs.get(prepared.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "spend_cap",
+      });
+      expect(logs).toEqual([
+        expect.objectContaining({ reason: "spend_cap", note: CHECK_SPEND_CAP_NOTE }),
+      ]);
+      expect(spend.reserved.has(prepared.runId)).toBe(false);
+    });
+
+    it("asks the checks again on a full review, though the head's result is kept", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      await checked(h, 1);
+      // A later review at this head reuses the result; a full review asks again.
+      const full = await checked(h, 2, { ...JOB, requested: "full_review", actor: "lead" });
+      expect(full.manifest?.checks?.index).toBeDefined();
+      expect(full.prepared.batches.map((batch) => batch.index)).toContain(
+        full.manifest?.checks?.index,
+      );
+    });
+
     it("decides again on a claims-only run when an override changes which checks count, once", async () => {
       await withCheck();
       const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
       const first = await checked(h, 1);
       expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha, result: "fail", overridden: false }),
+      ]);
       // `@lgtmoose override migration-rollback`, then the claims-only run it asks for.
-      await saveCheckOverride(h.deps.store, "acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
+      await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
       const again = await checked(h, 2, claimsOnlyJob);
       expect(again.prepared.superseded).toBe(false);
       expect(again.prepared.batches).toEqual([]);

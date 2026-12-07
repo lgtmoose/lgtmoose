@@ -1973,6 +1973,8 @@ export async function prepare(
             ...judges.map((j) => j.index),
             ...tickets.batches.map((ticket) => ticket.index),
           ) + 1,
+          // A full review asks every question again, as it reviews every file again.
+          { full },
         );
     // Findings someone asked to have explained, after the tickets' batches.
     const explains = await explainJobs(deps, {
@@ -2169,15 +2171,22 @@ export async function prepare(
       keptJudges.length === 0 &&
       keptExplains.length === 0 &&
       checksManifest?.index === undefined &&
-      !(await overridesChanged(deps.store, prepared, checksManifest))
+      !(await overridesChanged(deps.namedChecks, prepared, checksManifest))
     ) {
       if (recheck === undefined && firstBuild !== undefined) {
         const claims = settledClaims(firstBuild, pr.headSha);
         if (claims.length > 0) await deps.findings.markFixClaimsChecked?.(claims, pr.headSha);
       }
-      const reason = recheck === undefined ? "nothing_to_recheck" : "spend_cap";
+      // A spend cap that left out its recheck or its checks batch turned it away, not a lack of
+      // work: it says so, with the checks' note.
+      const checksCapped = checksManifest?.note === CHECK_SPEND_CAP_NOTE;
+      const reason = recheck === undefined && !checksCapped ? "nothing_to_recheck" : "spend_cap";
       await deps.runs.turnAwayRun(run.runId, reason);
-      deps.log("claims-only recheck: nothing to recheck", { runId: run.runId, reason });
+      deps.log("claims-only recheck: nothing to recheck", {
+        runId: run.runId,
+        reason,
+        ...(checksCapped ? { note: CHECK_SPEND_CAP_NOTE } : {}),
+      });
       return { runId: run.runId, superseded: true, batches: [] };
     }
     // Its findings' comments were hidden from the reviewer for nothing: shown again. The plan

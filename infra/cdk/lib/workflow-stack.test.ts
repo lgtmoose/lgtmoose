@@ -803,7 +803,7 @@ describe("conversation", () => {
     expect(env).toMatchObject({ LGTMOOSE_SHADOW: "true" });
   });
 
-  it("may send to the job queue, read the database and App secrets, read the heads' plans, and read and write only named-check overrides", () => {
+  it("may send to the job queue, read the database and App secrets and the heads' plans, and nothing else", () => {
     const [, fn] = conversation();
     const granted = statements(getAttId(fn.Properties.Role));
     const sends = granted.filter((s) => actions([s]).includes("sqs:SendMessage"));
@@ -813,47 +813,32 @@ describe("conversation", () => {
     const secrets = granted.filter((s) => actions([s]).includes("secretsmanager:GetSecretValue"));
     expect(secrets).toHaveLength(2);
     expect(actions(granted).some((a) => a.startsWith("states:"))).toBe(false);
+    // In the artifact bucket, it reads the heads' verification plans (NIC-1284) and nothing else.
     const s3 = granted.filter((s) => actions([s]).some((a) => a.startsWith("s3:")));
-    // In the artifact bucket: exactly these actions, none a wildcard (no `s3:List*`) and no
-    // deletes.
-    expect(new Set(actions(s3))).toEqual(
-      new Set(["s3:GetObject", "s3:PutObject", "s3:ListBucket"]),
-    );
-    expect(actions(granted).filter((a) => a.includes("*"))).toEqual([]);
-    const objectsOf = (statement: (typeof s3)[number]) =>
-      (JSON.stringify(statement.Resource).match(/\/[^"\\]*?(?=")/g) ?? []).filter(
-        (part) => part.startsWith("/") && part.length > 1,
-      );
-    for (const statement of s3) {
-      const acts = actions([statement]);
-      if (acts.includes("s3:ListBucket")) {
-        // A listing only under the heads' plans (NIC-1284) or the overrides (NIC-1241), so a
-        // missing key is NoSuchKey; never one of the whole bucket.
-        expect(acts).toEqual(["s3:ListBucket"]);
-        const prefixes = (statement.Condition as { StringLike?: { "s3:prefix"?: string[] } })
-          ?.StringLike?.["s3:prefix"];
-        expect(prefixes?.length).toBeGreaterThan(0);
-        for (const prefix of prefixes ?? []) {
-          expect(["runs/heads/*", "runs/checks/*"]).toContain(prefix);
-        }
-        continue;
-      }
-      // GetObject on the heads' plans and the overrides; PutObject on the overrides only.
-      for (const object of objectsOf(statement)) {
-        if (acts.includes("s3:PutObject")) expect(object).toBe("/runs/checks/*");
-        else expect([`/${VERIFY_PLAN_KEY_PATTERN}`, "/runs/checks/*"]).toContain(object);
-      }
-      expect(objectsOf(statement).length).toBeGreaterThan(0);
-    }
-    expect(
-      s3.some((statement) =>
-        JSON.stringify(statement.Resource).includes(`/${VERIFY_PLAN_KEY_PATTERN}`),
-      ),
-    ).toBe(true);
-    expect(s3.some((statement) => actions([statement]).includes("s3:PutObject"))).toBe(true);
+    expect(s3).toHaveLength(2);
+    // A listing under `runs/heads/` only, so a missing plan is NoSuchKey; it reads no object.
+    const list = s3.find((statement) => actions([statement]).includes("s3:ListBucket"));
+    const get = s3.find((statement) => statement !== list);
+    if (list === undefined || get === undefined) throw new Error("no listing or no read");
+    expect(actions([list])).toEqual(["s3:ListBucket"]);
+    expect(list.Condition).toEqual({ StringLike: { "s3:prefix": ["runs/heads/*"] } });
+    // GetObject on the plans and nothing else.
+    expect(actions([get])).toEqual(["s3:GetObject"]);
+    const objects = JSON.stringify(get.Resource);
+    expect(objects).toContain(`/${VERIFY_PLAN_KEY_PATTERN}`);
+    expect(objects.replaceAll(`/${VERIFY_PLAN_KEY_PATTERN}`, "")).not.toMatch(/\/\*"|\/runs\//);
     const env = (fn.Properties.Environment as { Variables: Record<string, unknown> }).Variables;
     expect(env).toHaveProperty("ARTIFACT_BUCKET");
     expect(actions(granted).some((a) => a.startsWith("bedrock:"))).toBe(false);
+    // No wildcard action anywhere (no `s3:List*`), and nothing on named-check overrides, which
+    // are in the database (NIC-1241); nor any KMS grant to write with: the bucket is S3-managed.
+    expect(actions(granted).filter((a) => a.includes("*"))).toEqual([]);
+    expect(JSON.stringify(s3)).not.toContain("runs/checks");
+    expect(
+      actions(granted).filter(
+        (a) => a.startsWith("kms:Encrypt") || a.startsWith("kms:GenerateDataKey"),
+      ),
+    ).toEqual([]);
   });
 });
 
