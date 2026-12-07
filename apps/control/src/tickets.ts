@@ -116,8 +116,14 @@ const TICKET_AUTHORS: ReadonlySet<string> = new Set(["OWNER", "MEMBER", "COLLABO
 export const OUTSIDE_AUTHOR_NOTICE =
   "Ticket coverage runs only for pull requests by the repository's owners, members and collaborators.";
 
+/**
+ * The version of a kept checklist. Version 1 checklists were made from an incremental review's
+ * files only, not the whole PR (NIC-1307): they aren't reused.
+ */
+export const COVERAGE_CACHE_VERSION = 2;
+
 const cachedSchema = z.object({
-  version: z.literal(1),
+  version: z.literal(COVERAGE_CACHE_VERSION),
   updatedAt: z.string(),
   coverage: ticketCoverageSchema,
 });
@@ -375,7 +381,7 @@ export async function ticketReview(
         try {
           await store.putText(
             keys.ticketCoverage(job.key),
-            JSON.stringify({ version: 1, updatedAt: job.updatedAt, coverage }),
+            JSON.stringify({ version: COVERAGE_CACHE_VERSION, updatedAt: job.updatedAt, coverage }),
           );
         } catch {
           // Not kept: the next run at this head checks the ticket again.

@@ -224,7 +224,7 @@ describe("prepareTickets", () => {
     const key = headKeys("acme/shop", 7, HEAD).ticketCoverage("ENG-1");
     artifacts.objects.set(
       key,
-      JSON.stringify({ version: 1, updatedAt: "2026-11-14T10:00:00.000Z", coverage }),
+      JSON.stringify({ version: 2, updatedAt: "2026-11-14T10:00:00.000Z", coverage }),
     );
     const source = provider({
       "ENG-1": ticket("ENG-1"),
@@ -232,7 +232,7 @@ describe("prepareTickets", () => {
     });
     artifacts.objects.set(
       headKeys("acme/shop", 7, HEAD).ticketCoverage("ENG-2"),
-      JSON.stringify({ version: 1, updatedAt: "2026-11-14T10:00:00.000Z", coverage }),
+      JSON.stringify({ version: 2, updatedAt: "2026-11-14T10:00:00.000Z", coverage }),
     );
     const result = await prepareTickets(
       { store: artifacts, log: () => {}, tickets: { provider: source, maxPerPullRequest: 2 } },
@@ -245,6 +245,28 @@ describe("prepareTickets", () => {
     // ENG-2 changed since its checklist: checked again.
     expect(result.batches.map((batch) => batch.index)).toEqual([0]);
     expect(result.manifest?.tickets[1]).toMatchObject({ key: "ENG-2", index: 0 });
+  });
+
+  it("checks again over a version 1 checklist kept at this head (NIC-1307)", async () => {
+    // Kept by a build that gave the checker only an incremental review's files.
+    const artifacts = store();
+    artifacts.objects.set(
+      headKeys("acme/shop", 7, HEAD).ticketCoverage("ENG-1"),
+      JSON.stringify({ version: 1, updatedAt: "2026-11-14T10:00:00.000Z", coverage }),
+    );
+    const result = await prepareTickets(
+      {
+        store: artifacts,
+        log: () => {},
+        tickets: { provider: provider({ "ENG-1": ticket("ENG-1") }), maxPerPullRequest: 2 },
+      },
+      repo,
+      prepared,
+      0,
+    );
+    expect(result.manifest?.tickets[0]).toMatchObject({ key: "ENG-1", index: 0 });
+    expect(result.manifest?.tickets[0]?.coverage).toBeUndefined();
+    expect(result.batches.map((batch) => batch.index)).toEqual([0]);
   });
 });
 
@@ -328,7 +350,7 @@ describe("ticketReview", () => {
       injected: [{ key: "ENG-2", kinds: ["bidi"] }],
     });
     const kept = artifacts.objects.get(headKeys("acme/shop", 7, HEAD).ticketCoverage("ENG-1"));
-    expect(JSON.parse(kept ?? "{}")).toEqual({ version: 1, updatedAt: "u1", coverage });
+    expect(JSON.parse(kept ?? "{}")).toEqual({ version: 2, updatedAt: "u1", coverage });
   });
 
   it("refuses a checklist that doesn't validate or names another batch", async () => {
