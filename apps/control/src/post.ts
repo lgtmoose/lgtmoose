@@ -3243,7 +3243,9 @@ async function postRun(
   await record();
   // What the decision settled for the named checks (NIC-1241), only now it's posted (or recorded
   // in shadow mode): a run that failed, went stale or was superseded never gets here. Not
-  // recorded, a claims-only run at this head takes any override as a change, and decides again.
+  // recorded (a failed write is only logged: the decision is already posted), `review` and a
+  // claims-only run at this head take any override as a change (`decisionChangedBy`), and decide
+  // again.
   // A run that asked no checks (the base branch turned them all off) records that too, so the
   // head's last decision has none. A conversation-only run never posts a decision, so it's left
   // out.

@@ -541,8 +541,8 @@ async function reviewCommand(context: Context, full: boolean): Promise<Outcome> 
 
 /**
  * Whether the PR's overrides change which of the base branch's current named checks the head's
- * last posted decision counted (`decisionChangedBy`). False when overrides can't be read here,
- * or the base's checks can't be read.
+ * last posted decision counted (`decisionChangedBy`). False when overrides or decisions can't be
+ * read here, or the base's checks can't be read.
  */
 async function overridesUndecided(
   context: Context,
@@ -554,10 +554,15 @@ async function overridesUndecided(
     return false;
   }
   const { repo, prNumber } = context.job;
-  let current: readonly { name: string; instruction: string; mode: string }[];
   try {
-    current = (await github.namedChecksAt(repo, pull.baseSha)).filter(
+    const current = (await github.namedChecksAt(repo, pull.baseSha)).filter(
       (check) => check.mode !== "off",
+    );
+    return decisionChangedBy(
+      await checks.decided(repo, prNumber),
+      await checks.overrides(repo, prNumber),
+      pull.headSha,
+      current,
     );
   } catch (error) {
     context.deps.log("named checks not read", {
@@ -565,12 +570,6 @@ async function overridesUndecided(
     });
     return false;
   }
-  return decisionChangedBy(
-    await checks.decided(repo, prNumber),
-    await checks.overrides(repo, prNumber),
-    pull.headSha,
-    current,
-  );
 }
 
 /** Queues the review a command asked for. One comment asks once: the delivery ID dedupes. */
@@ -1170,7 +1169,8 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
   const { repo, prNumber } = context.job;
   // A check the last decision at this head found passing, on the same question and mode, has
   // nothing to override: refused, so the reply never says it changed something.
-  const passed = (await store.decided(repo, prNumber)).some(
+  const decided = await store.decided(repo, prNumber);
+  const passed = decided.some(
     (check) =>
       check.headSha === pull.headSha &&
       check.name === found.name &&
@@ -1203,6 +1203,25 @@ async function overrideCommand(context: Context, checkName: string): Promise<Out
     return { ok: false, reply: "The override couldn't be recorded. Try again." };
   }
   if (await context.deps.store.reviewedHead(repo, prNumber, pull.headSha)) {
+    // The head's last decision already counts it (the same override again): nothing to decide
+    // again, and a claims-only run would be turned away without posting. Overrides that can't be
+    // read back queue the run anyway; its prepare decides.
+    const current = checks.filter((check) => check.mode !== "off");
+    const changed = await store.overrides(repo, prNumber).then(
+      (overrides) => decisionChangedBy(decided, overrides, pull.headSha, current),
+      (error: unknown) => {
+        context.deps.log("check overrides not read", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return true;
+      },
+    );
+    if (!changed) {
+      return {
+        ok: true,
+        reply: `Recorded. \`${found.name}\` no longer counts while its question and mode stay the same. The decision for ${short(pull.headSha)} already reflects it.`,
+      };
+    }
     // Decided again at this head: a claims-only run, with no claim to recheck, posts a new
     // decision when the override changes which checks count.
     await queueRequestedReview(

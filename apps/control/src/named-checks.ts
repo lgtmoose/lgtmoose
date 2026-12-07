@@ -367,11 +367,10 @@ export async function recordNamedCheckDecision(
  * clears (its instruction and mode the same, and not a pass), or one it did that none clears now.
  * Only checks the base branch still asks (`current`, those not off) count.
  *
- * With no decision at that head, an override counts as a change only for a check the base still
- * asks whose latest known result isn't a pass: the PR's last decision's, at another commit, for
- * the same question and mode. With none known, it counts. `review` and a claims-only run's
- * prepare (`overridesChanged`) both decide by this rule, so `review` never queues a run prepare
- * turns away.
+ * With no decision recorded at that head, any override of a check the base still asks counts:
+ * the head's decision may have been posted but not recorded, and an earlier head's result says
+ * nothing about this one. `review` and a claims-only run's prepare (`overridesChanged`) both
+ * decide by this rule, so `review` never queues a run prepare turns away.
  */
 export function decisionChangedBy(
   decided: readonly DecidedCheck[],
@@ -387,18 +386,7 @@ export function decisionChangedBy(
         now.mode === check.mode,
     );
   const atHead = decided.filter((check) => check.headSha === headSha);
-  if (atHead.length === 0) {
-    return overrides.some((override) => {
-      if (!asked(override)) return false;
-      const known = decided.find(
-        (check) =>
-          check.name === override.name.toLowerCase() &&
-          check.instruction === override.instruction &&
-          check.mode === override.mode,
-      );
-      return known === undefined || known.result !== "pass";
-    });
-  }
+  if (atHead.length === 0) return overrides.some(asked);
   return atHead.filter(asked).some((check) => {
     const clears =
       check.result !== "pass" &&

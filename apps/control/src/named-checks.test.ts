@@ -151,7 +151,7 @@ describe("check overrides (NIC-1241)", () => {
     expect(errored[0]).toMatchObject({ overridden: false, effect: "blocking" });
   });
 
-  it("with no decision at the head, counts an override as a change unless its check last passed", async () => {
+  it("with no decision at the head, counts any override of a check the base asks as a change", async () => {
     const checks = memoryNamedCheckStore();
     await checks.saveOverride(REPO, 7, { ...rollback, login: "lead" }, [rollback]);
     const overrides = await checks.overrides(REPO, 7);
@@ -168,15 +168,13 @@ describe("check overrides (NIC-1241)", () => {
       },
     ];
     expect(decisionChangedBy(earlier("fail"), overrides, HEAD, [rollback])).toBe(true);
-    // Its latest known result is a pass: nothing to clear, no change.
-    expect(decisionChangedBy(earlier("pass"), overrides, HEAD, [rollback])).toBe(false);
-    // None known: it counts.
+    // The check passed at an earlier head, but this head's decision (posted, not recorded) may
+    // have failed it: an earlier result says nothing about this head, so it counts.
+    expect(decisionChangedBy(earlier("pass"), overrides, HEAD, [rollback])).toBe(true);
     expect(decisionChangedBy([], overrides, HEAD, [rollback])).toBe(true);
     // A claims-only run's prepare decides by the same rule, so it never runs what `review` won't
     // ask for, nor turns away what it does.
     await checks.recordDecision(REPO, 7, earlier("pass"));
-    expect(await overridesChanged(checks, prepared([rollback]), manifest)).toBe(false);
-    await checks.recordDecision(REPO, 7, earlier("fail"));
     expect(await overridesChanged(checks, prepared([rollback]), manifest)).toBe(true);
     // Not once the base stops asking it, or asks it differently.
     expect(decisionChangedBy([], overrides, HEAD, [])).toBe(false);

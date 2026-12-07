@@ -6211,6 +6211,38 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       ]);
     });
 
+    it("decides again with an override when the head's decision was posted but not recorded", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      // The check passed at an earlier head, and that decision was recorded.
+      const earlier = "e".repeat(40);
+      await checks.recordDecision("acme/shop", 7, [
+        { headSha: earlier, base: "{}", ...CHECK, result: "pass", overridden: false },
+      ]);
+      // At this head it fails; the decision posts, but recording it fails and is only logged.
+      const recordDecision = checks.recordDecision.bind(checks);
+      checks.recordDecision = async () => {
+        throw new Error("connection reset");
+      };
+      expect((await checked(h, 1)).posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha: earlier, result: "pass" }),
+      ]);
+      checks.recordDecision = recordDecision;
+      // An override at this head: the claims-only run it asks for reuses the head's result and,
+      // with no decision recorded here, takes the override as a change rather than turning away.
+      await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
+      const again = await checked(h, 2, claimsOnlyJob);
+      expect(again.prepared.superseded).toBe(false);
+      expect(again.prepared.batches).toEqual([]);
+      expect(again.posted).toMatchObject({ event: "APPROVE" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha, overridden: true }),
+      ]);
+    });
+
     it("turns a claims-only run away for the spend cap when the cap leaves out its checks batch", async () => {
       await withCheck();
       const { h } = rechecking();
