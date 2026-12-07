@@ -61,6 +61,8 @@ export interface StoredCheckOverride {
 /** One check as a posted decision settled it. */
 export interface DecidedCheck {
   headSha: string;
+  /** The base its checks were asked against (`baseOf`): the merge base and base branch. */
+  base: string;
   name: string;
   instruction: string;
   mode: "warning" | "error";
@@ -87,8 +89,17 @@ export interface NamedCheckStore {
   ): Promise<void>;
   /** The checks as the PR's last posted decision settled them. */
   decided(repo: string, prNumber: number): Promise<DecidedCheck[]>;
-  /** Replaces the PR's decided checks with a decision just posted at `headSha`. */
-  recordDecision(repo: string, prNumber: number, checks: readonly DecidedCheck[]): Promise<void>;
+  /**
+   * Replaces the PR's decided checks with a decision `runId` just posted, unless the rows stored
+   * came from a run that started after it: a newer run's decision is never replaced by an older
+   * run's late one.
+   */
+  recordDecision(
+    repo: string,
+    prNumber: number,
+    checks: readonly DecidedCheck[],
+    runId?: string,
+  ): Promise<void>;
 }
 
 /** A `NamedCheckStore` in memory, for tests and local runs without a database. */
@@ -113,6 +124,7 @@ export function memoryNamedCheckStore(): NamedCheckStore & {
       ]);
     },
     decided: async (repo, prNumber) => decisions.get(key(repo, prNumber)) ?? [],
+    // In memory, runs have no start times: the last write wins.
     async recordDecision(repo, prNumber, checks) {
       decisions.set(key(repo, prNumber), [...checks]);
     },
@@ -135,6 +147,11 @@ function cacheFingerprint(defined: readonly DefinedCheck[], prepared: PreparedRe
     mergeBase: prepared.mergeBase,
     baseRef: prepared.pr.baseRef,
   });
+}
+
+/** The base a run's checks are asked against: its merge base and base branch. */
+export function baseOf(prepared: PreparedReview): string {
+  return JSON.stringify({ mergeBase: prepared.mergeBase, baseRef: prepared.pr.baseRef });
 }
 
 async function cachedResults(
@@ -227,14 +244,6 @@ function answersAll(defined: readonly DefinedCheck[], results: readonly NamedChe
   return defined.every((check) => answered.has(check.name.toLowerCase()));
 }
 
-/** The names of the checks an override clears, sorted. */
-function overriddenNames(settled: readonly { name: string; overridden: boolean }[]): string[] {
-  return settled
-    .filter((check) => check.overridden)
-    .map((check) => check.name)
-    .toSorted();
-}
-
 const repoOf = (prepared: PreparedReview) => `${prepared.target.owner}/${prepared.target.repo}`;
 
 /** The reason a check settled from the head's last decision gives. */
@@ -288,8 +297,11 @@ export async function namedCheckReview(
     checks !== undefined &&
     !answersAll(manifest.defined, results ?? [])
   ) {
+    // That decision's rows at this head, asked against the same base: one made before the PR
+    // was retargeted, or before its merge base moved, answered another question.
+    const base = baseOf(prepared);
     const decided = (await checks.decided(repoOf(prepared), target.number)).filter(
-      (check) => check.headSha === pr.headSha,
+      (check) => check.headSha === pr.headSha && check.base === base,
     );
     for (const check of manifest.defined) {
       if (answered.has(check.name)) continue;
@@ -322,13 +334,14 @@ export async function namedCheckReview(
 /**
  * Stores the checks a decision settled, once it's posted (or recorded, in shadow mode): what
  * `override` and `overridesChanged` read. A run that fails, goes stale or is superseded before
- * then records nothing.
+ * then records nothing, and a run older than the one whose decision is stored replaces nothing.
  */
 export async function recordNamedCheckDecision(
   checks: NamedCheckStore | undefined,
   prepared: PreparedReview,
   manifest: ChecksManifest,
   settled: readonly SettledCheck[],
+  runId?: string,
 ): Promise<void> {
   if (checks === undefined) return;
   const instructions = new Map(manifest.defined.map((check) => [check.name, check.instruction]));
@@ -337,12 +350,14 @@ export async function recordNamedCheckDecision(
     prepared.target.number,
     settled.map((check) => ({
       headSha: prepared.pr.headSha,
+      base: baseOf(prepared),
       name: check.name,
       instruction: instructions.get(check.name) ?? "",
       mode: check.mode,
       result: check.result,
       overridden: check.overridden,
     })),
+    runId,
   );
 }
 
@@ -350,9 +365,13 @@ export async function recordNamedCheckDecision(
  * Whether `overrides` would clear a different set of the checks the PR's last decision at
  * `headSha` settled than that decision did: a check it didn't count as overridden that one now
  * clears (its instruction and mode the same, and not a pass), or one it did that none clears now.
- * Only checks the base branch still asks (`current`, those not off) count. With no decision at
- * that head, as `overridesChanged` takes it, any override of a check the base still asks counts
- * as a change.
+ * Only checks the base branch still asks (`current`, those not off) count.
+ *
+ * With no decision at that head, an override counts as a change only for a check the base still
+ * asks whose latest known result isn't a pass: the PR's last decision's, at another commit, for
+ * the same question and mode. With none known, it counts. `review` and a claims-only run's
+ * prepare (`overridesChanged`) both decide by this rule, so `review` never queues a run prepare
+ * turns away.
  */
 export function decisionChangedBy(
   decided: readonly DecidedCheck[],
@@ -368,7 +387,18 @@ export function decisionChangedBy(
         now.mode === check.mode,
     );
   const atHead = decided.filter((check) => check.headSha === headSha);
-  if (atHead.length === 0) return overrides.some(asked);
+  if (atHead.length === 0) {
+    return overrides.some((override) => {
+      if (!asked(override)) return false;
+      const known = decided.find(
+        (check) =>
+          check.name === override.name.toLowerCase() &&
+          check.instruction === override.instruction &&
+          check.mode === override.mode,
+      );
+      return known === undefined || known.result !== "pass";
+    });
+  }
   return atHead.filter(asked).some((check) => {
     const clears =
       check.result !== "pass" &&
@@ -386,8 +416,8 @@ export function decisionChangedBy(
  * Whether the PR's overrides now clear a different set of checks at this head than its last
  * posted decision there counted: then a claims-only run (NIC-1206) has a new decision to post,
  * though it has no claim to recheck. Only with a result reused for the head
- * (`manifest.results`); a run with a checks batch posts anyway. With no decision recorded at this
- * head, any override that clears a check counts as a change.
+ * (`manifest.results`); a run with a checks batch posts anyway. Decided by `decisionChangedBy`,
+ * against the run's checks, the same rule `review` uses.
  */
 export async function overridesChanged(
   checks: NamedCheckStore | undefined,
@@ -396,12 +426,10 @@ export async function overridesChanged(
 ): Promise<boolean> {
   if (checks === undefined || manifest?.results === undefined) return false;
   const repo = repoOf(prepared);
-  const overrides = await checks.overrides(repo, prepared.target.number);
-  const now = overriddenNames(settleChecks(manifest.defined, manifest.results, overrides));
-  const before = overriddenNames(
-    (await checks.decided(repo, prepared.target.number)).filter(
-      (check) => check.headSha === prepared.pr.headSha,
-    ),
+  return decisionChangedBy(
+    await checks.decided(repo, prepared.target.number),
+    await checks.overrides(repo, prepared.target.number),
+    prepared.pr.headSha,
+    manifest.defined,
   );
-  return JSON.stringify(now) !== JSON.stringify(before);
 }

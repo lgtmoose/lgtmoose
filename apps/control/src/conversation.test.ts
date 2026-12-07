@@ -1757,6 +1757,7 @@ describe("override (NIC-1241)", () => {
   ];
   const decided = (result: "pass" | "fail", overridden = false, headSha = HEAD) => ({
     headSha,
+    base: "{}",
     name: "migration-rollback",
     instruction: "A migration has a rollback.",
     mode: "error" as const,
@@ -1889,6 +1890,28 @@ describe("override (NIC-1241)", () => {
     f.deps.namedChecks = store;
     await handleConversation(f.deps, job());
     expect(f.queued).toEqual([expect.objectContaining({ requested: "review", claimsOnly: true })]);
+  });
+
+  it("doesn't queue a re-decision prepare would turn away: no decision at the head, and the check last passed", async () => {
+    const store = memoryNamedCheckStore();
+    // The PR's last decision, at an earlier commit, found the check passing.
+    await store.recordDecision("acme/shop", 12, [decided("pass", false, "e".repeat(40))]);
+    await store.saveOverride(
+      "acme/shop",
+      12,
+      { ...checks[0], login: "lead" } as Parameters<typeof store.saveOverride>[2],
+      checks,
+    );
+    const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+      permissions: { maintainer: "write" },
+      reviewed: true,
+      pendingFixClaims: false,
+      checks,
+    });
+    f.deps.namedChecks = store;
+    await handleConversation(f.deps, job());
+    expect(f.queued).toEqual([]);
+    expect(f.replies[0]?.body).toContain("is already reviewed");
   });
 
   it("says the head is reviewed once the base turns every check off, though an override is unapplied", async () => {

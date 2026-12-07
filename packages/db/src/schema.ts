@@ -510,8 +510,8 @@ export const namedCheckOverrides = pgTable(
 
 /**
  * The named checks as the pull request's last posted decision settled them (NIC-1241), one row
- * per check, replaced by each decision posted: the commit, the result, and whether an override
- * cleared it. `override` reads it to refuse a check that passed, and a claims-only run (NIC-1206)
+ * per check, replaced by each decision posted: the commit and base, the run, the result, and
+ * whether an override cleared it. `override` reads it to refuse a check that passed, and a claims-only run (NIC-1206)
  * to tell whether the overrides now clear a different set of checks at that commit.
  */
 export const namedCheckDecisions = pgTable(
@@ -521,6 +521,16 @@ export const namedCheckDecisions = pgTable(
     repo: text("repo").notNull(),
     prNumber: integer("pr_number").notNull(),
     headSha: text("head_sha").notNull(),
+    /**
+     * The base the decision's checks were asked against: its merge base and base branch. A
+     * claims-only run falls back on a row only for the same base.
+     */
+    base: text("base").notNull(),
+    /**
+     * The run that posted the decision. A run that posts later than a newer run doesn't replace
+     * that run's rows (by `review_runs.created_at`). Null once the run is deleted.
+     */
+    runId: uuid("run_id").references(() => reviewRuns.id, { onDelete: "set null" }),
     name: text("name").notNull(),
     instruction: text("instruction").notNull(),
     mode: text("mode").notNull(),

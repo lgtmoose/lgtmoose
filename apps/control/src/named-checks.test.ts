@@ -3,6 +3,7 @@ import { headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import {
   CHECK_SPEND_CAP_NOTE,
+  baseOf,
   decisionChangedBy,
   memoryNamedCheckStore,
   namedCheckReview,
@@ -150,23 +151,33 @@ describe("check overrides (NIC-1241)", () => {
     expect(errored[0]).toMatchObject({ overridden: false, effect: "blocking" });
   });
 
-  it("counts any override of a check the base still asks as a change when the head has no decision", async () => {
+  it("with no decision at the head, counts an override as a change unless its check last passed", async () => {
     const checks = memoryNamedCheckStore();
     await checks.saveOverride(REPO, 7, { ...rollback, login: "lead" }, [rollback]);
     const overrides = await checks.overrides(REPO, 7);
     // A decision at an earlier commit only: none at this head.
-    const earlier = [
+    const earlier = (result: "pass" | "fail") => [
       {
         headSha: "e".repeat(40),
+        base: "{}",
         name: rollback.name,
         instruction: rollback.instruction,
         mode: rollback.mode,
-        result: "fail" as const,
-        overridden: true,
+        result,
+        overridden: false,
       },
     ];
-    expect(decisionChangedBy(earlier, overrides, HEAD, [rollback])).toBe(true);
+    expect(decisionChangedBy(earlier("fail"), overrides, HEAD, [rollback])).toBe(true);
+    // Its latest known result is a pass: nothing to clear, no change.
+    expect(decisionChangedBy(earlier("pass"), overrides, HEAD, [rollback])).toBe(false);
+    // None known: it counts.
     expect(decisionChangedBy([], overrides, HEAD, [rollback])).toBe(true);
+    // A claims-only run's prepare decides by the same rule, so it never runs what `review` won't
+    // ask for, nor turns away what it does.
+    await checks.recordDecision(REPO, 7, earlier("pass"));
+    expect(await overridesChanged(checks, prepared([rollback]), manifest)).toBe(false);
+    await checks.recordDecision(REPO, 7, earlier("fail"));
+    expect(await overridesChanged(checks, prepared([rollback]), manifest)).toBe(true);
     // Not once the base stops asking it, or asks it differently.
     expect(decisionChangedBy([], overrides, HEAD, [])).toBe(false);
     expect(
@@ -178,9 +189,10 @@ describe("check overrides (NIC-1241)", () => {
     const checks = memoryNamedCheckStore();
     const review = prepared([rollback, openapi]);
     await checks.recordDecision(REPO, 7, [
-      { headSha: HEAD, ...rollback, result: "pass", overridden: false },
+      { headSha: HEAD, base: baseOf(review), ...rollback, result: "pass", overridden: false },
       {
         headSha: HEAD,
+        base: baseOf(review),
         ...openapi,
         instruction: "An older question.",
         result: "pass",
@@ -216,6 +228,30 @@ describe("check overrides (NIC-1241)", () => {
     expect(moved[0]).toMatchObject({ result: "inconclusive" });
   });
 
+  it("doesn't fall back on a decision made against another base: a retargeted PR's check is inconclusive", async () => {
+    const checks = memoryNamedCheckStore();
+    const before = prepared([rollback]);
+    await checks.recordDecision(REPO, 7, [
+      { headSha: HEAD, base: baseOf(before), ...rollback, result: "pass", overridden: false },
+    ]);
+    const failedBatch: ChecksManifest = { defined: [rollback], index: 1 };
+    // Retargeted to another branch, or the merge base moved: same head, another question.
+    for (const after of [
+      prepared([rollback], { baseRef: "release" }),
+      prepared([rollback], { mergeBase: "c".repeat(40) }),
+    ]) {
+      const settled = await namedCheckReview(memoryStore(), checks, RUN, after, failedBatch, {
+        claimsOnly: true,
+      });
+      expect(settled[0]).toMatchObject({ result: "inconclusive" });
+    }
+    // On the same base it does.
+    const same = await namedCheckReview(memoryStore(), checks, RUN, before, failedBatch, {
+      claimsOnly: true,
+    });
+    expect(same[0]).toMatchObject({ result: "pass" });
+  });
+
   it("records what a posted decision settled, with each check's instruction", async () => {
     const checks = memoryNamedCheckStore();
     const review = prepared([rollback]);
@@ -224,6 +260,7 @@ describe("check overrides (NIC-1241)", () => {
     expect(await checks.decided(REPO, 7)).toEqual([
       {
         headSha: HEAD,
+        base: baseOf(review),
         name: "migration-rollback",
         instruction: rollback.instruction,
         mode: "error",

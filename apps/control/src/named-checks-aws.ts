@@ -1,6 +1,7 @@
 import type { CheckResult } from "@lgtmoose/core";
-import { namedCheckDecisions, namedCheckOverrides } from "@lgtmoose/db";
-import { and, asc, eq, notInArray, sql } from "drizzle-orm";
+import { namedCheckDecisions, namedCheckOverrides, reviewRuns } from "@lgtmoose/db";
+import { and, asc, eq, gt, notInArray, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "./database.js";
 import {
   MAX_CHECK_OVERRIDES,
@@ -105,6 +106,7 @@ export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
           ? [
               {
                 headSha: row.headSha,
+                base: row.base,
                 name: row.name,
                 instruction: row.instruction,
                 mode: row.mode as DecidedCheck["mode"],
@@ -115,9 +117,27 @@ export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
           : [],
       );
     },
-    async recordDecision(repo, prNumber, checks) {
+    async recordDecision(repo, prNumber, checks, runId) {
       await db.transaction(async (tx) => {
         await lockPr(tx, repo, prNumber);
+        // The lock puts the writes in turn, not in order: a run that started before the one whose
+        // decision is stored (an older head's, posting late) leaves that decision alone.
+        if (runId !== undefined) {
+          const mine = alias(reviewRuns, "mine");
+          const [newer] = await tx
+            .select({ id: namedCheckDecisions.id })
+            .from(namedCheckDecisions)
+            .innerJoin(reviewRuns, eq(reviewRuns.id, namedCheckDecisions.runId))
+            .innerJoin(mine, eq(mine.id, runId))
+            .where(
+              and(
+                pr(namedCheckDecisions, repo, prNumber),
+                gt(reviewRuns.createdAt, mine.createdAt),
+              ),
+            )
+            .limit(1);
+          if (newer !== undefined) return;
+        }
         await tx.delete(namedCheckDecisions).where(pr(namedCheckDecisions, repo, prNumber));
         if (checks.length === 0) return;
         await tx.insert(namedCheckDecisions).values(
@@ -125,6 +145,8 @@ export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
             repo: repo.toLowerCase(),
             prNumber,
             headSha: check.headSha,
+            base: check.base,
+            runId: runId ?? null,
             name: check.name,
             instruction: check.instruction,
             mode: check.mode,

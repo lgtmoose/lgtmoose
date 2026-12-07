@@ -1,5 +1,5 @@
 {
-  "id": "2b34fa45-9a24-4bc4-a391-a61e3a5447eb",
+  "id": "28206024-8656-4f54-b455-c9667fe96d48",
   "prevId": "52124c9f-a15c-4b63-a65b-465e76a462df",
   "version": "7",
   "dialect": "postgresql",
@@ -1694,6 +1694,18 @@
           "primaryKey": false,
           "notNull": true
         },
+        "base": {
+          "name": "base",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "run_id": {
+          "name": "run_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "name": {
           "name": "name",
           "type": "text",
@@ -1761,7 +1773,17 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "named_check_decisions_run_id_review_runs_id_fk": {
+          "name": "named_check_decisions_run_id_review_runs_id_fk",
+          "tableFrom": "named_check_decisions",
+          "tableTo": "review_runs",
+          "columnsFrom": ["run_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},

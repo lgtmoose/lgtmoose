@@ -60,6 +60,7 @@ describe.skipIf(adminUrl === undefined)("named-check decisions on real Postgres"
     const decision = (n: number): DecidedCheck[] =>
       ["migration-rollback", "openapi"].map((name) => ({
         headSha: String(n).padStart(40, "0"),
+        base: "{}",
         name,
         instruction: `Check ${name}.`,
         mode: "error",

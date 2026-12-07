@@ -3253,6 +3253,7 @@ async function postRun(
       prepared,
       manifest.checks ?? { defined: [] },
       settledChecks ?? [],
+      runId,
     ).catch((error: unknown) => {
       deps.log("named checks' decision not recorded", {
         runId,

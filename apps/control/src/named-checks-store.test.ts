@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { namedCheckOverrides } from "@lgtmoose/db";
+import { namedCheckOverrides, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -74,9 +74,59 @@ describe("drizzleNamedCheckStore (NIC-1241)", () => {
     expect(read.map((override) => override.name)).not.toContain("bad");
   });
 
+  it("doesn't let an older run's late decision replace a newer run's", async () => {
+    const [pr] = await db
+      .insert(pullRequests)
+      .values({
+        installationId: 1,
+        repo: "acme/shop",
+        number: 9,
+        author: "dev",
+        headSha: "h",
+        baseSha: "b",
+      })
+      .returning({ id: pullRequests.id });
+    if (pr === undefined) throw new Error("no pull request");
+    const run = async (headSha: string, at: Date) => {
+      const [row] = await db
+        .insert(reviewRuns)
+        .values({ pullRequestId: pr.id, headSha, kind: "full", status: "running", createdAt: at })
+        .returning({ id: reviewRuns.id });
+      if (row === undefined) throw new Error("no run");
+      return row.id;
+    };
+    const older = await run("a".repeat(40), new Date("2026-11-01T00:00:00Z"));
+    const newer = await run("b".repeat(40), new Date("2026-11-01T00:05:00Z"));
+    const at = (headSha: string) => ({
+      headSha,
+      base: "{}",
+      name: "migration-rollback",
+      instruction: "A migration has a rollback.",
+      mode: "error" as const,
+      result: "fail" as const,
+      overridden: false,
+    });
+    await store.recordDecision("acme/shop", 9, [at("b".repeat(40))], newer);
+    // The older head's run posts late: the newer head's decision stays.
+    await store.recordDecision("acme/shop", 9, [at("a".repeat(40))], older);
+    expect((await store.decided("acme/shop", 9)).map((row) => row.headSha)).toEqual([
+      "b".repeat(40),
+    ]);
+    // A later run (a claims-only one at that head, say) does replace it.
+    const later = await run("b".repeat(40), new Date("2026-11-01T00:10:00Z"));
+    await store.recordDecision(
+      "acme/shop",
+      9,
+      [{ ...at("b".repeat(40)), overridden: true }],
+      later,
+    );
+    expect((await store.decided("acme/shop", 9)).map((row) => row.overridden)).toEqual([true]);
+  });
+
   it("replaces the PR's decided checks with each decision recorded", async () => {
     const decided = {
       headSha: "a".repeat(40),
+      base: '{"mergeBase":"b","baseRef":"main"}',
       name: "migration-rollback",
       instruction: "A migration has a rollback.",
       mode: "error" as const,
