@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parseRepoConfigYaml } from "@lgtmoose/config";
+import { ConfigError, parseRepoConfigYaml } from "@lgtmoose/config";
 import {
   forgetLearning,
   isLearningMarkerId,
@@ -22,23 +22,30 @@ import { GitHubError } from "@lgtmoose/poster";
  * - **Opt-in, with a permission of its own.** A GitHub App can't limit Contents write to one
  *   branch, so the sync needs the App to have Contents: write and Pull requests: write, and runs
  *   only where a repository asks for it. An installation without them is logged, counted and
- *   skipped before any repository is read; a write GitHub refuses skips that repository. The
- *   rest of the run goes on.
+ *   skipped before any repository is read. A write GitHub refuses (pushing the branch or closing
+ *   the PR) skips that repository until it's due again; a refused or failed read is an error,
+ *   tried again the next run. The rest of the run goes on.
  * - **One branch.** It only ever writes `SYNC_BRANCH`, reset to the default branch's tip with
  *   the new file on top. Nothing is pushed when the file is unchanged, and an open PR that the
  *   default branch has caught up with is closed.
- * - **Daily, bounded, each repository every 30 days.** It runs daily. First it settles every
- *   repository with a sync PR not settled yet, whatever its time. Then, for at most `budgetMs`,
- *   it checks the repositories that are due, least recently checked first: one with the sync on
- *   is due `SYNC_INTERVAL_MS` (29.5 days) after its last check, so the daily run checks it every
- *   30 days, and one with it off is due the next day, so turning it on takes effect within a
- *   day. What a run doesn't reach is first in line for the next.
+ * - **Daily, bounded, each repository every 30 days.** It runs daily, and starts work for at
+ *   most `budgetMs` from the start of the run, listing included. First it settles the
+ *   repositories with a sync PR not settled yet. Then it checks the repositories that are due,
+ *   least recently checked first: one with the sync on is due `SYNC_INTERVAL_MS` (29.5 days)
+ *   after its last check, so the daily run checks it every 30 days, and one with it off, or
+ *   whose config is invalid, is due the next day, so turning it on takes effect within a day.
+ *   What a run doesn't reach is first in line for the next.
  * - **Retiring on merge.** Each push is recorded with the IDs of the repository's own learnings
  *   in the file (`LearningSyncStore`). The next run reads the file at a merged PR's merge commit
  *   and retires the recorded learnings missing from it, as `forget` by whoever merged it, with
  *   the same access check. That needs no write access and happens whatever the config says now.
  *   A push stays unsettled, for the next run, when a permission couldn't be read.
  *   A learning made after the push isn't recorded, so it's never retired for being missing.
+ *   A push is recorded only if its PR is still open after the branch moved: one merged or
+ *   closed meanwhile is settled against what it actually merged first.
+ *   An archived repository is still settled, but never synced. One no installation lists any
+ *   more (removed from the installation, renamed, deleted, transferred) can't be read, so its
+ *   pending push is dropped and a merge there retires nothing.
  * - **Only the repository's own learnings.** Org-wide ones, and other repositories' names, are
  *   left out of the file: they may come from private repositories, and this one may be public.
  */
@@ -93,8 +100,11 @@ export interface SyncPull {
 
 /** One installation's calls. */
 export interface LearningsSyncRepos {
-  /** The repositories the installation can see, owner/name, archived ones left out. */
-  repositories(): Promise<string[]>;
+  /**
+   * The repositories the installation can see, owner/name. Archived ones are settled but never
+   * synced.
+   */
+  repositories(): Promise<{ repo: string; archived: boolean }[]>;
   /**
    * The default branch: its name, tip commit and that commit's tree. Undefined for an empty
    * repository, which has no commit.
@@ -108,7 +118,8 @@ export interface LearningsSyncRepos {
   /**
    * Commits `content` at `path` on top of `base` and points `branch` at that commit, creating
    * the branch or moving it there. Returns the commit's SHA. Throws `SyncWriteRefused` when
-   * GitHub refuses the branch update, such as for a ruleset.
+   * GitHub refuses the branch update, such as for a ruleset. `syncLearnings` reads a 403 from
+   * it, or from `closePull`, as a refusal too.
    */
   commit(
     repo: string,
@@ -201,7 +212,7 @@ export interface LearningsSyncCounts {
   pullsClosed: number;
   /** Learnings retired because a merged sync PR removed them. */
   learningsRetired: number;
-  /** Repositories due that this run's budget didn't reach. */
+  /** Pending or due repositories that this run's budget didn't reach. */
   deferred: number;
   /** Unsettled pushes to repositories no installation lists any more, dropped. */
   expired: number;
@@ -215,12 +226,19 @@ function reason(error: unknown): string {
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/** A write GitHub refused that isn't worth retrying: a permission or a rule. */
-function refused(error: unknown): boolean {
-  return (
-    error instanceof SyncWriteRefused ||
-    (error instanceof GitHubError && error.status === 403 && !error.rateLimited)
-  );
+/**
+ * Runs one of the sync's writes, reading a 403 that isn't a rate limit as a refusal (a missing
+ * permission). Only writes: a 403 on a read is an error, and the next run tries again.
+ */
+async function write<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 403 && !error.rateLimited) {
+      throw new SyncWriteRefused(error.message);
+    }
+    throw error;
+  }
 }
 
 /** Syncs the repositories that opted in and are due. Errors are counted and logged, never thrown. */
@@ -243,11 +261,19 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
   }
   const now = deps.now ?? (() => new Date());
   const allowed = (owner: string) => deps.allowedOrgs.some((org) => same(org, owner));
+  // The budget counts from the start: listing and settling are bounded by it too.
+  const stopAt = now().getTime() + (deps.budgetMs ?? DEFAULT_SYNC_BUDGET_MS);
+  const outOfTime = () => now().getTime() >= stopAt;
   try {
     const unsettled = await deps.store.unsettledRepos();
     const checks = await deps.store.checks();
     // Every allowed repository, once: an installation without write only for its pending ones.
-    const listed: { github: LearningsSyncRepos; repo: string; canWrite: boolean }[] = [];
+    const listed: {
+      github: LearningsSyncRepos;
+      repo: string;
+      canWrite: boolean;
+      archived: boolean;
+    }[] = [];
     let listedAll = true;
     for (const installation of await deps.github.installations()) {
       if (!allowed(installation.account)) continue;
@@ -262,9 +288,9 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
       }
       try {
         const github = await deps.github.forInstallation(installation.id);
-        for (const repo of await github.repositories()) {
+        for (const { repo, archived } of await github.repositories()) {
           if (allowed(repo.split("/")[0] ?? "")) {
-            listed.push({ github, repo, canWrite: installation.canWrite });
+            listed.push({ github, repo, canWrite: installation.canWrite, archived });
           }
         }
       } catch (error) {
@@ -277,13 +303,19 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
       }
     }
 
-    // First, every pending repository, whatever the time: merges are retired within a day,
+    // First, the pending repositories, archived ones too: merges are retired within a day,
     // before the opt-in, permission and interval gates.
     const open = new Map<string, LearningSyncRecord>();
     const unsettledFailed = new Set<string>();
     for (const { github, repo } of listed) {
       const key = repo.toLowerCase();
       if (!unsettled.has(key)) continue;
+      if (outOfTime()) {
+        // Left for the next run, and not synced now: a new push would replace it.
+        unsettledFailed.add(key);
+        counts.deferred += 1;
+        continue;
+      }
       try {
         const record = await settle(deps, github, repo, counts);
         if (record !== undefined) open.set(key, record);
@@ -300,26 +332,30 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
       const seen = new Set(listed.map(({ repo }) => repo.toLowerCase()));
       for (const key of unsettled) {
         if (seen.has(key)) continue;
-        const record = await deps.store.latest(key);
-        if (record !== undefined) await deps.store.settle(record.id);
-        counts.expired += 1;
-        deps.log("learnings sync: sync PR of a repository no longer listed dropped", {
-          repo: key,
-        });
+        try {
+          const record = await deps.store.latest(key);
+          if (record !== undefined) await deps.store.settle(record.id);
+          counts.expired += 1;
+          deps.log("learnings sync: sync PR of a repository no longer listed dropped", {
+            repo: key,
+          });
+        } catch (error) {
+          counts.errors += 1;
+          deps.log("learnings sync: sync PR not dropped", { repo: key, error: reason(error) });
+        }
       }
     }
 
-    // Then the due repositories, least recently checked first, for at most the budget.
-    const stopAt = now().getTime() + (deps.budgetMs ?? DEFAULT_SYNC_BUDGET_MS);
+    // Then the due repositories, least recently checked first, for what's left of the budget.
     const dueAt = (key: string) => {
       const check = checks.get(key);
       if (check === undefined) return 0;
       return check.at.getTime() + (check.enabled ? SYNC_INTERVAL_MS : DISABLED_RECHECK_MS);
     };
     const due = listed
-      .filter(({ repo, canWrite }) => {
+      .filter(({ repo, canWrite, archived }) => {
         const key = repo.toLowerCase();
-        return canWrite && !unsettledFailed.has(key) && dueAt(key) <= now().getTime();
+        return canWrite && !archived && !unsettledFailed.has(key) && dueAt(key) <= now().getTime();
       })
       .sort(
         (a, b) =>
@@ -328,7 +364,7 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
       );
     for (const { github, repo } of due) {
       const key = repo.toLowerCase();
-      if (now().getTime() >= stopAt) {
+      if (outOfTime()) {
         counts.deferred += 1;
         continue;
       }
@@ -336,13 +372,20 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
         const enabled = await syncRepo(deps, github, repo, open.get(key), counts);
         await deps.store.markChecked(key, enabled);
       } catch (error) {
-        if (refused(error)) {
+        if (error instanceof SyncWriteRefused) {
           counts.skippedPermission += 1;
           deps.log("learnings sync: repository skipped, GitHub refused", {
             repo,
             error: reason(error),
           });
-          await deps.store.markChecked(key, true);
+          // Only a write is refused, after the config turned the sync on.
+          await deps.store.markChecked(key, true).catch((markError: unknown) => {
+            counts.errors += 1;
+            deps.log("learnings sync: repository not marked checked", {
+              repo,
+              error: reason(markError),
+            });
+          });
         } else {
           // Not marked checked: the next run tries again.
           counts.errors += 1;
@@ -387,7 +430,21 @@ async function syncRepo(
   const base = await github.defaultBranch(repo);
   // An empty repository: nothing to read or branch from. Looked at again tomorrow.
   if (base === undefined) return false;
-  const config = parseRepoConfigYaml(await github.fileAt(repo, ".lgtmoose.yaml", base.sha));
+  const text = await github.fileAt(repo, ".lgtmoose.yaml", base.sha);
+  let config: ReturnType<typeof parseRepoConfigYaml>;
+  try {
+    config = parseRepoConfigYaml(text);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    // Treated as off, and looked at again the next day, rather than failing every run.
+    counts.reposChecked += 1;
+    counts.disabled += 1;
+    deps.log("learnings sync: invalid .lgtmoose.yaml, treated as off", {
+      repo,
+      error: reason(error),
+    });
+    return false;
+  }
   counts.reposChecked += 1;
   if (!config.learnings.sync.enabled) {
     counts.disabled += 1;
@@ -405,7 +462,7 @@ async function syncRepo(
     // The default branch has it already. An open PR proposes something older: merged, it
     // would write stale learnings back, so it's closed.
     if (open !== undefined) {
-      await github.closePull(repo, open.prNumber);
+      await write(() => github.closePull(repo, open.prNumber));
       await deps.store.settle(open.id);
       counts.pullsClosed += 1;
       deps.log("learnings sync: stale PR closed", { repo, pr: open.prNumber });
@@ -424,13 +481,16 @@ async function syncRepo(
   if (open !== undefined && existing !== open.prNumber) {
     throw new Error(`Sync PR #${open.prNumber} changed during the run.`);
   }
-  const commitSha = await github.commit(
-    repo,
-    SYNC_BRANCH,
-    base,
-    { path: LEARNINGS_FILE_PATH, content },
-    COMMIT_MESSAGE,
+  const commitSha = await write(() =>
+    github.commit(repo, SYNC_BRANCH, base, { path: LEARNINGS_FILE_PATH, content }, COMMIT_MESSAGE),
   );
+  // The PR may have been merged or closed between the lookup and the branch moving. Recorded
+  // anyway, the new push would replace the one it merged, and the next run would diff the
+  // merged file against learnings it never held, retiring them. So it's left unrecorded: the
+  // next run settles the old push against what was merged, then syncs again.
+  if (existing !== undefined && (await github.pull(repo, existing)).state !== "open") {
+    throw new Error(`Sync PR #${existing} was merged or closed while the branch was pushed.`);
+  }
   let prNumber = existing;
   if (prNumber === undefined) {
     try {

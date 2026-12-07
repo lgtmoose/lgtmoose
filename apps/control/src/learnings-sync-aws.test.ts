@@ -23,6 +23,24 @@ const client = (fetchFn: typeof fetch) =>
   new GitHubClient({ token: async () => "t", fetch: fetchFn });
 
 describe("installationLearningsSync", () => {
+  it("lists archived repositories too, marked, so a merged sync PR in one is still settled", async () => {
+    const { fetchFn } = fakeFetch({
+      "GET /installation/repositories?per_page=100&page=1": {
+        body: {
+          total_count: 2,
+          repositories: [
+            { full_name: "acme/shop", archived: false },
+            { full_name: "acme/old", archived: true },
+          ],
+        },
+      },
+    });
+    expect(await installationLearningsSync(client(fetchFn), () => {}).repositories()).toEqual([
+      { repo: "acme/shop", archived: false },
+      { repo: "acme/old", archived: true },
+    ]);
+  });
+
   const commit = (fetchFn: typeof fetch) =>
     installationLearningsSync(client(fetchFn), () => {}).commit(
       "acme/shop",

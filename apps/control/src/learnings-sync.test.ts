@@ -32,6 +32,11 @@ interface FakeRepo {
   refuse?: "forbidden" | "ruleset";
   /** GitHub refuses to open a PR, once. */
   refusePull?: boolean;
+  /** GitHub refuses to read `.lgtmoose.yaml` with a 403, once. */
+  refuseConfigRead?: boolean;
+  archived?: boolean;
+  /** Runs as a commit is made, before the branch moves. */
+  onCommit?: () => void;
 }
 
 function fakeRepo(config: string | undefined): FakeRepo {
@@ -70,13 +75,22 @@ function fakeGitHub(
       return found;
     };
     return {
-      repositories: async () => Object.keys(repos),
+      repositories: async () =>
+        Object.entries(repos).map(([name, found]) => ({
+          repo: name,
+          archived: found.archived === true,
+        })),
       async defaultBranch(name) {
         const { tip } = repo(name);
         return tip === undefined ? undefined : { name: "main", sha: tip, treeSha: `tree-${tip}` };
       },
       async fileAt(name, path, ref) {
-        return repo(name).files.get(ref)?.get(path);
+        const target = repo(name);
+        if (path === ".lgtmoose.yaml" && target.refuseConfigRead === true) {
+          target.refuseConfigRead = false;
+          throw new GitHubError(403, "Resource not accessible by integration", "GET", "/x");
+        }
+        return target.files.get(ref)?.get(path);
       },
       async pull(name, number) {
         const pull = repo(name).pulls.get(number);
@@ -93,6 +107,7 @@ function fakeGitHub(
           throw new GitHubError(403, "Resource not accessible by integration", "POST", "/x");
         }
         if (target.refuse === "ruleset") throw new SyncWriteRefused("Repository rule violations");
+        target.onCommit?.();
         const sha = `sync-${nextCommit++}`;
         const files = new Map(target.files.get(base.sha));
         files.set(file.path, file.content);
@@ -556,7 +571,7 @@ describe("syncLearnings", () => {
     expect(store.rows[0]?.settled).toBe(true);
   });
 
-  it("settles every pending repository before the budget, which only limits due ones", async () => {
+  it("settles pending repositories before due ones, within the same budget", async () => {
     const shop = fakeRepo(ENABLED);
     const off = fakeRepo(DISABLED);
     const { deps, learnings, tick } = setup(
@@ -567,14 +582,65 @@ describe("syncLearnings", () => {
     await syncLearnings(deps);
     merge(shop, 100, "# LGTMoose learnings\n");
 
-    // No time at all: the merge is still acted on; the due repository waits.
+    // Settling takes a minute; the budget is half that: the merge is acted on first, and the
+    // due repository waits.
+    const get = learnings.get.bind(learnings);
+    deps.learnings = {
+      ...learnings,
+      get: async (id) => {
+        tick(60_000);
+        return get(id);
+      },
+    };
     tick(86_400_000);
-    expect(await syncLearnings({ ...deps, budgetMs: 0 })).toMatchObject({
+    expect(await syncLearnings({ ...deps, budgetMs: 30_000 })).toMatchObject({
       learningsRetired: 1,
       deferred: 1,
       reposChecked: 0,
     });
     expect((await learnings.get(removed.id))?.status).toBe("retired");
+  });
+
+  it("counts the budget from the start of the run, settling included", async () => {
+    const a = fakeRepo(ENABLED);
+    const b = fakeRepo(ENABLED);
+    const { deps, learnings, store, tick } = setup(
+      { "acme/a": a, "acme/b": b },
+      { permissions: { maya: "write" } },
+    );
+    const inA = (await learnings.insert(learning({ repo: "acme/a", text: "A." }), [])).learning;
+    const inB = (await learnings.insert(learning({ repo: "acme/b", text: "B." }), [])).learning;
+    await syncLearnings(deps);
+    merge(a, 100, "# LGTMoose learnings\n");
+    merge(b, 101, "# LGTMoose learnings\n");
+
+    // Each settle takes two minutes; the budget is one: the first is settled, the second left
+    // for the next run, and nothing is pushed over it.
+    const get = learnings.get.bind(learnings);
+    deps.learnings = {
+      ...learnings,
+      get: async (id) => {
+        tick(120_000);
+        return get(id);
+      },
+    };
+    tick(86_400_000);
+    expect(await syncLearnings({ ...deps, budgetMs: 60_000 })).toMatchObject({
+      learningsRetired: 1,
+      deferred: 1,
+      expired: 0,
+      errors: 0,
+    });
+    expect((await learnings.get(inA.id))?.status).toBe("retired");
+    expect((await learnings.get(inB.id))?.status).toBe("active");
+    expect(store.rows.find((row) => row.repo === "acme/b")?.settled).toBe(false);
+    expect(b.commits).toHaveLength(1);
+
+    tick(86_400_000);
+    expect(await syncLearnings({ ...deps, budgetMs: 60_000 })).toMatchObject({
+      learningsRetired: 1,
+    });
+    expect((await learnings.get(inB.id))?.status).toBe("retired");
   });
 
   it("checks a repository with the sync off again the next day", async () => {
@@ -631,5 +697,129 @@ describe("syncLearnings", () => {
     calls.length = 0;
     tick(86_400_000);
     expect(await syncLearnings(deps)).toMatchObject({ expired: 0 });
+  });
+
+  it("never records a push over a PR merged while the branch moved", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, store, later, tick } = setup(
+      { "acme/shop": shop },
+      { permissions: { maya: "write" } },
+    );
+    const first = (await learnings.insert(learning({ text: "L1." }), [])).learning;
+    await syncLearnings(deps);
+    const pushed = shop.commits[0]?.content ?? "";
+    expect(store.rows).toMatchObject([{ prNumber: 100, learningIds: [first.id] }]);
+
+    // L2 is added; while the next sync pushes, PR #100 is merged with the file it had.
+    const second = (await learnings.insert(learning({ text: "L2." }), [])).learning;
+    shop.onCommit = () => {
+      delete shop.onCommit;
+      merge(shop, 100, pushed);
+    };
+    later();
+    const racing = await syncLearnings(deps);
+
+    // The next run settles #100 against what it merged, and opens a new PR with L2.
+    tick(86_400_000);
+    const next = await syncLearnings(deps);
+    // L2 was never in #100, so its merge retires nothing.
+    expect((await learnings.get(second.id))?.status).toBe("active");
+    expect((await learnings.get(first.id))?.status).toBe("active");
+    expect(racing).toMatchObject({ pullsUpdated: 0, errors: 1 });
+    expect(next).toMatchObject({ learningsRetired: 0, pullsUpdated: 1, errors: 0 });
+    const open = store.rows.filter((row) => !row.settled);
+    expect(open).toMatchObject([{ prNumber: 101 }]);
+    expect([...(open[0]?.learningIds ?? [])].sort()).toEqual([first.id, second.id].sort());
+
+    // Merged unchanged, #101 retires nothing either.
+    merge(shop, 101, shop.commits.at(-1)?.content ?? "");
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0 });
+    expect((await learnings.get(second.id))?.status).toBe("active");
+  });
+
+  it("reads a refused read as an error, so a repository turned on is synced the next day", async () => {
+    const shop = { ...fakeRepo(ENABLED), refuseConfigRead: true };
+    const { deps, learnings, tick } = setup({ "acme/shop": shop });
+    await learnings.insert(learning(), []);
+    expect(await syncLearnings(deps)).toMatchObject({ skippedPermission: 0, errors: 1 });
+    expect(shop.commits).toEqual([]);
+
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+    expect(shop.commits).toHaveLength(1);
+  });
+
+  it("settles a merged sync PR in an archived repository, and never syncs one", async () => {
+    const shop = fakeRepo(ENABLED);
+    const old = { ...fakeRepo(ENABLED), archived: true };
+    const { deps, learnings, store, tick } = setup(
+      { "acme/shop": shop, "acme/old": old },
+      { permissions: { maya: "write" } },
+    );
+    const removed = (await learnings.insert(learning({ text: "Remove me." }), [])).learning;
+    await learnings.insert(learning({ repo: "acme/old", text: "Archived." }), []);
+    await syncLearnings(deps);
+    expect(old.commits).toEqual([]);
+
+    // Merged, then archived before the next run.
+    merge(shop, 100, "# LGTMoose learnings\n");
+    shop.archived = true;
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 1, expired: 0 });
+    expect((await learnings.get(removed.id))?.status).toBe("retired");
+    expect(store.rows.every((row) => row.settled)).toBe(true);
+  });
+
+  it("treats an invalid .lgtmoose.yaml as off and looks again the next day", async () => {
+    const shop = fakeRepo("learnings:\n  sync:\n    enabled: maybe\n");
+    const { deps, learnings, logs, tick } = setup({ "acme/shop": shop });
+    await learnings.insert(learning(), []);
+    expect(await syncLearnings(deps)).toMatchObject({ disabled: 1, errors: 0 });
+    expect(logs).toContain("learnings sync: invalid .lgtmoose.yaml, treated as off");
+
+    setConfig(shop, ENABLED);
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+  });
+
+  it("keeps going past one repository's database error in the drop and refusal paths", async () => {
+    const gone1 = fakeRepo(ENABLED);
+    const gone2 = fakeRepo(ENABLED);
+    const repos: Record<string, FakeRepo> = { "acme/gone1": gone1, "acme/gone2": gone2 };
+    const { deps, learnings, store, tick } = setup(repos);
+    await learnings.insert(learning({ repo: "acme/gone1" }), []);
+    await learnings.insert(learning({ repo: "acme/gone2" }), []);
+    await syncLearnings(deps);
+    delete repos["acme/gone1"];
+    delete repos["acme/gone2"];
+    const refusedRepo = { ...fakeRepo(ENABLED), refuse: "forbidden" as const };
+    const other = fakeRepo(ENABLED);
+    repos["acme/refused"] = refusedRepo;
+    repos["acme/other"] = other;
+    await learnings.insert(learning({ repo: "acme/refused" }), []);
+    await learnings.insert(learning({ repo: "acme/other" }), []);
+
+    const latest = store.latest.bind(store);
+    const markChecked = store.markChecked.bind(store);
+    deps.store = {
+      ...store,
+      latest: async (repo) => {
+        if (repo === "acme/gone1") throw new Error("connection reset");
+        return latest(repo);
+      },
+      markChecked: async (repo, enabled) => {
+        if (repo === "acme/refused") throw new Error("connection reset");
+        return markChecked(repo, enabled);
+      },
+    };
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({
+      expired: 1,
+      skippedPermission: 1,
+      pullsUpdated: 1,
+      errors: 2,
+    });
+    expect(other.commits).toHaveLength(1);
   });
 });

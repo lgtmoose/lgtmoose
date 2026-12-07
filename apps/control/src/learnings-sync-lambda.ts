@@ -15,14 +15,15 @@ import { log } from "./log.js";
 /**
  * The learnings sync Lambda (NIC-838), run daily on its own schedule, so it never holds up the
  * reconciler. Like the reconciler, it runs in the VPC for the database and reaches GitHub as
- * the App; it makes no model calls. Each run starts repositories for `SYNC_BUDGET_MS`, well
- * inside the Lambda's timeout, and the next run picks up the rest.
+ * the App; it makes no model calls. Each run starts work (listing, settling merged sync PRs and
+ * syncing due repositories) for `SYNC_BUDGET_MS` from its start, well inside the Lambda's
+ * timeout, and the next run picks up the rest.
  */
 
 /** Each GitHub call gives up after this long. */
 const GITHUB_TIMEOUT_MS = 30_000;
 
-/** Repositories are started for this long; the Lambda's timeout is 15 minutes. */
+/** Work is started for this long from the start of a run; the Lambda's timeout is 15 minutes. */
 const SYNC_BUDGET_MS = 10 * 60_000;
 
 const appSecretSchema = z.object({

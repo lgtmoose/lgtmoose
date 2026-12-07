@@ -958,7 +958,7 @@ export class WorkflowStack extends Stack {
    * (`syncLearnings` in @lgtmoose/control). Its own function, so a long run never holds up the
    * reconciler. Like the reconciler it runs in the app subnets with the control security group,
    * holds the GitHub App's credentials and no model credential. One at a time; each run starts
-   * repositories for 10 minutes and the next picks up the rest.
+   * work for 10 minutes from its start and the next picks up the rest.
    */
   private learningsSync(props: WorkflowStackProps, retention: RetentionDays): void {
     const fn = lgtmooseFunction(this, "LearningsSyncFunction", {

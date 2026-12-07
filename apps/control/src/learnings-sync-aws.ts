@@ -172,7 +172,7 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
         "/installation/repositories",
         (page) => repositoriesReply.parse(page).repositories,
       );
-      return pages.flatMap((repo) => (repo.archived === true ? [] : [repo.full_name]));
+      return pages.map((repo) => ({ repo: repo.full_name, archived: repo.archived === true }));
     },
     async defaultBranch(repo) {
       const name = repoReply.parse(await github.request("GET", base(repo))).default_branch;
