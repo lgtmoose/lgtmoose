@@ -1986,6 +1986,32 @@ describe("override (NIC-1241)", () => {
     }
   });
 
+  it("decides again when the base adds a check after the head was decided with none", async () => {
+    const store = memoryNamedCheckStore();
+    // The head was reviewed while the base asked no checks: an empty decision, no rows.
+    await store.recordDecision("acme/shop", 12, []);
+    const reviewed = () => {
+      const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+        permissions: { maintainer: "write" },
+        reviewed: true,
+        pendingFixClaims: false,
+        checks,
+      });
+      f.deps.namedChecks = store;
+      return f;
+    };
+    // Then the base adds an error-mode check.
+    const f = reviewed();
+    await handleConversation(f.deps, job());
+    expect(f.queued).toEqual([expect.objectContaining({ requested: "review", claimsOnly: true })]);
+    // Once that run records its decision, which asked the check, `review` has nothing to redo.
+    await store.recordDecision("acme/shop", 12, [decided("fail")]);
+    const again = reviewed();
+    await handleConversation(again.deps, job());
+    expect(again.queued).toEqual([]);
+    expect(again.replies[0]?.body).toContain("is already reviewed");
+  });
+
   it("says `review` has nothing to decide again when the store can't be read", async () => {
     const store = memoryNamedCheckStore();
     await store.saveOverride(

@@ -367,14 +367,17 @@ export async function recordNamedCheckDecision(
  * Whether `overrides` would clear a different set of the checks the PR's last decision at
  * `headSha` settled than that decision did: a check it didn't count as overridden that one now
  * clears (its instruction and mode the same, and not a pass), or one it did that none clears now.
- * Only checks the base branch still asks (`current`, those not off) count. A check it asks that
- * the decision didn't ask in that form (added since, or its instruction or mode changed) is a
- * change too, overrides or not: that decision is out of date.
+ * Only checks the base branch still asks (`current`, those not off) count: one it turned off or
+ * removed since doesn't. A check it asks that the decision didn't ask in that form (one the base
+ * branch added or changed since: a new instruction or mode) is a change too, overrides or not:
+ * that decision is out of date.
  *
- * With no decision recorded at that head, any override of a check the base still asks counts:
- * the head's decision may have been posted but not recorded, and an earlier head's result says
- * nothing about this one. `review` and a claims-only run's prepare (`overridesChanged`) both
- * decide by this rule, so `review` never queues a run prepare turns away.
+ * So with no rows at that head, any check the base asks counts: the head's decision asked no
+ * checks (it was made before the base added them; an empty decision stores no rows), or it was
+ * posted but not recorded, and an earlier head's result says nothing about this one. Once a run
+ * records its decision, its rows match the checks it asked, so this settles. `review`, `override`
+ * and a claims-only run's prepare (`overridesChanged`) all decide by this rule, so `review` never
+ * queues a run prepare turns away.
  */
 export function decisionChangedBy(
   decided: readonly DecidedCheck[],
@@ -390,10 +393,10 @@ export function decisionChangedBy(
         now.mode === check.mode,
     );
   const atHead = decided.filter((check) => check.headSha === headSha);
-  if (atHead.length === 0) return overrides.some(asked);
-  // A check the base asks that the head's decision didn't ask in that form (added, or its
-  // instruction or mode changed): that decision is out of date, and a claims-only run asks it
-  // again (the head's kept result no longer matches) and decides again.
+  // A check the base branch added or changed since the head's decision (with no rows at the
+  // head, any check it asks): that decision is out of date, and a claims-only run asks it again
+  // (the head's kept result no longer matches) and decides again. One it turned off or removed
+  // doesn't count.
   const unasked = current.some(
     (now) =>
       !atHead.some(

@@ -151,7 +151,7 @@ describe("check overrides (NIC-1241)", () => {
     expect(errored[0]).toMatchObject({ overridden: false, effect: "blocking" });
   });
 
-  it("with no decision at the head, counts any override of a check the base asks as a change", async () => {
+  it("with no decision at the head, counts any check the base asks as a change", async () => {
     const checks = memoryNamedCheckStore();
     await checks.saveOverride(REPO, 7, { ...rollback, login: "lead" }, [rollback]);
     const overrides = await checks.overrides(REPO, 7);
@@ -176,11 +176,12 @@ describe("check overrides (NIC-1241)", () => {
     // ask for, nor turns away what it does.
     await checks.recordDecision(REPO, 7, earlier("pass"));
     expect(await overridesChanged(checks, prepared([rollback]), manifest)).toBe(true);
-    // Not once the base stops asking it, or asks it differently.
+    // Not once the base stops asking it. Asked differently, it's still a check the head's
+    // decision didn't ask, so it counts.
     expect(decisionChangedBy([], overrides, HEAD, [])).toBe(false);
     expect(
       decisionChangedBy([], overrides, HEAD, [{ ...rollback, instruction: "Another question." }]),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("says a check didn't finish on a claims-only run when another took the head's last decision", async () => {
@@ -234,6 +235,14 @@ describe("check overrides (NIC-1241)", () => {
       // With no overrides at all, too: the decision is out of date.
       expect(decisionChangedBy(atHead, [], HEAD, now)).toBe(true);
     }
+    // A check the base turned off or removed since doesn't count.
+    expect(
+      decisionChangedBy([...atHead, { ...atHead[0]!, ...openapi }], overrides, HEAD, [rollback]),
+    ).toBe(false);
+    // With no rows at the head (decided with no checks, or not recorded), any check asked counts,
+    // and none asked counts for nothing.
+    expect(decisionChangedBy([], [], HEAD, [rollback])).toBe(true);
+    expect(decisionChangedBy([], overrides, HEAD, [])).toBe(false);
     // Prepare agrees, on a result kept for the changed check.
     await checks.recordDecision(REPO, 7, atHead);
     expect(
