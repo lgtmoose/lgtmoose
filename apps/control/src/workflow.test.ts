@@ -14,6 +14,7 @@ import {
   runKeys,
   type BatchOutput,
   type HeadChecks,
+  type PreparedReview,
   type PullComment,
   type PullReader,
   type PullRequest,
@@ -44,7 +45,8 @@ import {
   reviewMarker,
   type PostAttempt,
 } from "./post.js";
-import { RESUME_RUNS, prepare, readManifest, type RunManifest } from "./prepare.js";
+import { RESUME_RUNS, prepare, readManifest, sealCheckout, type RunManifest } from "./prepare.js";
+import { CHECK_SPEND_CAP_NOTE, memoryNamedCheckStore } from "./named-checks.js";
 import { settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
 import { POST_FAILED, PREPARE_FAILED, runCommand, type StepDeps } from "./run.js";
 
@@ -907,6 +909,35 @@ describe("prepare", () => {
     expect(await readFile(join(out, "src/total.ts"), "utf8")).toContain(LOOP);
     expect(await git(out, "diff", baseSha, headSha, "--", "src/total.ts")).toContain(LOOP);
     await expect(git(out, "config", "remote.origin.promisor")).rejects.toThrow();
+  });
+
+  it("seals every file the PR changes for a named-checks batch, not only the planned ones", async () => {
+    // A partial clone that has read nothing but head's tree, as a run that planned no file has.
+    const sealed = async (wholePr: boolean) => {
+      const dir = join(root, wholePr ? "whole" : "planned");
+      const repo = await cloneAtSha({
+        url: pathToFileURL(remote).href,
+        dir,
+        headSha,
+        otherShas: [baseSha],
+      });
+      const [oldBlob, newBlob] = (
+        await git(dir, "rev-parse", `${baseSha}:src/total.ts`, `${headSha}:src/total.ts`)
+      ).split("\n");
+      const prepared = {
+        files: [],
+        prFiles: [{ path: "src/total.ts", status: "modified", oldBlob, newBlob, submodule: false }],
+      } as unknown as PreparedReview;
+      await sealCheckout(repo, prepared, { wholePr });
+      return dir;
+    };
+    const whole = await sealed(true);
+    const planned = await sealed(false);
+    // The remote is gone, as it is for a sandbox.
+    await rm(remote, { recursive: true, force: true });
+    expect(await git(whole, "diff", baseSha, "HEAD")).toContain(LOOP);
+    // Sealed with the planned files only, the base's version of an unplanned file isn't there.
+    await expect(git(planned, "diff", baseSha, "HEAD")).rejects.toThrow();
   });
 
   it("marks the run superseded when the PR moved past the queued head", async () => {
@@ -6056,6 +6087,383 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     // Nothing posted, and the claim isn't asked for again at this head.
     expect(writes).toHaveLength(posts);
     expect(row).toMatchObject({ status: "open", fixClaimCheckedSha: headSha });
+  });
+
+  describe("named checks on a claims-only run (NIC-1241)", () => {
+    const CHECK = {
+      name: "migration-rollback",
+      instruction: "A migration has a rollback.",
+      mode: "error" as const,
+    };
+
+    /** The base branch asks the check; the feature branch is rebased onto it. */
+    const SECOND = {
+      name: "openapi",
+      instruction: "An API change updates the OpenAPI file.",
+      mode: "error" as const,
+    };
+    const yamlOf = (checks: { name: string; instruction: string; mode: string }[]) =>
+      `checks:\n${checks.map((check) => `  - name: ${check.name}\n    instruction: ${check.instruction}\n    mode: ${check.mode}\n`).join("")}`;
+
+    /** The base branch asks `checks` (the one check by default). */
+    async function withCheck(
+      checks: { name: string; instruction: string; mode: string }[] = [CHECK],
+    ) {
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": yamlOf(checks) }, "add a check");
+      await git(work, "checkout", "--quiet", "feature");
+      await git(work, "rebase", "--quiet", "main");
+      await git(work, "push", "--quiet", "--force", "--all", "origin");
+      headSha = await git(work, "rev-parse", "HEAD");
+    }
+
+    /**
+     * Prepares and posts run `n`: the checks batch fails the check, or writes nothing with
+     * `checksFinish: false` (it didn't finish), and every other batch finds nothing.
+     */
+    async function checked(
+      h: ReturnType<typeof harness>,
+      n: number,
+      job: Parameters<typeof prepare>[1] = JOB,
+      checksFinish = true,
+    ) {
+      const prepared = await prepare(h.deps, job, exec(n), SETTINGS);
+      // A run turned away writes no manifest and posts nothing.
+      if (prepared.superseded) return { prepared, manifest: undefined, posted: undefined };
+      const manifest = readManifest(h.objects.get(runKeys(prepared.runId).prepared) ?? "");
+      for (const batch of prepared.batches) {
+        const key = runKeys(prepared.runId).batchOutput(batch.index);
+        if (batch.index === manifest.checks?.index) {
+          if (!checksFinish) continue;
+          h.objects.set(
+            key,
+            JSON.stringify({
+              version: 1,
+              index: batch.index,
+              // CHECK fails; any other check passes.
+              checks: {
+                results: (manifest.checks?.defined ?? []).map((check) =>
+                  check.name === CHECK.name
+                    ? { name: check.name, result: "fail", reason: "No down." }
+                    : { name: check.name, result: "pass", reason: "Updated." },
+                ),
+              },
+              transcriptKeys: [],
+            }),
+          );
+        } else {
+          h.objects.set(key, JSON.stringify(output({ index: batch.index, findings: [] })));
+        }
+      }
+      return { prepared, manifest, posted: await post(h.deps, prepared.runId) };
+    }
+
+    function spending(h: ReturnType<typeof harness>) {
+      const spend = memorySpend();
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+      return spend;
+    }
+
+    it("turns a claims-only run away without reserving anything when the head's checks are kept", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const spend = spending(h);
+      const first = await checked(h, 1);
+      expect(first.manifest?.checks?.index).toBeDefined();
+      expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      // The head's result is reused: no checks batch, and nothing else to do.
+      const { prepared } = await checked(h, 2, claimsOnlyJob);
+      expect(prepared.batches).toEqual([]);
+      expect(h.runs.runs.get(prepared.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "nothing_to_recheck",
+      });
+      expect(spend.reserved.has(prepared.runId)).toBe(false);
+    });
+
+    it("runs and posts a claims-only run whose only batch is the checks, never turning it away after reserving it", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const spend = spending(h);
+      // The head's checks batch didn't finish, so nothing was kept for the head.
+      const first = await checked(h, 1, JOB, false);
+      expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      const { prepared, manifest, posted } = await checked(h, 2, claimsOnlyJob);
+      expect(prepared.superseded).toBe(false);
+      const index = manifest?.checks?.index;
+      expect(index).toBeDefined();
+      expect(prepared.batches.map((batch) => batch.index)).toEqual([index]);
+      expect(spend.reserved.get(prepared.runId)?.dispatched).toEqual([{ index, tier: "fast" }]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      // Whatever a claims-only run reserved, it wasn't turned away after.
+      for (const [runId] of spend.reserved) {
+        expect(h.runs.runs.get(runId)?.status).not.toBe("turned_away");
+      }
+    });
+
+    it("records the decision's checks only once it's posted: a failed post leaves them, and a repeat override decides again", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      await checked(h, 1);
+      const before = await checks.decided("acme/shop", 7);
+      await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
+      // The claims-only run builds its decision, then posting the review fails.
+      const prepared = await prepare(h.deps, claimsOnlyJob, exec(2), SETTINGS);
+      expect(prepared.superseded).toBe(false);
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const real = await github(installationId);
+        return {
+          ...real,
+          poster: (runId, pull) => ({
+            ...real.poster(runId, pull),
+            submitReview: async () => {
+              throw new Error("GitHub 502");
+            },
+          }),
+        };
+      };
+      await expect(post(h.deps, prepared.runId)).rejects.toThrow("GitHub 502");
+      expect(await checks.decided("acme/shop", 7)).toEqual(before);
+      // The same override asked again: the head's decision still doesn't count it, so the
+      // claims-only run it asks for decides again.
+      h.deps.github = github;
+      // The failed attempt's claim on the head's post has expired.
+      h.objects.delete(headKeys("acme/shop", 7, headSha).reviewClaim);
+      await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
+      const again = await checked(h, 3, claimsOnlyJob);
+      expect(again.prepared.superseded).toBe(false);
+      expect(again.posted).toMatchObject({ event: "APPROVE" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha, overridden: true }),
+      ]);
+    });
+
+    it("decides again with an override when the head's decision was posted but not recorded", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      // The check passed at an earlier head, and that decision was recorded.
+      const earlier = "e".repeat(40);
+      await checks.recordDecision("acme/shop", 7, [
+        { headSha: earlier, base: "{}", ...CHECK, result: "pass", overridden: false },
+      ]);
+      // At this head it fails; the decision posts, but recording it fails and is only logged.
+      const recordDecision = checks.recordDecision.bind(checks);
+      checks.recordDecision = async () => {
+        throw new Error("connection reset");
+      };
+      expect((await checked(h, 1)).posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha: earlier, result: "pass" }),
+      ]);
+      checks.recordDecision = recordDecision;
+      // An override at this head: the claims-only run it asks for reuses the head's result and,
+      // with no decision recorded here, takes the override as a change rather than turning away.
+      await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
+      const again = await checked(h, 2, claimsOnlyJob);
+      expect(again.prepared.superseded).toBe(false);
+      expect(again.prepared.batches).toEqual([]);
+      expect(again.posted).toMatchObject({ event: "APPROVE" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha, overridden: true }),
+      ]);
+    });
+
+    it("turns a claims-only run away for the spend cap when the cap leaves out its checks batch", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      // The head's checks batch didn't finish, so the claims-only run needs one; the cap has no room.
+      await checked(h, 1, JOB, false);
+      const spend = memorySpend({ monthUsd: 100 });
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+      const logs: Record<string, unknown>[] = [];
+      h.deps.log = (message, fields) => {
+        if (message === "claims-only recheck: nothing to recheck") logs.push(fields ?? {});
+      };
+      const { prepared } = await checked(h, 2, claimsOnlyJob);
+      expect(h.runs.runs.get(prepared.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "spend_cap",
+      });
+      expect(logs).toEqual([
+        expect.objectContaining({ reason: "spend_cap", note: CHECK_SPEND_CAP_NOTE }),
+      ]);
+      expect(spend.reserved.has(prepared.runId)).toBe(false);
+    });
+
+    it("keeps an approved head approved when a claims-only run's checks batch fails", async () => {
+      await withCheck([CHECK, SECOND]);
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      // The failing check is overridden: the head is approved.
+      await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK, SECOND]);
+      expect((await checked(h, 1)).posted).toMatchObject({ event: "APPROVE" });
+      // The head's kept result has expired with the bucket's objects, so a claims-only run (an
+      // override's, say) asks the checks again, and that batch fails.
+      h.objects.delete(headKeys("acme/shop", 7, headSha).namedChecks);
+      const again = await checked(h, 2, claimsOnlyJob, false);
+      expect(again.manifest?.checks?.index).toBeDefined();
+      expect(again.posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("records an empty decision for a head once the base turns every check off", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      await checked(h, 1);
+      expect(await checks.decided("acme/shop", 7)).toHaveLength(1);
+      // The base branch turns the check off; the head is reviewed again.
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": yamlOf([{ ...CHECK, mode: "off" }]) }, "off");
+      await git(work, "checkout", "--quiet", "feature");
+      await git(work, "rebase", "--quiet", "main");
+      await git(work, "push", "--quiet", "--force", "--all", "origin");
+      headSha = await git(work, "rev-parse", "HEAD");
+      const off = await checked(h, 2);
+      expect(off.manifest?.checks).toBeUndefined();
+      expect(off.posted).toMatchObject({ event: "APPROVE" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([]);
+    });
+
+    it("asks the checks again on a full review, though the head's result is kept", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      await checked(h, 1);
+      // A later review at this head reuses the result; a full review asks again.
+      const full = await checked(h, 2, { ...JOB, requested: "full_review", actor: "lead" });
+      expect(full.manifest?.checks?.index).toBeDefined();
+      expect(full.prepared.batches.map((batch) => batch.index)).toContain(
+        full.manifest?.checks?.index,
+      );
+    });
+
+    /** The checks batch's prompt in run `prepared`. */
+    function checksPrompt(
+      h: ReturnType<typeof harness>,
+      runId: string,
+      manifest: RunManifest | undefined,
+    ): string {
+      const index = manifest?.checks?.index;
+      if (index === undefined) throw new Error("no checks batch");
+      const input = JSON.parse(h.objects.get(runKeys(runId).batchInput(index)) ?? "{}") as {
+        prompt?: string;
+      };
+      return input.prompt ?? "";
+    }
+
+    /** Unpacks run `runId`'s checkout with the remote gone, as the sandbox has it. */
+    async function sandboxCheckout(h: ReturnType<typeof harness>, runId: string, name: string) {
+      const archive = join(root, `${name}.tar.gz`);
+      await writeFile(archive, h.files.get(runKeys(runId).checkout) ?? Buffer.alloc(0));
+      const out = join(root, name);
+      await mkdir(out);
+      // `exec` here names the execution ARN: the shell one is the module's.
+      await promisify(execFile)("tar", ["-xzf", archive, "-C", out]);
+      return out;
+    }
+
+    it("asks the checks about the whole PR on an incremental run, with every file's diff in the checkout", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      // The migration lands and is reviewed with its checks.
+      headSha = await commit({ "migrations/0002.sql": "create table t (id int);\n" }, "migrate");
+      await checked(h, 1);
+      // Then a commit that touches only another file: an incremental review of that file alone.
+      headSha = await commit({ "src/app.ts": "export const app = 1;\n" }, "app");
+      const second = await checked(h, 2);
+      expect(second.manifest?.review.kind).toBe("incremental");
+      expect(second.manifest?.review.files.map((file) => file.path)).toEqual(["src/app.ts"]);
+      const prompt = checksPrompt(h, second.prepared.runId, second.manifest);
+      for (const path of ["migrations/0002.sql", "src/app.ts", "src/total.ts"]) {
+        expect(prompt).toContain(JSON.stringify(path));
+      }
+      // The sandbox can diff the whole PR, the migration it didn't plan included.
+      const out = await sandboxCheckout(h, second.prepared.runId, "incremental");
+      await rm(remote, { recursive: true, force: true });
+      const diff = await git(out, "diff", baseSha, "HEAD");
+      expect(diff).toContain("create table t");
+      expect(diff).toContain("export const app = 1;");
+      expect(diff).toContain(LOOP);
+    });
+
+    it("asks the checks about the whole PR on a claims-only run, with every file's diff in the checkout", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      headSha = await commit({ "migrations/0002.sql": "create table t (id int);\n" }, "migrate");
+      await checked(h, 1);
+      // The head's kept result has expired: the claims-only run asks the checks again.
+      h.objects.delete(headKeys("acme/shop", 7, headSha).namedChecks);
+      const again = await checked(h, 2, claimsOnlyJob);
+      expect(again.prepared.superseded).toBe(false);
+      const prompt = checksPrompt(h, again.prepared.runId, again.manifest);
+      for (const path of ["migrations/0002.sql", "src/total.ts"]) {
+        expect(prompt).toContain(JSON.stringify(path));
+      }
+      const out = await sandboxCheckout(h, again.prepared.runId, "claims-only");
+      await rm(remote, { recursive: true, force: true });
+      const diff = await git(out, "diff", baseSha, "HEAD");
+      expect(diff).toContain("create table t");
+      expect(diff).toContain(LOOP);
+    });
+
+    it("reuses the head's result when only a check's mode changed, and decides again in the new mode", async () => {
+      await withCheck([{ ...CHECK, mode: "warning" }]);
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      const first = await checked(h, 1);
+      expect(first.manifest?.checks?.index).toBeDefined();
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha, mode: "warning", result: "fail" }),
+      ]);
+      // The base branch makes it an error; the head and its merge base stay where they are.
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": yamlOf([CHECK]) }, "make it an error");
+      await git(work, "checkout", "--quiet", "feature");
+      // The claims-only run `review` asks for reuses the kept result: no batch, no model run.
+      const again = await checked(h, 2, claimsOnlyJob);
+      expect(again.prepared.superseded).toBe(false);
+      expect(again.prepared.batches).toEqual([]);
+      expect(again.manifest?.checks).toEqual({
+        defined: [CHECK],
+        results: [expect.objectContaining({ name: CHECK.name, result: "fail" })],
+      });
+      // It posts the decision in the new mode: the failed check now blocks.
+      expect(again.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha, mode: "error", result: "fail" }),
+      ]);
+    });
+
+    it("decides again on a claims-only run when an override changes which checks count, once", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      const checks = memoryNamedCheckStore();
+      h.deps.namedChecks = checks;
+      const first = await checked(h, 1);
+      expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(await checks.decided("acme/shop", 7)).toEqual([
+        expect.objectContaining({ headSha, result: "fail", overridden: false }),
+      ]);
+      // `@lgtmoose override migration-rollback`, then the claims-only run it asks for.
+      await checks.saveOverride("acme/shop", 7, { ...CHECK, login: "lead" }, [CHECK]);
+      const again = await checked(h, 2, claimsOnlyJob);
+      expect(again.prepared.superseded).toBe(false);
+      expect(again.prepared.batches).toEqual([]);
+      expect(again.posted).toMatchObject({ event: "APPROVE" });
+      // The same override asked again changes nothing: turned away, nothing posted.
+      const third = await checked(h, 3, claimsOnlyJob);
+      expect(h.runs.runs.get(third.prepared.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "nothing_to_recheck",
+      });
+    });
   });
 
   /** Run 1 raises a finding, a fix lands elsewhere, run 2 reviews it still there; then it's claimed. */

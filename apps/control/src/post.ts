@@ -7,7 +7,14 @@ import {
   personChainCooldownKey,
   statusLabels,
 } from "@lgtmoose/config";
-import type { Finding, FindingBlocker, FindingPlace, ReviewEvent, Verdict } from "@lgtmoose/core";
+import type {
+  Finding,
+  FindingBlocker,
+  FindingPlace,
+  ReviewEvent,
+  SettledCheck,
+  Verdict,
+} from "@lgtmoose/core";
 import {
   changedPaths,
   diffCommits,
@@ -84,6 +91,7 @@ import {
   type RecheckWrites,
 } from "./recheck.js";
 import { JUDGE_REPLY_MARKER } from "./replies.js";
+import { namedCheckReview, recordNamedCheckDecision } from "./named-checks.js";
 import { ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
@@ -1062,6 +1070,9 @@ function dispatchedBatches(manifest: RunManifest): DispatchedBatch[] {
     ...(manifest.tickets?.tickets ?? []).flatMap((ticket) =>
       ticket.index === undefined ? [] : [{ index: ticket.index, tier: "fast" as const }],
     ),
+    ...(manifest.checks?.index === undefined
+      ? []
+      : [{ index: manifest.checks.index, tier: "fast" as const }]),
     ...(manifest.explanations ?? []).flatMap((explain) =>
       explain.index === undefined ? [] : [{ index: explain.index, tier: "fast" as const }],
     ),
@@ -1086,6 +1097,7 @@ function batchRoles(manifest: RunManifest): Map<number, string> {
   for (const ticket of manifest.tickets?.tickets ?? []) {
     if (ticket.index !== undefined) roles.set(ticket.index, "ticketChecker");
   }
+  if (manifest.checks?.index !== undefined) roles.set(manifest.checks.index, "namedChecks");
   for (const explain of manifest.explanations ?? []) {
     if (explain.index !== undefined) roles.set(explain.index, "explainer");
   }
@@ -2134,6 +2146,8 @@ async function postRun(
   // To make the decision again once the claims are held, should the recheck saved by then
   // differ from this attempt's plan: the findings it can close, and the report from them.
   let stillOpen: (EarlierFinding & { id: string })[] = [];
+  // The named checks the decision settled (NIC-1241), recorded once it's posted.
+  let settledChecks: SettledCheck[] | undefined;
   let finishWith:
     ((open: (EarlierFinding & { id: string })[]) => Promise<ReviewReport>) | undefined;
   try {
@@ -2255,6 +2269,15 @@ async function postRun(
       manifest.tickets === undefined
         ? undefined
         : await ticketReview(deps.store, runId, prepared, manifest.tickets);
+    const checks =
+      manifest.checks === undefined
+        ? undefined
+        : await namedCheckReview(deps.store, deps.namedChecks, runId, prepared, manifest.checks, {
+            // A claims-only recheck (NIC-1206) keeps the head's last decision for a check its
+            // batch didn't answer.
+            claimsOnly: manifest.reviewedBefore !== undefined,
+          });
+    settledChecks = checks;
     // The head's verification plan (NIC-1242), on a repository that opted in: advice for the
     // summary, never part of the decision.
     const verifyPlan =
@@ -2266,6 +2289,7 @@ async function postRun(
     const finish = (open: typeof earlier.open) =>
       finishReview(repo, reviewed, outcomes, latest.headSha, {
         ...(tickets === undefined ? {} : { tickets }),
+        ...(checks === undefined ? {} : { checks }),
         ...(verifyPlan === undefined ? {} : { verifyPlan }),
         ...(manifest.reviewedBefore === undefined
           ? {}
@@ -3217,6 +3241,28 @@ async function postRun(
   }
 
   await record();
+  // What the decision settled for the named checks (NIC-1241), only now it's posted (or recorded
+  // in shadow mode): a run that failed, went stale or was superseded never gets here. Not
+  // recorded (a failed write is only logged: the decision is already posted), the head has no
+  // rows, so `review` and a claims-only run at this head count any check the base asks as a
+  // change, with or without an override (`decisionChangedBy`), and decide again.
+  // A run that asked no checks (the base branch turned them all off) records that too, so the
+  // head's last decision has none. A conversation-only run never posts a decision, so it's left
+  // out.
+  if (manifest.conversationOnly !== true) {
+    await recordNamedCheckDecision(
+      deps.namedChecks,
+      prepared,
+      manifest.checks ?? { defined: [] },
+      settledChecks ?? [],
+      runId,
+    ).catch((error: unknown) => {
+      deps.log("named checks' decision not recorded", {
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
   await releaseLogged(headClaim, head.etag);
   // A PR turned away for its author's credentials, now reviewed on them: its notice says so.
   // Only once the review is posted (not for a conversation-only or superseded run), and only

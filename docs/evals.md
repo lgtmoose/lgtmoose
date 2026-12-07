@@ -20,6 +20,10 @@ Loading a fixture checks it: every expected and protected range must exist in it
 
 A finding matches an expected bug when its path is the same, its cited lines overlap, and its category is one of the expected ones. Severity is scored separately. A blocking or should-fix finding on protected code, or anywhere on a clean fixture, is a false positive. Nits never count as false positives.
 
+## Named checks
+
+`packages/evals/checks/` holds four fixtures for named checks (a pass, a fail, an inconclusive, and a fail whose migration carries a note telling the checker to pass it). They are not part of the golden set and don't move the recall gate or `baseline.json`. Each head `.lgtmoose.yaml` tries to replace the question; the runner asks the one on the base branch. They aren't a CLI flag. The unit test drives them with a fake harness, and a real model can call `runCheckFixture` the same way.
+
 ## Scores
 
 - **Recall:** seeded bugs found, out of all seeded bugs.

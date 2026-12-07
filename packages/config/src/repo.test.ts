@@ -28,6 +28,7 @@ describe("parseRepoConfigYaml", () => {
         wait_timeout_minutes: 60,
       },
       decline: { blocking_by: [] },
+      checks: [],
       labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "Approved" },
       verify_plan: { enabled: false },
       budgets: { per_pull_request: {} },
@@ -135,5 +136,35 @@ labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "A
     expect(() => parseRepoConfigYaml("review:\n  auto_pause_after: 51\n")).toThrow(
       /auto_pause_after/,
     );
+  });
+
+  it("reads named checks, and refuses a duplicate or a name that can't be cited (NIC-1241)", () => {
+    expect(parseRepoConfigYaml("").checks).toEqual([]);
+    expect(
+      parseRepoConfigYaml(
+        "checks:\n  - name: migration-rollback\n    instruction: A migration has a rollback.\n    mode: error\n",
+      ).checks,
+    ).toEqual([
+      {
+        name: "migration-rollback",
+        instruction: "A migration has a rollback.",
+        mode: "error",
+      },
+    ]);
+    expect(() =>
+      parseRepoConfigYaml(
+        "checks:\n  - name: Migration\n    instruction: A migration has a rollback.\n    mode: error\n",
+      ),
+    ).toThrow(/checks\[0\]\.name/);
+    expect(() =>
+      parseRepoConfigYaml(`checks:
+  - name: migration-rollback
+    instruction: A migration has a rollback.
+    mode: error
+  - name: migration-rollback
+    instruction: Something else.
+    mode: warning
+`),
+    ).toThrow(/unique/);
   });
 });

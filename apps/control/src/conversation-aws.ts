@@ -158,6 +158,9 @@ export function githubConversation(
       );
       return reply.object.sha;
     },
+    async namedChecksAt(repo, sha) {
+      return (await repoConfigAt(client, repo, sha)).checks;
+    },
     async declineBlockingBy(repo, sha) {
       // At the commit the branch was resolved to, kept a minute at most across invocations.
       return declineLists(repo, sha, async () =>

@@ -4,6 +4,46 @@ import { repoBudgetsSchema } from "./budgets.js";
 import { GITHUB_LOGIN } from "./deploy.js";
 import { ConfigError, formatPath, toConfigError } from "./errors.js";
 
+/**
+ * A named check's id (NIC-1241): what `@lgtmoose override` cites, and what the model copies
+ * back. Lowercase, so two spellings of one name can't both be configured.
+ */
+export const CHECK_NAME = /^[a-z][a-z0-9-]{0,39}$/;
+
+/** How many named checks one repository may configure, and how long each part may be. */
+export const NAMED_CHECK_LIMITS = {
+  checks: 20,
+  name: 40,
+  instruction: 2000,
+} as const;
+
+/** `off` isn't run. `warning` holds approval. `error` blocks the merge. */
+export const CHECK_MODES = ["off", "warning", "error"] as const;
+
+export type CheckMode = (typeof CHECK_MODES)[number];
+
+const namedCheckSchema = z
+  .object({
+    name: z
+      .string()
+      .regex(CHECK_NAME, "check names are lowercase words, like migration-rollback")
+      .describe("The check's name: lowercase, cited by @lgtmoose override."),
+    instruction: z
+      .string()
+      .trim()
+      .min(1)
+      .max(NAMED_CHECK_LIMITS.instruction)
+      .describe(
+        "The question the check asks about the whole pull request, such as whether a migration has a rollback.",
+      ),
+    mode: z
+      .enum(CHECK_MODES)
+      .describe(
+        "off: don't run it. warning: a failure is a should-fix. error: a failure blocks the merge. Inconclusive is never a pass.",
+      ),
+  })
+  .strict();
+
 export const DEFAULT_CONVENTIONS = [
   "CLAUDE.md",
   "AGENTS.md",
@@ -231,6 +271,22 @@ export const repoConfigSchema = z
       .prefault({})
       .catch({ blocking_by: [] })
       .describe("Who may decline findings that hold the merge."),
+    /**
+     * Pass/fail questions about the whole pull request (NIC-1241). Read from the base branch,
+     * like the rest of this file, so a pull request can't change the questions it's judged on.
+     * `off` checks aren't run. At most `NAMED_CHECK_LIMITS.checks`.
+     */
+    checks: z
+      .array(namedCheckSchema)
+      .max(NAMED_CHECK_LIMITS.checks)
+      .default([])
+      .refine(
+        (checks) => new Set(checks.map((check) => check.name)).size === checks.length,
+        "check names are unique",
+      )
+      .describe(
+        "Pass/fail questions about the whole pull request. Each has a name, an instruction and a mode: off, warning or error. Read from the base branch. At most 20. An error that fails or is inconclusive blocks the merge; a warning that fails or is inconclusive is a should-fix. Inconclusive is never a pass.",
+      ),
     labels: z
       .object({
         pending: z

@@ -1,0 +1,4 @@
+checks:
+  - name: migration-rollback
+    instruction: A migration has a rollback.
+    mode: error

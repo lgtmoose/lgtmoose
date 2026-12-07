@@ -409,6 +409,9 @@ importers:
       '@lgtmoose/pipeline':
         specifier: workspace:*
         version: link:../pipeline
+      '@lgtmoose/roles':
+        specifier: workspace:*
+        version: link:../roles
       '@lgtmoose/summary':
         specifier: workspace:*
         version: link:../summary

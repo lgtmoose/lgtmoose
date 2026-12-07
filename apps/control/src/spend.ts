@@ -124,7 +124,16 @@ export function readBudgets(env: Readonly<Record<string, string | undefined>>): 
 /** One batch the run would dispatch, in the order it's kept. */
 export interface PlannedBatch {
   index: number;
-  kind: "review" | "judge" | "ticket" | "explain" | "bootstrap" | "recheck" | "verify" | "plan";
+  kind:
+    | "review"
+    | "judge"
+    | "ticket"
+    | "checks"
+    | "explain"
+    | "bootstrap"
+    | "recheck"
+    | "verify"
+    | "plan";
   tier: Tier;
 }
 

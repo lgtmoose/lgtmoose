@@ -103,6 +103,23 @@ export {
 } from "./judgement.js";
 export { MAX_EXPLANATION_TEXT, explanationSchema, type Explanation } from "./explanation.js";
 export {
+  CHECK_REASON_LIMIT,
+  CHECK_RESULTS,
+  CHECK_UNANSWERED,
+  CHECK_UNFINISHED,
+  checksFingerprint,
+  namedCheckResultSchema,
+  namedChecksOutputSchema,
+  settleChecks,
+  type CheckEffect,
+  type CheckOverride,
+  type CheckResult,
+  type DefinedCheck,
+  type NamedCheckResult,
+  type NamedChecksOutput,
+  type SettledCheck,
+} from "./named-checks.js";
+export {
   MAX_TICKET_GAPS,
   REQUIREMENT_STATUSES,
   TICKET_COVERAGE_LIMITS,

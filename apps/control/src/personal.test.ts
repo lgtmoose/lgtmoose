@@ -675,8 +675,8 @@ describe("reading a run's attempts as the run recorded them", () => {
 describe("personForBatch (NIC-1230)", () => {
   const person = { userId: 42, providers: ["claude-personal"], waitWhenLimited: false };
 
-  it("runs the author's own PR work on their token: review, recheck and ticket checks", () => {
-    for (const kind of ["review", "recheck", "ticket"] as const) {
+  it("runs the author's own PR work on their token: review, recheck, ticket checks and named checks", () => {
+    for (const kind of ["review", "recheck", "ticket", "checks"] as const) {
       expect(personForBatch(person, "Dev", kind)).toEqual(person);
     }
   });

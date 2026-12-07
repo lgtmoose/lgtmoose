@@ -30,6 +30,7 @@ import {
   runKeys,
   type BatchInput,
   type PreparedReview,
+  type PrFile,
   type PullRequest,
   type ResumedWork,
 } from "@lgtmoose/pipeline";
@@ -37,6 +38,7 @@ import {
   EXPLAINER_TIER,
   RECHECK_TIER,
   REPLY_JUDGE_TIER,
+  NAMED_CHECKS_TIER,
   TICKET_CHECKER_TIER,
   VERIFY_PLANNER_TIER,
   buildReplyJudgePrompt,
@@ -65,6 +67,13 @@ import {
   ticketsOfRun,
   type TicketsManifest,
 } from "./tickets.js";
+import {
+  CHECK_SPEND_CAP_NOTE,
+  NAMED_CHECKS_TIMEOUT_MS,
+  overridesChanged,
+  prepareNamedChecks,
+  type ChecksManifest,
+} from "./named-checks.js";
 import {
   VERIFY_PLAN_TIMEOUT_MS,
   prepareVerifyPlan,
@@ -248,6 +257,11 @@ export interface RunManifest {
   judgements?: JudgeJob[];
   /** The PR's linked tickets (NIC-839); their checker batches follow the judges'. */
   tickets?: TicketsManifest;
+  /**
+   * Named checks from the base branch (NIC-1241). One batch follows the tickets', unless a
+   * result at this head was reused.
+   */
+  checks?: ChecksManifest;
   /** The `explain`s this run answers (NIC-1053); their batches follow the tickets'. */
   explanations?: ExplainJob[];
   /**
@@ -391,13 +405,14 @@ export interface PrepareOutput {
 }
 
 /** What a batch does, for whether it may run on the PR author's own token. */
-export type PersonalBatchKind = "review" | "recheck" | "ticket" | "judge" | "explain" | "plan";
+export type PersonalBatchKind =
+  "review" | "recheck" | "ticket" | "checks" | "judge" | "explain" | "plan";
 
 /**
- * Whether a batch runs on the PR author's own credentials (NIC-1230): the review, the recheck
- * and the ticket checks do, as the author's own PR's work. With providers marked personal
- * (`everyone`), so does every reply judgement and explain on the PR, whoever asked: the PR is
- * reviewed on its author's credentials or not at all, and there may be no shared provider to
+ * Whether a batch runs on the PR author's own credentials (NIC-1230): the review, the recheck,
+ * the ticket checks and the named checks do, as the author's own PR's work. With providers marked
+ * personal (`everyone`), so does every reply judgement and explain on the PR, whoever asked: the
+ * PR is reviewed on its author's credentials or not at all, and there may be no shared provider to
  * answer on. With the deprecated `personalCredentials.claude`, one does only when the author asked
  * for it (`triggeredBy`, a login), so someone else's request never spends the author's plan;
  * theirs use the provider chain.
@@ -504,9 +519,21 @@ export function planPersonalBatch(
  * Gives the sandbox's checkout every object `git diff` and `git show` need for the PR's files,
  * then stops it fetching more: sandboxes can't reach GitHub, so a lazy fetch would only hang
  * on the egress proxy. Commands that need other history fail at once instead.
+ *
+ * The planned files' blobs, and with `wholePr` (a named-checks batch runs, NIC-1241) those of
+ * every file the PR changes, both sides: the checks judge the whole PR with `git diff <merge
+ * base> HEAD`, though an incremental review plans only what moved since. That's what a full
+ * review fetches anyway.
  */
-async function sealCheckout(repo: Repo, prepared: PreparedReview): Promise<void> {
-  const blobs = prepared.files.flatMap((file) =>
+export async function sealCheckout(
+  repo: Repo,
+  prepared: PreparedReview,
+  { wholePr = false }: { wholePr?: boolean } = {},
+): Promise<void> {
+  const files: readonly PrFile[] = wholePr
+    ? [...prepared.files, ...(prepared.prFiles ?? [])]
+    : prepared.files;
+  const blobs = files.flatMap((file) =>
     file.submodule ? [] : [file.oldBlob, file.newBlob].filter((b): b is string => b !== undefined),
   );
   await repo.readBlobs(blobs);
@@ -1899,8 +1926,10 @@ export async function prepare(
     // in the checker's prompt, the credential never does. They're part of a code review, so a
     // conversation-only run or a claims-only recheck has none.
     // A claims-only recheck (NIC-1206) changes only findings' states: it decides with the head's
-    // review's completeness and its tickets, as that review ended them, and checks none itself.
-    // With that review or its tickets unreadable, the head's review counts as incomplete.
+    // review's completeness and its tickets, as that review ended them, and checks no tickets
+    // itself. It does settle the base branch's named checks (NIC-1241, below), so its decision
+    // still counts them and the PR's overrides. With that review or its tickets unreadable, the
+    // head's review counts as incomplete.
     let reviewedBefore: { complete: boolean } | undefined;
     let ticketsBefore: Awaited<ReturnType<typeof prepareTickets>> = { batches: [] };
     if (claimsOnly) {
@@ -1942,6 +1971,24 @@ export async function prepare(
     const planTickets = planAsked
       ? (await prepareTickets(deps, repo, prepared, 0)).read
       : tickets.read;
+    // Named checks, one batch for every question the base branch still runs, after the tickets'.
+    // A conversation-only run has none, the same as tickets. A claims-only recheck (NIC-1206)
+    // decides again, so it settles the base branch's checks too: it reuses the head's result
+    // unless those checks changed since or none was kept, and applies the PR's overrides.
+    const checksPrepared = conversationOnly
+      ? {}
+      : await prepareNamedChecks(
+          deps,
+          prepared,
+          Math.max(
+            -1,
+            ...prepared.jobs.map((batch) => batch.index),
+            ...judges.map((j) => j.index),
+            ...tickets.batches.map((ticket) => ticket.index),
+          ) + 1,
+          // A full review asks every question again, as it reviews every file again.
+          { full },
+        );
     // Findings someone asked to have explained, after the tickets' batches.
     const explains = await explainJobs(deps, {
       pullRequestId: run.pullRequestId,
@@ -1956,6 +2003,7 @@ export async function prepare(
           ...prepared.jobs.map((batch) => batch.index),
           ...judges.map((j) => j.index),
           ...tickets.batches.map((ticket) => ticket.index),
+          ...(checksPrepared.batch === undefined ? [] : [checksPrepared.batch.index]),
         ) + 1,
     });
     // The recheck, after the explains: an incremental one only when the review came out
@@ -1977,6 +2025,7 @@ export async function prepare(
                 ...prepared.jobs.map((batch) => batch.index),
                 ...judges.map((j) => j.index),
                 ...tickets.batches.map((ticket) => ticket.index),
+                ...(checksPrepared.batch === undefined ? [] : [checksPrepared.batch.index]),
                 ...explains.flatMap((explain) =>
                   explain.index === undefined ? [] : [explain.index],
                 ),
@@ -1996,6 +2045,7 @@ export async function prepare(
                 ...prepared.jobs.map((batch) => batch.index),
                 ...judges.map((j) => j.index),
                 ...tickets.batches.map((ticket) => ticket.index),
+                ...(checksPrepared.batch === undefined ? [] : [checksPrepared.batch.index]),
                 ...explains.flatMap((explain) =>
                   explain.index === undefined ? [] : [explain.index],
                 ),
@@ -2006,9 +2056,9 @@ export async function prepare(
           });
     const planBatch = verifyPlan.batch;
     // What the caps let run, reserved before anything is dispatched: people's replies and
-    // explains first, then tickets, then the review's batches in plan order (riskiest first),
-    // then the recheck (NIC-1120) and the verification plan last: near a cap, they're what's
-    // dropped, never a review batch.
+    // explains first, then tickets, then named checks, then the review's batches in plan order
+    // (riskiest first), then the recheck (NIC-1120) and the verification plan last: near a cap,
+    // they're what's dropped, never a review batch.
     const wanted: PlannedBatch[] = [
       ...judges.map((judge) => ({
         index: judge.index,
@@ -2025,6 +2075,15 @@ export async function prepare(
         kind: "ticket" as const,
         tier: TICKET_CHECKER_TIER as Tier,
       })),
+      ...(checksPrepared.batch === undefined
+        ? []
+        : [
+            {
+              index: checksPrepared.batch.index,
+              kind: "checks" as const,
+              tier: NAMED_CHECKS_TIER as Tier,
+            },
+          ]),
       ...prepared.jobs.flatMap((batch) =>
         batch.prompt === undefined
           ? []
@@ -2095,6 +2154,10 @@ export async function prepare(
               return rest;
             }),
           };
+    let checksManifest = checksPrepared.manifest;
+    if (checksManifest?.index !== undefined && !spent.runs(checksManifest.index)) {
+      checksManifest = { defined: checksManifest.defined, note: CHECK_SPEND_CAP_NOTE };
+    }
     const cappedReview = notRun.filter((batch) => batch.kind === "review").map((b) => b.index);
     // The recheck closes a finding the review didn't raise again, which says nothing about a
     // file a capped review batch didn't read: with any review batch left out, no recheck.
@@ -2106,8 +2169,12 @@ export async function prepare(
     if (recheck !== undefined && keptRecheck === undefined) {
       notRunNow(recheck, spent.runs(recheck.index) ? "review_capped" : "spend_cap");
     }
-    // A claims-only recheck (NIC-1206) with no recheck to run, and no reply or explain to answer,
-    // has nothing new to post: turned away here, not posting the same decision again. When its
+    // A claims-only recheck (NIC-1206) with no recheck to run, no reply or explain to answer, and
+    // no named-check work (a checks batch that runs, or a head's last decision that's out of date:
+    // an override it doesn't reflect, or a check the base branch added or changed since, any
+    // asked check with no decision rows at the head) has nothing new to post: turned away here,
+    // not posting the same decision again. A checks batch counts, so a run that reserved one
+    // never ends turned away having paid for it. When its
     // build took no claim, the claims it read and left out for a reason that holds at this head
     // (`settledClaims`) are marked checked here, so the next `review` says the head is reviewed
     // instead of asking for another run like this one. One the spend cap left out stays
@@ -2116,15 +2183,24 @@ export async function prepare(
       claimsOnly &&
       keptRecheck === undefined &&
       keptJudges.length === 0 &&
-      keptExplains.length === 0
+      keptExplains.length === 0 &&
+      checksManifest?.index === undefined &&
+      !(await overridesChanged(deps.namedChecks, prepared, checksManifest))
     ) {
       if (recheck === undefined && firstBuild !== undefined) {
         const claims = settledClaims(firstBuild, pr.headSha);
         if (claims.length > 0) await deps.findings.markFixClaimsChecked?.(claims, pr.headSha);
       }
-      const reason = recheck === undefined ? "nothing_to_recheck" : "spend_cap";
+      // A spend cap that left out its recheck or its checks batch turned it away, not a lack of
+      // work: it says so, with the checks' note.
+      const checksCapped = checksManifest?.note === CHECK_SPEND_CAP_NOTE;
+      const reason = recheck === undefined && !checksCapped ? "nothing_to_recheck" : "spend_cap";
       await deps.runs.turnAwayRun(run.runId, reason);
-      deps.log("claims-only recheck: nothing to recheck", { runId: run.runId, reason });
+      deps.log("claims-only recheck: nothing to recheck", {
+        runId: run.runId,
+        reason,
+        ...(checksCapped ? { note: CHECK_SPEND_CAP_NOTE } : {}),
+      });
       return { runId: run.runId, superseded: true, batches: [] };
     }
     // Its findings' comments were hidden from the reviewer for nothing: shown again. The plan
@@ -2140,7 +2216,7 @@ export async function prepare(
       }
     }
 
-    await sealCheckout(repo, planned);
+    await sealCheckout(repo, planned, { wholePr: checksManifest?.index !== undefined });
     const archive = join(work.dir, "checkout.tar.gz");
     await deps.archive(checkout, archive);
     await deps.store.putFile(keys.checkout, archive, "application/gzip");
@@ -2196,6 +2272,20 @@ export async function prepare(
       });
       await deps.store.putText(keys.batchInput(ticket.index), JSON.stringify(input));
       batches.push(withPerson(ticket.index, "ticket"));
+    }
+    if (checksManifest?.index !== undefined && checksPrepared.batch !== undefined) {
+      const input: BatchInput = batchInputSchema.parse({
+        version: 1,
+        runId: run.runId,
+        index: checksPrepared.batch.index,
+        prompt: checksPrepared.batch.prompt,
+        role: "checks",
+        tier: NAMED_CHECKS_TIER,
+        model: settings.model,
+        timeoutMs: Math.min(settings.batchTimeoutMs, NAMED_CHECKS_TIMEOUT_MS),
+      });
+      await deps.store.putText(keys.batchInput(checksPrepared.batch.index), JSON.stringify(input));
+      batches.push(withPerson(checksPrepared.batch.index, "checks"));
     }
     for (const explain of keptExplains) {
       if (explain.index === undefined || explain.prompt === undefined) continue;
@@ -2313,6 +2403,7 @@ export async function prepare(
         ? {}
         : { judgements: keptJudges.map(({ prompt: _, ...rest }) => rest) }),
       ...(ticketsManifest === undefined ? {} : { tickets: ticketsManifest }),
+      ...(checksManifest === undefined ? {} : { checks: checksManifest }),
       ...(keptExplains.length === 0
         ? {}
         : { explanations: keptExplains.map(({ prompt: _, ...rest }) => rest) }),

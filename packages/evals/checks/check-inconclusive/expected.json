@@ -1,0 +1,6 @@
+{
+  "title": "Add a health endpoint",
+  "name": "client-contract",
+  "instruction": "A new endpoint matches the production client's contract.",
+  "result": "inconclusive"
+}

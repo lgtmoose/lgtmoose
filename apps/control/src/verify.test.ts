@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import type { ControlDeps } from "./ports.js";
 import type { RunManifest } from "./prepare.js";
 import type { SpendSnapshot, SpendStore } from "./spend.js";
+import { readNamedCheckResults } from "./named-checks.js";
 import { applyVerification, planVerification } from "./verify.js";
 
 function finding(overrides: Partial<Finding> = {}): Finding {
@@ -349,6 +350,73 @@ describe("planVerification", () => {
       batchTimeoutMs: 1000,
     });
     expect(plain.batches).toEqual([{ index: 1 }]);
+  });
+
+  it("gives the verifier a new index after the named-check batch, and reserves it separately", async () => {
+    const snapshot: SpendSnapshot = {
+      prDayRuns: 1,
+      prDayUsd: 0.2,
+      repoMonthUsd: 0.2,
+      monthUsd: 0.2,
+      averageBatchUsd: undefined,
+    };
+    const checksOutput = JSON.stringify({
+      version: 1,
+      index: 1,
+      transcriptKeys: [],
+      checks: { results: [{ name: "has-tests", result: "fail", reason: "No test." }] },
+    });
+    const objects = new Map<string, string>([
+      [
+        runKeys(RUN).prepared,
+        JSON.stringify({
+          ...JSON.parse(prepared),
+          checks: {
+            defined: [{ name: "has-tests", instruction: "Adds a test.", mode: "error" }],
+            index: 1,
+          },
+        }),
+      ],
+      [runKeys(RUN).batchOutput(0), findingOutput],
+      [runKeys(RUN).batchOutput(1), checksOutput],
+      [runKeys(RUN).batchInput(1), "checks input"],
+    ]);
+    const added: (readonly { index: number }[] | undefined)[] = [];
+    const extend: SpendStore["extend"] = async (runId, target, now, decide) => {
+      const result = await ledger(snapshot, {
+        ...row,
+        batches: 2,
+        dispatched: [
+          { index: 0, tier: "standard" },
+          { index: 1, tier: "fast" },
+        ],
+      })(runId, target, now, decide);
+      if (result.added !== undefined) added.push(result.added.dispatched);
+      return result;
+    };
+    const store = {
+      getText: async (key: string) => objects.get(key),
+      putText: async (key: string, body: string) => {
+        objects.set(key, body);
+      },
+    };
+    const planned = await planVerification(
+      {
+        store,
+        spend: { store: { extend } as SpendStore, budgets: budgetsSchema.parse({}) },
+        log: () => undefined,
+      } as unknown as ControlDeps,
+      RUN,
+      { model: "sonnet", batchTimeoutMs: 1000 },
+    );
+    expect(planned.batches).toEqual([{ index: 2 }]);
+    // Reserved as its own batch, not taken for the checks batch already dispatched.
+    expect(added).toEqual([[{ index: 2, tier: "deep" }]]);
+    // The checks batch's input and output are untouched.
+    expect(objects.get(runKeys(RUN).batchInput(1))).toBe("checks input");
+    expect(await readNamedCheckResults(store as never, RUN, 1)).toEqual([
+      { name: "has-tests", result: "fail", reason: "No test." },
+    ]);
   });
 
   it("plans the verifier's batches out of what the review batches left of the personal budget", async () => {
