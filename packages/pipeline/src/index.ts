@@ -40,6 +40,7 @@ export {
   type PrepareDeps,
   type PrepareOptions,
   type PreparedReview,
+  type PrFile,
   type ResumedWork,
   type StoredSeverity,
   type ReviewedBlob,

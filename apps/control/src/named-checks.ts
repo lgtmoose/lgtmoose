@@ -27,8 +27,9 @@ import type { ArtifactStore } from "./ports.js";
  *   posted, `recordNamedCheckDecision` stores what it settled.
  * - **`override`** records an override in the database (`NamedCheckStore`), where it doesn't
  *   expire with the artifact bucket's objects. On a reviewed head it asks for a claims-only run,
- *   which decides again when the overrides now clear a different set of checks
- *   (`overridesChanged`).
+ *   which decides again when the head's last decision is out of date (`overridesChanged`): an
+ *   override it doesn't reflect, or a check the base branch added or changed since (with no
+ *   decision rows at the head, any check the base asks).
  */
 
 /** The longest the named-check batch may take: it reads the pull request's change once. */
@@ -208,7 +209,12 @@ export async function prepareNamedChecks(
     prTitle: pr.title,
     mergeBase: prepared.mergeBase,
     headSha: pr.headSha,
-    files: prepared.files.map((file) => ({ path: file.path, status: file.status })),
+    // The whole PR, though an incremental review plans only what moved since and a claims-only
+    // run nothing: each check is a question about the whole pull request.
+    files: (prepared.prFiles ?? prepared.files).map((file) => ({
+      path: file.path,
+      status: file.status,
+    })),
   });
   deps.log("named checks", { checks: defined.length });
   return { manifest: { defined, index }, batch: { index, prompt } };
@@ -422,9 +428,10 @@ export function decisionChangedBy(
 }
 
 /**
- * Whether the PR's overrides now clear a different set of checks at this head than its last
- * posted decision there counted: then a claims-only run (NIC-1206) has a new decision to post,
- * though it has no claim to recheck. Only with a result reused for the head
+ * Whether the head's last posted decision is out of date for the named checks: an override it
+ * doesn't reflect, or a check the base branch added or changed since (with no decision rows at
+ * the head, any check the base asks). Then a claims-only run (NIC-1206) has a new decision to
+ * post, though it has no claim to recheck. Only with a result reused for the head
  * (`manifest.results`); a run with a checks batch posts anyway. Decided by `decisionChangedBy`,
  * against the run's checks, the same rule `review` uses.
  */

@@ -14,6 +14,7 @@ import {
   runKeys,
   type BatchOutput,
   type HeadChecks,
+  type PreparedReview,
   type PullComment,
   type PullReader,
   type PullRequest,
@@ -44,7 +45,7 @@ import {
   reviewMarker,
   type PostAttempt,
 } from "./post.js";
-import { RESUME_RUNS, prepare, readManifest, type RunManifest } from "./prepare.js";
+import { RESUME_RUNS, prepare, readManifest, sealCheckout, type RunManifest } from "./prepare.js";
 import { CHECK_SPEND_CAP_NOTE, memoryNamedCheckStore } from "./named-checks.js";
 import { settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
 import { POST_FAILED, PREPARE_FAILED, runCommand, type StepDeps } from "./run.js";
@@ -908,6 +909,35 @@ describe("prepare", () => {
     expect(await readFile(join(out, "src/total.ts"), "utf8")).toContain(LOOP);
     expect(await git(out, "diff", baseSha, headSha, "--", "src/total.ts")).toContain(LOOP);
     await expect(git(out, "config", "remote.origin.promisor")).rejects.toThrow();
+  });
+
+  it("seals every file the PR changes for a named-checks batch, not only the planned ones", async () => {
+    // A partial clone that has read nothing but head's tree, as a run that planned no file has.
+    const sealed = async (wholePr: boolean) => {
+      const dir = join(root, wholePr ? "whole" : "planned");
+      const repo = await cloneAtSha({
+        url: pathToFileURL(remote).href,
+        dir,
+        headSha,
+        otherShas: [baseSha],
+      });
+      const [oldBlob, newBlob] = (
+        await git(dir, "rev-parse", `${baseSha}:src/total.ts`, `${headSha}:src/total.ts`)
+      ).split("\n");
+      const prepared = {
+        files: [],
+        prFiles: [{ path: "src/total.ts", status: "modified", oldBlob, newBlob, submodule: false }],
+      } as unknown as PreparedReview;
+      await sealCheckout(repo, prepared, { wholePr });
+      return dir;
+    };
+    const whole = await sealed(true);
+    const planned = await sealed(false);
+    // The remote is gone, as it is for a sandbox.
+    await rm(remote, { recursive: true, force: true });
+    expect(await git(whole, "diff", baseSha, "HEAD")).toContain(LOOP);
+    // Sealed with the planned files only, the base's version of an unplanned file isn't there.
+    await expect(git(planned, "diff", baseSha, "HEAD")).rejects.toThrow();
   });
 
   it("marks the run superseded when the PR moved past the queued head", async () => {
@@ -6311,6 +6341,75 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(full.prepared.batches.map((batch) => batch.index)).toContain(
         full.manifest?.checks?.index,
       );
+    });
+
+    /** The checks batch's prompt in run `prepared`. */
+    function checksPrompt(
+      h: ReturnType<typeof harness>,
+      runId: string,
+      manifest: RunManifest | undefined,
+    ): string {
+      const index = manifest?.checks?.index;
+      if (index === undefined) throw new Error("no checks batch");
+      const input = JSON.parse(h.objects.get(runKeys(runId).batchInput(index)) ?? "{}") as {
+        prompt?: string;
+      };
+      return input.prompt ?? "";
+    }
+
+    /** Unpacks run `runId`'s checkout with the remote gone, as the sandbox has it. */
+    async function sandboxCheckout(h: ReturnType<typeof harness>, runId: string, name: string) {
+      const archive = join(root, `${name}.tar.gz`);
+      await writeFile(archive, h.files.get(runKeys(runId).checkout) ?? Buffer.alloc(0));
+      const out = join(root, name);
+      await mkdir(out);
+      // `exec` here names the execution ARN: the shell one is the module's.
+      await promisify(execFile)("tar", ["-xzf", archive, "-C", out]);
+      return out;
+    }
+
+    it("asks the checks about the whole PR on an incremental run, with every file's diff in the checkout", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      // The migration lands and is reviewed with its checks.
+      headSha = await commit({ "migrations/0002.sql": "create table t (id int);\n" }, "migrate");
+      await checked(h, 1);
+      // Then a commit that touches only another file: an incremental review of that file alone.
+      headSha = await commit({ "src/app.ts": "export const app = 1;\n" }, "app");
+      const second = await checked(h, 2);
+      expect(second.manifest?.review.kind).toBe("incremental");
+      expect(second.manifest?.review.files.map((file) => file.path)).toEqual(["src/app.ts"]);
+      const prompt = checksPrompt(h, second.prepared.runId, second.manifest);
+      for (const path of ["migrations/0002.sql", "src/app.ts", "src/total.ts"]) {
+        expect(prompt).toContain(JSON.stringify(path));
+      }
+      // The sandbox can diff the whole PR, the migration it didn't plan included.
+      const out = await sandboxCheckout(h, second.prepared.runId, "incremental");
+      await rm(remote, { recursive: true, force: true });
+      const diff = await git(out, "diff", baseSha, "HEAD");
+      expect(diff).toContain("create table t");
+      expect(diff).toContain("export const app = 1;");
+      expect(diff).toContain(LOOP);
+    });
+
+    it("asks the checks about the whole PR on a claims-only run, with every file's diff in the checkout", async () => {
+      await withCheck();
+      const { h } = rechecking();
+      headSha = await commit({ "migrations/0002.sql": "create table t (id int);\n" }, "migrate");
+      await checked(h, 1);
+      // The head's kept result has expired: the claims-only run asks the checks again.
+      h.objects.delete(headKeys("acme/shop", 7, headSha).namedChecks);
+      const again = await checked(h, 2, claimsOnlyJob);
+      expect(again.prepared.superseded).toBe(false);
+      const prompt = checksPrompt(h, again.prepared.runId, again.manifest);
+      for (const path of ["migrations/0002.sql", "src/total.ts"]) {
+        expect(prompt).toContain(JSON.stringify(path));
+      }
+      const out = await sandboxCheckout(h, again.prepared.runId, "claims-only");
+      await rm(remote, { recursive: true, force: true });
+      const diff = await git(out, "diff", baseSha, "HEAD");
+      expect(diff).toContain("create table t");
+      expect(diff).toContain(LOOP);
     });
 
     it("decides again on a claims-only run when an override changes which checks count, once", async () => {

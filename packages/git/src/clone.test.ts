@@ -348,6 +348,33 @@ describe("cloneAtSha", () => {
       }
     });
 
+    it("doesn't fetch a blob a lazy fetch already brought", async () => {
+      await fixture.write({ "a.ts": "import a from 'a';\n" });
+      const base = await fixture.commit("base");
+      await fixture.write({ "a.ts": "import a from 'b';\n" });
+      const head = await fixture.commit("head");
+      const server = await serveOverHttp(fixture.remote, auth);
+      try {
+        const repo = await cloneAtSha({
+          url: server.url,
+          dir: await fixture.cloneDir(),
+          headSha: head,
+          otherShas: [base],
+          token,
+        });
+        const oldBlob = (await repo.git(["rev-parse", `${base}:a.ts`])).trim();
+        // A diff reads the base's version: git fetches it lazily.
+        expect(await repo.git(["diff", base, head])).toContain("import a from 'a';");
+        const before = server.authorizations.length;
+        expect((await repo.readBlobs([oldBlob])).get(oldBlob)?.toString()).toBe(
+          "import a from 'a';\n",
+        );
+        expect(server.authorizations.length).toBe(before);
+      } finally {
+        await server.close();
+      }
+    });
+
     it("throws an auth or server failure during a prefetch instead of hiding it", async () => {
       await fixture.write({ "a.txt": "a\n" });
       const head = await fixture.commit("head");

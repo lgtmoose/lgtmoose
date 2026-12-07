@@ -466,6 +466,12 @@ function namedCheckParts(checks: readonly SettledCheck[] | undefined): {
   };
 }
 
+/** A file the PR changes, as `PreparedReview.prFiles` keeps it: enough to list and fetch it. */
+export type PrFile = Pick<FileDiff, "path" | "oldPath" | "status" | "submodule"> & {
+  oldBlob?: string | undefined;
+  newBlob?: string | undefined;
+};
+
 /**
  * Everything the review knows once the PR is cloned and planned, before any model runs. It's
  * plain JSON, so the workflow can write it to S3 in the prepare step and read it back in the
@@ -479,6 +485,13 @@ export interface PreparedReview {
   /** The PR's merge base, from `reviewDiff`. */
   mergeBase: string;
   files: FileDiff[];
+  /**
+   * Every file the PR changes against the merge base, whatever `kind` (`ReviewDiff.prFiles`,
+   * without hunks): `files` is only part of it on an incremental review. The named checks
+   * (NIC-1241) judge the whole PR from these, and the checkout is sealed with their blobs when
+   * they run. Undefined in runs prepared before it was added: `files` stands in.
+   */
+  prFiles?: PrFile[];
   plan: Plan;
   conventionFilesOmitted: string[];
   /** Rule-pack entries or rules left out, and why (see `selectRulePacks`). */
@@ -1035,6 +1048,14 @@ export async function prepareReview(
     config,
     mergeBase: diff.mergeBase,
     files,
+    prFiles: diff.prFiles.map((file) => ({
+      path: file.path,
+      ...(file.oldPath === undefined ? {} : { oldPath: file.oldPath }),
+      status: file.status,
+      ...(file.oldBlob === undefined ? {} : { oldBlob: file.oldBlob }),
+      ...(file.newBlob === undefined ? {} : { newBlob: file.newBlob }),
+      submodule: file.submodule,
+    })),
     plan,
     conventionFilesOmitted: conventions.omitted,
     rulePackProblems: selected.problems,

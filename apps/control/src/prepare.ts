@@ -30,6 +30,7 @@ import {
   runKeys,
   type BatchInput,
   type PreparedReview,
+  type PrFile,
   type PullRequest,
   type ResumedWork,
 } from "@lgtmoose/pipeline";
@@ -518,9 +519,21 @@ export function planPersonalBatch(
  * Gives the sandbox's checkout every object `git diff` and `git show` need for the PR's files,
  * then stops it fetching more: sandboxes can't reach GitHub, so a lazy fetch would only hang
  * on the egress proxy. Commands that need other history fail at once instead.
+ *
+ * The planned files' blobs, and with `wholePr` (a named-checks batch runs, NIC-1241) those of
+ * every file the PR changes, both sides: the checks judge the whole PR with `git diff <merge
+ * base> HEAD`, though an incremental review plans only what moved since. That's what a full
+ * review fetches anyway.
  */
-async function sealCheckout(repo: Repo, prepared: PreparedReview): Promise<void> {
-  const blobs = prepared.files.flatMap((file) =>
+export async function sealCheckout(
+  repo: Repo,
+  prepared: PreparedReview,
+  { wholePr = false }: { wholePr?: boolean } = {},
+): Promise<void> {
+  const files: readonly PrFile[] = wholePr
+    ? [...prepared.files, ...(prepared.prFiles ?? [])]
+    : prepared.files;
+  const blobs = files.flatMap((file) =>
     file.submodule ? [] : [file.oldBlob, file.newBlob].filter((b): b is string => b !== undefined),
   );
   await repo.readBlobs(blobs);
@@ -2157,8 +2170,9 @@ export async function prepare(
       notRunNow(recheck, spent.runs(recheck.index) ? "review_capped" : "spend_cap");
     }
     // A claims-only recheck (NIC-1206) with no recheck to run, no reply or explain to answer, and
-    // no named-check work (a checks batch that runs, or overrides that now clear a different set
-    // of checks than the head's last decision counted) has nothing new to post: turned away here,
+    // no named-check work (a checks batch that runs, or a head's last decision that's out of date:
+    // an override it doesn't reflect, or a check the base branch added or changed since, any
+    // asked check with no decision rows at the head) has nothing new to post: turned away here,
     // not posting the same decision again. A checks batch counts, so a run that reserved one
     // never ends turned away having paid for it. When its
     // build took no claim, the claims it read and left out for a reason that holds at this head
@@ -2202,7 +2216,7 @@ export async function prepare(
       }
     }
 
-    await sealCheckout(repo, planned);
+    await sealCheckout(repo, planned, { wholePr: checksManifest?.index !== undefined });
     const archive = join(work.dir, "checkout.tar.gz");
     await deps.archive(checkout, archive);
     await deps.store.putFile(keys.checkout, archive, "application/gzip");
