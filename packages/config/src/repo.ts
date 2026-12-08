@@ -3,6 +3,7 @@ import { z } from "zod";
 import { repoBudgetsSchema } from "./budgets.js";
 import { GITHUB_LOGIN } from "./deploy.js";
 import { ConfigError, formatPath, toConfigError } from "./errors.js";
+import { verifyRunsRepoSchema, type VerifyRunsBlock } from "./verify-runs.js";
 
 /**
  * A named check's id (NIC-1241): what `@lgtmoose override` cites, and what the model copies
@@ -329,6 +330,19 @@ export const repoConfigSchema = z
       .prefault({})
       .describe("A suggested verification plan in the summary."),
     /**
+     * Verify runs (NIC-1319): how to start this repository's app for `@lgtmoose verify`. Only
+     * the block on the PR's base branch counts, and only where the deployment lists the
+     * repository. Not `verify_plan`, which runs nothing. Validated on its own when a run is asked
+     * for (`parseVerifyRunsBlock`), so an invalid block never fails a review: here it reads as
+     * left out.
+     */
+    verify: verifyRunsRepoSchema
+      .optional()
+      .catch(undefined)
+      .describe(
+        "Verify runs: how @lgtmoose verify starts this repository's app in an isolated runner. Read from the base branch only. Needs the deployment to list the repository. Left out: off. See docs/verify.md.",
+      ),
+    /**
      * The monthly learnings sync PR (NIC-838). Off unless the repository opts in: it needs the
      * App to have Contents and Pull requests write access. Read at the tip of the default
      * branch each time the sync runs.
@@ -421,4 +435,34 @@ export function parseDeclineList(text: string | undefined, source = ".lgtmoose.y
 /** The three status labels (pending, changes, approved), so callers never hard-code them. */
 export function statusLabels(config: RepoConfig): readonly [string, string, string] {
   return [config.labels.pending, config.labels.changes, config.labels.approved];
+}
+
+/**
+ * The `verify:` block from the text of a .lgtmoose.yaml file, validated on its own (NIC-1319):
+ * undefined when there's none. Throws a `ConfigError` naming its keys when the block is invalid,
+ * or the file isn't YAML. The rest of the file isn't looked at, so a problem elsewhere doesn't
+ * refuse a run, and an invalid block never fails a review (`repoConfigSchema` reads it as left
+ * out). Read this from the base branch only.
+ */
+export function parseVerifyRunsBlock(
+  text: string | undefined,
+  source = ".lgtmoose.yaml",
+): VerifyRunsBlock | undefined {
+  const data = readYaml(text, source);
+  const raw =
+    typeof data === "object" && data !== null && !Array.isArray(data)
+      ? (data as Record<string, unknown>).verify
+      : undefined;
+  if (raw === undefined || raw === null) return undefined;
+  const result = verifyRunsRepoSchema.safeParse(raw);
+  if (!result.success) {
+    throw new ConfigError(
+      source,
+      result.error.issues.map((issue) => ({
+        path: formatPath(["verify", ...issue.path]),
+        message: issue.message,
+      })),
+    );
+  }
+  return result.data;
 }

@@ -1,0 +1,270 @@
+import { describe, expect, it } from "vitest";
+import { parseDeployConfig, type DeployConfigInput } from "./deploy.js";
+import { egressAllowlist } from "./egress.js";
+import { ConfigError } from "./errors.js";
+import { parseRepoConfigYaml, parseVerifyRunsBlock } from "./repo.js";
+import {
+  SECRET_NAMES,
+  VERIFY_SECRET_PREFIX,
+  verifyEnvironmentPrefix,
+  verifySecretFile,
+} from "./secrets.js";
+import {
+  parseVerifyEnvironmentValue,
+  readVerifyRunsEnv,
+  unapprovedVerifyHosts,
+  verifyRunSetup,
+  verifyRunsAllowBranch,
+  verifyRunsAllowRepo,
+  verifyRunsEnv,
+  verifyRunsPolicy,
+} from "./verify-runs.js";
+
+const minimal = {
+  allowedOrgs: ["acme"],
+  providers: [{ id: "claude", harness: "claude-code", auth: "bedrock" }],
+} satisfies DeployConfigInput;
+
+function deployIssues(input: unknown) {
+  try {
+    parseDeployConfig(input);
+  } catch (error) {
+    if (error instanceof ConfigError) return error.issues;
+    throw error;
+  }
+  throw new Error("expected parseDeployConfig to throw");
+}
+
+function blockIssues(text: string) {
+  try {
+    parseVerifyRunsBlock(text);
+  } catch (error) {
+    if (error instanceof ConfigError) return error.issues;
+    throw error;
+  }
+  throw new Error("expected parseVerifyRunsBlock to throw");
+}
+
+const BLOCK = `
+verify:
+  start:
+    - pnpm install --frozen-lockfile
+    - pnpm dev
+  ready:
+    url: http://localhost:3000/health
+  timeout_minutes: 5
+  environment: staging
+  hosts: [api.staging.example.com]
+  branches: [main]
+`;
+
+describe("verify in lgtmoose.config.ts", () => {
+  it("is off by default: nothing is added to the parsed config, and there's no policy", () => {
+    const config = parseDeployConfig(minimal);
+    expect(config.verify).toBeUndefined();
+    expect("verify" in config).toBe(false);
+    expect(verifyRunsPolicy(config)).toBeUndefined();
+    // The review sandbox's egress is the same as before.
+    expect(egressAllowlist(config)).toEqual(
+      egressAllowlist(
+        parseDeployConfig({ ...minimal, verify: { enabled: true, repos: ["acme/web"] } }),
+      ),
+    );
+  });
+
+  it("is off with enabled: false, whatever it lists", () => {
+    const config = parseDeployConfig({
+      ...minimal,
+      verify: { enabled: false, repos: ["acme/web"], hosts: ["api.example.com"] },
+    });
+    expect(verifyRunsPolicy(config)).toBeUndefined();
+  });
+
+  it("gives the listed repositories, lowercased, and the approved hosts when on", () => {
+    const config = parseDeployConfig({
+      ...minimal,
+      verify: { enabled: true, repos: ["Acme/Web", "acme/web"], hosts: ["api.example.com"] },
+    });
+    const policy = verifyRunsPolicy(config);
+    expect(policy).toEqual({ repos: ["acme/web"], hosts: ["api.example.com"] });
+    expect(policy !== undefined && verifyRunsAllowRepo(policy, "ACME/web")).toBe(true);
+    expect(policy !== undefined && verifyRunsAllowRepo(policy, "acme/api")).toBe(false);
+  });
+
+  it("wants at least one repository when on", () => {
+    expect(deployIssues({ ...minimal, verify: { enabled: true } })).toEqual([
+      expect.objectContaining({ path: "verify.repos" }),
+    ]);
+  });
+
+  it("refuses a repository outside allowedOrgs", () => {
+    expect(deployIssues({ ...minimal, verify: { enabled: true, repos: ["other/web"] } })).toEqual([
+      { path: "verify.repos[0]", message: "other/web isn't in allowedOrgs" },
+    ]);
+  });
+
+  it("refuses malformed repositories, GitHub's hosts, wildcards and unknown keys", () => {
+    const issues = deployIssues({
+      ...minimal,
+      verify: {
+        enabled: true,
+        repos: ["acme", "acme/.."],
+        hosts: ["api.github.com", "*.example.com"],
+        secrets: {},
+      },
+    });
+    expect(issues.map((issue) => issue.path).sort()).toEqual(
+      ["verify", "verify.hosts[0]", "verify.hosts[1]", "verify.repos[0]", "verify.repos[1]"].sort(),
+    );
+  });
+
+  it("carries the policy to the conversation Lambda and back", () => {
+    const policy = { repos: ["acme/web"], hosts: ["api.example.com"] };
+    expect(readVerifyRunsEnv(verifyRunsEnv(policy))).toEqual(policy);
+    expect(readVerifyRunsEnv(undefined)).toBeUndefined();
+    expect(readVerifyRunsEnv("  ")).toBeUndefined();
+    expect(() => readVerifyRunsEnv("{")).toThrow(/isn't JSON/);
+    expect(() => readVerifyRunsEnv('{"repos":[],"hosts":[]}')).toThrow(/must be/);
+  });
+});
+
+describe("verify: in .lgtmoose.yaml", () => {
+  it("is left out by default", () => {
+    expect(parseRepoConfigYaml("").verify).toBeUndefined();
+    expect(parseVerifyRunsBlock("rulepacks: [generic]")).toBeUndefined();
+    expect(parseVerifyRunsBlock(undefined)).toBeUndefined();
+  });
+
+  it("reads start commands, a ready URL, the timeout, environment, hosts and branches", () => {
+    const block = parseVerifyRunsBlock(BLOCK);
+    expect(block).toEqual({
+      start: ["pnpm install --frozen-lockfile", "pnpm dev"],
+      ready: { url: "http://localhost:3000/health" },
+      timeout_minutes: 5,
+      environment: "staging",
+      hosts: ["api.staging.example.com"],
+      branches: ["main"],
+      blocking: false,
+    });
+    expect(parseRepoConfigYaml(BLOCK).verify).toEqual(block);
+  });
+
+  it("maps onto what a run is given", () => {
+    const block = parseVerifyRunsBlock(BLOCK);
+    if (block === undefined) throw new Error("no block");
+    expect(verifyRunSetup(block)).toEqual({
+      start: { commands: ["pnpm install --frozen-lockfile", "pnpm dev"] },
+      ready: { url: "http://localhost:3000/health" },
+      readyTimeoutMinutes: 5,
+      environment: "staging",
+      hosts: ["api.staging.example.com"],
+    });
+    const image = parseVerifyRunsBlock(
+      "verify:\n  image: ghcr.io/acme/web-verify:1\n  ready: { port: 8080 }\n  environment: qa\n  branches: [main, release]\n  blocking: true\n",
+    );
+    if (image === undefined) throw new Error("no block");
+    expect(verifyRunSetup(image)).toEqual({
+      start: { image: "ghcr.io/acme/web-verify:1" },
+      ready: { port: 8080 },
+      readyTimeoutMinutes: 10,
+      environment: "qa",
+      hosts: [],
+    });
+    expect(image.blocking).toBe(true);
+    expect(verifyRunsAllowBranch(image, "release")).toBe(true);
+    expect(verifyRunsAllowBranch(image, "Release")).toBe(false);
+  });
+
+  it("wants start or image, not both or neither", () => {
+    const base = "  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n";
+    expect(blockIssues(`verify:\n${base}`)).toEqual([
+      { path: "verify", message: "give start (a list of commands) or image, not both" },
+    ]);
+    expect(blockIssues(`verify:\n  start: [a]\n  image: ghcr.io/acme/x:1\n${base}`)).toEqual([
+      { path: "verify.image", message: "give start (a list of commands) or image, not both" },
+    ]);
+  });
+
+  it("refuses a value where an environment name goes, and other bad keys", () => {
+    const issues = blockIssues(
+      "verify:\n  start: [a]\n  ready: { port: 0 }\n  environment: DATABASE_URL=postgres://x\n  branches: []\n  hosts: [github.com]\n  env: { A: b }\n",
+    );
+    expect(issues.map((issue) => issue.path).sort()).toEqual(
+      [
+        "verify",
+        "verify.branches",
+        "verify.environment",
+        "verify.hosts[0]",
+        "verify.ready.port",
+      ].sort(),
+    );
+  });
+
+  it("refuses a ready URL on a host that isn't localhost or listed", () => {
+    expect(
+      blockIssues(
+        "verify:\n  start: [a]\n  ready: { url: https://example.org/health }\n  environment: qa\n  branches: [main]\n",
+      ),
+    ).toEqual([
+      {
+        path: "verify.ready.url",
+        message: "the ready URL's host must be localhost or listed in hosts, not example.org",
+      },
+    ]);
+  });
+
+  it("never fails the review when it's invalid: the rest of the config still reads", () => {
+    const text = "rulepacks: [generic, security]\nverify:\n  environment: Prod\n";
+    const config = parseRepoConfigYaml(text);
+    expect(config.rulepacks).toEqual(["generic", "security"]);
+    expect(config.verify).toBeUndefined();
+    expect(() => parseVerifyRunsBlock(text)).toThrow(ConfigError);
+  });
+
+  it("is a different key from verify_plan", () => {
+    const config = parseRepoConfigYaml("verify_plan: { enabled: true }\n");
+    expect(config.verify_plan.enabled).toBe(true);
+    expect(config.verify).toBeUndefined();
+  });
+
+  it("lists the hosts the deployment hasn't approved", () => {
+    expect(
+      unapprovedVerifyHosts(
+        { hosts: ["a.example.com", "b.example.com"] },
+        { repos: ["acme/web"], hosts: ["a.example.com"] },
+      ),
+    ).toEqual(["b.example.com"]);
+  });
+});
+
+describe("verify environments' names", () => {
+  it("lives under lgtmoose/verify/<owner>/<repo>/<env>, lowercased", () => {
+    expect(SECRET_NAMES.verifyEnvironment("Acme/Web.App", "staging")).toBe(
+      "lgtmoose/verify/acme/web.app/staging",
+    );
+    expect(verifyEnvironmentPrefix("acme/web")).toBe("lgtmoose/verify/acme/web/");
+    expect(VERIFY_SECRET_PREFIX).toBe("lgtmoose/verify/");
+    expect(verifySecretFile("acme/web_app", "qa-1")).toBe("lgtmoose__verify__acme__web_app__qa-1");
+  });
+
+  it("refuses names that would leave the repository's prefix", () => {
+    expect(() => SECRET_NAMES.verifyEnvironment("acme/web", "../x")).toThrow();
+    expect(() => SECRET_NAMES.verifyEnvironment("acme/web", "a/b")).toThrow();
+    expect(() => SECRET_NAMES.verifyEnvironment("acme/..", "qa")).toThrow();
+    expect(() => SECRET_NAMES.verifyEnvironment("acme", "qa")).toThrow();
+  });
+});
+
+describe("parseVerifyEnvironmentValue", () => {
+  it("reads an object of names to strings", () => {
+    expect(parseVerifyEnvironmentValue('{"A":"1","B_2":""}')).toEqual({ A: "1", B_2: "" });
+  });
+
+  it("never quotes the value when it can't read it", () => {
+    for (const text of ['{"A": 1, "s3cr3t": "hunter2"}', "hunter2", '["hunter2"]']) {
+      expect(() => parseVerifyEnvironmentValue(text)).toThrow(
+        expect.objectContaining({ message: expect.not.stringContaining("hunter2") }),
+      );
+    }
+  });
+});

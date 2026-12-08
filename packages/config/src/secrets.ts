@@ -1,4 +1,5 @@
 import type { ProviderConfig } from "./deploy.js";
+import { REPO_FULL_NAME, VERIFY_ENVIRONMENT_NAME } from "./verify-runs.js";
 
 /**
  * Secrets Manager names. `lgtmoose setup` and `lgtmoose auth` write these; the CDK stacks only
@@ -56,6 +57,14 @@ export const SECRET_NAMES = {
    */
   personProvider: (githubUserId: number, providerId: string) =>
     `${PERSON_SECRET_PREFIX}${assertGitHubUserId(githubUserId)}/${assertProviderId(providerId)}`,
+  /**
+   * One verify environment (NIC-1319): the variables a verify run of `owner/name` gets, as a JSON
+   * object of names to values, written by `lgtmoose verify env set`. Lowercased, as GitHub
+   * compares names. Tagged with `VERIFY_ENVIRONMENT_TAGS`. Only the verify runner may read it
+   * (NIC-1321): no review task, control task or Lambda role can.
+   */
+  verifyEnvironment: (repo: string, environment: string) =>
+    `${verifyEnvironmentPrefix(repo)}${assertVerifyEnvironment(environment)}`,
 } as const;
 
 function assertProviderId(providerId: string): string {
@@ -212,4 +221,54 @@ export const PROVIDER_CREDENTIAL_KIND = "provider-credential";
 /** Bedrock uses the task's IAM role; every other auth method needs a stored credential. */
 export function providerNeedsSecret(provider: Pick<ProviderConfig, "auth">): boolean {
   return provider.auth !== "bedrock";
+}
+
+/** Every verify environment's name starts with this. */
+export const VERIFY_SECRET_PREFIX = "lgtmoose/verify/";
+
+/** The kind tag's value on a verify environment. */
+export const VERIFY_ENVIRONMENT_KIND = "verify-environment";
+
+/** Tag keys on a verify environment: what it is for, never its values. */
+export const VERIFY_ENVIRONMENT_TAGS = {
+  app: "app",
+  kind: "lgtmoose:kind",
+  /** `owner/name`, lowercased. */
+  repo: "lgtmoose:repo",
+  environment: "lgtmoose:environment",
+  /**
+   * The variables' names, space-separated, as many as fit in a tag (256 characters), so listing
+   * them never reads the secret. Never their values.
+   */
+  keys: "lgtmoose:keys",
+  /** How many variables there are, for when `keys` couldn't hold every name. */
+  keyCount: "lgtmoose:key-count",
+} as const;
+
+function assertRepo(repo: string): string {
+  if (!REPO_FULL_NAME.test(repo) || /\/\.{1,2}$/.test(repo)) {
+    throw new Error(`not a repository: ${JSON.stringify(repo)}`);
+  }
+  return repo.toLowerCase();
+}
+
+function assertVerifyEnvironment(environment: string): string {
+  if (!VERIFY_ENVIRONMENT_NAME.test(environment)) {
+    throw new Error(`not a verify environment name: ${JSON.stringify(environment)}`);
+  }
+  return environment;
+}
+
+/** The start of every verify environment's name for one repository: `lgtmoose/verify/<owner>/<name>/`. */
+export function verifyEnvironmentPrefix(repo: string): string {
+  return `${VERIFY_SECRET_PREFIX}${assertRepo(repo)}/`;
+}
+
+/**
+ * A verify environment's file under docker compose, in `secrets/verify/`: its secret's name with
+ * `/` written as `__`, as for every compose secret. An environment name has no `_`, and an owner
+ * none either, so the name splits back unambiguously.
+ */
+export function verifySecretFile(repo: string, environment: string): string {
+  return SECRET_NAMES.verifyEnvironment(repo, environment).replaceAll("/", "__");
 }

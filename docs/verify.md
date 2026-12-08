@@ -1,0 +1,120 @@
+# Verify runs
+
+A verify run starts a pull request's own app in an isolated runner, with a named environment, and tests it. Reading a diff can't catch everything: code that reviews well can still break when it runs.
+
+LGTMoose never runs pull request code otherwise. That's a core security property, so verify runs are off by default and need an explicit opt-in at two levels: the deployment and the repository.
+
+> **Status: the runner isn't built yet.** This release adds the opt-in, environment storage and the `@lgtmoose verify` command. An accepted request is recorded as a run that's `blocked` with the reason "runner not deployed", and nothing runs. Later releases add the isolated runner, its egress rules, the scenarios it runs and the results.
+
+Verify runs are not the same as two other things with similar names:
+
+- **The verifier role** checks the reviewer's findings. It runs no code.
+- **`verify_plan`** in `.lgtmoose.yaml` suggests a plan to confirm a change works, in the summary or with `@lgtmoose verify-plan`. It runs nothing.
+
+## Use test or staging credentials only
+
+> **Never store production credentials in a verify environment.** A verify run starts the pull request's own, unreviewed code with the environment's values. That code can read them, and send them to any host the environment allows. Use values for a test or staging system that you'd be willing to rotate after any pull request.
+
+`lgtmoose verify env set` prints this warning and asks before it stores anything.
+
+## Turning verify runs on
+
+### 1. The deployment
+
+In `lgtmoose.config.ts`, list the repositories that may run, and the egress hosts the deployment approves for their environments:
+
+```ts
+verify: {
+  enabled: true,
+  repos: ["acme/web"],
+  hosts: ["api.staging.example.com"],
+},
+```
+
+Each repository must be in `allowedOrgs`. Hosts are exact hostnames; GitHub's are refused. Then run `pnpm lgtmoose deploy`.
+
+Left out, or with `enabled: false`, nothing changes: the stacks, the review path and every command are as before. `@lgtmoose verify` only answers that verify runs aren't turned on, and the help list doesn't show it.
+
+### 2. The repository
+
+On the base branch, add a `verify:` block to `.lgtmoose.yaml`:
+
+```yaml
+verify:
+  start:
+    - pnpm install --frozen-lockfile
+    - pnpm dev
+  ready:
+    url: http://localhost:3000/health
+  timeout_minutes: 10
+  environment: staging
+  hosts: [api.staging.example.com]
+  branches: [main]
+  blocking: false
+```
+
+| Key               | What it is                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `start`           | Commands that build and start the app, in order. Give `start` or `image`, not both.                                             |
+| `image`           | A container image that starts the app, instead of `start`. Pin it by digest where you can.                                      |
+| `ready`           | How the runner knows the app is up: `{ url: <health URL> }` or `{ port: <number> }`. A URL's host is `localhost` or in `hosts`. |
+| `timeout_minutes` | How long the app may take to start and pass its ready check. 1 to 60; 10 by default.                                            |
+| `environment`     | The named environment the run gets. A name, never a value.                                                                      |
+| `hosts`           | Egress hosts the app needs. Each must also be in the deployment's `verify.hosts`.                                               |
+| `branches`        | Base branches whose pull requests may start a run.                                                                              |
+| `blocking`        | `true`: a failed run blocks the merge. `false` by default: results are advice.                                                  |
+
+The block is read from the **tip of the pull request's base branch**, never from the pull request. A pull request that adds or edits `verify:` on its own branch doesn't turn verify runs on, and doesn't change how its own run works: the run uses the base branch's block, and the reply says so. An invalid block never fails a review; `@lgtmoose verify` names its bad keys.
+
+The full list of keys is in the [configuration reference](configuration.md).
+
+### 3. The environment
+
+Store the environment's variables with the CLI, from a `.env` file or a hidden prompt:
+
+```bash
+pnpm lgtmoose verify env set acme/web staging --from-file .env.staging
+```
+
+```bash
+pnpm lgtmoose verify env list acme/web
+```
+
+```bash
+pnpm lgtmoose verify env remove acme/web staging
+```
+
+- **Where they're stored.** On AWS, each environment is one Secrets Manager secret, `lgtmoose/verify/<owner>/<repo>/<env>`, in the deployment's region, holding a JSON object of variables. Under docker compose, add `--secrets-dir deploy/compose/secrets/verify`: each environment is a file there, its secret's name with `/` written as `__` (`lgtmoose__verify__acme__web__staging`), mode 0600, in a directory of mode 0700.
+- **Values are never shown.** The CLI reads them from the file or a prompt without echo, and never prints or logs them. Errors about a `.env` file name the line, never its text. `list` shows each environment's variable names only: on AWS from the secret's tags, without reading the secret.
+- **`set` replaces** the whole environment. It refuses a repository that isn't in `verify.repos`, and refuses everything while verify runs are off. `list` and `remove` work for any repository, so environments left from a repository that's no longer listed can still be removed.
+- **`remove`** on AWS schedules the secret for deletion after 7 days; `set` before then restores it with the new values. Under docker compose it deletes the file at once.
+
+`.env` files take one `NAME=value` per line, with an optional `export`, `#` comments, and double-quoted (with `\n`, `\"` and `\\` escapes) or single-quoted values. Multi-line values aren't read.
+
+## Who may start a run
+
+Comment `@lgtmoose verify` on the pull request. It's accepted only when all of these hold, checked in this order:
+
+1. The deployment turned verify runs on.
+2. The pull request is open.
+3. The deployment lists the repository in `verify.repos`.
+4. The pull request comes from a branch of the same repository, not a fork.
+5. The commenter has write access to the repository. The pull request's author needs it too.
+6. The base branch's tip has a valid `verify:` block.
+7. That block lists the base branch in `branches`.
+8. The deployment approves every host the block lists.
+
+Otherwise the reply says which one didn't hold, and nothing is recorded. In shadow mode, the reply and the reaction are logged instead of posted, as for other commands.
+
+An accepted request is recorded in the `verify_runs` table: the head commit, the base branch and the commit its block was read at, who asked, the environment's name (never its values), what the run is given (start commands or image, the ready check and its timeout, and the hosts), whether it's blocking, and the status. For now that's always `blocked`, with the reason "runner not deployed", and the reply says nothing was run. One comment records one run, even if it's delivered again.
+
+## Security
+
+- **Off by default.** With verify runs off, no new role, permission, egress host or environment variable is deployed.
+- **No access from the review path.** No review task, control task or Lambda role can read `lgtmoose/verify/*`. The conversation Lambda only learns which repositories may ask, and the hosts the deployment approves. The runner, and its role that can read one repository's environments, come with a later release.
+- **The base branch decides.** The `verify:` block, its branches, its environment and its hosts are read from the tip of the base branch. A pull request can't change them for its own run.
+- **Forks never run,** nor does anyone without write access.
+- **A branch is trusted as far as who can push to it.** The block is read from whichever base branch the pull request targets, and must list that branch. Someone with write access who can create a branch can give it a `verify:` block of their own and open a pull request against it. List only protected branches in `branches`, and protect them with a ruleset that needs a review.
+- **Under docker compose,** the runner container mounts the whole `secrets/` directory, `secrets/verify/` included, as it does `secrets/person/`. Nothing in it reads verify environments. Whoever can use the Docker socket already holds the host and its secrets.
+
+See also [Security](security.md).

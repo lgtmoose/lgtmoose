@@ -1,0 +1,318 @@
+import { z } from "zod";
+import { hostname, isGitHubHost } from "./hosts.js";
+
+/**
+ * Verify runs (NIC-1247): on an explicit opt-in, LGTMoose starts a pull request's app in an
+ * isolated runner and tests it. Not the verifier role, which checks findings, and not
+ * `verify_plan`, which only suggests a plan in the summary: a verify run executes the PR's code.
+ *
+ * It's opt-in twice. The deployment lists the repositories that may run (`verify` in
+ * lgtmoose.config.ts), and the repository says how to start its app in a `verify:` block of
+ * `.lgtmoose.yaml`, read from the PR's base branch only. Environment values live in Secrets
+ * Manager (`SECRET_NAMES.verifyEnvironment`) or, under docker compose, in `secrets/verify/`;
+ * a config file only ever names an environment.
+ */
+
+/** A repository as `owner/name`. Compared without case, as GitHub does. */
+export const REPO_FULL_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+
+/**
+ * A verify environment's name: lowercase letters, digits and hyphens. It's the last part of its
+ * secret's name, so it can't hold a `/`, and never `_`, so its compose file name splits cleanly.
+ */
+export const VERIFY_ENVIRONMENT_NAME = /^[a-z][a-z0-9-]{0,39}$/;
+
+/** A variable's name in a verify environment, as a shell or a `.env` file has it. */
+export const VERIFY_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+/** The most variables one verify environment holds, and the most bytes its stored JSON takes. */
+export const VERIFY_ENVIRONMENT_LIMITS = { variables: 100, bytes: 32 * 1024 } as const;
+
+const verifyHost = hostname.refine(
+  (host) => !isGitHubHost(host),
+  "GitHub's hosts can't be allowed: a verify run must never reach GitHub",
+);
+
+const repoName = z
+  .string()
+  .regex(REPO_FULL_NAME, "use a repository as owner/name, such as acme/web")
+  .refine((repo) => !/\/\.{1,2}$/.test(repo), "use a repository as owner/name, such as acme/web");
+
+/**
+ * `verify` in lgtmoose.config.ts: whether this deployment runs verify runs at all, for which
+ * repositories, and which egress hosts their environments may be given. Left out, or with
+ * `enabled: false`, nothing about verify runs exists: `@lgtmoose verify` answers that they're off.
+ */
+export const verifyRunsDeploySchema = z
+  .object({
+    enabled: z
+      .boolean()
+      .default(false)
+      .describe(
+        "true: repositories in repos may start verify runs, which start a pull request's own code with a named environment. Off by default.",
+      ),
+    repos: z
+      .array(repoName)
+      .max(100)
+      .default([])
+      .describe(
+        "Repositories, as owner/name, that may start verify runs. Each must be in allowedOrgs, and must also have a verify: block on its base branch.",
+      ),
+    hosts: z
+      .array(verifyHost)
+      .max(50)
+      .default([])
+      .describe(
+        "Egress hosts this deployment approves for verify environments. A repository's verify.hosts must each be listed here. Exact hostnames; GitHub's are refused.",
+      ),
+  })
+  .strict()
+  .superRefine((verify, ctx) => {
+    if (verify.enabled && verify.repos.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["repos"],
+        message: "list at least one repository (owner/name) when verify runs are enabled",
+      });
+    }
+  });
+
+export type VerifyRunsDeployConfig = z.output<typeof verifyRunsDeploySchema>;
+
+/** What the deployment allows when verify runs are on: the repositories and approved hosts. */
+export interface VerifyRunsPolicy {
+  /** `owner/name`, lowercased. */
+  repos: readonly string[];
+  hosts: readonly string[];
+}
+
+/** The deployment's verify-run policy, or undefined when verify runs are off (the default). */
+export function verifyRunsPolicy(config: {
+  verify?: VerifyRunsDeployConfig | undefined;
+}): VerifyRunsPolicy | undefined {
+  const verify = config.verify;
+  if (verify?.enabled !== true) return undefined;
+  return {
+    repos: [...new Set(verify.repos.map((repo) => repo.toLowerCase()))],
+    hosts: [...new Set(verify.hosts)],
+  };
+}
+
+/** Whether the policy lists a repository (`owner/name`, any case). */
+export function verifyRunsAllowRepo(policy: VerifyRunsPolicy, repo: string): boolean {
+  return policy.repos.includes(repo.toLowerCase());
+}
+
+/**
+ * The environment variable that carries the policy to the conversation Lambda, as JSON. Set only
+ * when verify runs are on, so a deployment with them off has the same environment as before.
+ */
+export const VERIFY_RUNS_ENV = "LGTMOOSE_VERIFY_RUNS";
+
+/** The policy as `VERIFY_RUNS_ENV`'s value. */
+export function verifyRunsEnv(policy: VerifyRunsPolicy): string {
+  return JSON.stringify({ repos: policy.repos, hosts: policy.hosts });
+}
+
+/**
+ * `VERIFY_RUNS_ENV` read back: undefined when unset or empty (verify runs off). A value that
+ * isn't a policy throws, so a broken deploy fails at start rather than being read as on or off.
+ */
+export function readVerifyRunsEnv(value: string | undefined): VerifyRunsPolicy | undefined {
+  const text = value?.trim() ?? "";
+  if (text === "") return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`${VERIFY_RUNS_ENV} isn't JSON.`);
+  }
+  const result = z
+    .object({ repos: z.array(repoName).min(1), hosts: z.array(verifyHost) })
+    .strict()
+    .safeParse(parsed);
+  if (!result.success) {
+    throw new Error(`${VERIFY_RUNS_ENV} must be { repos: [owner/name, ...], hosts: [...] }.`);
+  }
+  return verifyRunsPolicy({ verify: { enabled: true, ...result.data } });
+}
+
+/** Hosts a ready URL may use without being listed: the app runs next to the check. */
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** A container image reference, such as `ghcr.io/acme/web-verify:1` or one pinned by digest. */
+const IMAGE_REFERENCE = /^[a-z0-9][a-z0-9._\-/:]*(@sha256:[0-9a-f]{64})?$/;
+
+const readySchema = z.union([
+  z
+    .object({
+      url: z
+        .string()
+        .max(2000)
+        .refine((url) => /^https?:\/\/[^\s]+$/.test(url) && URL.canParse(url), "use an http(s) URL")
+        .describe(
+          "A health URL that answers 2xx once the app is up, such as http://localhost:3000/health.",
+        ),
+    })
+    .strict(),
+  z
+    .object({
+      port: z
+        .number()
+        .int()
+        .min(1)
+        .max(65535)
+        .describe("A port that accepts connections once the app is up."),
+    })
+    .strict(),
+]);
+
+/**
+ * The `verify:` block of `.lgtmoose.yaml` (NIC-1319). It's read from the tip of the PR's base
+ * branch only, never from the PR itself, so a PR can't turn verify runs on or change how its own
+ * run works. Its shape follows what a run is given (`verifyRunSetup`): start commands or an
+ * image, a ready check and its timeout, an environment name and hosts.
+ */
+export const verifyRunsRepoSchema = z
+  .object({
+    start: z
+      .array(z.string().trim().min(1).max(2000))
+      .min(1)
+      .max(20)
+      .optional()
+      .describe(
+        "Commands that build and start the app, in order, in the runner. Give start or image, not both.",
+      ),
+    image: z
+      .string()
+      .max(255)
+      .regex(IMAGE_REFERENCE, "use a container image reference, such as ghcr.io/acme/web-verify:1")
+      .optional()
+      .describe(
+        "A container image that starts the app, instead of start. Pin it by digest where you can.",
+      ),
+    ready: readySchema.describe(
+      "How the runner knows the app is up: { url: <health URL> } or { port: <number> }. A URL's host is localhost or one of hosts.",
+    ),
+    timeout_minutes: z
+      .number()
+      .int()
+      .min(1)
+      .max(60)
+      .default(10)
+      .describe(
+        "How long the app may take to start and pass its ready check before the run is blocked.",
+      ),
+    environment: z
+      .string()
+      .regex(VERIFY_ENVIRONMENT_NAME, "environment names are lowercase words, like staging")
+      .describe(
+        "The named environment the run gets, stored by lgtmoose verify env set. A name, never a value. Test or staging credentials only.",
+      ),
+    hosts: z
+      .array(verifyHost)
+      .max(50)
+      .default([])
+      .describe(
+        "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames.",
+      ),
+    branches: z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(255)
+          .regex(/^[^\s~^:?*[\\]+$/, "branches are branch names, such as main"),
+      )
+      .min(1)
+      .max(20)
+      .describe("Base branches whose pull requests may start a verify run, such as [main]."),
+    blocking: z
+      .boolean()
+      .default(false)
+      .describe("true: a failed verify run blocks the merge. Off by default: results are advice."),
+  })
+  .strict()
+  .superRefine((block, ctx) => {
+    if ((block.start === undefined) === (block.image === undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        path: block.start === undefined ? [] : ["image"],
+        message: "give start (a list of commands) or image, not both",
+      });
+    }
+    if ("url" in block.ready && URL.canParse(block.ready.url)) {
+      const host = new URL(block.ready.url).hostname;
+      if (!LOOPBACK_HOSTS.has(host) && !block.hosts.includes(host)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["ready", "url"],
+          message: `the ready URL's host must be localhost or listed in hosts, not ${host}`,
+        });
+      }
+    }
+  });
+
+export type VerifyRunsBlock = z.output<typeof verifyRunsRepoSchema>;
+
+/**
+ * What a verify run is given, from a base branch's `verify:` block: how the app starts, how it's
+ * known to be ready and for how long to wait, the environment's name, and the egress hosts. The
+ * runner (NIC-1320) takes this shape; `branches` and `blocking` decide whether and how a run
+ * counts, so they aren't part of it.
+ */
+export interface VerifyRunSetup {
+  start: { commands: string[] } | { image: string };
+  ready: { url: string } | { port: number };
+  readyTimeoutMinutes: number;
+  environment: string;
+  hosts: string[];
+}
+
+export function verifyRunSetup(block: VerifyRunsBlock): VerifyRunSetup {
+  return {
+    start:
+      block.image === undefined ? { commands: [...(block.start ?? [])] } : { image: block.image },
+    ready: "url" in block.ready ? { url: block.ready.url } : { port: block.ready.port },
+    readyTimeoutMinutes: block.timeout_minutes,
+    environment: block.environment,
+    hosts: [...block.hosts],
+  };
+}
+
+/** The repository's hosts the deployment hasn't approved. Empty when every one is. */
+export function unapprovedVerifyHosts(
+  block: Pick<VerifyRunsBlock, "hosts">,
+  policy: VerifyRunsPolicy,
+): string[] {
+  return block.hosts.filter((host) => !policy.hosts.includes(host));
+}
+
+/** Whether a base branch is one the block lists. Exact, as git branch names are. */
+export function verifyRunsAllowBranch(block: Pick<VerifyRunsBlock, "branches">, branch: string) {
+  return block.branches.includes(branch);
+}
+
+/**
+ * A stored verify environment's value: a JSON object of variable names to string values. Throws
+ * when it isn't one, with a message that never quotes the value.
+ */
+export function parseVerifyEnvironmentValue(text: string): Record<string, string> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("The stored verify environment isn't JSON.");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("The stored verify environment isn't an object of variables.");
+  }
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!VERIFY_VARIABLE_NAME.test(key) || typeof value !== "string") {
+      throw new Error("The stored verify environment holds a variable that isn't NAME: string.");
+    }
+    out[key] = value;
+  }
+  return out;
+}

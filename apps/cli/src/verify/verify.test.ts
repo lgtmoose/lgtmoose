@@ -1,0 +1,449 @@
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  CreateSecretCommand,
+  DeleteSecretCommand,
+  ListSecretsCommand,
+  PutSecretValueCommand,
+  RestoreSecretCommand,
+  TagResourceCommand,
+} from "@aws-sdk/client-secrets-manager";
+import type { DeployConfigInput } from "@lgtmoose/config";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { run } from "../cli.js";
+import { DotEnvError, parseDotEnv } from "./dotenv.js";
+import {
+  awsVerifyEnvStore,
+  keysTag,
+  secretsDirVerifyEnvStore,
+  type VerifyEnvStore,
+  type VerifySecretsSender,
+} from "./env-store.js";
+import { VERIFY_CREDENTIAL_WARNING, type VerifyDeps, type VerifyPrompter } from "./verify.js";
+
+/** Values no output may ever contain. */
+const SECRETS = ["hunter2-db-password", "sk_test_s3cr3t", "multi word value"];
+
+const DOTENV = `# staging, for verify runs
+DATABASE_URL="postgres://app:${SECRETS[0]}@db.staging.example.com/app"
+export STRIPE_KEY=${SECRETS[1]}
+GREETING='${SECRETS[2]}'
+EMPTY=
+`;
+
+const CONFIG = {
+  allowedOrgs: ["acme"],
+  providers: [{ id: "claude", harness: "claude-code", auth: "bedrock" }],
+  verify: { enabled: true, repos: ["acme/web"], hosts: ["api.staging.example.com"] },
+} satisfies DeployConfigInput;
+
+/** A store that keeps what it's given in memory. */
+function memoryStore() {
+  const stored = new Map<string, Record<string, string>>();
+  const store: VerifyEnvStore = {
+    where: (repo, env) => `lgtmoose/verify/${repo}/${env} (us-east-1)`,
+    async put(repo, env, variables) {
+      const key = `${repo}/${env}`;
+      const existed = stored.has(key);
+      stored.set(key, { ...variables });
+      return { outcome: existed ? "updated" : "created" };
+    },
+    async list(repo) {
+      return [...stored.entries()]
+        .filter(([key]) => key.startsWith(`${repo}/`))
+        .map(([key, variables]) => ({
+          environment: key.slice(repo.length + 1),
+          keys: Object.keys(variables),
+          keyCount: Object.keys(variables).length,
+          lastChanged: undefined,
+        }));
+    },
+    async remove(repo, env) {
+      return stored.delete(`${repo}/${env}`) ? { status: "removed" } : { status: "missing" };
+    },
+  };
+  return { store, stored };
+}
+
+interface Harness {
+  deps: VerifyDeps;
+  out: string[];
+  stored: Map<string, Record<string, string>>;
+  asked: string[];
+  where: ({ region: string } | { secretsDir: string })[];
+}
+
+function harness(
+  options: {
+    config?: unknown;
+    file?: string;
+    confirm?: boolean;
+    /** Answers to the name prompt, in order; then values from `values`. */
+    names?: string[];
+    values?: string[];
+    store?: VerifyEnvStore;
+  } = {},
+): Harness {
+  const out: string[] = [];
+  const asked: string[] = [];
+  const where: Harness["where"] = [];
+  const memory = memoryStore();
+  const names = [...(options.names ?? [])];
+  const values = [...(options.values ?? [])];
+  const prompter: VerifyPrompter = {
+    async input({ message }) {
+      asked.push(`input: ${message}`);
+      return names.shift() ?? "";
+    },
+    async password({ message }) {
+      asked.push(`password: ${message}`);
+      return values.shift() ?? "";
+    },
+    async confirm({ message }) {
+      asked.push(`confirm: ${message}`);
+      return options.confirm ?? true;
+    },
+  };
+  const deps: VerifyDeps = {
+    configPath: "/repo/lgtmoose.config.ts",
+    files: {
+      exists: async () => options.config !== null,
+      loadConfig: async () => options.config ?? CONFIG,
+    },
+    prompter,
+    store: (at) => {
+      where.push(at);
+      return options.store ?? memory.store;
+    },
+    readFile: async (path) => {
+      if (options.file === undefined) throw new Error(`ENOENT: no such file, open '${path}'`);
+      return options.file;
+    },
+    out: (text) => out.push(text),
+  };
+  return { deps, out, stored: memory.stored, asked, where };
+}
+
+async function verify(h: Harness, ...argv: string[]) {
+  const result = await run(["verify", ...argv], { verifyDeps: async () => h.deps });
+  const everything = [result.stdout, result.stderr, ...h.out].join("\n");
+  for (const secret of SECRETS) expect(everything).not.toContain(secret);
+  return { ...result, everything };
+}
+
+describe("lgtmoose verify env set", () => {
+  it("stores a .env file's variables, warns about test credentials, and prints no value", async () => {
+    const h = harness({ file: DOTENV });
+    const result = await verify(h, "env", "set", "acme/web", "staging", "--from-file", ".env");
+    expect(result.exitCode).toBe(0);
+    expect(h.stored.get("acme/web/staging")).toEqual({
+      DATABASE_URL: `postgres://app:${SECRETS[0]}@db.staging.example.com/app`,
+      STRIPE_KEY: SECRETS[1],
+      GREETING: SECRETS[2],
+      EMPTY: "",
+    });
+    expect(h.out.join("")).toContain(VERIFY_CREDENTIAL_WARNING);
+    expect(h.asked).toEqual([
+      'confirm: These are test or staging credentials. Store environment "staging" for acme/web?',
+    ]);
+    expect(result.stdout).toBe(
+      'Stored environment "staging" for acme/web in lgtmoose/verify/acme/web/staging (us-east-1): 4 variables (DATABASE_URL, STRIPE_KEY, GREETING, EMPTY). Values aren\'t shown.\n',
+    );
+    expect(h.where).toEqual([{ region: "us-east-1" }]);
+  });
+
+  it("asks for each value hidden, names in the open, when there's no file", async () => {
+    const h = harness({ names: ["API_TOKEN", "BASE_URL", ""], values: [SECRETS[1] ?? "", "x"] });
+    const result = await verify(h, "env", "set", "acme/web", "qa", "--yes");
+    expect(result.exitCode).toBe(0);
+    expect(h.stored.get("acme/web/qa")).toEqual({ API_TOKEN: SECRETS[1], BASE_URL: "x" });
+    // --yes skips the question, never the warning.
+    expect(h.out.join("")).toContain(VERIFY_CREDENTIAL_WARNING);
+    expect(h.asked).toEqual([
+      "input: Variable name:",
+      "password: Value of API_TOKEN:",
+      "input: Variable name:",
+      "password: Value of BASE_URL:",
+      "input: Variable name:",
+    ]);
+  });
+
+  it("stores nothing when the person doesn't confirm", async () => {
+    const h = harness({ file: DOTENV, confirm: false });
+    const result = await verify(h, "env", "set", "acme/web", "staging", "--from-file", ".env");
+    expect(result).toMatchObject({
+      exitCode: 1,
+      stderr: "verify env set failed: Nothing stored.\n",
+    });
+    expect(h.stored.size).toBe(0);
+  });
+
+  it("refuses when verify runs are off, before asking for anything", async () => {
+    const withoutVerify = { allowedOrgs: CONFIG.allowedOrgs, providers: CONFIG.providers };
+    for (const config of [
+      withoutVerify,
+      { ...CONFIG, verify: { enabled: false, repos: ["acme/web"] } },
+    ]) {
+      const h = harness({ config, file: DOTENV });
+      const result = await verify(h, "env", "set", "acme/web", "staging", "--from-file", ".env");
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("Verify runs are off in /repo/lgtmoose.config.ts");
+      expect(h.asked).toEqual([]);
+      expect(h.stored.size).toBe(0);
+    }
+  });
+
+  it("refuses a repository that isn't in verify.repos", async () => {
+    const h = harness({ file: DOTENV });
+    const result = await verify(h, "env", "set", "acme/api", "staging", "--from-file", ".env");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("acme/api isn't in verify.repos");
+    expect(h.asked).toEqual([]);
+    expect(h.stored.size).toBe(0);
+  });
+
+  it("names the line, never its text, when the file can't be read as .env", async () => {
+    for (const file of [
+      `GOOD=1\n${SECRETS[0]}\n`,
+      `A="${SECRETS[0]}\n`,
+      `A='${SECRETS[0]}' ${SECRETS[1]}\n`,
+      `A=1\nA=${SECRETS[0]}\n`,
+      `1BAD=${SECRETS[0]}\n`,
+    ]) {
+      const h = harness({ file });
+      const result = await verify(h, "env", "set", "acme/web", "staging", "--from-file", ".env");
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toMatch(/^verify env set failed: \.env: line \d/);
+      expect(h.stored.size).toBe(0);
+    }
+  });
+
+  it("refuses bad names, and an empty environment", async () => {
+    const h = harness();
+    expect((await verify(h, "env", "set", "acme/web", "Prod")).stderr).toContain(
+      "Environment names are lowercase",
+    );
+    expect((await verify(h, "env", "set", "acme", "qa")).stderr).toContain("owner/repo");
+    expect((await verify(h, "env", "list", "acme/web", "--from-file", "x")).stderr).toContain(
+      "--from-file goes with verify env set",
+    );
+    const empty = harness({ names: [""] });
+    expect((await verify(empty, "env", "set", "acme/web", "qa", "--yes")).stderr).toBe(
+      "verify env set failed: No variables given. Nothing stored.\n",
+    );
+  });
+
+  it("uses docker compose's secrets directory with --secrets-dir", async () => {
+    const h = harness({ file: DOTENV });
+    await verify(
+      h,
+      "env",
+      "set",
+      "acme/web",
+      "staging",
+      "--from-file",
+      ".env",
+      "--secrets-dir",
+      "deploy/compose/secrets/verify",
+    );
+    expect(h.where).toEqual([{ secretsDir: "deploy/compose/secrets/verify" }]);
+  });
+});
+
+describe("lgtmoose verify env list and remove", () => {
+  it("lists environments with their variables' names only", async () => {
+    const h = harness({ file: DOTENV });
+    await verify(h, "env", "set", "acme/web", "staging", "--from-file", ".env", "--yes");
+    const result = await verify(h, "env", "list", "acme/web");
+    expect(result.stdout).toBe(
+      "Verify environments for acme/web (names only; values are never shown):\n" +
+        "  staging: DATABASE_URL, STRIPE_KEY, GREETING, EMPTY\n",
+    );
+  });
+
+  it("says when nothing is stored, or nothing uses what is", async () => {
+    const h = harness({ config: { ...CONFIG, verify: { enabled: false } } });
+    expect((await verify(h, "env", "list", "acme/web")).stdout).toBe(
+      "Verify runs are off in /repo/lgtmoose.config.ts: nothing uses these.\nNo verify environments stored for acme/web.\n",
+    );
+  });
+
+  it("removes an environment after asking, also for a repository no longer listed", async () => {
+    const h = harness({ file: DOTENV });
+    await verify(h, "env", "set", "acme/web", "staging", "--from-file", ".env", "--yes");
+    h.deps.files.loadConfig = async () => ({ ...CONFIG, verify: { enabled: false } });
+    const result = await verify(h, "env", "remove", "acme/web", "staging");
+    expect(result).toMatchObject({ exitCode: 0 });
+    expect(h.asked.at(-1)).toBe("confirm: Delete lgtmoose/verify/acme/web/staging (us-east-1)?");
+    expect(h.stored.size).toBe(0);
+    expect((await verify(h, "env", "remove", "acme/web", "staging", "--yes")).stderr).toContain(
+      "doesn't exist",
+    );
+  });
+
+  it("is listed in lgtmoose --help, and has its own help", async () => {
+    expect((await run(["--help"])).stdout).toMatch(/\n {2}verify +Verify runs' named environments/);
+    const help = await run(["verify", "--help"]);
+    expect(help.stdout).toContain("Use test or staging credentials only, never production");
+  });
+});
+
+describe("parseDotEnv", () => {
+  it("reads quotes, escapes, export and comments", () => {
+    expect(
+      parseDotEnv(
+        '\uFEFF# c\n\nA=1 # note\nexport B="x\\ny \\"q\\""\nC=\'a#b \\n\'\r\nD = spaced \nE=a#b\n',
+      ),
+    ).toEqual({ A: "1", B: 'x\ny "q"', C: "a#b \\n", D: "spaced", E: "a#b" });
+  });
+
+  it("throws a DotEnvError naming the line only", () => {
+    expect(() => parseDotEnv(`X=1\nno equals ${SECRETS[0]}`)).toThrow(
+      new DotEnvError("line 2 isn't NAME=value."),
+    );
+  });
+});
+
+describe("the AWS store", () => {
+  function sender(failures: Record<string, Error> = {}) {
+    const sent: { name: string; input: Record<string, unknown> }[] = [];
+    const client: VerifySecretsSender = {
+      async send(command) {
+        const name = command.constructor.name;
+        sent.push({ name, input: command.input as Record<string, unknown> });
+        const failure = failures[name];
+        if (failure !== undefined) {
+          delete failures[name];
+          throw failure;
+        }
+        if (command instanceof ListSecretsCommand) {
+          return {
+            SecretList: [
+              {
+                Name: "lgtmoose/verify/acme/web/staging",
+                Tags: [
+                  { Key: "lgtmoose:keys", Value: "A B" },
+                  { Key: "lgtmoose:key-count", Value: "3" },
+                ],
+                LastChangedDate: new Date("2026-12-01T00:00:00Z"),
+              },
+              // Another repository whose name starts the same way.
+              { Name: "lgtmoose/verify/acme/web/x/qa" },
+            ],
+          };
+        }
+        if (command instanceof DeleteSecretCommand) {
+          return { DeletionDate: new Date("2026-12-15T10:00:00Z") };
+        }
+        return {};
+      },
+    };
+    return { client, sent };
+  }
+
+  const named = (name: string, message = name) => Object.assign(new Error(message), { name });
+
+  it("creates the secret, tagged with names only, under the repository's lowercased prefix", async () => {
+    const { client, sent } = sender();
+    const store = awsVerifyEnvStore(client, "eu-west-1");
+    expect(await store.put("Acme/Web", "staging", { A: SECRETS[0] ?? "" })).toEqual({
+      outcome: "created",
+    });
+    expect(sent.map((s) => s.name)).toEqual([CreateSecretCommand.name]);
+    const input = sent[0]?.input ?? {};
+    expect(input.Name).toBe("lgtmoose/verify/acme/web/staging");
+    expect(JSON.stringify(input.Tags)).not.toContain(SECRETS[0]);
+    expect(String(input.Description)).not.toContain(SECRETS[0]);
+    expect(input.Tags).toContainEqual({ Key: "lgtmoose:keys", Value: "A" });
+  });
+
+  it("replaces an existing one, and restores one scheduled for deletion first", async () => {
+    const exists = sender({ CreateSecretCommand: named("ResourceExistsException") });
+    expect(
+      await awsVerifyEnvStore(exists.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+    ).toEqual({ outcome: "updated" });
+    expect(exists.sent.map((s) => s.name)).toEqual([
+      CreateSecretCommand.name,
+      PutSecretValueCommand.name,
+      TagResourceCommand.name,
+    ]);
+    const scheduled = sender({
+      CreateSecretCommand: named("InvalidRequestException", "It's scheduled for deletion."),
+    });
+    expect(
+      await awsVerifyEnvStore(scheduled.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+    ).toEqual({ outcome: "restored" });
+    expect(scheduled.sent.map((s) => s.name)).toEqual([
+      CreateSecretCommand.name,
+      RestoreSecretCommand.name,
+      PutSecretValueCommand.name,
+      TagResourceCommand.name,
+    ]);
+  });
+
+  it("lists from tags without reading a value, and only this repository's", async () => {
+    const { client, sent } = sender();
+    expect(await awsVerifyEnvStore(client, "us-east-1").list("acme/web")).toEqual([
+      {
+        environment: "staging",
+        keys: ["A", "B"],
+        keyCount: 3,
+        lastChanged: new Date("2026-12-01T00:00:00Z"),
+      },
+    ]);
+    expect(sent.map((s) => s.name)).toEqual([ListSecretsCommand.name]);
+  });
+
+  it("schedules a removal, and says when there's nothing to remove", async () => {
+    const { client } = sender();
+    expect(await awsVerifyEnvStore(client, "us-east-1").remove("acme/web", "qa", 7)).toEqual({
+      status: "scheduled",
+      deletionDate: new Date("2026-12-15T10:00:00Z"),
+    });
+    const missing = sender({ DeleteSecretCommand: named("ResourceNotFoundException") });
+    expect(
+      await awsVerifyEnvStore(missing.client, "us-east-1").remove("acme/web", "qa", 7),
+    ).toEqual({ status: "missing" });
+  });
+
+  it("keeps as many whole names as fit in a tag", () => {
+    const keys = Array.from({ length: 40 }, (_, i) => `VARIABLE_${i}`);
+    const tag = keysTag(keys);
+    expect(tag.length).toBeLessThanOrEqual(256);
+    expect(tag.split(" ").every((key) => keys.includes(key))).toBe(true);
+  });
+});
+
+describe("the docker compose store", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "lgtmoose-verify-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("writes a private file per environment, lists names only, and deletes at once", async () => {
+    const secrets = join(dir, "verify");
+    const store = secretsDirVerifyEnvStore(secrets);
+    expect(await store.put("Acme/Web", "staging", { A: SECRETS[0] ?? "" })).toEqual({
+      outcome: "created",
+    });
+    expect(await store.put("acme/web", "staging", { A: "2", B: "3" })).toEqual({
+      outcome: "updated",
+    });
+    const file = join(secrets, "lgtmoose__verify__acme__web__staging");
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ A: "2", B: "3" });
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect((await stat(secrets)).mode & 0o777).toBe(0o700);
+    // Another repository whose name starts the same way isn't listed.
+    await writeFile(join(secrets, "lgtmoose__verify__acme__web__x__qa"), "{}");
+    expect(await store.list("acme/web")).toEqual([
+      { environment: "staging", keys: ["A", "B"], keyCount: 2, lastChanged: expect.any(Date) },
+    ]);
+    expect(await store.remove("acme/web", "staging", 7)).toEqual({ status: "removed" });
+    expect(await store.remove("acme/web", "staging", 7)).toEqual({ status: "missing" });
+    expect(await secretsDirVerifyEnvStore(join(dir, "none")).list("acme/web")).toEqual([]);
+  });
+});

@@ -1,4 +1,9 @@
-import { ConfigError, type CheckMode } from "@lgtmoose/config";
+import {
+  ConfigError,
+  type CheckMode,
+  type VerifyRunsBlock,
+  type VerifyRunsPolicy,
+} from "@lgtmoose/config";
 import type { FindingBlocker, ReviewJob, Severity } from "@lgtmoose/core";
 import {
   approveLearning,
@@ -24,6 +29,7 @@ import {
 import { decisionChangedBy, type NamedCheckStore } from "./named-checks.js";
 import { describeFinding } from "./explain.js";
 import { VERIFY_PLAN_OFF, parseStoredPlan, verifyPlanReply } from "./verify-plan.js";
+import { verifyRunCommand, type VerifyRunRecord } from "./verify-run.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
 import {
@@ -93,6 +99,12 @@ export interface PullInfo {
   defaultBranch?: string;
   author: string;
   open: boolean;
+  /**
+   * The head's repository as `owner/name` (NIC-1319): the base's own for a same-repository PR,
+   * another for a fork, null when the fork is gone. Left out by older fakes, which read as a
+   * fork, so `verify` never runs one.
+   */
+  headRepo?: string | null;
 }
 
 export type Reaction = "+1" | "confused";
@@ -137,6 +149,12 @@ export interface ConversationGitHub {
    * `verify-plan` is refused.
    */
   verifyPlanEnabled?(repo: string, baseSha: string): Promise<boolean>;
+  /**
+   * The `verify:` block in `.lgtmoose.yaml` at commit `sha` (NIC-1319), undefined when there's
+   * none. Throws a `ConfigError` when the block there is invalid. Only ever asked at the tip of
+   * the PR's base branch. Optional: without it, `verify` can't be accepted.
+   */
+  verifyRunsBlockAt?(repo: string, sha: string): Promise<VerifyRunsBlock | undefined>;
   /** The paths the PR changes, at head. */
   files(repo: string, number: number): Promise<string[]>;
   /** The collaborators API: a login's permission on the repository; `none` when unread. */
@@ -247,6 +265,12 @@ export interface ConversationStore {
    * by a later attempt of the same one, or a posted one, is left alone.
    */
   releaseHandleHint?(repo: string, number: number, claimant: string): Promise<void>;
+  /**
+   * Records an accepted verify run (NIC-1319). A request already recorded (the same
+   * `requestKey` on the PR, a redelivery) records nothing new. Optional: without it, `verify`
+   * can't be accepted.
+   */
+  recordVerifyRun?(run: VerifyRunRecord): Promise<void>;
 }
 
 export interface ConversationDeps {
@@ -293,6 +317,12 @@ export interface ConversationDeps {
    * when there's none. Left out, `verify-plan` replies that the plan couldn't be read.
    */
   storedPlan?(key: string): Promise<string | undefined>;
+  /**
+   * The deployment's verify-run policy (`verify` in lgtmoose.config.ts, NIC-1319): the
+   * repositories that may run and the hosts it approves. Left out: verify runs are off, and
+   * `verify` answers so.
+   */
+  verifyRuns?: VerifyRunsPolicy;
   /** The job queue, for reviews a command asks for. */
   queue: { send(job: ReviewJob): Promise<void> };
   /** In shadow mode nothing is written to GitHub: reactions and replies are logged. */
@@ -1057,12 +1087,45 @@ async function learningsCommand(context: Context): Promise<Outcome> {
   };
 }
 
+const helpOptions = (deps: ConversationDeps) => ({ verifyRuns: deps.verifyRuns !== undefined });
+
+/** `verify` (NIC-1319): see `verifyRunCommand` for who may start a verify run. */
+function verifyRun(context: Context): Promise<Outcome> {
+  const { deps, github, job } = context;
+  const { store } = deps;
+  return verifyRunCommand({
+    policy: deps.verifyRuns,
+    repo: job.repo,
+    prNumber: job.prNumber,
+    requester: context.comment.author,
+    requestKey: context.sourceKey,
+    pull: context.pull,
+    hasWrite: () => hasWrite(context),
+    ...(github.branchTip === undefined
+      ? {}
+      : {
+          branchTip: async (branch: string) => {
+            if (github.branchTip === undefined) throw new Error("no branch reader");
+            return github.branchTip(job.repo, branch);
+          },
+        }),
+    ...(github.verifyRunsBlockAt === undefined
+      ? {}
+      : { blockAt: async (sha: string) => github.verifyRunsBlockAt?.(job.repo, sha) }),
+    files: () => github.files(job.repo, job.prNumber),
+    ...(store.recordVerifyRun === undefined
+      ? {}
+      : { record: async (run: VerifyRunRecord) => store.recordVerifyRun?.(run) }),
+    log: (message, fields) => deps.log(message, fields),
+  });
+}
+
 async function run(context: Context, command: Command): Promise<Outcome> {
   switch (command.name) {
     case "help":
-      return { ok: true, reply: helpText(context.slug) };
+      return { ok: true, reply: helpText(context.slug, helpOptions(context.deps)) };
     case "unknown":
-      return { ok: false, reply: helpText(context.slug) };
+      return { ok: false, reply: helpText(context.slug, helpOptions(context.deps)) };
     case "review":
       return reviewCommand(context, command.full);
     case "pause":
@@ -1073,6 +1136,8 @@ async function run(context: Context, command: Command): Promise<Outcome> {
       return explainCommand(context, command.at);
     case "verify_plan":
       return verifyPlanCommand(context);
+    case "verify_run":
+      return verifyRun(context);
     case "ignore":
       return ignoreCommand(context);
     case "remember":

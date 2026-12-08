@@ -1,0 +1,298 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  CreateSecretCommand,
+  DeleteSecretCommand,
+  ListSecretsCommand,
+  PutSecretValueCommand,
+  RestoreSecretCommand,
+  TagResourceCommand,
+} from "@aws-sdk/client-secrets-manager";
+import {
+  SECRET_NAMES,
+  VERIFY_ENVIRONMENT_KIND,
+  VERIFY_ENVIRONMENT_NAME,
+  VERIFY_ENVIRONMENT_TAGS,
+  parseVerifyEnvironmentValue,
+  verifyEnvironmentPrefix,
+  verifySecretFile,
+} from "@lgtmoose/config";
+import { awsError, errorName, isScheduledForDeletion } from "../aws-errors.js";
+
+/**
+ * Where verify environments (NIC-1319) are stored: Secrets Manager in the deployment's region,
+ * or docker compose's `secrets/verify/` directory. Only `lgtmoose verify env` writes them. It
+ * never reads a value back: listing shows names only, from tags or from each file's keys.
+ */
+
+/** A stored verify environment: its name and its variables' names, never their values. */
+export interface StoredVerifyEnvironment {
+  environment: string;
+  /** Variables' names, as far as they're known without reading values (see `keyCount`). */
+  keys: string[];
+  /** How many variables it has; more than `keys.length` when the tag couldn't hold every name. */
+  keyCount: number | undefined;
+  lastChanged: Date | undefined;
+}
+
+export type VerifyRemoveResult =
+  /** Deleted at once (docker compose). */
+  | { status: "removed" }
+  /** Scheduled for deletion (AWS); `deletionDate` when AWS said. */
+  | { status: "scheduled"; deletionDate?: Date }
+  | { status: "missing" };
+
+export interface VerifyEnvStore {
+  /** Where an environment lives, for messages: a secret's name and region, or a file. */
+  where(repo: string, environment: string): string;
+  /** Creates or replaces one environment's variables. */
+  put(
+    repo: string,
+    environment: string,
+    variables: Readonly<Record<string, string>>,
+  ): Promise<{ outcome: "created" | "updated" | "restored" }>;
+  /** A repository's environments, by name. */
+  list(repo: string): Promise<StoredVerifyEnvironment[]>;
+  remove(repo: string, environment: string, recoveryDays: number): Promise<VerifyRemoveResult>;
+}
+
+/** How long a removed environment can be restored on AWS, as for provider credentials. */
+export const VERIFY_RECOVERY_DAYS = 7;
+
+/** A tag value's limit on Secrets Manager. */
+const TAG_VALUE_MAX = 256;
+
+/** As many whole names as fit in a tag, space-separated, in order. */
+export function keysTag(keys: readonly string[]): string {
+  let out = "";
+  for (const key of keys) {
+    const next = out === "" ? key : `${out} ${key}`;
+    if (next.length > TAG_VALUE_MAX) break;
+    out = next;
+  }
+  return out;
+}
+
+export function verifyEnvironmentTags(
+  repo: string,
+  environment: string,
+  keys: readonly string[],
+): { Key: string; Value: string }[] {
+  return [
+    { Key: VERIFY_ENVIRONMENT_TAGS.app, Value: "lgtmoose" },
+    { Key: VERIFY_ENVIRONMENT_TAGS.kind, Value: VERIFY_ENVIRONMENT_KIND },
+    { Key: VERIFY_ENVIRONMENT_TAGS.repo, Value: repo.toLowerCase() },
+    { Key: VERIFY_ENVIRONMENT_TAGS.environment, Value: environment },
+    { Key: VERIFY_ENVIRONMENT_TAGS.keys, Value: keysTag(keys) },
+    { Key: VERIFY_ENVIRONMENT_TAGS.keyCount, Value: String(keys.length) },
+  ];
+}
+
+type Command =
+  | CreateSecretCommand
+  | DeleteSecretCommand
+  | ListSecretsCommand
+  | PutSecretValueCommand
+  | RestoreSecretCommand
+  | TagResourceCommand;
+
+interface SecretListEntry {
+  Name?: string | undefined;
+  Tags?: { Key?: string | undefined; Value?: string | undefined }[] | undefined;
+  LastChangedDate?: Date | undefined;
+  CreatedDate?: Date | undefined;
+  DeletedDate?: Date | undefined;
+}
+
+/** The subset of SecretsManagerClient the store uses, so tests can fake `send`. */
+export interface VerifySecretsSender {
+  send(command: Command): Promise<{
+    SecretList?: SecretListEntry[] | undefined;
+    NextToken?: string | undefined;
+    DeletionDate?: Date | undefined;
+  }>;
+}
+
+export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): VerifyEnvStore {
+  const failed = (what: string, error: unknown) => awsError("Secrets Manager", region, what, error);
+  return {
+    where: (repo, environment) =>
+      `${SECRET_NAMES.verifyEnvironment(repo, environment)} (${region})`,
+    async put(repo, environment, variables) {
+      const name = SECRET_NAMES.verifyEnvironment(repo, environment);
+      const value = JSON.stringify(variables);
+      const tags = verifyEnvironmentTags(repo, environment, Object.keys(variables));
+      try {
+        await client.send(
+          new CreateSecretCommand({
+            Name: name,
+            SecretString: value,
+            Description:
+              `Verify environment "${environment}" for ${repo.toLowerCase()}: test or staging ` +
+              "values only. Written by lgtmoose verify env set; read only by the verify runner.",
+            Tags: tags,
+            ClientRequestToken: randomUUID(),
+          }),
+        );
+        return { outcome: "created" };
+      } catch (error) {
+        let outcome: "updated" | "restored";
+        if (errorName(error) === "ResourceExistsException") {
+          outcome = "updated";
+        } else if (isScheduledForDeletion(error)) {
+          try {
+            await client.send(new RestoreSecretCommand({ SecretId: name }));
+          } catch (restoreError) {
+            throw failed(`restoring ${name}`, restoreError);
+          }
+          outcome = "restored";
+        } else {
+          throw failed(`creating ${name}`, error);
+        }
+        try {
+          await client.send(
+            new PutSecretValueCommand({
+              SecretId: name,
+              SecretString: value,
+              ClientRequestToken: randomUUID(),
+            }),
+          );
+        } catch (putError) {
+          const restored =
+            outcome === "restored"
+              ? ` The earlier removal is cancelled: ${name} is restored with its OLD values. Run this again, or remove it.`
+              : "";
+          throw new Error(`${failed(`storing ${name}`, putError).message}${restored}`, {
+            cause: putError,
+          });
+        }
+        try {
+          await client.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
+        } catch (tagError) {
+          // The values are stored: only `list` reads the tags.
+          throw failed(`tagging ${name} (its values are stored; run this again)`, tagError);
+        }
+        return { outcome };
+      }
+    },
+    async list(repo) {
+      const prefix = verifyEnvironmentPrefix(repo);
+      const found: StoredVerifyEnvironment[] = [];
+      let token: string | undefined;
+      do {
+        let reply;
+        try {
+          reply = await client.send(
+            new ListSecretsCommand({
+              Filters: [{ Key: "name", Values: [prefix] }],
+              ...(token === undefined ? {} : { NextToken: token }),
+            }),
+          );
+        } catch (error) {
+          throw failed(`listing ${prefix}*`, error);
+        }
+        for (const entry of reply.SecretList ?? []) {
+          const environment = entry.Name?.startsWith(prefix)
+            ? entry.Name.slice(prefix.length)
+            : undefined;
+          // The name filter matches prefixes: skip another repository whose name starts alike.
+          if (environment === undefined || !VERIFY_ENVIRONMENT_NAME.test(environment)) continue;
+          if (entry.DeletedDate !== undefined) continue;
+          const tag = (key: string) => entry.Tags?.find((t) => t.Key === key)?.Value;
+          const keys = (tag(VERIFY_ENVIRONMENT_TAGS.keys) ?? "").split(" ").filter(Boolean);
+          const count = Number(tag(VERIFY_ENVIRONMENT_TAGS.keyCount));
+          found.push({
+            environment,
+            keys,
+            keyCount: Number.isSafeInteger(count) ? count : undefined,
+            lastChanged: entry.LastChangedDate ?? entry.CreatedDate,
+          });
+        }
+        token = reply.NextToken;
+      } while (token !== undefined);
+      return found.sort((a, b) => a.environment.localeCompare(b.environment));
+    },
+    async remove(repo, environment, recoveryDays) {
+      const name = SECRET_NAMES.verifyEnvironment(repo, environment);
+      try {
+        const reply = await client.send(
+          new DeleteSecretCommand({ SecretId: name, RecoveryWindowInDays: recoveryDays }),
+        );
+        return {
+          status: "scheduled",
+          ...(reply.DeletionDate === undefined ? {} : { deletionDate: reply.DeletionDate }),
+        };
+      } catch (error) {
+        if (errorName(error) === "ResourceNotFoundException") return { status: "missing" };
+        if (isScheduledForDeletion(error)) return { status: "scheduled" };
+        throw failed(`deleting ${name}`, error);
+      }
+    },
+  };
+}
+
+/**
+ * Verify environments under docker compose: one file each in `dir` (`secrets/verify/`), named
+ * as `verifySecretFile` says, holding the same JSON as on AWS. Written atomically with mode 0600
+ * in a directory of mode 0700. A removal deletes the file at once.
+ */
+export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
+  const fileOf = (repo: string, environment: string) =>
+    join(dir, verifySecretFile(repo, environment));
+  return {
+    where: (repo, environment) => fileOf(repo, environment),
+    async put(repo, environment, variables) {
+      const file = fileOf(repo, environment);
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const existed = await stat(file).then(
+        () => true,
+        () => false,
+      );
+      const temporary = `${file}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(temporary, JSON.stringify(variables), { mode: 0o600, flag: "wx" });
+        await rename(temporary, file);
+      } catch (error) {
+        await rm(temporary, { force: true });
+        throw error;
+      }
+      return { outcome: existed ? "updated" : "created" };
+    },
+    async list(repo) {
+      const prefix = verifySecretFile(repo, "x").slice(0, -1);
+      let names: string[];
+      try {
+        names = await readdir(dir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw error;
+      }
+      const found: StoredVerifyEnvironment[] = [];
+      for (const name of names) {
+        if (!name.startsWith(prefix)) continue;
+        const environment = name.slice(prefix.length);
+        if (!VERIFY_ENVIRONMENT_NAME.test(environment)) continue;
+        const file = join(dir, name);
+        // Only the names are kept: the values are dropped as soon as they're parsed.
+        const keys = Object.keys(parseVerifyEnvironmentValue(await readFile(file, "utf8")));
+        found.push({
+          environment,
+          keys,
+          keyCount: keys.length,
+          lastChanged: (await stat(file)).mtime,
+        });
+      }
+      return found.sort((a, b) => a.environment.localeCompare(b.environment));
+    },
+    async remove(repo, environment) {
+      const file = fileOf(repo, environment);
+      const existed = await stat(file).then(
+        () => true,
+        () => false,
+      );
+      await rm(file, { force: true });
+      return existed ? { status: "removed" } : { status: "missing" };
+    },
+  };
+}

@@ -94,6 +94,10 @@ One per install, in your checkout. `lgtmoose setup` writes it; `lgtmoose deploy`
 | `access.whenMissing` | `"block"` or `"notify"` | `"block"` | An author with no personal credential stored. block: no review; the PR gets a check run and a comment saying how to add one. notify: the same notice, and the PR is reviewed on the shared providers. |
 | `access.whenLimited` | `"next-personal"` or `"wait"` or `"shared"` | `"next-personal"` | An author's credential hit a limit or was refused. next-personal: their next stored personal provider, in config order, then wait for a free slot (a little over an hour), then leave the batch unreviewed. wait: the same, on one only (roles.reviewer's when they stored it, else their first). shared: move to the shared providers. |
 | `access.bots` | `"skip"` or `"shared"` | `"skip"` | PRs from bots and forks, which can't store a credential. skip: not reviewed. shared: reviewed on the shared providers. |
+| `verify` | object |  | Verify runs: start a pull request's own app with a named environment and test it, for the listed repositories only. Left out: off. Environment values must be test or staging credentials, never production. See docs/verify.md. |
+| `verify.enabled` | boolean | `false` | true: repositories in repos may start verify runs, which start a pull request's own code with a named environment. Off by default. |
+| `verify.repos` | list of string matching `^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$` | `[]` | Repositories, as owner/name, that may start verify runs. Each must be in allowedOrgs, and must also have a verify: block on its base branch. |
+| `verify.hosts` | list of string matching `^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$` | `[]` | Egress hosts this deployment approves for verify environments. A repository's verify.hosts must each be listed here. Exact hostnames; GitHub's are refused. |
 | `dashboard` | boolean | `true` | Deploy the dashboard (Lgtmoose-Dashboard): a CloudFront site where members of allowedOrgs sign in with GitHub and see open findings and review runs for the repositories they can see. false: no dashboard stack. |
 
 Each harness accepts only some `auth` methods: `claude-code` takes `oauth-token`, `api-key`, `bedrock` and `vertex`; `codex` takes `chatgpt-login`, `access-token` and `api-key`; `grok-build` takes `api-key` and `service-account`; `agent-sdk` takes `api-key`, `bedrock` and `vertex`. See [Providers and auth](credentials.md).
@@ -137,6 +141,15 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `labels.approved` | string | `"Approved"` | Set when no blocking or should-fix finding is open, also with gate.approve: false. |
 | `verify_plan` | object | `{}` | A suggested verification plan in the summary. |
 | `verify_plan.enabled` | boolean | `false` | true: the summary has a How to verify section, three to eight scenarios with steps and the expected result, each marked as covered by an existing test or manual. Made once per head commit on the fast tier. Advice only: it never changes the decision. |
+| `verify` | object |  | Verify runs: how @lgtmoose verify starts this repository's app in an isolated runner. Read from the base branch only. Needs the deployment to list the repository. Left out: off. See docs/verify.md. |
+| `verify.start` | list of string, at least 1 |  | Commands that build and start the app, in order, in the runner. Give start or image, not both. |
+| `verify.image` | string matching `^[a-z0-9][a-z0-9._\-/:]*(@sha256:[0-9a-f]{64})?$` |  | A container image that starts the app, instead of start. Pin it by digest where you can. |
+| `verify.ready` | any |  | How the runner knows the app is up: { url: &lt;health URL&gt; } or { port: &lt;number&gt; }. A URL's host is localhost or one of hosts. |
+| `verify.timeout_minutes` | integer, 1 to 60 | `10` | How long the app may take to start and pass its ready check before the run is blocked. |
+| `verify.environment` | string matching `^[a-z][a-z0-9-]{0,39}$` |  | The named environment the run gets, stored by lgtmoose verify env set. A name, never a value. Test or staging credentials only. |
+| `verify.hosts` | list of string matching `^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$` | `[]` | Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames. |
+| `verify.branches` | list of string matching `^[^\s~^:?*[\\]+$`, at least 1 |  | Base branches whose pull requests may start a verify run, such as [main]. |
+| `verify.blocking` | boolean | `false` | true: a failed verify run blocks the merge. Off by default: results are advice. |
 | `learnings` | object | `{}` | The monthly PR that writes this repository's learnings into the repository. |
 | `learnings.sync` | object | `{}` | The monthly learnings sync PR. |
 | `learnings.sync.enabled` | boolean | `false` | true: once a month LGTMoose opens or updates a PR from the lgtmoose/learnings-sync branch that writes this repository's active learnings to .lgtmoose/learnings.md. Removing one of the repository's learnings from the file in that PR retires it when the PR merges. Needs the App to have Contents: write and Pull requests: write. |

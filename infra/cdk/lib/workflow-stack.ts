@@ -50,8 +50,11 @@ import {
   providerModelEnv,
   SECRET_NAMES,
   STACK_OUTPUTS,
+  VERIFY_RUNS_ENV,
+  verifyRunsEnv,
   type ChainConfig,
   type DeployConfig,
+  type VerifyRunsPolicy,
 } from "@lgtmoose/config";
 import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
 import { ORIGIN_PARAMETER_NAME } from "./dashboard-stack.js";
@@ -185,6 +188,12 @@ export interface WorkflowStackProps extends StackProps {
   commandAliases?: readonly string[];
   /** Whether a wrong-handle comment gets the one-time hint (`commandHint`). Left out: on. */
   commandHint?: boolean;
+  /**
+   * The verify-run policy (`verify`, NIC-1319), for `@lgtmoose verify`. Left out: verify runs
+   * are off, and the conversation Lambda's environment is as it was before them. It grants no
+   * access: no role here can read a verify environment.
+   */
+  verifyRuns?: VerifyRunsPolicy;
   /** How long a push's review waits for the next push (`reviewDebounceSeconds`). Left out: 60. */
   reviewDebounceSeconds?: number;
   /**
@@ -780,6 +789,10 @@ export class WorkflowStack extends Stack {
         // Handles `@`-commands may use besides the App's own, and the wrong-handle hint (NIC-1119).
         LGTMOOSE_COMMAND_ALIASES: (props.commandAliases ?? []).join(","),
         LGTMOOSE_COMMAND_HINT: String(props.commandHint ?? true),
+        // Verify runs (NIC-1319): which repositories may ask, set only when they're on.
+        ...(props.verifyRuns === undefined
+          ? {}
+          : { [VERIFY_RUNS_ENV]: verifyRunsEnv(props.verifyRuns) }),
         // Lets Node verify the RDS server certificate.
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
       },

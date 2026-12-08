@@ -40,6 +40,11 @@ export type Command =
   | { name: "remember" }
   /** `verify-plan`: posts the head's verification plan (NIC-1284), on a repo that opted in. */
   | { name: "verify_plan" }
+  /**
+   * `verify`: asks for a verify run (NIC-1319), which starts the PR's own app and tests it, where
+   * the deployment and the base branch both opted in. Not `verify-plan`, which runs nothing.
+   */
+  | { name: "verify_run" }
   /** Anything else: answered with the help text. */
   | { name: "unknown"; word: string };
 
@@ -221,6 +226,8 @@ export function parseCommand(text: string): Command {
       return { name: "remember" };
     case "verify-plan":
       return { name: "verify_plan" };
+    case "verify":
+      return { name: "verify_run" };
     case "forget":
     case "approve": {
       const id = words[1] ?? "";
@@ -360,8 +367,11 @@ export function learningProposal(text: string): LearningProposal {
   return { kind, text: rest, ...(category === undefined ? {} : { category }), scope };
 }
 
-/** The help text, for `help` and unknown commands. */
-export function helpText(slug: string): string {
+/**
+ * The help text, for `help` and unknown commands. `verifyRuns`: the deployment turned verify runs
+ * on, so `verify` is listed. Off (the default), the list is as it was before verify runs.
+ */
+export function helpText(slug: string, options: { verifyRuns?: boolean } = {}): string {
   const at = `@${slug}`;
   return [
     `Commands for ${at}, one per line:`,
@@ -377,6 +387,11 @@ export function helpText(slug: string): string {
     `| \`${at} remember\` | In a declined finding's thread: learns not to raise findings like it in this repo. Applied at once with write access, otherwise pending. Never for protected categories. |`,
     `| \`${at} learn: <text>\` | Proposes a learning for this repo. Tags: \`[path <glob>]\`, \`[org]\`, \`[kind <kind>]\`, \`[category <name>]\`. Applied at once with write access, otherwise pending. |`,
     `| \`${at} verify-plan\` | Posts a suggested plan to confirm the latest commit works, where the repo turned on \`verify_plan\`. A plan, not a result: nothing in it was run. For the PR's author or someone with write access. |`,
+    ...(options.verifyRuns === true
+      ? [
+          `| \`${at} verify\` | Asks for a verify run: starts this PR's app with the named environment from \`verify:\` on the base branch and tests it. Needs write access, a branch from this repository, and a repository the deployment lists. |`,
+        ]
+      : []),
     `| \`${at} learnings\` | Lists the learnings that apply to this PR. |`,
     `| \`${at} approve <id>\` | Makes a pending learning active (needs write access, or an org owner for org-wide ones). |`,
     `| \`${at} forget <id>\` | Retires a learning (needs write access, or an org owner for org-wide ones). |`,

@@ -1,6 +1,7 @@
 import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SQSClient } from "@aws-sdk/client-sqs";
+import { VERIFY_RUNS_ENV, readVerifyRunsEnv } from "@lgtmoose/config";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -20,6 +21,15 @@ import {
   readRepeatThreshold,
 } from "./env.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
+
+/**
+ * The deployment's verify-run policy, as the Workflow stack sets it only when verify runs are on
+ * (NIC-1319). Unset: off, and `verify` answers so.
+ */
+function verifyRuns(): Pick<ConversationDeps, "verifyRuns"> {
+  const policy = readVerifyRunsEnv(process.env[VERIFY_RUNS_ENV]);
+  return policy === undefined ? {} : { verifyRuns: policy };
+}
 
 /** `learnings.maxPendingPerAuthor`, as the Workflow stack sets it; unset, the policy's default. */
 function maxPendingLearnings(): { maxPendingLearnings?: number } {
@@ -152,6 +162,8 @@ function conversationDeps(): Promise<ConversationDeps> {
       ...storedPlan(env.artifactBucket),
       queue: sqsJobQueue(new SQSClient({}), env.jobQueueUrl),
       shadow: env.shadow,
+      // Verify runs (NIC-1319): only when the deployment turned them on.
+      ...verifyRuns(),
       // Named-check overrides (NIC-1241), in the database.
       namedChecks: drizzleNamedCheckStore(db),
       log,

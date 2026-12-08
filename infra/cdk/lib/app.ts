@@ -13,6 +13,7 @@ import {
   providerChain,
   roleProvider,
   sharedProviders,
+  verifyRunsPolicy,
   type DeployConfig,
   type ProviderConfig,
 } from "@lgtmoose/config";
@@ -136,6 +137,8 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     maxExplanations: config.maxExplanations,
     commandAliases: config.commandAliases,
     commandHint: config.commandHint,
+    // Verify runs (NIC-1319): only when the deployment turned them on.
+    ...verifyRunsProps(config),
     budgets: config.budgets,
     reviewDebounceSeconds: config.reviewDebounceSeconds,
     embeddings: config.learnings.embeddings,
@@ -194,4 +197,12 @@ function notifyAlarms(app: App, topic: ITopic | undefined): void {
  */
 export function reviewerModel(provider: ProviderConfig): string {
   return modelFor(provider, "standard") ?? "";
+}
+
+/** The Workflow stack's verify-run policy, only when verify runs are on (NIC-1319). */
+function verifyRunsProps(config: DeployConfig): {
+  verifyRuns?: ReturnType<typeof verifyRunsPolicy>;
+} {
+  const policy = verifyRunsPolicy(config);
+  return policy === undefined ? {} : { verifyRuns: policy };
 }

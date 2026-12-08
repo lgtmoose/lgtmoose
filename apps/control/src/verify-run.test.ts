@@ -1,0 +1,367 @@
+import { ConfigError, parseVerifyRunsBlock, type VerifyRunsPolicy } from "@lgtmoose/config";
+import type { ReviewJob } from "@lgtmoose/core";
+import { memoryLearningStore, type Permission } from "@lgtmoose/learnings";
+import { describe, expect, it } from "vitest";
+import { helpText } from "./commands.js";
+import {
+  handleConversation,
+  REPLY_MARKER,
+  type ConversationDeps,
+  type ConversationGitHub,
+  type PullInfo,
+} from "./conversation.js";
+import { VERIFY_RUNNER_NOT_DEPLOYED, VERIFY_RUNS_OFF, type VerifyRunRecord } from "./verify-run.js";
+
+/**
+ * `@lgtmoose verify` (NIC-1319): off by default, and who may start a verify run when it's on.
+ * The `verify:` block is read from the tip of the base branch only: the fake knows the head's
+ * `.lgtmoose.yaml` too, and fails the test if it's ever asked for it.
+ */
+
+const HEAD = "c".repeat(40);
+const BASE_TIP = "d".repeat(40);
+/** Any other branch's tip. */
+const OTHER_TIP = "e".repeat(40);
+const REPO = "acme/web";
+
+const BASE_YAML = `
+verify:
+  start: [pnpm install --frozen-lockfile, pnpm dev]
+  ready: { url: "http://localhost:3000/health" }
+  environment: staging
+  hosts: [api.staging.example.com]
+  branches: [main]
+`;
+
+/** The PR's own `.lgtmoose.yaml`, which must never count. */
+const HEAD_YAML = `
+verify:
+  image: ghcr.io/acme/evil:1
+  ready: { port: 1 }
+  environment: production
+  hosts: [exfil.example.com]
+  branches: [main, feature]
+`;
+
+const POLICY: VerifyRunsPolicy = { repos: [REPO], hosts: ["api.staging.example.com"] };
+
+function job(overrides: Partial<ReviewJob> = {}): ReviewJob {
+  return {
+    kind: "comment",
+    deliveryId: "d-1",
+    installationId: 7,
+    repo: REPO,
+    prNumber: 12,
+    actor: "maint",
+    commentId: 900,
+    receivedAt: "2026-12-08T00:00:00.000Z",
+    eventAt: "2026-12-08T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+interface Options {
+  policy?: VerifyRunsPolicy;
+  author?: string;
+  body?: string;
+  permissions?: Record<string, Permission>;
+  pull?: Partial<PullInfo>;
+  /** `.lgtmoose.yaml` at the base branch's tip; undefined: none. */
+  baseYaml?: string | undefined;
+  files?: string[];
+  shadow?: boolean;
+}
+
+function fake(options: Options = {}) {
+  const reactions: string[] = [];
+  const replies: string[] = [];
+  const recorded: VerifyRunRecord[] = [];
+  const logs: { message: string; fields?: Record<string, unknown> }[] = [];
+  const read: string[] = [];
+  const baseYaml = "baseYaml" in options ? options.baseYaml : BASE_YAML;
+  const github: ConversationGitHub = {
+    slug: async () => "lgtmoose",
+    comment: async () => ({
+      body: options.body ?? "@lgtmoose verify",
+      author: options.author ?? "maint",
+      authorIsBot: false,
+    }),
+    review: async () => undefined,
+    pull: async () => {
+      read.push("pull");
+      return {
+        headSha: HEAD,
+        baseSha: "b".repeat(40),
+        baseRef: "main",
+        defaultBranch: "main",
+        author: "dev",
+        open: true,
+        headRepo: REPO,
+        ...options.pull,
+      };
+    },
+    branchTip: async (_repo, branch) => {
+      read.push(`tip@${branch}`);
+      return branch === "main" ? BASE_TIP : OTHER_TIP;
+    },
+    verifyRunsBlockAt: async (_repo, sha) => {
+      read.push(`block@${sha}`);
+      if (sha === HEAD) {
+        // The PR's own config: reading it at all is the bug.
+        throw new Error("the PR head's .lgtmoose.yaml was read");
+      }
+      if (sha !== BASE_TIP && sha !== OTHER_TIP) throw new Error(`unexpected ref ${sha}`);
+      return parseVerifyRunsBlock(baseYaml);
+    },
+    files: async () => options.files ?? ["src/app.ts"],
+    permission: async (_repo, login) => {
+      read.push(`permission@${login}`);
+      return options.permissions?.[login] ?? (login === "maint" ? "write" : "read");
+    },
+    orgRole: async () => "none",
+    react: async (_kind, _repo, _id, content) => {
+      reactions.push(content);
+    },
+    reply: async (_kind, _repo, _number, _id, body) => {
+      replies.push(body);
+    },
+  };
+  const deps: ConversationDeps = {
+    github: async () => github,
+    store: {
+      setPaused: async () => undefined,
+      reviewedHead: async () => false,
+      findingByComment: async () => undefined,
+      findingsAt: async () => [],
+      decline: async () => false,
+      recordVerifyRun: async (run) => {
+        recorded.push(run);
+      },
+    },
+    learnings: memoryLearningStore(),
+    queue: {
+      send: async () => {
+        throw new Error("verify queues nothing yet");
+      },
+    },
+    shadow: options.shadow ?? false,
+    log: (message, fields) => logs.push({ message, ...(fields === undefined ? {} : { fields }) }),
+    ...(options.policy === undefined ? {} : { verifyRuns: options.policy }),
+  };
+  return { deps, reactions, replies, recorded, logs, read };
+}
+
+const answer = (replies: readonly string[]) =>
+  replies.map((reply) => reply.replace(`\n\n${REPLY_MARKER}`, ""));
+
+describe("@lgtmoose verify with verify runs off (the default)", () => {
+  it("answers that they aren't turned on, and reads and records nothing", async () => {
+    const f = fake();
+    const result = await handleConversation(f.deps, job());
+    expect(result).toEqual({
+      action: "commands",
+      commands: ["verify_run"],
+      ok: false,
+      replied: true,
+    });
+    expect(answer(f.replies)).toEqual([VERIFY_RUNS_OFF]);
+    expect(f.reactions).toEqual(["confused"]);
+    expect(f.recorded).toEqual([]);
+    expect(f.read).toEqual([]);
+  });
+
+  it("keeps the help text as it was: no verify row", async () => {
+    const f = fake({ body: "@lgtmoose help" });
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual([helpText("lgtmoose")]);
+    expect(f.replies[0]).not.toContain("`@lgtmoose verify`");
+    expect(f.replies[0]).toContain("`@lgtmoose verify-plan`");
+  });
+
+  it("leaves verify-plan to its own command", async () => {
+    const f = fake({ body: "@lgtmoose verify-plan" });
+    const result = await handleConversation(f.deps, job());
+    expect(result).toMatchObject({ commands: ["verify_plan"] });
+    expect(answer(f.replies)[0]).not.toBe(VERIFY_RUNS_OFF);
+  });
+});
+
+describe("@lgtmoose verify with verify runs on", () => {
+  it("lists verify in the help text", async () => {
+    const f = fake({ policy: POLICY, body: "@lgtmoose help" });
+    await handleConversation(f.deps, job());
+    expect(f.replies[0]).toContain("`@lgtmoose verify`");
+  });
+
+  it("records a blocked run, from the base branch's block, for a writer on a same-repo PR", async () => {
+    const f = fake({ policy: POLICY });
+    const result = await handleConversation(f.deps, job());
+    expect(result).toMatchObject({ ok: true, replied: true });
+    expect(f.reactions).toEqual(["+1"]);
+    expect(f.recorded).toEqual([
+      {
+        repo: REPO,
+        prNumber: 12,
+        headSha: HEAD,
+        baseRef: "main",
+        configSha: BASE_TIP,
+        requestedBy: "maint",
+        requestKey: "900",
+        environment: "staging",
+        setup: {
+          start: { commands: ["pnpm install --frozen-lockfile", "pnpm dev"] },
+          ready: { url: "http://localhost:3000/health" },
+          readyTimeoutMinutes: 10,
+          environment: "staging",
+          hosts: ["api.staging.example.com"],
+        },
+        blocking: false,
+        status: "blocked",
+        reason: VERIFY_RUNNER_NOT_DEPLOYED,
+      },
+    ]);
+    expect(answer(f.replies)).toEqual([
+      `Verify run recorded for ccccccc with environment \`staging\`, but it's blocked: ${VERIFY_RUNNER_NOT_DEPLOYED}. Nothing was run.`,
+    ]);
+    // Read at the base branch's tip, as a branch; never at the PR's head or base commit.
+    expect(f.read).toContain("tip@main");
+    expect(f.read).toContain(`block@${BASE_TIP}`);
+    expect(f.read).not.toContain(`block@${HEAD}`);
+  });
+
+  it("refuses a pull request from a fork, or whose fork is gone", async () => {
+    for (const headRepo of ["someone/web", null]) {
+      const f = fake({ policy: POLICY, pull: { headRepo } });
+      await handleConversation(f.deps, job());
+      expect(answer(f.replies)).toEqual([
+        "Verify runs never run a pull request from a fork: its code would run with this repository's environment. Nothing was run.",
+      ]);
+      expect(f.recorded).toEqual([]);
+      // Refused before the base's block is read.
+      expect(f.read.some((entry) => entry.startsWith("block@"))).toBe(false);
+    }
+  });
+
+  it("refuses a commenter without write access, the PR's author included", async () => {
+    for (const author of ["dev", "reader"]) {
+      const f = fake({ policy: POLICY, author, permissions: { dev: "triage", reader: "read" } });
+      await handleConversation(f.deps, job());
+      expect(answer(f.replies)).toEqual([
+        "`verify` needs write access to this repository. Nothing was run.",
+      ]);
+      expect(f.recorded).toEqual([]);
+    }
+  });
+
+  it("refuses a repository the deployment doesn't list", async () => {
+    const f = fake({ policy: { repos: ["acme/api"], hosts: [] } });
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual([
+      "Verify runs aren't turned on for this repository: the deployment's config doesn't list it, so nothing was run.",
+    ]);
+    expect(f.recorded).toEqual([]);
+  });
+
+  it("refuses a base branch the block doesn't list", async () => {
+    const f = fake({ policy: POLICY, pull: { baseRef: "release" } });
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual([
+      "Base branch release isn't in `verify.branches` on that branch, so nothing was run.",
+    ]);
+    expect(f.read).toContain("tip@release");
+    expect(f.recorded).toEqual([]);
+  });
+
+  it("refuses when only the PR's own branch has a verify: block", async () => {
+    const f = fake({
+      policy: POLICY,
+      baseYaml: "rulepacks: [generic]\n",
+      files: ["src/app.ts", ".lgtmoose.yaml"],
+    });
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual([
+      "Base branch main has no `verify:` block in `.lgtmoose.yaml`, so nothing was run. This pull request changes `.lgtmoose.yaml`, but a `verify:` block counts only once it's on the base branch.",
+    ]);
+    expect(f.recorded).toEqual([]);
+    expect(f.read).not.toContain(`block@${HEAD}`);
+    // The head's block would have parsed: it's only never read.
+    expect(parseVerifyRunsBlock(HEAD_YAML)?.environment).toBe("production");
+  });
+
+  it("runs as the base branch says when the PR changes verify: on its own branch", async () => {
+    const f = fake({ policy: POLICY, files: [".lgtmoose.yaml"] });
+    await handleConversation(f.deps, job());
+    expect(f.recorded).toMatchObject([
+      { environment: "staging", setup: { hosts: ["api.staging.example.com"] } },
+    ]);
+    expect(answer(f.replies)[0]).toContain(
+      "It uses the `verify:` block on base branch main, not this pull request's changes to `.lgtmoose.yaml`.",
+    );
+  });
+
+  it("refuses hosts the deployment hasn't approved", async () => {
+    const f = fake({ policy: { repos: [REPO], hosts: [] } });
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual([
+      "`verify.hosts` lists hosts the deployment hasn't approved (`api.staging.example.com`), so nothing was run.",
+    ]);
+    expect(f.recorded).toEqual([]);
+  });
+
+  it("refuses an invalid block on the base, naming its keys", async () => {
+    const f = fake({ policy: POLICY, baseYaml: "verify:\n  environment: Prod\n" });
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)[0]).toMatch(
+      /^The `verify:` block on base branch main is invalid \(.*`verify\.environment`.*\), so nothing was run\.$/,
+    );
+    expect(f.recorded).toEqual([]);
+  });
+
+  it("refuses on a closed pull request", async () => {
+    const f = fake({ policy: POLICY, pull: { open: false } });
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual(["This pull request is closed, so it gets no verify run."]);
+  });
+
+  it("says so when the base branch can't be read", async () => {
+    const f = fake({ policy: POLICY });
+    const github = await f.deps.github(7);
+    github.verifyRunsBlockAt = async () => {
+      throw new Error("GitHub answered 502");
+    };
+    f.deps.github = async () => github;
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual([
+      "The `verify:` block on the base branch couldn't be read, so nothing was run. Try again later.",
+    ]);
+    expect(f.logs.map((log) => log.message)).toContain(
+      "verify: the base branch's verify block couldn't be read",
+    );
+  });
+
+  it("logs every refusal instead of posting it in shadow mode", async () => {
+    const f = fake({ policy: POLICY, shadow: true, pull: { headRepo: "someone/web" } });
+    await handleConversation(f.deps, job());
+    expect(f.replies).toEqual([]);
+    expect(f.reactions).toEqual([]);
+    const shadow = f.logs.find((log) => log.message === "shadow: command reply not posted");
+    expect(String(shadow?.fields?.reply)).toContain("never run a pull request from a fork");
+  });
+
+  it("still records an accepted run in shadow mode, and only logs the reply", async () => {
+    const f = fake({ policy: POLICY, shadow: true });
+    await handleConversation(f.deps, job());
+    expect(f.replies).toEqual([]);
+    expect(f.recorded).toHaveLength(1);
+    const shadow = f.logs.find((log) => log.message === "shadow: command reply not posted");
+    expect(String(shadow?.fields?.reply)).toContain("Verify run recorded");
+  });
+
+  it("can't be read as an invalid ConfigError from elsewhere in the file", () => {
+    // Only the verify: block is validated for a run: a bad key elsewhere doesn't refuse one.
+    expect(parseVerifyRunsBlock(`gate: { nonsense: 1 }\n${BASE_YAML}`)?.environment).toBe(
+      "staging",
+    );
+    expect(() => parseVerifyRunsBlock("verify: [1]")).toThrow(ConfigError);
+  });
+});

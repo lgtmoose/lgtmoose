@@ -1,4 +1,4 @@
-import { parseDeclineList } from "@lgtmoose/config";
+import { parseDeclineList, parseVerifyRunsBlock } from "@lgtmoose/config";
 import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
 import { reviewJobGroupId } from "@lgtmoose/core";
 import {
@@ -7,6 +7,7 @@ import {
   pendingReplies,
   pullRequestDispatches,
   pullRequests,
+  verifyRuns,
 } from "@lgtmoose/db";
 import { GitHubError, repoPath, type GitHubClient } from "@lgtmoose/poster";
 import {
@@ -56,7 +57,11 @@ const reviewReply = z.object({
 });
 const pullReply = z.object({
   state: z.string(),
-  head: z.object({ sha: z.string() }),
+  head: z.object({
+    sha: z.string(),
+    // Null when a fork's repository was deleted.
+    repo: z.object({ full_name: z.string() }).nullish(),
+  }),
   base: z.object({
     sha: z.string(),
     ref: z.string().optional(),
@@ -142,6 +147,7 @@ export function githubConversation(
           : { defaultBranch: reply.base.repo.default_branch }),
         author: reply.user?.login ?? "ghost",
         open: reply.state === "open",
+        headRepo: reply.head.repo?.full_name ?? null,
       };
     },
     async trustedBots(repo, baseSha) {
@@ -149,6 +155,10 @@ export function githubConversation(
     },
     async verifyPlanEnabled(repo, baseSha) {
       return (await repoConfigAt(client, repo, baseSha)).verify_plan.enabled;
+    },
+    async verifyRunsBlockAt(repo, sha) {
+      // On its own, so a problem elsewhere in the file doesn't refuse a run (NIC-1319).
+      return parseVerifyRunsBlock(await repoConfigTextAt(client, repo, sha));
     },
     async branchTip(repo, branch) {
       // As a branch, never a tag of the same name (NIC-1203).
@@ -480,6 +490,15 @@ export function drizzleConversationStore(
             eq(pullRequestDispatches.number, number),
           ),
         );
+    },
+    async recordVerifyRun(run) {
+      // A redelivered comment records nothing new (NIC-1319).
+      await db
+        .insert(verifyRuns)
+        .values({ ...run, repo: lower(run.repo) })
+        .onConflictDoNothing({
+          target: [verifyRuns.repo, verifyRuns.prNumber, verifyRuns.requestKey],
+        });
     },
     async releaseHandleHint(repo, number, claimant) {
       // Only the claim this store made for this claimant, still unposted: never one another
