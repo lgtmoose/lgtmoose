@@ -114,6 +114,7 @@ describe("prepareTickets", () => {
           url: "https://linear.app/acme/issue/ENG-1",
           updatedAt: "2026-11-14T10:00:00.000Z",
           index: 3,
+          cacheVersion: 2,
         },
         {
           key: "ENG-2",
@@ -121,6 +122,7 @@ describe("prepareTickets", () => {
           url: "https://linear.app/acme/issue/ENG-2",
           updatedAt: "2026-11-14T10:00:00.000Z",
           index: 4,
+          cacheVersion: 2,
         },
       ],
     });
@@ -224,7 +226,7 @@ describe("prepareTickets", () => {
     const key = headKeys("acme/shop", 7, HEAD).ticketCoverage("ENG-1");
     artifacts.objects.set(
       key,
-      JSON.stringify({ version: 1, updatedAt: "2026-11-14T10:00:00.000Z", coverage }),
+      JSON.stringify({ version: 2, updatedAt: "2026-11-14T10:00:00.000Z", coverage }),
     );
     const source = provider({
       "ENG-1": ticket("ENG-1"),
@@ -232,7 +234,7 @@ describe("prepareTickets", () => {
     });
     artifacts.objects.set(
       headKeys("acme/shop", 7, HEAD).ticketCoverage("ENG-2"),
-      JSON.stringify({ version: 1, updatedAt: "2026-11-14T10:00:00.000Z", coverage }),
+      JSON.stringify({ version: 2, updatedAt: "2026-11-14T10:00:00.000Z", coverage }),
     );
     const result = await prepareTickets(
       { store: artifacts, log: () => {}, tickets: { provider: source, maxPerPullRequest: 2 } },
@@ -245,6 +247,28 @@ describe("prepareTickets", () => {
     // ENG-2 changed since its checklist: checked again.
     expect(result.batches.map((batch) => batch.index)).toEqual([0]);
     expect(result.manifest?.tickets[1]).toMatchObject({ key: "ENG-2", index: 0 });
+  });
+
+  it("checks again over a version 1 checklist kept at this head (NIC-1307)", async () => {
+    // Kept by a build that gave the checker only an incremental review's files.
+    const artifacts = store();
+    artifacts.objects.set(
+      headKeys("acme/shop", 7, HEAD).ticketCoverage("ENG-1"),
+      JSON.stringify({ version: 1, updatedAt: "2026-11-14T10:00:00.000Z", coverage }),
+    );
+    const result = await prepareTickets(
+      {
+        store: artifacts,
+        log: () => {},
+        tickets: { provider: provider({ "ENG-1": ticket("ENG-1") }), maxPerPullRequest: 2 },
+      },
+      repo,
+      prepared,
+      0,
+    );
+    expect(result.manifest?.tickets[0]).toMatchObject({ key: "ENG-1", index: 0 });
+    expect(result.manifest?.tickets[0]?.coverage).toBeUndefined();
+    expect(result.batches.map((batch) => batch.index)).toEqual([0]);
   });
 });
 
@@ -309,7 +333,14 @@ describe("ticketReview", () => {
     const review = await ticketReview(artifacts, RUN_ID, prepared, {
       provider: "Linear",
       tickets: [
-        { key: "ENG-1", title: "One", url: "https://x/1", updatedAt: "u1", index: 3 },
+        {
+          key: "ENG-1",
+          title: "One",
+          url: "https://x/1",
+          updatedAt: "u1",
+          index: 3,
+          cacheVersion: 2,
+        },
         { key: "ENG-2", title: "Two", updatedAt: "u2", index: 4, injected: ["bidi"] },
         { key: "ENG-3", title: "Three", updatedAt: "u3", coverage },
         { key: "ENG-4", title: "", note: "couldn't be read from Linear" },
@@ -328,7 +359,48 @@ describe("ticketReview", () => {
       injected: [{ key: "ENG-2", kinds: ["bidi"] }],
     });
     const kept = artifacts.objects.get(headKeys("acme/shop", 7, HEAD).ticketCoverage("ENG-1"));
-    expect(JSON.parse(kept ?? "{}")).toEqual({ version: 1, updatedAt: "u1", coverage });
+    expect(JSON.parse(kept ?? "{}")).toEqual({ version: 2, updatedAt: "u1", coverage });
+  });
+
+  it("keeps a checklist from a run an older build prepared as version 1, not reused (NIC-1307)", async () => {
+    for (const cacheVersion of [undefined, 1]) {
+      const artifacts = store();
+      artifacts.objects.set(
+        runKeys(RUN_ID).batchOutput(3),
+        JSON.stringify({ version: 1, index: 3, coverage, transcriptKeys: [] }),
+      );
+      // Prepared by a build that recorded no version, or version 1: its prompt may have listed
+      // only an incremental review's files.
+      const updatedAt = "2026-11-14T10:00:00.000Z";
+      await ticketReview(artifacts, RUN_ID, prepared, {
+        provider: "Linear",
+        tickets: [
+          {
+            key: "ENG-1",
+            title: "One",
+            updatedAt,
+            index: 3,
+            ...(cacheVersion === undefined ? {} : { cacheVersion }),
+          },
+        ],
+        details: true,
+      });
+      const kept = artifacts.objects.get(headKeys("acme/shop", 7, HEAD).ticketCoverage("ENG-1"));
+      expect(JSON.parse(kept ?? "{}")).toEqual({ version: 1, updatedAt, coverage });
+      // The next run at this head checks the ticket again.
+      const next = await prepareTickets(
+        {
+          store: artifacts,
+          log: () => {},
+          tickets: { provider: provider({ "ENG-1": ticket("ENG-1") }), maxPerPullRequest: 2 },
+        },
+        repo,
+        prepared,
+        0,
+      );
+      expect(next.manifest?.tickets[0]).toMatchObject({ key: "ENG-1", index: 0, cacheVersion: 2 });
+      expect(next.batches.map((batch) => batch.index)).toEqual([0]);
+    }
   });
 
   it("refuses a checklist that doesn't validate or names another batch", async () => {

@@ -45,7 +45,14 @@ import {
   reviewMarker,
   type PostAttempt,
 } from "./post.js";
-import { RESUME_RUNS, prepare, readManifest, sealCheckout, type RunManifest } from "./prepare.js";
+import {
+  RESUME_RUNS,
+  TICKET_SPEND_CAP_NOTE,
+  prepare,
+  readManifest,
+  sealCheckout,
+  type RunManifest,
+} from "./prepare.js";
 import { CHECK_SPEND_CAP_NOTE, memoryNamedCheckStore } from "./named-checks.js";
 import { settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
 import { POST_FAILED, PREPARE_FAILED, runCommand, type StepDeps } from "./run.js";
@@ -6089,6 +6096,35 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(row).toMatchObject({ status: "open", fixClaimCheckedSha: headSha });
   });
 
+  /**
+   * The blobs each run's seal gave its checkout, one entry per clone that read blobs, in order:
+   * a prepare's last `readBlobs` is the seal's (a post's clone reads none). The harness's clone
+   * already holds every PR blob (`reviewDiff` reads them all), so the checkout can't show what
+   * the seal added; its blob list can.
+   */
+  function sealedBlobs(h: ReturnType<typeof harness>): string[][] {
+    const sealed: string[][] = [];
+    const clone = h.deps.clone.bind(h.deps);
+    h.deps.clone = async (options) => {
+      const repo = await clone(options);
+      let at: number | undefined;
+      return {
+        ...repo,
+        async readBlobs(blobs) {
+          at ??= sealed.length;
+          sealed[at] = [...blobs];
+          return repo.readBlobs(blobs);
+        },
+      };
+    };
+    return sealed;
+  }
+
+  /** The blob ids of `revs` (`<commit>:<path>`), as the test's repository has them. */
+  async function blobsAt(...revs: string[]): Promise<string[]> {
+    return (await git(work, "rev-parse", ...revs)).split("\n");
+  }
+
   describe("named checks on a claims-only run (NIC-1241)", () => {
     const CHECK = {
       name: "migration-rollback",
@@ -6357,20 +6393,10 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       return input.prompt ?? "";
     }
 
-    /** Unpacks run `runId`'s checkout with the remote gone, as the sandbox has it. */
-    async function sandboxCheckout(h: ReturnType<typeof harness>, runId: string, name: string) {
-      const archive = join(root, `${name}.tar.gz`);
-      await writeFile(archive, h.files.get(runKeys(runId).checkout) ?? Buffer.alloc(0));
-      const out = join(root, name);
-      await mkdir(out);
-      // `exec` here names the execution ARN: the shell one is the module's.
-      await promisify(execFile)("tar", ["-xzf", archive, "-C", out]);
-      return out;
-    }
-
-    it("asks the checks about the whole PR on an incremental run, with every file's diff in the checkout", async () => {
+    it("asks the checks about the whole PR on an incremental run, sealing every file's blobs", async () => {
       await withCheck();
       const { h } = rechecking();
+      const sealed = sealedBlobs(h);
       // The migration lands and is reviewed with its checks.
       headSha = await commit({ "migrations/0002.sql": "create table t (id int);\n" }, "migrate");
       await checked(h, 1);
@@ -6383,18 +6409,24 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       for (const path of ["migrations/0002.sql", "src/app.ts", "src/total.ts"]) {
         expect(prompt).toContain(JSON.stringify(path));
       }
-      // The sandbox can diff the whole PR, the migration it didn't plan included.
-      const out = await sandboxCheckout(h, second.prepared.runId, "incremental");
-      await rm(remote, { recursive: true, force: true });
-      const diff = await git(out, "diff", baseSha, "HEAD");
-      expect(diff).toContain("create table t");
-      expect(diff).toContain("export const app = 1;");
-      expect(diff).toContain(LOOP);
+      // The seal gives the sandbox both sides of every PR file, the migration it didn't plan
+      // included, so `git diff <merge base> HEAD` covers the whole PR.
+      expect(sealed.at(-1)).toEqual(
+        expect.arrayContaining(
+          await blobsAt(
+            `${baseSha}:src/total.ts`,
+            `${headSha}:src/total.ts`,
+            `${headSha}:migrations/0002.sql`,
+            `${headSha}:src/app.ts`,
+          ),
+        ),
+      );
     });
 
-    it("asks the checks about the whole PR on a claims-only run, with every file's diff in the checkout", async () => {
+    it("asks the checks about the whole PR on a claims-only run, sealing every file's blobs", async () => {
       await withCheck();
       const { h } = rechecking();
+      const sealed = sealedBlobs(h);
       headSha = await commit({ "migrations/0002.sql": "create table t (id int);\n" }, "migrate");
       await checked(h, 1);
       // The head's kept result has expired: the claims-only run asks the checks again.
@@ -6405,11 +6437,16 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       for (const path of ["migrations/0002.sql", "src/total.ts"]) {
         expect(prompt).toContain(JSON.stringify(path));
       }
-      const out = await sandboxCheckout(h, again.prepared.runId, "claims-only");
-      await rm(remote, { recursive: true, force: true });
-      const diff = await git(out, "diff", baseSha, "HEAD");
-      expect(diff).toContain("create table t");
-      expect(diff).toContain(LOOP);
+      // It plans no file: every blob it seals is the whole PR's.
+      expect(sealed.at(-1)).toEqual(
+        expect.arrayContaining(
+          await blobsAt(
+            `${baseSha}:src/total.ts`,
+            `${headSha}:src/total.ts`,
+            `${headSha}:migrations/0002.sql`,
+          ),
+        ),
+      );
     });
 
     it("reuses the head's result when only a check's mode changed, and decides again in the new mode", async () => {
@@ -6463,6 +6500,114 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         status: "turned_away",
         turnedAway: "nothing_to_recheck",
       });
+    });
+  });
+
+  describe("ticket coverage on an incremental run (NIC-1307)", () => {
+    /** Links ENG-7 to every run, with the PR's author a member so its ticket is read. */
+    function withTicket(h: ReturnType<typeof harness>) {
+      const github = h.deps.github.bind(h.deps);
+      h.deps.github = async (installationId) => {
+        const client = await github(installationId);
+        const { reader } = client;
+        return {
+          ...client,
+          reader: {
+            ...reader,
+            pull: async (target) => ({ ...(await reader.pull(target)), association: "MEMBER" }),
+          },
+        };
+      };
+      h.deps.tickets = {
+        provider: {
+          name: "Linear",
+          find: () => [{ key: "ENG-7", source: "title" as const }],
+          fetch: async (key) => ({
+            key,
+            title: "Add the orders table",
+            description: "A migration adds the orders table.",
+            url: "https://linear.app/acme/issue/ENG-7",
+            updatedAt: "2026-11-01T00:00:00.000Z",
+            comments: [],
+            children: [],
+          }),
+        },
+        maxPerPullRequest: 2,
+      };
+    }
+
+    /** The migration is reviewed in run 1; then a commit touches only another file. */
+    async function incremental(h: ReturnType<typeof harness>) {
+      headSha = await commit({ "migrations/0002.sql": "create table t (id int);\n" }, "migrate");
+      await run(h, 1);
+      headSha = await commit({ "src/app.ts": "export const app = 1;\n" }, "app");
+      const second = await run(h, 2);
+      expect(second.manifest.review.kind).toBe("incremental");
+      expect(second.manifest.review.files.map((file) => file.path)).toEqual(["src/app.ts"]);
+      return second;
+    }
+
+    it("lists every file the PR changes in the ticket checker's prompt", async () => {
+      const { h } = rechecking();
+      withTicket(h);
+      const second = await incremental(h);
+      const index = second.manifest.tickets?.tickets[0]?.index;
+      if (index === undefined) throw new Error("no ticket batch");
+      expect(second.prepared.batches.map((batch) => batch.index)).toContain(index);
+      const input = JSON.parse(
+        h.objects.get(runKeys(second.prepared.runId).batchInput(index)) ?? "{}",
+      ) as { prompt?: string };
+      for (const path of ["migrations/0002.sql", "src/app.ts", "src/total.ts"]) {
+        expect(input.prompt).toContain(JSON.stringify(path));
+      }
+    });
+
+    /** Both sides' blobs of every file the PR changes, as a whole-PR seal reads them. */
+    const wholePrBlobs = () =>
+      blobsAt(
+        `${baseSha}:src/total.ts`,
+        `${headSha}:src/total.ts`,
+        `${headSha}:migrations/0002.sql`,
+        `${headSha}:src/app.ts`,
+      );
+
+    it("seals the checkout with every file the PR changes when a ticket checker runs", async () => {
+      const { h } = rechecking();
+      withTicket(h);
+      const sealed = sealedBlobs(h);
+      const second = await incremental(h);
+      expect(second.manifest.tickets?.tickets[0]?.index).toBeDefined();
+      expect(second.manifest.checks).toBeUndefined();
+      expect(sealed.at(-1)).toEqual(expect.arrayContaining(await wholePrBlobs()));
+    });
+
+    it("seals only the planned files when no ticket checker or checks batch runs", async () => {
+      const { h } = rechecking();
+      const sealed = sealedBlobs(h);
+      const second = await incremental(h);
+      expect(second.manifest.tickets).toBeUndefined();
+      expect(second.manifest.checks).toBeUndefined();
+      expect(sealed.at(-1)).toEqual(await blobsAt(`${headSha}:src/app.ts`));
+    });
+
+    it("seals only the planned files when a spend cap leaves out the only ticket batch", async () => {
+      const { h } = rechecking();
+      withTicket(h);
+      const sealed = sealedBlobs(h);
+      headSha = await commit({ "migrations/0002.sql": "create table t (id int);\n" }, "migrate");
+      await run(h, 1);
+      headSha = await commit({ "src/app.ts": "export const app = 1;\n" }, "app");
+      // The month's budget is spent: nothing fits, the ticket checker included.
+      const spend = memorySpend({ monthUsd: 100 });
+      h.deps.spend = { store: spend.store, budgets: budgetsSchema.parse({ monthlyUsd: 100 }) };
+      const second = await run(h, 2);
+      expect(second.manifest.review.kind).toBe("incremental");
+      expect(second.manifest.tickets?.tickets).toEqual([
+        expect.objectContaining({ key: "ENG-7", note: TICKET_SPEND_CAP_NOTE }),
+      ]);
+      expect(second.manifest.tickets?.tickets[0]?.index).toBeUndefined();
+      expect(second.manifest.tickets?.tickets[0]?.cacheVersion).toBeUndefined();
+      expect(sealed.at(-1)).toEqual(await blobsAt(`${headSha}:src/app.ts`));
     });
   });
 
@@ -6526,6 +6671,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
             {
               key: "ENG-1",
               title: "Round totals",
+              cacheVersion: 2,
               coverage: {
                 requirements: [{ text: "Round to cents", core: true, status: "missing" }],
               },
@@ -6537,6 +6683,8 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     const { prepared, manifest, posted } = await run(h, 3, [], namedFix, claimsOnlyJob);
     expect(manifest.reviewedBefore).toEqual({ complete: true });
     expect(manifest.tickets?.tickets).toEqual([expect.objectContaining({ key: "ENG-1" })]);
+    // The head's batch version isn't carried: this run built no ticket batch.
+    expect(manifest.tickets?.tickets[0]?.cacheVersion).toBeUndefined();
     // No ticket check of its own: only the recheck runs.
     expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.recheck?.index]);
     expect(row.status).toBe("fixed");
