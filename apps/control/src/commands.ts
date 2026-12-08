@@ -227,7 +227,8 @@ export function parseCommand(text: string): Command {
     case "verify-plan":
       return { name: "verify_plan" };
     case "verify":
-      return { name: "verify_run" };
+      // Nothing after it: `verify plan`, likely meant as verify-plan, gets help, not a run.
+      return second === "" ? { name: "verify_run" } : { name: "unknown", word: first };
     case "forget":
     case "approve": {
       const id = words[1] ?? "";

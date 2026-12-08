@@ -401,6 +401,70 @@ describe("@lgtmoose verify with verify runs on", () => {
     );
   });
 
+  it("says the default branch couldn't be read, not the base, when that read fails", async () => {
+    const g = fake({
+      policy: POLICY,
+      pull: { baseRef: "release" },
+      baseYaml: BASE_YAML.replace("branches: [main]", "branches: [release]"),
+    });
+    const gh = await g.deps.github(7);
+    const readG = gh.verifyRunsBlockAt?.bind(gh);
+    gh.verifyRunsBlockAt = async (repo, sha) => {
+      if (sha === BASE_TIP) throw new Error("GitHub answered 502");
+      return readG?.(repo, sha);
+    };
+    g.deps.github = async () => gh;
+    await handleConversation(g.deps, job());
+    expect(answer(g.replies)).toEqual([
+      "The `verify:` block on default branch main couldn't be read, so nothing was run. Try again later.",
+    ]);
+    expect(g.logs).toContainEqual({
+      message: "verify: the default branch's verify block couldn't be read",
+      fields: { repo: REPO, prNumber: 12, error: "GitHub answered 502" },
+    });
+    expect(g.recorded).toEqual([]);
+  });
+
+  it("says the default branch is unknown when the pull request doesn't name it", async () => {
+    const f = fake({ policy: POLICY });
+    const github = await f.deps.github(7);
+    const pull = github.pull.bind(github);
+    github.pull = async (...args) => {
+      const info = { ...(await pull(...args)) };
+      delete info.defaultBranch;
+      return info;
+    };
+    f.deps.github = async () => github;
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual([
+      "The repository's default branch couldn't be read, so nothing was run. Try again later.",
+    ]);
+    expect(f.logs.map((log) => log.message)).toContain(
+      "verify: the repository's default branch is unknown",
+    );
+    expect(f.recorded).toEqual([]);
+  });
+
+  it("says runs can't be recorded when there's no store for them", async () => {
+    const f = fake({ policy: POLICY });
+    delete f.deps.store.recordVerifyRun;
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual([
+      "This deployment can't record verify runs here, so nothing was run.",
+    ]);
+    expect(f.logs.map((log) => log.message)).toContain(
+      "verify: there's no store to record the run in",
+    );
+  });
+
+  it("answers `verify plan` with help, not a run", async () => {
+    const f = fake({ policy: POLICY, body: "@lgtmoose verify plan" });
+    await handleConversation(f.deps, job());
+    expect(f.recorded).toEqual([]);
+    expect(answer(f.replies)[0]).toContain("verify-plan");
+    expect(f.read).not.toContain("tip@main");
+  });
+
   it("logs every refusal instead of posting it in shadow mode", async () => {
     const f = fake({ policy: POLICY, shadow: true, pull: { headRepo: "someone/web" } });
     await handleConversation(f.deps, job());

@@ -301,21 +301,22 @@
       "type": "object",
       "properties": {
         "start": {
-          "description": "Commands that build and start the app, in order, in the runner. Give start or image, not both.",
+          "description": "Commands that build and start the app, in order, in the runner, each not blank. Give start or image, not both.",
           "minItems": 1,
           "maxItems": 20,
           "type": "array",
           "items": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 2000
+            "maxLength": 2000,
+            "pattern": "\\S"
           }
         },
         "image": {
           "description": "A container image that starts the app, instead of start. Pin it by digest where you can.",
           "type": "string",
           "maxLength": 255,
-          "pattern": "^[a-z0-9][a-z0-9._\\-/:]*(@sha256:[0-9a-f]{64})?$"
+          "pattern": "^(?:[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?\\/)?[a-z0-9][a-z0-9._-]*(?:\\/[a-z0-9][a-z0-9._-]*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$"
         },
         "ready": {
           "anyOf": [
@@ -325,7 +326,8 @@
                 "url": {
                   "type": "string",
                   "maxLength": 2000,
-                  "description": "A health URL that answers 2xx once the app is up, such as http://localhost:3000/health."
+                  "pattern": "^https?:\\/\\/\\S+$",
+                  "description": "One form of ready: a health URL that answers 2xx once the app is up, such as http://localhost:3000/health. http or https. Its host must be localhost, 127.0.0.1, [::1] or one of verify.hosts: checked when .lgtmoose.yaml is read, not by this JSON Schema."
                 }
               },
               "required": [
@@ -340,7 +342,7 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 65535,
-                  "description": "A port that accepts connections once the app is up."
+                  "description": "The other form of ready: a port that accepts connections once the app is up."
                 }
               },
               "required": [
@@ -349,7 +351,7 @@
               "additionalProperties": false
             }
           ],
-          "description": "How the runner knows the app is up: { url: <health URL> } or { port: <number> }. A URL's host is localhost or one of hosts."
+          "description": "How the runner knows the app is up: { url: <health URL> } or { port: <number> }, one of the two."
         },
         "timeout_minutes": {
           "default": 10,

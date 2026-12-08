@@ -214,6 +214,10 @@ describe("parseCommand", () => {
     expect(parseCommand("verify")).toEqual({ name: "verify_run" });
     expect(parseCommand("Verify!")).toEqual({ name: "verify_run" });
     expect(isWholeCommand("verify this please")).toBe(false);
+    // Trailing words aren't a run: `verify plan` is likely verify-plan mistyped.
+    for (const text of ["verify plan", "verify plan.", "verify staging", "verify now please"]) {
+      expect(parseCommand(text)).toEqual({ name: "unknown", word: "verify" });
+    }
     expect(parseCommand("explain")).toEqual({ name: "explain" });
     expect(parseCommand("explain ./src/a.ts:12")).toEqual({
       name: "explain",

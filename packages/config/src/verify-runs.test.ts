@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseDeployConfig, type DeployConfigInput } from "./deploy.js";
 import { egressAllowlist } from "./egress.js";
+import { jsonSchemas } from "./json-schema.js";
+import { configReferenceMarkdown } from "./reference.js";
 import { ConfigError } from "./errors.js";
 import { parseRepoConfigYaml, parseVerifyRunsBlock } from "./repo.js";
 import {
@@ -11,6 +14,7 @@ import {
 } from "./secrets.js";
 import {
   parseVerifyEnvironmentValue,
+  IMAGE_REFERENCE,
   VERIFY_RUNS_DEPLOY_LIMITS,
   VERIFY_RUNS_ENV_MAX_BYTES,
   readVerifyRunsEnv,
@@ -35,6 +39,15 @@ function deployIssues(input: unknown) {
     throw error;
   }
   throw new Error("expected parseDeployConfig to throw");
+}
+
+/** As much of a JSON Schema as these tests read. */
+interface SchemaNode {
+  properties?: Record<string, SchemaNode>;
+  anyOf?: SchemaNode[];
+  items?: SchemaNode;
+  pattern?: string;
+  description?: string;
 }
 
 /** The deploy config's issues; none when it parses. */
@@ -156,6 +169,29 @@ describe("verify in lgtmoose.config.ts", () => {
     expect(() => readVerifyRunsEnv("acme/web;a.example.com;b")).toThrow(/must be/);
   });
 
+  it("works the docs' example of what fits out from the limits", () => {
+    const bytes = (repoLength: number, hostLength: number) =>
+      verifyRunsEnv({
+        repos: Array.from({ length: VERIFY_RUNS_DEPLOY_LIMITS.repos }, () =>
+          "r".repeat(repoLength),
+        ),
+        hosts: Array.from({ length: VERIFY_RUNS_DEPLOY_LIMITS.hosts }, () =>
+          "h".repeat(hostLength),
+        ),
+      }).length;
+    expect(bytes(18, 26)).toBe(1489);
+    expect(bytes(18, 26)).toBeLessThanOrEqual(VERIFY_RUNS_ENV_MAX_BYTES);
+    expect(bytes(20, 25)).toBe(1569);
+    expect(bytes(20, 25)).toBeGreaterThan(VERIFY_RUNS_ENV_MAX_BYTES);
+    expect("acme/web-dashboard".length).toBe(18);
+    expect("api-01.staging.example.com".length).toBe(26);
+    const docs = readFileSync(new URL("../../../docs/verify.md", import.meta.url), "utf8");
+    expect(docs).toContain(
+      "fit: 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 1569 bytes.",
+    );
+    expect(docs).toContain(`at most ${VERIFY_RUNS_ENV_MAX_BYTES} bytes`);
+  });
+
   it("holds repos and hosts to what fits the conversation Lambda's environment", () => {
     const repo = (i: number) => `acme/${"w".repeat(10)}-${String(i).padStart(2, "0")}`;
     const host = (i: number) => `h${String(i).padStart(2, "0")}.${"x".repeat(10)}.example.com`;
@@ -252,6 +288,65 @@ describe("verify: in .lgtmoose.yaml", () => {
         "verify.ready.port",
       ].sort(),
     );
+  });
+
+  it("takes image tags with upper case, as Docker does, and lower-case repository paths", () => {
+    const yaml = (image: string) =>
+      `verify:\n  image: "${image}"\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n`;
+    const issuesOf = (image: string) => blockIssues(yaml(image));
+    const digest = `@sha256:${"a".repeat(64)}`;
+    for (const image of [
+      "ghcr.io/acme/web-verify:V1.0",
+      "acme/web:RC1",
+      "web:latest_Build-7",
+      "localhost:5000/acme/web:1",
+      `ghcr.io/acme/web${digest}`,
+      `ghcr.io/acme/web:V2${digest}`,
+    ]) {
+      expect(parseVerifyRunsBlock(yaml(image))?.image, image).toBe(image);
+      expect(new RegExp(IMAGE_REFERENCE.source).test(image), image).toBe(true);
+    }
+    for (const image of [
+      "ghcr.io/Acme/web:1",
+      "Web:1",
+      "acme/web:-1",
+      "acme/web:.1",
+      "acme/web:a b",
+      "acme/web:1:2",
+      "acme//web",
+      `acme/web@sha256:${"A".repeat(64)}`,
+    ]) {
+      expect(
+        issuesOf(image).map((issue) => issue.path),
+        image,
+      ).toEqual(["verify.image"]);
+    }
+  });
+
+  it("refuses a blank start command", () => {
+    const issues = blockIssues(
+      'verify:\n  start: [pnpm dev, "   "]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n',
+    );
+    expect([...new Set(issues.map((issue) => issue.path))]).toEqual(["verify.start[1]"]);
+  });
+
+  it("describes ready's two forms and start's non-blank commands in the JSON Schema and reference", () => {
+    const verify = (jsonSchemas()["lgtmoose.repo.schema.json"] as SchemaNode).properties?.verify;
+    const ready = verify?.properties?.ready;
+    const url = ready?.anyOf?.[0]?.properties?.url;
+    expect(url?.pattern).toBeDefined();
+    const urlPattern = new RegExp(url?.pattern ?? "", "u");
+    expect(urlPattern.test("http://localhost:3000/health")).toBe(true);
+    expect(urlPattern.test("ftp://localhost/health")).toBe(false);
+    expect(url?.description).toMatch(/not by this JSON Schema/);
+    expect(ready?.anyOf?.[1]?.properties?.port).toMatchObject({ minimum: 1, maximum: 65535 });
+    const command = new RegExp(verify?.properties?.start?.items?.pattern ?? "", "u");
+    expect(command.test("   ")).toBe(false);
+    expect(command.test("pnpm dev")).toBe(true);
+    const page = configReferenceMarkdown();
+    expect(page).toContain("| `verify.ready` | one of the forms below |");
+    expect(page).toContain("| `verify.ready.url` | string matching");
+    expect(page).toContain("| `verify.ready.port` | integer, 1 to 65535 |");
   });
 
   it("refuses a ready URL on a host that isn't localhost or listed", () => {

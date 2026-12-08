@@ -122,19 +122,25 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     return refuse("`verify` needs write access to this repository. Nothing was run.");
   }
   const baseRef = pull.baseRef;
-  const cantRead = (error?: unknown): VerifyRunOutcome => {
-    request.log("verify: the base branch's verify block couldn't be read", {
+  // Each way a request can't be decided says which part was missing, in the reply and the log.
+  const unavailable = (log: string, reply: string, error?: unknown): VerifyRunOutcome => {
+    request.log(`verify: ${log}`, {
       repo,
       prNumber: request.prNumber,
       ...(error === undefined
         ? {}
         : { error: error instanceof Error ? error.message : JSON.stringify(error) }),
     });
-    return refuse(
-      "The `verify:` block on the base branch couldn't be read, so nothing was run. Try again later.",
-    );
+    return refuse(reply);
   };
-  if (baseRef === undefined || request.branchTip === undefined || request.blockAt === undefined) {
+  const cantRead = (error?: unknown): VerifyRunOutcome =>
+    unavailable(
+      "the base branch's verify block couldn't be read",
+      "The `verify:` block on the base branch couldn't be read, so nothing was run. Try again later.",
+      error,
+    );
+  const { branchTip, blockAt } = request;
+  if (baseRef === undefined || branchTip === undefined || blockAt === undefined) {
     return cantRead();
   }
   const base = inline(baseRef);
@@ -142,8 +148,8 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   let block: VerifyRunsBlock | undefined;
   try {
     // The tip of the base branch, as a branch: never the PR's head, whatever it changes.
-    configSha = await request.branchTip(baseRef);
-    block = await request.blockAt(configSha);
+    configSha = await branchTip(baseRef);
+    block = await blockAt(configSha);
   } catch (error) {
     if (error instanceof ConfigError) {
       const keys = [...new Set(error.issues.map((issue) => issue.path || "verify"))]
@@ -172,12 +178,25 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     );
   }
   const defaultBranch = pull.defaultBranch;
-  if (defaultBranch === undefined) return cantRead();
+  if (defaultBranch === undefined) {
+    return unavailable(
+      "the repository's default branch is unknown",
+      "The repository's default branch couldn't be read, so nothing was run. Try again later.",
+    );
+  }
   if (defaultBranch !== baseRef) {
-    const allowed = await defaultBranchAllows(request, defaultBranch, baseRef);
-    if (allowed === "unread") return cantRead();
+    const where = `default branch ${inline(defaultBranch)}`;
+    let allowed: Awaited<ReturnType<typeof defaultBranchAllows>>;
+    try {
+      allowed = await defaultBranchAllows(branchTip, blockAt, defaultBranch, baseRef);
+    } catch (error) {
+      return unavailable(
+        "the default branch's verify block couldn't be read",
+        `The \`verify:\` block on ${where} couldn't be read, so nothing was run. Try again later.`,
+        error,
+      );
+    }
     if (allowed !== "listed") {
-      const where = `default branch ${inline(defaultBranch)}`;
       return refuse(
         allowed === "invalid"
           ? `The \`verify:\` block on ${where} is missing or invalid, and it must list base branch ${base} in \`verify.branches\`, so nothing was run.`
@@ -193,7 +212,12 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
         .join(", ")}), so nothing was run.`,
     );
   }
-  if (request.record === undefined) return cantRead();
+  if (request.record === undefined) {
+    return unavailable(
+      "there's no store to record the run in",
+      "This deployment can't record verify runs here, so nothing was run.",
+    );
+  }
   await request.record({
     repo: repo.toLowerCase(),
     prNumber: request.prNumber,
@@ -221,26 +245,21 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
 
 /**
  * Whether the `verify:` block at the default branch's tip lists the base branch: "listed", "not
- * listed", "invalid" when there's no valid block, or "unread" when it couldn't be read.
+ * listed", or "invalid" when there's no valid block. Throws when it couldn't be read.
  */
 async function defaultBranchAllows(
-  request: VerifyRunRequest,
+  branchTip: (branch: string) => Promise<string>,
+  blockAt: (sha: string) => Promise<VerifyRunsBlock | undefined>,
   defaultBranch: string,
   baseRef: string,
-): Promise<"listed" | "not listed" | "invalid" | "unread"> {
-  if (request.branchTip === undefined || request.blockAt === undefined) return "unread";
+): Promise<"listed" | "not listed" | "invalid"> {
   try {
-    const block = await request.blockAt(await request.branchTip(defaultBranch));
+    const block = await blockAt(await branchTip(defaultBranch));
     if (block === undefined) return "invalid";
     return verifyRunsAllowBranch(block, baseRef) ? "listed" : "not listed";
   } catch (error) {
     if (error instanceof ConfigError) return "invalid";
-    request.log("verify: the default branch's verify block couldn't be read", {
-      repo: request.repo,
-      prNumber: request.prNumber,
-      error: error instanceof Error ? error.message : JSON.stringify(error),
-    });
-    return "unread";
+    throw error;
   }
 }
 

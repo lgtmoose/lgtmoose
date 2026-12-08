@@ -33,7 +33,7 @@ verify: {
 
 Each repository must be in `allowedOrgs`. Hosts are exact hostnames; GitHub's are refused. Then run `pnpm lgtmoose deploy`.
 
-The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes, counting each name plus one. Fifty repositories of about 20 characters and twenty hosts of about 25 fit. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB.
+The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes, counting each name plus one. Fifty repositories of 18 characters, such as `acme/web-dashboard`, and twenty hosts of 26 characters, such as `api-01.staging.example.com`, fit: 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 1569 bytes. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB.
 
 Left out, or with `enabled: false`, nothing changes: the stacks, the review path and every command are as before. `@lgtmoose verify` only answers that verify runs aren't turned on, and the help list doesn't show it.
 
@@ -95,23 +95,23 @@ pnpm lgtmoose verify env list acme/web
 pnpm lgtmoose verify env remove acme/web staging
 ```
 
-- **Where they're stored.** On AWS, each environment is one Secrets Manager secret, `lgtmoose/verify/<owner>/<repo>/<env>`, in the deployment's region, holding a JSON object of variables. Under docker compose, add `--secrets-dir deploy/compose/secrets/verify`: each environment is a file there, its secret's name with `/` written as `__` (`lgtmoose__verify__acme__web__staging`), mode 0600, in a directory of mode 0700.
+- **Where they're stored.** On AWS, each environment is one Secrets Manager secret, `lgtmoose/verify/<owner>/<repo>/<env>`, in the deployment's region, holding a JSON object of variables. Under docker compose, add `--secrets-dir deploy/compose/secrets/verify`: each environment is a file there, its secret's name with `/` written as `__` (`lgtmoose__verify__acme__web__staging`), mode 0600, in a directory of mode 0700: `set` makes it so, also when the directory was already there.
 - **Values are never shown.** The CLI reads them from the file or a prompt without echo, and never prints or logs them. Errors about a `.env` file name the line, never its text. `list` shows each environment's variable names only: on AWS from the secret's tags, without reading the secret. Under docker compose, a file `list` can't read as an environment is skipped with a warning that names the file, never its contents, and the others still list.
 - **Limits.** An environment holds at most 100 variables and 32 KB. A `.env` file with more is refused whole; the prompt refuses a name past the 100th and asks you to press Enter to finish. Any variable name a shell takes works, `__proto__`, `constructor` and `prototype` included.
 - **`set` replaces** the whole environment. It refuses a repository that isn't in `verify.repos`, and refuses everything while verify runs are off. `list` and `remove` work for any repository, so environments left from a repository that's no longer listed can still be removed.
-- **`remove`** on AWS schedules the secret for deletion after 7 days; `set` before then restores it with the new values. Under docker compose it deletes the file at once.
+- **`remove`** on AWS schedules the secret for deletion after 7 days; `set` before then restores it with the new values. Removing one that's already scheduled leaves the earlier schedule as it is, and says so. Under docker compose it deletes the file at once.
 
 `.env` files take one `NAME=value` per line, with an optional `export`, `#` comments, and double-quoted (with `\n`, `\"` and `\\` escapes) or single-quoted values. Multi-line values aren't read.
 
 ## Who may start a run
 
-Comment `@lgtmoose verify` on the pull request. It's accepted only when all of these hold, checked in this order:
+Comment `@lgtmoose verify` on the pull request, with nothing after it: `@lgtmoose verify plan` gets the help text, not a run (`verify-plan` is another command). It's accepted only when all of these hold, checked in this order:
 
 1. The deployment turned verify runs on.
 2. The pull request is open.
 3. The deployment lists the repository in `verify.repos`.
 4. The pull request comes from a branch of the same repository, not a fork.
-5. The commenter has write access to the repository. The pull request's author needs it too.
+5. The commenter has write access to the repository. Only the commenter's access is checked, not the pull request author's.
 6. The base branch's tip has a valid `verify:` block.
 7. That block lists the base branch in `branches`.
 8. When the base branch isn't the default branch: the default branch's tip has a valid `verify:` block that lists the base branch in `branches` too.

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -483,6 +483,25 @@ describe("the AWS store", () => {
     expect(
       await awsVerifyEnvStore(missing.client, "us-east-1").remove("acme/web", "qa", 7),
     ).toEqual({ status: "missing" });
+    const scheduled = sender({
+      DeleteSecretCommand: named("InvalidRequestException", "It's scheduled for deletion."),
+    });
+    expect(
+      await awsVerifyEnvStore(scheduled.client, "us-east-1").remove("acme/web", "qa", 7),
+    ).toEqual({ status: "already-scheduled" });
+  });
+
+  it("says an earlier schedule still applies when the secret was already scheduled", async () => {
+    const { client } = sender({
+      DeleteSecretCommand: named("InvalidRequestException", "It's scheduled for deletion."),
+    });
+    const h = harness({ store: awsVerifyEnvStore(client, "us-east-1") });
+    const result = await verify(h, "env", "remove", "acme/web", "qa", "--yes");
+    expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(result.stdout).toBe(
+      "lgtmoose/verify/acme/web/qa (us-east-1) was already scheduled for deletion by an earlier remove; that schedule still applies (Secrets Manager deletes it 7 to 30 days after). Setting it again before then restores it with the new values.\n",
+    );
+    expect(result.stdout).not.toContain("within");
   });
 
   it("keeps as many whole names as fit in a tag", () => {
@@ -530,6 +549,14 @@ describe("the docker compose store", () => {
     expect(await store.remove("acme/web", "staging", 7)).toEqual({ status: "removed" });
     expect(await store.remove("acme/web", "staging", 7)).toEqual({ status: "missing" });
     expect(await secretsDirVerifyEnvStore(join(dir, "none")).list("acme/web")).toEqual([]);
+  });
+
+  it("holds a secrets directory that was already there to mode 0700", async () => {
+    const secrets = join(dir, "verify");
+    await mkdir(secrets, { mode: 0o755 });
+    await chmod(secrets, 0o755);
+    await secretsDirVerifyEnvStore(secrets).put("acme/web", "staging", { A: "1" });
+    expect((await stat(secrets)).mode & 0o777).toBe(0o700);
   });
 
   it("skips a file it can't read with a warning naming it, and lists the others", async () => {

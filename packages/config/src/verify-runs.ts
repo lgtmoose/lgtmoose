@@ -165,8 +165,13 @@ export function readVerifyRunsEnv(value: string | undefined): VerifyRunsPolicy |
 /** Hosts a ready URL may use without being listed: the app runs next to the check. */
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-/** A container image reference, such as `ghcr.io/acme/web-verify:1` or one pinned by digest. */
-const IMAGE_REFERENCE = /^[a-z0-9][a-z0-9._\-/:]*(@sha256:[0-9a-f]{64})?$/;
+/**
+ * A container image reference, such as `ghcr.io/acme/web-verify:V1.0` or one pinned by digest:
+ * an optional registry (with a port), lower-case path parts, then an optional tag, which takes
+ * upper case as Docker's do (`[A-Za-z0-9_.-]`, not starting with `.` or `-`), and a digest.
+ */
+export const IMAGE_REFERENCE =
+  /^(?:[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?\/)?[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$/;
 
 const readySchema = z.union([
   z
@@ -174,9 +179,10 @@ const readySchema = z.union([
       url: z
         .string()
         .max(2000)
-        .refine((url) => /^https?:\/\/[^\s]+$/.test(url) && URL.canParse(url), "use an http(s) URL")
+        .regex(/^https?:\/\/\S+$/, "use an http(s) URL")
+        .refine((url) => URL.canParse(url), "use an http(s) URL")
         .describe(
-          "A health URL that answers 2xx once the app is up, such as http://localhost:3000/health.",
+          "One form of ready: a health URL that answers 2xx once the app is up, such as http://localhost:3000/health. http or https. Its host must be localhost, 127.0.0.1, [::1] or one of verify.hosts: checked when .lgtmoose.yaml is read, not by this JSON Schema.",
         ),
     })
     .strict(),
@@ -187,7 +193,7 @@ const readySchema = z.union([
         .int()
         .min(1)
         .max(65535)
-        .describe("A port that accepts connections once the app is up."),
+        .describe("The other form of ready: a port that accepts connections once the app is up."),
     })
     .strict(),
 ]);
@@ -201,12 +207,20 @@ const readySchema = z.union([
 export const verifyRunsRepoSchema = z
   .object({
     start: z
-      .array(z.string().trim().min(1).max(2000))
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(2000)
+          // Also in the JSON Schema, which can't trim: not blank.
+          .regex(/\S/, "a command isn't blank"),
+      )
       .min(1)
       .max(20)
       .optional()
       .describe(
-        "Commands that build and start the app, in order, in the runner. Give start or image, not both.",
+        "Commands that build and start the app, in order, in the runner, each not blank. Give start or image, not both.",
       ),
     image: z
       .string()
@@ -217,7 +231,7 @@ export const verifyRunsRepoSchema = z
         "A container image that starts the app, instead of start. Pin it by digest where you can.",
       ),
     ready: readySchema.describe(
-      "How the runner knows the app is up: { url: <health URL> } or { port: <number> }. A URL's host is localhost or one of hosts.",
+      "How the runner knows the app is up: { url: <health URL> } or { port: <number> }, one of the two.",
     ),
     timeout_minutes: z
       .number()

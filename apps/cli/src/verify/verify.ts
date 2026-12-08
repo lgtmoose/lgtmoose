@@ -334,6 +334,12 @@ async function envRemove(
       throw new VerifyError(`${where} doesn't exist.`);
     case "removed":
       return `Deleted ${where}.\n`;
+    case "already-scheduled":
+      return (
+        `${where} was already scheduled for deletion by an earlier remove; that schedule still ` +
+        `applies (Secrets Manager deletes it ${VERIFY_RECOVERY_DAYS} to 30 days after). ` +
+        "Setting it again before then restores it with the new values.\n"
+      );
     default: {
       const when =
         result.deletionDate === undefined

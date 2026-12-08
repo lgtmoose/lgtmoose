@@ -142,9 +142,11 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `verify_plan` | object | `{}` | A suggested verification plan in the summary. |
 | `verify_plan.enabled` | boolean | `false` | true: the summary has a How to verify section, three to eight scenarios with steps and the expected result, each marked as covered by an existing test or manual. Made once per head commit on the fast tier. Advice only: it never changes the decision. |
 | `verify` | object |  | Verify runs: how @lgtmoose verify starts this repository's app in an isolated runner. Read from branch tips only: the base branch's block sets a run up, and the default branch's must list the base branch. Needs the deployment to list the repository. Left out: off. See docs/verify.md. |
-| `verify.start` | list of string, at least 1 |  | Commands that build and start the app, in order, in the runner. Give start or image, not both. |
-| `verify.image` | string matching `^[a-z0-9][a-z0-9._\-/:]*(@sha256:[0-9a-f]{64})?$` |  | A container image that starts the app, instead of start. Pin it by digest where you can. |
-| `verify.ready` | any |  | How the runner knows the app is up: { url: &lt;health URL&gt; } or { port: &lt;number&gt; }. A URL's host is localhost or one of hosts. |
+| `verify.start` | list of string matching `\S`, at least 1 |  | Commands that build and start the app, in order, in the runner, each not blank. Give start or image, not both. |
+| `verify.image` | string matching `^(?:[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?\/)?[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$` |  | A container image that starts the app, instead of start. Pin it by digest where you can. |
+| `verify.ready` | one of the forms below |  | How the runner knows the app is up: { url: &lt;health URL&gt; } or { port: &lt;number&gt; }, one of the two. |
+| `verify.ready.url` | string matching `^https?:\/\/\S+$` |  | One form of ready: a health URL that answers 2xx once the app is up, such as http://localhost:3000/health. http or https. Its host must be localhost, 127.0.0.1, [::1] or one of verify.hosts: checked when .lgtmoose.yaml is read, not by this JSON Schema. |
+| `verify.ready.port` | integer, 1 to 65535 |  | The other form of ready: a port that accepts connections once the app is up. |
 | `verify.timeout_minutes` | integer, 1 to 60 | `10` | How long the app may take to start and pass its ready check before the run is blocked. |
 | `verify.environment` | string matching `^[a-z][a-z0-9-]{0,39}$` |  | The named environment the run gets, stored by lgtmoose verify env set. A name, never a value. Test or staging credentials only. |
 | `verify.hosts` | list of string matching `^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$` | `[]` | Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames. |

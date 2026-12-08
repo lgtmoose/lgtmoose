@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CreateSecretCommand,
@@ -46,6 +46,8 @@ export type VerifyRemoveResult =
   | { status: "removed" }
   /** Scheduled for deletion (AWS); `deletionDate` when AWS said. */
   | { status: "scheduled"; deletionDate?: Date }
+  /** An earlier remove scheduled it already (AWS), and that schedule still applies. */
+  | { status: "already-scheduled" }
   | { status: "missing" };
 
 export interface VerifyEnvStore {
@@ -230,7 +232,7 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
         };
       } catch (error) {
         if (errorName(error) === "ResourceNotFoundException") return { status: "missing" };
-        if (isScheduledForDeletion(error)) return { status: "scheduled" };
+        if (isScheduledForDeletion(error)) return { status: "already-scheduled" };
         throw failed(`deleting ${name}`, error);
       }
     },
@@ -240,7 +242,7 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
 /**
  * Verify environments under docker compose: one file each in `dir` (`secrets/verify/`), named
  * as `verifySecretFile` says, holding the same JSON as on AWS. Written atomically with mode 0600
- * in a directory of mode 0700. A removal deletes the file at once.
+ * in a directory of mode 0700, which each write sets. A removal deletes the file at once.
  */
 export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
   const fileOf = (repo: string, environment: string) =>
@@ -250,6 +252,8 @@ export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
     async put(repo, environment, variables) {
       const file = fileOf(repo, environment);
       await mkdir(dir, { recursive: true, mode: 0o700 });
+      // mkdir's mode applies only to a directory it makes: hold one that was there to 0700 too.
+      await chmod(dir, 0o700);
       const existed = await stat(file).then(
         () => true,
         () => false,
