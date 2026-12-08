@@ -197,6 +197,10 @@ describe("@lgtmoose verify with verify runs on", () => {
     const f = fake({ policy: POLICY, body: "@lgtmoose help" });
     await handleConversation(f.deps, job());
     expect(f.replies[0]).toContain("`@lgtmoose verify`");
+    // As docs/commands.md says: recorded as blocked until the runner is deployed.
+    expect(f.replies[0]).toContain(
+      "In this release the request is recorded as blocked until the runner is deployed: nothing runs.",
+    );
   });
 
   it("records a blocked run, from the base branch's block, for a writer on a same-repo PR", async () => {

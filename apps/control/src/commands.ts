@@ -402,7 +402,7 @@ export function helpText(slug: string, options: { verifyRuns?: boolean } = {}): 
     `| \`${at} verify-plan\` | Posts a suggested plan to confirm the latest commit works, where the repo turned on \`verify_plan\`. A plan, not a result: nothing in it was run. For the PR's author or someone with write access. |`,
     ...(options.verifyRuns === true
       ? [
-          `| \`${at} verify\` | Asks for a verify run: starts this PR's app with the named environment from \`verify:\` on the base branch and tests it. Needs write access, a branch from this repository, and a repository the deployment lists. |`,
+          `| \`${at} verify\` | Asks for a verify run: starts this PR's app with the named environment from \`verify:\` on the base branch and tests it. Needs write access, a branch from this repository, and a repository the deployment lists. In this release the request is recorded as blocked until the runner is deployed: nothing runs. |`,
         ]
       : []),
     `| \`${at} learnings\` | Lists the learnings that apply to this PR. |`,

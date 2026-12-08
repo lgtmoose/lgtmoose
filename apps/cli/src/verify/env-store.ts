@@ -29,8 +29,9 @@ import {
 
 /**
  * Where verify environments (NIC-1319) are stored: Secrets Manager in the deployment's region,
- * or docker compose's `secrets/verify/` directory. Only `lgtmoose verify env` writes them. It
- * never reads a value back: listing shows names only, from tags or from each file's keys.
+ * or docker compose's `secrets/verify/` directory. Only `lgtmoose verify env` writes them.
+ * Listing shows names only: on AWS from tags, never reading a secret's value; under compose each
+ * file is parsed and its values dropped at once, keeping only the names.
  */
 
 /** A stored verify environment: its name and its variables' names, never their values. */

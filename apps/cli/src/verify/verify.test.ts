@@ -409,6 +409,10 @@ describe("parseDotEnv", () => {
     ).toEqual({ OPTIONAL_TOKEN: "", B: "", C: "#not-a-comment", D: "" });
   });
 
+  it("drops a byte order mark before the first name", () => {
+    expect(parseDotEnv("\uFEFFA=1\nB=2\n")).toEqual({ A: "1", B: "2" });
+  });
+
   it("throws a DotEnvError naming the line only", () => {
     expect(() => parseDotEnv(`X=1\nno equals ${SECRETS[0]}`)).toThrow(
       new DotEnvError("line 2 isn't NAME=value."),

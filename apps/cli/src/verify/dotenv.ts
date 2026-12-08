@@ -17,7 +17,7 @@ export class DotEnvError extends Error {
 export function parseDotEnv(text: string): Record<string, string> {
   // No prototype: `__proto__`, `constructor` and `prototype` are variables like any other.
   const out = Object.create(null) as Record<string, string>;
-  const lines = text.replace(/^﻿/, "").split(/\r?\n/);
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
   for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     const at = `line ${index + 1}`;

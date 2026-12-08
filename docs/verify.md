@@ -15,7 +15,7 @@ Verify runs are not the same as two other things with similar names:
 
 > **Never store production credentials in a verify environment.** A verify run starts the pull request's own, unreviewed code with the environment's values. That code can read them, and send them to any host the environment allows. Use values for a test or staging system that you'd be willing to rotate after any pull request.
 
-`lgtmoose verify env set` prints this warning and asks before it stores anything.
+`lgtmoose verify env set` prints this warning and asks before it stores anything. With `--yes` (`-y`) it skips the question, for scripts, but still prints the warning.
 
 ## Turning verify runs on
 
