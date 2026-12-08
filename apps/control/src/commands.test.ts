@@ -292,6 +292,20 @@ describe("parseCommand", () => {
     ]) {
       expect(parseCommands(body, "lgtmoose"), body).toEqual([{ name: "verify_run" }]);
     }
+    // hasWholeCommand agrees with parseCommands on verify: a run is a whole command, help isn't.
+    for (const [body, whole] of [
+      ["@lgtmoose verify", true],
+      ["@lgtmoose verify.", true],
+      ["@lgtmoose verify `plan`", false],
+      ["@lgtmoose verify..", false],
+      ["@lgtmoose verify!?", false],
+      ["@lgtmoose verify . plan", false],
+    ] as const) {
+      expect(hasWholeCommand(body, "lgtmoose"), body).toBe(whole);
+      expect(parseCommands(body, "lgtmoose")[0]?.name === "verify_run", body).toBe(whole);
+    }
+    // verify-plan isn't verify: still a whole command.
+    expect(hasWholeCommand("@lgtmoose verify-plan.", "lgtmoose")).toBe(true);
     // Punctuation that strips to nothing isn't nothing after it.
     for (const body of [
       "@lgtmoose verify . plan",

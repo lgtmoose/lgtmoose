@@ -10,6 +10,19 @@ describe("codeText", () => {
     expect(codeText("a\u0000b\u001Bc\u007F")).toBe("abc");
     expect(codeText("a`b\nc")).toBe("ab c");
     expect(codeText("verify.ready[0]_*")).toBe("verify.ready[0]_*");
+    // Other invisible format characters: soft hyphen, invisible operators, Mongolian vowel
+    // separator, tag characters.
+    expect(codeText("start\u00AD")).toBe("start");
+    expect(codeText("a\u2061b\u2062c\u2063d\u2064e\u180Ef")).toBe("abcdef");
+    expect(codeText("x\u{E0041}\u{E007F}y")).toBe("xy");
+    // A lone surrogate goes too.
+    expect(codeText("a\uD800b")).toBe("ab");
+  });
+
+  it("cuts to a number of characters, never through a surrogate pair", () => {
+    expect(codeText("ab\u{1F600}cd", 3)).toBe("ab\u{1F600}");
+    expect(codeText("ab\u{1F600}cd", 2)).toBe("ab");
+    expect(codeText("abc", 10)).toBe("abc");
   });
 });
 

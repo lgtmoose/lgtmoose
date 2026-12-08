@@ -284,7 +284,7 @@ function invalidReply(error: ConfigError, where: string): string {
     ...new Set(
       error.issues.map((issue) => {
         // Bidi, zero-width and control characters out, so a key can't read as another.
-        const path = codeText(issue.path || "verify").slice(0, KEY_PATH_MAX);
+        const path = codeText(issue.path || "verify", KEY_PATH_MAX);
         return path === "verify" ? `\`verify\`: ${issue.message}` : `\`${path}\``;
       }),
     ),

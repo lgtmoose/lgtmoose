@@ -35,22 +35,24 @@ export function inline(text: string): string {
   );
 }
 
-/** Zero-width characters: they hide text, or join it, without showing. */
-const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
-
 /**
  * Untrusted text for inside one code span, such as a key path from a user's file: line breaks
- * become spaces, and bidi controls, zero-width and other control characters and backticks (which
- * would end the span) are removed. Nothing is escaped: Markdown isn't read inside code.
+ * become spaces, and control characters, invisible format characters (`\p{Cf}`: bidi controls,
+ * zero-width characters, soft hyphens, tag characters and the rest), lone surrogates and
+ * backticks (which would end the span) are removed. Nothing is escaped: Markdown isn't read
+ * inside code. With `max`, it's cut to that many characters (graphemes), never through one.
  */
-export function codeText(text: string): string {
-  return text
+export function codeText(text: string, max?: number): string {
+  const clean = text
     .replace(/[\r\n\t\u2028\u2029]+/g, " ")
-    .replace(BIDI_CONTROLS, "")
-    .replace(ZERO_WIDTH, "")
-    .replace(/\p{Cc}/gu, "")
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "")
     .replace(/`/g, "")
     .trim();
+  if (max === undefined) return clean;
+  const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(clean);
+  return Array.from(graphemes, ({ segment }) => segment)
+    .slice(0, max)
+    .join("");
 }
 
 /**

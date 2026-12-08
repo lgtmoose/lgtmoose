@@ -740,7 +740,7 @@
         },
         "repos": {
           "default": [],
-          "description": "Repositories, as owner/name, that may start verify runs: at most 50. Each must be in allowedOrgs, and must also have a verify: block on its base and default branches. Together with verify.hosts, at most 1536 bytes: each name plus one byte for its comma or semicolon, less one when there are hosts.",
+          "description": "Repositories, as owner/name, that may start verify runs: at most 50. Each repository's owner must be in allowedOrgs, and each must also have a verify: block on its base and default branches. Together with verify.hosts, at most 1536 bytes: each name plus one byte for its comma or semicolon, less one when there are hosts.",
           "maxItems": 50,
           "type": "array",
           "items": {

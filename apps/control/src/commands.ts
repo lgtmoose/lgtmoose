@@ -277,10 +277,13 @@ export function parseCommands(body: string, handles: string | readonly string[])
 /**
  * Whether any mention of `handles` in the body is followed by a whole command
  * (`isWholeCommand`), `override` with its name in a code span included, and an `override` the
- * raw line disagrees with excluded.
+ * raw line disagrees with excluded. `verify` counts only as `parseCommands` reads it: alone on
+ * the raw line (`VERIFY_ALONE`), so "verify `plan`" and "verify.." aren't commands.
  */
 export function hasWholeCommand(body: string, handles: string | readonly string[]): boolean {
   return mentionsWithLine(body, handles).some(({ text, raw }) => {
+    // `verify` as its own word (not verify-plan), however isWholeCommand would trim it.
+    if (/^[,:]?\s*verify(?![\w-])/i.test(text)) return commandOf(text, raw).name === "verify_run";
     if (parseCommand(text).name !== "override" && !/^[,:]?\s*override\b/i.test(text)) {
       return isWholeCommand(text);
     }

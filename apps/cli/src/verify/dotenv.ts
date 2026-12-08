@@ -3,8 +3,9 @@ import { VERIFY_VARIABLE_NAME } from "@lgtmoose/config";
 /**
  * A `.env` file's variables, for `lgtmoose verify env set --from-file` (NIC-1319). One
  * `NAME=value` per line, with an optional `export ` in front. Blank lines and `#` comments are
- * skipped. A value may be in double quotes (with `\n`, `\"` and `\\` escapes) or single quotes
- * (taken as it is); an unquoted value ends at ` #`. Multi-line values aren't read.
+ * skipped. A value may be in double quotes (with the `\n`, `\r`, `\t`, `\"` and `\\` escapes; any
+ * other backslash is kept) or single quotes (taken as it is); an unquoted value ends at ` #`.
+ * Multi-line values aren't read.
  *
  * Errors name the line number and, where it helps, the variable's name: never a value, or any
  * other text from the line, which may be a value.
@@ -38,8 +39,11 @@ export function parseDotEnv(text: string): Record<string, string> {
   return out;
 }
 
-/** What a backslash escape in double quotes stands for; any other character stands for itself. */
-const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
+/**
+ * What a backslash escape in double quotes stands for. Any other backslash is kept as it is, as
+ * common dotenv parsers do: `"C:\Users\me"` stays `C:\Users\me`.
+ */
+const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", '"': '"', "\\": "\\" };
 
 function valueOf(raw: string, at: string): string {
   const rest = raw.trimStart();
@@ -55,7 +59,8 @@ function valueOf(raw: string, at: string): string {
       if (quote === '"' && char === "\\" && i + 1 < rest.length) {
         i += 1;
         const next = rest[i];
-        value += ESCAPES[next ?? ""] ?? next ?? "";
+        const escaped = ESCAPES[next ?? ""];
+        value += escaped ?? `\\${next ?? ""}`;
         continue;
       }
       value += char ?? "";

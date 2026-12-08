@@ -31,7 +31,7 @@ verify: {
 },
 ```
 
-Each repository must be in `allowedOrgs`. Hosts are exact hostnames; GitHub's are refused. Then run `pnpm lgtmoose deploy`.
+Each repository's owner must be in `allowedOrgs`. Hosts are exact hostnames; GitHub's are refused. Then run `pnpm lgtmoose deploy`.
 
 The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes: the names joined by commas, with a semicolon between the two lists, so each name plus one byte, less one when there are hosts. Fifty repositories of 18 characters, such as `acme/web-dashboard`, and twenty hosts of 26 characters, such as `api-01.staging.example.com`, fit: 50 × 19 + 20 × 27 − 1 = 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 50 × 21 + 20 × 26 − 1 = 1569 bytes. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB.
 
@@ -55,16 +55,16 @@ verify:
   blocking: false
 ```
 
-| Key               | What it is                                                                                                                      |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `start`           | Commands that build and start the app, in order. Give `start` or `image`, not both.                                             |
-| `image`           | A container image that starts the app, instead of `start`. Pin it by digest where you can.                                      |
-| `ready`           | How the runner knows the app is up: `{ url: <health URL> }` or `{ port: <number> }`. A URL's host is `localhost` or in `hosts`. |
-| `timeout_minutes` | How long the app may take to start and pass its ready check. 1 to 60; 10 by default.                                            |
-| `environment`     | The named environment the run gets. A name, never a value.                                                                      |
-| `hosts`           | Egress hosts the app needs. Each must also be in the deployment's `verify.hosts`.                                               |
-| `branches`        | Base branches whose pull requests may start a run.                                                                              |
-| `blocking`        | `true`: a failed run blocks the merge. `false` by default: results are advice.                                                  |
+| Key               | What it is                                                                                                                                            |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start`           | Commands that build and start the app, in order. Give `start` or `image`, not both.                                                                   |
+| `image`           | A container image that starts the app, instead of `start`. Pin it by digest where you can.                                                            |
+| `ready`           | How the runner knows the app is up: `{ url: <health URL> }` or `{ port: <number> }`. A URL's host is `localhost`, `127.0.0.1`, `[::1]` or in `hosts`. |
+| `timeout_minutes` | How long the app may take to start and pass its ready check. 1 to 60; 10 by default.                                                                  |
+| `environment`     | The named environment the run gets. A name, never a value.                                                                                            |
+| `hosts`           | Egress hosts the app needs. Each must also be in the deployment's `verify.hosts`.                                                                     |
+| `branches`        | Base branches whose pull requests may start a run.                                                                                                    |
+| `blocking`        | `true`: a failed run blocks the merge. `false` by default: results are advice.                                                                        |
 
 The block is read from the **tip of the pull request's base branch**, never from the pull request. A pull request that adds or edits `verify:` on its own branch doesn't turn verify runs on, and doesn't change how its own run works: the run uses the base branch's block, and the reply says so. An invalid block never fails a review; `@lgtmoose verify` names its bad keys, or says the file isn't valid YAML, or isn't a file it can read (a directory, a submodule, a symlink out of the repository, or over 1 MB).
 
@@ -101,7 +101,7 @@ pnpm lgtmoose verify env remove acme/web staging
 - **`set` replaces** the whole environment. It refuses a repository that isn't in `verify.repos`, and refuses everything while verify runs are off. `list` and `remove` work for any repository, so environments left from a repository that's no longer listed can still be removed.
 - **`remove`** on AWS schedules the secret for deletion after 7 days; `set` before then restores it with the new values. Removing one that's already scheduled leaves the earlier schedule as it is, and says so. Under docker compose it deletes the file at once.
 
-`.env` files take one `NAME=value` per line, with an optional `export`, `#` comments, and double-quoted (with `\n`, `\"` and `\\` escapes) or single-quoted values. Multi-line values aren't read.
+`.env` files take one `NAME=value` per line, with an optional `export`, `#` comments, and double-quoted (with the escapes `\n`, `\r`, `\t`, `\"` and `\\`; any other backslash is kept as it is) or single-quoted values. Multi-line values aren't read.
 
 ## Who may start a run
 

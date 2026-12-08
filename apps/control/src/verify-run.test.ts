@@ -394,6 +394,15 @@ describe("@lgtmoose verify with verify runs on", () => {
     expect(await replyTo(`${BASE_YAML}  "a\u202Eb\u200Bc": x\n`)).toBe(
       "The `verify:` block on base branch main is invalid (`verify.abc`), so nothing was run.",
     );
+    // A soft hyphen is removed, not left in invisibly; a long key is cut at a whole character.
+    expect(await replyTo(`${BASE_YAML}  "start\u00AD": x\n`)).toBe(
+      "The `verify:` block on base branch main is invalid (`verify.start`), so nothing was run.",
+    );
+    const long = await replyTo(`${BASE_YAML}  "${"\u{1F600}".repeat(120)}": x\n`);
+    expect(long).toBe(
+      `The \`verify:\` block on base branch main is invalid (\`verify.${"\u{1F600}".repeat(93)}\`), so nothing was run.`,
+    );
+    expect(long).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
     expect(await replyTo(BASE_YAML.replace(/  start: .*\n/, ""))).toBe(
       "The `verify:` block on base branch main is invalid (`verify`: give start (a list of commands) or image: neither is set), so nothing was run.",
     );

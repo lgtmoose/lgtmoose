@@ -397,6 +397,12 @@ describe("parseDotEnv", () => {
     ).toEqual({ A: "1", B: 'x\ny "q"', C: "a#b \\n", D: "spaced", E: "a#b" });
   });
 
+  it("keeps the backslash of an escape it doesn't know, in double quotes", () => {
+    expect(
+      parseDotEnv('A="ab\\c"\nB="C:\\Users\\me"\nC="1\\n2\\t3\\r4\\"5\\\\6"\nD="end\\\\"\n'),
+    ).toEqual({ A: "ab\\c", B: "C:\\Users\\me", C: '1\n2\t3\r4"5\\6', D: "end\\" });
+  });
+
   it("reads a value that's only a comment as empty", () => {
     expect(
       parseDotEnv("OPTIONAL_TOKEN= # fill in later\nB = # note\nC=#not-a-comment\nD=\t# tab\n"),

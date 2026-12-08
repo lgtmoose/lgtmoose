@@ -72,7 +72,7 @@ export const verifyRunsDeploySchema = z
       .max(VERIFY_RUNS_DEPLOY_LIMITS.repos)
       .default([])
       .describe(
-        "Repositories, as owner/name, that may start verify runs: at most 50. Each must be in allowedOrgs, and must also have a verify: block on its base and default branches. Together with verify.hosts, at most 1536 bytes: each name plus one byte for its comma or semicolon, less one when there are hosts.",
+        "Repositories, as owner/name, that may start verify runs: at most 50. Each repository's owner must be in allowedOrgs, and each must also have a verify: block on its base and default branches. Together with verify.hosts, at most 1536 bytes: each name plus one byte for its comma or semicolon, less one when there are hosts.",
       ),
     hosts: z
       .array(verifyHost)
