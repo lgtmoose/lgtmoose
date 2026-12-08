@@ -272,8 +272,9 @@ export interface ConversationStore {
    */
   releaseHandleHint?(repo: string, number: number, claimant: string): Promise<void>;
   /**
-   * Records an accepted verify run (NIC-1319). A request already recorded (the same
-   * `requestKey` on the PR, a redelivery) records nothing new. Optional: without it, `verify`
+   * Records an accepted verify run (NIC-1319), its repository lowercased here, as GitHub
+   * compares names. A request already recorded (the same `requestKey` on the PR, a redelivery)
+   * records nothing new. Optional: without it, `verify`
    * can't be accepted.
    */
   recordVerifyRun?(run: VerifyRunRecord): Promise<void>;

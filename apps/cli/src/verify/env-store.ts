@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   CreateSecretCommand,
   DeleteSecretCommand,
+  DescribeSecretCommand,
   ListSecretsCommand,
   PutSecretValueCommand,
   RestoreSecretCommand,
@@ -69,6 +70,8 @@ export interface VerifyEnvStore {
   ): Promise<{ outcome: "created" | "updated" | "restored" }>;
   /** A repository's environments, by name. */
   list(repo: string): Promise<StoredVerifyEnvironment[]>;
+  /** Whether one environment is stored, scheduled for deletion by an earlier remove, or not there. */
+  state(repo: string, environment: string): Promise<"stored" | "scheduled" | "missing">;
   remove(repo: string, environment: string, recoveryDays: number): Promise<VerifyRemoveResult>;
 }
 
@@ -126,6 +129,7 @@ export interface VerifySecretsSender {
     SecretList?: SecretListEntry[] | undefined;
     NextToken?: string | undefined;
     DeletionDate?: Date | undefined;
+    DeletedDate?: Date | undefined;
   }>;
 }
 
@@ -246,6 +250,8 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
             : undefined;
           // The name filter matches prefixes: skip another repository whose name starts alike.
           if (environment === undefined || !VERIFY_ENVIRONMENT_NAME.test(environment)) continue;
+          // Defensive: ListSecrets leaves out secrets scheduled for deletion unless it's asked
+          // for them (IncludePlannedDeletion, which this doesn't set).
           if (entry.DeletedDate !== undefined) continue;
           const tag = (key: string) => entry.Tags?.find((t) => t.Key === key)?.Value;
           const keys = (tag(VERIFY_ENVIRONMENT_TAGS.keys) ?? "").split(" ").filter(Boolean);
@@ -260,6 +266,16 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
         token = reply.NextToken;
       } while (token !== undefined);
       return found.sort((a, b) => a.environment.localeCompare(b.environment));
+    },
+    async state(repo, environment) {
+      const name = SECRET_NAMES.verifyEnvironment(repo, environment);
+      try {
+        const reply = await client.send(new DescribeSecretCommand({ SecretId: name }));
+        return reply.DeletedDate === undefined ? "stored" : "scheduled";
+      } catch (error) {
+        if (errorName(error) === "ResourceNotFoundException") return "missing";
+        throw failed(`describing ${name}`, error);
+      }
     },
     async remove(repo, environment, recoveryDays) {
       const name = SECRET_NAMES.verifyEnvironment(repo, environment);
@@ -326,8 +342,11 @@ export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
         const file = join(dir, name);
         // Only the names are kept: the values are dropped as soon as they're parsed.
         let keys: string[];
+        let lastChanged: Date;
         try {
           keys = Object.keys(parseVerifyEnvironmentValue(await readFile(file, "utf8")));
+          // In here too: a file removed since it was read is skipped, not a failed list.
+          lastChanged = (await stat(file)).mtime;
         } catch (error) {
           // Skipped, so the others still list. The message names the file, never its contents.
           found.push({
@@ -343,10 +362,16 @@ export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
           environment,
           keys,
           keyCount: keys.length,
-          lastChanged: (await stat(file)).mtime,
+          lastChanged,
         });
       }
       return found.sort((a, b) => a.environment.localeCompare(b.environment));
+    },
+    async state(repo, environment) {
+      return stat(fileOf(repo, environment)).then(
+        () => "stored" as const,
+        () => "missing" as const,
+      );
     },
     async remove(repo, environment) {
       const file = fileOf(repo, environment);

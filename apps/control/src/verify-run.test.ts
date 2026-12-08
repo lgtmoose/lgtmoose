@@ -1,6 +1,7 @@
 import { ConfigError, parseVerifyRunsBlock, type VerifyRunsPolicy } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
 import { memoryLearningStore, type Permission } from "@lgtmoose/learnings";
+import { GitHubError } from "@lgtmoose/poster";
 import { describe, expect, it } from "vitest";
 import { helpText } from "./commands.js";
 import { githubConversation } from "./conversation-aws.js";
@@ -461,6 +462,93 @@ describe("@lgtmoose verify with verify runs on", () => {
     const plain = fake({ policy: { repos: [REPO], hosts: [] } });
     await handleConversation(plain.deps, job());
     expect(answer(plain.replies)[0]).not.toContain("This pull request changes");
+  });
+
+  it("reads forks and the base branch's block through the GitHub adapter", async () => {
+    // GitHub's pull request JSON, with the head's repository as given, and .lgtmoose.yaml at
+    // the base branch's tip.
+    const pullJson = (headRepo: unknown) => ({
+      state: "open",
+      head: { sha: HEAD, repo: headRepo },
+      base: { sha: "b".repeat(40), ref: "main", repo: { default_branch: "main" } },
+      user: { login: "dev", type: "User" },
+    });
+    const adapter = (
+      headRepo: unknown,
+      contents: unknown = {
+        type: "file",
+        encoding: "base64",
+        content: Buffer.from(BASE_YAML).toString("base64"),
+      },
+    ) => {
+      const asked: string[] = [];
+      const client = {
+        request: async (method: string, path: string) => {
+          asked.push(`${method} ${path}`);
+          if (path === "/repos/acme/web/pulls/12") return pullJson(headRepo);
+          if (path.startsWith("/repos/acme/web/contents/.lgtmoose.yaml?ref=")) {
+            if (contents instanceof Error) throw contents;
+            return contents;
+          }
+          throw new Error(`unexpected ${path}`);
+        },
+        list: async () => [],
+      };
+      const github = githubConversation(
+        client as unknown as Parameters<typeof githubConversation>[0],
+        async () => "lgtmoose",
+        () => undefined,
+      );
+      return { github, asked };
+    };
+    // The head's repository, as the fork check reads it.
+    expect((await adapter({ full_name: "acme/web" }).github.pull(REPO, 12)).headRepo).toBe(
+      "acme/web",
+    );
+    expect((await adapter({ full_name: "evil/web" }).github.pull(REPO, 12)).headRepo).toBe(
+      "evil/web",
+    );
+    expect((await adapter(null).github.pull(REPO, 12)).headRepo).toBeNull();
+    expect((await adapter(undefined).github.pull(REPO, 12)).headRepo).toBeNull();
+    // End to end: the same repository runs; a fork, or a deleted fork's head, never does.
+    const outcome = async (headRepo: unknown) => {
+      const real = adapter(headRepo);
+      const f = fake({ policy: POLICY });
+      const github = await f.deps.github(7);
+      github.pull = real.github.pull.bind(real.github);
+      github.verifyRunsBlockAt = async (repo, sha) => real.github.verifyRunsBlockAt?.(repo, sha);
+      f.deps.github = async () => github;
+      await handleConversation(f.deps, job());
+      return { reply: answer(f.replies)[0] ?? "", recorded: f.recorded, asked: real.asked };
+    };
+    const same = await outcome({ full_name: "Acme/Web" });
+    expect(same.recorded).toHaveLength(1);
+    // The block is read at the base branch's tip, through the contents API, never at the head.
+    expect(same.asked).toContain(`GET /repos/acme/web/contents/.lgtmoose.yaml?ref=${BASE_TIP}`);
+    expect(same.asked.some((line) => line.includes(HEAD) && line.includes("contents"))).toBe(false);
+    for (const headRepo of [{ full_name: "evil/web" }, null]) {
+      const refused = await outcome(headRepo);
+      expect(refused.recorded).toEqual([]);
+      expect(refused.reply).toContain("Verify runs never run a pull request from a fork");
+    }
+    // verifyRunsBlockAt through the adapter: the block, none, invalid, or not a file.
+    expect((await adapter(null).github.verifyRunsBlockAt?.(REPO, BASE_TIP))?.environment).toBe(
+      "staging",
+    );
+    const missing = adapter(null, new GitHubError(404, "Not Found", "GET", "/contents"));
+    expect(await missing.github.verifyRunsBlockAt?.(REPO, BASE_TIP)).toBeUndefined();
+    const invalid = adapter(null, {
+      type: "file",
+      encoding: "base64",
+      content: Buffer.from("verify:\n  environment: Prod\n").toString("base64"),
+    });
+    await expect(invalid.github.verifyRunsBlockAt?.(REPO, BASE_TIP)).rejects.toBeInstanceOf(
+      ConfigError,
+    );
+    const directory = adapter(null, []);
+    await expect(directory.github.verifyRunsBlockAt?.(REPO, BASE_TIP)).rejects.toBeInstanceOf(
+      NotAFile,
+    );
   });
 
   it("counts a rename of .lgtmoose.yaml as a change to it, from GitHub's file list on", async () => {

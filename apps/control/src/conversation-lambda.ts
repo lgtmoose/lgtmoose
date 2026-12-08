@@ -153,7 +153,6 @@ function conversationDeps(): Promise<ConversationDeps> {
       ...storedPlan(env.artifactBucket),
       queue: sqsJobQueue(new SQSClient({}), env.jobQueueUrl),
       shadow: env.shadow,
-      // Verify runs (NIC-1319): only when the deployment turned them on.
       // The policy the Workflow stack sets only when verify runs are on (NIC-1319); unset, off.
       ...verifyRunsProp(readVerifyRunsEnv(process.env[VERIFY_RUNS_ENV])),
       // Named-check overrides (NIC-1241), in the database.

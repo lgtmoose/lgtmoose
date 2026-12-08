@@ -393,6 +393,8 @@ describe("drizzleConversationStore", () => {
     await store.recordVerifyRun?.(run);
     // A redelivery of the same comment records nothing new; another comment does.
     await store.recordVerifyRun?.(run);
+    // The store lowercases the repository, so a redelivery in another case is the same run.
+    await store.recordVerifyRun?.({ ...run, repo: "acme/WEB" });
     await store.recordVerifyRun?.({ ...run, requestKey: "review-5" });
     const rows = await db.select().from(verifyRuns).where(eq(verifyRuns.prNumber, 7));
     expect(rows).toHaveLength(2);

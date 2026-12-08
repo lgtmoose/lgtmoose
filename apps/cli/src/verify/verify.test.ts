@@ -1,16 +1,18 @@
+import type * as FsPromises from "node:fs/promises";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CreateSecretCommand,
   DeleteSecretCommand,
+  DescribeSecretCommand,
   ListSecretsCommand,
   PutSecretValueCommand,
   RestoreSecretCommand,
   TagResourceCommand,
 } from "@aws-sdk/client-secrets-manager";
 import type { DeployConfigInput } from "@lgtmoose/config";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { run } from "../cli.js";
 import { DotEnvError, parseDotEnv } from "./dotenv.js";
 import {
@@ -21,6 +23,24 @@ import {
   type VerifySecretsSender,
 } from "./env-store.js";
 import { VERIFY_CREDENTIAL_WARNING, type VerifyDeps, type VerifyPrompter } from "./verify.js";
+
+/** A hook into `readFile`, run after it reads: a test can remove the file there, as a race. */
+const afterRead = vi.hoisted(() => ({
+  hook: undefined as ((path: string) => Promise<void>) | undefined,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return {
+    ...actual,
+    readFile: (async (...args: Parameters<typeof actual.readFile>) => {
+      const text = await actual.readFile(...args);
+      const [path] = args;
+      if (typeof path === "string") await afterRead.hook?.(path);
+      return text;
+    }) as typeof actual.readFile,
+  };
+});
 
 /** Values no output may ever contain. */
 const SECRETS = ["hunter2-db-password", "sk_test_s3cr3t", "multi word value"];
@@ -58,6 +78,9 @@ function memoryStore() {
           keyCount: Object.keys(variables).length,
           lastChanged: undefined,
         }));
+    },
+    async state(repo, env) {
+      return stored.has(`${repo}/${env}`) ? "stored" : "missing";
     },
     async remove(repo, env) {
       return stored.delete(`${repo}/${env}`) ? { status: "removed" } : { status: "missing" };
@@ -420,6 +443,17 @@ describe("lgtmoose verify env list and remove", () => {
     );
   });
 
+  it("says an environment doesn't exist without asking to delete it", async () => {
+    const h = harness();
+    const result = await verify(h, "env", "remove", "acme/web", "staging");
+    expect(result).toMatchObject({
+      exitCode: 1,
+      stderr:
+        "verify env remove failed: lgtmoose/verify/acme/web/staging (us-east-1) doesn't exist.\n",
+    });
+    expect(h.asked).toEqual([]);
+  });
+
   it("is listed in lgtmoose --help, and has its own help", async () => {
     expect((await run(["--help"])).stdout).toMatch(/\n {2}verify +Verify runs' named environments/);
     const help = await run(["verify", "--help"]);
@@ -675,6 +709,45 @@ describe("the AWS store", () => {
     ).toEqual({ status: "already-scheduled" });
   });
 
+  it("says when it's deleted, in 7 days when AWS doesn't say, and asks nothing for what's gone", async () => {
+    // No DeletionDate in AWS's answer: the window this remove asked for.
+    const plain = sender();
+    const send = plain.client.send.bind(plain.client);
+    plain.client.send = async (command) =>
+      command instanceof DeleteSecretCommand ? {} : send(command);
+    const removed = await verify(
+      harness({ store: awsVerifyEnvStore(plain.client, "us-east-1") }),
+      "env",
+      "remove",
+      "acme/web",
+      "qa",
+      "--yes",
+    );
+    expect(removed.stdout).toBe(
+      "Scheduled lgtmoose/verify/acme/web/qa (us-east-1) for deletion in 7 days. Setting it again before then restores it with the new values.\n",
+    );
+    // Not there: no question, no delete.
+    const missing = sender({ DescribeSecretCommand: named("ResourceNotFoundException") });
+    const h = harness({ store: awsVerifyEnvStore(missing.client, "us-east-1") });
+    expect((await verify(h, "env", "remove", "acme/web", "qa")).stderr).toContain("doesn't exist");
+    expect(h.asked).toEqual([]);
+    expect(missing.sent.map((s) => s.name)).toEqual([DescribeSecretCommand.name]);
+    // Already scheduled: said so, with no question and no second delete.
+    const gone = sender();
+    const describe = gone.client.send.bind(gone.client);
+    gone.client.send = async (command) =>
+      command instanceof DescribeSecretCommand
+        ? { DeletedDate: new Date("2026-12-08T00:00:00Z") }
+        : describe(command);
+    const g = harness({ store: awsVerifyEnvStore(gone.client, "us-east-1") });
+    expect((await verify(g, "env", "remove", "acme/web", "qa")).stdout).toContain(
+      "was already scheduled for deletion by an earlier remove",
+    );
+    expect(g.asked).toEqual([]);
+    // Only the answer above to DescribeSecret: nothing else was sent.
+    expect(gone.sent).toEqual([]);
+  });
+
   it("says an earlier schedule still applies when the secret was already scheduled", async () => {
     const { client } = sender({
       DeleteSecretCommand: named("InvalidRequestException", "It's scheduled for deletion."),
@@ -741,6 +814,25 @@ describe("the docker compose store", () => {
     await chmod(secrets, 0o755);
     await secretsDirVerifyEnvStore(secrets).put("acme/web", "staging", { A: "1" });
     expect((await stat(secrets)).mode & 0o777).toBe(0o700);
+  });
+
+  it("skips a file removed after it was read, and lists the others", async () => {
+    const secrets = join(dir, "verify");
+    const store = secretsDirVerifyEnvStore(secrets);
+    await store.put("acme/web", "qa", { A: SECRETS[0] ?? "" });
+    await store.put("acme/web", "staging", { B: "1" });
+    const gone = join(secrets, "lgtmoose__verify__acme__web__qa");
+    afterRead.hook = async (path) => {
+      if (path === gone) await rm(gone);
+    };
+    try {
+      const result = await verify(harness({ store }), "env", "list", "acme/web");
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toMatch(/\n {2}staging: B, changed \d{4}-\d{2}-\d{2}\n$/);
+      expect(result.stderr).toMatch(/^Warning: skipped environment "qa": .*ENOENT/);
+    } finally {
+      afterRead.hook = undefined;
+    }
   });
 
   it("skips a file it can't read with a warning naming it, and lists the others", async () => {

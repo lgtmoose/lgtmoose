@@ -46,6 +46,9 @@ const hosts = [
   ),
 ];
 
+/** Every stack's exports, by name, from every synth: what an `Fn::ImportValue` resolves to. */
+const EXPORTS = new Map<string, unknown>();
+
 function synth(
   config: DeployConfig,
   tweak?: (stacks: ReturnType<typeof buildApp>) => void,
@@ -54,11 +57,20 @@ function synth(
   tweak?.(stacks);
   return Object.fromEntries(
     Object.entries(stacks).flatMap(([name, stack]) =>
-      stack === undefined || name === "app"
-        ? []
-        : [[name, Template.fromStack(stack as Stack).toJSON().Resources as Resources]],
+      stack === undefined || name === "app" ? [] : [[name, templateOf(stack as Stack)]],
     ),
   );
+}
+
+function templateOf(stack: Stack): Resources {
+  const json = Template.fromStack(stack).toJSON() as {
+    Resources: Resources;
+    Outputs?: Record<string, { Value: unknown; Export?: { Name?: unknown } }>;
+  };
+  for (const output of Object.values(json.Outputs ?? {})) {
+    if (typeof output.Export?.Name === "string") EXPORTS.set(output.Export.Name, output.Value);
+  }
+  return json.Resources;
 }
 
 let off: Record<string, Resources>;
@@ -87,50 +99,104 @@ type Statement = {
   NotResource?: unknown;
 };
 
-/** A verify environment's secret name, as its ARN ends (with Secrets Manager's random suffix). */
-const VERIFY_SECRET = `secret:${SECRET_NAMES.verifyEnvironment("acme/web", "staging")}-AbCdEf`;
+/** Where every verify secret's name starts (`SECRET_NAMES.verifyEnvironment`). */
+const VERIFY_PREFIX = SECRET_NAMES.verifyEnvironment("acme/web", "staging").replace(
+  /acme\/web\/staging$/,
+  "",
+);
+
+/** One ARN segment of any value (a partition, region or account): no `:` in it. */
+const SEGMENT = Symbol("segment");
+/** How every verify secret's ARN starts, whatever its partition, region, account and name. */
+const VERIFY_ARN_START: (string | typeof SEGMENT)[] = [
+  ..."arn:".split(""),
+  SEGMENT,
+  ...":secretsmanager:".split(""),
+  SEGMENT,
+  ":",
+  SEGMENT,
+  ...`:secret:${VERIFY_PREFIX}`.split(""),
+];
 
 /**
- * A verify secret's ARN in the partition, region and account `pattern` names, where it names
- * them: a concrete stack env writes its region and account as text, and any of them may hold.
+ * Whether IAM pattern `glob` matches some verify secret's ARN: some string that starts as one
+ * does. `*` matches any run of characters, `?` any one. After that start, the rest of the
+ * pattern must match the rest of a secret's name, which never holds a `:`; anything else there is
+ * taken to be matchable (fail closed).
  */
-function verifySecretArnFor(pattern: string): string {
-  const parts = pattern.split(":");
-  const [, partition = "aws", , region = "any-region", account = "any-account"] =
-    parts.length >= 6 ? parts : [];
-  return `arn:${partition}:secretsmanager:${region}:${account}:${VERIFY_SECRET}`;
+function couldMatchVerifyArn(glob: string): boolean {
+  const memo = new Map<string, boolean>();
+  const walk = (g: number, t: number): boolean => {
+    const key = `${g},${t}`;
+    const known = memo.get(key);
+    if (known !== undefined) return known;
+    memo.set(key, false);
+    const c = glob[g];
+    const want = VERIFY_ARN_START[t];
+    let result: boolean;
+    if (want === undefined) result = !glob.slice(g).includes(":");
+    else if (c === undefined) result = false;
+    else if (want === SEGMENT) {
+      // The segment ends here, or takes this character (any but `:`; a `*` may take several).
+      result = walk(g, t + 1) || (c !== ":" && walk(g + 1, t));
+    } else if (c === "*") {
+      // Matches nothing more, or this character of the start too.
+      result = walk(g + 1, t) || walk(g, t + 1);
+    } else {
+      result = (c === "?" || c === want) && walk(g + 1, t + 1);
+    }
+    memo.set(key, result);
+    return result;
+  };
+  return walk(0, 0);
 }
+
+/** Sample verify secrets' ARNs, unlike in every part: an exclusion must match all of them. */
+const VERIFY_ARN_SAMPLES = [
+  `arn:aws:secretsmanager:us-east-1:${"1".repeat(12)}:secret:${VERIFY_PREFIX}acme/web/staging-AbCdEf`,
+  `arn:aws-cn:secretsmanager:cn-north-1:${"2".repeat(12)}:secret:${VERIFY_PREFIX}other/app/qa-x1Y2z3`,
+];
 
 /** Whether a statement's resource could be a verify secret: `*`, or an ARN pattern for one. */
 function couldBeVerifySecret(resource: unknown): boolean {
   const pattern = render(resource);
-  return pattern === "*" || iamMatches(pattern, verifySecretArnFor(pattern));
+  return pattern === "*" || couldMatchVerifyArn(pattern);
 }
 
 /** Pseudo parameters, which hold whatever value the stack is deployed with. */
 const PSEUDO = new Set(["AWS::Partition", "AWS::Region", "AWS::AccountId", "AWS::URLSuffix"]);
-/** Any other reference stands for one specific value, which no pattern text matches. */
+/** A reference to one resource stands for its one value, which no pattern text matches. */
 const OPAQUE = "\u0000";
 
 /** An account ID for the tests: twelve digits, as CDK writes one into an ARN. */
 const ACCOUNT = "1".repeat(12);
 
-/** A policy's resource as the text IAM matches: intrinsics resolved as far as they can be. */
+/**
+ * A policy's resource as the text IAM matches: a reference to a resource is that one value, a
+ * pseudo parameter any value, and anything else this can't resolve (`Fn::If`, `Fn::Select`,
+ * `Fn::ImportValue`, `Fn::Sub` with its own variables...) `*`: it fails closed.
+ */
 function render(value: unknown): string {
   if (typeof value === "string") return value;
-  if (value !== null && typeof value === "object") {
-    const node = value as Record<string, unknown>;
-    if (typeof node.Ref === "string") return PSEUDO.has(node.Ref) ? "*" : OPAQUE;
-    const join = node["Fn::Join"];
-    if (Array.isArray(join) && Array.isArray(join[1])) {
-      return (join[1] as unknown[]).map(render).join(String(join[0]));
-    }
-    const sub = node["Fn::Sub"];
-    if (typeof sub === "string") {
-      return sub.replace(/\$\{([^}]+)\}/g, (_, name: string) => (PSEUDO.has(name) ? "*" : OPAQUE));
-    }
+  if (value === null || typeof value !== "object") return "*";
+  const node = value as Record<string, unknown>;
+  const keys = Object.keys(node);
+  if (keys.length !== 1) return "*";
+  if (typeof node.Ref === "string") return PSEUDO.has(node.Ref) ? "*" : OPAQUE;
+  if (Array.isArray(node["Fn::GetAtt"])) return OPAQUE;
+  // Another stack's export, as that stack writes it; one this test hasn't seen, `*`.
+  const imported = node["Fn::ImportValue"];
+  if (typeof imported === "string" && EXPORTS.has(imported)) return render(EXPORTS.get(imported));
+  const join = node["Fn::Join"];
+  if (Array.isArray(join) && typeof join[0] === "string" && Array.isArray(join[1])) {
+    return (join[1] as unknown[]).map(render).join(join[0]);
   }
-  return OPAQUE;
+  const sub = node["Fn::Sub"];
+  if (typeof sub === "string") {
+    // As `Ref` and `Fn::GetAtt`: a pseudo parameter any value, a resource's its one value.
+    return sub.replace(/\$\{([^}]+)\}/g, (_, name: string) => (PSEUDO.has(name) ? "*" : OPAQUE));
+  }
+  return "*";
 }
 
 /** One character of an IAM pattern as regex source: `*` and `?` are wildcards. */
@@ -182,7 +248,7 @@ function verifySecretReads(stacks: Record<string, Resources>): Statement[] {
         // Allowed on everything but these: only an exclusion of verify secrets keeps them out.
         return !list(statement.NotResource).some((r) => {
           const pattern = render(r);
-          return pattern === "*" || iamMatches(pattern, verifySecretArnFor(pattern));
+          return VERIFY_ARN_SAMPLES.every((arn) => iamMatches(pattern, arn));
         });
       }
       return list(statement.Resource).some(couldBeVerifySecret);
@@ -279,6 +345,28 @@ describe("verify runs in the stacks", () => {
         Resource: { "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:*:*:secret:*" },
       },
       { Effect: "Allow", NotAction: "s3:*", Resource: "*" },
+      // A pattern no single sample would show: another repository, by a wildcard mid-name.
+      {
+        Effect: "Allow",
+        Action: get,
+        Resource: `arn:aws:secretsmanager:eu-west-1:${ACCOUNT}:secret:lgtmoose/ve*/other/*`,
+      },
+      { Effect: "Allow", Action: get, Resource: arn("lgtmoose/verif?/*") },
+      // Intrinsics this can't resolve fail closed.
+      { Effect: "Allow", Action: get, Resource: { "Fn::If": ["Cond", arn("x"), arn("y")] } },
+      {
+        Effect: "Allow",
+        Action: get,
+        Resource: { "Fn::Sub": ["arn:aws:secretsmanager:*:*:secret:${Name}", { Name: "x" }] },
+      },
+      {
+        Effect: "Allow",
+        Action: get,
+        Resource: { "Fn::Select": [0, { "Fn::Split": [",", "a,b"] }] },
+      },
+      { Effect: "Allow", Action: get, Resource: { "Fn::ImportValue": "SomeExport" } },
+      // Everything but one repository's: the others' still.
+      { Effect: "Allow", Action: get, NotResource: arn("lgtmoose/verify/acme/web/*") },
       // As a concrete stack env writes it: the region and account as text.
       {
         Effect: "Allow",
@@ -320,6 +408,14 @@ describe("verify runs in the stacks", () => {
         Effect: "Allow",
         Action: get,
         Resource: `arn:aws:secretsmanager:eu-west-1:${ACCOUNT}:secret:lgtmoose/person/*`,
+      },
+      { Effect: "Allow", Action: get, Resource: arn("lgtmoose/ver/*") },
+      { Effect: "Allow", Action: get, Resource: { "Fn::GetAtt": ["ProviderSecret", "Arn"] } },
+      // Allowed on everything but every verify secret: none of them.
+      {
+        Effect: "Allow",
+        Action: get,
+        NotResource: "arn:*:secretsmanager:*:*:secret:lgtmoose/verify/*",
       },
     ] satisfies Statement[]) {
       expect(reads(statement)).toEqual([]);

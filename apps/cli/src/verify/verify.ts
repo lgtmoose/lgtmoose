@@ -342,6 +342,14 @@ async function envRemove(
   const config = await loadConfig(deps);
   const store = storeFor(config, flags, deps);
   const where = store.where(repo, environment);
+  const alreadyScheduled =
+    `${where} was already scheduled for deletion by an earlier remove; that schedule still ` +
+    `applies (Secrets Manager deletes it ${VERIFY_RECOVERY_DAYS} to 30 days after). ` +
+    "Setting it again before then restores it with the new values.\n";
+  // Asked only about what's there: nothing to confirm for a name that isn't stored.
+  const state = await store.state(repo, environment);
+  if (state === "missing") throw new VerifyError(`${where} doesn't exist.`);
+  if (state === "scheduled") return alreadyScheduled;
   if (!flags.yes) {
     const go = await deps.prompter.confirm({ message: `Delete ${where}?`, default: false });
     if (!go) throw new VerifyError("Nothing removed.");
@@ -353,15 +361,11 @@ async function envRemove(
     case "removed":
       return `Deleted ${where}.\n`;
     case "already-scheduled":
-      return (
-        `${where} was already scheduled for deletion by an earlier remove; that schedule still ` +
-        `applies (Secrets Manager deletes it ${VERIFY_RECOVERY_DAYS} to 30 days after). ` +
-        "Setting it again before then restores it with the new values.\n"
-      );
+      return alreadyScheduled;
     default: {
       const when =
         result.deletionDate === undefined
-          ? `within ${VERIFY_RECOVERY_DAYS} to 30 days`
+          ? `in ${VERIFY_RECOVERY_DAYS} days`
           : `on ${result.deletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
       return `Scheduled ${where} for deletion ${when}. Setting it again before then restores it with the new values.\n`;
     }

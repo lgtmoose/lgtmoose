@@ -228,7 +228,8 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     );
   }
   await request.record({
-    repo: repo.toLowerCase(),
+    // As GitHub gave it: the store lowercases it, as it does every repository it keys on.
+    repo,
     prNumber: request.prNumber,
     headSha: pull.headSha,
     baseRef,
