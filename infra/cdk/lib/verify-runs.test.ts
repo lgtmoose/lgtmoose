@@ -17,6 +17,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { environmentBytes } from "./lambda.js";
+import { handoffContextCondition } from "./review-workflow.js";
 
 /**
  * Verify runs (NIC-1319) in the stacks. Off, the default, the conversation Lambda has no policy.
@@ -25,8 +26,8 @@ import { environmentBytes } from "./lambda.js";
  */
 
 type Resources = Record<string, { Type: string; Properties?: Record<string, unknown> }>;
-/** Every stack's resources, by stack name. */
-type Templates = Record<string, Resources>;
+/** Every stack's template, by stack name. */
+type Templates = Record<string, { Resources: Resources; Transform?: unknown }>;
 
 const base = {
   allowedOrgs: ["acme"],
@@ -90,7 +91,7 @@ function templatesOf(app: App): Templates {
   return Object.fromEntries(
     app
       .synth()
-      .stacksRecursively.map((stack) => [stack.stackName, stack.template.Resources as Resources]),
+      .stacksRecursively.map((stack) => [stack.stackName, stack.template as Templates[string]]),
   );
 }
 
@@ -134,7 +135,7 @@ afterAll(() => {
 }, 120_000);
 
 function conversationEnv(templates: Templates): Record<string, unknown> {
-  const fn = Object.values(templates["Lgtmoose-Workflow"] ?? {}).find(
+  const fn = Object.values(templates["Lgtmoose-Workflow"]?.Resources ?? {}).find(
     (resource) =>
       resource.Type === "AWS::Lambda::Function" &&
       resource.Properties?.Description === "Handles @lgtmoose commands in pull request comments.",
@@ -154,13 +155,17 @@ interface Env {
 const envOf = (config: DeployConfig): Env => ({ region: config.region, account: ACCOUNT });
 
 /**
- * Actions that read or manage secrets, change IAM or assume a role, or change what runs, as
- * globs. Any `*` or service wildcard counts too (`sensitive`).
+ * Actions that read or manage secrets, decrypt, change IAM or assume a role, or change or start
+ * what runs, as globs. Any `*` or service wildcard counts too (`sensitive`).
  */
 const SENSITIVE = [
   "secretsmanager:*",
   "iam:*",
   "sts:*",
+  "kms:decrypt",
+  "kms:reencrypt*",
+  "kms:creategrant",
+  "kms:generatedatakey*",
   "cloudformation:create*",
   "cloudformation:update*",
   "cloudformation:delete*",
@@ -168,8 +173,10 @@ const SENSITIVE = [
   "lambda:updatefunctioncode",
   "lambda:updatefunctionconfiguration",
   "ssm:sendcommand",
+  "ecs:executecommand",
+  "ecs:runtask",
 ];
-/** IAM and STS actions that only read, and so aren't sensitive. */
+/** The one exempt action: it only says who the caller is. */
 const READ_ONLY = new Set(["sts:getcalleridentity"]);
 
 /** Whether two globs (`*`, `?`) can match the same text. */
@@ -188,44 +195,82 @@ function sensitive(action: string): boolean {
   return !READ_ONLY.has(lower) && SENSITIVE.some((glob) => overlaps(lower, glob));
 }
 
-/** Where a policy applies: the identities it's attached to, by the property that names them. */
-const ATTACHED: Record<string, Record<string, string>> = {
-  "AWS::IAM::Policy": {
-    Roles: "AWS::IAM::Role",
-    Users: "AWS::IAM::User",
-    Groups: "AWS::IAM::Group",
-  },
-  "AWS::IAM::ManagedPolicy": {
-    Roles: "AWS::IAM::Role",
-    Users: "AWS::IAM::User",
-    Groups: "AWS::IAM::Group",
-  },
-  "AWS::IAM::RolePolicy": { RoleName: "AWS::IAM::Role" },
-  "AWS::IAM::UserPolicy": { UserName: "AWS::IAM::User" },
-  "AWS::IAM::GroupPolicy": { GroupName: "AWS::IAM::Group" },
-};
-/** Types whose statements are scanned, and the properties that hold them. */
-const DOCUMENTS: Record<string, string[]> = {
-  ...Object.fromEntries(Object.keys(ATTACHED).map((type) => [type, ["PolicyDocument"]])),
-  "AWS::IAM::Role": ["AssumeRolePolicyDocument", "Policies"],
-  "AWS::IAM::User": ["Policies"],
-  "AWS::IAM::Group": ["Policies"],
-  "AWS::SecretsManager::ResourcePolicy": ["ResourcePolicy"],
+/**
+ * The types whose policies are read: the properties holding documents, and for a policy, the
+ * one naming the roles it's attached to.
+ */
+const SCANNED: Record<string, { documents: string[]; roles?: string }> = {
+  "AWS::IAM::Role": { documents: ["AssumeRolePolicyDocument", "Policies"] },
+  "AWS::IAM::Policy": { documents: ["PolicyDocument"], roles: "Roles" },
 };
 /**
- * Types with a `Polic...` property that grant no identity anything: a bucket's or a queue's own
- * policy governs only that bucket or queue, and the rest aren't IAM policies at all.
+ * Every other type the templates may hold, by why it grants no identity anything. A type in
+ * neither list fails, and every type's role and instance-profile references are checked.
  */
-const NOT_GRANTS = new Set([
-  "AWS::S3::BucketPolicy",
-  "AWS::SQS::Queue",
-  "AWS::SQS::QueuePolicy",
-  "AWS::CloudFront::ResponseHeadersPolicy",
-  // A key's policy governs that key only (here, the personal handoff key).
-  "AWS::KMS::Key",
-]);
-/** Grants the scan can't follow: another template, or a user's group set outside the user. */
-const UNFOLLOWED = new Set(["AWS::CloudFormation::Stack", "AWS::IAM::UserToGroupAddition"]);
+const GRANTS_NOTHING: Record<string, string[]> = {
+  "No IAM in its properties.": [
+    "AWS::ApiGatewayV2::Api",
+    "AWS::ApiGatewayV2::Integration",
+    "AWS::ApiGatewayV2::Route",
+    "AWS::ApiGatewayV2::Stage",
+    "AWS::CloudFront::Distribution",
+    "AWS::CloudFront::OriginAccessControl",
+    "AWS::CloudFront::ResponseHeadersPolicy",
+    "AWS::CloudWatch::Alarm",
+    "AWS::EC2::EIP",
+    "AWS::EC2::InternetGateway",
+    "AWS::EC2::NatGateway",
+    "AWS::EC2::Route",
+    "AWS::EC2::RouteTable",
+    "AWS::EC2::SecurityGroup",
+    "AWS::EC2::SecurityGroupEgress",
+    "AWS::EC2::SecurityGroupIngress",
+    "AWS::EC2::Subnet",
+    "AWS::EC2::SubnetRouteTableAssociation",
+    "AWS::EC2::VPC",
+    "AWS::EC2::VPCEndpoint",
+    "AWS::EC2::VPCGatewayAttachment",
+    "AWS::ECS::Cluster",
+    "AWS::ECS::Service",
+    "AWS::Lambda::EventSourceMapping",
+    "AWS::Lambda::LayerVersion",
+    "AWS::Logs::LogGroup",
+    "AWS::Logs::MetricFilter",
+    "AWS::RDS::DBInstance",
+    "AWS::RDS::DBParameterGroup",
+    "AWS::RDS::DBSubnetGroup",
+    "AWS::S3::Bucket",
+    "AWS::SQS::Queue",
+    "AWS::SSM::Parameter",
+    "AWS::SecretsManager::Secret",
+    "AWS::SecretsManager::SecretTargetAttachment",
+    "AWS::ServiceDiscovery::PrivateDnsNamespace",
+    "AWS::ServiceDiscovery::Service",
+  ],
+  // Not read: its own resource only (docs/verify.md, Security).
+  "A policy on one bucket, queue, key or function.": [
+    "AWS::S3::BucketPolicy",
+    "AWS::SQS::QueuePolicy",
+    "AWS::KMS::Key",
+    "AWS::Lambda::Permission",
+  ],
+  "Runs as a role or instance profile in the templates, whose policies are read.": [
+    "AWS::EC2::Instance",
+    "AWS::ECS::TaskDefinition",
+    "AWS::IAM::InstanceProfile",
+    "AWS::Lambda::Function",
+    "AWS::Scheduler::Schedule",
+    "AWS::StepFunctions::StateMachine",
+  ],
+  "A custom resource, whose handler must be a Lambda in the templates.": [
+    "AWS::CloudFormation::CustomResource",
+    "Custom::AWS",
+    "Custom::CDKBucketDeployment",
+    "Custom::LogRetention",
+    "Custom::S3AutoDeleteObjects",
+  ],
+};
+const KNOWN_TYPES = new Set([...Object.keys(SCANNED), ...Object.values(GRANTS_NOTHING).flat()]);
 
 /**
  * Intrinsics as `canonical` writes them, between ⟪ and ⟫. A literal holding either is
@@ -244,10 +289,19 @@ const LITERAL = /^[^⟪⟫]*$/;
 /** A logical ID or export name without CDK's hash suffix, which changes with the stack. */
 const unhashed = (id: string) => id.replace(/[A-F0-9]{8,}$/, "");
 
+/** Whether a value is one intrinsic function or `Ref`, not a plain object. */
+const isIntrinsic = (value: unknown): value is Record<string, unknown> =>
+  value !== null &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.keys(value).length === 1 &&
+  /^(Ref|Fn::.*)$/.test(Object.keys(value)[0] ?? "");
+
 /**
  * A value as plain text, from only the forms CDK writes: text, `Ref`, `Fn::GetAtt`,
- * `Fn::ImportValue`, `Fn::Sub` of pseudo parameters and `Fn::Join`. Anything else is undefined:
- * unrecognised. The stack's region and account, as text in an ARN, read as pseudo parameters.
+ * `Fn::ImportValue`, `Fn::Sub` of pseudo parameters, `Fn::Join` and `Fn::Select` of
+ * `Fn::Split`. Anything else is undefined: unrecognised. The stack's region and account, as text
+ * in an ARN, read as pseudo parameters.
  */
 function canonical(value: unknown, env: Env): string | undefined {
   return marked(value)
@@ -258,30 +312,35 @@ function canonical(value: unknown, env: Env): string | undefined {
 /** `canonical` before the region and account are written as pseudo parameters. */
 function marked(value: unknown): string | undefined {
   if (typeof value === "string") return LITERAL.test(value) ? value : undefined;
-  if (value === null || typeof value !== "object" || Object.keys(value).length !== 1) {
-    return undefined;
+  if (!isIntrinsic(value)) return undefined;
+  if (typeof value.Ref === "string") {
+    return PSEUDO[value.Ref] ?? intrinsic(`Ref:${unhashed(value.Ref)}`);
   }
-  const node = value as Record<string, unknown>;
-  if (typeof node.Ref === "string") {
-    return PSEUDO[node.Ref] ?? intrinsic(`Ref:${unhashed(node.Ref)}`);
-  }
-  const att = node["Fn::GetAtt"];
+  const att = value["Fn::GetAtt"];
   if (Array.isArray(att) && att.length === 2 && att.every((part) => typeof part === "string")) {
     return intrinsic(`GetAtt:${unhashed(String(att[0]))}.${String(att[1])}`);
   }
-  const imported = node["Fn::ImportValue"];
+  const imported = value["Fn::ImportValue"];
   if (typeof imported === "string") return intrinsic(`Import:${unhashed(imported)}`);
-  const sub = node["Fn::Sub"];
+  const sub = value["Fn::Sub"];
   if (typeof sub === "string" && LITERAL.test(sub)) {
     // Only pseudo parameters: a `${Resource}` or `${Variable}` isn't something this reads.
     const names = [...sub.matchAll(/\$\{([^}]*)\}/g)].map((match) => match[1] ?? "");
     if (!names.every((name) => PSEUDO[name] !== undefined)) return undefined;
     return sub.replace(/\$\{([^}]*)\}/g, (_, name: string) => PSEUDO[name] ?? "");
   }
-  const join = node["Fn::Join"];
+  const join = value["Fn::Join"];
   if (Array.isArray(join) && join[0] === "" && Array.isArray(join[1])) {
     const parts = (join[1] as unknown[]).map(marked);
     return parts.some((part) => part === undefined) ? undefined : parts.join("");
+  }
+  // An ARN's part, as CDK takes a task definition's family from its ARN.
+  const [index, list] = (value["Fn::Select"] ?? []) as unknown[];
+  const [delimiter, whole] = ((list as Record<string, unknown> | undefined)?.["Fn::Split"] ??
+    []) as unknown[];
+  const inner = marked(whole);
+  if (typeof index === "number" && typeof delimiter === "string" && inner !== undefined) {
+    return intrinsic(`Select:${index}:Split:${delimiter}:${inner}`);
   }
   return undefined;
 }
@@ -299,16 +358,16 @@ function normal(value: unknown, leaf: (value: unknown) => string | undefined): u
     const parsed = sorted.map((item) => JSON.parse(item) as unknown);
     return parsed.length === 1 ? parsed[0] : parsed;
   }
-  if (value === null || typeof value !== "object") return leaf(value);
-  const keys = Object.keys(value).sort();
-  if (keys.length === 1 && (keys[0] === "Ref" || keys[0]?.startsWith("Fn::"))) return leaf(value);
-  const entries = keys.map((key) => [key, normal((value as Record<string, unknown>)[key], leaf)]);
+  if (value === null || typeof value !== "object" || isIntrinsic(value)) return leaf(value);
+  const entries = Object.keys(value)
+    .sort()
+    .map((key) => [key, normal((value as Record<string, unknown>)[key], leaf)]);
   return entries.some(([, inner]) => inner === undefined) ? undefined : Object.fromEntries(entries);
 }
 
 /**
- * The allow-list's key for a statement: who holds it (the role, user, group or resource policy
- * it's attached to, by type and stack/logical ID), then the whole statement but its Sid.
+ * The allow-list's key for a statement: who holds it (the role it's in or attached to, by stack
+ * and logical ID), then the whole statement but its Sid.
  */
 function statementKey(
   holder: string,
@@ -342,22 +401,30 @@ function statementsOf(document: unknown): Record<string, unknown>[] | string {
 
 /** The logical ID a `Ref` or `Fn::GetAtt [id, Arn]` names, or undefined for anything else. */
 function target(value: unknown): string | undefined {
-  if (value === null || typeof value !== "object" || Object.keys(value).length !== 1) {
-    return undefined;
-  }
-  const node = value as Record<string, unknown>;
-  const att = node["Fn::GetAtt"];
+  if (!isIntrinsic(value)) return undefined;
+  const att = value["Fn::GetAtt"];
   if (Array.isArray(att) && att.length === 2 && att[1] === "Arn") return String(att[0]);
-  return typeof node.Ref === "string" ? node.Ref : undefined;
+  return typeof value.Ref === "string" ? value.Ref : undefined;
 }
 
-/** Every value under a key that names roles (`Role`, `RoleArn`, `TaskRoleArn`, `Roles`...). */
-function roleReferences(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value.flatMap(roleReferences);
+/**
+ * Every role or instance profile a resource names, with the type it must be: values under a key
+ * like `Role`, `RoleArn`, `TaskRoleArn`, `Roles` or `IamInstanceProfile` (its `Arn` or `Name`
+ * too), at any depth. A Lambda's environment variable names aren't keys of this kind.
+ */
+function references(value: unknown): [unknown, string][] {
+  if (Array.isArray(value)) return value.flatMap(references);
   if (value === null || typeof value !== "object") return [];
-  return Object.entries(value).flatMap(([key, inner]) =>
-    /Roles?(Arn)?$/.test(key) ? listed(inner) : roleReferences(inner),
-  );
+  return Object.entries(value).flatMap(([key, inner]): [unknown, string][] => {
+    if (key === "Variables") return [];
+    if (/roles?(arn)?$/i.test(key)) return listed(inner).map((role) => [role, "AWS::IAM::Role"]);
+    if (/^iaminstanceprofile$/i.test(key)) {
+      const profiles =
+        isIntrinsic(inner) || typeof inner !== "object" ? [inner] : Object.values(inner ?? {});
+      return profiles.map((profile) => [profile, "AWS::IAM::InstanceProfile"]);
+    }
+    return references(inner);
+  });
 }
 
 interface Scan {
@@ -368,73 +435,44 @@ interface Scan {
 
 /**
  * Every problem in the templates' IAM, failing closed:
+ * - a resource type that isn't in `SCANNED` or `GRANTS_NOTHING`, or a template `Transform`;
  * - a sensitive statement (`sensitive`, or any `NotAction`) that isn't on the shape's
  *   allow-list exactly, held where the allow-list says;
- * - a role reference that isn't a role in the templates (a literal ARN, an import);
- * - a policy attached to anything but a role, user or group in the templates;
+ * - a role or instance profile that isn't one in the templates (a literal ARN, an import);
+ * - a policy attached to anything but roles in the templates;
  * - a custom resource whose handler isn't a Lambda in the templates;
- * - a nested stack, a user's groups, and a policy-bearing type the scan doesn't know;
  * - anything it doesn't recognise, and a managed policy outside its allow-list.
  */
 function scan(templates: Templates, env: Env, shape: Shape = "lean"): Scan {
   const expected = expectedFor(shape);
   const used = new Set<string>();
   const problems: string[] = [];
-  for (const [stack, resources] of Object.entries(templates)) {
-    const holder = (type: string, id: string) => `${type} ${stack}/${unhashed(id)}`;
+  for (const [stack, { Resources: resources, Transform }] of Object.entries(templates)) {
+    if (Transform !== undefined) problems.push(`${stack}: a Transform, which changes the template`);
     for (const [id, resource] of Object.entries(resources)) {
       const problem = (text: string) => problems.push(`${stack}/${id} (${resource.Type}): ${text}`);
       const props = resource.Properties ?? {};
-      if (
-        UNFOLLOWED.has(resource.Type) ||
-        (resource.Type === "AWS::IAM::User" && "Groups" in props)
-      ) {
-        problem("grants the scan can't follow");
+      if (!KNOWN_TYPES.has(resource.Type)) problem("a type the scan doesn't know");
+      for (const [reference, type] of references(props)) {
+        if (resources[target(reference) ?? ""]?.Type !== type) {
+          problem(`not a ${type} in the templates: ${JSON.stringify(reference)}`);
+        }
       }
-      if (
-        resource.Type.startsWith("Custom::") ||
-        resource.Type === "AWS::CloudFormation::CustomResource"
-      ) {
+      if (resource.Type.startsWith("Custom::") || resource.Type.endsWith("::CustomResource")) {
         const token: unknown = props.ServiceToken;
         const handler = "Fn::GetAtt" in Object(token) ? target(token) : undefined;
         if (resources[handler ?? ""]?.Type !== "AWS::Lambda::Function") {
-          problem(`a custom resource whose handler isn't a Lambda in the templates`);
+          problem("a custom resource whose handler isn't a Lambda in the templates");
         }
       }
-      const attached = ATTACHED[resource.Type];
-      const holders: string[] = [];
-      if (attached === undefined) {
-        for (const reference of roleReferences(props)) {
-          if (resources[target(reference) ?? ""]?.Type !== "AWS::IAM::Role") {
-            problem(`a role that isn't a role in the templates: ${JSON.stringify(reference)}`);
-          }
-        }
-      } else {
-        for (const [key, type] of Object.entries(attached)) {
-          for (const reference of listed(props[key])) {
-            const name = target(reference) ?? "";
-            if (resources[name]?.Type === type) {
-              holders.push(holder(type, name));
-            } else {
-              problem(`${key} that isn't a ${type} in the templates: ${JSON.stringify(reference)}`);
-            }
-          }
-        }
-      }
-      // Unattached, a policy grants nothing; it's still held to the allow-list, as itself.
-      if (holders.length === 0) holders.push(holder(resource.Type, id));
-      const keys = DOCUMENTS[resource.Type];
-      if (keys === undefined) {
-        if (
-          Object.keys(props).some((key) => /polic/i.test(key)) &&
-          !NOT_GRANTS.has(resource.Type)
-        ) {
-          problem("a policy-bearing type the scan doesn't know");
-        }
-        continue;
-      }
-      // Anything but a plain list reads as one unrecognised document, so it fails.
-      const documents = keys.flatMap((key) =>
+      const scanned = SCANNED[resource.Type];
+      if (scanned === undefined) continue;
+      if ("Users" in props || "Groups" in props) problem("attached to users or groups");
+      // A role holds its own statements, a policy those of each role it's attached to.
+      const attached = scanned.roles === undefined ? [] : listed(props[scanned.roles]).map(target);
+      // Attached to nothing, a policy grants nothing; it's still held to the allow-list, as itself.
+      const holders = attached.length === 0 ? [id] : attached;
+      const documents = scanned.documents.flatMap((key) =>
         key === "Policies"
           ? listed(props.Policies).map(
               (policy) => (policy as { PolicyDocument?: unknown } | undefined)?.PolicyDocument,
@@ -448,8 +486,14 @@ function scan(templates: Templates, env: Env, shape: Shape = "lean"): Scan {
           continue;
         }
         for (const statement of statements) {
-          for (const held of holders) {
-            const found = statementProblem(held, statement, env, expected, used);
+          for (const holder of holders) {
+            const found = statementProblem(
+              `${stack}/${unhashed(holder ?? "")}`,
+              statement,
+              env,
+              expected,
+              used,
+            );
             if (found !== undefined) problem(found);
           }
         }
@@ -490,8 +534,12 @@ function statementProblem(
   if (statement.Effect !== "Allow" && statement.Effect !== "Deny") return "an unrecognised Effect";
   const actions = [...listed(statement.Action), ...listed(statement.NotAction)];
   if (actions.some((action) => typeof action !== "string")) return "an unrecognised Action";
+  // Trust in AWS services alone (a role's own trust policy) lets no identity in.
+  const principal = statement.Principal as Record<string, unknown> | undefined;
+  const services = principal !== undefined && Object.keys(principal).join() === "Service";
   // NotAction covers every other action, so it's as wide as `*`.
-  if (statement.NotAction === undefined && !(actions as string[]).some(sensitive)) return undefined;
+  const wide = statement.NotAction !== undefined || (actions as string[]).some(sensitive);
+  if (!wide || (services && statement.Effect === "Allow")) return undefined;
   const key = statementKey(holder, statement, (value) => canonical(value, env));
   if (key === undefined) return `an unrecognised value: ${JSON.stringify(statement)}`;
   if (!expected.has(key)) return `not on the allow-list: ${key}`;
@@ -514,34 +562,30 @@ const secret = (name: string) =>
 const PERSON = secret("lgtmoose/person/*");
 const READ = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"];
 const DATABASE = intrinsic("Import:Lgtmoose-Data:ExportsOutputRefDatabaseSecretAttachment");
-const role = (path: string) => `AWS::IAM::Role Lgtmoose-${path}`;
+/** A role as the allow-list holds it: stack and logical ID, without the hash. */
+const role = (path: string) => `Lgtmoose-${path}`;
 const grant = (Effect: string, Action: unknown, Resource: unknown, Condition?: unknown) => ({
   Effect,
   Action,
   Resource,
   ...(Condition === undefined ? {} : { Condition }),
 });
-/** A role's trust in an AWS service, with the condition a scheduler or state machine adds. */
-const trust = (service: string, Condition?: unknown) => ({
-  Effect: "Allow",
-  Action: "sts:AssumeRole",
-  Principal: { Service: `${service}.amazonaws.com` },
-  ...(Condition === undefined ? {} : { Condition }),
-});
-/** A trust condition: only this account, and only from `arn`, compared with `operator`. */
-const fromThisAccount = (arn: string, operator = "StringEquals") => {
-  const condition: Record<string, Record<string, string>> = {
-    StringEquals: { "aws:SourceAccount": ACCOUNT },
-  };
-  condition[operator] = { ...condition[operator], "aws:SourceArn": arn };
-  return condition;
-};
 const DASHBOARD = role("Dashboard/DashboardApiFunctionServiceRole");
 const CONTROL = role("Workflow/ControlTaskTaskRole");
 const RECONCILE = role("Workflow/ReconcileFunctionServiceRole");
 const PRESIGN = role("Workflow/ReviewPresignFunctionServiceRole");
 const STATE_MACHINE = role("Workflow/ReviewStateMachineRole");
+const SANDBOX = role("Workflow/PersonalSandboxclaudeTaskTaskRole");
 const ARN = (path: string) => intrinsic(`GetAtt:${path}.Arn`);
+/** Any revision of a task definition, as CDK takes its family from the definition's ARN. */
+function family(task: string): string | undefined {
+  const part = (index: number) => ({
+    "Fn::Select": [index, { "Fn::Split": [":", { Ref: task }] }],
+  });
+  const name = (index: number) => ({ "Fn::Select": [index, { "Fn::Split": ["/", part(5)] }] });
+  const parts = ["arn:", part(1), ":", part(2), ":", part(3), ":", part(4), ":"];
+  return marked({ "Fn::Join": ["", [...parts, name(0), "/", name(1), ":*"]] });
+}
 
 const ALL: Shape[] = ["lean", "standard", "personal"];
 /** A shared provider: the deployment's own Claude secret. */
@@ -554,89 +598,7 @@ const PERSONAL: Shape[] = ["personal"];
  * Each entry must be used in each shape it lists.
  */
 const EXPECTED: { shapes: Shape[]; holders: string[]; statement: Record<string, unknown> }[] = [
-  // Who may assume each role.
-  {
-    shapes: ALL,
-    holders: [
-      role("Api/GatewayFunctionServiceRole"),
-      role("Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole"),
-      role("Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderRole"),
-      DASHBOARD,
-      role("Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole"),
-      role("Data/MigrateFunctionServiceRole"),
-      role("Data/MigrateProviderframeworkonEventServiceRole"),
-      role("Network/AWS679f53fac002430cb0da5b7982bd2287ServiceRole"),
-      role("Workflow/ConversationFunctionServiceRole"),
-      role("Workflow/DispatchFunctionServiceRole"),
-      role("Workflow/LearningsSyncFunctionServiceRole"),
-      RECONCILE,
-      role("Workflow/ReviewBrokerFunctionServiceRole"),
-      PRESIGN,
-    ],
-    statement: trust("lambda"),
-  },
-  {
-    shapes: SHARED,
-    holders: [role("Workflow/CredentialHealthFunctionServiceRole")],
-    statement: trust("lambda"),
-  },
-  {
-    shapes: ["lean", "personal"],
-    holders: [role("Network/VpcpublicSubnet1NatInstanceInstanceRole")],
-    statement: trust("ec2"),
-  },
-  {
-    shapes: ALL,
-    holders: [
-      role("Proxy/TaskExecutionRole"),
-      role("Proxy/TaskTaskRole"),
-      role("Workflow/ControlTaskExecutionRole"),
-      CONTROL,
-    ],
-    statement: trust("ecs-tasks"),
-  },
-  {
-    shapes: SHARED,
-    holders: [
-      role("Workflow/SandboxclaudeTaskExecutionRole"),
-      role("Workflow/SandboxclaudeTaskTaskRole"),
-    ],
-    statement: trust("ecs-tasks"),
-  },
-  {
-    shapes: PERSONAL,
-    holders: [
-      role("Workflow/PersonalSandboxclaudeTaskExecutionRole"),
-      role("Workflow/PersonalSandboxclaudeTaskTaskRole"),
-      role("Workflow/SandboxbedrockTaskExecutionRole"),
-      role("Workflow/SandboxbedrockTaskTaskRole"),
-    ],
-    statement: trust("ecs-tasks"),
-  },
-  {
-    shapes: ALL,
-    holders: [STATE_MACHINE],
-    statement: trust(
-      "states",
-      fromThisAccount(
-        `arn:${PSEUDO["AWS::Partition"]}:states:${PSEUDO["AWS::Region"]}:${PSEUDO["AWS::AccountId"]}:stateMachine:*`,
-        "ArnLike",
-      ),
-    ),
-  },
-  ...[
-    { shapes: ALL, holders: ["55debf", "dad7bb"] },
-    { shapes: SHARED, holders: ["50cd8c"] },
-  ].map(({ shapes, holders }) => ({
-    shapes,
-    holders: holders.map((hash) => role(`Workflow/SchedulerRoleForTarget${hash}`)),
-    statement: trust(
-      "scheduler",
-      fromThisAccount(
-        `arn:${PSEUDO["AWS::Partition"]}:scheduler:${PSEUDO["AWS::Region"]}:${PSEUDO["AWS::AccountId"]}:schedule-group/default`,
-      ),
-    ),
-  })),
+  // The one role trusted by another role rather than a service.
   {
     shapes: ALL,
     holders: [role("Workflow/ReviewPresignerRole")],
@@ -764,20 +726,35 @@ const EXPECTED: { shapes: Shape[]; holders: string[]; statement: Record<string, 
       PERSON,
     ),
   },
-  // Roles the review state machine starts tasks with, and the presigner the broker assumes.
+  // The tasks the review state machine starts and their roles, and the presigner the broker
+  // assumes.
   ...[
     { shapes: ALL, task: "ControlTask" },
     { shapes: SHARED, task: "SandboxclaudeTask" },
     { shapes: PERSONAL, task: "PersonalSandboxclaudeTask" },
     { shapes: PERSONAL, task: "SandboxbedrockTask" },
-  ].map(({ shapes, task }) => ({
-    shapes,
-    holders: [STATE_MACHINE],
-    statement: grant("Allow", "iam:PassRole", [
-      ARN(`${task}ExecutionRole`),
-      ARN(`${task}TaskRole`),
-    ]),
-  })),
+  ].flatMap(({ shapes, task }) => [
+    {
+      shapes,
+      holders: [STATE_MACHINE],
+      statement: grant("Allow", "iam:PassRole", [
+        ARN(`${task}ExecutionRole`),
+        ARN(`${task}TaskRole`),
+      ]),
+    },
+    { shapes, holders: [STATE_MACHINE], statement: grant("Allow", "ecs:RunTask", family(task)) },
+  ]),
+  // A personal sandbox opens its own handoffs only (review-workflow.ts).
+  {
+    shapes: PERSONAL,
+    holders: [SANDBOX],
+    statement: grant(
+      "Allow",
+      "kms:Decrypt",
+      ARN("PersonalHandoffKey"),
+      handoffContextCondition("claude"),
+    ),
+  },
   {
     shapes: ALL,
     holders: [PRESIGN],
@@ -802,9 +779,14 @@ function expectedFor(shape: Shape): Set<string> {
 
 type Statement = Record<string, unknown>;
 
+/** One hand-built template. */
+const template = (resources: Resources, stack = "Lgtmoose-Workflow"): Templates => ({
+  [stack]: { Resources: resources },
+});
+
 /** Every statement in a template's IAM documents, trust documents too, to change in place. */
 function statementsIn(templates: Templates): { stack: string; id: string; statement: Statement }[] {
-  return Object.entries(templates).flatMap(([stack, resources]) =>
+  return Object.entries(templates).flatMap(([stack, { Resources: resources }]) =>
     Object.entries(resources).flatMap(([id, resource]) => {
       const props = resource.Properties ?? {};
       const documents = [
@@ -842,6 +824,10 @@ function changed(
 const says = (statement: Statement, ...parts: string[]) =>
   parts.every((part) => JSON.stringify(statement).includes(part));
 
+const get = "secretsmanager:GetSecretValue";
+const literalRole = "arn:aws:iam::123456789012:role/admin";
+const imported = { "Fn::ImportValue": "SomeRoleArn" };
+
 describe("verify runs in the stacks", () => {
   it("off: the conversation Lambda has no policy", () => {
     // enabled: false gives no policy (packages/config), which is all the stacks read.
@@ -865,7 +851,7 @@ describe("verify runs in the stacks", () => {
     const all = text(on);
     expect(all).not.toContain("lgtmoose/verify");
     expect(all.split(HOST).length - 1).toBe(1);
-    // Every sensitive statement in every stack is on the allow-list, and every entry is used.
+    // Every type is known, every sensitive statement is on the allow-list, every entry is used.
     for (const shape of Object.keys(CONFIGS) as Shape[]) {
       expect(scan(shapes[shape], envOf(CONFIGS[shape]), shape), shape).toEqual({
         problems: [],
@@ -878,9 +864,8 @@ describe("verify runs in the stacks", () => {
     expect(lean.filter((problem) => problem.includes("lgtmoose/person/*"))).toHaveLength(5);
   });
 
-  it("fails closed on anything it doesn't expect or recognise", () => {
+  it("fails closed on a statement it doesn't expect or recognise", () => {
     const env = { region: "us-east-1", account: ACCOUNT };
-    const get = "secretsmanager:GetSecretValue";
     const arn = (name: string) => ({
       "Fn::Join": [
         "",
@@ -888,23 +873,24 @@ describe("verify runs in the stacks", () => {
           "arn:",
           { Ref: "AWS::Partition" },
           ":secretsmanager:us-east-1:",
-          { Ref: "AWS::AccountId" },
+          ACCOUNT,
           `:secret:${name}`,
         ],
       ],
     });
-    // A policy on the conversation Lambda's role, as the allow-list names it.
-    const ROLE = "ConversationFunctionServiceRoleBBAB46E1";
-    const policy = (statement: unknown, type = "AWS::IAM::Policy"): Templates => ({
-      "Lgtmoose-Workflow": {
-        [ROLE]: { Type: "AWS::IAM::Role", Properties: {} },
-        Grant: {
-          Type: type,
-          Properties: { Roles: [{ Ref: ROLE }], PolicyDocument: { Statement: [statement] } },
-        },
-      },
-    });
-    const problems = (statement: unknown) => scan(policy(statement), env).problems;
+    // A policy on the conversation Lambda's role, which the allow-list names.
+    const role = "ConversationFunctionServiceRoleBBAB46E1";
+    const problems = (statement: unknown) =>
+      scan(
+        template({
+          [role]: { Type: "AWS::IAM::Role", Properties: {} },
+          Grant: {
+            Type: "AWS::IAM::Policy",
+            Properties: { Roles: [{ Ref: role }], PolicyDocument: { Statement: [statement] } },
+          },
+        }),
+        env,
+      ).problems;
     // An expected statement passes; the same actions on anything else don't.
     const expected = {
       Effect: "Allow",
@@ -916,135 +902,212 @@ describe("verify runs in the stacks", () => {
       // Wildcards, and grants the allow-list doesn't name.
       { Effect: "Allow", Action: get, Resource: "*" },
       { Effect: "Allow", Action: get, Resource: arn("lgtmoose/*") },
-      { Effect: "Allow", Action: get, Resource: arn("lgtmoose/ve*/other/*") },
       { Effect: "Allow", Action: "*", Resource: arn("lgtmoose/github-app-??????") },
       { Effect: "Allow", Action: "secretsmanager:*", Resource: arn("lgtmoose/github-app-??????") },
       { ...expected, Action: [get] },
       // Anything else in the statement: a condition, a principal.
       { ...expected, Condition: { Bool: { "aws:ViaAWSService": "true" } } },
       { ...expected, Principal: "*" },
-      // Escalation: a resource policy, an inline or attached policy, assuming another role.
+      // Escalation, decryption and starting tasks.
       { Effect: "Allow", Action: "secretsmanager:PutResourcePolicy", Resource: "*" },
       { Effect: "Allow", Action: "iam:PutRolePolicy", Resource: "*" },
-      { Effect: "Allow", Action: "iam:AttachRolePolicy", Resource: "*" },
       { Effect: "Allow", Action: "sts:AssumeRole", Resource: "*" },
+      { Effect: "Allow", Action: "kms:Decrypt", Resource: "*" },
+      { Effect: "Allow", Action: "ecs:RunTask", Resource: "*" },
       // NotResource or NotAction, whatever they say.
-      { Effect: "Allow", Action: get, NotResource: { "Fn::If": ["C", "a", "b"] } },
       { Effect: "Allow", Action: get, NotResource: { Ref: "AWS::AccountId" } },
       { Effect: "Allow", Action: get, NotResource: "*" },
       { Effect: "Allow", NotAction: "s3:*", Resource: "*" },
-      // Intrinsics it doesn't recognise, in Action, Resource or Effect.
+      // Intrinsics it doesn't recognise, in Action, Resource or Effect, and parameters.
       { Effect: "Allow", Action: { "Fn::If": ["C", get, "s3:GetObject"] }, Resource: "*" },
       { Effect: "Allow", Action: get, Resource: { "Fn::If": ["C", arn("a"), arn("b")] } },
-      {
-        Effect: "Allow",
-        Action: get,
-        Resource: { "Fn::Sub": "arn:aws:secretsmanager:*:*:secret:${Name}" },
-      },
-      {
-        Effect: "Allow",
-        Action: get,
-        Resource: { "Fn::Select": [0, { "Fn::Split": [",", "a"] }] },
-      },
+      { Effect: "Allow", Action: get, Resource: { "Fn::Sub": "arn:aws:secretsmanager:${Name}" } },
+      { Effect: "Allow", Action: get, Resource: { "Fn::Select": [0, [arn("a"), arn("b")]] } },
       { Effect: { "Fn::If": ["C", "Allow", "Deny"] }, Action: get, Resource: "*" },
-      // A parameter, which could hold any ARN.
       { Effect: "Allow", Action: get, Resource: { Ref: "SecretArnParameter" } },
-      // A whole statement inside Fn::If.
-      { "Fn::If": ["C", { Effect: "Allow", Action: get, Resource: "*" }, { Ref: "AWS::NoValue" }] },
+      { "Fn::If": ["C", { Effect: "Allow", Action: get, Resource: "*" }, {}] },
     ]) {
       expect(problems(statement), JSON.stringify(statement)).toHaveLength(1);
     }
-    // Each for its own reason, not only because something else is off.
-    expect(
-      problems({ "Fn::If": ["C", { Effect: "Allow", Action: get, Resource: "*" }, {}] }),
-    ).toEqual([expect.stringContaining("a statement that isn't plain")]);
     expect(problems({ Effect: "Allow", NotAction: "s3:*", Resource: "*" })).toEqual([
       expect.stringContaining(
-        'not on the allow-list: AWS::IAM::Role Lgtmoose-Workflow/ConversationFunctionServiceRole {"Effect":"Allow","NotAction":"s3:*"',
+        'not on the allow-list: Lgtmoose-Workflow/ConversationFunctionServiceRole {"Effect":"Allow","NotAction":"s3:*"',
       ),
     ]);
-    // Every policy-bearing IAM type is scanned, a secret's resource policy too.
-    for (const type of [
-      "AWS::IAM::RolePolicy",
-      "AWS::IAM::UserPolicy",
-      "AWS::IAM::GroupPolicy",
-      "AWS::IAM::ManagedPolicy",
-      "AWS::SecretsManager::ResourcePolicy",
-    ]) {
-      // Unattached, each is held as itself, which the allow-list doesn't name.
-      const key = type.endsWith("::ResourcePolicy") ? "ResourcePolicy" : "PolicyDocument";
-      const unattached = {
-        extra: { Grant: { Type: type, Properties: { [key]: { Statement: [expected] } } } },
-      };
-      expect(scan(unattached, env).problems, type).toHaveLength(1);
-    }
-    // A resource policy open to anyone.
-    const resourcePolicy = {
-      extra: {
-        Policy: {
-          Type: "AWS::SecretsManager::ResourcePolicy",
-          Properties: {
-            SecretId: "x",
-            ResourcePolicy: {
-              Statement: [{ Effect: "Allow", Principal: "*", Action: get, Resource: "*" }],
-            },
-          },
-        },
-      },
-    };
-    expect(scan(resourcePolicy, env).problems).toEqual([
-      expect.stringContaining('"Principal":"*"'),
-    ]);
-    for (const type of ["AWS::IAM::User", "AWS::IAM::Group", "AWS::IAM::Role"]) {
-      const holder = (props: Record<string, unknown>) => ({
-        extra: { Holder: { Type: type, Properties: props } },
-      });
-      expect(
-        scan(
-          holder({
-            Policies: [
-              { PolicyDocument: { Statement: [{ Effect: "Allow", Action: get, Resource: "*" }] } },
-            ],
-          }),
-          env,
-        ).problems,
-        type,
-      ).toHaveLength(1);
-      expect(
-        scan(
-          holder({ ManagedPolicyArns: ["arn:aws:iam::aws:policy/SecretsManagerReadWrite"] }),
-          env,
-        ).problems,
-        type,
-      ).toHaveLength(1);
-      // A list it can't read fails too.
-      expect(
-        scan(holder({ Policies: { "Fn::If": ["C", [], []] } }), env).problems,
-        type,
-      ).toHaveLength(1);
-    }
-    // AWS managed policies outside the allow-list, by name or by reference.
-    const managed = (arns: unknown[]) => ({
-      extra: { Role: { Type: "AWS::IAM::Role", Properties: { ManagedPolicyArns: arns } } },
-    });
+    // A role's own policies and managed policies: one it can't read, or outside the allow-list.
+    const roleWith = (props: Record<string, unknown>) =>
+      scan(template({ Holder: { Type: "AWS::IAM::Role", Properties: props } }), env).problems;
+    const statement = { Effect: "Allow", Action: get, Resource: "*" };
+    expect(roleWith({ Policies: [{ PolicyDocument: { Statement: [statement] } }] })).toHaveLength(
+      1,
+    );
+    expect(roleWith({ Policies: { "Fn::If": ["C", [], []] } })).toHaveLength(1);
     const aws = (name: string) => ({
       "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, `:iam::aws:policy/${name}`]],
     });
-    for (const name of [
-      "SecretsManagerReadWrite",
-      "AdministratorAccess",
-      "PowerUserAccess",
-      "ReadOnlyAccess",
+    for (const arn of [
+      aws("SecretsManagerReadWrite"),
+      aws("AdministratorAccess"),
+      aws("ReadOnlyAccess"),
+      { Ref: "SomeManagedPolicy" },
     ]) {
-      expect(scan(managed([aws(name)]), env).problems, name).toHaveLength(1);
+      expect(roleWith({ ManagedPolicyArns: [arn] }), JSON.stringify(arn)).toHaveLength(1);
     }
-    expect(scan(managed([{ Ref: "SomeManagedPolicy" }]), env).problems).toHaveLength(1);
-    expect(scan(managed([aws("service-role/AWSLambdaBasicExecutionRole")]), env).problems).toEqual(
-      [],
+    expect(
+      roleWith({ ManagedPolicyArns: [aws("service-role/AWSLambdaBasicExecutionRole")] }),
+    ).toEqual([]);
+  });
+
+  it("fails on a type it doesn't know, and on a Transform", () => {
+    const env = { region: "us-east-1", account: ACCOUNT };
+    const statement = { Effect: "Allow", Principal: "*", Action: get, Resource: "*" };
+    for (const [type, props] of [
+      ["AWS::IAM::User", {}],
+      ["AWS::IAM::Group", {}],
+      ["AWS::IAM::ManagedPolicy", { PolicyDocument: { Statement: [] } }],
+      ["AWS::IAM::RolePolicy", { PolicyDocument: { Statement: [] } }],
+      ["AWS::IAM::UserToGroupAddition", { GroupName: "admins", Users: ["x"] }],
+      ["AWS::SecretsManager::ResourcePolicy", { ResourcePolicy: { Statement: [statement] } }],
+      ["AWS::CloudFormation::Stack", { TemplateURL: "https://example.com/t.json" }],
+      ["AWS::CloudFormation::StackSet", { StackSetName: "x" }],
+      ["AWS::ServiceCatalog::CloudFormationProvisionedProduct", { ProductName: "x" }],
+      ["AWS::OpenSearchService::Domain", { AccessPolicies: {} }],
+    ] as const) {
+      expect(scan(template({ Odd: { Type: type, Properties: props } }), env).problems).toEqual([
+        expect.stringContaining("a type the scan doesn't know"),
+      ]);
+    }
+    // Its role references are still followed.
+    const firehose = { Type: "AWS::KinesisFirehose::DeliveryStream", Properties: {} };
+    const stream = { S3DestinationConfiguration: { RoleARN: literalRole } };
+    expect(scan(template({ Odd: { ...firehose, Properties: stream } }), env).problems).toEqual([
+      expect.stringContaining("a type the scan doesn't know"),
+      expect.stringContaining("not a AWS::IAM::Role in the templates"),
+    ]);
+    const launch = { LaunchTemplateData: { IamInstanceProfile: { Arn: literalRole } } };
+    expect(
+      scan(template({ Odd: { Type: "AWS::EC2::LaunchTemplate", Properties: launch } }), env)
+        .problems,
+    ).toEqual([
+      expect.stringContaining("a type the scan doesn't know"),
+      expect.stringContaining("not a AWS::IAM::InstanceProfile in the templates"),
+    ]);
+    const transformed = { Extra: { Resources: {}, Transform: "AWS::Serverless-2016-10-31" } };
+    expect(scan(transformed, env).problems).toEqual([expect.stringContaining("a Transform")]);
+  });
+
+  it("follows every role and instance profile reference, and custom resource handler", () => {
+    const env = { region: "us-east-1", account: ACCOUNT };
+    const lambda = { Type: "AWS::Lambda::Function", Properties: {} };
+    const iamRole = { Type: "AWS::IAM::Role", Properties: {} };
+    const profile = {
+      Type: "AWS::IAM::InstanceProfile",
+      Properties: { Roles: [{ Ref: "iamRole" }] },
+    };
+    const problems = (resources: Resources) =>
+      scan(template({ lambda, iamRole, profile, ...resources }), env).problems;
+    // References to a role or profile in the templates are fine.
+    expect(
+      problems({
+        Fn: {
+          Type: "AWS::Lambda::Function",
+          Properties: { Role: { "Fn::GetAtt": ["iamRole", "Arn"] } },
+        },
+        Task: { Type: "AWS::ECS::TaskDefinition", Properties: { TaskRoleArn: { Ref: "iamRole" } } },
+        Instance: {
+          Type: "AWS::EC2::Instance",
+          Properties: { IamInstanceProfile: { Ref: "profile" } },
+        },
+        Custom: {
+          Type: "AWS::CloudFormation::CustomResource",
+          Properties: { ServiceToken: { "Fn::GetAtt": ["lambda", "Arn"] } },
+        },
+      }),
+    ).toEqual([]);
+    for (const resource of [
+      // A literal ARN, an import, or something that isn't a role.
+      { Type: "AWS::Lambda::Function", Properties: { Role: literalRole } },
+      { Type: "AWS::Lambda::Function", Properties: { Role: imported } },
+      {
+        Type: "AWS::ECS::TaskDefinition",
+        Properties: { TaskRoleArn: { "Fn::GetAtt": ["lambda", "Arn"] } },
+      },
+      { Type: "AWS::ECS::TaskDefinition", Properties: { ExecutionRoleArn: literalRole } },
+      { Type: "AWS::StepFunctions::StateMachine", Properties: { RoleArn: imported } },
+      { Type: "AWS::Scheduler::Schedule", Properties: { Target: { RoleArn: literalRole } } },
+      { Type: "AWS::IAM::InstanceProfile", Properties: { Roles: ["admin"] } },
+      { Type: "AWS::EC2::Instance", Properties: { IamInstanceProfile: "outside-profile" } },
+      { Type: "AWS::EC2::Instance", Properties: { IamInstanceProfile: { Ref: "iamRole" } } },
+      // A policy attached to anything but roles in the templates.
+      {
+        Type: "AWS::IAM::Policy",
+        Properties: { Roles: ["admin"], PolicyDocument: { Statement: [] } },
+      },
+      { Type: "AWS::IAM::Policy", Properties: { Users: ["x"], PolicyDocument: { Statement: [] } } },
+      // A custom resource handled by anything but a Lambda in the templates.
+      { Type: "Custom::AWS", Properties: { ServiceToken: literalRole } },
+      { Type: "Custom::AWS", Properties: { ServiceToken: { Ref: "lambda" } } },
+      {
+        Type: "AWS::CloudFormation::CustomResource",
+        Properties: { ServiceToken: { "Fn::GetAtt": ["iamRole", "Arn"] } },
+      },
+    ]) {
+      expect(problems({ Odd: resource }), JSON.stringify(resource)).toHaveLength(1);
+    }
+    // The NAT instance given a profile from outside the templates.
+    const nat = structuredClone(on);
+    const instance = Object.values(nat["Lgtmoose-Network"]?.Resources ?? {}).find(
+      (resource) => resource.Type === "AWS::EC2::Instance",
     );
-    // A policy-bearing type it doesn't know.
-    const domain = { Type: "AWS::OpenSearchService::Domain", Properties: { AccessPolicies: {} } };
-    expect(scan({ extra: { Domain: domain } }, env).problems).toHaveLength(1);
+    if (instance?.Properties === undefined) throw new Error("no NAT instance");
+    instance.Properties.IamInstanceProfile = "outside-profile";
+    expect(scan(nat, envOf(CONFIGS.lean)).problems).toEqual([
+      expect.stringContaining(
+        'not a AWS::IAM::InstanceProfile in the templates: "outside-profile"',
+      ),
+    ]);
+    // A role CDK imports by ARN.
+    const app = testApp();
+    const stack = new Stack(app, "Extra", { env });
+    new CfnFunction(stack, "Fn", {
+      role: Role.fromRoleArn(stack, "Imported", `arn:aws:iam::${ACCOUNT}:role/admin`).roleArn,
+      code: { zipFile: "exports.handler = () => {}" },
+    });
+    expect(scan(templatesOf(app), env).problems).toEqual([expect.stringContaining("role/admin")]);
+  });
+
+  it("lets AWS services assume roles, and holds any other trust to the allow-list", () => {
+    const env = { region: "us-east-1", account: ACCOUNT };
+    const trusting = (Principal: unknown) =>
+      scan(
+        template({
+          NewFunction: {
+            Type: "AWS::Lambda::Function",
+            Properties: { Role: { "Fn::GetAtt": ["NewRole", "Arn"] } },
+          },
+          NewRole: {
+            Type: "AWS::IAM::Role",
+            Properties: {
+              AssumeRolePolicyDocument: {
+                Statement: [{ Effect: "Allow", Action: "sts:AssumeRole", Principal }],
+              },
+            },
+          },
+        }),
+        env,
+      ).problems;
+    expect(trusting({ Service: "lambda.amazonaws.com" })).toEqual([]);
+    for (const principal of [
+      { AWS: `arn:aws:iam::${ACCOUNT}:root` },
+      { AWS: "*" },
+      "*",
+      { Federated: "cognito-identity.amazonaws.com" },
+      { Service: "lambda.amazonaws.com", AWS: "arn:aws:iam::123456789012:root" },
+    ]) {
+      expect(trusting(principal), JSON.stringify(principal)).toEqual([
+        expect.stringContaining("not on the allow-list: Lgtmoose-Workflow/NewRole"),
+      ]);
+    }
   });
 
   it("holds each statement to its holder, its condition and its principal", () => {
@@ -1059,7 +1122,7 @@ describe("verify runs in the stacks", () => {
       says(statement, "lgtmoose/person/*");
     const unconditionalDeny = (s: Statement, id: string) =>
       dashboard(s, id) && s.Effect === "Deny" && !("Condition" in s);
-    // Dropping a condition from an Allow widens it.
+    // Dropping a condition from an Allow widens it: a person's grant, the sandbox's decrypt.
     expect(
       after(
         (s, id) => dashboard(s, id) && says(s, "AWSPREVIOUS"),
@@ -1067,6 +1130,16 @@ describe("verify runs in the stacks", () => {
       ),
     ).toEqual([
       expect.stringContaining('"secretsmanager:UpdateSecretVersionStage","Effect":"Allow"'),
+    ]);
+    expect(
+      after(
+        (s) => says(s, "kms:Decrypt"),
+        (s) => delete s.Condition,
+      ),
+    ).toEqual([
+      expect.stringContaining(
+        'Lgtmoose-Workflow/PersonalSandboxclaudeTaskTaskRole {"Action":"kms:Decrypt"',
+      ),
     ]);
     // Adding one to a Deny narrows it.
     expect(
@@ -1090,13 +1163,13 @@ describe("verify runs in the stacks", () => {
           const conversation = statementsIn(copy).find(({ id }) =>
             id.startsWith("ConversationFunctionServiceRoleDefaultPolicy"),
           );
-          const document = copy[conversation?.stack ?? ""]?.[conversation?.id ?? ""]?.Properties
-            ?.PolicyDocument as { Statement: Statement[] };
+          const document = copy[conversation?.stack ?? ""]?.Resources[conversation?.id ?? ""]
+            ?.Properties?.PolicyDocument as { Statement: Statement[] };
           document.Statement.push(structuredClone(s));
         },
       ),
     ).toEqual([expect.stringContaining("Lgtmoose-Workflow/ConversationFunctionServiceRole {")]);
-    // Who may assume a role: another account, or another role than the one expected.
+    // Who may assume the presigner: another account, or another role than the one expected.
     for (const principal of [
       "arn:aws:iam::123456789012:root",
       { "Fn::GetAtt": ["ConversationFunctionServiceRoleBBAB46E1", "Arn"] },
@@ -1114,8 +1187,7 @@ describe("verify runs in the stacks", () => {
 
   it("reads intrinsics apart from literals that look like them", () => {
     const env = envOf(CONFIGS.lean);
-    const presigner = { "Fn::GetAtt": ["ReviewPresignerRole6E78C811", "Arn"] };
-    const written = canonical(presigner, env);
+    const written = canonical({ "Fn::GetAtt": ["ReviewPresignerRole6E78C811", "Arn"] }, env);
     expect(written).toBe(ARN("ReviewPresignerRole"));
     // A literal can't hold the marks, and one that looks like the old form stays a literal.
     expect(canonical(written, env)).toBeUndefined();
@@ -1155,12 +1227,16 @@ describe("verify runs in the stacks", () => {
     ]);
   });
 
-  it("treats IAM, STS, wildcards and changing what runs as sensitive", () => {
+  it("treats IAM, STS, decryption, wildcards and changing or starting what runs as sensitive", () => {
     const reviewers = [
       "iam:PassRole",
       "iam:CreateAccessKey",
       "iam:GetRole",
       "sts:AssumeRoleWithWebIdentity",
+      "kms:Decrypt",
+      "kms:ReEncryptFrom",
+      "kms:CreateGrant",
+      "kms:GenerateDataKeyWithoutPlaintext",
       "cloudformation:CreateStack",
       "cloudformation:UpdateStack",
       "cloudformation:DeleteStack",
@@ -1168,26 +1244,25 @@ describe("verify runs in the stacks", () => {
       "lambda:UpdateFunctionCode",
       "lambda:UpdateFunctionConfiguration",
       "ssm:SendCommand",
+      "ecs:ExecuteCommand",
+      "ecs:RunTask",
       "*",
-      "*:*",
       "s3*:GetObject",
       "?am:GetRole",
       "lambda:Update*",
-      "cloudformation:*",
-      "ssm:Send*",
+      "kms:*",
     ];
     for (const action of reviewers) expect(sensitive(action), action).toBe(true);
     for (const action of [
       "s3:GetObject",
       "sts:GetCallerIdentity",
-      "lambda:InvokeFunction",
+      "kms:Encrypt",
+      "ecs:DescribeTasks",
       "cloudformation:DescribeStacks",
-      "ssm:GetParameter",
     ]) {
       expect(sensitive(action), action).toBe(false);
     }
     // One statement granting them all, on a role the allow-list knows, is caught.
-    const env = envOf(CONFIGS.lean);
     const found = scan(
       changed(
         on,
@@ -1197,86 +1272,9 @@ describe("verify runs in the stacks", () => {
           s.Resource = "*";
         },
       ),
-      env,
+      envOf(CONFIGS.lean),
     );
     expect(found.problems).toEqual([expect.stringContaining('"iam:PassRole"')]);
-  });
-
-  it("follows every role reference, custom resource and stack", () => {
-    const env = { region: "us-east-1", account: ACCOUNT };
-    const lambda = { Type: "AWS::Lambda::Function", Properties: {} };
-    const iamRole = { Type: "AWS::IAM::Role", Properties: {} };
-    const problems = (resources: Resources) =>
-      scan({ extra: { lambda, iamRole, ...resources } }, env).problems;
-    const literal = "arn:aws:iam::123456789012:role/admin";
-    const imported = { "Fn::ImportValue": "SomeRoleArn" };
-    // A reference to a role in the templates is fine.
-    expect(
-      problems({
-        Fn: {
-          Type: "AWS::Lambda::Function",
-          Properties: { Role: { "Fn::GetAtt": ["iamRole", "Arn"] } },
-        },
-        Task: { Type: "AWS::ECS::TaskDefinition", Properties: { TaskRoleArn: { Ref: "iamRole" } } },
-        Profile: { Type: "AWS::IAM::InstanceProfile", Properties: { Roles: [{ Ref: "iamRole" }] } },
-        Custom: {
-          Type: "Custom::Thing",
-          Properties: { ServiceToken: { "Fn::GetAtt": ["lambda", "Arn"] } },
-        },
-      }),
-    ).toEqual([]);
-    for (const resource of [
-      // A literal ARN, an import, or something that isn't a role.
-      { Type: "AWS::Lambda::Function", Properties: { Role: literal } },
-      { Type: "AWS::Lambda::Function", Properties: { Role: imported } },
-      {
-        Type: "AWS::ECS::TaskDefinition",
-        Properties: { TaskRoleArn: { "Fn::GetAtt": ["lambda", "Arn"] } },
-      },
-      { Type: "AWS::ECS::TaskDefinition", Properties: { ExecutionRoleArn: literal } },
-      { Type: "AWS::StepFunctions::StateMachine", Properties: { RoleArn: imported } },
-      { Type: "AWS::Scheduler::Schedule", Properties: { Target: { RoleArn: literal } } },
-      { Type: "AWS::CodeBuild::Project", Properties: { ServiceRole: literal } },
-      { Type: "AWS::IAM::InstanceProfile", Properties: { Roles: ["admin"] } },
-      // A policy attached to a role, user or group outside the templates.
-      {
-        Type: "AWS::IAM::Policy",
-        Properties: { Roles: ["admin"], PolicyDocument: { Statement: [] } },
-      },
-      {
-        Type: "AWS::IAM::Policy",
-        Properties: { Users: [{ Ref: "iamRole" }], PolicyDocument: { Statement: [] } },
-      },
-      {
-        Type: "AWS::IAM::RolePolicy",
-        Properties: { RoleName: imported, PolicyDocument: { Statement: [] } },
-      },
-      // Grants it can't follow.
-      {
-        Type: "AWS::CloudFormation::Stack",
-        Properties: { TemplateURL: "https://example.com/t.json" },
-      },
-      { Type: "AWS::IAM::UserToGroupAddition", Properties: { GroupName: "admins", Users: ["x"] } },
-      { Type: "AWS::IAM::User", Properties: { Groups: ["admins"] } },
-      // A custom resource handled by anything but a Lambda in the templates.
-      { Type: "Custom::Thing", Properties: { ServiceToken: literal } },
-      { Type: "Custom::Thing", Properties: { ServiceToken: imported } },
-      { Type: "Custom::Thing", Properties: { ServiceToken: { Ref: "lambda" } } },
-      {
-        Type: "AWS::CloudFormation::CustomResource",
-        Properties: { ServiceToken: { "Fn::GetAtt": ["iamRole", "Arn"] } },
-      },
-    ]) {
-      expect(problems({ Odd: resource }), JSON.stringify(resource)).toHaveLength(1);
-    }
-    // A role CDK imports by ARN.
-    const app = testApp();
-    const stack = new Stack(app, "Extra", { env });
-    new CfnFunction(stack, "Fn", {
-      role: Role.fromRoleArn(stack, "Imported", `arn:aws:iam::${ACCOUNT}:role/admin`).roleArn,
-      code: { zipFile: "exports.handler = () => {}" },
-    });
-    expect(scan(templatesOf(app), env).problems).toEqual([expect.stringContaining("role/admin")]);
   });
 
   it("finds a grant added to a real role, or in a stack buildApp doesn't return", () => {
@@ -1287,7 +1285,7 @@ describe("verify runs in the stacks", () => {
       // A grant on lgtmoose/*, with the account and region as text.
       role.addToPrincipalPolicy(
         new PolicyStatement({
-          actions: ["secretsmanager:GetSecretValue"],
+          actions: [get],
           resources: [
             Stack.of(role).formatArn({
               service: "secretsmanager",

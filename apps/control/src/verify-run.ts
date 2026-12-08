@@ -130,8 +130,6 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   // Each way a request can't be decided says which part was missing, in the reply and the log.
   const unavailable = (log: string, reply: string, error?: unknown): VerifyRunOutcome => {
     const fields: Record<string, unknown> = { repo, prNumber: request.prNumber };
-    // An Error's message, or String() of anything else: never JSON, which throws on a circular
-    // or BigInt value.
     if (error !== undefined) fields.error = errorText(error);
     request.log(`verify: ${log}`, fields);
     return refuse(reply);

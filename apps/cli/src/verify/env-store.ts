@@ -188,6 +188,9 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
       const tags = verifyEnvironmentTags(repo, environment, Object.keys(variables));
       try {
         await client.send(
+          // No KmsKeyId: the AWS managed aws/secretsmanager key, used only through Secrets
+          // Manager. A key of our own would need the CDK IAM scan (verify-runs.test.ts) to read
+          // its key policy, which it doesn't (docs/verify.md, Security).
           new CreateSecretCommand({
             Name: name,
             SecretString: value,
