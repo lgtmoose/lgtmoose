@@ -1,5 +1,5 @@
-import { stat } from "node:fs/promises";
-import { resolve, sep } from "node:path";
+import { rm, stat } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
 import type { Browser } from "playwright";
 import {
   parseScenario,
@@ -75,6 +75,14 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
   const redactor = createRedactor(envValuesOf(rawInput));
   const r = redactor.tag;
   const log = (line: string) => options.log?.(line);
+  const stopped = "The run was stopped.";
+  // A signal before anything ran (while the input was read or checked) stops the run too.
+  if (options.signal?.aborted) {
+    return finish(redactor, startedAt, {
+      blocked: { reason: "aborted", message: stopped },
+      scenarios: [],
+    });
+  }
 
   const parsed = RunnerInputSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -102,7 +110,7 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
       output,
     });
   }
-  const items = parseItems(envelope.value.scenarios, input.app.baseUrl, redactor);
+  const items = parseItems(envelope.value.scenarios, input.app.baseUrl);
   const runnable = items.flatMap((item) => ("scenario" in item ? [item.scenario] : []));
 
   // Ends the run blocked. Scenarios that already ran keep their results; the rest are blocked
@@ -120,10 +128,13 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
       output,
       ...(readyMs === undefined ? {} : { readyMs }),
     });
-  const stopped = "The run was stopped.";
 
   const readyCheck = readyCheckOf(input);
-  const missing = (input.app.requiredEnv ?? []).filter((name) => !input.env[name]);
+  if (options.signal?.aborted) return blockAll("aborted", stopped);
+  // Own properties only: a name such as `constructor` isn't set by the object's prototype.
+  const missing = (input.app.requiredEnv ?? []).filter(
+    (name) => !Object.hasOwn(input.env, name) || input.env[name] === "",
+  );
   if (missing.length > 0) {
     return blockAll("env_missing", r`Missing environment variables: ${missing.join(", ")}.`);
   }
@@ -134,6 +145,9 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
   if (!(await isDirectory(cwd)) || !(cwd + sep).startsWith(resolve(input.checkoutDir) + sep)) {
     return blockAll("checkout_missing", "The checkout (or app.cwd inside it) isn't a directory.");
   }
+  if (options.signal?.aborted) return blockAll("aborted", stopped);
+  // Screenshots from an earlier run in the same folder would sit beside this run's result.
+  await rm(join(options.outputDir, "screenshots"), { recursive: true, force: true });
 
   const env = appEnvironment(input.env);
   let app: RunningProcess | undefined;
@@ -265,7 +279,7 @@ function how(exit: ExitInfo): string {
  * scenario uses. Any other gets `<id>#<position>` (or `scenario#<position>`); `#` can't appear in
  * a valid id, so these never collide with one.
  */
-function parseItems(raw: unknown[], baseUrl: string, redactor: Redactor): Item[] {
+function parseItems(raw: unknown[], baseUrl: string): Item[] {
   const origin = new URL(baseUrl).origin;
   const parsed = raw.map((value) => parseScenario(value, { origin }));
   const validIds = new Set(parsed.flatMap((result) => (result.ok ? [result.value.id] : [])));
@@ -284,7 +298,8 @@ function parseItems(raw: unknown[], baseUrl: string, redactor: Redactor): Item[]
           positional,
           result.value.title,
           "scenario_invalid",
-          redactor.tag`The scenario repeats the id "${result.value.id}".`,
+          // Ids are the scenario's own and left as they are everywhere (see `finish`), here too.
+          `The scenario repeats the id "${result.value.id}".`,
         ),
       };
     }

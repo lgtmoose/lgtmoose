@@ -1,8 +1,18 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Browser } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { launchChromium } from "./browser.js";
 import { MINIMAL_PATH, killAllProcessGroups } from "./process.js";
 import type { VerifyResult } from "./result.js";
 import { runVerify } from "./run.js";
@@ -660,6 +670,8 @@ describe("every blocked reason, and the run's own limits", () => {
     const broken = {
       newContext: () => Promise.reject(new Error("the browser went away")),
       close: () => Promise.resolve(),
+      on: () => undefined,
+      off: () => undefined,
     } as unknown as Browser;
     const result = await runVerify(
       inputFor({ fixture: "working", port, scenarios: [cartScenario] }),
@@ -728,4 +740,196 @@ describe.skipIf(!browserAvailable)("page text and names, in headless Chromium", 
     expect(big!.evidence.consoleErrors[0]!.text).toBe(`${"x".repeat(1000)}…`);
     expect(big!.durationMs).toBeLessThan(10_000);
   }, 60_000);
+});
+
+describe.skipIf(!browserAvailable)("the runner's own checks, in headless Chromium", () => {
+  const lab = (query: string, steps: unknown[]) => ({
+    id: "lab",
+    title: "The lab page",
+    steps: [{ action: "navigate", url: `/lab?${query}` }, ...steps],
+  });
+
+  it("blocks the step as runner_error when the browser closes during it", async () => {
+    const port = await freePort();
+    let launched: Browser | undefined;
+    const launchBrowser = async () => {
+      launched = await launchChromium();
+      return launched;
+    };
+    // Closed while the wait_for step waits for a heading that never appears.
+    const closing = setInterval(() => {
+      if (launched?.contexts()[0]?.pages()[0]?.url().endsWith("/")) {
+        clearInterval(closing);
+        setTimeout(() => void launched!.close(), 500);
+      }
+    }, 50);
+    try {
+      const result = await runVerify(
+        inputFor({ fixture: "working", port, scenarios: [waitingScenario] }),
+        { outputDir, launchBrowser },
+      );
+      const [scenario] = result.scenarios;
+      expect(scenario).toMatchObject({ verdict: "blocked", reason: "runner_error" });
+      expect(scenario!.message).toMatch(
+        /^Step 2 didn't finish: The (browser|browser or the page) closed during this step\.$/,
+      );
+      expect(scenario!.steps[1]).toMatchObject({ action: "wait_for", status: "blocked" });
+    } finally {
+      clearInterval(closing);
+    }
+  }, 30_000);
+
+  it("waits for the app's port with ready.port", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({ fixture: "working", port, readyPort: true, scenarios: [cartScenario] }),
+      { outputDir },
+    );
+    expect(result.status).toBe("completed");
+    expect(result.scenarios[0]!.verdict).toBe("pass");
+  }, 30_000);
+
+  it("blocks the scenarios after the app exits as app_exited", async () => {
+    const port = await freePort();
+    const leaving = {
+      id: "leave",
+      title: "The app exits",
+      steps: [
+        { action: "navigate", url: "/exit" },
+        { action: "wait_for", target: { text: "Leaving" }, state: "detached" },
+      ],
+    };
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [leaving, cartScenario, navigationScenario],
+      }),
+      { outputDir },
+    );
+    expect(result.scenarios[0]!.verdict).toBe("pass");
+    for (const scenario of result.scenarios.slice(1)) {
+      expect(scenario).toMatchObject({
+        verdict: "blocked",
+        reason: "app_exited",
+        message: "The app exited during an earlier scenario (exit code 3).",
+      });
+    }
+  }, 30_000);
+
+  it("caps console errors and failed requests, counts what it dropped, and records page errors", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        limits: { maxConsoleErrors: 3, maxFailedRequests: 2 },
+        scenarios: [
+          lab("errors=5&fails=4&throw=1", [
+            { action: "wait_for", target: { text: "Page end" } },
+            { action: "expect_status", url: "/health", status: 200 },
+          ]),
+        ],
+      }),
+      { outputDir },
+    );
+    const { evidence } = result.scenarios[0]!;
+    expect(result.scenarios[0]!.verdict).toBe("pass");
+    // Five console errors, Chromium's own error for each of the four 404s, and one uncaught
+    // error: three kept, seven dropped.
+    expect(evidence.consoleErrors).toHaveLength(3);
+    expect(evidence.dropped.consoleErrors).toBe(7);
+    expect(evidence.failedRequests).toHaveLength(2);
+    expect(evidence.dropped.failedRequests).toBe(2);
+    expect(evidence.failedRequests[0]).toMatchObject({ method: "GET", status: 404 });
+  }, 30_000);
+
+  it("records an uncaught page error", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [
+          lab("throw=1", [
+            { action: "wait_for", target: { text: "Page end" } },
+            { action: "expect_status", url: "/health", status: 200 },
+          ]),
+        ],
+      }),
+      { outputDir },
+    );
+    expect(result.scenarios[0]!.evidence.consoleErrors).toContainEqual({
+      text: "Uncaught Error: lab exploded",
+    });
+  }, 30_000);
+
+  it("runs expect_url by prefix, wait_for hidden and detached, press on a target, and a full-page screenshot", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [
+          lab("from=test", [
+            { action: "expect_url", url: "/lab", match: "prefix" },
+            { action: "fill", target: { label: "Search" }, value: "antlers" },
+            { action: "press", key: "Enter", target: { label: "Search" } },
+            { action: "expect_text", target: { testId: "searched" }, text: "Searched: antlers" },
+            { action: "click", target: { role: "button", name: "Hide banner" } },
+            { action: "wait_for", target: { text: "Sale today" }, state: "hidden" },
+            { action: "click", target: { role: "button", name: "Remove banner" } },
+            { action: "wait_for", target: { text: "Sale today" }, state: "detached" },
+            { action: "screenshot", name: "whole-lab", fullPage: true },
+            { action: "screenshot", name: "lab-viewport" },
+          ]),
+        ],
+      }),
+      { outputDir },
+    );
+    const [scenario] = result.scenarios;
+    expect(scenario!.steps.map((step) => step.status)).toEqual(Array(11).fill("pass"));
+    const size = (name: string) => {
+      const shot = scenario!.screenshots.find((s) => s.name === name)!;
+      const png = readFileSync(join(outputDir, shot.path));
+      return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+    };
+    // The page is over 3000 px tall; the viewport isn't.
+    expect(size("whole-lab").height).toBeGreaterThan(3000);
+    expect(size("lab-viewport").height).toBeLessThan(1000);
+  }, 30_000);
+
+  it("expect_url fails when only a prefix matches and the match is exact", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [lab("from=test", [{ action: "expect_url", url: "/lab" }])],
+      }),
+      { outputDir },
+    );
+    expect(result.scenarios[0]!.verdict).toBe("fail");
+  }, 30_000);
+
+  it("removes stale screenshots and keeps the folder and files private in a reused folder", async () => {
+    const reused = mkdtempSync(join(tmpdir(), "verify-runner-reused-"));
+    try {
+      const folder = join(reused, "screenshots");
+      mkdirSync(folder, { mode: 0o755 });
+      writeFileSync(join(folder, "01-01-old.png"), "stale", { mode: 0o644 });
+      writeFileSync(join(folder, "01-08-cart-total.png"), "stale", { mode: 0o644 });
+      const port = await freePort();
+      const result = await runVerify(
+        inputFor({ fixture: "working", port, scenarios: [cartScenario] }),
+        { outputDir: reused },
+      );
+      expect(result.scenarios[0]!.verdict).toBe("pass");
+      expect(readdirSync(folder)).toEqual(["01-08-cart-total.png"]);
+      expect(statSync(folder).mode & 0o777).toBe(0o700);
+      expect(statSync(join(folder, "01-08-cart-total.png")).mode & 0o777).toBe(0o600);
+    } finally {
+      rmSync(reused, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

@@ -221,7 +221,7 @@ carried out, so it says nothing about the app, and never counts as a pass. Its `
 | `host_refused`        | A step failed, and it depended on another origin that was refused (see below).                                                                                                                                                                                                               |
 | `time_limit`          | The run's total time ran out: during setup, during the ready wait (when it, not `ready.timeoutMs`, was the shorter limit), or before or during the scenario (a step cut short by it is blocked, not failed).                                                                                 |
 | `aborted`             | SIGTERM, SIGINT or SIGHUP stopped the run before or during the scenario.                                                                                                                                                                                                                     |
-| `runner_error`        | The browser or the runner failed in a way the scenario didn't cause. The message gives only the error's kind or Playwright's first line, cleaned.                                                                                                                                            |
+| `runner_error`        | The browser or the runner failed in a way the scenario didn't cause, the browser or the page closing or crashing during a step included. The message gives only the error's kind or Playwright's first line, cleaned.                                                                        |
 
 When the run as a whole is blocked (nothing could run, or it was stopped), `status` is `blocked`
 and `blocked` gives the reason. Scenarios that had already finished keep their verdicts, and every
@@ -251,8 +251,11 @@ names no host, since the page chose it: it says a host the step needed was refus
 
 - **Only the given environment.** The app and its setup commands get exactly `env`, plus
   `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` when `env` doesn't set one.
-  Nothing from the runner's own environment reaches them. Chromium is launched with an empty
-  environment too. An `env` value, a command or an argv holding NUL is refused as
+  Nothing from the runner's own environment is passed to them. Chromium is launched with an empty
+  environment too. This keeps values out by accident, not by force: the app runs as the runner's
+  own user, so it can read the runner's environment (`/proc/<pid>/environ`) and the input file,
+  which holds every `env` value; and Chromium runs without its own sandbox. Isolating the app
+  from the runner needs a separate user or the runner's container (NIC-1321). An `env` value, a command or an argv holding NUL is refused as
   `input_invalid`, with a message that doesn't quote it. Node's own spawn errors, which can quote
   a value, are never written: the runner says what went wrong in its own words.
 - **Redaction.** Every `env` value is replaced with `[REDACTED]` in what the runner writes. That
@@ -274,8 +277,10 @@ names no host, since the page chose it: it says a host the step needed was refus
     - percent-encoded, fully or partly, with or without `+` for a space (as `fetch`, `encodeURI`
       and GET forms write it);
     - with backslash escapes: `\uXXXX`, `\xXX`, and the single-character escapes of JSON and
-      JavaScript (`\/` as PHP writes it, `\"`, `\'`, `\\`, `\n` ...), so JSON inside JSON is
-      caught too;
+      JavaScript (`\/` as PHP writes it, `\"`, `\'`, `\\`, `\n` ...); and escaped twice, in
+      text that wasn't percent-encoded, so JSON inside JSON and a value Python's `ensure_ascii`
+      escaped and then escaped again (`\\u00e9`) are caught too;
+    - percent-encoded twice (a URL holding the value, itself encoded into a `next=` parameter);
     - with percent encoding and backslash escapes mixed in one value (`secr\u0065t%76alue`);
     - for values of 6 characters or more, base64 (standard and URL-safe), at any of the three
       alignments inside longer base64, with the characters that also hold the bytes around the
@@ -285,12 +290,18 @@ names no host, since the page chose it: it says a host the step needed was refus
       characters, so a value with a trailing space or `\r` that the app trims, or a tab that a
       page's text shows as a space, is still caught. The trimmed value's base64 is matched too
       (a trimmed password sent as Basic auth).
-  - **Order.** Page and app text is redacted, stripped of controls, terminal escapes and invisible
-    characters, and redacted again before it's cut to its cap. So a value split by a zero-width
-    character or a terminal escape is caught too, and a value running across a cut is replaced
-    whole. Only the cap plus the longest form a value can take is read (more only when stripping
-    leaves less than that), so a page that logs megabytes costs no more than one that logs a
-    line. Overlapping values are replaced as one stretch. A step's `detail` is cleaned before
+  - **Order.** Page and app text is redacted, then searched again twice: with controls, terminal
+    escapes and invisible characters taken out, and with only each escape's introducer (`ESC`,
+    `ESC [`, CSI) taken out. Matches map back to the text, which is then stripped with every
+    `[REDACTED]` marker kept whole. So a value split by a zero-width character or a terminal
+    escape is caught, and so is one an escape runs into (`ESC [` directly before `K...`, where the
+    `K` would end the escape): the value is replaced whole and the escape goes with it. A value
+    running across a cut is replaced whole. Only the cap plus an edge margin is read (more only
+    when stripping leaves less than that), so a page that logs megabytes costs no more than one
+    that logs a line.
+  - **Caps.** Text shown is at most its cap (plus the `…` or the line that marks a cut), even when
+    redaction made it longer than the cap, and a cut never goes through a `[REDACTED]` marker: it
+    moves back before one. Overlapping values are replaced as one stretch. A step's `detail` is cleaned before
     its whitespace is collapsed, so a character that is stripped (U+FEFF, U+2028) never shows as
     a space inside a value.
   - **The app's output.** Each end of the output keeps a fixed number of raw bytes: half the cap,
@@ -302,24 +313,34 @@ names no host, since the page chose it: it says a host the step needed was refus
     end. Each cut stays that margin away from where its window stopped or bytes were dropped, so
     a value cut off there, which no form matches any more, is never shown in part. Output that
     strips to almost nothing (a flood of control characters) shows less than the cap.
-  - **Page text** is read the same way: `cleanCut` reads the cap plus the longest form, more
+  - **Page text** is read the same way: `cleanCut` reads the cap plus the edge margin, more
     while stripping leaves less than that, but never more than 4 Mi characters. Where it stopped
-    short, the cut stays clear of the end of what it read.
-  - **The longest form.** A character of a value can stand for up to 18 characters of text (a
-    `\uXXXX` escape with each character percent-encoded), and a space in a value for a run of up
-    to 8 whitespace characters, each up to 18. The margins above are counted from the forms
-    themselves, base64 included.
+    short, the cut stays clear of the end of what it read. The edge margin is the longest form,
+    plus room for the markers that can stand inside it, so a short value such as `1` or `3000`
+    next to a long one doesn't shrink what's shown: close to the whole cap is.
+  - **The longest form.** A character of a value can stand for up to 36 characters of text (a
+    `\uXXXX` escape escaped again, or a 4-byte character percent-encoded twice), and a space in
+    a value for a run of up to 8 whitespace characters, each up to 36. The margins above are
+    counted from the forms themselves, base64 included.
+  - **Long runs.** A form longer than 32 characters is compared by a hash of the text, so even a
+    value that repeats one character (4 KiB of zeros, in a page of zeros) is found in linear
+    time.
   - **Any length.** The matcher is a plain multi-string search, not a regular expression, so a
     value of any length allowed (32 KiB) works, and no error can quote a value.
   - **Not covered:** other encodings (hex, HTML entities, compression or encryption), a value the
     app deliberately transforms (reversed, split across lines), a value percent-encoded and
-    then backslash-escaped, so that the `%` itself is escaped (`secr\u002565tvalue`), a short
-    value inside a longer word, and the base64 of a short value. A value escaped and then
+    then backslash-escaped, so that the `%` itself is escaped (`secr\u002565tvalue`), escapes or
+    percent encoding nested deeper than listed above (escaped three times, percent-encoded three
+    times, or escaped twice inside percent encoding), a short value inside a longer word, and the
+    base64 of a short value. A value escaped and then
     percent-encoded (`%5Cu0065`) is caught. Redaction is a guard against accidental leaks, not
     against an app that's trying to leak.
 
 - **Screenshots** are images, which text redaction can't reach. Each is flagged
-  `mayShowEnvValues: true` and written with mode 0600, like the result. The count is capped by
+  `mayShowEnvValues: true` and written with mode 0600, like the result, in a `screenshots`
+  folder with mode 0700. The modes are set explicitly, not only on creation, and the folder is
+  emptied at the start of each run, so screenshots from an earlier run never sit beside a new
+  result. The count is capped by
   `limits.maxScreenshots`, and only screenshots actually taken count against it.
 - **The app's output is untrusted.** Its stdout and stderr are capped (the first and last halves
   of `limits.maxAppOutputBytes` are kept, cut by bytes at a character boundary), and stripped of
@@ -330,13 +351,19 @@ names no host, since the page chose it: it says a host the step needed was refus
   fillers), the line and paragraph separators, and lone surrogates. The scenario format refuses the same
   characters. It's kept in `appOutput`, apart from the
   verdicts. Console errors and failed requests are cleaned the same way, capped in count and
-  length, and kept in each scenario's `evidence`. A step's `detail` can quote the page, so it's
+  length, and kept in each scenario's `evidence`. They're held raw while the scenario runs (each
+  text up to 256 KiB), and cleaned once it ends, until the run's deadline or half a second,
+  whichever is later. What isn't cleaned by then, or once the run is stopped, is dropped and
+  counted in `evidence.dropped`, never shown raw. A step's `detail` can quote the page, so it's
   untrusted and cleaned too. `verdict` and `reason` are the runner's own. `message` is the
   runner's wording, and quotes only the scenario's own text (a selector, an expected text, a URL
   path), redacted. It never quotes the page or the app: not an error, not a hostname. A
   `host_refused` message says a host was refused, and `evidence.refusedOrigins` says which.
 - **Process groups.** Every command starts in its own process group. When a command or the run
-  ends, the runner sends the group SIGTERM, then SIGKILL after 3 seconds. A process that leaves
+  ends, the runner sends the group SIGTERM, waits up to 3 seconds for the whole group to exit
+  (not only the process it started), then sends SIGKILL to whatever is left. A setup command's
+  leftover background processes get the same once the command exits: a setup step can't leave a
+  process running beside the app. A process that leaves
   the group (with `setsid`, or by daemonizing into a new session) escapes this. Containing those
   is the runner's container's job (NIC-1321): it is torn down after every run.
 - **Signals.** SIGTERM, SIGINT and SIGHUP stop the run at once, in any phase: setup, the ready
@@ -367,7 +394,11 @@ test files also stop every process group a run started, and every runner they st
 end, even after a failed or timed-out test.
 
 The tests cover every blocked reason (`time_limit` during setup, the ready wait and a step;
-`runner_error` with a browser that fails under the scenario), signals during setup, the ready
+`runner_error` with a browser that fails under the scenario, and with one closed during a step;
+`app_exited` after the app exits mid-run), `ready.port`, the caps on console errors and failed
+requests and their dropped counts, page errors, each step option (`expect_url` by prefix,
+`wait_for` hidden and detached, `press` on a target, a full-page screenshot), private and fresh
+screenshots in a reused folder, the process group's grace period, signals during setup, the ready
 wait and a step, the CLI's exit codes and that a result is always written, Chromium's empty
 environment, and redaction in every encoding above. They also cover each kind of refused
 request: a fetch and a WebSocket excuse a failing step; an iframe, a `sendBeacon` ping, images

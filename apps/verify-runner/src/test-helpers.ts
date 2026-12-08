@@ -47,6 +47,8 @@ export interface InputOptions {
   args?: string[];
   setup?: unknown[];
   readyTimeoutMs?: number;
+  /** Wait for the app's port to accept a connection, rather than for `/health`. */
+  readyPort?: boolean;
   limits?: Record<string, number>;
 }
 
@@ -61,7 +63,10 @@ export function inputFor(options: InputOptions) {
       ...(options.requiredEnv ? { requiredEnv: options.requiredEnv } : {}),
       ...(options.setup ? { setup: options.setup } : {}),
     },
-    ready: { url: "/health", timeoutMs: options.readyTimeoutMs ?? 10_000 },
+    ready: {
+      ...(options.readyPort ? { port: options.port } : { url: "/health" }),
+      timeoutMs: options.readyTimeoutMs ?? 10_000,
+    },
     env: options.env ?? {},
     scenarios: { version: 1, scenarios: options.scenarios },
     limits: { stepTimeoutMs: 3000, totalTimeoutMs: 60_000, ...options.limits },
@@ -107,7 +112,8 @@ export function expectNoEnvValues(result: VerifyResult, env: Record<string, stri
         expect(written, `${name} as ${form}`).not.toContain(JSON.stringify(form).slice(1, -1));
       }
     } else {
-      expect(written, name).not.toMatch(new RegExp(`(?<![A-Za-z0-9_])${value}(?![A-Za-z0-9_])`));
+      const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      expect(written, name).not.toMatch(new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`));
     }
   }
 }

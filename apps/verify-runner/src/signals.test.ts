@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -201,6 +201,18 @@ describe("the CLI", () => {
     const run = await runMain(undefined);
     expect(run.code).toBe(2);
     expect(run.result?.blocked?.reason).toBe("input_invalid");
+  }, 30_000);
+
+  it("refuses an input file over 4 MiB, and writes the result private over a leftover temporary file", async () => {
+    const inputPath = join(dir, "huge-input.json");
+    const resultPath = join(dir, "huge-result.json");
+    writeFileSync(inputPath, JSON.stringify({ version: 1, padding: "x".repeat(5 * 1024 * 1024) }));
+    writeFileSync(`${resultPath}.tmp`, "left over", { mode: 0o644 });
+    const run = await runMain(undefined, { args: [inputPath, resultPath] });
+    expect(run.code).toBe(2);
+    const result = JSON.parse(readFileSync(resultPath, "utf8")) as VerifyResult;
+    expect(result.blocked?.reason).toBe("input_invalid");
+    expect(statSync(resultPath).mode & 0o777).toBe(0o600);
   }, 30_000);
 
   it("writes a result and exits 0 when the run completes, whatever its verdicts", async () => {

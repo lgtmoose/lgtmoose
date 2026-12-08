@@ -7,7 +7,7 @@
 // Exit codes (see EXIT_CODES): 0 when a result was written, whatever its verdicts; 2 when the
 // input was refused; 3 when the run was stopped by SIGTERM, SIGINT or SIGHUP; 1 when no result
 // could be written. A result is written in every case but the last.
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { killAllProcessGroups } from "./process.js";
 import type { VerifyResult } from "./result.js";
@@ -45,8 +45,8 @@ async function main(argv: string[]): Promise<number> {
 
   let raw: unknown;
   try {
-    const text = await readFile(inputPath, "utf8");
-    raw = Buffer.byteLength(text) > MAX_INPUT_BYTES ? undefined : (JSON.parse(text) as unknown);
+    const text = await readBounded(inputPath, MAX_INPUT_BYTES);
+    raw = text === undefined ? undefined : (JSON.parse(text) as unknown);
   } catch {
     raw = undefined;
   }
@@ -58,11 +58,30 @@ async function main(argv: string[]): Promise<number> {
   });
   const temporary = `${resultPath}.tmp`;
   await writeFile(temporary, `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600 });
+  // The mode only applies to a new file: a leftover temporary file keeps its own otherwise.
+  await chmod(temporary, 0o600);
   await rename(temporary, resultPath);
   process.stderr.write(
     `verify-runner: ${result.status}: ${result.summary.pass} pass, ${result.summary.fail} fail, ${result.summary.blocked} blocked\n`,
   );
   return exitCodeFor(result);
+}
+
+/** The file's text, or undefined when it's longer than `max` bytes. Reads at most `max + 1`. */
+async function readBounded(path: string, max: number): Promise<string | undefined> {
+  const file = await open(path, "r");
+  try {
+    const buffer = Buffer.alloc(max + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await file.read(buffer, length, buffer.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    return length > max ? undefined : buffer.subarray(0, length).toString("utf8");
+  } finally {
+    await file.close();
+  }
 }
 
 main(process.argv.slice(2)).then(

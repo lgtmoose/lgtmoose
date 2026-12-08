@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Browser, BrowserContext, LaunchOptions, Locator, Page, Request } from "playwright";
 import type { Scenario, Selector, Step } from "@lgtmoose/verify-scenarios";
@@ -18,6 +18,16 @@ const MAX_EVIDENCE_TEXT = 1000;
 const MAX_DETAIL = 1000;
 /** Extra time past a step's timeout before the runner gives up on Playwright itself. */
 const HARD_TIMEOUT_GRACE_MS = 2000;
+/**
+ * A page-produced string is held raw, until it's cleaned, up to this many characters. Past it, the
+ * cleaned text stays clear of where the raw text was cut (see `Redactor.cleanCut`).
+ */
+const MAX_RAW_EVIDENCE = 256 * 1024;
+/**
+ * A scenario's evidence is cleaned after it ends, until the run's deadline, or for at least this
+ * long when the deadline has passed. What isn't cleaned by then is dropped and counted.
+ */
+const MIN_EVIDENCE_CLEANING_MS = 500;
 /** The latest refusals remembered per scenario, to judge `host_refused`. */
 const MAX_REFUSALS = 100;
 /** Refused origins listed per scenario; past this many they're only counted. */
@@ -134,6 +144,14 @@ export async function runScenario(
     result.message = message;
   };
 
+  // Set when the browser or the page goes away under the scenario: that's the runner's failure,
+  // not the app's, so the step is blocked as runner_error rather than failed.
+  let lost: string | undefined;
+  const onDisconnected = () => {
+    lost ??= "The browser closed during this step.";
+  };
+  browser.on("disconnected", onDisconnected);
+  const pending = pendingEvidence();
   let context: BrowserContext | undefined;
   try {
     context = await browser.newContext({
@@ -144,7 +162,10 @@ export async function runScenario(
     const page = await context.newPage();
     page.setDefaultTimeout(options.stepTimeoutMs);
     page.setDefaultNavigationTimeout(options.stepTimeoutMs);
-    collectEvidence(page, context, evidence, refusals, origin, options);
+    page.on("crash", () => {
+      lost ??= "The page crashed during this step.";
+    });
+    collectEvidence(page, context, pending, evidence, refusals, origin, options);
 
     for (const [index, step] of scenario.steps.entries()) {
       const remaining = options.deadline - Date.now();
@@ -185,6 +206,14 @@ export async function runScenario(
         break;
       }
       const failed = outcome === undefined || !outcome.ok;
+      if (failed && (lost || !browser.isConnected() || page.isClosed())) {
+        // The step can fail before the browser's `disconnected` event arrives, so without an event
+        // the message doesn't guess which of the two went.
+        const message = lost ?? "The browser or the page closed during this step.";
+        steps.push(stepResult(index, step, "blocked", durationMs, message));
+        block("runner_error", r`Step ${index + 1} didn't finish: ` + message);
+        break;
+      }
       if (failed && limitedByDeadline && Date.now() >= options.deadline) {
         steps.push(
           stepResult(
@@ -220,8 +249,15 @@ export async function runScenario(
       "The browser couldn't run the scenario: " + firstLine(error, options.redactor),
     );
   } finally {
+    browser.off("disconnected", onDisconnected);
     await context?.close().catch(() => undefined);
   }
+  // Cleaned now, not as the page produced it: one cut can take a while with long env values, and
+  // here it's bounded by the run's time and stops on abort.
+  cleanEvidence(pending, evidence, options.redactor, {
+    until: Math.max(options.deadline, Date.now() + MIN_EVIDENCE_CLEANING_MS),
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
 
   for (const index of scenario.steps.keys()) {
     if (index >= steps.length) steps.push(stepResult(index, scenario.steps[index]!, "skipped", 0));
@@ -333,9 +369,13 @@ async function runStep(page: Page, step: Step, ctx: StepContext): Promise<StepOu
       const file = `${pad(ctx.scenarioIndex + 1)}-${pad(ctx.stepIndex + 1)}-${name === step.name ? name : "redacted"}.png`;
       const path = join("screenshots", file);
       const image = await page.screenshot({ fullPage: step.fullPage ?? false, timeout });
-      await mkdir(join(ctx.outputDir, "screenshots"), { recursive: true, mode: 0o700 });
-      // It may show an env value, so it's as private as the result.
+      // It may show an env value, so it's as private as the result. The modes are set outright: an
+      // existing folder or file keeps its own otherwise.
+      const folder = join(ctx.outputDir, "screenshots");
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      await chmod(folder, 0o700);
       await writeFile(join(ctx.outputDir, path), image, { mode: 0o600 });
+      await chmod(join(ctx.outputDir, path), 0o600);
       ctx.screenshots.remaining -= 1;
       ctx.taken.push({ name, path, mayShowEnvValues: true });
       return pass();
@@ -423,29 +463,92 @@ export function locate(page: Page, selector: Selector): Locator {
   return page.getByTestId(selector.testId);
 }
 
+/** A page-produced string, held raw (up to MAX_RAW_EVIDENCE characters) until it's cleaned. */
+interface RawText {
+  text: string;
+  /** False when the text was longer and only its start is held. */
+  complete: boolean;
+}
+
+function raw(text: string): RawText {
+  return text.length <= MAX_RAW_EVIDENCE
+    ? { text, complete: true }
+    : { text: text.slice(0, MAX_RAW_EVIDENCE), complete: false };
+}
+
+/** Evidence as the page produced it, not yet cleaned. */
+export interface PendingEvidence {
+  consoleErrors: { text: RawText; url?: RawText }[];
+  failedRequests: {
+    method: RawText;
+    url: RawText;
+    status?: number;
+    error?: RawText;
+  }[];
+}
+
+export function pendingEvidence(): PendingEvidence {
+  return { consoleErrors: [], failedRequests: [] };
+}
+
 /**
- * Collects what the page produced. Every string is cut to its cap plus the redactor's longest
- * match first, so a huge console message costs no more than a short one, then redacted, cleaned
- * and cut to its cap.
+ * Cleans held evidence into the result, in the order the page produced it, until `until` or an
+ * abort. What's left then is dropped and counted in `evidence.dropped`, never shown raw.
+ */
+export function cleanEvidence(
+  pending: PendingEvidence,
+  evidence: ScenarioResult["evidence"],
+  redactor: Redactor,
+  budget: { until: number; signal?: AbortSignal },
+): void {
+  const clean = (value: RawText, max: number) =>
+    redactor.cleanCut(value.text, max, { complete: value.complete });
+  const open = () => Date.now() < budget.until && !budget.signal?.aborted;
+  for (const item of pending.consoleErrors) {
+    if (!open()) {
+      evidence.dropped.consoleErrors += 1;
+      continue;
+    }
+    evidence.consoleErrors.push({
+      text: clean(item.text, MAX_EVIDENCE_TEXT),
+      ...(item.url ? { url: clean(item.url, MAX_EVIDENCE_TEXT) } : {}),
+    });
+  }
+  for (const item of pending.failedRequests) {
+    if (!open()) {
+      evidence.dropped.failedRequests += 1;
+      continue;
+    }
+    evidence.failedRequests.push({
+      method: clean(item.method, 20),
+      url: clean(item.url, MAX_EVIDENCE_TEXT),
+      ...(item.status === undefined ? {} : { status: item.status }),
+      ...(item.error === undefined ? {} : { error: clean(item.error, 200) }),
+    });
+  }
+  pending.consoleErrors = [];
+  pending.failedRequests = [];
+}
+
+/**
+ * Collects what the page produced, raw: it's cleaned once the scenario ends (`cleanEvidence`), so
+ * the page's events cost no more than a copy. Each kind is capped by count here.
  */
 function collectEvidence(
   page: Page,
   context: BrowserContext,
+  pending: PendingEvidence,
   evidence: ScenarioResult["evidence"],
   refusals: Refusal[],
   appOrigin: string,
   options: ScenarioRunOptions,
 ): void {
-  const clean = (text: string, max: number) => options.redactor.cleanCut(text, max);
   const addConsole = (text: string, url?: string) => {
-    if (evidence.consoleErrors.length >= options.maxConsoleErrors) {
+    if (pending.consoleErrors.length >= options.maxConsoleErrors) {
       evidence.dropped.consoleErrors += 1;
       return;
     }
-    evidence.consoleErrors.push({
-      text: clean(text, MAX_EVIDENCE_TEXT),
-      ...(url ? { url: clean(url, MAX_EVIDENCE_TEXT) } : {}),
-    });
+    pending.consoleErrors.push({ text: raw(text), ...(url ? { url: raw(url) } : {}) });
   };
   const addRequest = (request: {
     method: string;
@@ -453,15 +556,15 @@ function collectEvidence(
     status?: number;
     error?: string;
   }) => {
-    if (evidence.failedRequests.length >= options.maxFailedRequests) {
+    if (pending.failedRequests.length >= options.maxFailedRequests) {
       evidence.dropped.failedRequests += 1;
       return;
     }
-    evidence.failedRequests.push({
-      ...request,
-      method: clean(request.method, 20),
-      url: clean(request.url, MAX_EVIDENCE_TEXT),
-      ...(request.error === undefined ? {} : { error: clean(request.error, 200) }),
+    pending.failedRequests.push({
+      method: raw(request.method),
+      url: raw(request.url),
+      ...(request.status === undefined ? {} : { status: request.status }),
+      ...(request.error === undefined ? {} : { error: raw(request.error) }),
     });
   };
   page.on("console", (message) => {

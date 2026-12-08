@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Command } from "./input.js";
-import { applyRanges, cutOutside, type Range, type Redactor } from "./redact.js";
-import { sanitize } from "./text.js";
+import { cutBefore, cutOutside, markerRanges, type Redactor } from "./redact.js";
 
 /**
  * The only PATH the app gets unless its environment sets one. Nothing else from the runner's own
@@ -43,11 +42,12 @@ export function outputEndBytes(cap: number, redactor: Redactor): number {
  * a marker for what was dropped between them. It is untrusted data, never read as a verdict.
  *
  * Each end keeps a fixed number of raw bytes (`outputEndBytes`), so memory is bounded and a write
- * only copies bytes. All the work is done once, when the text is read: each end is redacted and
- * stripped in a window that grows (doubling) until it holds half the cap plus the redactor's edge
- * margin, or the whole end. Each cut is then made in that text, outside any value, and a margin
- * away from where the window stopped or bytes were dropped, so a value cut there, which no form
- * matches any more, is never shown in part.
+ * only copies bytes. All the work is done once, when the text is read: each end is cleaned (see
+ * `Redactor.clean`) in a window that grows (doubling) until it holds half the cap plus the
+ * redactor's edge margin, or the whole end. Each cut is then made in that text, never through a
+ * `[REDACTED]` marker, and a margin away from where the window stopped or bytes were dropped, so
+ * a value cut there, which no form matches any more, is never shown in part. The text shown is
+ * at most the cap, markers included, plus the line that counts what was dropped.
  */
 export class OutputBuffer {
   private head: Buffer[] = [];
@@ -56,9 +56,9 @@ export class OutputBuffer {
   private tailBytes = 0;
   private readonly half: number;
   private readonly keep: number;
-  /** Bytes of redacted, stripped text that part of a value cut off at an edge can take up. */
+  /** Bytes of cleaned text that part of a value cut off at an edge can take up. */
   private readonly margin: number;
-  /** The redacted, stripped bytes each end's window reads to: half the cap plus the margin. */
+  /** The cleaned bytes each end's window reads to: half the cap plus the margin. */
   private readonly need: number;
   /** Every byte the app wrote, kept or not. */
   bytes = 0;
@@ -101,22 +101,23 @@ export class OutputBuffer {
     return this.bytes > this.cap;
   }
 
-  /**
-   * The kept text: redacted and stripped of controls first (see `Redactor.clean`), so a value
-   * split by an invisible character or a terminal escape is found whole, then cut outside any
-   * value, then redacted again.
-   */
+  /** The kept text, cleaned (see `Redactor.clean`) and cut. */
   text(): string {
     const nothingDropped = this.bytes === this.headBytes + this.tailBytes;
     if (nothingDropped) {
       // One buffer, so a character split between head and tail decodes whole.
       const whole = Buffer.concat([...this.head, ...this.tail]);
-      if (this.bytes <= this.cap) return this.redactor.clean(whole.toString("utf8"));
+      if (this.bytes <= this.cap) {
+        // Redaction can lengthen text (a short value becomes the marker), so it's cut if it has
+        // to be, like longer output.
+        const cleaned = this.redactor.clean(whole.toString("utf8"));
+        return Buffer.byteLength(cleaned) <= this.cap ? cleaned : this.cutText(cleaned, undefined);
+      }
       const head = this.window(whole, true);
       const tail = this.window(whole, false);
       // The windows meet: the whole output is no more than they read, so it's read as one.
       if (head.read + tail.read >= whole.length) {
-        return this.cutText(this.strip(whole.toString("utf8")), undefined);
+        return this.cutText(this.redactor.clean(whole.toString("utf8")), undefined);
       }
       return this.cutText(head.text, tail.text);
     }
@@ -125,28 +126,30 @@ export class OutputBuffer {
     return this.cutText(head.text, tail.text);
   }
 
-  private strip(text: string): string {
-    return sanitize(this.redactor.text(text));
-  }
-
   /**
-   * The start (or end) of `raw`, redacted and stripped, read until it holds `need` bytes or all of
-   * `raw`; and how many raw bytes were read.
+   * The start (or end) of `raw`, cleaned, read until it holds `need` bytes or all of `raw`; and
+   * how many raw bytes were read. A window that stops short stops at a character boundary, so it
+   * never decodes half a character.
    */
   private window(raw: Buffer, atStart: boolean): { text: string; read: number } {
     let size = Math.min(raw.length, Math.max(this.need, 4096));
     for (;;) {
-      const part = atStart ? raw.subarray(0, size) : raw.subarray(raw.length - size);
-      const text = this.strip(part.toString("utf8"));
+      let from = atStart ? 0 : raw.length - size;
+      let to = atStart ? size : raw.length;
+      // A UTF-8 continuation byte (10xxxxxx) is inside a character: move past it.
+      if (atStart) while (to < raw.length && to > 0 && (raw[to]! & 0xc0) === 0x80) to--;
+      else while (from > 0 && from < raw.length && (raw[from]! & 0xc0) === 0x80) from++;
+      const text = this.redactor.clean(raw.subarray(from, to).toString("utf8"));
       if (size >= raw.length || Buffer.byteLength(text) >= this.need) return { text, read: size };
       size = Math.min(raw.length, size * 2);
     }
   }
 
   /**
-   * Cuts by bytes, at a character boundary, outside any value. No tail: both ends of `head`, which
-   * is the whole output. With a tail, bytes were dropped or not read between them, so each cut
-   * also stays a margin away from where its text stops.
+   * Cuts cleaned text by bytes, at a character boundary, never through a marker: the head's cut
+   * moves back before one, the tail's forward past one, so neither end passes half the cap. No
+   * tail: both ends of `head`, which is the whole output. With a tail, bytes were dropped or not
+   * read between them, so each cut also stays a margin away from where its text stops.
    */
   private cutText(head: string, tail: string | undefined): string {
     const tailSource = tail ?? head;
@@ -154,22 +157,19 @@ export class OutputBuffer {
       tail === undefined
         ? this.half
         : Math.min(this.half, Math.max(0, Buffer.byteLength(text) - this.margin));
-    const headRanges = this.redactor.cutRanges(head);
-    const headCut = cutOutside(headRanges, prefixLength(head, inside(head)));
-    const tailRanges = tail === undefined ? headRanges : this.redactor.cutRanges(tail);
-    let tailCut = suffixStart(tailSource, inside(tailSource));
-    for (const [start, end] of tailRanges) if (start < tailCut && tailCut < end) tailCut = start;
+    const headMarkers = markerRanges(head);
+    const headCut = cutBefore(headMarkers, head, prefixLength(head, inside(head)));
+    const tailMarkers = tail === undefined ? headMarkers : markerRanges(tailSource);
+    let tailCut = cutOutside(tailMarkers, suffixStart(tailSource, inside(tailSource)));
     if (tail === undefined) tailCut = Math.max(tailCut, headCut);
 
-    const kept =
-      Buffer.byteLength(head.slice(0, headCut)) + Buffer.byteLength(tailSource.slice(tailCut));
-    const keptHead = applyRanges(head.slice(0, headCut), clip(headRanges, 0, headCut));
-    const keptTail = applyRanges(
-      tailSource.slice(tailCut),
-      clip(tailRanges, tailCut, tailSource.length),
-    );
+    const keptHead = head.slice(0, headCut);
+    const keptTail = tailSource.slice(tailCut);
     // Counts what isn't shown: the bytes between the cuts, and any stripped characters.
-    const dropped = Math.max(0, this.bytes - kept);
+    const dropped = Math.max(
+      0,
+      this.bytes - Buffer.byteLength(keptHead) - Buffer.byteLength(keptTail),
+    );
     return `${keptHead}\n[... ${dropped} bytes dropped ...]\n${keptTail}`;
   }
 }
@@ -214,13 +214,6 @@ export function suffixStart(text: string, bytes: number): number {
   return i;
 }
 
-/** The ranges inside [from, to), shifted to start at `from`. */
-function clip(ranges: readonly Range[], from: number, to: number): Range[] {
-  return ranges
-    .filter(([start, end]) => end > from && start < to)
-    .map(([start, end]) => [Math.max(start, from) - from, Math.min(end, to) - from]);
-}
-
 export interface ExitInfo {
   code: number | null;
   signal: NodeJS.Signals | null;
@@ -235,7 +228,11 @@ export interface RunningProcess {
   readonly exited: Promise<ExitInfo>;
   /** The exit, once it has happened. */
   exitInfo(): ExitInfo | undefined;
-  /** Stops the whole process group: SIGTERM, then SIGKILL after the grace period. */
+  /**
+   * Stops the whole process group: SIGTERM, then SIGKILL to whatever of the group is still there
+   * after the grace period. It waits for the group, not only its leader, so a server the start
+   * script forked, or a setup command's leftover background process, gets the grace period too.
+   */
   stop(graceMs?: number): Promise<void>;
 }
 
@@ -302,6 +299,15 @@ export function startProcess(
       // ESRCH: the group is already gone.
     }
   };
+  const groupAlive = () => {
+    if (child.pid === undefined) return false;
+    try {
+      process.kill(-child.pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   live.add(killGroup);
 
   return {
@@ -310,9 +316,11 @@ export function startProcess(
     exitInfo: () => info,
     async stop(graceMs = KILL_GRACE_MS) {
       killGroup("SIGTERM");
+      const until = Date.now() + graceMs;
       await withTimeout(exited, graceMs);
-      // The group can outlive its leader (a server the start script forked), so it's always
-      // killed, whether or not the leader went quietly.
+      // The group can outlive its leader (a server the start script forked): wait for the rest of
+      // it within the same grace period, then kill whatever is left.
+      while (groupAlive() && Date.now() < until) await delay(Math.min(50, until - Date.now()));
       killGroup("SIGKILL");
       live.delete(killGroup);
     },

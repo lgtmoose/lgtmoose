@@ -1,4 +1,4 @@
-import { cut, sanitize } from "./text.js";
+import { INTRODUCERS, STRIPPED, dropDanglingEscape, sanitize, strippedTo } from "./text.js";
 
 /** What a redacted value is replaced with. */
 export const REDACTED = "[REDACTED]";
@@ -16,10 +16,13 @@ export const MIN_SUBSTRING_LENGTH = 6;
 const MIN_BASE64_CORE = 7;
 
 /**
- * The most characters `cleanCut` reads while stripping leaves too little text. Past it, the cut
- * stays clear of the end of what was read, so the text can come out shorter than asked.
+ * The most characters `cleanCut` reads. Past it, the cut stays clear of the end of what was read,
+ * so the text can come out shorter than asked.
  */
 export const MAX_CLEAN_WINDOW = 4 * 1024 * 1024;
+
+/** Long forms longer than this are compared by hash, so a long run of one character is linear. */
+const HASHED_FORM_LENGTH = 32;
 
 /** A half-open range of character positions, [start, end). */
 export type Range = [number, number];
@@ -29,23 +32,22 @@ export interface Redactor {
   /** The text with every value, in every form below, replaced by `[REDACTED]`. */
   text: (value: string) => string;
   /**
-   * For untrusted text: redacted, stripped of controls and invisible characters (see
-   * `sanitize`), then redacted again, so a value split by an invisible character is caught too.
+   * For untrusted text: redacted, then searched again with escapes, controls and invisible
+   * characters taken out (see `sanitize`), and with only escapes' introducers taken out, so a
+   * value split by an invisible character, or by an escape that took one of its characters, is
+   * caught too. Then stripped, the markers kept whole.
    */
   clean: (value: string) => string;
   /**
-   * `clean`, cut to `max` characters. Only the first `max + maxMatchLength` characters are read
-   * (more while stripping leaves less than that, up to `MAX_CLEAN_WINDOW`), so a huge page text
-   * costs no more than a short one, and a value running across the cut is still replaced whole.
+   * `clean`, cut to at most `max` characters (plus the `…` that marks a cut), never through a
+   * `[REDACTED]` marker. Only the first `max + edgeChars` characters are read, more while
+   * stripping leaves less than that, up to `MAX_CLEAN_WINDOW`; so a huge page text costs no more
+   * than a short one, and a value running across the cut is still replaced whole. With
+   * `complete: false`, `value` is only the start of the text.
    */
-  cleanCut: (value: string, max: number) => string;
+  cleanCut: (value: string, max: number, options?: { complete?: boolean }) => string;
   /** The merged ranges of `text` that hold a value. */
   ranges: (value: string) => Range[];
-  /**
-   * For text that was redacted once and stripped: the ranges of the values left and of the
-   * `[REDACTED]` markers, so a cut moved outside them splits neither.
-   */
-  cutRanges: (value: string) => Range[];
   /**
    * The longest stretch of text one value can take up in any form it's matched in, through every
    * decoded view (see `views`). A buffer that keeps this much text past a cut can always tell
@@ -53,11 +55,12 @@ export interface Redactor {
    */
   readonly maxMatchLength: number;
   /**
-   * How much redacted, stripped text the part of a value before the end of the text read can take
-   * up, in UTF-8 bytes. Text kept this far from where reading stopped never holds part of a value
-   * that ran past it.
+   * How much cleaned text the part of a value before the end of the text read can take up, in
+   * UTF-8 bytes (`edgeBytes`) and in characters (`edgeChars`). Text kept this far from where
+   * reading stopped never holds part of a value that ran past it.
    */
   readonly edgeBytes: number;
+  readonly edgeChars: number;
   /** A template tag that redacts each interpolated string (numbers are left as they are). */
   tag: (strings: TemplateStringsArray, ...values: unknown[]) => string;
 }
@@ -70,7 +73,10 @@ export interface Redactor {
  *   matched, then the matching stretch of the original is replaced);
  * - with backslash escapes for any of its characters: `\uXXXX`, `\xXX`, and the single-character
  *   escapes of JSON and JavaScript (`\/`, `\"`, `\'`, `\\`, `\n` ...), decoded the same way, and
- *   also after percent decoding, so a value with both kinds mixed is caught;
+ *   also after percent decoding, so a value with both kinds mixed is caught; escaped twice (JSON
+ *   inside JSON, `\\u00e9` as Python's `ensure_ascii` writes it twice);
+ * - percent-encoded twice (`encodeURIComponent` of a URL that holds it, as `next=` and
+ *   `return_to=` parameters do);
  * - base64-encoded, standard or URL-safe, at any alignment inside longer base64 text;
  * - for a multi-line value (a PEM key), line by line;
  * - trimmed, and with each run of whitespace inside it as any run of whitespace, so a value that
@@ -79,9 +85,10 @@ export interface Redactor {
  *
  * Values shorter than 6 characters are matched only as a whole token, and only as they are or
  * once decoded. What isn't covered: other encodings (hex, HTML entities, compression), text that
- * was percent-encoded and then backslash-escaped (the `%` itself escaped), a value an app
- * deliberately transforms, and text inside images (screenshots). Text escaped and then
- * percent-encoded is caught: percent decoding comes first.
+ * was percent-encoded and then backslash-escaped (the `%` itself escaped), escapes and percent
+ * encoding nested deeper than above, a value an app deliberately transforms, and text inside
+ * images (screenshots). Text escaped and then percent-encoded is caught: percent decoding comes
+ * first.
  *
  * Matching is a plain multi-string search, not a regular expression, so no value, however long,
  * can make building the redactor fail, and no error can quote a value.
@@ -120,49 +127,58 @@ export function createRedactor(values: Iterable<string>): Redactor {
     return merge(found);
   };
   const text = (value: string) => applyRanges(value, ranges(value));
-  // Redacted, stripped, then matched again: the ranges of the second pass are on the stripped
-  // text, so a value split by an invisible character or a terminal escape is found whole.
-  const stripped = (value: string) => sanitize(text(value));
-  const clean = (value: string) => text(stripped(value));
+  // The ranges of `view`'s text that hold a value, mapped back into the text it was made from.
+  const rangesThrough = (view: View, into: Range[]) => {
+    for (const [start, end] of ranges(view.text)) {
+      into.push([view.map!.starts[start]!, view.map!.ends[end - 1]!]);
+    }
+  };
+  const clean = (value: string) => {
+    const marked = text(value);
+    // Searched again where stripping would change the text: with everything stripped, and with
+    // only escapes' introducers taken out. Matches map back into `marked`, then it's stripped
+    // around the markers, so an escape before a marker can't eat into it.
+    if (!hasStripped(marked)) return marked;
+    const found: Range[] = [];
+    rangesThrough(strippedView(marked, STRIPPED), found);
+    if (HAS_INTRODUCER.test(marked)) rangesThrough(strippedView(marked, INTRODUCERS), found);
+    return sanitizeAround(found.length === 0 ? marked : applyRanges(marked, merge(found)));
+  };
   const forms = [...long, ...short];
   const maxMatchLength = Math.max(0, ...forms.map(matchSpan));
-  // A match takes at least as many characters as the shortest form, and becomes the 10-character
-  // marker; any other character stays one character, of at most 3 bytes.
-  const growth =
-    forms.length === 0 ? 1 : Math.ceil(REDACTED.length / Math.min(...forms.map((f) => f.length)));
-  const edgeBytes = maxMatchLength * Math.max(3, growth);
-  const edgeChars = maxMatchLength * Math.max(1, growth);
-  // On text already redacted once: the values left, and the markers, which a cut mustn't split.
-  const cutRanges = (value: string) => merge([...ranges(value), ...markerRanges(value)]);
+  // Part of a value cut off by the end of what was read spans at most `maxMatchLength` characters
+  // of the text, and less once cleaned, except where markers replaced values inside it. Matches
+  // next to each other merge into one marker, so each marker stands for at least one character
+  // more than the shortest form; any other character stays one character, of at most 3 bytes.
+  const shortest = forms.length === 0 ? 1 : Math.min(...forms.map((f) => f.length));
+  const markers = Math.floor(maxMatchLength / (shortest + 1)) + 1;
+  const edgeChars = maxMatchLength + REDACTED.length * markers;
+  const edgeBytes = 3 * maxMatchLength + REDACTED.length * markers;
   return {
     text,
     clean,
-    cleanCut: (value, max) => {
-      if (value.length <= max) return clean(value);
-      // Only the start is read: the cap plus the longest match, after stripping. The window grows
+    cleanCut: (value, max, options = {}) => {
+      // Only the start is read: the cap plus the edge margin, once cleaned. The window grows
       // while stripping leaves less than that (a page full of invisible characters), up to
       // MAX_CLEAN_WINDOW characters.
-      const need = max + maxMatchLength;
-      let size = need;
-      let pre = stripped(value.slice(0, size));
-      while (pre.length < need && size < value.length && size < MAX_CLEAN_WINDOW) {
-        size = Math.min(MAX_CLEAN_WINDOW, size * 2);
-        pre = stripped(value.slice(0, size));
+      const need = max + edgeChars;
+      let size = Math.min(value.length, need, MAX_CLEAN_WINDOW);
+      let cleaned = clean(value.slice(0, size));
+      while (cleaned.length < need && size < value.length && size < MAX_CLEAN_WINDOW) {
+        size = Math.min(value.length, MAX_CLEAN_WINDOW, size * 2);
+        cleaned = clean(value.slice(0, size));
       }
-      const whole = size >= value.length;
-      const found = cutRanges(pre);
-      if (whole && pre.length <= max) return applyRanges(pre, found);
-      // Where reading stopped short, the end of `pre` can hold the start of a value no form
+      const whole = size >= value.length && options.complete !== false;
+      if (whole && cleaned.length <= max) return cleaned;
+      // Where reading stopped short, the end of `cleaned` can hold the start of a value no form
       // matches any more, so the cut stays clear of it.
-      const at = whole ? max : Math.min(max, Math.max(0, pre.length - edgeChars));
-      const kept = applyRanges(pre.slice(0, cutOutside(found, at)), found);
-      // A value at the cut is replaced whole, so the text can run a marker's length past `max`.
-      return kept.length > max + REDACTED.length ? cut(kept, max) : `${kept}…`;
+      const at = whole ? max : Math.min(max, Math.max(0, cleaned.length - edgeChars));
+      return `${cleaned.slice(0, cutBefore(markerRanges(cleaned), cleaned, at))}…`;
     },
     ranges,
-    cutRanges,
     maxMatchLength,
     edgeBytes,
+    edgeChars,
     tag: (strings, ...values) =>
       strings.reduce((out, part, i) => {
         if (i >= values.length) return out + part;
@@ -182,19 +198,62 @@ export function cutOutside(ranges: readonly Range[], at: number): number {
 }
 
 /**
- * The most characters of text a match of `form` can stand for, in any view. A character of a view
- * stands for at most 18 of the text: a `\uXXXX` escape (6), each of whose characters is
- * percent-encoded (3 each). A percent-decoded character stands for at most 12 (4 UTF-8 bytes). A
- * space of a collapsed view stands for a run of up to 8 whitespace characters, each up to 18.
+ * Where to cut `text` at or before `at`: before any range that holds `at`, and never between the
+ * two halves of a surrogate pair.
+ */
+export function cutBefore(ranges: readonly Range[], text: string, at: number): number {
+  for (const [start, end] of ranges) if (start < at && at < end) return start;
+  const code = text.charCodeAt(at - 1);
+  return at > 0 && code >= 0xd800 && code <= 0xdbff ? at - 1 : at;
+}
+
+/** A pattern for whether text holds anything `sanitize` would change. */
+const ANY_STRIPPED = new RegExp(STRIPPED.source, "u");
+const hasStripped = (text: string) => ANY_STRIPPED.test(text);
+// oxlint-disable-next-line no-control-regex -- ESC and CSI start a terminal escape.
+const HAS_INTRODUCER = /[\x1B\x9B]/;
+
+/** `sanitize`, with each `[REDACTED]` marker kept whole: an escape before one can't eat into it. */
+function sanitizeAround(text: string): string {
+  if (!text.includes(REDACTED)) return sanitize(text);
+  const parts = text.split(REDACTED);
+  // An escape cut short just before a marker took the value's first character: it goes too, so
+  // its introducer doesn't stay behind as a stray `[`.
+  return parts
+    .map((part, index) => sanitize(index < parts.length - 1 ? dropDanglingEscape(part) : part))
+    .join(REDACTED);
+}
+
+/** The text with what `pattern` matches taken out (a carriage return kept as a newline). */
+function strippedView(text: string, pattern: RegExp): View {
+  const out = new ViewBuilder(text.length);
+  const find = new RegExp(pattern.source, pattern.flags);
+  let at = 0;
+  for (let match = find.exec(text); match; match = find.exec(text)) {
+    out.copy(text, at, match.index);
+    const kept = strippedTo(match[0]);
+    if (kept) out.push(kept, match.index, match.index + match[0].length);
+    at = match.index + match[0].length;
+  }
+  out.copy(text, at, text.length);
+  return out.view();
+}
+
+/**
+ * The most characters of text a match of `form` can stand for, in any view (see `views`). A
+ * character of a view stands for at most 36 of the text: a `\uXXXX` escape whose characters are
+ * escaped again (6 times 6), or 4 UTF-8 bytes percent-encoded twice with every character of the
+ * inner encoding encoded (4 times 9). A space of a collapsed view stands for a run of up to 8
+ * whitespace characters, each up to 36.
  */
 function matchSpan(form: string): number {
   let spaces = 0;
   for (let i = 0; i < form.length; i++) if (form.charCodeAt(i) === 32) spaces++;
-  return 18 * form.length + (144 - 18) * spaces;
+  return 36 * form.length + (288 - 36) * spaces;
 }
 
 /** Where `[REDACTED]` already stands in text. */
-function markerRanges(text: string): Range[] {
+export function markerRanges(text: string): Range[] {
   const found: Range[] = [];
   for (let at = text.indexOf(REDACTED); at !== -1; at = text.indexOf(REDACTED, at + 1)) {
     found.push([at, at + REDACTED.length]);
@@ -231,17 +290,22 @@ function isToken(text: string, index: number): boolean {
 
 /**
  * Finds every occurrence of every form, overlapping ones included. Long forms are found anywhere,
- * by their first few characters and then compared whole; short forms only as a whole token.
+ * by their first few characters and then compared whole; short forms only as a whole token. A
+ * form longer than HASHED_FORM_LENGTH is compared by a hash of the text's prefixes, so each
+ * comparison takes constant time and a long run of one character (a form of 4096 zeros in a page
+ * of zeros) stays linear. Two hashes modulo primes near 2^26 make a false match about one in
+ * 2^52; one would only redact more than it should.
  */
 function matcher(long: Set<string>, short: Set<string>): (text: string) => Range[] {
   const anchor = MIN_SUBSTRING_LENGTH;
-  const byPrefix = new Map<string, string[]>();
+  const byPrefix = new Map<string, { form: string; hash?: FormHash }[]>();
   const longFirst = new Set<number>();
   for (const form of long) {
     const key = form.slice(0, anchor);
+    const entry = form.length > HASHED_FORM_LENGTH ? { form, hash: formHash(form) } : { form };
     const list = byPrefix.get(key);
-    if (list) list.push(form);
-    else byPrefix.set(key, [form]);
+    if (list) list.push(entry);
+    else byPrefix.set(key, [entry]);
     longFirst.add(form.charCodeAt(0));
   }
   const byLength = new Map<number, Set<string>>();
@@ -254,11 +318,16 @@ function matcher(long: Set<string>, short: Set<string>): (text: string) => Range
   }
   return (text) => {
     const found: Range[] = [];
+    let prefixes: PrefixHashes | undefined;
     for (let i = 0; i < text.length; i++) {
       const c = text.charCodeAt(i);
       if (longFirst.has(c)) {
-        for (const form of byPrefix.get(text.slice(i, i + anchor)) ?? []) {
-          if (text.startsWith(form, i)) found.push([i, i + form.length]);
+        for (const { form, hash } of byPrefix.get(text.slice(i, i + anchor)) ?? []) {
+          if (i + form.length > text.length) continue;
+          const same = hash
+            ? (prefixes ??= prefixHashes(text)).matches(i, hash)
+            : text.startsWith(form, i);
+          if (same) found.push([i, i + form.length]);
         }
       }
       if (shortFirst.has(c) && !isToken(text, i - 1)) {
@@ -270,6 +339,62 @@ function matcher(long: Set<string>, short: Set<string>): (text: string) => Range
       }
     }
     return found;
+  };
+}
+
+const P1 = 67_108_859;
+const P2 = 67_108_837;
+const B1 = 131;
+const B2 = 137;
+
+/** Two polynomial hashes of a form, and the base to the power of its length for each. */
+interface FormHash {
+  length: number;
+  h1: number;
+  h2: number;
+  pow1: number;
+  pow2: number;
+}
+
+function formHash(form: string): FormHash {
+  let h1 = 0;
+  let h2 = 0;
+  let pow1 = 1;
+  let pow2 = 1;
+  for (let i = 0; i < form.length; i++) {
+    const c = form.charCodeAt(i);
+    h1 = (h1 * B1 + c) % P1;
+    h2 = (h2 * B2 + c) % P2;
+    pow1 = (pow1 * B1) % P1;
+    pow2 = (pow2 * B2) % P2;
+  }
+  return { length: form.length, h1, h2, pow1, pow2 };
+}
+
+/** The same hashes of every prefix of a text, so any stretch's hash takes constant time. */
+interface PrefixHashes {
+  matches: (at: number, form: FormHash) => boolean;
+}
+
+function prefixHashes(text: string): PrefixHashes {
+  // Values stay below 2^26, so a product stays below 2^53 and is exact.
+  const h1 = new Int32Array(text.length + 1);
+  const h2 = new Int32Array(text.length + 1);
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1[i + 1] = (h1[i]! * B1 + c) % P1;
+    h2[i + 1] = (h2[i]! * B2 + c) % P2;
+  }
+  const stretch = (h: Int32Array, p: number, pow: number, at: number, end: number) =>
+    (((h[end]! - ((h[at]! * pow) % p)) % p) + p) % p;
+  return {
+    matches: (at, form) => {
+      const end = at + form.length;
+      return (
+        stretch(h1, P1, form.pow1, at, end) === form.h1 &&
+        stretch(h2, P2, form.pow2, at, end) === form.h2
+      );
+    },
   };
 }
 
@@ -358,25 +483,39 @@ const ESCAPED = /\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[\\/"'bfnrt])/;
 
 /**
  * The text as it is, and decoded in each way a value might be encoded inside it: percent
- * decoding (with `+` as a space or not), backslash unescaping, and both, percent first; and each
- * of those with every run of whitespace as one space. Made one at a time, so only a few are held
- * at once.
+ * decoding (with `+` as a space or not, and twice), backslash unescaping (twice for the text as it
+ * is), and both, percent first; and each of those with every run of whitespace as one space. Made
+ * one at a time, so only a few are held at once.
  */
 function* views(text: string): Generator<View> {
-  yield* withDerived({ text });
+  // Unescaped twice only from the text as it is: JSON inside JSON.
+  yield* withDerived({ text }, 2);
   if (PERCENT.test(text) || text.includes("+")) {
-    yield* withDerived(percentDecoded(text, false));
-    if (text.includes("+")) yield* withDerived(percentDecoded(text, true));
+    const decoded = percentDecoded(text, false);
+    yield* withDerived(decoded, 1);
+    // Percent-decoded twice: a URL that holds the value, itself percent-encoded.
+    if (PERCENT.test(decoded.text)) {
+      yield* withDerived(through(percentDecoded(decoded.text, false), decoded), 0);
+    }
+    if (text.includes("+")) yield* withDerived(percentDecoded(text, true), 1);
   }
 }
 
-/** A view, unescaped, and both with their whitespace collapsed, where they have any to change. */
-function* withDerived(base: View): Generator<View> {
+/**
+ * A view, unescaped up to `unescapes` times, and each of those with its whitespace collapsed,
+ * where they have any to change.
+ */
+function* withDerived(base: View, unescapes: number): Generator<View> {
   yield base;
-  const escaped = ESCAPED.test(base.text) ? through(unescaped(base.text), base) : undefined;
-  if (escaped) yield escaped;
-  for (const view of [base, escaped]) {
-    if (view && LOOSE_WHITESPACE.test(view.text)) yield through(collapsedView(view.text), view);
+  const all = [base];
+  let last = base;
+  for (let n = 0; n < unescapes && ESCAPED.test(last.text); n++) {
+    last = through(unescaped(last.text), last);
+    all.push(last);
+    yield last;
+  }
+  for (const view of all) {
+    if (LOOSE_WHITESPACE.test(view.text)) yield through(collapsedView(view.text), view);
   }
 }
 

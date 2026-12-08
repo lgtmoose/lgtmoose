@@ -95,6 +95,41 @@ function big(mb) {
   return page("Big", `<h1>Big page</h1><script>console.error("x".repeat(${size}));</script>`);
 }
 
+// A page for the runner's own checks: `errors` console errors, `fails` requests that answer 404,
+// and an uncaught error with `throw=1`. It has a search box that shows what was searched on
+// Enter, a banner that buttons hide or remove, and is taller than the viewport.
+function lab(errors, fails, raise) {
+  const count = (value) => Math.min(Number(value) || 0, 500);
+  return page(
+    "Lab",
+    `<h1>Lab</h1>
+<label for="q">Search</label><input id="q">
+<p data-testid="searched">Searched: nothing</p>
+<p id="banner">Sale today</p>
+<button id="hide">Hide banner</button><button id="remove">Remove banner</button>
+<div style="height: 3000px"></div><p>Page end</p>
+<script>
+  for (let i = 0; i < ${count(errors)}; i++) console.error("lab error " + i);
+  for (let i = 0; i < ${count(fails)}; i++) fetch("/missing/" + i).catch(() => {});
+  if (${raise === "1"}) setTimeout(() => { throw new Error("lab exploded"); }, 0);
+  document.getElementById("q").addEventListener("keydown", (event) => {
+    if (event.key === "Enter")
+      document.querySelector("[data-testid=searched]").textContent = "Searched: " + event.target.value;
+  });
+  document.getElementById("hide").onclick = () => { document.getElementById("banner").style.display = "none"; };
+  document.getElementById("remove").onclick = () => document.getElementById("banner").remove();
+</script>`,
+  );
+}
+
+// The app exits 50 ms after it serves this page. The page shows "Leaving" for half a second, so
+// a scenario can wait past the exit.
+const exitPage = page(
+  "Bye",
+  `<h1>Bye</h1><p id="leaving">Leaving</p>
+<script>setTimeout(() => document.getElementById("leaving").remove(), 500);</script>`,
+);
+
 export function serveShop({ bug = false } = {}) {
   boundLifetime();
   const port = Number(process.argv[2]);
@@ -126,6 +161,20 @@ export function serveShop({ bug = false } = {}) {
         ),
       );
     if (url.pathname === "/big") return send(200, "text/html", big(url.searchParams.get("mb")));
+    if (url.pathname === "/lab")
+      return send(
+        200,
+        "text/html",
+        lab(
+          url.searchParams.get("errors"),
+          url.searchParams.get("fails"),
+          url.searchParams.get("throw"),
+        ),
+      );
+    if (url.pathname === "/exit") {
+      res.writeHead(200, { "content-type": "text/html" });
+      return res.end(exitPage, () => setTimeout(() => process.exit(3), 50));
+    }
     if (url.pathname === "/health") return send(200, "application/json", '{"ok":true}');
     if (url.pathname === "/admin") return send(403, "text/plain", "forbidden");
     return send(404, "text/plain", "not found");

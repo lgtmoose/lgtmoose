@@ -1,15 +1,23 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { onLoopback } from "./browser.js";
+import { cleanEvidence, onLoopback, pendingEvidence } from "./browser.js";
 import { RunnerInputSchema } from "./input.js";
 import {
   MINIMAL_PATH,
   OutputBuffer,
   appEnvironment,
   outputEndBytes,
+  runToCompletion,
   spawnErrorMessage,
+  startProcess,
 } from "./process.js";
 import { MAX_CLEAN_WINDOW, REDACTED, createRedactor } from "./redact.js";
 import { cut, sanitize } from "./text.js";
+import { emptyEvidence } from "./result.js";
+import { runVerify } from "./run.js";
+import { cartScenario, inputFor } from "./test-helpers.js";
 
 const KEY = "top secret/key-ABCDEFGHIJKLMNOP";
 
@@ -309,13 +317,16 @@ describe("createRedactor: hostile values and text", () => {
     const huge = `${"x".repeat(990)}${KEY}${"y".repeat(48 * 1024 * 1024)}`;
     const started = Date.now();
     const out = redactor.cleanCut(huge, 1000);
-    expect(Date.now() - started).toBeLessThan(200);
+    // Reading all 48 MiB takes many seconds; a short window takes milliseconds. The bound leaves
+    // room for a slow machine.
+    expect(Date.now() - started).toBeLessThan(2000);
     expect(out).toBe(`${"x".repeat(990)}${REDACTED}…`);
   });
 
-  it("cuts after a value that runs across the cut, never through it", () => {
+  it("cuts before a value that runs across the cut, never through it", () => {
     const redactor = createRedactor([KEY]);
-    expect(redactor.cleanCut(`abc${KEY}${"z".repeat(50)}`, 10)).toBe(`abc${REDACTED}…`);
+    expect(redactor.cleanCut(`abc${KEY}${"z".repeat(50)}`, 10)).toBe("abc…");
+    expect(redactor.cleanCut(`abc${KEY}${"z".repeat(50)}`, 15)).toBe(`abc${REDACTED}zz…`);
     expect(redactor.cleanCut("short", 10)).toBe("short");
   });
 });
@@ -406,8 +417,8 @@ describe("cuts: a value split by an invisible character or a terminal escape", (
     ["a terminal escape", escape],
   ])("is redacted whole at a cleanCut, split by %s", (_, split) => {
     const redactor = createRedactor([KEY]);
-    const text = `${"a".repeat(995)}${KEY.slice(0, 8)}${split}${KEY.slice(8)}${"z".repeat(50)}`;
-    expect(redactor.cleanCut(text, 1000)).toBe(`${"a".repeat(995)}${REDACTED}…`);
+    const text = `${"a".repeat(985)}${KEY.slice(0, 8)}${split}${KEY.slice(8)}${"z".repeat(50)}`;
+    expect(redactor.cleanCut(text, 1000)).toBe(`${"a".repeat(985)}${REDACTED}zzzzz…`);
   });
 
   it.each([
@@ -416,11 +427,11 @@ describe("cuts: a value split by an invisible character or a terminal escape", (
   ])("is redacted whole at an output cut, split by %s", (_, split) => {
     const redactor = createRedactor([KEY]);
     const buffer = new OutputBuffer(1024, redactor);
-    buffer.write(Buffer.from(`${"a".repeat(505)}${KEY.slice(0, 8)}${split}${KEY.slice(8)}`));
+    buffer.write(Buffer.from(`${"a".repeat(495)}${KEY.slice(0, 8)}${split}${KEY.slice(8)}`));
     buffer.write(Buffer.from("b".repeat(3000)));
     const out = buffer.text();
     expect(out).not.toMatch(/top|secret|ABCDEF|MNOP/);
-    expect(out.startsWith(`${"a".repeat(505)}${REDACTED}`)).toBe(true);
+    expect(out.startsWith(`${"a".repeat(495)}${REDACTED}`)).toBe(true);
   });
 });
 
@@ -625,13 +636,222 @@ describe("OutputBuffer: bounded memory and time", () => {
     const line = `${String.fromCodePoint(0x200b).repeat(999)}${String.fromCodePoint(0x2028)}`;
     const filler = (chars: number) => line.repeat(Math.ceil(chars / 1000)).slice(0, chars);
     // The value runs across the end of the most `cleanCut` reads, and 32 Mi characters follow.
-    const page = `${"x".repeat(2000)}${filler(MAX_CLEAN_WINDOW - 2008)}${secret}${filler(32 * 1024 * 1024)}`;
+    const page = `${"x".repeat(4000)}${filler(MAX_CLEAN_WINDOW - 4008)}${secret}${filler(32 * 1024 * 1024)}`;
     const started = Date.now();
     const out = redactor.cleanCut(page, 3000);
     // About a second for 4 Mi characters read; the whole page takes over 20.
     expect(Date.now() - started).toBeLessThan(8000);
     // Stripping leaves less than the cap, so the window grew to its most. Its end can hold part
-    // of a value, so the cut keeps clear of it: what's shown stops short of the 2000 x's.
-    expect(out).toMatch(/^x{900,1999}…$/);
+    // of a value, so the cut keeps clear of it: what's shown stops short of the cap.
+    expect(out).toMatch(/^x{2000,2999}…$/);
   }, 30_000);
+});
+
+describe("cleanCut: a short value beside a long one", () => {
+  const parts = (value: string) =>
+    Array.from({ length: Math.max(0, value.length - 5) }, (_, i) => value.slice(i, i + 6));
+  const log = (values: string[]) =>
+    Array.from(
+      { length: 200 },
+      (_, i) => `line ${i}: level=info ok=${values[i % values.length]} took ${i}ms\n`,
+    ).join("");
+
+  it.each([[["1", "tok-live-abcdef123456"]], [["true", "postgres://u:p@db/app"]], [["3000"]]])(
+    "shows close to the whole cap of a long text, and no part of a value (%j)",
+    (values) => {
+      const redactor = createRedactor(values);
+      const out = redactor.cleanCut(log(values), 2000);
+      expect(out.endsWith("…")).toBe(true);
+      expect(out.length).toBeGreaterThan(1900);
+      expect(out.length).toBeLessThanOrEqual(2001);
+      for (const value of values.filter((v) => v.length >= 6)) {
+        expect(
+          parts(value).some((part) => out.includes(part)),
+          value,
+        ).toBe(false);
+      }
+    },
+  );
+
+  it("stays within the cap when redaction lengthens text that was under it", () => {
+    const redactor = createRedactor(["a"]);
+    const text = "a ".repeat(1000);
+    const out = redactor.cleanCut(text, 5000);
+    expect(out.length).toBeLessThanOrEqual(5001);
+    expect(out).toMatch(/^(\[REDACTED\] )+…$/);
+  });
+});
+
+describe("OutputBuffer: redaction that lengthens output under the cap", () => {
+  it("cuts it to the cap", () => {
+    const redactor = createRedactor(["a"]);
+    const buffer = new OutputBuffer(4096, redactor);
+    buffer.write(Buffer.from("a\n".repeat(1500)));
+    const out = buffer.text();
+    expect(out).toMatch(/bytes dropped/);
+    const shown = out.replace(/\n\[\.\.\. \d+ bytes dropped \.\.\.\]\n/, "");
+    expect(Buffer.byteLength(shown)).toBeLessThanOrEqual(4096);
+    expect(shown).not.toMatch(/\[RED(?!ACTED\])|(?<!\[REDACT)ED\]/);
+  });
+
+  it("shows multibyte output over the cap without a broken character", () => {
+    const buffer = new OutputBuffer(1000, createRedactor([]));
+    buffer.write(Buffer.from(`${"€".repeat(33_333)}x`));
+    expect(buffer.text()).not.toContain(String.fromCharCode(0xfffd));
+  });
+});
+
+describe("createRedactor: encodings applied twice", () => {
+  const value = "pässwörd-0123";
+  const backslash = String.fromCharCode(92);
+  /** Every character as a `\uXXXX` escape, the way Python's ensure_ascii writes the non-ASCII ones. */
+  const escapeAll = (text: string) =>
+    text
+      .split("")
+      .map((c) => `${backslash}u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
+      .join("");
+  const pythonEscape = (text: string) =>
+    text.replace(
+      /[^\x20-\x7e]/g,
+      (c) => `${backslash}u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    );
+
+  it.each([
+    ["percent-encoded twice", encodeURIComponent(encodeURIComponent(value))],
+    ["JSON-escaped twice (Python, ensure_ascii)", JSON.stringify(pythonEscape(value)).slice(1, -1)],
+    ["every character escaped, then JSON-escaped", JSON.stringify(escapeAll(value)).slice(1, -1)],
+    ["percent-encoded, then JSON-escaped", JSON.stringify(encodeURIComponent(value)).slice(1, -1)],
+  ])("redacts a value %s", (_, form) => {
+    const redactor = createRedactor([value]);
+    expect(redactor.clean(`body=${form};`)).toBe(`body=${REDACTED};`);
+  });
+});
+
+describe("clean: a terminal escape at or inside a value", () => {
+  const ESC = String.fromCharCode(0x1b);
+  const value = "Kx9fQ2mZ7pL4wR8t";
+
+  it.each([
+    ["directly before it", `a ${ESC}[${value} b`],
+    ["splitting it", `a Kx9f${ESC}[Q2mZ7pL4wR8t b`],
+    ["with parameters, directly before it", `a ${ESC}[31${value} b`],
+    ["after a whole escape, before it", `a ${ESC}[K${value} b`],
+  ])("redacts the value with an escape %s, and keeps the marker whole", (_, text) => {
+    const out = createRedactor([value]).clean(text);
+    expect(out).toBe(`a ${REDACTED} b`);
+  });
+});
+
+describe("the redactor's matcher: long runs of one character", () => {
+  it("matches a 4 KiB value of zeros in 256 KiB of zeros quickly", () => {
+    const redactor = createRedactor(["0".repeat(4096)]);
+    const started = Date.now();
+    const out = redactor.text("0".repeat(256 * 1024));
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(out.startsWith(REDACTED)).toBe(true);
+  });
+});
+
+describe("cleanEvidence", () => {
+  const raw = (text: string) => ({ text, complete: true });
+
+  it("cleans what the page produced while there's time", () => {
+    const pending = pendingEvidence();
+    pending.consoleErrors.push({ text: raw(`failed: ${KEY}`) });
+    pending.failedRequests.push({
+      method: raw("GET"),
+      url: raw("http://127.0.0.1/x"),
+      status: 500,
+    });
+    const evidence = emptyEvidence();
+    cleanEvidence(pending, evidence, createRedactor([KEY]), { until: Date.now() + 5000 });
+    expect(evidence.consoleErrors).toEqual([{ text: `failed: ${REDACTED}` }]);
+    expect(evidence.failedRequests).toHaveLength(1);
+  });
+
+  it("drops and counts what is left when the time runs out or the run is aborted", () => {
+    const pending = pendingEvidence();
+    pending.consoleErrors.push({ text: raw(KEY) }, { text: raw(KEY) });
+    pending.failedRequests.push({ method: raw("GET"), url: raw(KEY) });
+    const evidence = emptyEvidence();
+    cleanEvidence(pending, evidence, createRedactor([KEY]), { until: Date.now() - 1 });
+    expect(evidence.consoleErrors).toEqual([]);
+    expect(evidence.failedRequests).toEqual([]);
+    expect(evidence.dropped).toMatchObject({ consoleErrors: 2, failedRequests: 1 });
+
+    const controller = new AbortController();
+    controller.abort();
+    const again = pendingEvidence();
+    again.consoleErrors.push({ text: raw(KEY) });
+    const after = emptyEvidence();
+    cleanEvidence(again, after, createRedactor([KEY]), {
+      until: Date.now() + 5000,
+      signal: controller.signal,
+    });
+    expect(after.dropped.consoleErrors).toBe(1);
+  });
+});
+
+describe("stopping a process group", () => {
+  /** A group member that ignores SIGTERM, then writes `file` after 500 ms. */
+  const lingering = (file: string) =>
+    `(trap '' TERM; touch '${file}.ready'; sleep 0.5; echo done > '${file}') >/dev/null 2>&1 & ` +
+    `while [ ! -e '${file}.ready' ]; do sleep 0.02; done;`;
+
+  it("waits for the rest of the group, not only its leader, before SIGKILL", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "verify-runner-group-"));
+    try {
+      const file = join(dir, "done");
+      const output = new OutputBuffer(1024, createRedactor([]));
+      const child = startProcess(`${lingering(file)} sleep 30`, { cwd: dir, env: {}, output });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await child.stop();
+      expect(existsSync(file)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives a finished setup command's leftover processes the grace period too", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "verify-runner-group-"));
+    try {
+      const file = join(dir, "done");
+      const output = new OutputBuffer(1024, createRedactor([]));
+      const result = await runToCompletion(`${lingering(file)} exit 0`, {
+        cwd: dir,
+        env: {},
+        output,
+        timeoutMs: 10_000,
+      });
+      expect(result).toMatchObject({ ended: "exited", code: 0 });
+      expect(existsSync(file)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("runVerify before anything starts", () => {
+  it("reports aborted for a signal that fired before the run began", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const result = await runVerify(inputFor({ fixture: "working", port: 1, scenarios: [] }), {
+      outputDir: tmpdir(),
+      signal: controller.signal,
+    });
+    expect(result.blocked).toEqual({ reason: "aborted", message: "The run was stopped." });
+  });
+
+  it("treats a required variable named like an object property as missing", async () => {
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port: 1,
+        requiredEnv: ["constructor", "toString"],
+        scenarios: [cartScenario],
+      }),
+      { outputDir: tmpdir() },
+    );
+    expect(result.blocked?.reason).toBe("env_missing");
+  });
 });
