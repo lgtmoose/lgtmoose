@@ -133,8 +133,10 @@ function fakeGitHub(
         }
         return false;
       },
-      async openPull(name) {
-        for (const [number, pull] of repo(name).pulls) if (pull.state === "open") return number;
+      async openPull(name, _branch, into) {
+        for (const [number, pull] of repo(name).pulls) {
+          if (pull.state === "open" && pull.baseRef === into) return number;
+        }
         return undefined;
       },
       async commit(name, branch, base, file) {
@@ -166,6 +168,7 @@ function fakeGitHub(
           mergeCommitSha: undefined,
           mergedBy: undefined,
           headSha: undefined,
+          baseRef: pull.base,
         });
         return number;
       },
@@ -176,6 +179,7 @@ function fakeGitHub(
           mergeCommitSha: undefined,
           mergedBy: undefined,
           headSha: undefined,
+          baseRef: "main",
         });
       },
       async permissions(_repo, login) {
@@ -320,6 +324,7 @@ function merge(
     mergeCommitSha: sha,
     mergedBy,
     headSha,
+    baseRef: "main",
   });
 }
 
@@ -608,6 +613,7 @@ describe("syncLearnings", () => {
       mergeCommitSha: undefined,
       mergedBy: undefined,
       headSha: undefined,
+      baseRef: "main",
     });
     expect(store.rows.at(-1)).toMatchObject({ prNumber: 101, settled: false });
     later();
@@ -745,6 +751,7 @@ describe("syncLearnings", () => {
       mergeCommitSha: undefined,
       mergedBy: undefined,
       headSha: undefined,
+      baseRef: "main",
     });
     const { deps, learnings, store } = setup({ "acme/shop": shop });
     await learnings.insert(learning(), []);
@@ -971,6 +978,7 @@ describe("syncLearnings", () => {
       mergeCommitSha: undefined,
       mergedBy: undefined,
       headSha: undefined,
+      baseRef: "main",
     });
     expect(await syncLearnings(deps)).toMatchObject({ unchanged: 1, pullsClosed: 1, errors: 0 });
     expect(shop.pulls.get(9)?.state).toBe("closed");
@@ -1124,6 +1132,7 @@ describe("syncLearnings", () => {
       mergeCommitSha: undefined,
       mergedBy: undefined,
       headSha: shop.branchHead,
+      baseRef: "main",
     });
     tick(86_400_000);
     expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0, errors: 0 });
@@ -1158,5 +1167,91 @@ describe("syncLearnings", () => {
       expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 0, unchanged: 1 });
       expect(shop.commits).toHaveLength(1);
     }
+  });
+
+  it("treats a .lgtmoose.yaml that isn't a readable file as off, checked daily", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, logs, tick } = setup({ "acme/shop": shop });
+    await learnings.insert(learning(), []);
+    const github = deps.github;
+    let unreadable = true;
+    deps.github = {
+      ...github,
+      forInstallation: async (id) => {
+        const repos = await github.forInstallation(id);
+        return {
+          ...repos,
+          fileAt: async (name, path, ref) => {
+            if (unreadable && path === ".lgtmoose.yaml") {
+              throw new SyncFileUnreadable(".lgtmoose.yaml is a directory.");
+            }
+            return repos.fileAt(name, path, ref);
+          },
+        };
+      },
+    };
+    const checks = async () => (await deps.store.checks()).get("acme/shop");
+    expect(await syncLearnings(deps)).toMatchObject({ disabled: 1, errors: 0 });
+    expect(await checks()).toMatchObject({ enabled: false });
+    expect(logs).toContain("learnings sync: unreadable .lgtmoose.yaml, treated as off");
+    const first = (await checks())?.at.getTime();
+
+    // The next day: looked at again, still no error, and marked checked again.
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ disabled: 1, errors: 0 });
+    expect((await checks())?.at.getTime()).toBeGreaterThan(first ?? Infinity);
+
+    // Fixed: synced the day after.
+    unreadable = false;
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+  });
+
+  it("never adopts or retires through a PR from the sync branch into another branch", async () => {
+    const shop = fakeRepo(ENABLED);
+    // Someone opened a PR from the sync branch into a release branch.
+    shop.pulls.set(7, {
+      state: "open",
+      merged: false,
+      mergeCommitSha: undefined,
+      mergedBy: undefined,
+      headSha: undefined,
+      baseRef: "release",
+    });
+    const { deps, learnings, store, later, tick } = setup(
+      { "acme/shop": shop },
+      { permissions: { maya: "write" } },
+    );
+    const removed = (await learnings.insert(learning({ text: "Remove me." }), [])).learning;
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+    expect(store.rows).toMatchObject([{ prNumber: 100 }]);
+    expect(shop.pulls.get(7)?.state).toBe("open");
+
+    // The sync PR is retargeted at the release branch and merged there with a line deleted.
+    merge(shop, 100, "# LGTMoose learnings\n");
+    const merged = shop.pulls.get(100);
+    if (merged !== undefined) shop.pulls.set(100, { ...merged, baseRef: "release" });
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0, errors: 0 });
+    expect((await learnings.get(removed.id))?.status).toBe("active");
+    expect(store.rows.every((row) => row.settled)).toBe(true);
+    later();
+    expect(await syncLearnings(deps)).toMatchObject({ errors: 0 });
+  });
+
+  it("stops adopting an open sync PR retargeted at another branch", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, store, later } = setup({ "acme/shop": shop });
+    await learnings.insert(learning({ text: "One." }), []);
+    await syncLearnings(deps);
+    const pr = shop.pulls.get(100);
+    if (pr !== undefined) shop.pulls.set(100, { ...pr, baseRef: "release" });
+
+    // A new learning: the next sync opens a new PR into the default branch, and leaves #100.
+    await learnings.insert(learning({ text: "Two." }), []);
+    later();
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+    expect(shop.pulls.get(100)?.state).toBe("open");
+    expect(store.rows.filter((row) => !row.settled)).toMatchObject([{ prNumber: 101 }]);
   });
 });

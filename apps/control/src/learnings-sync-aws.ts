@@ -110,6 +110,7 @@ const pullReply = z.object({
   merge_commit_sha: z.string().nullable().optional(),
   merged_by: z.object({ login: z.string() }).nullable().optional(),
   head: z.object({ sha: z.string() }),
+  base: z.object({ ref: z.string() }).optional(),
 });
 const compareReply = z.object({ status: z.string() });
 const pullsReply = z.array(z.object({ number: z.number().int().positive() }));
@@ -220,6 +221,7 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
         mergeCommitSha: reply.merge_commit_sha ?? undefined,
         mergedBy: reply.merged_by?.login ?? undefined,
         headSha: reply.head.sha,
+        baseRef: reply.base?.ref,
       };
     },
     async isAncestor(repo, ancestor, head) {
@@ -238,12 +240,13 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
       const { status } = compareReply.parse(reply);
       return status === "identical" || status === "ahead";
     },
-    async openPull(repo, branch) {
+    async openPull(repo, branch, into) {
       const head = `${split(repo).owner}:${branch}`;
+      // Only one into the default branch: a PR from the branch into another isn't the sync PR.
       const rows = pullsReply.parse(
         await github.request(
           "GET",
-          `${base(repo)}/pulls?state=open&head=${encodeURIComponent(head)}&per_page=1`,
+          `${base(repo)}/pulls?state=open&head=${encodeURIComponent(head)}&base=${encodeURIComponent(into)}&per_page=1`,
         ),
       );
       return rows[0]?.number;

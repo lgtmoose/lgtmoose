@@ -147,11 +147,13 @@ describe("installationLearningsSync", () => {
           merge_commit_sha: "m1",
           merged_by: { login: "maya" },
           head: { sha: "h1" },
+          base: { ref: "main" },
         },
       },
-      "GET /repos/acme/shop/pulls?state=open&head=acme%3Algtmoose%2Flearnings-sync&per_page=1": {
-        body: [{ number: 9 }],
-      },
+      "GET /repos/acme/shop/pulls?state=open&head=acme%3Algtmoose%2Flearnings-sync&base=main&per_page=1":
+        {
+          body: [{ number: 9 }],
+        },
     });
     const github = installationLearningsSync(client(fetchFn), () => {});
     expect(await github.pull("acme/shop", 7)).toEqual({
@@ -160,8 +162,10 @@ describe("installationLearningsSync", () => {
       mergeCommitSha: "m1",
       mergedBy: "maya",
       headSha: "h1",
+      baseRef: "main",
     });
-    expect(await github.openPull("acme/shop", "lgtmoose/learnings-sync")).toBe(9);
+    // Only a PR into the default branch is the sync PR.
+    expect(await github.openPull("acme/shop", "lgtmoose/learnings-sync", "main")).toBe(9);
   });
 
   it("tells whether the recorded push is in a head's history", async () => {
