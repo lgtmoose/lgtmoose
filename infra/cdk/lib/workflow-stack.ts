@@ -803,12 +803,14 @@ export class WorkflowStack extends Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
     });
-    // The verify-run policy and the command aliases are the deployer's: fails synth past
-    // Lambda's 4 KB rather than at deploy.
+    // The command aliases, and the verify-run policy when verify runs are on, are the
+    // deployer's: fails synth past Lambda's 4 KB rather than at deploy.
     checkEnvironmentSize(
       fn,
       "conversation Lambda",
-      "Fewer or shorter verify.repos and verify.hosts, or fewer commandAliases, in lgtmoose.config.ts bring it under.",
+      props.verifyRuns === undefined
+        ? "Fewer commandAliases in lgtmoose.config.ts bring it under."
+        : "Fewer or shorter verify.repos and verify.hosts, or fewer commandAliases, in lgtmoose.config.ts bring it under.",
     );
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);

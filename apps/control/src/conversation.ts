@@ -274,8 +274,7 @@ export interface ConversationStore {
   /**
    * Records an accepted verify run (NIC-1319), its repository lowercased here, as GitHub
    * compares names. A request already recorded (the same `requestKey` on the PR, a redelivery)
-   * records nothing new. Optional: without it, `verify`
-   * can't be accepted.
+   * records nothing new. Optional: without it, `verify` can't be accepted.
    */
   recordVerifyRun?(run: VerifyRunRecord): Promise<void>;
 }

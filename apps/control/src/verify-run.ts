@@ -130,7 +130,8 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   // Each way a request can't be decided says which part was missing, in the reply and the log.
   const unavailable = (log: string, reply: string, error?: unknown): VerifyRunOutcome => {
     const fields: Record<string, unknown> = { repo, prNumber: request.prNumber };
-    // String(), never JSON.stringify: that throws on a circular or BigInt value.
+    // An Error's message, or String() of anything else: never JSON, which throws on a circular
+    // or BigInt value.
     if (error !== undefined) fields.error = errorText(error);
     request.log(`verify: ${log}`, fields);
     return refuse(reply);
@@ -346,7 +347,7 @@ async function changesRepoConfig(request: VerifyRunRequest): Promise<"yes" | "no
     request.log("verify: the pull request's files couldn't be read", {
       repo: request.repo,
       prNumber: request.prNumber,
-      error: error instanceof Error ? error.message : String(error),
+      error: errorText(error),
     });
     return "no";
   }
