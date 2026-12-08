@@ -103,8 +103,9 @@ export interface BatchCredentialAttempt {
 /**
  * What `provider_id` says for an attempt on a PR author's own token recorded before personal
  * providers (each attempt since names its own), beside its `person_id`. The
- * dashboard's provider lists leave out every row with a `person_id`, so this never merges with a
- * provider's usage, whatever the providers are called.
+ * dashboard's provider usage leaves out every row with a `person_id`, so this never merges with a
+ * provider's usage, whatever the providers are called; its runs list shows it as the author's
+ * token, never as a provider called this.
  */
 export const PERSON_USAGE_PROVIDER = "person";
 

@@ -38,6 +38,7 @@ import {
   pullRequestUrl,
   reviewCommentUrl,
   routeHash,
+  runProvidersLabel,
   severityLabel,
   signInMessage,
 } from "./format.js";
@@ -494,6 +495,49 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
     expect(
       tokenFormState(form, { token: "stored", storedAt: "2026-11-01T10:00:00Z" }),
     ).toMatchObject({ status: expect.not.stringContaining("Expires") });
+  });
+});
+
+describe("a run's providers on the Runs page (NIC-1335)", () => {
+  it("lists a run on shared providers only as their ids", () => {
+    expect(
+      runProvidersLabel({
+        providers: ["bedrock", "claude"],
+        personalProviders: [],
+        authorToken: false,
+      }),
+    ).toBe("bedrock, claude");
+  });
+
+  it("marks a personal provider as the author's", () => {
+    expect(
+      runProvidersLabel({
+        providers: [],
+        personalProviders: ["claude-personal"],
+        authorToken: false,
+      }),
+    ).toBe("claude-personal (author's)");
+  });
+
+  it("lists only the shared provider a run fell back to", () => {
+    expect(runProvidersLabel({ providers: ["bedrock"], personalProviders: [] })).toBe("bedrock");
+  });
+
+  it("shows a token from before personal providers as the author's token, not a provider", () => {
+    const label = runProvidersLabel({ providers: [], personalProviders: [], authorToken: true });
+    expect(label).toBe("author's token");
+    expect(label).not.toContain("person");
+  });
+
+  it("lists both, and a dash for none or an older API's reply", () => {
+    expect(
+      runProvidersLabel({
+        providers: ["bedrock"],
+        personalProviders: ["claude-personal"],
+        authorToken: false,
+      }),
+    ).toBe("bedrock, claude-personal (author's)");
+    expect(runProvidersLabel({ providers: [] })).toBe("—");
   });
 });
 

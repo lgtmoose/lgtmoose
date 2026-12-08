@@ -9,6 +9,7 @@ import {
   pullRequests,
   replaceBatchUsage,
   reviewRuns,
+  type BatchCredentialAttempt,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { eq } from "drizzle-orm";
@@ -537,6 +538,7 @@ describe("drizzleDashboardStore", () => {
         role: "reviewer",
         limitHit: true,
         fellBackTo: "bedrock",
+        details: { outcome: "fell_back" },
       },
       { runId, providerId: "bedrock", role: "reviewer" },
     ]);
@@ -548,9 +550,103 @@ describe("drizzleDashboardStore", () => {
     const use = await store.providerUse(["acme/people"], new Date("2000-01-01T00:00:00Z"));
     expect(use.map((row) => row.providerId)).toEqual(["bedrock"]);
     const [listed] = await store.recentRuns(["acme/people"], 10, 1);
-    expect(listed?.providers).toEqual(["bedrock"]);
+    expect(listed).toMatchObject({
+      providers: ["bedrock"],
+      personalProviders: [],
+      authorToken: false,
+    });
     expect(
       (await store.cooldowns(new Date("2026-11-15T10:00:00Z"))).map((row) => row.providerId),
     ).toEqual(["claude"]);
+  });
+});
+
+describe("a run's providers, personal ones apart (NIC-1335)", () => {
+  const at = "2026-11-15T10:00:00Z";
+  const reviewed = (
+    position: number,
+    credential: BatchCredentialAttempt["credential"],
+  ): BatchCredentialAttempt => ({
+    position,
+    credential,
+    outcome: "reviewed",
+    reason: "reviewed",
+    at,
+  });
+
+  /** A run on `repo` whose batches made `attempts`, recorded as the workflow's post step does. */
+  async function runWith(repo: string, batches: BatchCredentialAttempt[][]) {
+    const pr = await pullRequest(repo, 12);
+    const [run] = await db
+      .insert(reviewRuns)
+      .values({ pullRequestId: pr, headSha: "d".repeat(40), kind: "first", status: "succeeded" })
+      .returning({ id: reviewRuns.id });
+    const runId = run?.id ?? "";
+    await replaceBatchUsage(
+      db,
+      runId,
+      batchUsageRows(
+        runId,
+        batches.map((attempts, index) => ({ index, role: "reviewer", attempts })),
+      ),
+    );
+    const [listed] = await store.recentRuns([repo], 10, 12);
+    return listed;
+  }
+
+  it("lists a run on shared providers only, with no personal ones", async () => {
+    const listed = await runWith("acme/shared-only", [
+      [reviewed(1, { kind: "provider", providerId: "claude" })],
+      [reviewed(1, { kind: "provider", providerId: "bedrock" })],
+    ]);
+    expect(listed).toMatchObject({
+      providers: ["bedrock", "claude"],
+      personalProviders: [],
+      authorToken: false,
+    });
+  });
+
+  it("lists the personal provider a run reviewed on, apart from the shared ones", async () => {
+    const listed = await runWith("acme/personal", [
+      [reviewed(1, { kind: "person", userId: 42, providerId: "claude-personal" })],
+    ]);
+    expect(listed).toMatchObject({
+      providers: [],
+      personalProviders: ["claude-personal"],
+      authorToken: false,
+    });
+  });
+
+  it("lists only the shared provider a run fell back to from a personal one", async () => {
+    const listed = await runWith("acme/fell-back", [
+      [
+        {
+          position: 1,
+          credential: { kind: "person", userId: 42, providerId: "claude-personal" },
+          outcome: "fell_back",
+          reason: "plan_limit",
+          at,
+        },
+        reviewed(2, { kind: "provider", providerId: "bedrock" }),
+      ],
+    ]);
+    expect(listed).toMatchObject({
+      providers: ["bedrock"],
+      personalProviders: [],
+      authorToken: false,
+    });
+  });
+
+  it("lists a token recorded before personal providers as the author's, not a provider", async () => {
+    const listed = await runWith("acme/legacy", [[reviewed(1, { kind: "person", userId: 42 })]]);
+    expect(listed).toMatchObject({ providers: [], personalProviders: [], authorToken: true });
+  });
+
+  it("keeps personal providers out of the providers' usage", async () => {
+    const use = await store.providerUse(
+      ["acme/personal", "acme/fell-back", "acme/legacy"],
+      new Date("2000-01-01T00:00:00Z"),
+    );
+    expect(use.map((row) => row.providerId)).toEqual(["bedrock"]);
   });
 });

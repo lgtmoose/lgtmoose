@@ -110,6 +110,8 @@ function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSessio
         filesDone: 1,
         filesTotal: 1,
         providers: ["claude"],
+        personalProviders: [],
+        authorToken: false,
         startedAt: undefined,
         finishedAt: undefined,
         createdAt: NOW.toISOString(),

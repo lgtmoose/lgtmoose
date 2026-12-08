@@ -511,6 +511,24 @@ export function severityLabel(severity: string): string {
   return SEVERITY_LABELS[severity] ?? severity;
 }
 
+/**
+ * Who ran a run's batches, for the Runs page (NIC-1335): the deployment's providers, then the PR
+ * author's personal ones as "<id> (author's)", then "author's token" for one of their tokens
+ * recorded before personal providers were named. "—" when none is recorded.
+ */
+export function runProvidersLabel(run: {
+  providers: readonly string[];
+  personalProviders?: readonly string[] | undefined;
+  authorToken?: boolean | undefined;
+}): string {
+  const names = [
+    ...run.providers,
+    ...(run.personalProviders ?? []).map((id) => `${id} (author's)`),
+    ...(run.authorToken === true ? ["author's token"] : []),
+  ];
+  return names.length === 0 ? "—" : names.join(", ");
+}
+
 export function money(usd: number | undefined): string {
   return usd === undefined ? "—" : `$${usd.toFixed(usd < 1 ? 4 : 2)}`;
 }

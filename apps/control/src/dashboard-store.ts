@@ -1,4 +1,5 @@
 import {
+  PERSON_USAGE_PROVIDER,
   dashboardSessions,
   findings,
   postgresSpend,
@@ -177,8 +178,21 @@ export interface RunSummary {
   costUsd: number | undefined;
   filesDone: number;
   filesTotal: number | undefined;
-  /** Providers that ran batches of it, as recorded in `provider_usage`. */
+  /**
+   * The deployment's providers that ran batches of it, as recorded in `provider_usage`: never a
+   * PR author's own credential.
+   */
   providers: string[];
+  /**
+   * The PR author's personal providers that ran batches of it on their own credential (NIC-1335):
+   * apart from `providers`, since that spend isn't the deployment's.
+   */
+  personalProviders: string[];
+  /**
+   * Whether the PR author's own token ran batches of it, recorded before personal providers were
+   * named (`provider_id` `person`).
+   */
+  authorToken: boolean;
   startedAt: string | undefined;
   finishedAt: string | undefined;
   createdAt: string;
@@ -558,10 +572,18 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         )
         .orderBy(desc(reviewRuns.createdAt))
         .limit(limit);
-      const providers = new Map<string, Set<string>>();
+      // Who ran each run's batches: the deployment's providers, the PR author's personal ones,
+      // and whether a person's token from before those were named did (NIC-1335).
+      const shared = new Map<string, Set<string>>();
+      const personal = new Map<string, Set<string>>();
+      const authorToken = new Set<string>();
       if (rows.length > 0) {
         const usage = await db
-          .selectDistinct({ runId: providerUsage.runId, providerId: providerUsage.providerId })
+          .selectDistinct({
+            runId: providerUsage.runId,
+            providerId: providerUsage.providerId,
+            personal: sql<boolean>`${providerUsage.personId} is not null`,
+          })
           .from(providerUsage)
           .where(
             and(
@@ -569,16 +591,21 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
                 providerUsage.runId,
                 rows.map((row) => row.id),
               ),
-              // Providers only: a person's own token isn't one (NIC-1230).
-              isNull(providerUsage.personId),
               // Those that ran the batch, not ones it fell back from or failed on.
               PRODUCED_OUTPUT,
             ),
           );
         for (const row of usage) {
-          const set = providers.get(row.runId) ?? new Set<string>();
+          // A person's token recorded before personal providers names none (`person`): it's
+          // the author's token, never a provider called that.
+          if (row.personal && row.providerId === PERSON_USAGE_PROVIDER) {
+            authorToken.add(row.runId);
+            continue;
+          }
+          const byRun = row.personal ? personal : shared;
+          const set = byRun.get(row.runId) ?? new Set<string>();
           set.add(row.providerId);
-          providers.set(row.runId, set);
+          byRun.set(row.runId, set);
         }
       }
       return rows.map((row) => ({
@@ -593,7 +620,9 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         costUsd: row.costUsd === null ? undefined : Number(row.costUsd),
         filesDone: row.filesDone,
         filesTotal: row.filesTotal ?? undefined,
-        providers: [...(providers.get(row.id) ?? [])].sort(),
+        providers: [...(shared.get(row.id) ?? [])].sort(),
+        personalProviders: [...(personal.get(row.id) ?? [])].sort(),
+        authorToken: authorToken.has(row.id),
         startedAt: iso(row.startedAt),
         finishedAt: iso(row.finishedAt),
         createdAt: row.createdAt.toISOString(),

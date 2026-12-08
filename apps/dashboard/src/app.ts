@@ -41,6 +41,7 @@ import {
   pullRequestUrl,
   reviewCommentUrl,
   routeHash,
+  runProvidersLabel,
   severityLabel,
   signInMessage,
   when,
@@ -174,7 +175,12 @@ interface Run {
   costUsd: number | undefined;
   filesDone: number;
   filesTotal: number | undefined;
+  /** The deployment's providers that ran it; never the PR author's own credential. */
   providers: string[];
+  /** The PR author's personal providers that ran it on their credential (NIC-1335). */
+  personalProviders?: string[] | undefined;
+  /** Whether the author's token ran it, recorded before personal providers were named. */
+  authorToken?: boolean | undefined;
   startedAt: string | undefined;
   finishedAt: string | undefined;
   createdAt: string;
@@ -649,7 +655,7 @@ async function renderRuns(repo: string | undefined, pr: number | undefined): Pro
               : `${run.filesDone}/${run.filesTotal}`,
             duration(run.startedAt, run.finishedAt),
             money(run.costUsd),
-            run.providers.length === 0 ? "—" : run.providers.join(", "),
+            runProvidersLabel(run),
           ]),
         ),
   );
