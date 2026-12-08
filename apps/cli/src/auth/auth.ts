@@ -668,11 +668,20 @@ function legacyClaude(config: DeployConfig): ProviderConfig {
 }
 
 /**
- * How a changed lgtmoose.config.json takes effect under docker compose: the runner and the
- * dashboard read it at start, and `up -d` doesn't restart them for it (docs/compose.md). From
- * the repo root, where the CLI runs; compose still reads `.env` beside compose.yaml.
+ * How a changed lgtmoose.config.json takes effect under docker compose (docs/compose.md,
+ * "Upgrading and stopping"). The runner and the dashboard read it only at start, and the runner
+ * refuses to start when `LGTMOOSE_EGRESS_HOSTS` in `.env` doesn't match it, as a personal
+ * provider's hosts can change it. `restart` doesn't read a changed `.env` and `up -d` doesn't
+ * see a changed mounted file, so the egress hosts are checked, then the runner and the egress
+ * proxy (and the dashboard, when it runs) are recreated; `--no-deps` leaves Postgres and the
+ * gateway alone. From the repo root, where the CLI runs; compose still reads `.env` beside
+ * compose.yaml.
  */
-const COMPOSE_RESTART = "docker compose -f deploy/compose/compose.yaml restart runner dashboard";
+const COMPOSE_APPLY_CONFIG =
+  "re-run the egress-hosts command (docs/compose.md, step 3), update LGTMOOSE_EGRESS_HOSTS in " +
+  "deploy/compose/.env if its list changed, and recreate the runner and the egress proxy " +
+  "(add dashboard if you run it):\n" +
+  "  docker compose -f deploy/compose/compose.yaml up -d --no-deps --force-recreate runner egress-proxy";
 
 /**
  * The personal provider a `--mine` command stores for, and the auth method: the one `--id`
@@ -732,8 +741,7 @@ function pickPersonalProvider(
     const example = JSON.stringify({ id: target?.harness, ...target, credentials: "personal" });
     throw new AuthError(
       `No personal provider in ${file} takes ${kind.targets.map((t) => JSON.stringify(t)).join(" or ")}. ` +
-        `Add one to "providers", for example ${example}, then restart the runner and the ` +
-        `dashboard: ${COMPOSE_RESTART}`,
+        `Add one to "providers", for example ${example}, then ${COMPOSE_APPLY_CONFIG}`,
     );
   }
   throw new AuthError(
@@ -855,11 +863,11 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
   let off =
     "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them on to the next credential.\n";
   if (!configured) {
-    const apply =
+    const none = `personalCredentials.claude is off and ${file} has no personal provider, so nothing uses it until one is added`;
+    off =
       flags.secretsDir === undefined
-        ? "deployed"
-        : `the runner and the dashboard restarted (${COMPOSE_RESTART})`;
-    off = `personalCredentials.claude is off and ${file} has no personal provider, so nothing uses it until one is added and ${apply}.\n`;
+        ? `${none} and deployed.\n`
+        : `${none}. Then ${COMPOSE_APPLY_CONFIG}\n`;
   } else if (provider.id === LEGACY_PERSONAL_PROVIDER_ID) {
     off =
       "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them to the configured providers.\n";

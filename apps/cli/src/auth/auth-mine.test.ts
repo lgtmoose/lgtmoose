@@ -182,7 +182,7 @@ describe("auth claude --mine", () => {
     expect(result.stdout).toContain(
       "personalCredentials.claude is off and lgtmoose.config.json has no personal provider",
     );
-    expect(result.stdout).toContain("restart runner dashboard");
+    expect(result.stdout).toContain("up -d --no-deps --force-recreate runner egress-proxy");
     expect(h.run).not.toHaveBeenCalled();
   });
 
@@ -764,7 +764,7 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
     }
   });
 
-  it("tells compose to add JSON and restart, and AWS to add TS and deploy", async () => {
+  it("tells compose to add JSON and recreate, and AWS to add TS and deploy", async () => {
     const shared = JSON.stringify({
       region: "us-east-1",
       allowedOrgs: ["acme"],
@@ -779,8 +779,11 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
         'auth codex failed: No personal provider in lgtmoose.config.json takes {"harness":"codex","auth":"chatgpt-login"} ' +
           'or {"harness":"codex","auth":"access-token"}. Add one to "providers", for example ' +
           '{"id":"codex","harness":"codex","auth":"chatgpt-login","credentials":"personal"}, then ' +
-          "restart the runner and the dashboard: docker compose -f deploy/compose/compose.yaml " +
-          "restart runner dashboard\n",
+          "re-run the egress-hosts command (docs/compose.md, step 3), update LGTMOOSE_EGRESS_HOSTS " +
+          "in deploy/compose/.env if its list changed, and recreate the runner and the egress " +
+          "proxy (add dashboard if you run it):\n" +
+          "  docker compose -f deploy/compose/compose.yaml up -d --no-deps --force-recreate " +
+          "runner egress-proxy\n",
       );
       // The example is a provider the config takes.
       const example = JSON.parse(
@@ -793,14 +796,18 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
       const parsed = await compose.go(["list", "--mine", "--secrets-dir", dir]);
       expect(parsed.stderr).toBe("");
       expect(parsed.stdout).toContain("codex");
-      // The old personal Claude token, with no personal provider: restart, not deploy.
+      // The old personal Claude token, with no personal provider: the same, not deploy.
       await writeFile(paths.composeConfigPath, shared);
       const claude = await compose.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
       expect(claude.exitCode).toBe(0);
       expect(claude.stdout).toContain(
         "personalCredentials.claude is off and lgtmoose.config.json has no personal provider, so " +
-          "nothing uses it until one is added and the runner and the dashboard restarted " +
-          "(docker compose -f deploy/compose/compose.yaml restart runner dashboard).\n",
+          "nothing uses it until one is added. Then " +
+          "re-run the egress-hosts command (docs/compose.md, step 3), update LGTMOOSE_EGRESS_HOSTS " +
+          "in deploy/compose/.env if its list changed, and recreate the runner and the egress " +
+          "proxy (add dashboard if you run it):\n" +
+          "  docker compose -f deploy/compose/compose.yaml up -d --no-deps --force-recreate " +
+          "runner egress-proxy\n",
       );
 
       const aws = harness({
