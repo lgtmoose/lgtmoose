@@ -86,6 +86,12 @@ export interface CommentInfo {
   createdAt?: string;
 }
 
+/** A file a pull request changes: its path at head, and for a rename, its path before. */
+export interface ChangedFile {
+  path: string;
+  previousPath?: string;
+}
+
 export interface PullInfo {
   headSha: string;
   /** The base commit: where the repo config is read. Left out by older fakes. */
@@ -155,8 +161,8 @@ export interface ConversationGitHub {
    * the base branch, and the default branch for `branches`. Optional: without it, `verify` can't be accepted.
    */
   verifyRunsBlockAt?(repo: string, sha: string): Promise<VerifyRunsBlock | undefined>;
-  /** The paths the PR changes, at head. */
-  files(repo: string, number: number): Promise<string[]>;
+  /** The files the PR changes: each one's path at head, and its path before for a rename. */
+  files(repo: string, number: number): Promise<ChangedFile[]>;
   /** The collaborators API: a login's permission on the repository; `none` when unread. */
   permission(repo: string, login: string): Promise<Permission>;
   /** The org memberships API: an owner is `admin`. For a user account, only that user. */
@@ -1058,7 +1064,9 @@ async function approveCommand(context: Context, id: string): Promise<Outcome> {
 }
 
 async function learningsCommand(context: Context): Promise<Outcome> {
-  const paths = await context.github.files(context.job.repo, context.job.prNumber);
+  const paths = (await context.github.files(context.job.repo, context.job.prNumber)).map(
+    (file) => file.path,
+  );
   const found = await learningsForPullRequest(context.deps.learnings, {
     org: context.owner,
     repo: context.job.repo,
@@ -1112,7 +1120,11 @@ function verifyRun(context: Context): Promise<Outcome> {
     ...(github.verifyRunsBlockAt === undefined
       ? {}
       : { blockAt: async (sha: string) => github.verifyRunsBlockAt?.(job.repo, sha) }),
-    files: () => github.files(job.repo, job.prNumber),
+    // A rename counts both paths: moving `.lgtmoose.yaml` away changes it too.
+    files: async () =>
+      (await github.files(job.repo, job.prNumber)).flatMap((file) =>
+        file.previousPath === undefined ? [file.path] : [file.path, file.previousPath],
+      ),
     ...(store.recordVerifyRun === undefined
       ? {}
       : { record: async (run: VerifyRunRecord) => store.recordVerifyRun?.(run) }),

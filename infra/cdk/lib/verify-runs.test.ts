@@ -4,6 +4,7 @@ import {
   VERIFY_RUNS_DEPLOY_LIMITS,
   VERIFY_RUNS_ENV,
   VERIFY_RUNS_ENV_MAX_BYTES,
+  SECRET_NAMES,
   parseDeployConfig,
   readVerifyRunsEnv,
   verifyRunsEnv,
@@ -73,6 +74,99 @@ function conversationEnv(stacks: Record<string, Resources>): Record<string, unkn
   return (fn.Properties.Environment as { Variables: Record<string, unknown> }).Variables;
 }
 
+type Statement = {
+  Effect?: string;
+  Action?: string | string[];
+  NotAction?: string | string[];
+  Resource?: unknown;
+  NotResource?: unknown;
+};
+
+/** A verify environment's secret, as Secrets Manager names its ARN (with its random suffix). */
+const VERIFY_SECRET_ARN = `arn:aws:secretsmanager:us-east-1:ACCOUNT:secret:${SECRET_NAMES.verifyEnvironment("acme/web", "staging")}-AbCdEf`;
+
+/** Pseudo parameters as the sample ARN has them; anything else stands for one specific value. */
+const PSEUDO: Record<string, string> = {
+  "AWS::Partition": "aws",
+  "AWS::Region": "us-east-1",
+  "AWS::AccountId": "ACCOUNT",
+  "AWS::URLSuffix": "amazonaws.com",
+};
+const OPAQUE = "\u0000";
+
+/** A policy's resource as the text IAM matches: intrinsics resolved as far as they can be. */
+function render(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value !== null && typeof value === "object") {
+    const node = value as Record<string, unknown>;
+    if (typeof node.Ref === "string") return PSEUDO[node.Ref] ?? OPAQUE;
+    const join = node["Fn::Join"];
+    if (Array.isArray(join) && Array.isArray(join[1])) {
+      return (join[1] as unknown[]).map(render).join(String(join[0]));
+    }
+    const sub = node["Fn::Sub"];
+    if (typeof sub === "string") {
+      return sub.replace(/\$\{([^}]+)\}/g, (_, name: string) => PSEUDO[name] ?? OPAQUE);
+    }
+  }
+  return OPAQUE;
+}
+
+/** One character of an IAM pattern as regex source: `*` and `?` are wildcards. */
+function patternChar(c: string): string {
+  if (c === "*") return "[\\s\\S]*";
+  if (c === "?") return "[\\s\\S]";
+  return c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Whether an IAM pattern (`*` and `?` wildcards, case as given) matches `text`. */
+function iamMatches(pattern: string, text: string, ignoreCase = false): boolean {
+  const source = pattern.split("").map(patternChar).join("");
+  return new RegExp(`^${source}$`, ignoreCase ? "i" : "").test(text);
+}
+
+function list(value: unknown): unknown[] {
+  if (value === undefined) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+/**
+ * Every allowed statement, in any IAM policy, managed policy or role in the templates, that
+ * grants `secretsmanager:GetSecretValue` on `*` or on a resource a verify secret's ARN matches.
+ */
+function verifySecretReads(stacks: Record<string, Resources>): Statement[] {
+  const documents = Object.values(stacks)
+    .flatMap((resources) => Object.values(resources))
+    .flatMap((resource) => {
+      const props = resource.Properties;
+      if (resource.Type === "AWS::IAM::Policy" || resource.Type === "AWS::IAM::ManagedPolicy") {
+        return [props.PolicyDocument];
+      }
+      if (resource.Type === "AWS::IAM::Role") {
+        return list(props.Policies).map((p) => (p as { PolicyDocument: unknown }).PolicyDocument);
+      }
+      return [];
+    });
+  const read = "secretsmanager:GetSecretValue";
+  return documents
+    .flatMap((document) => list((document as { Statement?: unknown }).Statement) as Statement[])
+    .filter((statement) => statement.Effect === "Allow")
+    .filter((statement) =>
+      statement.NotAction === undefined
+        ? list(statement.Action).some((action) => iamMatches(String(action), read, true))
+        : !list(statement.NotAction).some((action) => iamMatches(String(action), read, true)),
+    )
+    .filter((statement) => {
+      if (statement.NotResource !== undefined) {
+        return !list(statement.NotResource).some((r) => iamMatches(render(r), VERIFY_SECRET_ARN));
+      }
+      return list(statement.Resource).some((resource) => {
+        const pattern = render(resource);
+        return pattern === "*" || iamMatches(pattern, VERIFY_SECRET_ARN);
+      });
+    });
+}
+
 /** Every template as JSON, with asset hashes and the like left as they are. */
 const text = (stacks: Record<string, Resources>) => JSON.stringify(stacks);
 
@@ -98,7 +192,71 @@ describe("verify runs in the stacks", () => {
   it("gives no role access to verify environments, and the review proxy no verify hosts", () => {
     const all = text(on);
     expect(all).not.toContain("lgtmoose/verify");
+    // No statement reads a verify secret through a wildcard either, on or off.
+    expect(verifySecretReads(on)).toEqual([]);
+    expect(verifySecretReads(off)).toEqual([]);
     expect(all.split(HOST).length - 1).toBe(1);
+  });
+
+  it("catches a wildcard grant that could read a verify environment", () => {
+    const arn = (name: string) => ({
+      "Fn::Join": [
+        "",
+        [
+          "arn:",
+          { Ref: "AWS::Partition" },
+          ":secretsmanager:",
+          { Ref: "AWS::Region" },
+          ":",
+          { Ref: "AWS::AccountId" },
+          `:secret:${name}`,
+        ],
+      ],
+    });
+    const policy = (statement: Statement): Resources => ({
+      Grant: {
+        Type: "AWS::IAM::Policy",
+        Properties: { PolicyDocument: { Statement: [statement] } },
+      },
+    });
+    const reads = (statement: Statement) => verifySecretReads({ extra: policy(statement) });
+    const get = "secretsmanager:GetSecretValue";
+    // Each of these could read lgtmoose/verify/...
+    for (const statement of [
+      { Effect: "Allow", Action: get, Resource: "*" },
+      { Effect: "Allow", Action: get, Resource: arn("lgtmoose/*") },
+      { Effect: "Allow", Action: "secretsmanager:*", Resource: arn("lgtmoose/verify/*") },
+      { Effect: "Allow", Action: "*", Resource: arn("*") },
+      {
+        Effect: "Allow",
+        Action: [get],
+        Resource: { "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:*:*:secret:*" },
+      },
+      { Effect: "Allow", NotAction: "s3:*", Resource: "*" },
+    ] satisfies Statement[]) {
+      expect(reads(statement)).toEqual([statement]);
+    }
+    // In a role's inline policy too.
+    const inline: Resources = {
+      Role: {
+        Type: "AWS::IAM::Role",
+        Properties: {
+          Policies: [
+            { PolicyDocument: { Statement: [{ Effect: "Allow", Action: get, Resource: "*" }] } },
+          ],
+        },
+      },
+    };
+    expect(verifySecretReads({ extra: inline })).toHaveLength(1);
+    // ...and these can't.
+    for (const statement of [
+      { Effect: "Deny", Action: get, Resource: "*" },
+      { Effect: "Allow", Action: "secretsmanager:DescribeSecret", Resource: "*" },
+      { Effect: "Allow", Action: get, Resource: arn("lgtmoose/person/*") },
+      { Effect: "Allow", Action: get, Resource: { Ref: "ProviderSecret" } },
+    ] satisfies Statement[]) {
+      expect(reads(statement)).toEqual([]);
+    }
   });
 
   it("fits the conversation Lambda's 4 KB with the most repositories, hosts and aliases", () => {

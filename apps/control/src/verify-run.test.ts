@@ -3,11 +3,13 @@ import type { ReviewJob } from "@lgtmoose/core";
 import { memoryLearningStore, type Permission } from "@lgtmoose/learnings";
 import { describe, expect, it } from "vitest";
 import { helpText } from "./commands.js";
+import { githubConversation } from "./conversation-aws.js";
 import { NotAFile } from "./repo-config.js";
 import {
   handleConversation,
   REPLY_MARKER,
   type ConversationDeps,
+  type ChangedFile,
   type ConversationGitHub,
   type PullInfo,
 } from "./conversation.js";
@@ -71,7 +73,8 @@ interface Options {
   baseYaml?: string | undefined;
   /** `.lgtmoose.yaml` at the default branch (main)'s tip, when it isn't the base; default: baseYaml. */
   defaultYaml?: string | undefined;
-  files?: string[];
+  /** The files the PR changes: a path, or a rename with its path before. */
+  files?: (string | ChangedFile)[];
   shadow?: boolean;
 }
 
@@ -119,7 +122,10 @@ function fake(options: Options = {}) {
       }
       return parseVerifyRunsBlock(baseYaml);
     },
-    files: async () => options.files ?? ["src/app.ts"],
+    files: async () =>
+      (options.files ?? ["src/app.ts"]).map((file) =>
+        typeof file === "string" ? { path: file } : file,
+      ),
     permission: async (_repo, login) => {
       read.push(`permission@${login}`);
       return options.permissions?.[login] ?? (login === "maint" ? "write" : "read");
@@ -455,6 +461,38 @@ describe("@lgtmoose verify with verify runs on", () => {
     const plain = fake({ policy: { repos: [REPO], hosts: [] } });
     await handleConversation(plain.deps, job());
     expect(answer(plain.replies)[0]).not.toContain("This pull request changes");
+  });
+
+  it("counts a rename of .lgtmoose.yaml as a change to it, from GitHub's file list on", async () => {
+    // GitHub lists a rename by its new path, with the old one as previous_filename.
+    const client = {
+      request: async () => {
+        throw new Error("not asked");
+      },
+      list: async (path: string) => {
+        expect(path).toBe("/repos/acme/web/pulls/12/files");
+        return [
+          { filename: "src/app.ts", status: "modified" },
+          { filename: "config/old.yaml", previous_filename: ".lgtmoose.yaml", status: "renamed" },
+        ];
+      },
+    };
+    const github = githubConversation(
+      client as unknown as Parameters<typeof githubConversation>[0],
+      async () => "lgtmoose",
+      () => undefined,
+    );
+    const files = await github.files(REPO, 12);
+    expect(files).toEqual([
+      { path: "src/app.ts" },
+      { path: "config/old.yaml", previousPath: ".lgtmoose.yaml" },
+    ]);
+    // The base branch's block still counts, and the reply says so.
+    const f = fake({ policy: { repos: [REPO], hosts: [] }, files });
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)[0]).toContain(
+      "This pull request changes `.lgtmoose.yaml`, but only the `verify:` block on base branch main counts.",
+    );
   });
 
   it("runs as the base branch says when the PR changes verify: on its own branch", async () => {

@@ -516,6 +516,44 @@ describe("the AWS store", () => {
     ]);
   });
 
+  it("says the values are stored when tagging fails after them, and doesn't report success", async () => {
+    // An update: creating tags a new secret in one step, so tagging is its own step only here.
+    const { client, sent } = sender({
+      CreateSecretCommand: named("ResourceExistsException"),
+      TagResourceCommand: named("AccessDeniedException", "not allowed to tag"),
+    });
+    const h = harness({ file: DOTENV, store: awsVerifyEnvStore(client, "us-east-1") });
+    const result = await verify(
+      h,
+      "env",
+      "set",
+      "acme/web",
+      "staging",
+      "--from-file",
+      ".env",
+      "--yes",
+    );
+    expect(sent.map((s) => s.name)).toEqual([
+      CreateSecretCommand.name,
+      PutSecretValueCommand.name,
+      TagResourceCommand.name,
+    ]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe(
+      "verify env set failed: AWS Secrets Manager (us-east-1) failed on tagging lgtmoose/verify/acme/web/staging (its values are stored; run this again): not allowed to tag.\n",
+    );
+    expect(result.stdout).not.toContain("Stored");
+    // Nothing from the requests: no values (checked by verify()), no tags, no request fields.
+    for (const text of [
+      "SecretString",
+      "ClientRequestToken",
+      "lgtmoose:keys",
+      "lgtmoose:key-count",
+    ]) {
+      expect(result.everything).not.toContain(text);
+    }
+  });
+
   it("lists from tags without reading a value, and only this repository's", async () => {
     const { client, sent } = sender();
     expect(await awsVerifyEnvStore(client, "us-east-1").list("acme/web")).toEqual([

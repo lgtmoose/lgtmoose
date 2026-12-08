@@ -69,7 +69,9 @@ const pullReply = z.object({
   }),
   user: userSchema,
 });
-const fileReply = z.array(z.object({ filename: z.string() }));
+const fileReply = z.array(
+  z.object({ filename: z.string(), previous_filename: z.string().optional() }),
+);
 
 function split(repo: string): { owner: string; repo: string } {
   const [owner = "", name = ""] = repo.split("/");
@@ -181,7 +183,11 @@ export function githubConversation(
       const rows = fileReply.parse(
         await client.list(`${repoPath(split(repo))}/pulls/${number}/files`),
       );
-      return rows.map((row) => row.filename);
+      return rows.map((row) =>
+        row.previous_filename === undefined
+          ? { path: row.filename }
+          : { path: row.filename, previousPath: row.previous_filename },
+      );
     },
     permission: (repo, login) => collaboratorPermission(client, split(repo), login, log),
     orgRole: (org, login) => orgRole(client, org, login, log),
