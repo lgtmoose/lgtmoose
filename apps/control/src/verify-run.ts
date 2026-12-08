@@ -275,6 +275,9 @@ async function defaultBranchAllows(
 /** Longest a key path from the file may be in a reply. */
 const KEY_PATH_MAX = 100;
 
+/** The most bad keys an invalid block's reply names; it counts the rest. */
+const INVALID_KEYS_SHOWN = 5;
+
 /**
  * The reply for an invalid `verify:` block: its bad keys as code, an issue on the block itself
  * with zod's message, or that the file isn't YAML at all (with its line). A GitHub host in
@@ -288,7 +291,7 @@ function invalidReply(error: ConfigError, where: string): string {
     const line = /\(line (\d+)\)/.exec(yaml.message)?.[1];
     return `\`.lgtmoose.yaml\` on ${where} isn't valid YAML${line === undefined ? "" : ` (line ${line})`}, so nothing was run.`;
   }
-  const parts = [
+  const all = [
     ...new Set(
       error.issues.map((issue) => {
         // Bidi, zero-width and control characters out, so a key can't read as another.
@@ -300,7 +303,10 @@ function invalidReply(error: ConfigError, where: string): string {
           : `\`${path}\``;
       }),
     ),
-  ].slice(0, 5);
+  ];
+  // The first few, and how many more, so a long list doesn't read as all of them.
+  const parts = all.slice(0, INVALID_KEYS_SHOWN);
+  if (all.length > parts.length) parts.push(`and ${all.length - parts.length} more`);
   return `The \`verify:\` block on ${where} is invalid (${parts.join(", ")}), so nothing was run.`;
 }
 

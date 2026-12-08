@@ -397,6 +397,20 @@ describe("@lgtmoose verify with verify runs on", () => {
     expect(await replyTo({ policy: POLICY, baseYaml: "verify:\n  environment: Prod\n" })).toMatch(
       / is invalid \(.*\), so nothing was run\. This pull request changes `\.lgtmoose\.yaml`, but only the `verify:` block on base branch main counts\.$/,
     );
+    // Replies that can't decide, when the base branch's own read fails.
+    const failBase = (thrown: Error) => (_f: unknown, github: ConversationGitHub) => {
+      github.verifyRunsBlockAt = async () => {
+        throw thrown;
+      };
+    };
+    expect(await replyTo({ policy: POLICY }, failBase(new Error("GitHub answered 502")))).toBe(
+      `The \`verify:\` block on the base branch couldn't be read, so nothing was run. Try again later.${note} main counts.`,
+    );
+    expect(
+      await replyTo({ policy: POLICY }, failBase(new NotAFile(".lgtmoose.yaml is a directory."))),
+    ).toBe(
+      `\`.lgtmoose.yaml\` on base branch main isn't a file LGTMoose can read: it's a directory, a submodule, a symlink out of the repository, or over 1 MB. Nothing was run.${note} main counts.`,
+    );
     // Replies that can't decide, once the base block is read.
     const onRelease = {
       policy: POLICY,
@@ -488,6 +502,11 @@ describe("@lgtmoose verify with verify runs on", () => {
       "The `verify:` block on base branch main is invalid (`verify.hosts[0]`: GitHub's hosts can't be listed), so nothing was run.",
     );
     expect(github).not.toContain("api.github.com");
+    // Past five bad keys, the reply counts the rest.
+    const seven = ["a", "b", "c", "d", "e", "f", "g"].map((key) => `  ${key}: x\n`).join("");
+    expect(await replyTo(`${BASE_YAML}${seven}`)).toBe(
+      "The `verify:` block on base branch main is invalid (`verify.a`, `verify.b`, `verify.c`, `verify.d`, `verify.e`, and 2 more), so nothing was run.",
+    );
     // A key with a bidi override or a zero-width space reads in the reply as it is.
     expect(await replyTo(`${BASE_YAML}  "a\u202Eb\u200Bc": x\n`)).toBe(
       "The `verify:` block on base branch main is invalid (`verify.abc`), so nothing was run.",
