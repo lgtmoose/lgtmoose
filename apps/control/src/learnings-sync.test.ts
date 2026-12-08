@@ -30,7 +30,7 @@ interface FakeRepo {
   /** Undefined: an empty repository. */
   tip: string | undefined;
   pulls: Map<number, SyncPull>;
-  commits: { branch: string; content: string }[];
+  commits: { branch: string; content: string; fresh?: boolean }[];
   /** How GitHub refuses the branch update, if it does. */
   refuse?: "forbidden" | "ruleset";
   /** GitHub refuses to open a PR, once. */
@@ -44,6 +44,8 @@ interface FakeRepo {
   unreadable?: Set<string>;
   /** Reads of the learnings file that fail with a 502 before one succeeds. */
   failingReads?: number;
+  /** The default branch's name: `main` unless set. */
+  defaultName?: string;
   /** The bodies of the PRs the sync opened. */
   bodies?: string[];
   /** The sync branch's tip, and each commit's parent. */
@@ -102,7 +104,10 @@ function fakeGitHub(
         })),
       async defaultBranch(name) {
         const { tip } = repo(name);
-        return tip === undefined ? undefined : { name: "main", sha: tip, treeSha: `tree-${tip}` };
+        const { defaultName = "main" } = repo(name);
+        return tip === undefined
+          ? undefined
+          : { name: defaultName, sha: tip, treeSha: `tree-${tip}` };
       },
       async fileAt(name, path, ref) {
         const target = repo(name);
@@ -133,13 +138,13 @@ function fakeGitHub(
         }
         return false;
       },
-      async openPull(name, _branch, into) {
-        for (const [number, pull] of repo(name).pulls) {
-          if (pull.state === "open" && pull.baseRef === into) return number;
-        }
-        return undefined;
+      async openPulls(name) {
+        // PRs from the sync branch, into whichever branch each targets: they share its head.
+        return [...repo(name).pulls]
+          .filter(([, pull]) => pull.state === "open")
+          .map(([number, pull]) => ({ number, baseRef: pull.baseRef ?? "main" }));
       },
-      async commit(name, branch, base, file) {
+      async commit(name, branch, base, file, _message, { fresh }) {
         const target = repo(name);
         if (target.refuse === "forbidden") {
           throw new GitHubError(403, "Resource not accessible by integration", "POST", "/x");
@@ -150,7 +155,7 @@ function fakeGitHub(
         const files = new Map(target.files.get(base.sha));
         files.set(file.path, file.content);
         target.files.set(sha, files);
-        target.commits.push({ branch, content: file.content });
+        target.commits.push({ branch, content: file.content, fresh });
         target.parents.set(sha, base.sha);
         target.branchHead = sha;
         return sha;
@@ -1207,7 +1212,7 @@ describe("syncLearnings", () => {
     expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
   });
 
-  it("never adopts or retires through a PR from the sync branch into another branch", async () => {
+  it("pushes nothing while a PR from the sync branch into another branch is open", async () => {
     const shop = fakeRepo(ENABLED);
     // Someone opened a PR from the sync branch into a release branch.
     shop.pulls.set(7, {
@@ -1218,40 +1223,92 @@ describe("syncLearnings", () => {
       headSha: undefined,
       baseRef: "release",
     });
-    const { deps, learnings, store, later, tick } = setup(
+    const { deps, learnings, store, logs, tick } = setup({ "acme/shop": shop });
+    await learnings.insert(learning(), []);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 0, errors: 0 });
+    // Its head isn't moved, and it isn't adopted.
+    expect(shop.commits).toEqual([]);
+    expect(store.rows).toEqual([]);
+    expect(logs).toContain(
+      "learnings sync: sync branch has an open PR into release; close it to resume syncing",
+    );
+
+    // Still open the next day: still nothing. Closed: the sync resumes the day after.
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 0, errors: 0 });
+    expect(shop.commits).toEqual([]);
+    await deps.github.forInstallation(1).then((repos) => repos.closePull("acme/shop", 7));
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+    expect(store.rows).toMatchObject([{ prNumber: 100 }]);
+  });
+
+  it("retires nothing through a sync PR merged into another branch", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, store, tick } = setup(
       { "acme/shop": shop },
       { permissions: { maya: "write" } },
     );
     const removed = (await learnings.insert(learning({ text: "Remove me." }), [])).learning;
-    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
-    expect(store.rows).toMatchObject([{ prNumber: 100 }]);
-    expect(shop.pulls.get(7)?.state).toBe("open");
+    await syncLearnings(deps);
 
-    // The sync PR is retargeted at the release branch and merged there with a line deleted.
+    // Retargeted at the release branch and merged there with a line deleted: the default
+    // branch doesn't have the merge commit.
+    const tip = shop.tip;
     merge(shop, 100, "# LGTMoose learnings\n");
+    shop.tip = tip;
     const merged = shop.pulls.get(100);
     if (merged !== undefined) shop.pulls.set(100, { ...merged, baseRef: "release" });
     tick(86_400_000);
     expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0, errors: 0 });
     expect((await learnings.get(removed.id))?.status).toBe("active");
     expect(store.rows.every((row) => row.settled)).toBe(true);
-    later();
-    expect(await syncLearnings(deps)).toMatchObject({ errors: 0 });
   });
 
-  it("stops adopting an open sync PR retargeted at another branch", async () => {
+  it("retires through a sync PR merged before the default branch was renamed", async () => {
     const shop = fakeRepo(ENABLED);
-    const { deps, learnings, store, later } = setup({ "acme/shop": shop });
+    const { deps, learnings, tick } = setup(
+      { "acme/shop": shop },
+      { permissions: { maya: "write" } },
+    );
+    const removed = (await learnings.insert(learning({ text: "Remove me." }), [])).learning;
+    await syncLearnings(deps);
+    merge(shop, 100, "# LGTMoose learnings\n");
+    // Renamed after the merge: the PR still says `main`, and the merge commit is on `trunk`.
+    shop.defaultName = "trunk";
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 1, errors: 0 });
+    expect((await learnings.get(removed.id))?.status).toBe("retired");
+  });
+
+  it("settles an open sync PR retargeted at another branch, and leaves its branch alone", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, store, logs, later } = setup({ "acme/shop": shop });
     await learnings.insert(learning({ text: "One." }), []);
     await syncLearnings(deps);
     const pr = shop.pulls.get(100);
     if (pr !== undefined) shop.pulls.set(100, { ...pr, baseRef: "release" });
 
-    // A new learning: the next sync opens a new PR into the default branch, and leaves #100.
+    // A new learning: #100 is no longer adopted, and its branch isn't pushed while it's open.
     await learnings.insert(learning({ text: "Two." }), []);
     later();
-    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 0, errors: 0 });
+    expect(shop.commits).toHaveLength(1);
     expect(shop.pulls.get(100)?.state).toBe("open");
-    expect(store.rows.filter((row) => !row.settled)).toMatchObject([{ prNumber: 101 }]);
+    expect(store.rows.every((row) => row.settled)).toBe(true);
+    expect(logs).toContain(
+      "learnings sync: sync branch has an open PR into release; close it to resume syncing",
+    );
+  });
+
+  it("recreates the branch when no sync PR is open, and moves it under an open one", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, later } = setup({ "acme/shop": shop });
+    await learnings.insert(learning({ text: "One." }), []);
+    await syncLearnings(deps);
+    await learnings.insert(learning({ text: "Two." }), []);
+    later();
+    await syncLearnings(deps);
+    expect(shop.commits.map((commit) => commit.fresh)).toEqual([true, false]);
   });
 });

@@ -153,13 +153,15 @@ export interface LearningsSyncRepos {
    * any other failure throws.
    */
   isAncestor(repo: string, ancestor: string, head: string): Promise<boolean>;
-  /** The open PR from `branch` in the repository itself, if any. */
-  openPull(repo: string, branch: string, base: string): Promise<number | undefined>;
+  /** The open PRs from `branch` in the repository itself, into any branch. */
+  openPulls(repo: string, branch: string): Promise<{ number: number; baseRef: string }[]>;
   /**
-   * Commits `content` at `path` on top of `base` and points `branch` at that commit, creating
-   * the branch or moving it there. Returns the commit's SHA. Throws `SyncWriteRefused` when
-   * GitHub refuses the branch update, such as for a ruleset. `syncLearnings` reads a 403 from
-   * it, or from `closePull`, as a refusal too.
+   * Commits `content` at `path` on top of `base` and points `branch` at that commit. With
+   * `fresh` (no sync PR is open), the branch is deleted and created again at the commit, so a
+   * stale tip is never force-moved; otherwise it's moved there, or created when missing. Returns
+   * the commit's SHA. Throws `SyncWriteRefused` when GitHub refuses the tree or the branch
+   * update, such as for a ruleset. `syncLearnings` reads a 403 from it, or from `closePull`, as
+   * a refusal too.
    */
   commit(
     repo: string,
@@ -167,6 +169,7 @@ export interface LearningsSyncRepos {
     base: { sha: string; treeSha: string },
     file: { path: string; content: string },
     message: string,
+    options: { fresh: boolean },
   ): Promise<string>;
   createPull(
     repo: string,
@@ -483,16 +486,25 @@ async function settle(
   const pull = await github.pull(repo, record.prNumber);
   // An open one is checked against the default branch when the repository is synced.
   if (pull.state === "open") return { record, baseRef: pull.baseRef };
-  // A sync PR someone retargeted at another branch and merged there: its deletions don't speak
+  // A sync PR merged into a branch that isn't the default one now: someone retargeted it, or
+  // the default branch was renamed or switched since. Its merge counts only if the merge commit
+  // is in the default branch's history (a rename); merged elsewhere, its deletions don't speak
   // for the learnings, so it's settled with nothing retired.
   if (pull.merged && pull.baseRef !== undefined) {
-    const defaultName = (await github.defaultBranch(repo))?.name;
-    if (defaultName !== undefined && pull.baseRef !== defaultName) {
+    const current = await github.defaultBranch(repo);
+    if (
+      current !== undefined &&
+      pull.baseRef !== current.name &&
+      !(
+        pull.mergeCommitSha !== undefined &&
+        (await github.isAncestor(repo, pull.mergeCommitSha, current.sha))
+      )
+    ) {
       deps.log("learnings sync: sync PR merged into another branch, nothing retired", {
         repo,
         pr: record.prNumber,
         base: pull.baseRef,
-        defaultBranch: defaultName,
+        defaultBranch: current.name,
       });
       await deps.store.settle(record.id);
       return undefined;
@@ -534,7 +546,8 @@ async function syncRepo(
   if (base === undefined) return false;
   let open = pending?.record;
   // The recorded PR was retargeted at another branch: it isn't the sync PR any more, so its
-  // push is settled, with nothing retired, and it's left alone.
+  // push is settled, with nothing retired. The branch is its head, so nothing is pushed while
+  // it's open (below).
   if (open !== undefined && pending?.baseRef !== undefined && pending.baseRef !== base.name) {
     deps.log("learnings sync: sync PR targets another branch, no longer adopted", {
       repo,
@@ -549,8 +562,8 @@ async function syncRepo(
   try {
     config = parseRepoConfigYaml(await github.fileAt(repo, ".lgtmoose.yaml", base.sha));
   } catch (error) {
-    // An invalid config, or a path that isn't a readable file (a directory, a symlink, a
-    // submodule, a file over 1 MB): treated as off, and looked at again the next day, rather
+    // An invalid config, or a path that isn't a readable file (a directory, a symlink to a
+    // directory or out of the repository, a submodule, a file over 1 MB): treated as off, and looked at again the next day, rather
     // than failing every run. A failed read still throws, and is retried.
     if (!(error instanceof ConfigError || error instanceof SyncFileUnreadable)) throw error;
     counts.reposChecked += 1;
@@ -589,7 +602,10 @@ async function syncRepo(
     // The default branch has it already. An open PR proposes something older: merged, it
     // would write stale learnings back, so it's closed.
     // One with no record (say the run stopped after opening it) is closed too.
-    const stale = open?.prNumber ?? (await github.openPull(repo, SYNC_BRANCH, base.name));
+    const stale =
+      open?.prNumber ??
+      (await github.openPulls(repo, SYNC_BRANCH)).find((pull) => pull.baseRef === base.name)
+        ?.number;
     if (stale !== undefined) {
       await write(() => github.closePull(repo, stale));
       if (open !== undefined) await deps.store.settle(open.id);
@@ -604,14 +620,28 @@ async function syncRepo(
     counts.unchanged += 1;
     return true;
   }
-  // The open PR, looked up before anything is pushed. If the recorded one isn't it any more
-  // (merged or closed since the first pass), the next run settles it first.
-  const existing = await github.openPull(repo, SYNC_BRANCH, base.name);
+  // The open PRs from the branch, looked up before anything is pushed. One into another branch
+  // has the sync branch as its head too: pushing would make it propose the default branch's
+  // commits, so nothing is pushed until it's closed. Looked at again the next day.
+  const pulls = await github.openPulls(repo, SYNC_BRANCH);
+  const foreign = pulls.find((pull) => pull.baseRef !== base.name);
+  if (foreign !== undefined) {
+    deps.log(
+      `learnings sync: sync branch has an open PR into ${foreign.baseRef}; close it to resume syncing`,
+      { repo, pr: foreign.number, base: foreign.baseRef },
+    );
+    return false;
+  }
+  // The sync PR. If the recorded one isn't it any more (merged or closed since the first
+  // pass), the next run settles it first.
+  const existing = pulls.find((pull) => pull.baseRef === base.name)?.number;
   if (open !== undefined && existing !== open.prNumber) {
     throw new Error(`Sync PR #${open.prNumber} changed during the run.`);
   }
   const commitSha = await write(() =>
-    github.commit(repo, SYNC_BRANCH, base, { path: LEARNINGS_FILE_PATH, content }, COMMIT_MESSAGE),
+    github.commit(repo, SYNC_BRANCH, base, { path: LEARNINGS_FILE_PATH, content }, COMMIT_MESSAGE, {
+      fresh: existing === undefined,
+    }),
   );
   // The PR may have been merged or closed between the lookup and the branch moving. Recorded
   // anyway, the new push would replace the one it merged, and the next run would diff the

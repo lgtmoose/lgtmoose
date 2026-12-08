@@ -113,9 +113,19 @@ const pullReply = z.object({
   base: z.object({ ref: z.string() }).optional(),
 });
 const compareReply = z.object({ status: z.string() });
-const pullsReply = z.array(z.object({ number: z.number().int().positive() }));
+const pullsReply = z.array(
+  z.object({ number: z.number().int().positive(), base: z.object({ ref: z.string() }) }),
+);
 const shaReply = z.object({ sha: z.string() });
 const numberReply = z.object({ number: z.number().int().positive() });
+
+/** A ref that isn't there: GitHub answers 404, or 422 "Reference does not exist". */
+function notFound(error: GitHubError): boolean {
+  return (
+    error.status === 404 ||
+    (error.status === 422 && /reference does not exist/i.test(error.githubMessage ?? error.message))
+  );
+}
 
 function split(repo: string): { owner: string; repo: string } {
   const [owner = "", name = ""] = repo.split("/");
@@ -240,24 +250,34 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
       const { status } = compareReply.parse(reply);
       return status === "identical" || status === "ahead";
     },
-    async openPull(repo, branch, into) {
+    async openPulls(repo, branch) {
       const head = `${split(repo).owner}:${branch}`;
-      // Only one into the default branch: a PR from the branch into another isn't the sync PR.
+      // Into any branch: the caller tells the sync PR from one into another branch.
       const rows = pullsReply.parse(
         await github.request(
           "GET",
-          `${base(repo)}/pulls?state=open&head=${encodeURIComponent(head)}&base=${encodeURIComponent(into)}&per_page=1`,
+          `${base(repo)}/pulls?state=open&head=${encodeURIComponent(head)}&per_page=100`,
         ),
       );
-      return rows[0]?.number;
+      return rows.map((row) => ({ number: row.number, baseRef: row.base.ref }));
     },
-    async commit(repo, branch, from, file, message) {
-      const tree = shaReply.parse(
-        await github.request("POST", `${base(repo)}/git/trees`, {
-          base_tree: from.treeSha,
-          tree: [{ path: file.path, mode: "100644", type: "blob", content: file.content }],
-        }),
-      ).sha;
+    async commit(repo, branch, from, file, message, { fresh }) {
+      let tree: string;
+      try {
+        tree = shaReply.parse(
+          await github.request("POST", `${base(repo)}/git/trees`, {
+            base_tree: from.treeSha,
+            tree: [{ path: file.path, mode: "100644", type: "blob", content: file.content }],
+          }),
+        ).sha;
+      } catch (error) {
+        // Such as a file where the path needs a directory (`.lgtmoose` is a file): asking again
+        // won't help.
+        if (error instanceof GitHubError && error.status === 422) {
+          throw new SyncWriteRefused(`${file.path} can't be written there: ${error.message}`);
+        }
+        throw error;
+      }
       const commit = shaReply.parse(
         await github.request("POST", `${base(repo)}/git/commits`, {
           message,
@@ -265,21 +285,33 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
           parents: [from.sha],
         }),
       ).sha;
-      // Move the branch, or create it when it isn't there yet. A 422 on either is GitHub
-      // refusing the update, such as for a ruleset.
-      let exists = true;
-      try {
-        await github.request("GET", `${base(repo)}/git/ref/heads/${branch}`);
-      } catch (error) {
-        if (!(error instanceof GitHubError && error.status === 404)) throw error;
-        exists = false;
+      const ref = `${base(repo)}/git/refs/heads/${branch}`;
+      // With no sync PR open, the branch is deleted and created again, rather than force-moved
+      // from a stale tip: GitHub can refuse that move to an App without the workflows
+      // permission when the default branch changed workflow files since.
+      let exists = false;
+      if (fresh) {
+        try {
+          await github.request("DELETE", ref);
+        } catch (error) {
+          if (!(error instanceof GitHubError && notFound(error))) {
+            if (error instanceof GitHubError && error.status === 422) {
+              throw new SyncWriteRefused(error.message);
+            }
+            throw error;
+          }
+        }
+      } else {
+        try {
+          await github.request("GET", `${base(repo)}/git/ref/heads/${branch}`);
+          exists = true;
+        } catch (error) {
+          if (!(error instanceof GitHubError && error.status === 404)) throw error;
+        }
       }
       try {
         if (exists) {
-          await github.request("PATCH", `${base(repo)}/git/refs/heads/${branch}`, {
-            sha: commit,
-            force: true,
-          });
+          await github.request("PATCH", ref, { sha: commit, force: true });
         } else {
           await github.request("POST", `${base(repo)}/git/refs`, {
             ref: `refs/heads/${branch}`,
@@ -287,8 +319,20 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
           });
         }
       } catch (error) {
-        if (error instanceof GitHubError && error.status === 422) {
-          throw new SyncWriteRefused(error.message);
+        // A 422 is GitHub refusing the update, such as for a ruleset. Moving the open PR's
+        // branch is also refused to an App without the workflows permission when the default
+        // branch changed workflow files.
+        if (
+          error instanceof GitHubError &&
+          (error.status === 422 || (exists && error.status === 403 && !error.rateLimited))
+        ) {
+          throw new SyncWriteRefused(
+            exists
+              ? `${error.message} (if the default branch changed .github/workflows files since ` +
+                  "the sync PR was opened, GitHub refuses to move its branch without the " +
+                  "workflows permission; closing the sync PR lets the next run recreate the branch)"
+              : error.message,
+          );
         }
         throw error;
       }

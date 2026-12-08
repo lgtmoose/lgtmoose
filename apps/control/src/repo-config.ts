@@ -6,7 +6,8 @@ const contentReply = z.object({ content: z.string(), encoding: z.string() });
 
 /**
  * The path holds something the contents API doesn't return as a file's text: a directory (a
- * list), a submodule or symlink, or a file over its 1 MB limit (encoding `none`). Asking again
+ * list), a submodule, a symlink to a directory or out of the repository (a symlink to a file in
+ * it comes back as that file), or a file over its 1 MB limit (encoding `none`). Asking again
  * gives the same answer.
  */
 export class NotAFile extends Error {

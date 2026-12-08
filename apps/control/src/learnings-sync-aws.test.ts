@@ -69,13 +69,14 @@ describe("installationLearningsSync", () => {
     ]);
   });
 
-  const commit = (fetchFn: typeof fetch) =>
+  const commit = (fetchFn: typeof fetch, fresh = false) =>
     installationLearningsSync(client(fetchFn), () => {}).commit(
       "acme/shop",
       "lgtmoose/learnings-sync",
       { sha: "main-1", treeSha: "tree-1" },
       { path: ".lgtmoose/learnings.md", content: "# x\n" },
       "Sync",
+      { fresh },
     );
   const objects = {
     "POST /repos/acme/shop/git/trees": { status: 201, body: { sha: "tree-2" } },
@@ -130,6 +131,63 @@ describe("installationLearningsSync", () => {
     );
   });
 
+  it("names workflow files as the likely cause when moving an open sync PR's branch is refused", async () => {
+    const ref = "/repos/acme/shop/git/ref/heads/lgtmoose/learnings-sync";
+    const refs = "/repos/acme/shop/git/refs/heads/lgtmoose/learnings-sync";
+    for (const status of [403, 422]) {
+      const { fetchFn } = fakeFetch({
+        ...objects,
+        [`GET ${ref}`]: { body: { ref: "x" } },
+        [`PATCH ${refs}`]: { status, body: { message: "refusing to allow a GitHub App" } },
+      });
+      const error = await commit(fetchFn).catch((thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(SyncWriteRefused);
+      expect(String(error)).toContain(".github/workflows");
+      expect(String(error)).toContain("closing the sync PR lets the next run recreate the branch");
+    }
+  });
+
+  it("deletes and recreates the branch when no sync PR is open, never moving a stale tip", async () => {
+    const refs = "/repos/acme/shop/git/refs/heads/lgtmoose/learnings-sync";
+    for (const deleted of [
+      { status: 200, body: {} },
+      { status: 422, body: { message: "Reference does not exist" } },
+      { status: 404, body: { message: "Not Found" } },
+    ]) {
+      const { fetchFn, asked } = fakeFetch({
+        ...objects,
+        [`DELETE ${refs}`]: deleted,
+        "POST /repos/acme/shop/git/refs": { status: 201, body: { ref: "x" } },
+      });
+      expect(await commit(fetchFn, true)).toBe("commit-2");
+      expect(asked.map((request) => request.key)).toEqual([
+        "POST /repos/acme/shop/git/trees",
+        "POST /repos/acme/shop/git/commits",
+        `DELETE ${refs}`,
+        "POST /repos/acme/shop/git/refs",
+      ]);
+    }
+    // A deletion GitHub refuses (say a ruleset) is a refusal, and nothing is created.
+    const { fetchFn, asked } = fakeFetch({
+      ...objects,
+      [`DELETE ${refs}`]: { status: 422, body: { message: "Repository rule violations found" } },
+    });
+    await expect(commit(fetchFn, true)).rejects.toBeInstanceOf(SyncWriteRefused);
+    expect(asked.map((request) => request.key)).not.toContain("POST /repos/acme/shop/git/refs");
+  });
+
+  it("reads a tree GitHub won't build (`.lgtmoose` is a file) as a refusal", async () => {
+    const { fetchFn } = fakeFetch({
+      "POST /repos/acme/shop/git/trees": {
+        status: 422,
+        body: { message: "GitHub tree creation failed" },
+      },
+    });
+    const error = await commit(fetchFn, true).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(SyncWriteRefused);
+    expect(String(error)).toContain(".lgtmoose/learnings.md can't be written there");
+  });
+
   it("reads an empty repository as having no default branch", async () => {
     const { fetchFn } = fakeFetch({
       "GET /repos/acme/empty": { body: { default_branch: "main" } },
@@ -150,10 +208,12 @@ describe("installationLearningsSync", () => {
           base: { ref: "main" },
         },
       },
-      "GET /repos/acme/shop/pulls?state=open&head=acme%3Algtmoose%2Flearnings-sync&base=main&per_page=1":
-        {
-          body: [{ number: 9 }],
-        },
+      "GET /repos/acme/shop/pulls?state=open&head=acme%3Algtmoose%2Flearnings-sync&per_page=100": {
+        body: [
+          { number: 9, base: { ref: "main" } },
+          { number: 12, base: { ref: "release" } },
+        ],
+      },
     });
     const github = installationLearningsSync(client(fetchFn), () => {});
     expect(await github.pull("acme/shop", 7)).toEqual({
@@ -164,8 +224,11 @@ describe("installationLearningsSync", () => {
       headSha: "h1",
       baseRef: "main",
     });
-    // Only a PR into the default branch is the sync PR.
-    expect(await github.openPull("acme/shop", "lgtmoose/learnings-sync", "main")).toBe(9);
+    // Every open PR from the branch, with the branch each one targets.
+    expect(await github.openPulls("acme/shop", "lgtmoose/learnings-sync")).toEqual([
+      { number: 9, baseRef: "main" },
+      { number: 12, baseRef: "release" },
+    ]);
   });
 
   it("tells whether the recorded push is in a head's history", async () => {
