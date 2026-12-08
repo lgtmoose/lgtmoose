@@ -36,6 +36,11 @@ export interface Redactor {
   /** The merged ranges of `text` that hold a value. */
   ranges: (value: string) => Range[];
   /**
+   * For text that was redacted once and stripped: the ranges of the values left and of the
+   * `[REDACTED]` markers, so a cut moved outside them splits neither.
+   */
+  cutRanges: (value: string) => Range[];
+  /**
    * The longest stretch of text one value can take up in any form it's matched in (percent
    * encoding can make a value up to 9 times longer). A buffer that keeps this much text past a cut
    * can always tell whether a value runs across the cut.
@@ -55,7 +60,9 @@ export interface Redactor {
  *   escapes of JSON and JavaScript (`\/`, `\"`, `\'`, `\\`, `\n` ...), decoded the same way, and
  *   also after percent decoding, so a value with both kinds mixed is caught;
  * - base64-encoded, standard or URL-safe, at any alignment inside longer base64 text;
- * - for a multi-line value (a PEM key), line by line.
+ * - for a multi-line value (a PEM key), line by line;
+ * - trimmed, and with each run of whitespace inside it as any run of whitespace, so a value that
+ *   an app trims, or that a page's text collapses (a tab shown as a space), is still matched.
  *
  * Values shorter than 6 characters are matched only as a whole token, and only as they are or
  * once decoded. What isn't covered: other encodings (hex, HTML entities, compression), text that
@@ -72,7 +79,7 @@ export function createRedactor(values: Iterable<string>): Redactor {
   for (const value of values) {
     if (value.trim() === "") continue;
     longest = Math.max(longest, value.length);
-    const forms = [value, JSON.stringify(value).slice(1, -1)];
+    const forms = [value, JSON.stringify(value).slice(1, -1), value.trim(), collapse(value)];
     if (value.includes("\n")) {
       forms.push(
         ...value.split(/\r?\n/).filter((line) => line.trim().length >= MIN_SUBSTRING_LENGTH),
@@ -97,20 +104,35 @@ export function createRedactor(values: Iterable<string>): Redactor {
     return merge(found);
   };
   const text = (value: string) => applyRanges(value, ranges(value));
-  const clean = (value: string) => text(sanitize(text(value)));
+  // Redacted, stripped, then matched again: the ranges of the second pass are on the stripped
+  // text, so a value split by an invisible character or a terminal escape is found whole.
+  const stripped = (value: string) => sanitize(text(value));
+  const clean = (value: string) => text(stripped(value));
   const maxMatchLength = longest * 9 + 16;
+  // On text already redacted once: the values left, and the markers, which a cut mustn't split.
+  const cutRanges = (value: string) => merge([...ranges(value), ...markerRanges(value)]);
   return {
     text,
     clean,
     cleanCut: (value, max) => {
       if (value.length <= max) return clean(value);
-      const window = value.slice(0, max + maxMatchLength);
-      const found = ranges(window);
-      const kept = clean(applyRanges(window.slice(0, cutOutside(found, max)), found));
+      // Only the start is read: the cap plus the longest match, after stripping. The window grows
+      // while stripping leaves less than that (a page full of invisible characters).
+      const need = max + maxMatchLength;
+      let size = need;
+      let pre = stripped(value.slice(0, size));
+      while (pre.length < need && size < value.length) {
+        size *= 2;
+        pre = stripped(value.slice(0, size));
+      }
+      const found = cutRanges(pre);
+      if (size >= value.length && pre.length <= max) return applyRanges(pre, found);
+      const kept = applyRanges(pre.slice(0, cutOutside(found, max)), found);
       // A value at the cut is replaced whole, so the text can run a marker's length past `max`.
       return kept.length > max + REDACTED.length ? cut(kept, max) : `${kept}…`;
     },
     ranges,
+    cutRanges,
     maxMatchLength,
     tag: (strings, ...values) =>
       strings.reduce((out, part, i) => {
@@ -128,6 +150,20 @@ export function createRedactor(values: Iterable<string>): Redactor {
 export function cutOutside(ranges: readonly Range[], at: number): number {
   for (const [start, end] of ranges) if (start < at && at < end) return end;
   return at;
+}
+
+/** Where `[REDACTED]` already stands in text. */
+function markerRanges(text: string): Range[] {
+  const found: Range[] = [];
+  for (let at = text.indexOf(REDACTED); at !== -1; at = text.indexOf(REDACTED, at + 1)) {
+    found.push([at, at + REDACTED.length]);
+  }
+  return found;
+}
+
+/** A value trimmed, with each run of whitespace inside it as one space. */
+function collapse(value: string): string {
+  return value.trim().replace(/\s+/g, " ");
 }
 
 /** Replaces each range of `text` with `[REDACTED]`. The ranges must be merged and sorted. */
@@ -231,7 +267,44 @@ function views(text: string): View[] {
     const decoded = unescaped(base.text);
     out.push(base.map ? { text: decoded.text, map: compose(decoded.map!, base.map) } : decoded);
   }
+  // Each view again with every run of whitespace as one space, where it has any other kind.
+  for (const view of out.slice()) {
+    if (!LOOSE_WHITESPACE.test(view.text)) continue;
+    const collapsed = collapsedView(view.text);
+    out.push(
+      view.map ? { text: collapsed.text, map: compose(collapsed.map!, view.map) } : collapsed,
+    );
+  }
   return out;
+}
+
+/** Whitespace other than a single space: a tab, a newline, or a run of several. */
+const LOOSE_WHITESPACE = /[^\S ]|\s{2,}/;
+
+/**
+ * The text with each run of whitespace as one space. A run counts up to 8 characters, so a match
+ * here never spans more than 9 characters of the text per character of the value, the bound
+ * `maxMatchLength` assumes.
+ */
+function collapsedView(text: string): View {
+  let decoded = "";
+  const map: Range[] = [];
+  const run = /\s{1,8}/y;
+  let i = 0;
+  while (i < text.length) {
+    run.lastIndex = i;
+    const match = run.exec(text);
+    if (match) {
+      decoded += " ";
+      map.push([i, i + match[0].length]);
+      i += match[0].length;
+    } else {
+      decoded += text[i];
+      map.push([i, i + 1]);
+      i += 1;
+    }
+  }
+  return { text: decoded, map };
 }
 
 /** A map into a view, followed through that view's own map into the original text. */

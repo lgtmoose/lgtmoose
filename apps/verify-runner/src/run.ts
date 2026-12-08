@@ -41,6 +41,9 @@ export interface RunOptions {
   signal?: AbortSignal;
 }
 
+/** An error in `errors` is cut to this many characters. */
+const MAX_ERROR_TEXT = 300;
+
 /** A scenario item, parsed or refused, in input order. */
 type Item = { scenario: Scenario } | { blocked: ScenarioResult };
 
@@ -120,9 +123,6 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
   const stopped = "The run was stopped.";
 
   const readyCheck = readyCheckOf(input);
-  if (!readyCheck) {
-    return blockAll("input_invalid", "ready.url must be a path or a URL on the app's origin.");
-  }
   const missing = (input.app.requiredEnv ?? []).filter((name) => !input.env[name]);
   if (missing.length > 0) {
     return blockAll("env_missing", r`Missing environment variables: ${missing.join(", ")}.`);
@@ -159,7 +159,8 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
       if (result.error) {
         return blockAll(
           "input_invalid",
-          r`Setup command ${index + 1} couldn't start: ${result.error}.`,
+          // The runner's own words (see spawnErrorMessage), never redacted.
+          `Setup command ${index + 1} couldn't start: ${result.error}.`,
         );
       }
       if (result.code !== 0) {
@@ -183,7 +184,7 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
     });
     if (!ready.ready) {
       const error = app.exitInfo()?.error;
-      if (error) return blockAll("input_invalid", r`The start command couldn't start: ${error}.`);
+      if (error) return blockAll("input_invalid", `The start command couldn't start: ${error}.`);
       if (ready.reason === "app_not_ready" && left < input.ready.timeoutMs) {
         return blockAll(
           "time_limit",
@@ -307,10 +308,12 @@ function idOf(value: unknown): string | undefined {
     : undefined;
 }
 
-function readyCheckOf(input: RunnerInput): { url: string } | { port: number } | undefined {
+/** The ready check. The input schema guarantees a port, or a URL on the app's origin. */
+function readyCheckOf(input: RunnerInput): { url: string } | { port: number } {
   if (input.ready.port !== undefined) return { port: input.ready.port };
-  const url = readyUrlOf(input.app.baseUrl, input.ready.url ?? "/");
-  return url === null ? undefined : { url };
+  const url = input.ready.url === undefined ? null : readyUrlOf(input.app.baseUrl, input.ready.url);
+  if (url === null) throw new Error("unreachable: the input schema checks ready.url");
+  return { url };
 }
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -360,12 +363,17 @@ function finish(
   const scenarios = parts.scenarios.map((scenario): ScenarioResult => ({
     ...scenario,
     ...(scenario.title === undefined ? {} : { title: redactor.clean(scenario.title) }),
-    ...(scenario.errors ? { errors: scenario.errors.map((error) => redactor.text(error)) } : {}),
+    // Parse errors can quote a short field name a model wrote: cleaned and cut like page text.
+    ...(scenario.errors
+      ? { errors: scenario.errors.map((error) => redactor.cleanCut(error, MAX_ERROR_TEXT)) }
+      : {}),
     steps: scenario.steps.map((step) => ({ ...step, step: redactStep(step.step, redactor) })),
   }));
   const blocked = parts.blocked && {
     ...parts.blocked,
-    ...(parts.blocked.errors ? { errors: parts.blocked.errors.map((e) => redactor.text(e)) } : {}),
+    ...(parts.blocked.errors
+      ? { errors: parts.blocked.errors.map((e) => redactor.cleanCut(e, MAX_ERROR_TEXT)) }
+      : {}),
   };
   return {
     version: RESULT_VERSION,

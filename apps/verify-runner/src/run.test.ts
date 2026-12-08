@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Browser } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { MINIMAL_PATH } from "./process.js";
+import { MINIMAL_PATH, killAllProcessGroups } from "./process.js";
 import type { VerifyResult } from "./result.js";
 import { runVerify } from "./run.js";
 import {
@@ -23,7 +23,9 @@ let outputDir: string;
 beforeAll(() => {
   outputDir = mkdtempSync(join(tmpdir(), "verify-runner-test-"));
 });
+// A run cut short by a failed or timed-out test still has its process groups stopped.
 afterAll(() => {
+  killAllProcessGroups();
   rmSync(outputDir, { recursive: true, force: true });
 });
 
@@ -34,6 +36,10 @@ const SECRETS = {
   DB_PASSWORD: "correct-horse-battery",
   // Shorter than 6 characters: redacted where it stands as a whole token.
   REGION_PIN: "zq81",
+  // Whitespace the app trims, or the page collapses.
+  TRAILING_SPACE: "trailing-space-secret ",
+  TRAILING_CR: "trailing-cr-secret\r",
+  TAB_SECRET: "pass\tword123",
 };
 
 describe("runs that block before a browser opens", () => {
@@ -179,7 +185,13 @@ describe("runs that block before a browser opens", () => {
 
   it("blocks with input_invalid, in its own words, when the start command can't start", async () => {
     const port = await freePort();
-    const input = inputFor({ fixture: "working", port, scenarios: [cartScenario] });
+    // An env value that's a word of the runner's own message mustn't blank it out.
+    const input = inputFor({
+      fixture: "working",
+      port,
+      scenarios: [cartScenario],
+      env: { WORD: "command" },
+    });
     input.app.start = ["/nonexistent/topsecret-binary"];
     const result = await runVerify(input, { outputDir });
     expect(result.blocked).toEqual({
@@ -195,6 +207,7 @@ describe("runs that block before a browser opens", () => {
         fixture: "working",
         port,
         scenarios: [cartScenario],
+        env: { WORD: "command" },
         setup: [["/nonexistent/topsecret-binary"]],
       }),
       { outputDir },
@@ -342,6 +355,14 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
             ],
           },
           {
+            id: "tab-shown",
+            title: "The tab value shows",
+            steps: [
+              { action: "navigate", url: "/" },
+              { action: "expect_text", target: { testId: "tab" }, text: "Tab: none" },
+            ],
+          },
+          {
             id: "key-shown",
             title: "The key check page shows no key",
             steps: [
@@ -354,7 +375,11 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
       }),
       { outputDir },
     );
-    const [form, shown] = result.scenarios;
+    const [form, tab, shown] = result.scenarios;
+    // innerText shows the tab as one space; the value is still found.
+    expect(tab!.steps[1]!.detail).toBe('It showed: "Tab: [REDACTED]"');
+    // Both trimmed values, side by side, are one redacted stretch.
+    expect(result.appOutput.text).toContain("trimmed: [REDACTED]\n");
     expect(form!.verdict).toBe("fail");
     expect(shown!.verdict).toBe("fail");
     expect(shown!.steps[2]!.detail).toBe('It showed: "Key: [REDACTED]"');
@@ -399,8 +424,10 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
           // Nothing on loopback is behind the egress policy: a refused connection there is the
           // app's own failure, and no refused origin is listed.
           partner("on-loopback", `host=127.0.0.1:${closed}`),
-          // 120 refused images from as many hosts first, then the refused data fetch: the images
-          // don't push the fetch out, and the origins past 20 are counted.
+          // A refused sendBeacon ping is analytics: the failure stands.
+          partner("by-beacon", `host=${REFUSED_HOST}&via=beacon`),
+          // 240 refused images, two from each of 120 hosts, then the refused data fetch: the
+          // images don't push the fetch out, and each origin past 20 is counted once.
           partner("after-images", `host=${REFUSED_HOST}&images=120`),
         ],
         limits: { stepTimeoutMs: 3000 },
@@ -409,7 +436,10 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
     );
     const byId = Object.fromEntries(result.scenarios.map((scenario) => [scenario.id, scenario]));
     expect(byId["by-fetch"]).toMatchObject({ verdict: "blocked", reason: "host_refused" });
-    expect(byId["by-fetch"]!.message).toContain(`needed http://${REFUSED_HOST}, which was refused`);
+    // The origin is the page's choice: it's in the evidence, never in the runner's message.
+    expect(byId["by-fetch"]!.message).toMatch(/A host the step needed was refused/);
+    expect(byId["by-fetch"]!.message).not.toContain(REFUSED_HOST);
+    expect(byId["by-fetch"]!.evidence.refusedOrigins).toEqual([`http://${REFUSED_HOST}`]);
     expect(byId["by-fetch"]!.evidence.failedRequests[0]?.error).toBe("net::ERR_NAME_NOT_RESOLVED");
     expect(byId["by-websocket"]).toMatchObject({ verdict: "blocked", reason: "host_refused" });
     expect(byId["by-websocket"]!.evidence.refusedOrigins).toEqual([`ws://${REFUSED_HOST}`]);
@@ -420,11 +450,13 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
     expect(byId["on-loopback"]!.evidence.failedRequests[0]?.error).toBe(
       "net::ERR_CONNECTION_REFUSED",
     );
+    expect(byId["by-beacon"]!.verdict).toBe("fail");
+    expect(byId["by-beacon"]!.evidence.refusedOrigins).toEqual([`http://${REFUSED_HOST}`]);
     const afterImages = byId["after-images"]!;
     expect(afterImages).toMatchObject({ verdict: "blocked", reason: "host_refused" });
     expect(afterImages.evidence.refusedOrigins).toHaveLength(20);
     expect(afterImages.evidence.dropped.refusedOrigins).toBe(101);
-    expect(result.summary).toEqual({ pass: 0, fail: 2, blocked: 3 });
+    expect(result.summary).toEqual({ pass: 0, fail: 3, blocked: 3 });
   }, 90_000);
 
   it("blocks with time_limit, not fail, when the run's total time runs out during a step", async () => {

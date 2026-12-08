@@ -38,6 +38,7 @@ version 1:
         { "action": "navigate", "url": "/" },
         { "action": "fill", "target": { "label": "Quantity" }, "value": "2" },
         { "action": "click", "target": { "role": "button", "name": "Add to cart" } },
+        { "action": "screenshot", "name": "cart" },
         { "action": "expect_text", "target": { "testId": "total" }, "text": "Total: 20" }
       ]
     }
@@ -76,12 +77,17 @@ Parsing refuses:
 - absolute URLs that aren't on the app's own origin (`app.baseUrl`); paths such as `/cart` are
   the normal form;
 - script markup (`<script`) and script URLs in any text (so a scenario can't type an XSS
-  payload into a form), and control, bidirectional and zero-width characters;
+  payload into a form), and control and invisible characters (the set the runner strips from page
+  text, below);
 - more than 20 scenarios, more than 40 steps, text over 500 characters, URLs over 2048, and a JSON
   document over 256 KiB.
 
 The runner parses each scenario on its own, so one that's refused is reported as blocked
-(`scenario_invalid`, with the parse errors) while the others still run.
+(`scenario_invalid`, with the parse errors) while the others still run. Parse errors are the
+parser's own words. The only scenario text they quote is an unknown field's name, and only when
+it's short and identifier-like (`"force"`); any other is described by its length. Each error is
+stripped of control and invisible characters and cut to 300 characters, and there are at most 20
+(plus a count of the rest).
 
 ## Input
 
@@ -114,7 +120,9 @@ The runner parses each scenario on its own, so one that's refused is reported as
 - `app.setup`: commands that run to completion first, in order. `app.start`: the command that
   starts the app. A string runs with `/bin/sh -c`; an array is an argv run directly, which is how a
   prebuilt image's entrypoint is given. All of them run in `app.cwd`, a path inside the checkout.
-- `app.baseUrl`: the app's origin, on loopback (`127.0.0.1`, `localhost` or `[::1]`).
+- `app.baseUrl`: the app's origin: http on loopback (`127.0.0.1`, `localhost` or `[::1]`). https
+  isn't accepted: an app on loopback would serve a certificate nothing trusts, and the runner
+  never turns certificate checks off, in the ready probe or in the browser.
 - `app.requiredEnv`: variables that must be set and non-empty, or the run is blocked before the
   app starts.
 - `ready`: a `url` (a path or a URL on the app's origin) that answers 2xx or 3xx, or a `port` that
@@ -138,11 +146,11 @@ The runner parses each scenario on its own, so one that's refused is reported as
       "id": "cart-total",
       "title": "Adding two items shows a total of 20",
       "verdict": "fail",
-      "message": "Step 4 failed: Expected the element with test id \"total\" to contain \"Total: 20\", but it didn't within 10000 ms.",
+      "message": "Step 5 failed: Expected the element with test id \"total\" to contain \"Total: 20\", but it didn't within 10000 ms.",
       "durationMs": 10412,
       "steps": [
         {
-          "index": 3,
+          "index": 4,
           "action": "expect_text",
           "step": { "action": "expect_text", "target": { "testId": "total" }, "text": "Total: 20" },
           "status": "fail",
@@ -152,7 +160,7 @@ The runner parses each scenario on its own, so one that's refused is reported as
         }
       ],
       "screenshots": [
-        { "name": "cart", "path": "screenshots/01-03-cart.png", "mayShowEnvValues": true }
+        { "name": "cart", "path": "screenshots/01-04-cart.png", "mayShowEnvValues": true }
       ],
       "evidence": {
         "untrusted": true,
@@ -175,9 +183,16 @@ The runner parses each scenario on its own, so one that's refused is reported as
 }
 ```
 
-(The example shows one step of four: open the shop, add to cart, a screenshot, then the check
-that failed.) Every step is listed with `pass`, `fail`, `skipped` (after
-a failure) or `blocked` (the run's time ran out, or it was stopped, during or before that step).
+(The example shows the last of the scenario's five steps above.) A scenario that ran lists every
+step:
+
+- `pass` or `fail` for each step that ran;
+- `blocked` for the step during or before which the run's time ran out or the run was stopped;
+- `skipped` for every step after a failed or blocked one, and for every step not reached when the
+  browser failed under the scenario (`runner_error`), which can be all of them.
+
+A scenario blocked before it could run (by the run as a whole, or refused when parsed) lists no
+steps.
 A screenshot's path is unique by position: `<scenario>-<step>-<name>.png`, numbered from 01. Its
 name is the scenario's text, so it's redacted like the rest of the step echo: a name that holds an
 env value is `[REDACTED]` in the result and `redacted` in the file name.
@@ -190,21 +205,21 @@ these never collide with one.
 A scenario's `verdict` is `pass`, `fail` or `blocked`. Blocked means the scenario couldn't be
 carried out, so it says nothing about the app, and never counts as a pass. Its `reason` is one of:
 
-| Reason                | When                                                                                                                                                                                                         |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `input_invalid`       | The input doesn't match the contract (`blocked.errors` says where), or a setup or start command couldn't be started (not found, not executable).                                                             |
-| `scenarios_invalid`   | The scenario document, or every scenario in it, couldn't be parsed.                                                                                                                                          |
-| `scenario_invalid`    | This scenario couldn't be parsed (`errors`).                                                                                                                                                                 |
-| `env_missing`         | A variable in `app.requiredEnv` is missing or empty.                                                                                                                                                         |
-| `checkout_missing`    | The checkout (or `app.cwd`) isn't a directory.                                                                                                                                                               |
-| `setup_failed`        | A setup command exited with an error.                                                                                                                                                                        |
-| `app_exited`          | The app exited before it was ready, or during an earlier scenario.                                                                                                                                           |
-| `app_not_ready`       | The ready check didn't pass in time.                                                                                                                                                                         |
-| `browser_unavailable` | Headless Chromium couldn't start.                                                                                                                                                                            |
-| `host_refused`        | A step failed, and it depended on another origin that was refused (see below).                                                                                                                               |
-| `time_limit`          | The run's total time ran out: during setup, during the ready wait (when it, not `ready.timeoutMs`, was the shorter limit), or before or during the scenario (a step cut short by it is blocked, not failed). |
-| `aborted`             | SIGTERM, SIGINT or SIGHUP stopped the run before or during the scenario.                                                                                                                                     |
-| `runner_error`        | The browser or the runner failed in a way the scenario didn't cause. The message gives only the error's kind or Playwright's first line, cleaned.                                                            |
+| Reason                | When                                                                                                                                                                                                                                                                                         |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `input_invalid`       | The input doesn't match the contract (`blocked.errors` says where), or an argv setup or start command couldn't be started (not found, not executable). A string command runs under `sh`, so a missing program there exits 127: `setup_failed` for setup, `app_exited` for the start command. |
+| `scenarios_invalid`   | The scenario document, or every scenario in it, couldn't be parsed.                                                                                                                                                                                                                          |
+| `scenario_invalid`    | This scenario couldn't be parsed (`errors`).                                                                                                                                                                                                                                                 |
+| `env_missing`         | A variable in `app.requiredEnv` is missing or empty.                                                                                                                                                                                                                                         |
+| `checkout_missing`    | The checkout (or `app.cwd`) isn't a directory.                                                                                                                                                                                                                                               |
+| `setup_failed`        | A setup command exited with an error.                                                                                                                                                                                                                                                        |
+| `app_exited`          | The app exited before it was ready, or during an earlier scenario.                                                                                                                                                                                                                           |
+| `app_not_ready`       | The ready check didn't pass in time.                                                                                                                                                                                                                                                         |
+| `browser_unavailable` | Headless Chromium couldn't start.                                                                                                                                                                                                                                                            |
+| `host_refused`        | A step failed, and it depended on another origin that was refused (see below).                                                                                                                                                                                                               |
+| `time_limit`          | The run's total time ran out: during setup, during the ready wait (when it, not `ready.timeoutMs`, was the shorter limit), or before or during the scenario (a step cut short by it is blocked, not failed).                                                                                 |
+| `aborted`             | SIGTERM, SIGINT or SIGHUP stopped the run before or during the scenario.                                                                                                                                                                                                                     |
+| `runner_error`        | The browser or the runner failed in a way the scenario didn't cause. The message gives only the error's kind or Playwright's first line, cleaned.                                                                                                                                            |
 
 When the run as a whole is blocked (nothing could run, or it was stopped), `status` is `blocked`
 and `blocked` gives the reason. Scenarios that had already finished keep their verdicts, and every
@@ -212,8 +227,10 @@ other scenario is listed as blocked with that reason.
 
 **`host_refused`.** A refusal is a connection refused, a proxy or tunnel failure, or a name that
 didn't resolve (`net::ERR_NAME_NOT_RESOLVED`, which is how a network without DNS for a host
-refuses it), for a host off loopback other than the app's. Nothing on loopback is behind the
-egress policy, so a refused connection there is the app's own failure and is never counted. A
+refuses it), for a host off loopback other than the app's. Loopback is `127.0.0.0/8`, `[::1]`,
+`localhost` and every name under it (`app.localhost`), with or without a trailing dot, as
+Chromium resolves them. Nothing on loopback is behind the egress policy, so a refused connection
+there is the app's own failure and is never counted. A
 failed scenario is blocked only when the failing step depended on a refusal. That means one of
 these was refused during the failing step or the step before it:
 
@@ -223,8 +240,9 @@ these was refused during the failing step or the step before it:
   can't tell them apart from the page's own data.
 
 A refused stylesheet, font, image, script, iframe or `navigator.sendBeacon` ping never excuses a
-failure. Refused origins are listed in `evidence.refusedOrigins`, the first 20 of them;
-`evidence.dropped.refusedOrigins` counts the rest.
+failure. Refused origins are listed in `evidence.refusedOrigins`, the first 20 distinct ones;
+`evidence.dropped.refusedOrigins` counts the other distinct origins. The scenario's `message`
+names no host, since the page chose it: it says a host the step needed was refused.
 
 ## Security
 
@@ -259,12 +277,16 @@ failure. Refused origins are listed in `evidence.refusedOrigins`, the first 20 o
     - for values of 6 characters or more, base64 (standard and URL-safe), at any of the three
       alignments inside longer base64, with the characters that also hold the bytes around the
       value left as they are;
-    - each line of a multi-line value.
-  - **Order.** Page and app text is redacted before it's cut to its cap, so a value running
-    across a cut is still replaced whole. Only the cap plus the longest form a value can take is
-    read, so a page that logs megabytes costs no more than one that logs a line. It's also
-    stripped of controls and invisible characters and redacted again, so a value split by a
-    zero-width character is caught too. Overlapping values are replaced as one stretch.
+    - each line of a multi-line value;
+    - trimmed, and with each run of whitespace inside it matching any run of up to 8 whitespace
+      characters, so a value with a trailing space or `\r` that the app trims, or a tab that a
+      page's text shows as a space, is still caught.
+  - **Order.** Page and app text is redacted, stripped of controls, terminal escapes and invisible
+    characters, and redacted again before it's cut to its cap. So a value split by a zero-width
+    character or a terminal escape is caught too, and a value running across a cut is replaced
+    whole. Only the cap plus the longest form a value can take is read (more only when stripping
+    leaves less than that), so a page that logs megabytes costs no more than one that logs a
+    line. Overlapping values are replaced as one stretch.
   - **Any length.** The matcher is a plain multi-string search, not a regular expression, so a
     value of any length allowed (32 KiB) works, and no error can quote a value.
   - **Not covered:** other encodings (hex, HTML entities, compression or encryption), a value the
@@ -279,12 +301,17 @@ failure. Refused origins are listed in `evidence.refusedOrigins`, the first 20 o
 - **The app's output is untrusted.** Its stdout and stderr are capped (the first and last halves
   of `limits.maxAppOutputBytes` are kept, cut by bytes at a character boundary), and stripped of
   terminal escapes, C0 and C1 controls, and invisible characters: every format character
-  (bidirectional, zero-width, the soft hyphen, tag characters, annotation marks), the line and
-  paragraph separators, Hangul fillers, and lone surrogates. The scenario format refuses the same
+  (bidirectional, zero-width, the soft hyphen, tag characters, annotation marks), every
+  default-ignorable character (the variation selectors, U+FE0F included, so an emoji shows in its
+  default style; the combining grapheme joiner; the Mongolian free variation selectors; Hangul
+  fillers), the line and paragraph separators, and lone surrogates. The scenario format refuses the same
   characters. It's kept in `appOutput`, apart from the
   verdicts. Console errors and failed requests are cleaned the same way, capped in count and
   length, and kept in each scenario's `evidence`. A step's `detail` can quote the page, so it's
-  untrusted and cleaned too. `verdict`, `reason` and `message` are the runner's own.
+  untrusted and cleaned too. `verdict` and `reason` are the runner's own. `message` is the
+  runner's wording, and quotes only the scenario's own text (a selector, an expected text, a URL
+  path), redacted. It never quotes the page or the app: not an error, not a hostname. A
+  `host_refused` message says a host was refused, and `evidence.refusedOrigins` says which.
 - **Process groups.** Every command starts in its own process group. When a command or the run
   ends, the runner sends the group SIGTERM, then SIGKILL after 3 seconds. A process that leaves
   the group (with `setsid`, or by daemonizing into a new session) escapes this. Containing those
@@ -310,13 +337,18 @@ The fixtures in `fixtures/` are tiny Node HTTP servers with no dependencies: `wo
 `slow-headers` (answers a byte every 500 ms and never finishes its headers), and `needs-env`. Without `SHOP_API_KEY`, `needs-env` prints its whole environment and exits. With it,
 it leaks the key every way it can: in its output (raw, encoded, base64, escaped), on the page, in
 console errors, in a raw `fetch` and in a GET form. `working` and `never-ready` can fork a child,
-to prove the whole group is killed both when a run ends normally and when it's stopped.
+to prove the whole group is killed both when a run ends normally and when it's stopped. A
+fixture never outlives its test (`fixtures/lifetime.mjs`): it exits once the process that started
+it is gone, and after five minutes in any case; the child it forks stops after two minutes. The
+test files also stop every process group a run started, and every runner they started, when they
+end, even after a failed or timed-out test.
 
 The tests cover every blocked reason (`time_limit` during setup, the ready wait and a step;
 `runner_error` with a browser that fails under the scenario), signals during setup, the ready
 wait and a step, the CLI's exit codes and that a result is always written, Chromium's empty
-environment, and redaction in every encoding above. Third-party hosts are `*.invalid` names,
-which never resolve.
+environment, and redaction in every encoding above. They also cover each kind of refused
+request: a fetch and a WebSocket excuse a failing step; an iframe, a `sendBeacon` ping, images
+and anything on loopback don't. Third-party hosts are `*.invalid` names, which never resolve.
 
 The browser tests run when Playwright's Chromium can start, and are skipped otherwise. With
 `LGTMOOSE_TEST_BROWSER=1` a browser that won't start fails them instead. CI's

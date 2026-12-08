@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,8 +6,10 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CHROMIUM_LAUNCH_OPTIONS, launchChromium } from "./browser.js";
 import type { VerifyResult } from "./result.js";
+import { killAllProcessGroups } from "./process.js";
 import { runVerify } from "./run.js";
 import {
+  FIXTURES,
   SLOW_SETUP,
   browserAvailable,
   cartScenario,
@@ -25,7 +27,13 @@ let dir: string;
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "verify-runner-signals-"));
 });
+// Every runner this file starts, and every process group a run in it started, is stopped at the
+// end, even when a test failed or timed out before its run finished. A fixture whose runner is
+// gone exits by itself too (fixtures/lifetime.mjs).
+const children = new Set<ChildProcess>();
 afterAll(() => {
+  for (const child of children) child.kill("SIGKILL");
+  killAllProcessGroups();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -164,6 +172,8 @@ async function runMain(
     ["--import", "tsx", MAIN, ...(options.args ?? [inputPath, resultPath])],
     { cwd: PACKAGE_DIR, stdio: ["ignore", "ignore", "pipe"] },
   );
+  children.add(child);
+  child.once("exit", () => children.delete(child));
   let stderr = "";
   let sent = false;
   child.stderr.on("data", (chunk: Buffer) => {
@@ -251,4 +261,43 @@ describe("the CLI", () => {
     },
     60_000,
   );
+});
+
+describe("fixtures", () => {
+  it("exit by themselves once the process that started them is gone", async () => {
+    const port = await freePort();
+    // A parent that starts the slow-headers fixture in its own group, says its pid, and exits
+    // without stopping it, as a test runner killed mid-test would.
+    const parent = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const { spawn } = require("node:child_process");
+         const child = spawn(process.execPath, ["server.mjs", "${port}"], {
+           cwd: ${JSON.stringify(join(FIXTURES, "slow-headers"))},
+           detached: true,
+           stdio: "ignore",
+         });
+         console.log(child.pid);
+         setTimeout(() => process.exit(0), 500);`,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    children.add(parent);
+    let out = "";
+    parent.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
+    await new Promise((resolve) => parent.once("exit", resolve));
+    const fixture = Number(out.trim());
+    expect(fixture).toBeGreaterThan(0);
+    try {
+      expect(await waitUntilGone(fixture)).toBe(true);
+    } finally {
+      // Never leave it behind, even if the check failed.
+      try {
+        process.kill(fixture, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  }, 20_000);
 });

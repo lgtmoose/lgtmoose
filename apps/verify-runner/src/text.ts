@@ -4,14 +4,17 @@
 // - terminal escapes, and C0 and C1 controls other than tab and newline;
 // - every format character (\p{Cf}): bidirectional overrides and isolates, zero-width characters,
 //   the soft hyphen, the Mongolian vowel separator, interlinear annotation marks, tag characters;
+// - every default-ignorable character (\p{Default_Ignorable_Code_Point}): the variation selectors
+//   (U+FE00-FE0F, U+E0100-E01EF, U+FE0F included, so an emoji shows in its default style), the
+//   combining grapheme joiner (U+034F), the Mongolian free variation selectors (U+180B-180F),
+//   Hangul fillers (U+115F, U+1160, U+3164, U+FFA0), and the rest of the tag block;
 // - the line and paragraph separators (U+2028, U+2029);
-// - Hangul fillers that render as blank space (U+115F, U+1160, U+3164, U+FFA0), and the rest of
-//   the tag block (U+E0000-E007F);
 // - lone surrogates (\p{Cs} under the `u` flag), which never pair with anything. Whole surrogate
 //   pairs are left as they are.
+// The scenario format refuses the same set (@lgtmoose/verify-scenarios, schema.ts).
 const ANSI = /\u001B\[[0-?]*[ -/]*[@-~]|\u001B[@-Z\\-_]|\u009B[0-?]*[ -/]*[@-~]/g;
 const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
-const INVISIBLE = /[\p{Cf}\p{Cs}\u2028\u2029\u115F\u1160\u3164\uFFA0\u{E0000}-\u{E007F}]/gu;
+const INVISIBLE = /[\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
 /* oxlint-enable no-control-regex */
 
 /** Strips escapes, controls (keeping tab and newline) and invisible characters (see above). */

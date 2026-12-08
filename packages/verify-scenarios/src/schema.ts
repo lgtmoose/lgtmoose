@@ -114,12 +114,23 @@ export const ARIA_ROLES = [
 
 // Characters a scenario never needs, and that can make it read differently from what it does:
 // C0, DEL and C1 controls other than tab and newline; every format character (\p{Cf}: bidi
-// overrides and isolates, zero-width characters, the soft hyphen, tag characters ...); the line
-// and paragraph separators; Hangul fillers that render as blank space; and lone surrogates.
-// The runner strips the same set from page text (apps/verify-runner/src/text.ts).
+// overrides and isolates, zero-width characters, the soft hyphen, tag characters, annotation
+// marks ...); every default-ignorable character (variation selectors, including U+FE0F, the
+// combining grapheme joiner, Mongolian free variation selectors, Hangul fillers ...); the line and
+// paragraph separators; and lone surrogates. Emoji still parse: an emoji is a surrogate pair, and
+// without U+FE0F it shows in its default style. The runner strips the same set from page text
+// (apps/verify-runner/src/text.ts).
 const CONTROL =
   // oxlint-disable-next-line no-control-regex
-  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\p{Cf}\p{Cs}\u2028\u2029\u115F\u1160\u3164\uFFA0\u{E0000}-\u{E007F}]/u;
+  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u;
+/** The same characters, to strip them from text the parser writes into an error. */
+const CONTROL_ALL = new RegExp(CONTROL.source, "gu");
+
+/** Text with every character `CONTROL` refuses removed. */
+export function stripControl(text: string): string {
+  return text.replace(CONTROL_ALL, "");
+}
+
 // Script markup and script URLs. The runner never runs any of it (a value is typed, a selector is
 // matched as text), but a scenario has no need for it, and it's the mark of injected model output.
 const SCRIPT = /<\s*\/?\s*script\b|\bjavascript\s*:|\bvbscript\s*:/i;

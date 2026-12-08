@@ -198,6 +198,31 @@ describe("malicious scenarios are refused when parsed", () => {
       /control/,
     ],
     [
+      "a variation selector (U+FE0F)",
+      { action: "fill", target: { label: "A" }, value: `a${String.fromCodePoint(0xfe0f)}b` },
+      /control/,
+    ],
+    [
+      "a variation selector (U+E0100)",
+      { action: "fill", target: { label: "A" }, value: `a${String.fromCodePoint(0xe0100)}b` },
+      /control/,
+    ],
+    [
+      "a combining grapheme joiner",
+      { action: "fill", target: { label: "A" }, value: `a${String.fromCodePoint(0x34f)}b` },
+      /control/,
+    ],
+    [
+      "a Mongolian free variation selector (U+180B)",
+      { action: "fill", target: { label: "A" }, value: `a${String.fromCodePoint(0x180b)}b` },
+      /control/,
+    ],
+    [
+      "a Mongolian free variation selector (U+180F)",
+      { action: "fill", target: { label: "A" }, value: `a${String.fromCodePoint(0x180f)}b` },
+      /control/,
+    ],
+    [
       "a lone surrogate",
       { action: "fill", target: { label: "A" }, value: `a${String.fromCharCode(0xd83d)}` },
       /control/,
@@ -228,6 +253,40 @@ describe("malicious scenarios are refused when parsed", () => {
         true,
       );
     }
+  });
+
+  it("never quotes a long or odd unknown field name, and strips and caps every error", () => {
+    const hostile = [0x202e, 0x200b, 0x1b]
+      .map((code) => `${String.fromCodePoint(code)}${"k".repeat(5000)}`)
+      .join("");
+    const fields = Object.fromEntries(
+      Array.from({ length: 30 }, (_, i) => [`${hostile}${i}`, i] as const),
+    );
+    const scenario = { ...withStep({ action: "navigate", url: "/" }), ...fields };
+    for (const result of [
+      parseScenario(scenario, { origin: ORIGIN }),
+      parseScenarioDocument({ version: 1, scenarios: [scenario] }, { origin: ORIGIN }),
+    ]) {
+      expect(result.ok).toBe(false);
+      const errors = result.ok ? [] : result.errors;
+      expect(errors[0]).toMatch(/unknown fields \(a field name of 15004 characters\)/);
+      expect(errors[0]).toMatch(/and 25 more$/);
+      for (const error of errors) {
+        expect(error.length).toBeLessThanOrEqual(301);
+        expect(error).not.toMatch(/kkk/);
+        expect(error.split("").every((c) => c.charCodeAt(0) >= 0x20 && c !== "\u202e")).toBe(true);
+      }
+    }
+    // A short, plain unknown field is still named.
+    expect(
+      errorsOf(parseScenario({ ...withStep({ action: "navigate", url: "/" }), force: 1 })),
+    ).toMatch(/unknown field "force"/);
+  });
+
+  it("caps the number of errors", () => {
+    const steps = Array.from({ length: 40 }, () => ({ action: "click" }));
+    const result = parseScenario({ id: "many", title: "Many", steps }, { origin: ORIGIN });
+    expect(result.ok ? [] : result.errors).toHaveLength(21);
   });
 
   it("accepts text with whole surrogate pairs, such as an emoji", () => {

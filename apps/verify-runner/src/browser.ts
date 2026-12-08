@@ -46,10 +46,17 @@ const REFUSED = new Set([
 const DATA_REQUESTS = new Set(["fetch", "xhr", "eventsource"]);
 
 /** Hosts on loopback, where a refusal isn't the egress policy's. */
-function onLoopback(origin: string): boolean {
+export function onLoopback(origin: string): boolean {
   try {
-    const host = new URL(origin).hostname;
-    return host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
+    // Chromium resolves `localhost` and every name under it to loopback, with or without the
+    // trailing dot.
+    const host = new URL(origin).hostname.replace(/\.$/, "");
+    return (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host === "[::1]" ||
+      /^127\.\d+\.\d+\.\d+$/.test(host)
+    );
   } catch {
     return false;
   }
@@ -226,8 +233,8 @@ export async function runScenario(
     if (refused) {
       block(
         "host_refused",
-        `${result.message ?? ""} ` +
-          r`The page needed ${refused.origin}, which was refused, so this isn't counted as a failure.`,
+        // Fixed wording: the origin is the page's choice, so it's only in the evidence.
+        `${result.message ?? ""} A host the step needed was refused, so this isn't counted as a failure (see evidence.refusedOrigins).`,
       );
     }
   }
@@ -453,11 +460,14 @@ function collectEvidence(
     if (message.type() === "error") addConsole(message.text(), message.location().url);
   });
   page.on("pageerror", (error) => addConsole(`Uncaught ${error.name}: ${error.message}`));
+  const seenOrigins = new Set<string>();
   const refused = (url: string, error: string, relevant: boolean) => {
     const origin = originOf(url);
     if (!REFUSED.has(error) || origin === appOrigin || onLoopback(origin)) return;
     const shown = options.redactor.clean(origin);
-    if (!evidence.refusedOrigins.includes(shown)) {
+    // Distinct origins: the first MAX_REFUSED_ORIGINS are listed, the rest counted once each.
+    if (!seenOrigins.has(shown)) {
+      seenOrigins.add(shown);
       if (evidence.refusedOrigins.length < MAX_REFUSED_ORIGINS) evidence.refusedOrigins.push(shown);
       else evidence.dropped.refusedOrigins += 1;
     }

@@ -1,6 +1,9 @@
 // Answers every connection one byte of its status line every 500 ms, and never finishes the
 // headers: an app that a ready check with only an idle timeout would wait on for ever.
 import { createServer } from "node:net";
+import { boundLifetime } from "../lifetime.mjs";
+
+boundLifetime();
 
 const line = "HTTP/1.1 200 OK\r\nX-Slow: ";
 createServer((socket) => {

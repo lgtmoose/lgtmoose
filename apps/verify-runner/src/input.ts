@@ -62,7 +62,9 @@ export const RunnerInputSchema = z
       /** The command that starts the app and keeps running. */
       start: Command,
       /** The app's origin, on loopback: `http://127.0.0.1:3000`. */
-      baseUrl: z.url({ protocol: /^https?$/ }).refine((value) => {
+      // http only: an https app on loopback would have a certificate nothing trusts, and the
+      // runner doesn't turn certificate checks off.
+      baseUrl: z.url({ protocol: /^http$/ }).refine((value) => {
         const url = new URL(value);
         return (
           LOOPBACK_HOSTS.has(url.hostname) &&
@@ -72,7 +74,7 @@ export const RunnerInputSchema = z
           !url.username &&
           !url.password
         );
-      }, "must be an http(s) origin on loopback (127.0.0.1, localhost or [::1])"),
+      }, "must be an http origin on loopback (127.0.0.1, localhost or [::1])"),
       /** Variables the app needs. A missing or empty one blocks the run before the app starts. */
       requiredEnv: z.array(EnvName).max(200).optional(),
     }),

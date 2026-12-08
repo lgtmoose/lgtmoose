@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { GRANDCHILD, boundLifetime } from "./lifetime.mjs";
 
 const PRICE = 10;
 
@@ -59,17 +60,21 @@ function home(bug, assetHost) {
 const cart = page("Cart", `<h1>Your cart</h1><a href="/">Back to the shop</a>`);
 
 // Loads offers from a partner service on another host and says whether it could. `via` picks
-// how: `fetch` (the default), `websocket`, or `frame`, an iframe that the page's own text doesn't
-// depend on. `images` first loads that many images from distinct hosts under the partner's.
+// how: `fetch` (the default), `websocket`, `frame` (an iframe that the page's own text doesn't
+// depend on) or `beacon` (a `navigator.sendBeacon` ping, which the text doesn't depend on
+// either). `images` first loads that many images from distinct hosts under the partner's, two
+// from each.
 function partner(host, via, images) {
   const base = `${host}`;
   const pictures = Array.from(
     { length: Math.min(Number(images) || 0, 200) },
-    (_, i) => `<img alt="" src="http://img${i}.${base}/p.gif">`,
+    (_, i) =>
+      `<img alt="" src="http://img${i}.${base}/p.gif"><img alt="" src="http://img${i}.${base}/q.gif">`,
   ).join("");
   const loaders = {
     fetch: `setTimeout(() => fetch("http://${base}/offers").then(loaded, unavailable), ${images ? 500 : 0});`,
     websocket: `const socket = new WebSocket("ws://${base}/offers"); socket.onopen = loaded; socket.onerror = unavailable;`,
+    beacon: `navigator.sendBeacon("http://${base}/beacon", "seen");`,
     frame: `document.body.insertAdjacentHTML("beforeend", '<iframe src="http://${base}/offers"></iframe>');`,
   };
   return page(
@@ -91,11 +96,12 @@ function big(mb) {
 }
 
 export function serveShop({ bug = false } = {}) {
+  boundLifetime();
   const port = Number(process.argv[2]);
   // With a file named in argv[3], fork a child that would outlive the shop if the runner killed
   // only the process it started, and write its pid there.
   if (process.argv[3]) {
-    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    const child = spawn(process.execPath, ["-e", GRANDCHILD], {
       stdio: "ignore",
     });
     writeFileSync(process.argv[3], String(child.pid));

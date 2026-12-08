@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { onLoopback } from "./browser.js";
 import { RunnerInputSchema } from "./input.js";
 import { MINIMAL_PATH, OutputBuffer, appEnvironment, spawnErrorMessage } from "./process.js";
 import { REDACTED, createRedactor } from "./redact.js";
@@ -328,5 +329,115 @@ describe("OutputBuffer: multibyte output", () => {
     expect(Buffer.byteLength(head) + Buffer.byteLength(tail)).toBeLessThanOrEqual(1024);
     expect(Buffer.byteLength(head)).toBeGreaterThan(500);
     expect(head).not.toContain(String.fromCharCode(0xfffd));
+  });
+});
+
+describe("createRedactor: whitespace in a value", () => {
+  it("redacts a value with a trailing space or carriage return once the app trims it", () => {
+    const redactor = createRedactor(["trailing-space-secret ", "trailing-cr-secret\r"]);
+    expect(redactor.text("a=trailing-space-secret; b=trailing-cr-secret.")).toBe(
+      `a=${REDACTED}; b=${REDACTED}.`,
+    );
+  });
+
+  it("redacts a value whose whitespace a page collapses or widens", () => {
+    const redactor = createRedactor(["pass\tword123"]);
+    expect(redactor.text("Tab: pass word123")).toBe(`Tab: ${REDACTED}`);
+    expect(redactor.text("Tab: pass \n  word123!")).toBe(`Tab: ${REDACTED}!`);
+    expect(redactor.text("Tab: pass\tword123")).toBe(`Tab: ${REDACTED}`);
+  });
+});
+
+describe("cuts: a value split by an invisible character or a terminal escape", () => {
+  const zwsp = String.fromCodePoint(0x200b);
+  const escape = `${String.fromCharCode(0x1b)}[31m`;
+
+  it.each([
+    ["a zero-width space", zwsp],
+    ["a terminal escape", escape],
+  ])("is redacted whole at a cleanCut, split by %s", (_, split) => {
+    const redactor = createRedactor([KEY]);
+    const text = `${"a".repeat(995)}${KEY.slice(0, 8)}${split}${KEY.slice(8)}${"z".repeat(50)}`;
+    expect(redactor.cleanCut(text, 1000)).toBe(`${"a".repeat(995)}${REDACTED}…`);
+  });
+
+  it.each([
+    ["a zero-width space", zwsp],
+    ["a terminal escape", escape],
+  ])("is redacted whole at an output cut, split by %s", (_, split) => {
+    const redactor = createRedactor([KEY]);
+    const buffer = new OutputBuffer(1024, redactor);
+    buffer.write(Buffer.from(`${"a".repeat(505)}${KEY.slice(0, 8)}${split}${KEY.slice(8)}`));
+    buffer.write(Buffer.from("b".repeat(3000)));
+    const out = buffer.text();
+    expect(out).not.toMatch(/top|secret|ABCDEF|MNOP/);
+    expect(out.startsWith(`${"a".repeat(505)}${REDACTED}`)).toBe(true);
+  });
+});
+
+describe("OutputBuffer: a character split between head and tail", () => {
+  it("decodes it whole when nothing was dropped", () => {
+    const buffer = new OutputBuffer(1024, createRedactor([]));
+    // The head keeps 560 bytes here (half the cap plus a margin): the euro sign's three bytes
+    // start at byte 559, so the head ends inside it.
+    buffer.write(Buffer.from(`${"a".repeat(559)}€${"b".repeat(500)}`));
+    const out = buffer.text();
+    expect(out).toContain("€");
+    expect(out).not.toContain(String.fromCharCode(0xfffd));
+  });
+});
+
+describe("sanitize: variation selectors and joiners", () => {
+  it("strips every variation selector, the combining grapheme joiner and the Mongolian free variation selectors", () => {
+    const hidden = String.fromCodePoint(
+      0xfe00,
+      0xfe0f,
+      0xe0100,
+      0xe01ef,
+      0x34f,
+      0x180b,
+      0x180c,
+      0x180d,
+      0x180f,
+    );
+    expect(sanitize(`to${hidden}tal`)).toBe("total");
+  });
+});
+
+describe("onLoopback", () => {
+  it("knows every name Chromium resolves to loopback", () => {
+    for (const origin of [
+      "http://localhost:3000",
+      "http://localhost.:3000",
+      "http://app.localhost",
+      "http://app.localhost.",
+      "http://127.8.9.10",
+      "http://[::1]:80",
+    ]) {
+      expect(onLoopback(origin)).toBe(true);
+    }
+    for (const origin of ["http://localhost.example", "http://example.com", "http://10.0.0.1"]) {
+      expect(onLoopback(origin)).toBe(false);
+    }
+  });
+});
+
+describe("RunnerInputSchema: the app's origin", () => {
+  it("refuses an https baseUrl: a loopback certificate is never trusted", () => {
+    const input = {
+      version: 1,
+      checkoutDir: "/work",
+      app: { start: "npm start", baseUrl: "https://127.0.0.1:3000" },
+      ready: { url: "/", timeoutMs: 1000 },
+      env: {},
+      scenarios: {},
+    };
+    expect(RunnerInputSchema.safeParse(input).success).toBe(false);
+    expect(
+      RunnerInputSchema.safeParse({
+        ...input,
+        app: { ...input.app, baseUrl: "http://127.0.0.1:3000" },
+      }).success,
+    ).toBe(true);
   });
 });

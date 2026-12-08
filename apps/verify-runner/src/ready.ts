@@ -1,5 +1,4 @@
 import { request } from "node:http";
-import { request as httpsRequest } from "node:https";
 import { connect } from "node:net";
 import { delay, type RunningProcess } from "./process.js";
 
@@ -94,9 +93,8 @@ function bounded(
 
 function probeUrl(url: URL, limitMs: number, signal?: AbortSignal): Promise<boolean> {
   return bounded(limitMs, signal, (settle) => {
-    const send = url.protocol === "https:" ? httpsRequest : request;
     // The runner's own proxy settings never apply: the app is on loopback.
-    const req = send(url, { method: "GET", agent: false }, (res) => {
+    const req = request(url, { method: "GET", agent: false }, (res) => {
       res.resume();
       const status = res.statusCode ?? 0;
       settle(status >= 200 && status < 400);

@@ -3,6 +3,9 @@
 // app might: in its output (raw, percent-encoded, base64, \u-escaped), on the page, in console
 // errors, in a raw fetch (Chromium encodes only some characters), and in a GET form.
 import { createServer } from "node:http";
+import { boundLifetime } from "../lifetime.mjs";
+
+boundLifetime();
 
 const key = process.env.SHOP_API_KEY;
 console.log("environment:", JSON.stringify(process.env));
@@ -16,10 +19,16 @@ const escaped = key
   .join("");
 console.log(`key forms: ${encodeURI(key)} ${Buffer.from(key).toString("base64")} ${escaped}`);
 
+// Values an app trims, or that a page's text collapses: a trailing space or carriage return,
+// and a tab that the browser's innerText shows as one space.
+console.log(
+  `trimmed: ${(process.env.TRAILING_SPACE ?? "").trim()} ${(process.env.TRAILING_CR ?? "").trim()}`,
+);
+
 // The key's paragraph also holds a right-to-left override and a terminal escape, which a step's
 // detail must not pass on.
 const page = `<!doctype html><html><head><meta charset="utf-8"><title>Keys</title></head><body>
-<h1>Key check</h1><p data-testid="key">Key: \u202E${key}\u001B[31m</p>
+<h1>Key check</h1><p data-testid="tab">Tab: ${process.env.TAB_SECRET ?? ""}</p><p data-testid="key">Key: \u202E${key}\u001B[31m</p>
 <form action="/api/form" method="get"><input type="hidden" name="k" value="${key}"><button>Send</button></form>
 <script>
   const key = ${JSON.stringify(key)};

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Command } from "./input.js";
 import { applyRanges, cutOutside, type Range, type Redactor } from "./redact.js";
+import { sanitize } from "./text.js";
 
 /**
  * The only PATH the app gets unless its environment sets one. Nothing else from the runner's own
@@ -72,32 +73,48 @@ export class OutputBuffer {
     return this.bytes > this.cap;
   }
 
-  /** The kept text: redacted, then cut, then stripped of controls (see `Redactor.clean`). */
+  /**
+   * The kept text: redacted and stripped of controls first (see `Redactor.clean`), so a value
+   * split by an invisible character or a terminal escape is found whole, then cut outside any
+   * value, then redacted again.
+   */
   text(): string {
+    const nothingDropped = this.bytes === this.headBytes + this.tailBytes;
+    if (nothingDropped) {
+      // One buffer, so a character split between head and tail decodes whole.
+      const whole = Buffer.concat([...this.head, ...this.tail]).toString("utf8");
+      if (this.bytes <= this.cap) return this.redactor.clean(whole);
+      return this.cutText(this.strip(whole), undefined);
+    }
     const head = Buffer.concat(this.head).toString("utf8");
     const tail = Buffer.concat(this.tail).toString("utf8");
-    const nothingDropped = this.bytes === this.headBytes + this.tailBytes;
-    if (nothingDropped && this.bytes <= this.cap) return this.redactor.clean(head + tail);
-    const [headSource, tailSource] = nothingDropped ? [head + tail, head + tail] : [head, tail];
+    return this.cutText(this.strip(head), this.strip(tail));
+  }
 
-    // The cuts are by bytes, at a character boundary, and moved outside any value.
-    const headRanges = this.redactor.ranges(headSource);
-    const headCut = cutOutside(headRanges, prefixLength(headSource, this.half));
-    const tailRanges = this.redactor.ranges(tailSource);
+  private strip(text: string): string {
+    return sanitize(this.redactor.text(text));
+  }
+
+  /** Cuts by bytes, at a character boundary, outside any value. No tail: both ends of `head`. */
+  private cutText(head: string, tail: string | undefined): string {
+    const tailSource = tail ?? head;
+    const headRanges = this.redactor.cutRanges(head);
+    const headCut = cutOutside(headRanges, prefixLength(head, this.half));
+    const tailRanges = tail === undefined ? headRanges : this.redactor.cutRanges(tail);
     let tailCut = suffixStart(tailSource, this.half);
     for (const [start, end] of tailRanges) if (start < tailCut && tailCut < end) tailCut = start;
-    if (nothingDropped) tailCut = Math.max(tailCut, headCut);
+    if (tail === undefined) tailCut = Math.max(tailCut, headCut);
 
     const kept =
-      Buffer.byteLength(headSource.slice(0, headCut)) +
-      Buffer.byteLength(tailSource.slice(tailCut));
-    const keptHead = applyRanges(headSource.slice(0, headCut), clip(headRanges, 0, headCut));
+      Buffer.byteLength(head.slice(0, headCut)) + Buffer.byteLength(tailSource.slice(tailCut));
+    const keptHead = applyRanges(head.slice(0, headCut), clip(headRanges, 0, headCut));
     const keptTail = applyRanges(
       tailSource.slice(tailCut),
       clip(tailRanges, tailCut, tailSource.length),
     );
+    // Counts what isn't shown: the bytes between the cuts, and any stripped characters.
     const dropped = Math.max(0, this.bytes - kept);
-    return this.redactor.clean(`${keptHead}\n[... ${dropped} bytes dropped ...]\n${keptTail}`);
+    return `${keptHead}\n[... ${dropped} bytes dropped ...]\n${keptTail}`;
   }
 }
 
