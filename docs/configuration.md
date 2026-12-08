@@ -137,6 +137,9 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `labels.approved` | string | `"Approved"` | Set when no blocking or should-fix finding is open, also with gate.approve: false. |
 | `verify_plan` | object | `{}` | A suggested verification plan in the summary. |
 | `verify_plan.enabled` | boolean | `false` | true: the summary has a How to verify section, three to eight scenarios with steps and the expected result, each marked as covered by an existing test or manual. Made once per head commit on the fast tier. Advice only: it never changes the decision. |
+| `learnings` | object | `{}` | The monthly PR that writes this repository's learnings into the repository. |
+| `learnings.sync` | object | `{}` | The monthly learnings sync PR. |
+| `learnings.sync.enabled` | boolean | `false` | true: once a month LGTMoose opens or updates a PR from the lgtmoose/learnings-sync branch that writes this repository's active learnings to .lgtmoose/learnings.md. Removing one of the repository's learnings from the file in that PR retires it when the PR merges. Needs the App to have Contents: write and Pull requests: write. |
 | `budgets` | object | `{}` | Spend caps for this repository. They can only lower the deployment's caps, never raise them. |
 | `budgets.per_pull_request` | object | `{}` | Caps per PR per UTC day. |
 | `budgets.per_pull_request.runs_per_day` | integer, 1 to 1000 |  | Most review runs that call a model, per PR per UTC day. |

@@ -80,6 +80,7 @@ export const DATABASE_CA_FILE = "/etc/ssl/rds-global-bundle.pem";
 const DISPATCH_HANDLER = join(REPO_ROOT, "apps/control/src/dispatch-lambda.ts");
 const CREDENTIAL_HEALTH_HANDLER = join(REPO_ROOT, "apps/control/src/credential-health-lambda.ts");
 const RECONCILE_HANDLER = join(REPO_ROOT, "apps/control/src/reconcile-lambda.ts");
+const LEARNINGS_SYNC_HANDLER = join(REPO_ROOT, "apps/control/src/learnings-sync-lambda.ts");
 const CONVERSATION_HANDLER = join(REPO_ROOT, "apps/control/src/conversation-lambda.ts");
 
 /** The conversation Lambda's limit per batch: a few GitHub calls per command. */
@@ -635,6 +636,7 @@ export class WorkflowStack extends Stack {
     this.conversationQueue = this.conversationQueueOf();
     this.dispatchFunction = this.dispatcher(props, retention);
     this.reconcileFunction = this.reconciler(props, retention);
+    this.learningsSync(props, retention);
     this.conversationFunction = this.conversation(props, retention);
 
     const subnetIds = (selection: SubnetSelection) =>
@@ -948,6 +950,51 @@ export class WorkflowStack extends Stack {
       target: new LambdaInvoke(fn, { retryAttempts: 0 }),
     });
     return fn;
+  }
+
+  /**
+   * The learnings sync (NIC-838): daily, it opens or updates the learnings sync PR in each
+   * repository that opts in and is due (every 30 days), and retires what a merged one removed
+   * (`syncLearnings` in @lgtmoose/control). Its own function, so a long run never holds up the
+   * reconciler. Like the reconciler it runs in the app subnets with the control security group,
+   * holds the GitHub App's credentials and no model credential. One at a time; each run starts
+   * work for 10 minutes from its start and the next picks up the rest.
+   */
+  private learningsSync(props: WorkflowStackProps, retention: RetentionDays): void {
+    const fn = lgtmooseFunction(this, "LearningsSyncFunction", {
+      entry: LEARNINGS_SYNC_HANDLER,
+      description: "Opens or updates the learnings sync PR in repositories that opt in, daily.",
+      memorySize: 256,
+      timeout: Duration.minutes(15),
+      reservedConcurrentExecutions: 1,
+      vpc: props.vpc,
+      vpcSubnets: props.controlSubnets,
+      securityGroups: [props.controlSecurityGroup],
+      environment: {
+        DATABASE_SECRET_ARN: props.databaseSecret.secretArn,
+        DATABASE_NAME: props.databaseName,
+        GITHUB_APP_SECRET_ARN: secretId(props.githubAppSecret),
+        ALLOWED_ORGS: props.allowedOrgs.join(","),
+        LGTMOOSE_SHADOW: String(props.shadow),
+        // The PR body names the first when the App's slug can't be read.
+        LGTMOOSE_COMMAND_ALIASES: (props.commandAliases ?? []).join(","),
+        // Lets Node verify the RDS server certificate.
+        NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+      },
+      bundling: { externalModules: ["pg-native"] },
+      logGroup: new LogGroup(this, "LearningsSyncLogs", {
+        retention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    props.databaseSecret.grantRead(fn);
+    props.githubAppSecret.grantRead(fn);
+    new Schedule(this, "LearningsSyncSchedule", {
+      description: "Runs the learnings sync.",
+      schedule: ScheduleExpression.cron({ hour: "6", minute: "17" }),
+      // Tomorrow's run picks up what this one didn't reach.
+      target: new LambdaInvoke(fn, { retryAttempts: 0 }),
+    });
   }
 
   /**

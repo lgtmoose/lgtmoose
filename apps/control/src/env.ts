@@ -212,6 +212,31 @@ export function readReconcileEnv(env: Env): ReconcileEnv | { missing: string[] }
   };
 }
 
+/** The learnings sync Lambda's environment (NIC-838). */
+export interface LearningsSyncEnv {
+  databaseSecretArn: string;
+  databaseName: string;
+  githubAppSecretArn: string;
+  allowedOrgs: string[];
+  shadow: boolean;
+}
+
+export function readLearningsSyncEnv(env: Env): LearningsSyncEnv | { missing: string[] } {
+  const read = readVariables(env, {
+    databaseSecretArn: VARIABLES.databaseSecretArn,
+    databaseName: VARIABLES.databaseName,
+    githubAppSecretArn: VARIABLES.githubAppSecretArn,
+    allowedOrgs: "ALLOWED_ORGS",
+  });
+  if ("missing" in read) return read;
+  const allowedOrgs = read.allowedOrgs
+    .split(",")
+    .map((org) => org.trim())
+    .filter((org) => org.length > 0);
+  if (allowedOrgs.length === 0) return { missing: ["ALLOWED_ORGS"] };
+  return { ...read, allowedOrgs, shadow: env.LGTMOOSE_SHADOW?.trim() !== "false" };
+}
+
 /** How the review runs, from the deploy config. The Workflow stack sets these on the task. */
 export interface ReviewSettings {
   /** `LGTMOOSE_REVIEWER_MODEL`: the reviewer's model; empty for the harness's default. */

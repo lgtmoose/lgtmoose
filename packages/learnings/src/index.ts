@@ -74,3 +74,11 @@ export {
   type CheckedPermission,
   type OrgRole,
 } from "./store.js";
+export {
+  isLearningMarkerId,
+  LEARNINGS_FILE_PATH,
+  learningIdsInFile,
+  ownedBy,
+  renderLearningsFile,
+  sameLearnings,
+} from "./sync-file.js";

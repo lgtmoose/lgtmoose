@@ -23,6 +23,7 @@ On a schedule, the runners also:
 
 - run the reconciler every `reconcileIntervalMinutes`, with retiring unused learnings and reading feedback;
 - check the stored credentials every 6 hours;
+- once a day, run the [learnings sync](learning.md#the-learnings-sync-pr) for the repositories that turn it on;
 - once a day, delete artifacts and ended runs older than 30 days, as the S3 lifecycle rule does on AWS.
 
 With several runners, each of these runs on one of them at a time, about once per interval

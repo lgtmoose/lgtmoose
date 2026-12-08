@@ -329,6 +329,29 @@ export const repoConfigSchema = z
       .prefault({})
       .describe("A suggested verification plan in the summary."),
     /**
+     * The monthly learnings sync PR (NIC-838). Off unless the repository opts in: it needs the
+     * App to have Contents and Pull requests write access. Read at the tip of the default
+     * branch each time the sync runs.
+     */
+    learnings: z
+      .object({
+        sync: z
+          .object({
+            enabled: z
+              .boolean()
+              .default(false)
+              .describe(
+                "true: once a month LGTMoose opens or updates a PR from the lgtmoose/learnings-sync branch that writes this repository's active learnings to .lgtmoose/learnings.md. Removing one of the repository's learnings from the file in that PR retires it when the PR merges. Needs the App to have Contents: write and Pull requests: write.",
+              ),
+          })
+          .strict()
+          .prefault({})
+          .describe("The monthly learnings sync PR."),
+      })
+      .strict()
+      .prefault({})
+      .describe("The monthly PR that writes this repository's learnings into the repository."),
+    /**
      * Spend caps for this repository (NIC-1079): lower than the deployment's, never higher. Read
      * at the PR's base, like the rest of this file, so a PR can't change its own.
      */
