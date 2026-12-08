@@ -25,10 +25,16 @@ import type { PullInfo } from "./conversation.js";
  * 5. the commenter has write access;
  * 6. the tip of the PR's base branch has a valid `verify:` block in `.lgtmoose.yaml`;
  * 7. that block lists the base branch (`verify.branches`);
- * 8. the deployment approves every host the block needs (`verify.hosts`).
+ * 8. the tip of the repository's default branch has a valid `verify:` block that lists the base
+ *    branch too (the same block when the base is the default branch);
+ * 9. the deployment approves every host the block needs (`verify.hosts`).
  *
- * The block is read from the base branch only, never the PR's head: a pull request can't turn
- * verify runs on, or change how its own run works, by editing `.lgtmoose.yaml`.
+ * The blocks are read from branch tips only, never the PR's head: a pull request can't turn
+ * verify runs on, or change how its own run works, by editing `.lgtmoose.yaml`. The run's setup
+ * (start, image, ready, environment, hosts) comes from the base branch's block, because it says
+ * how the code on that branch starts. Which branches may run at all comes from the default
+ * branch too: anyone with write access can push a branch with a `verify:` block listing itself,
+ * but a change to the default branch is the one that branch protection and review cover.
  *
  * Until the runner is deployed (NIC-1321), an accepted request is recorded as a run that's
  * `blocked` with the reason `VERIFY_RUNNER_NOT_DEPLOYED`, and nothing runs.
@@ -165,6 +171,20 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
       `Base branch ${base} isn't in \`verify.branches\` on that branch, so nothing was run.`,
     );
   }
+  const defaultBranch = pull.defaultBranch;
+  if (defaultBranch === undefined) return cantRead();
+  if (defaultBranch !== baseRef) {
+    const allowed = await defaultBranchAllows(request, defaultBranch, baseRef);
+    if (allowed === "unread") return cantRead();
+    if (allowed !== "listed") {
+      const where = `default branch ${inline(defaultBranch)}`;
+      return refuse(
+        allowed === "invalid"
+          ? `The \`verify:\` block on ${where} is missing or invalid, and it must list base branch ${base} in \`verify.branches\`, so nothing was run.`
+          : `Base branch ${base} isn't in \`verify.branches\` on ${where}, so nothing was run. A branch can run only once the default branch lists it.`,
+      );
+    }
+  }
   const unapproved = unapprovedVerifyHosts(block, policy);
   if (unapproved.length > 0) {
     return refuse(
@@ -197,6 +217,31 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
         ? ` It uses the \`verify:\` block on base branch ${base}, not this pull request's changes to \`.lgtmoose.yaml\`.`
         : ""),
   };
+}
+
+/**
+ * Whether the `verify:` block at the default branch's tip lists the base branch: "listed", "not
+ * listed", "invalid" when there's no valid block, or "unread" when it couldn't be read.
+ */
+async function defaultBranchAllows(
+  request: VerifyRunRequest,
+  defaultBranch: string,
+  baseRef: string,
+): Promise<"listed" | "not listed" | "invalid" | "unread"> {
+  if (request.branchTip === undefined || request.blockAt === undefined) return "unread";
+  try {
+    const block = await request.blockAt(await request.branchTip(defaultBranch));
+    if (block === undefined) return "invalid";
+    return verifyRunsAllowBranch(block, baseRef) ? "listed" : "not listed";
+  } catch (error) {
+    if (error instanceof ConfigError) return "invalid";
+    request.log("verify: the default branch's verify block couldn't be read", {
+      repo: request.repo,
+      prNumber: request.prNumber,
+      error: error instanceof Error ? error.message : JSON.stringify(error),
+    });
+    return "unread";
+  }
 }
 
 /** Whether the pull request changes `.lgtmoose.yaml`. False when the files can't be read. */

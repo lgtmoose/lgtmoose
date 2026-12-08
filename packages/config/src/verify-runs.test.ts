@@ -11,6 +11,8 @@ import {
 } from "./secrets.js";
 import {
   parseVerifyEnvironmentValue,
+  VERIFY_RUNS_DEPLOY_LIMITS,
+  VERIFY_RUNS_ENV_MAX_BYTES,
   readVerifyRunsEnv,
   unapprovedVerifyHosts,
   verifyRunSetup,
@@ -33,6 +35,17 @@ function deployIssues(input: unknown) {
     throw error;
   }
   throw new Error("expected parseDeployConfig to throw");
+}
+
+/** The deploy config's issues; none when it parses. */
+function configIssues(input: unknown) {
+  try {
+    parseDeployConfig(input);
+    return [];
+  } catch (error) {
+    if (error instanceof ConfigError) return error.issues;
+    throw error;
+  }
 }
 
 function blockIssues(text: string) {
@@ -103,6 +116,13 @@ describe("verify in lgtmoose.config.ts", () => {
     ]);
   });
 
+  it("checks allowedOrgs only when verify runs are on", () => {
+    expect(configIssues({ ...minimal, verify: { enabled: false, repos: ["other/web"] } })).toEqual(
+      [],
+    );
+    expect(configIssues({ ...minimal, verify: { repos: ["other/web"] } })).toEqual([]);
+  });
+
   it("refuses malformed repositories, GitHub's hosts, wildcards and unknown keys", () => {
     const issues = deployIssues({
       ...minimal,
@@ -123,8 +143,42 @@ describe("verify in lgtmoose.config.ts", () => {
     expect(readVerifyRunsEnv(verifyRunsEnv(policy))).toEqual(policy);
     expect(readVerifyRunsEnv(undefined)).toBeUndefined();
     expect(readVerifyRunsEnv("  ")).toBeUndefined();
-    expect(() => readVerifyRunsEnv("{")).toThrow(/isn't JSON/);
-    expect(() => readVerifyRunsEnv('{"repos":[],"hosts":[]}')).toThrow(/must be/);
+    expect(verifyRunsEnv({ repos: ["acme/web", "acme/api"], hosts: [] })).toBe(
+      "acme/web,acme/api;",
+    );
+    expect(readVerifyRunsEnv("acme/web,acme/api;")).toEqual({
+      repos: ["acme/web", "acme/api"],
+      hosts: [],
+    });
+    expect(() => readVerifyRunsEnv("{")).toThrow(/must be/);
+    expect(() => readVerifyRunsEnv(";api.example.com")).toThrow(/must be/);
+    expect(() => readVerifyRunsEnv("acme/web;api.github.com")).toThrow(/must be/);
+    expect(() => readVerifyRunsEnv("acme/web;a.example.com;b")).toThrow(/must be/);
+  });
+
+  it("holds repos and hosts to what fits the conversation Lambda's environment", () => {
+    const repo = (i: number) => `acme/${"w".repeat(10)}-${String(i).padStart(2, "0")}`;
+    const host = (i: number) => `h${String(i).padStart(2, "0")}.${"x".repeat(10)}.example.com`;
+    const issuesOf = (repos: string[], hosts: string[], enabled = true) =>
+      configIssues({ ...minimal, verify: { enabled, repos, hosts } });
+    // The most of each, at the most bytes the variable may take, passes.
+    const repos = Array.from({ length: VERIFY_RUNS_DEPLOY_LIMITS.repos }, (_, i) => repo(i));
+    const hosts = Array.from({ length: VERIFY_RUNS_DEPLOY_LIMITS.hosts }, (_, i) => host(i));
+    expect(verifyRunsEnv({ repos, hosts }).length).toBeLessThanOrEqual(VERIFY_RUNS_ENV_MAX_BYTES);
+    expect(issuesOf(repos, hosts)).toEqual([]);
+    // One more of either is refused by count.
+    expect(issuesOf([...repos, repo(99)], hosts).map((issue) => issue.path)).toEqual([
+      "verify.repos",
+    ]);
+    expect(issuesOf(repos, [...hosts, host(99)]).map((issue) => issue.path)).toEqual([
+      "verify.hosts",
+    ]);
+    // Longer names past the byte budget are refused, naming it; off, they aren't given.
+    const long = repos.map((name) => `${name}${"y".repeat(20)}`);
+    expect(issuesOf(long, hosts).map((issue) => issue.message)).toEqual([
+      expect.stringMatching(/take \d+ bytes together .* past 1536/),
+    ]);
+    expect(issuesOf(long, hosts, false)).toEqual([]);
   });
 });
 

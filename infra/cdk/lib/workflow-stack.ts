@@ -789,7 +789,8 @@ export class WorkflowStack extends Stack {
         // Handles `@`-commands may use besides the App's own, and the wrong-handle hint (NIC-1119).
         LGTMOOSE_COMMAND_ALIASES: (props.commandAliases ?? []).join(","),
         LGTMOOSE_COMMAND_HINT: String(props.commandHint ?? true),
-        // Verify runs (NIC-1319): which repositories may ask, set only when they're on.
+        // Verify runs (NIC-1319): which repositories may ask and the approved hosts, set only
+        // when they're on. The config holds it to VERIFY_RUNS_ENV_MAX_BYTES.
         ...(props.verifyRuns === undefined
           ? {}
           : { [VERIFY_RUNS_ENV]: verifyRunsEnv(props.verifyRuns) }),
@@ -802,6 +803,9 @@ export class WorkflowStack extends Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }),
     });
+    // The verify-run policy and the command aliases are the deployer's: fails synth past
+    // Lambda's 4 KB rather than at deploy.
+    checkEnvironmentSize(fn, "conversation Lambda");
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);

@@ -8,7 +8,8 @@ import { hostname, isGitHubHost } from "./hosts.js";
  *
  * It's opt-in twice. The deployment lists the repositories that may run (`verify` in
  * lgtmoose.config.ts), and the repository says how to start its app in a `verify:` block of
- * `.lgtmoose.yaml`, read from the PR's base branch only. Environment values live in Secrets
+ * `.lgtmoose.yaml`, read from branch tips only: the base branch's block sets the run up, and the
+ * default branch's block must list the base branch too. Environment values live in Secrets
  * Manager (`SECRET_NAMES.verifyEnvironment`) or, under docker compose, in `secrets/verify/`;
  * a config file only ever names an environment.
  */
@@ -33,6 +34,19 @@ const verifyHost = hostname.refine(
   "GitHub's hosts can't be allowed: a verify run must never reach GitHub",
 );
 
+/**
+ * The most repositories and approved hosts the deployment's `verify` lists. The conversation
+ * Lambda gets them in one environment variable, and Lambda allows 4 KB for all of a function's
+ * variables, so they're also held to `VERIFY_RUNS_ENV_MAX_BYTES` together.
+ */
+export const VERIFY_RUNS_DEPLOY_LIMITS = { repos: 50, hosts: 20 } as const;
+
+/**
+ * The most bytes `VERIFY_RUNS_ENV`'s value may take: each repository and host plus one byte.
+ * What's left of the conversation Lambda's 4 KB holds its other variables, with room to spare.
+ */
+export const VERIFY_RUNS_ENV_MAX_BYTES = 1536;
+
 const repoName = z
   .string()
   .regex(REPO_FULL_NAME, "use a repository as owner/name, such as acme/web")
@@ -53,17 +67,17 @@ export const verifyRunsDeploySchema = z
       ),
     repos: z
       .array(repoName)
-      .max(100)
+      .max(VERIFY_RUNS_DEPLOY_LIMITS.repos)
       .default([])
       .describe(
-        "Repositories, as owner/name, that may start verify runs. Each must be in allowedOrgs, and must also have a verify: block on its base branch.",
+        "Repositories, as owner/name, that may start verify runs: at most 50. Each must be in allowedOrgs, and must also have a verify: block on its base and default branches. With hosts, at most 1536 bytes (each name plus one).",
       ),
     hosts: z
       .array(verifyHost)
-      .max(50)
+      .max(VERIFY_RUNS_DEPLOY_LIMITS.hosts)
       .default([])
       .describe(
-        "Egress hosts this deployment approves for verify environments. A repository's verify.hosts must each be listed here. Exact hostnames; GitHub's are refused.",
+        "Egress hosts this deployment approves for verify environments: at most 20. A repository's verify.hosts must each be listed here. Exact hostnames; GitHub's are refused.",
       ),
   })
   .strict()
@@ -73,6 +87,15 @@ export const verifyRunsDeploySchema = z
         code: "custom",
         path: ["repos"],
         message: "list at least one repository (owner/name) when verify runs are enabled",
+      });
+    }
+    // Off, the Lambda isn't given them.
+    const bytes = new TextEncoder().encode(verifyRunsEnv(verify)).length;
+    if (verify.enabled && bytes > VERIFY_RUNS_ENV_MAX_BYTES) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["repos"],
+        message: `repos and hosts take ${bytes} bytes together (each name plus one), past ${VERIFY_RUNS_ENV_MAX_BYTES}: the conversation Lambda's environment holds 4 KB in all`,
       });
     }
   });
@@ -104,14 +127,18 @@ export function verifyRunsAllowRepo(policy: VerifyRunsPolicy, repo: string): boo
 }
 
 /**
- * The environment variable that carries the policy to the conversation Lambda, as JSON. Set only
- * when verify runs are on, so a deployment with them off has the same environment as before.
+ * The environment variable that carries the policy to the conversation Lambda. Set only when
+ * verify runs are on, so a deployment with them off has the same environment as before.
  */
 export const VERIFY_RUNS_ENV = "LGTMOOSE_VERIFY_RUNS";
 
-/** The policy as `VERIFY_RUNS_ENV`'s value. */
-export function verifyRunsEnv(policy: VerifyRunsPolicy): string {
-  return JSON.stringify({ repos: policy.repos, hosts: policy.hosts });
+/**
+ * The policy as `VERIFY_RUNS_ENV`'s value, as compact as it reads back: the repositories, then
+ * the hosts, each joined with commas, the two lists split by a semicolon, as
+ * `acme/web,acme/api;api.staging.example.com`. Neither a repository nor a host has `,` or `;`.
+ */
+export function verifyRunsEnv(policy: Pick<VerifyRunsPolicy, "repos" | "hosts">): string {
+  return `${policy.repos.join(",")};${policy.hosts.join(",")}`;
 }
 
 /**
@@ -121,18 +148,16 @@ export function verifyRunsEnv(policy: VerifyRunsPolicy): string {
 export function readVerifyRunsEnv(value: string | undefined): VerifyRunsPolicy | undefined {
   const text = value?.trim() ?? "";
   if (text === "") return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error(`${VERIFY_RUNS_ENV} isn't JSON.`);
-  }
+  const parts = text.split(";");
+  const list = (part: string | undefined) =>
+    part === undefined || part === "" ? [] : part.split(",");
   const result = z
     .object({ repos: z.array(repoName).min(1), hosts: z.array(verifyHost) })
-    .strict()
-    .safeParse(parsed);
-  if (!result.success) {
-    throw new Error(`${VERIFY_RUNS_ENV} must be { repos: [owner/name, ...], hosts: [...] }.`);
+    .safeParse({ repos: list(parts[0]), hosts: list(parts[1]) });
+  if (parts.length !== 2 || !result.success) {
+    throw new Error(
+      `${VERIFY_RUNS_ENV} must be owner/name,...;host,... with at least one repository.`,
+    );
   }
   return verifyRunsPolicy({ verify: { enabled: true, ...result.data } });
 }
@@ -211,7 +236,7 @@ export const verifyRunsRepoSchema = z
       ),
     hosts: z
       .array(verifyHost)
-      .max(50)
+      .max(VERIFY_RUNS_DEPLOY_LIMITS.hosts)
       .default([])
       .describe(
         "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames.",
@@ -307,7 +332,8 @@ export function parseVerifyEnvironmentValue(text: string): Record<string, string
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error("The stored verify environment isn't an object of variables.");
   }
-  const out: Record<string, string> = {};
+  // No prototype: `__proto__`, `constructor` and `prototype` are variables like any other.
+  const out = Object.create(null) as Record<string, string>;
   for (const [key, value] of Object.entries(parsed)) {
     if (!VERIFY_VARIABLE_NAME.test(key) || typeof value !== "string") {
       throw new Error("The stored verify environment holds a variable that isn't NAME: string.");

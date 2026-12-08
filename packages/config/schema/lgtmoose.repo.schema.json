@@ -297,7 +297,7 @@
       "additionalProperties": false
     },
     "verify": {
-      "description": "Verify runs: how @lgtmoose verify starts this repository's app in an isolated runner. Read from the base branch only. Needs the deployment to list the repository. Left out: off. See docs/verify.md.",
+      "description": "Verify runs: how @lgtmoose verify starts this repository's app in an isolated runner. Read from branch tips only: the base branch's block sets a run up, and the default branch's must list the base branch. Needs the deployment to list the repository. Left out: off. See docs/verify.md.",
       "type": "object",
       "properties": {
         "start": {
@@ -366,7 +366,7 @@
         "hosts": {
           "default": [],
           "description": "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames.",
-          "maxItems": 50,
+          "maxItems": 20,
           "type": "array",
           "items": {
             "type": "string",

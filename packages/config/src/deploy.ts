@@ -864,9 +864,10 @@ export const deployConfigSchema = z
         });
       }
     }
-    // A verify run's repository must be one this deployment reviews at all.
+    // A verify run's repository must be one this deployment reviews at all. Off, none runs.
     const orgs = new Set(config.allowedOrgs.map((org) => org.toLowerCase()));
-    config.verify?.repos.forEach((repo, index) => {
+    const verifyRepos = config.verify?.enabled === true ? config.verify.repos : [];
+    verifyRepos.forEach((repo, index) => {
       const owner = repo.split("/")[0]?.toLowerCase() ?? "";
       if (!orgs.has(owner)) {
         ctx.addIssue({

@@ -185,21 +185,34 @@ async function readVariables(flags: Flags, deps: VerifyDeps): Promise<Record<str
     }
   }
   deps.out("Enter each variable's name, then its value (hidden). An empty name finishes.\n");
-  const variables: Record<string, string> = {};
+  // No prototype: `__proto__`, `constructor` and `prototype` are variables like any other.
+  const variables = Object.create(null) as Record<string, string>;
+  const max = VERIFY_ENVIRONMENT_LIMITS.variables;
   for (;;) {
     const name = (
       await deps.prompter.input({
         message: "Variable name:",
-        validate: (value) =>
-          value.trim() === "" ||
-          (VERIFY_VARIABLE_NAME.test(value.trim()) && !Object.hasOwn(variables, value.trim()))
+        validate: (value) => {
+          const given = value.trim();
+          if (given === "") return true;
+          // Refused as it's typed: the check after the prompts is for --from-file.
+          if (Object.keys(variables).length >= max) {
+            return `An environment holds at most ${max} variables. Press Enter to finish.`;
+          }
+          return VERIFY_VARIABLE_NAME.test(given) && !Object.hasOwn(variables, given)
             ? true
-            : "Letters, digits and underscores, not starting with a digit, and not one given already.",
+            : "Letters, digits and underscores, not starting with a digit, and not one given already.";
+        },
       })
     ).trim();
     if (name === "") break;
+    if (Object.keys(variables).length >= max) {
+      throw new VerifyError(`An environment holds at most ${max} variables. Nothing stored.`);
+    }
     variables[name] = await deps.prompter.password({ message: `Value of ${name}:` });
-    if (Object.keys(variables).length >= VERIFY_ENVIRONMENT_LIMITS.variables) break;
+    if (Object.keys(variables).length === max) {
+      deps.out(`That's ${max} variables, the most an environment holds. Press Enter to finish.\n`);
+    }
   }
   return variables;
 }
@@ -260,10 +273,22 @@ async function envSet(
   );
 }
 
-async function envList(repo: string, flags: Flags, deps: VerifyDeps): Promise<string> {
+async function envList(
+  repo: string,
+  flags: Flags,
+  deps: VerifyDeps,
+): Promise<{ stdout: string; stderr: string }> {
   const config = await loadConfig(deps);
   const policy = verifyRunsPolicy(config);
-  const found = await storeFor(config, flags, deps).list(repo);
+  const all = await storeFor(config, flags, deps).list(repo);
+  const found = all.filter((env) => env.unreadable === undefined);
+  const stderr = all
+    .flatMap((env) =>
+      env.unreadable === undefined
+        ? []
+        : [`Warning: skipped environment "${env.environment}": ${env.unreadable}\n`],
+    )
+    .join("");
   const lines: string[] = [];
   if (policy === undefined) {
     lines.push(`Verify runs are off in ${deps.configPath}: nothing uses these.`);
@@ -272,7 +297,7 @@ async function envList(repo: string, flags: Flags, deps: VerifyDeps): Promise<st
   }
   if (found.length === 0) {
     lines.push(`No verify environments stored for ${repo}.`);
-    return `${lines.join("\n")}\n`;
+    return { stdout: `${lines.join("\n")}\n`, stderr };
   }
   lines.push(`Verify environments for ${repo} (names only; values are never shown):`);
   for (const env of found) {
@@ -286,7 +311,7 @@ async function envList(repo: string, flags: Flags, deps: VerifyDeps): Promise<st
         : `, changed ${env.lastChanged.toISOString().slice(0, 10)}`;
     lines.push(`  ${env.environment}: ${env.keys.join(", ")}${more}${changed}`);
   }
-  return `${lines.join("\n")}\n`;
+  return { stdout: `${lines.join("\n")}\n`, stderr };
 }
 
 async function envRemove(
@@ -301,7 +326,7 @@ async function envRemove(
   const where = store.where(repo, environment);
   if (!flags.yes) {
     const go = await deps.prompter.confirm({ message: `Delete ${where}?`, default: false });
-    if (!go) throw new VerifyError("Nothing deleted.");
+    if (!go) throw new VerifyError("Nothing removed.");
   }
   const result = await store.remove(repo, environment, VERIFY_RECOVERY_DAYS);
   switch (result.status) {
@@ -340,14 +365,20 @@ export async function runVerify(
   const deps = await getDeps();
   const { action, repo, environment = "" } = args;
   try {
-    let stdout: string;
-    if (action === "set") stdout = await envSet(repo, environment, flags, deps);
-    else if (action === "list") stdout = await envList(repo, flags, deps);
-    else stdout = await envRemove(repo, environment, flags, deps);
+    if (action === "list") return { exitCode: 0, ...(await envList(repo, flags, deps)) };
+    const stdout =
+      action === "set"
+        ? await envSet(repo, environment, flags, deps)
+        : await envRemove(repo, environment, flags, deps);
     return { exitCode: 0, stdout, stderr: "" };
   } catch (error) {
     if (isPromptCancel(error)) {
-      return { exitCode: 130, stdout: "", stderr: "verify env cancelled. Nothing stored.\n" };
+      const nothing = {
+        set: "Nothing stored.",
+        remove: "Nothing removed.",
+        list: "Nothing changed.",
+      }[action];
+      return { exitCode: 130, stdout: "", stderr: `verify env ${action} cancelled. ${nothing}\n` };
     }
     return {
       exitCode: 1,

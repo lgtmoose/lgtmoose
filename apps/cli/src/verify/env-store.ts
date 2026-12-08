@@ -34,6 +34,11 @@ export interface StoredVerifyEnvironment {
   /** How many variables it has; more than `keys.length` when the tag couldn't hold every name. */
   keyCount: number | undefined;
   lastChanged: Date | undefined;
+  /**
+   * Why it couldn't be read, when it couldn't (docker compose: a file that isn't a stored
+   * environment). Names the file, never its contents; `keys` is then empty.
+   */
+  unreadable?: string;
 }
 
 export type VerifyRemoveResult =
@@ -275,7 +280,20 @@ export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
         if (!VERIFY_ENVIRONMENT_NAME.test(environment)) continue;
         const file = join(dir, name);
         // Only the names are kept: the values are dropped as soon as they're parsed.
-        const keys = Object.keys(parseVerifyEnvironmentValue(await readFile(file, "utf8")));
+        let keys: string[];
+        try {
+          keys = Object.keys(parseVerifyEnvironmentValue(await readFile(file, "utf8")));
+        } catch (error) {
+          // Skipped, so the others still list. The message names the file, never its contents.
+          found.push({
+            environment,
+            keys: [],
+            keyCount: undefined,
+            lastChanged: undefined,
+            unreadable: `${file}: ${error instanceof Error ? error.message : "unreadable"}`,
+          });
+          continue;
+        }
         found.push({
           environment,
           keys,

@@ -68,6 +68,8 @@ interface Options {
   pull?: Partial<PullInfo>;
   /** `.lgtmoose.yaml` at the base branch's tip; undefined: none. */
   baseYaml?: string | undefined;
+  /** `.lgtmoose.yaml` at the default branch (main)'s tip, when it isn't the base; default: baseYaml. */
+  defaultYaml?: string | undefined;
   files?: string[];
   shadow?: boolean;
 }
@@ -111,6 +113,9 @@ function fake(options: Options = {}) {
         throw new Error("the PR head's .lgtmoose.yaml was read");
       }
       if (sha !== BASE_TIP && sha !== OTHER_TIP) throw new Error(`unexpected ref ${sha}`);
+      if (sha === BASE_TIP && "defaultYaml" in options) {
+        return parseVerifyRunsBlock(options.defaultYaml);
+      }
       return parseVerifyRunsBlock(baseYaml);
     },
     files: async () => options.files ?? ["src/app.ts"],
@@ -270,6 +275,63 @@ describe("@lgtmoose verify with verify runs on", () => {
     ]);
     expect(f.read).toContain("tip@release");
     expect(f.recorded).toEqual([]);
+  });
+
+  const RELEASE_YAML = BASE_YAML.replace("branches: [main]", "branches: [release]").replace(
+    "environment: staging",
+    "environment: release-staging",
+  );
+
+  it("refuses a base branch that lists itself when the default branch doesn't list it", async () => {
+    const f = fake({
+      policy: POLICY,
+      pull: { baseRef: "release" },
+      baseYaml: RELEASE_YAML,
+      defaultYaml: BASE_YAML,
+    });
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual([
+      "Base branch release isn't in `verify.branches` on default branch main, so nothing was run. A branch can run only once the default branch lists it.",
+    ]);
+    expect(f.read).toContain(`block@${OTHER_TIP}`);
+    expect(f.read).toContain(`block@${BASE_TIP}`);
+    expect(f.recorded).toEqual([]);
+  });
+
+  it("refuses a non-default base branch when the default branch has no valid block", async () => {
+    for (const defaultYaml of [
+      undefined,
+      "rulepacks: [generic]\n",
+      "verify:\n  environment: Prod\n",
+    ]) {
+      const f = fake({
+        policy: POLICY,
+        pull: { baseRef: "release" },
+        baseYaml: RELEASE_YAML,
+        defaultYaml,
+      });
+      await handleConversation(f.deps, job());
+      expect(answer(f.replies)).toEqual([
+        "The `verify:` block on default branch main is missing or invalid, and it must list base branch release in `verify.branches`, so nothing was run.",
+      ]);
+      expect(f.recorded).toEqual([]);
+    }
+  });
+
+  it("runs a non-default base branch the default branch lists, set up by the base's block", async () => {
+    const f = fake({
+      policy: POLICY,
+      pull: { baseRef: "release" },
+      baseYaml: RELEASE_YAML,
+      defaultYaml: BASE_YAML.replace("branches: [main]", "branches: [main, release]"),
+    });
+    await handleConversation(f.deps, job());
+    expect(f.recorded).toHaveLength(1);
+    expect(f.recorded[0]).toMatchObject({
+      baseRef: "release",
+      configSha: OTHER_TIP,
+      environment: "release-staging",
+    });
   });
 
   it("refuses when only the PR's own branch has a verify: block", async () => {

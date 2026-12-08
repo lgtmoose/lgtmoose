@@ -340,7 +340,7 @@ export const repoConfigSchema = z
       .optional()
       .catch(undefined)
       .describe(
-        "Verify runs: how @lgtmoose verify starts this repository's app in an isolated runner. Read from the base branch only. Needs the deployment to list the repository. Left out: off. See docs/verify.md.",
+        "Verify runs: how @lgtmoose verify starts this repository's app in an isolated runner. Read from branch tips only: the base branch's block sets a run up, and the default branch's must list the base branch. Needs the deployment to list the repository. Left out: off. See docs/verify.md.",
       ),
     /**
      * The monthly learnings sync PR (NIC-838). Off unless the repository opts in: it needs the

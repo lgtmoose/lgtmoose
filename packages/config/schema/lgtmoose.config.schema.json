@@ -740,8 +740,8 @@
         },
         "repos": {
           "default": [],
-          "description": "Repositories, as owner/name, that may start verify runs. Each must be in allowedOrgs, and must also have a verify: block on its base branch.",
-          "maxItems": 100,
+          "description": "Repositories, as owner/name, that may start verify runs: at most 50. Each must be in allowedOrgs, and must also have a verify: block on its base and default branches. With hosts, at most 1536 bytes (each name plus one).",
+          "maxItems": 50,
           "type": "array",
           "items": {
             "type": "string",
@@ -750,8 +750,8 @@
         },
         "hosts": {
           "default": [],
-          "description": "Egress hosts this deployment approves for verify environments. A repository's verify.hosts must each be listed here. Exact hostnames; GitHub's are refused.",
-          "maxItems": 50,
+          "description": "Egress hosts this deployment approves for verify environments: at most 20. A repository's verify.hosts must each be listed here. Exact hostnames; GitHub's are refused.",
+          "maxItems": 20,
           "type": "array",
           "items": {
             "type": "string",

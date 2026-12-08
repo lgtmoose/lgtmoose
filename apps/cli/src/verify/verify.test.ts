@@ -83,6 +83,8 @@ function harness(
     names?: string[];
     values?: string[];
     store?: VerifyEnvStore;
+    /** Ctrl-C at the first prompt. */
+    cancel?: boolean;
   } = {},
 ): Harness {
   const out: string[] = [];
@@ -91,10 +93,22 @@ function harness(
   const memory = memoryStore();
   const names = [...(options.names ?? [])];
   const values = [...(options.values ?? [])];
+  const cancelled = () =>
+    Object.assign(new Error("User force closed the prompt"), {
+      name: "ExitPromptError",
+    });
   const prompter: VerifyPrompter = {
-    async input({ message }) {
+    async input({ message, validate }) {
       asked.push(`input: ${message}`);
-      return names.shift() ?? "";
+      if (options.cancel === true) throw cancelled();
+      const name = names.shift() ?? "";
+      // As the prompt does: a name the check refuses is asked again, so record what it said.
+      const verdict = validate?.(name) ?? true;
+      if (verdict !== true) {
+        asked.push(`refused: ${verdict}`);
+        return names.shift() ?? "";
+      }
+      return name;
     },
     async password({ message }) {
       asked.push(`password: ${message}`);
@@ -102,6 +116,7 @@ function harness(
     },
     async confirm({ message }) {
       asked.push(`confirm: ${message}`);
+      if (options.cancel === true) throw cancelled();
       return options.confirm ?? true;
     },
   };
@@ -167,6 +182,69 @@ describe("lgtmoose verify env set", () => {
       "password: Value of BASE_URL:",
       "input: Variable name:",
     ]);
+  });
+
+  it("refuses a name past the most an environment holds as it's typed, and says so", async () => {
+    const names = Array.from({ length: 100 }, (_, i) => `V${i}`);
+    const values = names.map(() => "x");
+    const h = harness({ names: [...names, "ONE_MORE", ""], values });
+    const result = await verify(h, "env", "set", "acme/web", "qa", "--yes");
+    expect(result.exitCode).toBe(0);
+    expect(Object.keys(h.stored.get("acme/web/qa") ?? {})).toHaveLength(100);
+    expect(h.out.join("")).toContain(
+      "That's 100 variables, the most an environment holds. Press Enter to finish.",
+    );
+    expect(h.asked).toContain(
+      "refused: An environment holds at most 100 variables. Press Enter to finish.",
+    );
+    // And a file with more is refused whole.
+    const file = Array.from({ length: 101 }, (_, i) => `V${i}=x`).join("\n");
+    const many = harness({ file });
+    expect(
+      (await verify(many, "env", "set", "acme/web", "qa", "--from-file", ".env", "--yes")).stderr,
+    ).toBe("verify env set failed: An environment holds at most 100 variables. Nothing stored.\n");
+    expect(many.stored.size).toBe(0);
+  });
+
+  it("stores __proto__, constructor and prototype as variables, typed or from a file", async () => {
+    const odd = ["__proto__", "constructor", "prototype"];
+    const typed = harness({ names: [...odd, ""], values: ["1", "2", "3"] });
+    expect((await verify(typed, "env", "set", "acme/web", "qa", "--yes")).exitCode).toBe(0);
+    const fromFile = harness({ file: "__proto__=1\nconstructor=2\nprototype=3\n" });
+    const result = await verify(
+      fromFile,
+      "env",
+      "set",
+      "acme/web",
+      "qa",
+      "--from-file",
+      ".env",
+      "--yes",
+    );
+    expect(result.stdout).toContain("3 variables (__proto__, constructor, prototype)");
+    for (const h of [typed, fromFile]) {
+      const stored = h.stored.get("acme/web/qa") ?? {};
+      expect(Object.keys(stored)).toEqual(odd);
+      expect(JSON.parse(JSON.stringify(stored))).toEqual(
+        JSON.parse('{"__proto__":"1","constructor":"2","prototype":"3"}'),
+      );
+    }
+  });
+
+  it("says what Ctrl-C left alone, by action", async () => {
+    const set = await verify(harness({ cancel: true }), "env", "set", "acme/web", "qa");
+    expect(set).toMatchObject({
+      exitCode: 130,
+      stderr: "verify env set cancelled. Nothing stored.\n",
+    });
+    const h = harness({ cancel: true });
+    h.stored.set("acme/web/qa", { A: "1" });
+    const removed = await verify(h, "env", "remove", "acme/web", "qa");
+    expect(removed).toMatchObject({
+      exitCode: 130,
+      stderr: "verify env remove cancelled. Nothing removed.\n",
+    });
+    expect(h.stored.size).toBe(1);
   });
 
   it("stores nothing when the person doesn't confirm", async () => {
@@ -442,8 +520,32 @@ describe("the docker compose store", () => {
     expect(await store.list("acme/web")).toEqual([
       { environment: "staging", keys: ["A", "B"], keyCount: 2, lastChanged: expect.any(Date) },
     ]);
+    // A stored environment with a prototype's names reads back with them.
+    await store.put("acme/web", "odd", JSON.parse('{"__proto__":"1","constructor":"2"}'));
+    expect((await store.list("acme/web")).find((env) => env.environment === "odd")?.keys).toEqual([
+      "__proto__",
+      "constructor",
+    ]);
+    await store.remove("acme/web", "odd", 7);
     expect(await store.remove("acme/web", "staging", 7)).toEqual({ status: "removed" });
     expect(await store.remove("acme/web", "staging", 7)).toEqual({ status: "missing" });
     expect(await secretsDirVerifyEnvStore(join(dir, "none")).list("acme/web")).toEqual([]);
+  });
+
+  it("skips a file it can't read with a warning naming it, and lists the others", async () => {
+    const secrets = join(dir, "verify");
+    await secretsDirVerifyEnvStore(secrets).put("acme/web", "staging", { A: "1" });
+    const broken = join(secrets, "lgtmoose__verify__acme__web__broken");
+    await writeFile(broken, `{"A": "${SECRETS[0]}"`);
+    await writeFile(join(secrets, "lgtmoose__verify__acme__web__wrong"), `{"A": 1}`);
+    const h = harness({ store: secretsDirVerifyEnvStore(secrets) });
+    const result = await verify(h, "env", "list", "acme/web");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toMatch(/\n {2}staging: A, changed \d{4}-\d{2}-\d{2}\n$/);
+    expect(result.stdout).not.toContain("broken");
+    expect(result.stderr).toBe(
+      `Warning: skipped environment "broken": ${broken}: The stored verify environment isn't JSON.\n` +
+        `Warning: skipped environment "wrong": ${join(secrets, "lgtmoose__verify__acme__web__wrong")}: The stored verify environment holds a variable that isn't NAME: string.\n`,
+    );
   });
 });

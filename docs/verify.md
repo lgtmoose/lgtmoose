@@ -33,11 +33,13 @@ verify: {
 
 Each repository must be in `allowedOrgs`. Hosts are exact hostnames; GitHub's are refused. Then run `pnpm lgtmoose deploy`.
 
+The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes, counting each name plus one. Fifty repositories of about 20 characters and twenty hosts of about 25 fit. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB.
+
 Left out, or with `enabled: false`, nothing changes: the stacks, the review path and every command are as before. `@lgtmoose verify` only answers that verify runs aren't turned on, and the help list doesn't show it.
 
 ### 2. The repository
 
-On the base branch, add a `verify:` block to `.lgtmoose.yaml`:
+On the default branch, and on any other base branch pull requests target, add a `verify:` block to `.lgtmoose.yaml`:
 
 ```yaml
 verify:
@@ -66,6 +68,15 @@ verify:
 
 The block is read from the **tip of the pull request's base branch**, never from the pull request. A pull request that adds or edits `verify:` on its own branch doesn't turn verify runs on, and doesn't change how its own run works: the run uses the base branch's block, and the reply says so. An invalid block never fails a review; `@lgtmoose verify` names its bad keys.
 
+When the base branch isn't the repository's default branch, the **default branch's** block, read at its tip, must list the base branch in `branches` too. The run is still set up by the base branch's block: its `start` or `image`, `ready`, `environment` and `hosts` describe the code on that branch, which can differ from the default branch's. The default branch only decides which branches may run at all. For a pull request against the default branch, both are the same block.
+
+```yaml
+# On main, the default branch: pull requests against main and release may run.
+verify:
+  # ...
+  branches: [main, release]
+```
+
 The full list of keys is in the [configuration reference](configuration.md).
 
 ### 3. The environment
@@ -85,7 +96,8 @@ pnpm lgtmoose verify env remove acme/web staging
 ```
 
 - **Where they're stored.** On AWS, each environment is one Secrets Manager secret, `lgtmoose/verify/<owner>/<repo>/<env>`, in the deployment's region, holding a JSON object of variables. Under docker compose, add `--secrets-dir deploy/compose/secrets/verify`: each environment is a file there, its secret's name with `/` written as `__` (`lgtmoose__verify__acme__web__staging`), mode 0600, in a directory of mode 0700.
-- **Values are never shown.** The CLI reads them from the file or a prompt without echo, and never prints or logs them. Errors about a `.env` file name the line, never its text. `list` shows each environment's variable names only: on AWS from the secret's tags, without reading the secret.
+- **Values are never shown.** The CLI reads them from the file or a prompt without echo, and never prints or logs them. Errors about a `.env` file name the line, never its text. `list` shows each environment's variable names only: on AWS from the secret's tags, without reading the secret. Under docker compose, a file `list` can't read as an environment is skipped with a warning that names the file, never its contents, and the others still list.
+- **Limits.** An environment holds at most 100 variables and 32 KB. A `.env` file with more is refused whole; the prompt refuses a name past the 100th and asks you to press Enter to finish. Any variable name a shell takes works, `__proto__`, `constructor` and `prototype` included.
 - **`set` replaces** the whole environment. It refuses a repository that isn't in `verify.repos`, and refuses everything while verify runs are off. `list` and `remove` work for any repository, so environments left from a repository that's no longer listed can still be removed.
 - **`remove`** on AWS schedules the secret for deletion after 7 days; `set` before then restores it with the new values. Under docker compose it deletes the file at once.
 
@@ -102,7 +114,8 @@ Comment `@lgtmoose verify` on the pull request. It's accepted only when all of t
 5. The commenter has write access to the repository. The pull request's author needs it too.
 6. The base branch's tip has a valid `verify:` block.
 7. That block lists the base branch in `branches`.
-8. The deployment approves every host the block lists.
+8. When the base branch isn't the default branch: the default branch's tip has a valid `verify:` block that lists the base branch in `branches` too.
+9. The deployment approves every host the base branch's block lists.
 
 Otherwise the reply says which one didn't hold, and nothing is recorded. In shadow mode, the reply and the reaction are logged instead of posted, as for other commands.
 
@@ -112,9 +125,9 @@ An accepted request is recorded in the `verify_runs` table: the head commit, the
 
 - **Off by default.** With verify runs off, no new role, permission, egress host or environment variable is deployed.
 - **No access from the review path.** No review task, control task or Lambda role can read `lgtmoose/verify/*`. The conversation Lambda only learns which repositories may ask, and the hosts the deployment approves. The runner, and its role that can read one repository's environments, come with a later release.
-- **The base branch decides.** The `verify:` block, its branches, its environment and its hosts are read from the tip of the base branch. A pull request can't change them for its own run.
+- **Branch tips decide.** The `verify:` block, its branches, its environment and its hosts are read from the tip of the base branch, and the default branch's block from its tip. A pull request can't change them for its own run.
 - **Forks never run,** nor does anyone without write access.
-- **A branch is trusted as far as who can push to it.** The block is read from whichever base branch the pull request targets, and must list that branch. Someone with write access who can create a branch can give it a `verify:` block of their own and open a pull request against it. List only protected branches in `branches`, and protect them with a ruleset that needs a review.
+- **The default branch says which branches may run.** Someone with write access can create a branch, give it a `verify:` block that lists itself, and open a pull request against it. That's refused unless the default branch's block lists the branch too, and changing the default branch is what branch protection and review cover. Protect the default branch with a ruleset that needs a review, and list there only branches that are protected the same way: the setup still comes from the base branch's own block, so whoever can push to a listed branch decides how its runs start.
 - **Under docker compose,** the runner container mounts the whole `secrets/` directory, `secrets/verify/` included, as it does `secrets/person/`. Nothing in it reads verify environments. Whoever can use the Docker socket already holds the host and its secrets.
 
 See also [Security](security.md).
