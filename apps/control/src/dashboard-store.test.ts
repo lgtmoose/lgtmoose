@@ -643,8 +643,17 @@ describe("a run's providers, personal ones apart (NIC-1335)", () => {
   });
 
   it("keeps personal providers out of the providers' usage", async () => {
+    const person = { kind: "person", userId: 42, providerId: "claude-personal" } as const;
+    await runWith("acme/usage-personal", [[reviewed(1, person)]]);
+    await runWith("acme/usage-fell-back", [
+      [
+        { position: 1, credential: person, outcome: "fell_back", reason: "plan_limit", at },
+        reviewed(2, { kind: "provider", providerId: "bedrock" }),
+      ],
+    ]);
+    await runWith("acme/usage-legacy", [[reviewed(1, { kind: "person", userId: 42 })]]);
     const use = await store.providerUse(
-      ["acme/personal", "acme/fell-back", "acme/legacy"],
+      ["acme/usage-personal", "acme/usage-fell-back", "acme/usage-legacy"],
       new Date("2000-01-01T00:00:00Z"),
     );
     expect(use.map((row) => row.providerId)).toEqual(["bedrock"]);

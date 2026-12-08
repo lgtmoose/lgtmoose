@@ -123,8 +123,9 @@ export interface BatchOutputUsage {
 
 /**
  * The `provider_usage` rows for a run's batch attempts (NIC-1230): one per attempt, in order. A
- * person's token has `person_id` set and `provider_id` `person`; a provider's has its id and no
- * `person_id`. An attempt that moved on records the next one as `fell_back_to`, a limit or refusal as
+ * person's attempt has `person_id` set and `provider_id` its personal provider, or
+ * `PERSON_USAGE_PROVIDER` (`person`) when it names none, as attempts recorded before personal
+ * providers did; a shared provider's has its id and no `person_id`. An attempt that moved on records the next one as `fell_back_to`, a limit or refusal as
  * `limit_hit`, and for a person's token the reason as `details.personFallback`.
  *
  * The batch's usage, from its output, goes on the attempt that produced that output (the one
