@@ -112,33 +112,33 @@ export const ARIA_ROLES = [
   "treeitem",
 ] as const;
 
-// Control characters other than tab and newline. Nothing a scenario types or matches needs them,
-// and they can hide text from someone reading the scenario.
-// oxlint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/;
+// Control characters other than tab and newline (C0, DEL and C1), bidirectional overrides and
+// isolates, and zero-width characters. Nothing a scenario types or matches needs them, and they
+// can make a scenario read differently from what it does.
+const CONTROL =
+  // oxlint-disable-next-line no-control-regex
+  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/;
 // Script markup and script URLs. The runner never runs any of it (a value is typed, a selector is
 // matched as text), but a scenario has no need for it, and it's the mark of injected model output.
 const SCRIPT = /<\s*\/?\s*script\b|\bjavascript\s*:|\bvbscript\s*:/i;
-// Playwright's selector-engine syntax. The runner builds locators with getByRole, getByLabel,
-// getByText and getByTestId, which match their argument as plain text, so none of this would be
-// read as a selector; it's refused so a selector can only ever mean what it says.
-const SELECTOR_ENGINE =
-  />>|^\s*(?:css|xpath|js|text|id|role|nth|visible|internal|data-testid|_react|_vue)\s*[=:]/i;
 
 function text(max: number) {
   return z
     .string()
     .min(1, "must not be empty")
     .max(max, `must be at most ${max} characters`)
-    .refine((value) => !CONTROL.test(value), "must not contain control characters")
+    .refine(
+      (value) => !CONTROL.test(value),
+      "must not contain control, bidirectional or zero-width characters",
+    )
     .refine((value) => !SCRIPT.test(value), "must not contain script markup or a script URL");
 }
 
+// A selector's text, name or label. The runner passes it to getByRole, getByLabel or getByText,
+// which match it as plain text (Playwright escapes it), so selector-engine syntax such as `>>` or
+// `css=` is just text there and is allowed: "Next >>" is a fine button name.
 function selectorText() {
-  return text(SCENARIO_LIMITS.text).refine(
-    (value) => !SELECTOR_ENGINE.test(value),
-    "must be plain text, not selector-engine syntax",
-  );
+  return text(SCENARIO_LIMITS.text);
 }
 
 /**

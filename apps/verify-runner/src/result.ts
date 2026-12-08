@@ -21,6 +21,7 @@ export type BlockedReason =
   | "browser_unavailable"
   | "host_refused"
   | "time_limit"
+  | "aborted"
   | "runner_error";
 
 export interface StepResult {
@@ -79,6 +80,8 @@ export interface ScenarioResult {
     untrusted: true;
     consoleErrors: ConsoleError[];
     failedRequests: FailedRequest[];
+    /** Origins other than the app's that refused a connection during the scenario. */
+    refusedOrigins: string[];
     /** How many of each were dropped past the caps. */
     dropped: { consoleErrors: number; failedRequests: number };
   };
@@ -102,6 +105,7 @@ export function emptyEvidence(): ScenarioResult["evidence"] {
     untrusted: true,
     consoleErrors: [],
     failedRequests: [],
+    refusedOrigins: [],
     dropped: { consoleErrors: 0, failedRequests: 0 },
   };
 }

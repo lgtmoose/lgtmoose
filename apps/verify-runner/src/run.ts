@@ -1,14 +1,20 @@
 import { stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import type { Browser } from "playwright";
-import { parseScenario, readScenarioEnvelope, type Scenario } from "@lgtmoose/verify-scenarios";
-import { runScenario } from "./browser.js";
+import {
+  parseScenario,
+  readScenarioEnvelope,
+  type Scenario,
+  type Step,
+} from "@lgtmoose/verify-scenarios";
+import { launchChromium, runScenario } from "./browser.js";
 import { RunnerInputSchema, envValuesOf, type RunnerInput } from "./input.js";
 import {
   OutputBuffer,
   appEnvironment,
   runToCompletion,
   startProcess,
+  type ExitInfo,
   type RunningProcess,
 } from "./process.js";
 import { waitForReady } from "./ready.js";
@@ -28,7 +34,10 @@ export interface RunOptions {
   launchBrowser?: () => Promise<Browser>;
   /** Progress lines. They're redacted before they're passed here. */
   log?: (line: string) => void;
-  /** Aborting stops the run between steps; the app is still stopped and a result returned. */
+  /**
+   * Aborting stops the run at once, whatever it's doing: setup, the ready wait or a step. Every
+   * process group is still stopped, and the result marks what didn't finish as `aborted`.
+   */
   signal?: AbortSignal;
 }
 
@@ -36,14 +45,14 @@ export interface RunOptions {
 type Item = { scenario: Scenario } | { blocked: ScenarioResult };
 
 /**
- * Runs a verify input end to end and returns the result, already redacted: every env value is
- * replaced wherever it appears, in step messages, console text, failed requests and app output.
- * It never throws for anything the input or the app does; those come back as blocked.
+ * Runs a verify input end to end and returns the result, already redacted (see redact.ts and
+ * `finish`). It never throws for anything the input or the app does; those come back as blocked.
  */
 export async function runVerify(rawInput: unknown, options: RunOptions): Promise<VerifyResult> {
   const startedAt = new Date();
   const redactor = createRedactor(envValuesOf(rawInput));
-  const log = (line: string) => options.log?.(redactor.text(line));
+  const r = redactor.tag;
+  const log = (line: string) => options.log?.(line);
 
   const parsed = RunnerInputSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -57,7 +66,7 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
   }
   const input = parsed.data;
   const deadline = startedAt.getTime() + input.limits.totalTimeoutMs;
-  const output = new OutputBuffer(input.limits.maxAppOutputBytes);
+  const output = new OutputBuffer(input.limits.maxAppOutputBytes, redactor);
 
   const envelope = readScenarioEnvelope(input.scenarios);
   if (!envelope.ok) {
@@ -71,25 +80,29 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
       output,
     });
   }
-  const items = parseItems(envelope.value.scenarios, input.app.baseUrl);
+  const items = parseItems(envelope.value.scenarios, input.app.baseUrl, redactor);
   const runnable = items.flatMap((item) => ("scenario" in item ? [item.scenario] : []));
 
-  // Everything that can block the whole run before a browser opens.
+  // Ends the run blocked. Scenarios that already ran keep their results; the rest are blocked
+  // with the same reason.
+  const done: ScenarioResult[] = [];
   const blockAll = (reason: BlockedReason, message: string, readyMs?: number) =>
     finish(redactor, startedAt, {
       blocked: { reason, message },
-      scenarios: items.map((item) =>
-        "blocked" in item
-          ? item.blocked
-          : blockedScenario(item.scenario.id, item.scenario.title, reason, message),
-      ),
+      scenarios: items.map((item, index) => {
+        if ("blocked" in item) return item.blocked;
+        return (
+          done[index] ?? blockedScenario(item.scenario.id, item.scenario.title, reason, message)
+        );
+      }),
       output,
       ...(readyMs === undefined ? {} : { readyMs }),
     });
+  const stopped = "The run was stopped.";
 
   const missing = (input.app.requiredEnv ?? []).filter((name) => !input.env[name]);
   if (missing.length > 0) {
-    return blockAll("env_missing", `Missing environment variables: ${missing.join(", ")}.`);
+    return blockAll("env_missing", r`Missing environment variables: ${missing.join(", ")}.`);
   }
   if (runnable.length === 0) {
     return blockAll("scenarios_invalid", "No scenario could be parsed, so the app wasn't started.");
@@ -104,85 +117,107 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
   }
 
   const env = appEnvironment(input.env);
-  for (const [index, command] of (input.app.setup ?? []).entries()) {
-    log(`setup ${index + 1}/${input.app.setup!.length}`);
-    const result = await runToCompletion(command, {
-      cwd,
-      env,
-      output,
-      timeoutMs: deadline - Date.now(),
-    });
-    if (result.timedOut) {
-      return blockAll("time_limit", `Setup command ${index + 1} didn't finish in the run's time.`);
-    }
-    if (result.code !== 0) {
-      const how =
-        result.error ?? (result.signal ? `signal ${result.signal}` : `exit code ${result.code}`);
-      return blockAll("setup_failed", `Setup command ${index + 1} failed (${how}).`);
-    }
-  }
-
-  log("starting the app");
   let app: RunningProcess | undefined;
   let browser: Browser | undefined;
   try {
+    for (const [index, command] of (input.app.setup ?? []).entries()) {
+      if (options.signal?.aborted) return blockAll("aborted", stopped);
+      log(r`setup ${index + 1}/${input.app.setup!.length}`);
+      const result = await runToCompletion(command, {
+        cwd,
+        env,
+        output,
+        timeoutMs: deadline - Date.now(),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (result.ended === "aborted") return blockAll("aborted", stopped);
+      if (result.ended === "timed_out") {
+        return blockAll(
+          "time_limit",
+          r`Setup command ${index + 1} didn't finish in the run's time.`,
+        );
+      }
+      if (result.error) {
+        return blockAll(
+          "input_invalid",
+          r`Setup command ${index + 1} couldn't start: ${result.error}.`,
+        );
+      }
+      if (result.code !== 0) {
+        return blockAll("setup_failed", r`Setup command ${index + 1} failed (${how(result)}).`);
+      }
+    }
+    if (options.signal?.aborted) return blockAll("aborted", stopped);
+
+    log("starting the app");
     app = startProcess(input.app.start, { cwd, env, output });
     const ready = await waitForReady({
       baseUrl: input.app.baseUrl,
       check: readyCheck,
       app,
       timeoutMs: Math.min(input.ready.timeoutMs, Math.max(0, deadline - Date.now())),
+      ...(options.signal ? { signal: options.signal } : {}),
     });
-    if (!ready.ready) return blockAll(ready.reason, ready.message);
-    log(`ready after ${ready.ms} ms`);
+    if (!ready.ready) {
+      const error = app.exitInfo()?.error;
+      if (error) return blockAll("input_invalid", r`The start command couldn't start: ${error}.`);
+      return blockAll(ready.reason, ready.message);
+    }
+    log(r`ready after ${ready.ms} ms`);
 
     try {
       browser = await (options.launchBrowser ?? launchChromium)();
     } catch (error) {
-      const message = `Headless Chromium couldn't start: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
-      return blockAll("browser_unavailable", message, ready.ms);
+      const first = error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error);
+      return blockAll(
+        "browser_unavailable",
+        r`Headless Chromium couldn't start: ${first}`,
+        ready.ms,
+      );
     }
+    if (options.signal?.aborted) return blockAll("aborted", stopped, ready.ms);
 
     const screenshots = { remaining: input.limits.maxScreenshots };
-    const results: ScenarioResult[] = [];
     let appGone: string | undefined;
-    for (const item of items) {
-      if ("blocked" in item) {
-        results.push(item.blocked);
-        continue;
-      }
+    for (const [index, item] of items.entries()) {
+      if ("blocked" in item) continue;
       const { scenario } = item;
+      if (options.signal?.aborted) return blockAll("aborted", stopped, ready.ms);
       if (appGone) {
-        results.push(blockedScenario(scenario.id, scenario.title, "app_exited", appGone));
+        done[index] = blockedScenario(scenario.id, scenario.title, "app_exited", appGone);
         continue;
       }
-      if (options.signal?.aborted || Date.now() >= deadline) {
+      if (Date.now() >= deadline) {
         const message = "The run's time limit was reached before this scenario started.";
-        results.push(blockedScenario(scenario.id, scenario.title, "time_limit", message));
+        done[index] = blockedScenario(scenario.id, scenario.title, "time_limit", message);
         continue;
       }
-      log(`scenario ${scenario.id}`);
-      results.push(
-        await runScenario(browser, scenario, {
-          baseUrl: input.app.baseUrl,
-          stepTimeoutMs: input.limits.stepTimeoutMs,
-          deadline,
-          outputDir: options.outputDir,
-          screenshots,
-          maxConsoleErrors: input.limits.maxConsoleErrors,
-          maxFailedRequests: input.limits.maxFailedRequests,
-          ...(options.signal ? { signal: options.signal } : {}),
-        }),
-      );
+      log(r`scenario ${scenario.id}`);
+      done[index] = await runScenario(browser, scenario, {
+        baseUrl: input.app.baseUrl,
+        stepTimeoutMs: input.limits.stepTimeoutMs,
+        deadline,
+        outputDir: options.outputDir,
+        scenarioIndex: index,
+        screenshots,
+        maxConsoleErrors: input.limits.maxConsoleErrors,
+        maxFailedRequests: input.limits.maxFailedRequests,
+        redactor,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (options.signal?.aborted) return blockAll("aborted", stopped, ready.ms);
       const exit = app.exitInfo();
-      if (exit) {
-        appGone = `The app exited during an earlier scenario (${exit.signal ? `signal ${exit.signal}` : `exit code ${exit.code}`}).`;
-      }
+      if (exit) appGone = r`The app exited during an earlier scenario (${how(exit)}).`;
     }
-    return finish(redactor, startedAt, { scenarios: results, output, readyMs: ready.ms });
+    return finish(redactor, startedAt, {
+      scenarios: items.map((item, index) => ("blocked" in item ? item.blocked : done[index]!)),
+      output,
+      readyMs: ready.ms,
+    });
   } catch (error) {
-    const message = `The runner failed: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
-    return blockAll("runner_error", message);
+    // Only the error's kind: its message could quote an input value.
+    const kind = error instanceof Error ? error.name : "unknown error";
+    return blockAll("runner_error", r`The runner failed (${kind}).`);
   } finally {
     await browser?.close().catch(() => undefined);
     await app?.stop();
@@ -190,37 +225,52 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
   }
 }
 
-function parseItems(raw: unknown[], baseUrl: string): Item[] {
+function how(exit: ExitInfo): string {
+  return exit.signal ? `signal ${exit.signal}` : `exit code ${exit.code}`;
+}
+
+/**
+ * Parses each scenario on its own. Ids in the result are unique and depend only on the input: the
+ * first parsed scenario with an id keeps it, and a refused one keeps a well-formed id no parsed
+ * scenario uses. Any other gets `<id>#<position>` (or `scenario#<position>`); `#` can't appear in
+ * a valid id, so these never collide with one.
+ */
+function parseItems(raw: unknown[], baseUrl: string, redactor: Redactor): Item[] {
   const origin = new URL(baseUrl).origin;
-  const seen = new Set<string>();
+  const parsed = raw.map((value) => parseScenario(value, { origin }));
+  const validIds = new Set(parsed.flatMap((result) => (result.ok ? [result.value.id] : [])));
+  const used = new Set<string>();
   return raw.map((value, index): Item => {
-    const fallbackId = `scenario-${index + 1}`;
-    const parsed = parseScenario(value, { origin });
-    if (!parsed.ok) {
-      const id = idOf(value) ?? fallbackId;
-      return {
-        blocked: {
-          ...blockedScenario(id, undefined, "scenario_invalid", "The scenario couldn't be parsed."),
-          errors: parsed.errors,
-        },
-      };
-    }
-    if (seen.has(parsed.value.id)) {
+    const result = parsed[index]!;
+    const wanted = result.ok ? result.value.id : idOf(value);
+    const positional = `${wanted ?? "scenario"}#${index + 1}`;
+    if (result.ok) {
+      if (!used.has(result.value.id)) {
+        used.add(result.value.id);
+        return { scenario: result.value };
+      }
       return {
         blocked: blockedScenario(
-          fallbackId,
-          parsed.value.title,
+          positional,
+          result.value.title,
           "scenario_invalid",
-          `The scenario repeats the id "${parsed.value.id}".`,
+          redactor.tag`The scenario repeats the id "${result.value.id}".`,
         ),
       };
     }
-    seen.add(parsed.value.id);
-    return { scenario: parsed.value };
+    const id =
+      wanted !== undefined && !validIds.has(wanted) && !used.has(wanted) ? wanted : positional;
+    used.add(id);
+    return {
+      blocked: {
+        ...blockedScenario(id, undefined, "scenario_invalid", "The scenario couldn't be parsed."),
+        errors: result.errors,
+      },
+    };
   });
 }
 
-/** A refused scenario's id, if it has a well-formed one; otherwise its position is used. */
+/** A refused scenario's id, if it has a well-formed one. */
 function idOf(value: unknown): string | undefined {
   if (value === null || typeof value !== "object" || !("id" in value)) return undefined;
   return typeof value.id === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value.id)
@@ -247,14 +297,30 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
-async function launchChromium(): Promise<Browser> {
-  const { chromium } = await import("playwright");
-  // The browser gets no environment of its own either: no proxy settings, tokens or HOME from
-  // the runner's environment reach it.
-  return chromium.launch({ headless: true, env: {} });
+// Fields of a step echo that hold the format's own words (enums), never redacted.
+const STEP_ENUM_KEYS = new Set(["action", "role", "state", "match", "method", "exact", "fullPage"]);
+
+/** A step echo with every free-text string redacted and the enums left alone. */
+function redactStep(step: Step, redactor: Redactor): Step {
+  const walk = (value: unknown, key?: string): unknown => {
+    if (typeof value === "string")
+      return key && STEP_ENUM_KEYS.has(key) ? value : redactor.text(value);
+    if (value !== null && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));
+    }
+    return value;
+  };
+  return walk(step) as Step;
 }
 
-/** Assembles the result, then redacts every string in it. */
+/**
+ * Assembles the result. Redaction is by field, never over the whole result: the runner's own
+ * words (messages, built with `redactor.tag`) were redacted where they quoted scenario or page
+ * text; page and app text was redacted and cleaned before it was cut; here the free-text fields
+ * from the scenario (titles, step values) and the parse errors are redacted. Enums, ids, paths
+ * and numbers are the runner's own and are left alone, so a short env value such as `pass` or
+ * `1` can't blank them out.
+ */
 function finish(
   redactor: Redactor,
   startedAt: Date,
@@ -267,12 +333,22 @@ function finish(
 ): VerifyResult {
   const summary = { pass: 0, fail: 0, blocked: 0 };
   for (const scenario of parts.scenarios) summary[scenario.verdict] += 1;
-  const result: VerifyResult = {
+  const scenarios = parts.scenarios.map((scenario): ScenarioResult => ({
+    ...scenario,
+    ...(scenario.title === undefined ? {} : { title: redactor.clean(scenario.title) }),
+    ...(scenario.errors ? { errors: scenario.errors.map((error) => redactor.text(error)) } : {}),
+    steps: scenario.steps.map((step) => ({ ...step, step: redactStep(step.step, redactor) })),
+  }));
+  const blocked = parts.blocked && {
+    ...parts.blocked,
+    ...(parts.blocked.errors ? { errors: parts.blocked.errors.map((e) => redactor.text(e)) } : {}),
+  };
+  return {
     version: RESULT_VERSION,
-    status: parts.blocked ? "blocked" : "completed",
-    ...(parts.blocked ? { blocked: parts.blocked } : {}),
+    status: blocked ? "blocked" : "completed",
+    ...(blocked ? { blocked } : {}),
     summary,
-    scenarios: parts.scenarios,
+    scenarios,
     appOutput: {
       untrusted: true,
       text: parts.output?.text() ?? "",
@@ -285,5 +361,4 @@ function finish(
       totalMs: Date.now() - startedAt.getTime(),
     },
   };
-  return redactor.deep(result);
 }

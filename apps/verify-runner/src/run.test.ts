@@ -1,33 +1,20 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MINIMAL_PATH } from "./process.js";
-import { runVerify } from "./run.js";
 import type { VerifyResult } from "./result.js";
-
-const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
-
-// Browser tests run wherever Playwright's Chromium can start. LGTMOOSE_TEST_BROWSER=1 (the CI job
-// that installs Chromium) makes a missing browser an error instead of a skip.
-const browserRequired = process.env.LGTMOOSE_TEST_BROWSER === "1";
-const browserAvailable = await canLaunchChromium();
-if (browserRequired && !browserAvailable) {
-  throw new Error("LGTMOOSE_TEST_BROWSER=1, but Playwright's Chromium couldn't start");
-}
-
-async function canLaunchChromium(): Promise<boolean> {
-  try {
-    const { chromium } = await import("playwright");
-    const browser = await chromium.launch({ headless: true, env: {} });
-    await browser.close();
-    return true;
-  } catch {
-    return false;
-  }
-}
+import { runVerify } from "./run.js";
+import {
+  browserAvailable,
+  cartScenario,
+  expectNoEnvValues,
+  freePort,
+  inputFor,
+  navigationScenario,
+  waitUntilGone,
+  waitingScenario,
+} from "./test-helpers.js";
 
 let outputDir: string;
 beforeAll(() => {
@@ -37,108 +24,13 @@ afterAll(() => {
   rmSync(outputDir, { recursive: true, force: true });
 });
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
-
-interface InputOptions {
-  fixture: string;
-  port: number;
-  scenarios: unknown[];
-  env?: Record<string, string>;
-  requiredEnv?: string[];
-  args?: string[];
-  readyTimeoutMs?: number;
-  limits?: Record<string, number>;
-}
-
-function inputFor(options: InputOptions) {
-  return {
-    version: 1,
-    checkoutDir: join(FIXTURES, options.fixture),
-    app: {
-      // argv form, so the fixture runs with this Node without relying on PATH.
-      start: [process.execPath, "server.mjs", String(options.port), ...(options.args ?? [])],
-      baseUrl: `http://127.0.0.1:${options.port}`,
-      ...(options.requiredEnv ? { requiredEnv: options.requiredEnv } : {}),
-    },
-    ready: { url: "/health", timeoutMs: options.readyTimeoutMs ?? 10_000 },
-    env: options.env ?? {},
-    scenarios: { version: 1, scenarios: options.scenarios },
-    limits: { stepTimeoutMs: 3000, totalTimeoutMs: 60_000, ...options.limits },
-  };
-}
-
 const SECRETS = {
-  SHOP_API_KEY: "sk-test-4f9a0c1d2e",
+  // A space and a slash: Chromium encodes the space in a fetch URL but not the slash, and a GET
+  // form writes `+` and `%2F`.
+  SHOP_API_KEY: "top secret/key-ABCDEFGHIJKLMNOP",
   DB_PASSWORD: "correct-horse-battery",
   // Shorter than 6 characters: redacted where it stands as a whole token.
   REGION_PIN: "zq81",
-};
-
-/** Asserts that no env value appears anywhere in the result, as it would be written. */
-function expectNoEnvValues(result: VerifyResult, env: Record<string, string>) {
-  const written = JSON.stringify(result);
-  for (const [name, value] of Object.entries(env)) {
-    if (value.length >= 6) expect(written, name).not.toContain(value);
-    else expect(written, name).not.toMatch(new RegExp(`(?<![A-Za-z0-9_])${value}(?![A-Za-z0-9_])`));
-  }
-}
-
-/** Whether a process is still running: gone, or a zombie waiting to be reaped, is not. */
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  try {
-    return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
-  } catch {
-    return true;
-  }
-}
-
-async function waitUntilGone(pid: number): Promise<boolean> {
-  for (let i = 0; i < 20 && pidAlive(pid); i++) await new Promise((r) => setTimeout(r, 100));
-  return !pidAlive(pid);
-}
-
-const cartScenario = {
-  id: "cart-total",
-  title: "Adding two items shows a total of 20",
-  steps: [
-    { action: "navigate", url: "/" },
-    { action: "expect_visible", target: { role: "heading", name: "Moose shop" } },
-    { action: "fill", target: { label: "Quantity" }, value: "2" },
-    { action: "select", target: { label: "Size" }, option: "Large" },
-    { action: "click", target: { role: "button", name: "Add to cart" } },
-    { action: "expect_text", target: { testId: "total" }, text: "Total: 20", exact: true },
-    { action: "expect_text", target: { testId: "size" }, text: "Large" },
-    { action: "screenshot", name: "cart-total" },
-  ],
-};
-
-const navigationScenario = {
-  id: "cart-page",
-  title: "The cart page opens from the shop",
-  steps: [
-    { action: "navigate", url: "/" },
-    { action: "click", target: { role: "link", name: "View cart" } },
-    { action: "wait_for", target: { role: "heading", name: "Your cart" } },
-    { action: "expect_url", url: "/cart" },
-    { action: "press", key: "Tab" },
-    { action: "expect_status", url: "/health", status: 200 },
-    { action: "expect_status", url: "/admin", method: "HEAD", status: 403 },
-    { action: "expect_text", target: { text: "Back to the shop" }, text: "Back" },
-  ],
 };
 
 describe("runs that block before a browser opens", () => {
@@ -257,6 +149,77 @@ describe("runs that block before a browser opens", () => {
     expect(JSON.stringify(result)).not.toMatch(/leaky/);
   });
 
+  it("refuses NUL in an env value without quoting it, and writes a result", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [cartScenario],
+        env: { TOKEN: "topsecret\0value" },
+      }),
+      { outputDir },
+    );
+    expect(result.blocked?.reason).toBe("input_invalid");
+    expect(result.blocked?.errors).toEqual(["env.TOKEN: must not contain NUL characters"]);
+    expect(JSON.stringify(result)).not.toMatch(/topsecret/);
+  });
+
+  it("refuses an empty program name in setup", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({ fixture: "working", port, scenarios: [cartScenario], setup: [[""]] }),
+      { outputDir },
+    );
+    expect(result.blocked?.reason).toBe("input_invalid");
+  });
+
+  it("blocks with input_invalid, in its own words, when the start command can't start", async () => {
+    const port = await freePort();
+    const input = inputFor({ fixture: "working", port, scenarios: [cartScenario] });
+    input.app.start = ["/nonexistent/topsecret-binary"];
+    const result = await runVerify(input, { outputDir });
+    expect(result.blocked).toEqual({
+      reason: "input_invalid",
+      message: "The start command couldn't start: the command wasn't found.",
+    });
+  });
+
+  it("blocks with input_invalid when a setup command can't start", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [cartScenario],
+        setup: [["/nonexistent/topsecret-binary"]],
+      }),
+      { outputDir },
+    );
+    expect(result.blocked?.message).toBe(
+      "Setup command 1 couldn't start: the command wasn't found.",
+    );
+  });
+
+  it("gives every scenario a unique, stable id", async () => {
+    const port = await freePort();
+    const bad = { id: "dup", title: "x", steps: [{ action: "click", target: { css: "#a" } }] };
+    const ok = (id: string) => ({ id, title: id, steps: [{ action: "navigate", url: "/" }] });
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        // A refused scenario first, with an id a valid one uses; a duplicate; and a refused one
+        // with no id, which once took the name scenario-N that a real id can have.
+        scenarios: [bad, ok("dup"), ok("dup"), { title: "no id" }, ok("scenario-4"), ok("lone")],
+      }),
+      { outputDir, launchBrowser: () => Promise.reject(new Error("not needed")) },
+    );
+    const ids = result.scenarios.map((s) => s.id);
+    expect(ids).toEqual(["dup#1", "dup", "dup#3", "scenario#4", "scenario-4", "lone"]);
+    expect(new Set(ids).size).toBe(ids.length);
+  }, 20_000);
+
   it("blocks a scenario document with the wrong version", async () => {
     const port = await freePort();
     const input = { ...inputFor({ fixture: "working", port, scenarios: [cartScenario] }) };
@@ -281,10 +244,20 @@ describe("runs that block before a browser opens", () => {
 });
 
 describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
-  it("passes every scenario on the working app", async () => {
+  it("passes every scenario on the working app, and kills its process group after", async () => {
     const port = await freePort();
+    const pidFile = join(outputDir, "working.pid");
+    // Short env values that match the runner's own words and numbers: they mustn't blank out
+    // verdicts, step numbers, ids or paths.
+    const env = { WORD: "pass", ONE: "1", TWO: "02", ACTION: "click" };
     const result = await runVerify(
-      inputFor({ fixture: "working", port, scenarios: [cartScenario, navigationScenario] }),
+      inputFor({
+        fixture: "working",
+        port,
+        env,
+        args: [pidFile],
+        scenarios: [cartScenario, navigationScenario],
+      }),
       { outputDir },
     );
     expect(result.status).toBe("completed");
@@ -297,33 +270,51 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
     const [shot] = result.scenarios[0]!.screenshots;
     expect(shot).toEqual({
       name: "cart-total",
-      path: join("screenshots", "cart-total--cart-total.png"),
+      path: join("screenshots", "01-08-cart-total.png"),
       mayShowEnvValues: true,
     });
     expect(existsSync(join(outputDir, shot!.path))).toBe(true);
+    // As private as the result: it may show an env value.
+    expect(statSync(join(outputDir, shot!.path)).mode & 0o777).toBe(0o600);
+    expect(result.scenarios[1]!.steps[1]!.step.action).toBe("click");
     expect(result.timing.readyMs).toBeGreaterThanOrEqual(0);
+    // The run ended normally, and the app's forked grandchild went with its group.
+    const grandchild = Number(readFileSync(pidFile, "utf8"));
+    expect(await waitUntilGone(grandchild)).toBe(true);
   }, 60_000);
 
-  it("fails the scenario that hits the seeded bug, with the step and what it saw", async () => {
+  it("fails the scenario that hits the seeded bug, even beside refused third-party assets", async () => {
     const port = await freePort();
+    const closed = await freePort();
+    // The page also loads a stylesheet, an image and a script from a host that refuses them.
+    const cart = {
+      ...cartScenario,
+      steps: [{ action: "navigate", url: `/?asset=${closed}` }, ...cartScenario.steps.slice(1)],
+    };
     const result = await runVerify(
-      inputFor({ fixture: "seeded-bug", port, scenarios: [cartScenario, navigationScenario] }),
+      inputFor({
+        fixture: "seeded-bug",
+        port,
+        env: { STEP: "6" },
+        scenarios: [cart, navigationScenario],
+      }),
       { outputDir },
     );
-    const [cart, navigation] = result.scenarios;
+    const [failedCart, navigation] = result.scenarios;
     expect(navigation!.verdict).toBe("pass");
-    expect(cart!.verdict).toBe("fail");
-    expect(cart!.message).toBe(
+    expect(failedCart!.verdict).toBe("fail");
+    expect(failedCart!.message).toBe(
       'Step 6 failed: Expected the element with test id "total" to be "Total: 20", but it didn\'t within 3000 ms.',
     );
-    const failed = cart!.steps[5]!;
+    const failed = failedCart!.steps[5]!;
     expect(failed).toMatchObject({ index: 5, action: "expect_text", status: "fail" });
     expect(failed.detail).toBe('It showed: "Total: 30"');
-    expect(cart!.steps.slice(6).map((step) => step.status)).toEqual(["skipped", "skipped"]);
+    expect(failedCart!.steps.slice(6).map((step) => step.status)).toEqual(["skipped", "skipped"]);
+    expect(failedCart!.evidence.refusedOrigins).toEqual([`http://127.0.0.1:${closed}`]);
     expect(result.summary).toEqual({ pass: 1, fail: 1, blocked: 0 });
   }, 60_000);
 
-  it("redacts env values the page shows, logs and requests", async () => {
+  it("redacts env values the page shows, logs, encodes and requests", async () => {
     const port = await freePort();
     const env = { ...SECRETS };
     const result = await runVerify(
@@ -333,6 +324,17 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
         env,
         requiredEnv: ["SHOP_API_KEY"],
         scenarios: [
+          {
+            id: "key-form",
+            title: "The key form sends",
+            steps: [
+              { action: "navigate", url: "/" },
+              { action: "wait_for", target: { text: "Key check" } },
+              // A GET form: the key goes out as top+secret%2Fkey-...
+              { action: "click", target: { role: "button", name: "Send" } },
+              { action: "expect_text", target: { text: "nothing" }, text: "nothing" },
+            ],
+          },
           {
             id: "key-shown",
             title: "The key check page shows no key",
@@ -346,16 +348,22 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
       }),
       { outputDir },
     );
-    const [scenario] = result.scenarios;
-    expect(scenario!.verdict).toBe("fail");
-    expect(scenario!.steps[2]!.detail).toBe('It showed: "Key: [REDACTED]"');
-    expect(scenario!.evidence.consoleErrors.map((e) => e.text)).toContain(
-      "using key [REDACTED] with db [REDACTED]",
+    const [form, shown] = result.scenarios;
+    expect(form!.verdict).toBe("fail");
+    expect(shown!.verdict).toBe("fail");
+    expect(shown!.steps[2]!.detail).toBe('It showed: "Key: [REDACTED]"');
+    const consoleText = shown!.evidence.consoleErrors.map((e) => e.text);
+    expect(consoleText).toContain("using key [REDACTED] with db [REDACTED]");
+    expect(consoleText).toContain("as base64 [REDACTED] and escaped [REDACTED]");
+    // The 980 x's and the key straddle the 1000-character cut: redacted before it's cut.
+    expect(consoleText.some((t) => /^x{980}\[REDACTED\]/.test(t))).toBe(true);
+    const urls = [...form!.evidence.failedRequests, ...shown!.evidence.failedRequests].map(
+      (r) => r.url,
     );
-    expect(scenario!.evidence.failedRequests.some((r) => r.url.includes("key=[REDACTED]"))).toBe(
-      true,
-    );
+    expect(urls.some((url) => url.includes("/api/echo?key=[REDACTED]"))).toBe(true);
+    expect(urls.some((url) => url.includes("/api/form?k=[REDACTED]"))).toBe(true);
     expect(result.appOutput.text).toContain('"SHOP_API_KEY":"[REDACTED]"');
+    expect(result.appOutput.text).toContain("key forms: [REDACTED] [REDACTED] [REDACTED]");
     expectNoEnvValues(result, env);
   }, 60_000);
 
@@ -381,8 +389,27 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
     );
     const [scenario] = result.scenarios;
     expect(scenario).toMatchObject({ verdict: "blocked", reason: "host_refused" });
-    expect(scenario!.message).toMatch(/was refused \(net::ERR_CONNECTION_REFUSED\)/);
+    expect(scenario!.message).toMatch(/needed http:\/\/127\.0\.0\.1:\d+, which was refused/);
+    expect(scenario!.evidence.failedRequests[0]?.error).toBe("net::ERR_CONNECTION_REFUSED");
     expect(result.summary).toEqual({ pass: 0, fail: 0, blocked: 1 });
+  }, 60_000);
+
+  it("blocks with time_limit, not fail, when the run's total time runs out during a step", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [waitingScenario, navigationScenario],
+        limits: { totalTimeoutMs: 5000, stepTimeoutMs: 60_000 },
+      }),
+      { outputDir },
+    );
+    const [waiting, after] = result.scenarios;
+    expect(waiting).toMatchObject({ verdict: "blocked", reason: "time_limit" });
+    expect(waiting!.steps[1]!.status).toBe("blocked");
+    expect(after).toMatchObject({ verdict: "blocked", reason: "time_limit" });
+    expect(result.summary.fail).toBe(0);
   }, 60_000);
 
   it("runs the good scenarios beside a refused one, and caps screenshots", async () => {

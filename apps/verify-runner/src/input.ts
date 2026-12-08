@@ -28,19 +28,29 @@ const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/, "must be a va
  * A command: a string runs with `/bin/sh -c`; an array is an argv run directly, which is also how
  * a prebuilt image's entrypoint is given.
  */
+// NUL can't be passed to a process, and Node's error for it quotes the whole value. These
+// messages never quote the value, so a refused input can't leak it.
+const noNul = (value: string) => !value.includes("\0");
+const NO_NUL = "must not contain NUL characters";
+
 const Command = z.union([
-  z.string().min(1).max(4096),
-  z.array(z.string().max(4096)).min(1).max(64),
+  z.string().min(1).max(4096).refine(noNul, NO_NUL),
+  z
+    .array(z.string().max(4096).refine(noNul, NO_NUL))
+    .min(1)
+    .max(64)
+    .refine((argv) => argv[0] !== "", "must start with a program name"),
 ]);
 
 export const RunnerInputSchema = z.strictObject({
   version: z.literal(INPUT_VERSION),
   /** The checkout: an absolute path to the unpacked archive of the pull request's head. */
-  checkoutDir: z.string().refine(isAbsolute, "must be an absolute path"),
+  checkoutDir: z.string().refine(noNul, NO_NUL).refine(isAbsolute, "must be an absolute path"),
   app: z.strictObject({
     /** Where to run the commands, relative to the checkout. Defaults to the checkout itself. */
     cwd: z
       .string()
+      .refine(noNul, NO_NUL)
       .refine(
         (value) => !isAbsolute(value) && !normalize(value).split(/[\\/]/).includes(".."),
         "must be a path inside the checkout",
@@ -81,7 +91,13 @@ export const RunnerInputSchema = z.strictObject({
     }),
   /** The app's whole environment, besides PATH. Every value is redacted from the result. */
   env: z
-    .record(EnvName, z.string().max(32 * 1024))
+    .record(
+      EnvName,
+      z
+        .string()
+        .max(32 * 1024)
+        .refine(noNul, NO_NUL),
+    )
     .refine((env) => Object.keys(env).length <= 200, "must have at most 200 variables"),
   /** A scenario document (see @lgtmoose/verify-scenarios). Each scenario is parsed on its own. */
   scenarios: z.unknown(),

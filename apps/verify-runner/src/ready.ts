@@ -10,7 +10,7 @@ export type ReadyCheck = { url: string } | { port: number };
 
 export type ReadyOutcome =
   | { ready: true; ms: number }
-  | { ready: false; reason: "app_exited" | "app_not_ready"; message: string };
+  | { ready: false; reason: "app_exited" | "app_not_ready" | "aborted"; message: string };
 
 /**
  * Waits until the ready check passes, the app exits, or the time runs out. A URL check passes on
@@ -21,6 +21,7 @@ export async function waitForReady(options: {
   check: ReadyCheck;
   app: RunningProcess;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<ReadyOutcome> {
   const started = Date.now();
   const deadline = started + options.timeoutMs;
@@ -30,6 +31,13 @@ export async function waitForReady(options: {
       ? probeUrl.bind(undefined, new URL(options.check.url, base))
       : probePort.bind(undefined, base.hostname.replace(/^\[|\]$/g, ""), options.check.port);
   for (;;) {
+    if (options.signal?.aborted) {
+      return {
+        ready: false,
+        reason: "aborted",
+        message: "The run was stopped before the app was ready.",
+      };
+    }
     const exit = options.app.exitInfo();
     if (exit) {
       const how = exit.error ?? (exit.signal ? `signal ${exit.signal}` : `exit code ${exit.code}`);
@@ -47,7 +55,7 @@ export async function waitForReady(options: {
         message: `The app wasn't ready within ${options.timeoutMs} ms.`,
       };
     }
-    await delay(Math.min(POLL_MS, deadline - Date.now()));
+    await delay(Math.min(POLL_MS, deadline - Date.now()), options.signal);
   }
 }
 

@@ -1,6 +1,7 @@
 // Needs SHOP_API_KEY. Without it, it prints its whole environment and exits, the way a careless
-// app does, to show that the runner redacts every value. With it, the page shows the key, logs it
-// to the console and puts it in a failing request's URL.
+// app does, to show that the runner redacts every value. With it, it leaks the key every way an
+// app might: in its output (raw, percent-encoded, base64, \u-escaped), on the page, in console
+// errors, in a raw fetch (Chromium encodes only some characters), and in a GET form.
 import { createServer } from "node:http";
 
 const key = process.env.SHOP_API_KEY;
@@ -9,12 +10,23 @@ if (!key) {
   console.error("SHOP_API_KEY is missing");
   process.exit(1);
 }
+const escaped = key
+  .split("")
+  .map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
+  .join("");
+console.log(`key forms: ${encodeURI(key)} ${Buffer.from(key).toString("base64")} ${escaped}`);
 
+// The key's paragraph also holds a right-to-left override and a terminal escape, which a step's
+// detail must not pass on.
 const page = `<!doctype html><html><head><meta charset="utf-8"><title>Keys</title></head><body>
-<h1>Key check</h1><p data-testid="key">Key: ${key}</p>
+<h1>Key check</h1><p data-testid="key">Key: \u202E${key}\u001B[31m</p>
+<form action="/api/form" method="get"><input type="hidden" name="k" value="${key}"><button>Send</button></form>
 <script>
-  console.error("using key ${key} with db ${process.env.DB_PASSWORD ?? ""}");
-  fetch("/api/echo?key=" + encodeURIComponent(${JSON.stringify(key)}));
+  const key = ${JSON.stringify(key)};
+  console.error("using key " + key + " with db ${process.env.DB_PASSWORD ?? ""}");
+  console.error("as base64 " + btoa(key) + " and escaped ${escaped.replace(/\\/g, "\\\\")}");
+  console.error("x".repeat(980) + key);
+  fetch("/api/echo?key=" + key);
 </script></body></html>`;
 
 createServer((req, res) => {

@@ -138,16 +138,6 @@ describe("malicious scenarios are refused when parsed", () => {
       /must be an object/,
     ],
     [
-      "a selector holding a selector-engine chain",
-      { action: "click", target: { text: "Buy >> js=fetch('/steal')" } },
-      /selector-engine/,
-    ],
-    [
-      "a selector holding an engine prefix",
-      { action: "click", target: { label: "xpath=//input" } },
-      /selector-engine/,
-    ],
-    [
       "a role holding code",
       { action: "click", target: { role: 'button" >> js=alert(1)' } },
       /ARIA role/,
@@ -168,6 +158,21 @@ describe("malicious scenarios are refused when parsed", () => {
       /control/,
     ],
     [
+      "a C1 control (CSI)",
+      { action: "fill", target: { label: "A" }, value: "a\u009B2Jb" },
+      /control/,
+    ],
+    [
+      "a right-to-left override",
+      { action: "expect_text", target: { text: "x" }, text: "total \u202E02" },
+      /bidirectional/,
+    ],
+    [
+      "a zero-width space in a selector",
+      { action: "click", target: { role: "button", name: "Pa\u200By" } },
+      /zero-width/,
+    ],
+    [
       "an oversized string",
       { action: "fill", target: { label: "A" }, value: "a".repeat(501) },
       /500/,
@@ -179,6 +184,32 @@ describe("malicious scenarios are refused when parsed", () => {
 
   it.each(cases)("refuses %s", (_name, step, message) => {
     expect(errorsOf(parseScenario(withStep(step), { origin: ORIGIN }))).toMatch(message);
+  });
+
+  it("accepts selector text that only looks like selector-engine syntax", () => {
+    // getByText, getByLabel and getByRole match it as plain text.
+    for (const target of [
+      { text: "Next >>" },
+      { text: "ID: 5" },
+      { label: "css=fake" },
+      { role: "button", name: "Buy >> js=x" },
+    ]) {
+      expect(parseScenario(withStep({ action: "click", target }), { origin: ORIGIN }).ok).toBe(
+        true,
+      );
+    }
+  });
+
+  it("returns an error, not a throw, for an origin that isn't http(s)", () => {
+    const scenario = withStep({ action: "navigate", url: "https://x.example/" });
+    for (const origin of ["ftp://x.example", "not a url"]) {
+      expect(errorsOf(parseScenario(scenario, { origin }))).toMatch(
+        /origin must be an http\(s\) URL/,
+      );
+      expect(
+        errorsOf(parseScenarioDocument({ version: 1, scenarios: [scenario] }, { origin })),
+      ).toMatch(/origin must be/);
+    }
   });
 
   it("refuses absolute URLs on another origin", () => {

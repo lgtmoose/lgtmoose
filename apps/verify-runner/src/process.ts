@@ -1,5 +1,6 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import type { Command } from "./input.js";
+import { applyRanges, type Range, type Redactor } from "./redact.js";
 
 /**
  * The only PATH the app gets unless its environment sets one. Nothing else from the runner's own
@@ -7,30 +8,46 @@ import type { Command } from "./input.js";
  */
 export const MINIMAL_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
+/** How long a process group gets between SIGTERM and SIGKILL. */
+export const KILL_GRACE_MS = 3000;
+
+/** The most text kept past each cut for redaction, whatever the longest env value is. */
+const MAX_MARGIN_BYTES = 4 * 1024 * 1024;
+
 /** The app's environment: exactly the given variables, plus PATH if they don't set one. */
 export function appEnvironment(env: Record<string, string>): Record<string, string> {
   return { PATH: MINIMAL_PATH, ...env };
 }
 
 /**
- * The app's stdout and stderr, capped: the first and last halves of the cap are kept, with a
- * marker for what was dropped between them. It is untrusted data, never read as a verdict.
+ * The app's stdout and stderr, capped: about the first and last halves of the cap are kept, with
+ * a marker for what was dropped between them. It is untrusted data, never read as a verdict.
+ *
+ * Each end keeps a margin of the redactor's longest match past the cut, and the text is redacted
+ * before it's cut, so an env value running across a cut is still found and replaced whole.
  */
 export class OutputBuffer {
   private head: Buffer[] = [];
   private headBytes = 0;
   private tail: Buffer[] = [];
   private tailBytes = 0;
+  private readonly half: number;
+  private readonly keep: number;
   /** Every byte the app wrote, kept or not. */
   bytes = 0;
 
-  constructor(private readonly cap: number) {}
+  constructor(
+    private readonly cap: number,
+    private readonly redactor: Redactor,
+  ) {
+    this.half = Math.floor(cap / 2);
+    this.keep = this.half + Math.min(MAX_MARGIN_BYTES, redactor.maxMatchLength * 3);
+  }
 
   write(chunk: Buffer): void {
     this.bytes += chunk.length;
-    const half = Math.floor(this.cap / 2);
-    if (this.headBytes < half) {
-      const take = chunk.subarray(0, half - this.headBytes);
+    if (this.headBytes < this.keep) {
+      const take = chunk.subarray(0, this.keep - this.headBytes);
       this.head.push(take);
       this.headBytes += take.length;
       chunk = chunk.subarray(take.length);
@@ -38,9 +55,9 @@ export class OutputBuffer {
     if (chunk.length === 0) return;
     this.tail.push(chunk);
     this.tailBytes += chunk.length;
-    while (this.tailBytes > this.cap - half) {
+    while (this.tailBytes > this.keep) {
       const first = this.tail[0]!;
-      const excess = this.tailBytes - (this.cap - half);
+      const excess = this.tailBytes - this.keep;
       if (first.length <= excess) {
         this.tail.shift();
         this.tailBytes -= first.length;
@@ -52,41 +69,56 @@ export class OutputBuffer {
   }
 
   get truncated(): boolean {
-    return this.bytes > this.headBytes + this.tailBytes;
+    return this.bytes > this.cap;
   }
 
-  /** The kept text, without terminal escapes or control characters other than tab and newline. */
+  /** The kept text: redacted, then cut, then stripped of controls (see `Redactor.clean`). */
   text(): string {
     const head = Buffer.concat(this.head).toString("utf8");
     const tail = Buffer.concat(this.tail).toString("utf8");
-    const dropped = this.bytes - this.headBytes - this.tailBytes;
-    const joined =
-      dropped > 0 ? `${head}\n[... ${dropped} bytes dropped ...]\n${tail}` : head + tail;
-    return sanitize(joined);
+    const nothingDropped = this.bytes === this.headBytes + this.tailBytes;
+    if (nothingDropped && this.bytes <= this.cap) return this.redactor.clean(head + tail);
+    const [headSource, tailSource] = nothingDropped ? [head + tail, head + tail] : [head, tail];
+
+    const headRanges = this.redactor.ranges(headSource);
+    let headCut = Math.min(this.half, headSource.length);
+    for (const [start, end] of headRanges) if (start < headCut && headCut < end) headCut = end;
+    const tailRanges = this.redactor.ranges(tailSource);
+    let tailCut = Math.max(0, tailSource.length - this.half);
+    for (const [start, end] of tailRanges) if (start < tailCut && tailCut < end) tailCut = start;
+    if (nothingDropped) tailCut = Math.max(tailCut, headCut);
+
+    const kept =
+      Buffer.byteLength(headSource.slice(0, headCut)) +
+      Buffer.byteLength(tailSource.slice(tailCut));
+    const keptHead = applyRanges(headSource.slice(0, headCut), clip(headRanges, 0, headCut));
+    const keptTail = applyRanges(
+      tailSource.slice(tailCut),
+      clip(tailRanges, tailCut, tailSource.length),
+    );
+    const dropped = Math.max(0, this.bytes - kept);
+    return this.redactor.clean(`${keptHead}\n[... ${dropped} bytes dropped ...]\n${keptTail}`);
   }
 }
 
-/** Strips terminal escapes and control characters other than tab and newline. */
-export function sanitize(text: string): string {
-  /* oxlint-disable no-control-regex */
-  return text
-    .replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, "");
-  /* oxlint-enable no-control-regex */
+/** The ranges inside [from, to), shifted to start at `from`. */
+function clip(ranges: readonly Range[], from: number, to: number): Range[] {
+  return ranges
+    .filter(([start, end]) => end > from && start < to)
+    .map(([start, end]) => [Math.max(start, from) - from, Math.min(end, to) - from]);
 }
 
 export interface ExitInfo {
   code: number | null;
   signal: NodeJS.Signals | null;
-  /** Set when the command couldn't be started at all (for example, not found). */
+  /** Set when the command couldn't be started at all, in the runner's own words. */
   error?: string;
 }
 
 /** A command running in its own process group. */
 export interface RunningProcess {
   readonly pid: number | undefined;
-  /** Resolves when the command's own process exits. */
+  /** Resolves when the command's own process exits, or when it couldn't start. */
   readonly exited: Promise<ExitInfo>;
   /** The exit, once it has happened. */
   exitInfo(): ExitInfo | undefined;
@@ -95,8 +127,21 @@ export interface RunningProcess {
 }
 
 /**
+ * Why a command couldn't start, in the runner's words. Node's own message can quote the command
+ * or its environment, so it's never used.
+ */
+export function spawnErrorMessage(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ENOENT") return "the command wasn't found";
+  if (code === "EACCES") return "the command isn't executable";
+  if (code === "E2BIG") return "the command and its environment are too large";
+  return `the command couldn't be started (${typeof code === "string" ? code : "unknown error"})`;
+}
+
+/**
  * Starts a command in a new process group (`detached`), with exactly `env` as its environment, so
- * the runner can kill everything it started, grandchildren included. Output goes to `output`.
+ * the runner can kill everything it started, grandchildren included (unless one leaves the group
+ * with `setsid`; see the README). Output goes to `output`.
  */
 export function startProcess(
   command: Command,
@@ -104,19 +149,30 @@ export function startProcess(
 ): RunningProcess {
   const [file, args] =
     typeof command === "string" ? ["/bin/sh", ["-c", command]] : [command[0]!, command.slice(1)];
-  const child = spawn(file, args, {
-    cwd: options.cwd,
-    env: options.env,
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  child.stdout.on("data", (chunk: Buffer) => options.output.write(chunk));
-  child.stderr.on("data", (chunk: Buffer) => options.output.write(chunk));
+  let child: ChildProcess;
+  try {
+    child = spawn(file, args, {
+      cwd: options.cwd,
+      env: options.env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const info: ExitInfo = { code: null, signal: null, error: spawnErrorMessage(error) };
+    return {
+      pid: undefined,
+      exited: Promise.resolve(info),
+      exitInfo: () => info,
+      stop: () => Promise.resolve(),
+    };
+  }
+  child.stdout?.on("data", (chunk: Buffer) => options.output.write(chunk));
+  child.stderr?.on("data", (chunk: Buffer) => options.output.write(chunk));
 
   let info: ExitInfo | undefined;
   const exited = new Promise<ExitInfo>((resolve) => {
     child.once("error", (error) => {
-      info ??= { code: null, signal: null, error: error.message };
+      info ??= { code: null, signal: null, error: spawnErrorMessage(error) };
       resolve(info);
     });
     child.once("exit", (code, signal) => {
@@ -139,7 +195,7 @@ export function startProcess(
     pid: child.pid,
     exited,
     exitInfo: () => info,
-    async stop(graceMs = 3000) {
+    async stop(graceMs = KILL_GRACE_MS) {
       killGroup("SIGTERM");
       await withTimeout(exited, graceMs);
       // The group can outlive its leader (a server the start script forked), so it's always
@@ -150,15 +206,46 @@ export function startProcess(
   };
 }
 
-/** Runs a command to completion, or stops it when the time runs out. */
+/** How a setup command ended. */
+export type CompletionOutcome =
+  (ExitInfo & { ended: "exited" }) | { ended: "timed_out" } | { ended: "aborted" };
+
+/** Runs a command to completion, or stops it when the time runs out or the run is aborted. */
 export async function runToCompletion(
   command: Command,
-  options: { cwd: string; env: Record<string, string>; output: OutputBuffer; timeoutMs: number },
-): Promise<ExitInfo & { timedOut: boolean }> {
+  options: {
+    cwd: string;
+    env: Record<string, string>;
+    output: OutputBuffer;
+    timeoutMs: number;
+    signal?: AbortSignal;
+  },
+): Promise<CompletionOutcome> {
   const child = startProcess(command, options);
-  const result = await withTimeout(child.exited, options.timeoutMs);
-  await child.stop(1000);
-  return result ? { ...result, timedOut: false } : { code: null, signal: null, timedOut: true };
+  const aborted = abortPromise(options.signal);
+  const result = await withTimeout(
+    Promise.race([child.exited, aborted.promise]),
+    options.timeoutMs,
+  );
+  aborted.dispose();
+  await child.stop();
+  if (result === "aborted") return { ended: "aborted" };
+  return result ? { ...result, ended: "exited" } : { ended: "timed_out" };
+}
+
+/** A promise that resolves to "aborted" when the signal fires; dispose it when done. */
+export function abortPromise(signal: AbortSignal | undefined): {
+  promise: Promise<"aborted">;
+  dispose: () => void;
+} {
+  if (!signal) return { promise: new Promise(() => undefined), dispose: () => undefined };
+  if (signal.aborted) return { promise: Promise.resolve("aborted"), dispose: () => undefined };
+  let listener: (() => void) | undefined;
+  const promise = new Promise<"aborted">((resolve) => {
+    listener = () => resolve("aborted");
+    signal.addEventListener("abort", listener, { once: true });
+  });
+  return { promise, dispose: () => listener && signal.removeEventListener("abort", listener) };
 }
 
 // Every process group still running, so a runner that's exiting can kill them synchronously.
@@ -170,8 +257,11 @@ export function killAllProcessGroups(): void {
   live.clear();
 }
 
-export function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+/** Waits `ms`, or less if the signal fires first. */
+export async function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  const aborted = abortPromise(signal);
+  await withTimeout(aborted.promise, ms);
+  aborted.dispose();
 }
 
 /** The promise's value, or undefined if it hasn't settled within `ms`. The timer is cleared. */

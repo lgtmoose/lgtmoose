@@ -3,7 +3,8 @@
   "extends": ["//"],
   "tasks": {
     "test": {
-      "env": ["LGTMOOSE_TEST_BROWSER"]
+      "env": ["LGTMOOSE_TEST_BROWSER"],
+      "passThroughEnv": ["PLAYWRIGHT_BROWSERS_PATH"]
     }
   }
 }

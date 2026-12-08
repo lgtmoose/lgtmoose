@@ -93,6 +93,7 @@ function fromJson(input: unknown): ParseResult<unknown> {
 /** Absolute URLs must be on the app's own origin; without a known origin, only paths pass. */
 function originErrors(scenario: Scenario, options: ParseOptions, prefix: string): string[] {
   const origin = options.origin === undefined ? undefined : normalizeOrigin(options.origin);
+  if (origin === null) return ["origin: the app's origin must be an http(s) URL"];
   const errors: string[] = [];
   scenario.steps.forEach((step, index) => {
     if (!("url" in step) || step.url.startsWith("/")) return;
@@ -106,12 +107,15 @@ function originErrors(scenario: Scenario, options: ParseOptions, prefix: string)
   return errors;
 }
 
-function normalizeOrigin(origin: string): string {
-  const url = new URL(origin);
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("The app's origin must be an http(s) URL");
+/** The origin, or null when it isn't an http(s) URL. */
+function normalizeOrigin(origin: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return null;
   }
-  return url.origin;
+  return url.protocol === "http:" || url.protocol === "https:" ? url.origin : null;
 }
 
 function formatIssues(issues: readonly z.core.$ZodIssue[]): string[] {

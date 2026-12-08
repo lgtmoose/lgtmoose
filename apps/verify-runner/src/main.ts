@@ -4,22 +4,42 @@
 //
 //   verify-runner <input.json> <result.json>
 //
-// Exit codes: 0 when a result was written (whatever its verdicts), 2 when the input was refused
-// (a blocked result is still written), 1 when no result could be written.
-import { readFile, rename, writeFile, mkdir } from "node:fs/promises";
+// Exit codes (see EXIT_CODES): 0 when a result was written, whatever its verdicts; 2 when the
+// input was refused; 3 when the run was stopped by SIGTERM, SIGINT or SIGHUP; 1 when no result
+// could be written. A result is written in every case but the last.
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { killAllProcessGroups } from "./process.js";
+import type { VerifyResult } from "./result.js";
 import { runVerify } from "./run.js";
+
+const EXIT_CODES = { written: 0, noResult: 1, inputRefused: 2, stopped: 3 } as const;
 
 /** An input file bigger than this is refused before it's parsed. */
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
+
+const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+
+function exitCodeFor(result: VerifyResult): number {
+  if (result.blocked?.reason === "input_invalid") return EXIT_CODES.inputRefused;
+  if (result.blocked?.reason === "aborted") return EXIT_CODES.stopped;
+  return EXIT_CODES.written;
+}
 
 async function main(argv: string[]): Promise<number> {
   const [inputPath, resultPath] = argv;
   if (!inputPath || !resultPath || argv.length !== 2) {
     process.stderr.write("usage: verify-runner <input.json> <result.json>\n");
-    return 1;
+    return EXIT_CODES.noResult;
   }
+  // From here on a stop signal ends the run in order (every process group stopped, a result
+  // written) instead of killing the runner. Handlers stay installed, so a second signal can't
+  // cut the result short either.
+  const controller = new AbortController();
+  for (const signal of STOP_SIGNALS) process.on(signal, () => controller.abort());
+  // Last resort: whatever happens, no process group the runner started outlives it.
+  process.once("exit", killAllProcessGroups);
+
   const outputDir = dirname(resolve(resultPath));
   await mkdir(outputDir, { recursive: true });
 
@@ -30,13 +50,6 @@ async function main(argv: string[]): Promise<number> {
   } catch {
     raw = undefined;
   }
-
-  const controller = new AbortController();
-  for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    process.once(signal, () => controller.abort());
-  }
-  // Last resort: whatever happens, no process group the runner started outlives it.
-  process.once("exit", killAllProcessGroups);
 
   const result = await runVerify(raw, {
     outputDir,
@@ -49,12 +62,13 @@ async function main(argv: string[]): Promise<number> {
   process.stderr.write(
     `verify-runner: ${result.status}: ${result.summary.pass} pass, ${result.summary.fail} fail, ${result.summary.blocked} blocked\n`,
   );
-  return result.blocked?.reason === "input_invalid" ? 2 : 0;
+  return exitCodeFor(result);
 }
 
 main(process.argv.slice(2)).then(
   (code) => {
-    process.exitCode = code;
+    killAllProcessGroups();
+    process.exit(code);
   },
   (error: unknown) => {
     killAllProcessGroups();
@@ -62,6 +76,6 @@ main(process.argv.slice(2)).then(
     process.stderr.write(
       `verify-runner: failed (${error instanceof Error ? error.name : "unknown error"})\n`,
     );
-    process.exitCode = 1;
+    process.exit(EXIT_CODES.noResult);
   },
 );
