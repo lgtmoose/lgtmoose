@@ -1,0 +1,133 @@
+import { z } from "zod";
+import {
+  SCENARIO_FORMAT_VERSION,
+  SCENARIO_LIMITS,
+  ScenarioDocumentSchema,
+  ScenarioSchema,
+  type Scenario,
+  type ScenarioDocument,
+} from "./schema.js";
+
+/** A parse that worked, or the reasons it didn't. */
+export type ParseResult<T> = { ok: true; value: T } | { ok: false; errors: string[] };
+
+export interface ParseOptions {
+  /**
+   * The app's origin, such as `http://127.0.0.1:3000`. Absolute URLs in a scenario must be on it.
+   * Without it, only paths (`/cart`) are accepted.
+   */
+  origin?: string;
+}
+
+/** At most this many errors are reported for one parse, so a huge bad input stays small. */
+const MAX_ERRORS = 20;
+
+/**
+ * Parses a whole scenario document, all or nothing: one bad scenario refuses the document. This is
+ * the check for model output (the planner) before anything is handed to a runner. Takes the
+ * parsed value or JSON text.
+ */
+export function parseScenarioDocument(
+  input: unknown,
+  options: ParseOptions = {},
+): ParseResult<ScenarioDocument> {
+  const json = fromJson(input);
+  if (!json.ok) return json;
+  const parsed = ScenarioDocumentSchema.safeParse(json.value);
+  if (!parsed.success) return { ok: false, errors: formatIssues(parsed.error.issues) };
+  const errors = parsed.data.scenarios.flatMap((scenario, index) =>
+    originErrors(scenario, options, `scenarios[${index}]`),
+  );
+  return errors.length > 0 ? { ok: false, errors: cap(errors) } : { ok: true, value: parsed.data };
+}
+
+/** Parses one scenario, as the runner does for each item, so one bad item blocks only itself. */
+export function parseScenario(input: unknown, options: ParseOptions = {}): ParseResult<Scenario> {
+  const parsed = ScenarioSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, errors: formatIssues(parsed.error.issues) };
+  const errors = originErrors(parsed.data, options, "");
+  return errors.length > 0 ? { ok: false, errors: cap(errors) } : { ok: true, value: parsed.data };
+}
+
+const EnvelopeSchema = z.strictObject({
+  version: z.literal(SCENARIO_FORMAT_VERSION, {
+    error: `must be ${SCENARIO_FORMAT_VERSION}, the scenario format this parser reads`,
+  }),
+  scenarios: z
+    .array(z.unknown())
+    .min(1, "needs at least one scenario")
+    .max(SCENARIO_LIMITS.scenarios, `must have at most ${SCENARIO_LIMITS.scenarios} scenarios`),
+});
+
+/**
+ * Checks a document's envelope (its version, and a list of at most the allowed number of
+ * scenarios) without parsing the scenarios themselves, so a runner can parse and report each one
+ * on its own with `parseScenario`.
+ */
+export function readScenarioEnvelope(
+  input: unknown,
+): ParseResult<{ version: typeof SCENARIO_FORMAT_VERSION; scenarios: unknown[] }> {
+  const json = fromJson(input);
+  if (!json.ok) return json;
+  const parsed = EnvelopeSchema.safeParse(json.value);
+  if (!parsed.success) return { ok: false, errors: formatIssues(parsed.error.issues) };
+  return { ok: true, value: parsed.data };
+}
+
+/** A JSON string is size-checked and parsed; anything else is taken as already parsed. */
+function fromJson(input: unknown): ParseResult<unknown> {
+  if (typeof input !== "string") return { ok: true, value: input };
+  if (Buffer.byteLength(input, "utf8") > SCENARIO_LIMITS.documentBytes) {
+    return {
+      ok: false,
+      errors: [`document: must be at most ${SCENARIO_LIMITS.documentBytes} bytes of JSON`],
+    };
+  }
+  try {
+    return { ok: true, value: JSON.parse(input) as unknown };
+  } catch {
+    return { ok: false, errors: ["document: must be valid JSON"] };
+  }
+}
+
+/** Absolute URLs must be on the app's own origin; without a known origin, only paths pass. */
+function originErrors(scenario: Scenario, options: ParseOptions, prefix: string): string[] {
+  const origin = options.origin === undefined ? undefined : normalizeOrigin(options.origin);
+  const errors: string[] = [];
+  scenario.steps.forEach((step, index) => {
+    if (!("url" in step) || step.url.startsWith("/")) return;
+    const where = `${prefix}${prefix ? "." : ""}steps[${index}].url`;
+    if (origin === undefined) {
+      errors.push(`${where}: must be a path starting with /, since the app's origin isn't known`);
+    } else if (new URL(step.url).origin !== origin) {
+      errors.push(`${where}: must be on the app's origin (${origin}) or a path starting with /`);
+    }
+  });
+  return errors;
+}
+
+function normalizeOrigin(origin: string): string {
+  const url = new URL(origin);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("The app's origin must be an http(s) URL");
+  }
+  return url.origin;
+}
+
+function formatIssues(issues: readonly z.core.$ZodIssue[]): string[] {
+  return cap(issues.map((issue) => `${formatPath(issue.path) || "document"}: ${issue.message}`));
+}
+
+function formatPath(path: readonly PropertyKey[]): string {
+  let out = "";
+  for (const key of path) {
+    if (typeof key === "number") out += `[${key}]`;
+    else out += out ? `.${String(key)}` : String(key);
+  }
+  return out;
+}
+
+function cap(errors: string[]): string[] {
+  if (errors.length <= MAX_ERRORS) return errors;
+  return [...errors.slice(0, MAX_ERRORS), `and ${errors.length - MAX_ERRORS} more`];
+}

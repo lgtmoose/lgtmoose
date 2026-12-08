@@ -1,0 +1,112 @@
+import { isAbsolute, normalize } from "node:path";
+import { z } from "zod";
+
+/** The runner input format's version. */
+export const INPUT_VERSION = 1;
+
+/** Hosts the app may be served on: the app runs beside the runner, never somewhere else. */
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** Defaults and ceilings for `limits`. */
+export const LIMITS = {
+  totalTimeoutMs: { default: 10 * 60_000, min: 5_000, max: 60 * 60_000 },
+  stepTimeoutMs: { default: 10_000, min: 100, max: 120_000 },
+  maxScreenshots: { default: 10, min: 0, max: 50 },
+  maxAppOutputBytes: { default: 64 * 1024, min: 1024, max: 1024 * 1024 },
+  maxConsoleErrors: { default: 50, min: 0, max: 200 },
+  maxFailedRequests: { default: 50, min: 0, max: 200 },
+} as const;
+
+function limit(name: keyof typeof LIMITS) {
+  const { default: fallback, min, max } = LIMITS[name];
+  return z.int().min(min).max(max).default(fallback);
+}
+
+const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/, "must be a variable name");
+
+/**
+ * A command: a string runs with `/bin/sh -c`; an array is an argv run directly, which is also how
+ * a prebuilt image's entrypoint is given.
+ */
+const Command = z.union([
+  z.string().min(1).max(4096),
+  z.array(z.string().max(4096)).min(1).max(64),
+]);
+
+export const RunnerInputSchema = z.strictObject({
+  version: z.literal(INPUT_VERSION),
+  /** The checkout: an absolute path to the unpacked archive of the pull request's head. */
+  checkoutDir: z.string().refine(isAbsolute, "must be an absolute path"),
+  app: z.strictObject({
+    /** Where to run the commands, relative to the checkout. Defaults to the checkout itself. */
+    cwd: z
+      .string()
+      .refine(
+        (value) => !isAbsolute(value) && !normalize(value).split(/[\\/]/).includes(".."),
+        "must be a path inside the checkout",
+      )
+      .optional(),
+    /** Commands that run to completion before the app starts (install, build). */
+    setup: z.array(Command).max(10).optional(),
+    /** The command that starts the app and keeps running. */
+    start: Command,
+    /** The app's origin, on loopback: `http://127.0.0.1:3000`. */
+    baseUrl: z.url({ protocol: /^https?$/ }).refine((value) => {
+      const url = new URL(value);
+      return (
+        LOOPBACK_HOSTS.has(url.hostname) &&
+        (url.pathname === "/" || url.pathname === "") &&
+        !url.search &&
+        !url.hash &&
+        !url.username &&
+        !url.password
+      );
+    }, "must be an http(s) origin on loopback (127.0.0.1, localhost or [::1])"),
+    /** Variables the app needs. A missing or empty one blocks the run before the app starts. */
+    requiredEnv: z.array(EnvName).max(200).optional(),
+  }),
+  ready: z
+    .strictObject({
+      /** A path (or same-origin URL) that answers 2xx or 3xx once the app is ready. */
+      url: z.string().max(2048).optional(),
+      /** Or a TCP port on the app's host that accepts a connection once it's ready. */
+      port: z.int().min(1).max(65535).optional(),
+      timeoutMs: z
+        .int()
+        .min(100)
+        .max(30 * 60_000),
+    })
+    .refine((ready) => (ready.url === undefined) !== (ready.port === undefined), {
+      message: "must set exactly one of url and port",
+    }),
+  /** The app's whole environment, besides PATH. Every value is redacted from the result. */
+  env: z
+    .record(EnvName, z.string().max(32 * 1024))
+    .refine((env) => Object.keys(env).length <= 200, "must have at most 200 variables"),
+  /** A scenario document (see @lgtmoose/verify-scenarios). Each scenario is parsed on its own. */
+  scenarios: z.unknown(),
+  limits: z
+    .strictObject({
+      totalTimeoutMs: limit("totalTimeoutMs"),
+      stepTimeoutMs: limit("stepTimeoutMs"),
+      maxScreenshots: limit("maxScreenshots"),
+      maxAppOutputBytes: limit("maxAppOutputBytes"),
+      maxConsoleErrors: limit("maxConsoleErrors"),
+      maxFailedRequests: limit("maxFailedRequests"),
+    })
+    .prefault({}),
+});
+
+export type RunnerInput = z.infer<typeof RunnerInputSchema>;
+export type Command = z.infer<typeof Command>;
+
+/**
+ * Every string value under `env` in an input, read before the input is validated, so even an
+ * input that's refused never has its values echoed.
+ */
+export function envValuesOf(raw: unknown): string[] {
+  if (raw === null || typeof raw !== "object" || !("env" in raw)) return [];
+  const env = raw.env;
+  if (env === null || typeof env !== "object") return [];
+  return Object.values(env).filter((value): value is string => typeof value === "string");
+}

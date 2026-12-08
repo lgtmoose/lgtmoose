@@ -1,0 +1,29 @@
+{
+  "name": "@lgtmoose/verify-runner",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Verify-run executor: starts a pull request's app with only the given environment, runs scenarios in headless Chromium and writes one redacted result.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "verify-runner": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware --deny-warnings -c ../../.oxlintrc.json .",
+    "test": "vitest run",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@lgtmoose/verify-scenarios": "workspace:*",
+    "playwright": "1.63.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
+  }
+}

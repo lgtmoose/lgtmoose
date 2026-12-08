@@ -57,6 +57,7 @@ apps/control/    control task and Lambdas: prepares batches, posts results, comm
 apps/gateway/    webhook gateway: verifies, dedupes and queues GitHub deliveries
 apps/sandbox/    sandbox task: runs a model on one batch; one model credential, no GitHub token
 apps/egress-proxy/ the sandbox's only way out: CONNECT proxy with an exact-host allowlist
+apps/verify-runner/ opt-in verify runs: starts a PR's app, runs scenarios in headless Chromium
 packages/core/   pure domain logic: findings, fingerprints, decision
 packages/config/ schemas and defaults for lgtmoose.config.ts and .lgtmoose.yaml
 packages/db/     Postgres schema and migrations
@@ -69,6 +70,7 @@ packages/planner/ what to review and in what order: skips, risk tiers, batches, 
 packages/roles/  agent roles: reviewer and reply-judge prompts, rule packs, untrusted-text wrapping
 packages/poster/  posts a run: one review, inline comments, check run, summary, labels
 packages/summary/ the PR summary comment and status label sync
+packages/verify-scenarios/ the verify-run scenario format: versioned schema and parser
 infra/cdk/       AWS CDK app
 infra/sandbox/   the sandbox image: pinned agent CLIs
 deploy/compose/  docker compose deployment for hosts other than AWS

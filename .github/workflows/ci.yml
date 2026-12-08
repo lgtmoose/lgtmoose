@@ -113,6 +113,22 @@ jobs:
       - uses: ./.github/actions/setup
       - run: pnpm turbo run test:integration --filter=@lgtmoose/control
 
+  # The verify runner's tests in headless Chromium. The test job above skips them, since it has no
+  # browser; here Playwright installs its pinned Chromium headless shell, and
+  # LGTMOOSE_TEST_BROWSER=1 turns a browser that won't start into a failure instead of a skip.
+  verify-runner:
+    name: verify runner (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      LGTMOOSE_TEST_BROWSER: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Install Chromium
+        run: pnpm --filter @lgtmoose/verify-runner exec playwright install --with-deps --only-shell chromium
+      - run: pnpm turbo run test --filter=@lgtmoose/verify-runner
+
   # Builds every package, then runs the built CLI the way a user does.
   build:
     runs-on: ubuntu-latest

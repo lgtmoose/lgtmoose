@@ -1,0 +1,244 @@
+import { describe, expect, it } from "vitest";
+import {
+  SCENARIO_ACTIONS,
+  SCENARIO_LIMITS,
+  parseScenario,
+  parseScenarioDocument,
+  readScenarioEnvelope,
+  type ParseResult,
+} from "./index.js";
+
+const ORIGIN = "http://127.0.0.1:4100";
+
+const valid = {
+  version: 1,
+  scenarios: [
+    {
+      id: "add-to-cart",
+      title: "Adding two items updates the total",
+      steps: [
+        { action: "navigate", url: "/" },
+        { action: "wait_for", target: { role: "heading", name: "Moose shop" } },
+        { action: "fill", target: { label: "Quantity" }, value: "2" },
+        { action: "select", target: { label: "Size" }, option: "Large" },
+        { action: "click", target: { role: "button", name: "Add to cart", exact: true } },
+        { action: "press", key: "Enter" },
+        { action: "expect_visible", target: { testId: "total" } },
+        { action: "expect_text", target: { testId: "total" }, text: "Total: 20" },
+        { action: "expect_url", url: `${ORIGIN}/`, match: "prefix" },
+        { action: "expect_status", url: "/health", status: 200 },
+        { action: "screenshot", name: "cart", fullPage: true },
+      ],
+    },
+  ],
+};
+
+function withStep(step: unknown) {
+  return { id: "s", title: "t", steps: [step] };
+}
+
+function errorsOf<T>(result: ParseResult<T>): string {
+  if (result.ok) throw new Error("expected the parse to be refused");
+  return result.errors.join("\n");
+}
+
+describe("parseScenarioDocument", () => {
+  it("accepts every action in the vocabulary", () => {
+    const result = parseScenarioDocument(valid, { origin: ORIGIN });
+    expect(result.ok).toBe(true);
+    const used = new Set(valid.scenarios[0]!.steps.map((step) => step.action));
+    expect([...used].sort()).toEqual([...SCENARIO_ACTIONS].sort());
+  });
+
+  it("accepts JSON text", () => {
+    expect(parseScenarioDocument(JSON.stringify(valid), { origin: ORIGIN }).ok).toBe(true);
+  });
+
+  it("refuses another format version", () => {
+    expect(errorsOf(parseScenarioDocument({ ...valid, version: 2 }))).toMatch(
+      /^version: must be 1/,
+    );
+  });
+
+  it("refuses unknown top-level fields", () => {
+    expect(errorsOf(parseScenarioDocument({ ...valid, setup: "rm -rf /" }))).toMatch(/setup/);
+  });
+
+  it("refuses duplicate scenario ids", () => {
+    const scenario = valid.scenarios[0]!;
+    const doc = { version: 1, scenarios: [scenario, scenario] };
+    expect(errorsOf(parseScenarioDocument(doc, { origin: ORIGIN }))).toMatch(/repeats scenario id/);
+  });
+
+  it("refuses too many scenarios", () => {
+    const scenarios = Array.from({ length: SCENARIO_LIMITS.scenarios + 1 }, (_, i) => ({
+      ...withStep({ action: "navigate", url: "/" }),
+      id: `s${i}`,
+    }));
+    expect(errorsOf(parseScenarioDocument({ version: 1, scenarios }))).toMatch(/at most 20/);
+  });
+
+  it("refuses oversized JSON text and invalid JSON", () => {
+    const huge = JSON.stringify({ ...valid, pad: "x".repeat(SCENARIO_LIMITS.documentBytes) });
+    expect(errorsOf(parseScenarioDocument(huge))).toMatch(/at most 262144 bytes/);
+    expect(errorsOf(parseScenarioDocument("{not json"))).toMatch(/valid JSON/);
+  });
+
+  it("refuses one bad scenario and names where it is", () => {
+    const doc = {
+      version: 1,
+      scenarios: [valid.scenarios[0], withStep({ action: "eval", code: "1" })],
+    };
+    expect(errorsOf(parseScenarioDocument(doc, { origin: ORIGIN }))).toMatch(
+      /^scenarios\[1\]\.steps\[0\]/,
+    );
+  });
+});
+
+describe("malicious scenarios are refused when parsed", () => {
+  const cases: Array<[string, unknown, RegExp]> = [
+    ["an unknown action", { action: "evaluate", script: "fetch('/x')" }, /known action/],
+    ["a run-code action", { action: "run", command: "curl evil.example" }, /known action/],
+    ["an unknown field", { action: "click", target: { text: "Go" }, force: true }, /force/],
+    [
+      "an unknown field holding code",
+      { action: "navigate", url: "/", onLoad: "document.cookie" },
+      /onLoad/,
+    ],
+    ["a javascript: URL", { action: "navigate", url: "javascript:alert(1)" }, /script URL/],
+    [
+      "a javascript: URL with odd spacing and case",
+      { action: "navigate", url: " JaVaScRiPt :alert(1)" },
+      /script URL|whitespace/,
+    ],
+    ["a data: URL", { action: "navigate", url: "data:text/html,<b>hi</b>" }, /data: URL/],
+    ["a file: URL", { action: "navigate", url: "file:///etc/passwd" }, /file: scheme/],
+    ["a protocol-relative URL", { action: "navigate", url: "//evil.example/" }, /protocol/],
+    ["a backslash path", { action: "navigate", url: "/\\evil.example" }, /backslash/],
+    [
+      "credentials in a URL",
+      { action: "navigate", url: "http://user:pw@127.0.0.1:4100/" },
+      /credentials/,
+    ],
+    [
+      "script injection in a fill value",
+      { action: "fill", target: { label: "Name" }, value: "<script>alert(1)</script>" },
+      /script markup/,
+    ],
+    [
+      "script injection in expected text",
+      { action: "expect_text", target: { text: "x" }, text: "</SCRIPT >" },
+      /script markup/,
+    ],
+    ["a CSS selector", { action: "click", target: { css: "#buy" } }, /exactly one of/],
+    ["an XPath selector", { action: "click", target: { xpath: "//button" } }, /exactly one of/],
+    [
+      "a selector given as a string",
+      { action: "click", target: "js=document.body" },
+      /must be an object/,
+    ],
+    [
+      "a selector holding a selector-engine chain",
+      { action: "click", target: { text: "Buy >> js=fetch('/steal')" } },
+      /selector-engine/,
+    ],
+    [
+      "a selector holding an engine prefix",
+      { action: "click", target: { label: "xpath=//input" } },
+      /selector-engine/,
+    ],
+    [
+      "a role holding code",
+      { action: "click", target: { role: 'button" >> js=alert(1)' } },
+      /ARIA role/,
+    ],
+    [
+      "a test id holding code",
+      { action: "click", target: { testId: "x');fetch('//evil" } },
+      /letters, digits/,
+    ],
+    [
+      "a selector with two kinds at once",
+      { action: "click", target: { role: "button", text: "Go" } },
+      /exactly one of/,
+    ],
+    [
+      "control characters",
+      { action: "fill", target: { label: "A" }, value: "a\u0000b" },
+      /control/,
+    ],
+    [
+      "an oversized string",
+      { action: "fill", target: { label: "A" }, value: "a".repeat(501) },
+      /500/,
+    ],
+    ["an unknown key name", { action: "press", key: "Control+document.cookie" }, /key such as/],
+    ["a bad screenshot name", { action: "screenshot", name: "../../etc/x" }, /kebab/],
+    ["a status out of range", { action: "expect_status", url: "/", status: 999 }, /599|<=/],
+  ];
+
+  it.each(cases)("refuses %s", (_name, step, message) => {
+    expect(errorsOf(parseScenario(withStep(step), { origin: ORIGIN }))).toMatch(message);
+  });
+
+  it("refuses absolute URLs on another origin", () => {
+    const step = { action: "navigate", url: "https://evil.example/" };
+    expect(errorsOf(parseScenario(withStep(step), { origin: ORIGIN }))).toMatch(
+      /must be on the app's origin/,
+    );
+  });
+
+  it("refuses the app's host on another port or scheme", () => {
+    for (const url of ["http://127.0.0.1:4101/", "https://127.0.0.1:4100/"]) {
+      const step = { action: "expect_status", url, status: 200 };
+      expect(parseScenario(withStep(step), { origin: ORIGIN }).ok).toBe(false);
+    }
+  });
+
+  it("refuses absolute URLs when the origin isn't known, and accepts paths", () => {
+    const absolute = withStep({ action: "navigate", url: `${ORIGIN}/` });
+    expect(errorsOf(parseScenario(absolute))).toMatch(/origin isn't known/);
+    expect(parseScenario(withStep({ action: "navigate", url: "/a?b=c#d" })).ok).toBe(true);
+  });
+
+  it("refuses too many steps, an oversized title and a bad id", () => {
+    const steps = Array.from({ length: SCENARIO_LIMITS.steps + 1 }, () => ({
+      action: "navigate",
+      url: "/",
+    }));
+    expect(errorsOf(parseScenario({ id: "s", title: "t", steps }))).toMatch(/at most 40 steps/);
+    const title = "t".repeat(SCENARIO_LIMITS.title + 1);
+    expect(
+      errorsOf(parseScenario({ ...withStep({ action: "navigate", url: "/" }), title })),
+    ).toMatch(/title/);
+    const id = "../x";
+    expect(errorsOf(parseScenario({ ...withStep({ action: "navigate", url: "/" }), id }))).toMatch(
+      /^id/,
+    );
+  });
+
+  it("refuses repeated screenshot names in one scenario", () => {
+    const scenario = {
+      id: "s",
+      title: "t",
+      steps: [
+        { action: "screenshot", name: "a" },
+        { action: "screenshot", name: "a" },
+      ],
+    };
+    expect(errorsOf(parseScenario(scenario))).toMatch(/repeats screenshot name/);
+  });
+});
+
+describe("readScenarioEnvelope", () => {
+  it("checks the envelope and leaves the scenarios unparsed", () => {
+    const result = readScenarioEnvelope({ version: 1, scenarios: [{ anything: true }] });
+    expect(result).toEqual({ ok: true, value: { version: 1, scenarios: [{ anything: true }] } });
+  });
+
+  it("refuses a wrong version, extra fields or no scenarios", () => {
+    expect(readScenarioEnvelope({ version: 2, scenarios: [{}] }).ok).toBe(false);
+    expect(readScenarioEnvelope({ version: 1, scenarios: [{}], x: 1 }).ok).toBe(false);
+    expect(readScenarioEnvelope({ version: 1, scenarios: [] }).ok).toBe(false);
+  });
+});
