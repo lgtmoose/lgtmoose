@@ -192,6 +192,7 @@ export {
   verifyRunsDeploySchema,
   verifyRunsEnv,
   verifyRunsPolicy,
+  verifyRunsProp,
   verifyRunsRepoSchema,
   type VerifyRunSetup,
   type VerifyRunsBlock,

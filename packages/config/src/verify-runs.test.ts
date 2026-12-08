@@ -24,6 +24,7 @@ import {
   verifyRunsAllowRepo,
   verifyRunsEnv,
   verifyRunsPolicy,
+  verifyRunsProp,
 } from "./verify-runs.js";
 
 const minimal = {
@@ -96,6 +97,13 @@ describe("verify in lgtmoose.config.ts", () => {
         parseDeployConfig({ ...minimal, verify: { enabled: true, repos: ["acme/web"] } }),
       ),
     );
+  });
+
+  it("gives a verifyRuns property only when there's a policy", () => {
+    expect(verifyRunsProp(undefined)).toEqual({});
+    expect("verifyRuns" in verifyRunsProp(undefined)).toBe(false);
+    const policy = { repos: ["acme/web"], hosts: [] };
+    expect(verifyRunsProp(policy)).toEqual({ verifyRuns: policy });
   });
 
   it("is off with enabled: false, whatever it lists", () => {

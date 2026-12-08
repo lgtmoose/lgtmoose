@@ -1,4 +1,5 @@
-import type { Stack } from "aws-cdk-lib";
+import { ArnFormat, Stack } from "aws-cdk-lib";
+import { PolicyStatement, Role } from "aws-cdk-lib/aws-iam";
 import { Template } from "aws-cdk-lib/assertions";
 import {
   VERIFY_RUNS_DEPLOY_LIMITS,
@@ -45,8 +46,12 @@ const hosts = [
   ),
 ];
 
-function synth(config: DeployConfig): Record<string, Resources> {
+function synth(
+  config: DeployConfig,
+  tweak?: (stacks: ReturnType<typeof buildApp>) => void,
+): Record<string, Resources> {
   const stacks = buildApp(config, appWithoutBundling());
+  tweak?.(stacks);
   return Object.fromEntries(
     Object.entries(stacks).flatMap(([name, stack]) =>
       stack === undefined || name === "app"
@@ -82,31 +87,47 @@ type Statement = {
   NotResource?: unknown;
 };
 
-/** A verify environment's secret, as Secrets Manager names its ARN (with its random suffix). */
-const VERIFY_SECRET_ARN = `arn:aws:secretsmanager:us-east-1:ACCOUNT:secret:${SECRET_NAMES.verifyEnvironment("acme/web", "staging")}-AbCdEf`;
+/** A verify environment's secret name, as its ARN ends (with Secrets Manager's random suffix). */
+const VERIFY_SECRET = `secret:${SECRET_NAMES.verifyEnvironment("acme/web", "staging")}-AbCdEf`;
 
-/** Pseudo parameters as the sample ARN has them; anything else stands for one specific value. */
-const PSEUDO: Record<string, string> = {
-  "AWS::Partition": "aws",
-  "AWS::Region": "us-east-1",
-  "AWS::AccountId": "ACCOUNT",
-  "AWS::URLSuffix": "amazonaws.com",
-};
+/**
+ * A verify secret's ARN in the partition, region and account `pattern` names, where it names
+ * them: a concrete stack env writes its region and account as text, and any of them may hold.
+ */
+function verifySecretArnFor(pattern: string): string {
+  const parts = pattern.split(":");
+  const [, partition = "aws", , region = "any-region", account = "any-account"] =
+    parts.length >= 6 ? parts : [];
+  return `arn:${partition}:secretsmanager:${region}:${account}:${VERIFY_SECRET}`;
+}
+
+/** Whether a statement's resource could be a verify secret: `*`, or an ARN pattern for one. */
+function couldBeVerifySecret(resource: unknown): boolean {
+  const pattern = render(resource);
+  return pattern === "*" || iamMatches(pattern, verifySecretArnFor(pattern));
+}
+
+/** Pseudo parameters, which hold whatever value the stack is deployed with. */
+const PSEUDO = new Set(["AWS::Partition", "AWS::Region", "AWS::AccountId", "AWS::URLSuffix"]);
+/** Any other reference stands for one specific value, which no pattern text matches. */
 const OPAQUE = "\u0000";
+
+/** An account ID for the tests: twelve digits, as CDK writes one into an ARN. */
+const ACCOUNT = "1".repeat(12);
 
 /** A policy's resource as the text IAM matches: intrinsics resolved as far as they can be. */
 function render(value: unknown): string {
   if (typeof value === "string") return value;
   if (value !== null && typeof value === "object") {
     const node = value as Record<string, unknown>;
-    if (typeof node.Ref === "string") return PSEUDO[node.Ref] ?? OPAQUE;
+    if (typeof node.Ref === "string") return PSEUDO.has(node.Ref) ? "*" : OPAQUE;
     const join = node["Fn::Join"];
     if (Array.isArray(join) && Array.isArray(join[1])) {
       return (join[1] as unknown[]).map(render).join(String(join[0]));
     }
     const sub = node["Fn::Sub"];
     if (typeof sub === "string") {
-      return sub.replace(/\$\{([^}]+)\}/g, (_, name: string) => PSEUDO[name] ?? OPAQUE);
+      return sub.replace(/\$\{([^}]+)\}/g, (_, name: string) => (PSEUDO.has(name) ? "*" : OPAQUE));
     }
   }
   return OPAQUE;
@@ -158,12 +179,35 @@ function verifySecretReads(stacks: Record<string, Resources>): Statement[] {
     )
     .filter((statement) => {
       if (statement.NotResource !== undefined) {
-        return !list(statement.NotResource).some((r) => iamMatches(render(r), VERIFY_SECRET_ARN));
+        // Allowed on everything but these: only an exclusion of verify secrets keeps them out.
+        return !list(statement.NotResource).some((r) => {
+          const pattern = render(r);
+          return pattern === "*" || iamMatches(pattern, verifySecretArnFor(pattern));
+        });
       }
-      return list(statement.Resource).some((resource) => {
-        const pattern = render(resource);
-        return pattern === "*" || iamMatches(pattern, VERIFY_SECRET_ARN);
-      });
+      return list(statement.Resource).some(couldBeVerifySecret);
+    });
+}
+
+/** AWS managed policies a role may have: Lambda's logging and VPC access, which read no secret. */
+const ALLOWED_MANAGED_POLICIES = new Set([
+  "service-role/AWSLambdaBasicExecutionRole",
+  "service-role/AWSLambdaVPCAccessExecutionRole",
+]);
+
+/**
+ * Every managed policy attached to a role that isn't on the allow-list: an AWS one such as
+ * SecretsManagerReadWrite, AdministratorAccess or ReadOnlyAccess reads every secret, and its
+ * statements aren't in the templates to scan.
+ */
+function unexpectedManagedPolicies(stacks: Record<string, Resources>): string[] {
+  return Object.values(stacks)
+    .flatMap((resources) => Object.values(resources))
+    .filter((resource) => resource.Type === "AWS::IAM::Role")
+    .flatMap((role) => list(role.Properties.ManagedPolicyArns).map(render))
+    .filter((arn) => {
+      const name = /^arn:[^:]+:iam::aws:policy\/(.+)$/.exec(arn)?.[1];
+      return name === undefined || !ALLOWED_MANAGED_POLICIES.has(name);
     });
 }
 
@@ -195,6 +239,8 @@ describe("verify runs in the stacks", () => {
     // No statement reads a verify secret through a wildcard either, on or off.
     expect(verifySecretReads(on)).toEqual([]);
     expect(verifySecretReads(off)).toEqual([]);
+    expect(unexpectedManagedPolicies(on)).toEqual([]);
+    expect(unexpectedManagedPolicies(off)).toEqual([]);
     expect(all.split(HOST).length - 1).toBe(1);
   });
 
@@ -233,6 +279,22 @@ describe("verify runs in the stacks", () => {
         Resource: { "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:*:*:secret:*" },
       },
       { Effect: "Allow", NotAction: "s3:*", Resource: "*" },
+      // As a concrete stack env writes it: the region and account as text.
+      {
+        Effect: "Allow",
+        Action: get,
+        Resource: `arn:aws:secretsmanager:eu-west-1:${ACCOUNT}:secret:lgtmoose/*`,
+      },
+      {
+        Effect: "Allow",
+        Action: get,
+        Resource: {
+          "Fn::Join": [
+            "",
+            ["arn:", { Ref: "AWS::Partition" }, `:secretsmanager:ap-south-1:${ACCOUNT}:secret:*`],
+          ],
+        },
+      },
     ] satisfies Statement[]) {
       expect(reads(statement)).toEqual([statement]);
     }
@@ -254,10 +316,94 @@ describe("verify runs in the stacks", () => {
       { Effect: "Allow", Action: "secretsmanager:DescribeSecret", Resource: "*" },
       { Effect: "Allow", Action: get, Resource: arn("lgtmoose/person/*") },
       { Effect: "Allow", Action: get, Resource: { Ref: "ProviderSecret" } },
+      {
+        Effect: "Allow",
+        Action: get,
+        Resource: `arn:aws:secretsmanager:eu-west-1:${ACCOUNT}:secret:lgtmoose/person/*`,
+      },
     ] satisfies Statement[]) {
       expect(reads(statement)).toEqual([]);
     }
+    // A role with an AWS managed policy that reads secrets, or any not on the allow-list.
+    const managed = (arns: unknown[]): Record<string, Resources> => ({
+      extra: { Role: { Type: "AWS::IAM::Role", Properties: { ManagedPolicyArns: arns } } },
+    });
+    const aws = (name: string) => ({
+      "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, `:iam::aws:policy/${name}`]],
+    });
+    for (const name of [
+      "SecretsManagerReadWrite",
+      "AdministratorAccess",
+      "PowerUserAccess",
+      "ReadOnlyAccess",
+    ]) {
+      expect(unexpectedManagedPolicies(managed([aws(name)]))).toEqual([
+        `arn:*:iam::aws:policy/${name}`,
+      ]);
+    }
+    expect(unexpectedManagedPolicies(managed([{ Ref: "SomeManagedPolicy" }]))).toHaveLength(1);
+    expect(
+      unexpectedManagedPolicies(managed([aws("service-role/AWSLambdaBasicExecutionRole")])),
+    ).toEqual([]);
   });
+
+  it("finds no such grant in other config shapes, and finds one as a concrete env writes it", () => {
+    const verify = { enabled: true, repos, hosts };
+    const shapes = [
+      parseDeployConfig({ ...base, profile: "standard", verify }),
+      parseDeployConfig({
+        ...base,
+        providers: [
+          {
+            id: "claude",
+            harness: "claude-code",
+            credentials: "personal",
+            auth: ["oauth-token", "api-key"],
+          },
+          { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        ],
+        access: { whenMissing: "notify" },
+        verify,
+      }),
+    ];
+    const before = process.env.CDK_DEFAULT_ACCOUNT;
+    // With an account, CDK writes it into each ARN as text, as a real deploy's synth does.
+    process.env.CDK_DEFAULT_ACCOUNT = ACCOUNT;
+    try {
+      for (const config of shapes) {
+        const stacks = synth(config);
+        expect(verifySecretReads(stacks)).toEqual([]);
+        expect(unexpectedManagedPolicies(stacks)).toEqual([]);
+      }
+      // A grant on lgtmoose/* added to a real role, with the account and region as text.
+      const granted = synth(
+        parseDeployConfig({ ...base, region: "eu-west-1", verify }),
+        (built) => {
+          const role = built.workflow?.node.findAll().find((c): c is Role => c instanceof Role);
+          if (role === undefined) throw new Error("no role in the workflow stack");
+          role.addToPrincipalPolicy(
+            new PolicyStatement({
+              actions: ["secretsmanager:GetSecretValue"],
+              resources: [
+                Stack.of(role).formatArn({
+                  service: "secretsmanager",
+                  resource: "secret",
+                  arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+                  resourceName: "lgtmoose/*",
+                }),
+              ],
+            }),
+          );
+        },
+      );
+      const found = verifySecretReads(granted);
+      expect(found).toHaveLength(1);
+      expect(JSON.stringify(found)).toContain(`eu-west-1:${ACCOUNT}:secret:lgtmoose/*`);
+    } finally {
+      if (before === undefined) delete process.env.CDK_DEFAULT_ACCOUNT;
+      else process.env.CDK_DEFAULT_ACCOUNT = before;
+    }
+  }, 600_000);
 
   it("fits the conversation Lambda's 4 KB with the most repositories, hosts and aliases", () => {
     const policy = String(conversationEnv(on)[VERIFY_RUNS_ENV]);

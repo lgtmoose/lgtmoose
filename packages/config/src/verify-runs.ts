@@ -124,6 +124,16 @@ export function verifyRunsPolicy(config: {
   };
 }
 
+/**
+ * A verify-run policy as an optional `verifyRuns` property: `{}` when verify runs are off, so
+ * whatever takes it sees no key at all, rather than an undefined one.
+ */
+export function verifyRunsProp(policy: VerifyRunsPolicy | undefined): {
+  verifyRuns?: VerifyRunsPolicy;
+} {
+  return policy === undefined ? {} : { verifyRuns: policy };
+}
+
 /** Whether the policy lists a repository (`owner/name`, any case). */
 export function verifyRunsAllowRepo(policy: VerifyRunsPolicy, repo: string): boolean {
   return policy.repos.includes(repo.toLowerCase());

@@ -473,7 +473,7 @@ describe("@lgtmoose verify with verify runs on", () => {
         expect(path).toBe("/repos/acme/web/pulls/12/files");
         return [
           { filename: "src/app.ts", status: "modified" },
-          { filename: "config/old.yaml", previous_filename: ".lgtmoose.yaml", status: "renamed" },
+          { filename: "config/moved.yaml", previous_filename: ".lgtmoose.yaml", status: "renamed" },
         ];
       },
     };
@@ -485,7 +485,7 @@ describe("@lgtmoose verify with verify runs on", () => {
     const files = await github.files(REPO, 12);
     expect(files).toEqual([
       { path: "src/app.ts" },
-      { path: "config/old.yaml", previousPath: ".lgtmoose.yaml" },
+      { path: "config/moved.yaml", previousPath: ".lgtmoose.yaml" },
     ]);
     // The base branch's block still counts, and the reply says so.
     const f = fake({ policy: { repos: [REPO], hosts: [] }, files });

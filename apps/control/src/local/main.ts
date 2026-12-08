@@ -8,6 +8,7 @@ import {
   fetchStatus,
   planModelChecks,
   verifyRunsPolicy,
+  verifyRunsProp,
 } from "@lgtmoose/config";
 import {
   ensureDashboardRole,
@@ -319,7 +320,7 @@ async function main(): Promise<void> {
     // `verify-plan` posts a head's stored plan (NIC-1284).
     storedPlan: (key: string) => store.getText(key),
     // Verify runs (NIC-1319): only when the deployment turned them on.
-    ...verifyRunsOf(config),
+    ...verifyRunsProp(verifyRunsPolicy(config)),
     queue: sender,
     shadow: config.shadow,
     // Named-check overrides (NIC-1241).
@@ -530,9 +531,3 @@ main().catch((error: unknown) => {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
   process.exitCode = 1;
 });
-
-/** The deployment's verify-run policy for the conversation handler, only when it's on (NIC-1319). */
-function verifyRunsOf(config: Parameters<typeof verifyRunsPolicy>[0]) {
-  const policy = verifyRunsPolicy(config);
-  return policy === undefined ? {} : { verifyRuns: policy };
-}

@@ -290,10 +290,13 @@ async function envList(
     )
     .join("");
   const lines: string[] = [];
-  if (policy === undefined) {
-    lines.push(`Verify runs are off in ${deps.configPath}: nothing uses these.`);
-  } else if (!verifyRunsAllowRepo(policy, repo)) {
-    lines.push(`${repo} isn't in verify.repos: nothing uses these.`);
+  // Only about what's stored: with nothing there, there's nothing for it to be about.
+  if (all.length > 0) {
+    if (policy === undefined) {
+      lines.push(`Verify runs are off in ${deps.configPath}: nothing uses these.`);
+    } else if (!verifyRunsAllowRepo(policy, repo)) {
+      lines.push(`${repo} isn't in verify.repos: nothing uses these.`);
+    }
   }
   if (found.length === 0 && all.length > 0) {
     // Not "none stored": the warnings name what's there.

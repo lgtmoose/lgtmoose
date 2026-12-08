@@ -381,9 +381,29 @@ describe("lgtmoose verify env list and remove", () => {
   });
 
   it("says when nothing is stored, or nothing uses what is", async () => {
-    const h = harness({ config: { ...CONFIG, verify: { enabled: false } } });
-    expect((await verify(h, "env", "list", "acme/web")).stdout).toBe(
-      "Verify runs are off in /repo/lgtmoose.config.ts: nothing uses these.\nNo verify environments stored for acme/web.\n",
+    // Nothing stored: just that, whether verify runs are off or the repository isn't listed.
+    for (const config of [
+      { ...CONFIG, verify: { enabled: false } },
+      { ...CONFIG, verify: { ...CONFIG.verify, repos: ["acme/other"] } },
+    ]) {
+      const empty = harness({ config });
+      expect((await verify(empty, "env", "list", "acme/web")).stdout).toBe(
+        "No verify environments stored for acme/web.\n",
+      );
+    }
+    // Something stored that nothing uses: the note comes first.
+    const h = harness({ file: DOTENV });
+    await verify(h, "env", "set", "acme/web", "staging", "--from-file", ".env", "--yes");
+    h.deps.files.loadConfig = async () => ({ ...CONFIG, verify: { enabled: false } });
+    expect((await verify(h, "env", "list", "acme/web")).stdout).toMatch(
+      /^Verify runs are off in \/repo\/lgtmoose\.config\.ts: nothing uses these\.\nVerify environments for acme\/web/,
+    );
+    h.deps.files.loadConfig = async () => ({
+      ...CONFIG,
+      verify: { ...CONFIG.verify, repos: ["acme/other"] },
+    });
+    expect((await verify(h, "env", "list", "acme/web")).stdout).toMatch(
+      /^acme\/web isn't in verify\.repos: nothing uses these\.\nVerify environments for acme\/web/,
     );
   });
 
@@ -552,6 +572,37 @@ describe("the AWS store", () => {
     ]) {
       expect(result.everything).not.toContain(text);
     }
+  });
+
+  it("keeps a restored secret's new values when only tagging fails after them", async () => {
+    const { client, sent } = sender({
+      CreateSecretCommand: named("InvalidRequestException", "It's scheduled for deletion."),
+      TagResourceCommand: named("AccessDeniedException", "not allowed to tag"),
+    });
+    const h = harness({ file: DOTENV, store: awsVerifyEnvStore(client, "us-east-1") });
+    const result = await verify(
+      h,
+      "env",
+      "set",
+      "acme/web",
+      "staging",
+      "--from-file",
+      ".env",
+      "--yes",
+    );
+    // Restored, stored, tag refused: and no deletion of what was just stored.
+    expect(sent.map((s) => s.name)).toEqual([
+      CreateSecretCommand.name,
+      RestoreSecretCommand.name,
+      PutSecretValueCommand.name,
+      TagResourceCommand.name,
+    ]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe(
+      "verify env set failed: AWS Secrets Manager (us-east-1) failed on tagging lgtmoose/verify/acme/web/staging (its values are stored; run this again): not allowed to tag.\n",
+    );
+    expect(result.stdout).not.toContain("Stored");
+    expect(result.everything).not.toMatch(/scheduled for deletion again|OLD values/);
   });
 
   it("lists from tags without reading a value, and only this repository's", async () => {
