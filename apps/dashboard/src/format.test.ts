@@ -540,6 +540,17 @@ describe("a run's providers on the Runs page (NIC-1335)", () => {
     ).toBe("bedrock, claude-personal (author's)");
   });
 
+  it("says an older row beside a named personal provider didn't record its provider", () => {
+    // Owners and the author: a batch on `claude-personal`, and one recorded before it was named.
+    expect(
+      runProvidersLabel({
+        providers: ["bedrock"],
+        personalProviders: ["claude-personal"],
+        authorCredential: true,
+      }),
+    ).toBe("bedrock, claude-personal (author's), author's credential (provider not recorded)");
+  });
+
   it("shows a dash for none, or for an older API's reply without the new fields", () => {
     expect(runProvidersLabel({ providers: [] })).toBe("—");
     expect(runProvidersLabel({ providers: ["bedrock"] })).toBe("bedrock");

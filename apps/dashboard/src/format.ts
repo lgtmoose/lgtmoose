@@ -511,11 +511,19 @@ export function severityLabel(severity: string): string {
   return SEVERITY_LABELS[severity] ?? severity;
 }
 
+/** The author's credential the reply doesn't name: beside named ones, a row that never named it. */
+function unnamedAuthorCredential(named: readonly string[] | undefined): string {
+  return named === undefined || named.length === 0
+    ? "author's credential"
+    : "author's credential (provider not recorded)";
+}
+
 /**
  * Who ran a run's batches, for the Runs page (NIC-1335): the deployment's providers, then the PR
  * author's personal ones as "<id> (author's)" to those who may see them (org owners and the
  * author), then "author's credential" when their credential ran batches the reply doesn't name:
- * for anyone else, or recorded before personal providers were named. "—" when none is recorded.
+ * for anyone else, or recorded before personal providers were named. Beside named ones, that's
+ * an older row, "author's credential (provider not recorded)". "—" when none is recorded.
  */
 export function runProvidersLabel(run: {
   providers: readonly string[];
@@ -525,7 +533,7 @@ export function runProvidersLabel(run: {
   const names = [
     ...run.providers,
     ...(run.personalProviders ?? []).map((id) => `${id} (author's)`),
-    ...(run.authorCredential === true ? ["author's credential"] : []),
+    ...(run.authorCredential === true ? [unnamedAuthorCredential(run.personalProviders)] : []),
   ];
   return names.length === 0 ? "—" : names.join(", ");
 }

@@ -11,7 +11,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { runAuth, type AuthDeps } from "./auth.js";
 import { IdentityError, verifyGitHubIdentity } from "./identity.js";
-import { COMPOSE_CONFIG, nodeFiles, readConfigPath } from "../paths.js";
+import { COMPOSE_CONFIG, nodeFiles, readJsonConfig } from "../paths.js";
 
 /** `lgtmoose auth claude --mine` and `auth remove --mine` (NIC-1230). */
 
@@ -42,8 +42,9 @@ function harness(
     store?: PersonCredentialStore;
     /** What the recording store's remove says. */
     removeOutcome?: RemoveOutcome;
-    /** Read this config from the disk, in place of a lgtmoose.config.ts built from the above. */
+    /** Read the configs from the disk, in place of a lgtmoose.config.ts built from the above. */
     configPath?: string;
+    composeConfigPath?: string;
   } = {},
 ) {
   const stored: { userId: number; login: string; token: string }[] = [];
@@ -82,6 +83,9 @@ function harness(
   };
   const deps: AuthDeps = {
     configPath: options.configPath ?? "/repo/lgtmoose.config.ts",
+    ...(options.composeConfigPath === undefined
+      ? {}
+      : { composeConfigPath: options.composeConfigPath, readJson: readJsonConfig }),
     files:
       options.configPath !== undefined
         ? nodeFiles
@@ -614,13 +618,19 @@ describe("--mine for personal providers", () => {
   });
 });
 
-describe("--mine under docker compose, with only deploy/compose/lgtmoose.config.json", () => {
-  // A checkout run under compose: no lgtmoose.config.ts, and a JSON config with `$schema`.
+describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () => {
+  // A checkout run under compose: a JSON config with `$schema`, and maybe a lgtmoose.config.ts.
   const composeCheckout = async (config: string) => {
     const root = await mkdtemp(join(tmpdir(), "lgtmoose-compose-"));
     await mkdir(join(root, "deploy/compose/secrets/person"), { recursive: true });
     await writeFile(join(root, COMPOSE_CONFIG), config);
-    return root;
+    return {
+      root,
+      paths: {
+        configPath: join(root, "lgtmoose.config.ts"),
+        composeConfigPath: join(root, COMPOSE_CONFIG),
+      },
+    };
   };
   const CONFIG = JSON.stringify({
     $schema: "../../packages/config/schema/lgtmoose.config.schema.json",
@@ -633,13 +643,11 @@ describe("--mine under docker compose, with only deploy/compose/lgtmoose.config.
   });
   const dir = "deploy/compose/secrets/person";
 
-  it("finds the compose config, drops its $schema, and stores and removes a person's own token", async () => {
-    const root = await composeCheckout(CONFIG);
+  it("reads the compose config, without its $schema, to store and remove a person's own token", async () => {
+    const { root, paths } = await composeCheckout(CONFIG);
     try {
-      const configPath = await readConfigPath(nodeFiles, {}, root);
-      expect(configPath).toBe(join(root, COMPOSE_CONFIG));
       const h = harness({
-        configPath,
+        ...paths,
         described: { "claude-mine": { login: "dev", auth: "oauth-token" } },
       });
       const stored = await h.go([
@@ -664,35 +672,65 @@ describe("--mine under docker compose, with only deploy/compose/lgtmoose.config.
       const renamed = await h.go(["remove", "--mine", "--yes", "--secrets-dir", dir]);
       expect(renamed.exitCode).toBe(0);
       expect(h.providers.at(-1)).toBe("claude-new");
+      // Messages name the file it read.
+      const unknown = await h.go([
+        "claude",
+        "--mine",
+        "--paste",
+        "--id",
+        "nope",
+        "--secrets-dir",
+        dir,
+      ]);
+      expect(unknown.stderr).toContain('lgtmoose.config.json has no personal provider "nope"');
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  it("prefers lgtmoose.config.ts and LGTMOOSE_CONFIG to the compose config", async () => {
-    const root = await composeCheckout(CONFIG);
+  it("uses the compose config with --secrets-dir even when lgtmoose.config.ts exists", async () => {
+    const { root, paths } = await composeCheckout(CONFIG);
     try {
-      expect(await readConfigPath(nodeFiles, { LGTMOOSE_CONFIG: "other.ts" }, root)).toBe(
-        join(root, "other.ts"),
+      // The AWS deployment's config, with another personal provider.
+      await writeFile(
+        paths.configPath,
+        'export default { region: "eu-west-2", allowedOrgs: ["acme"], providers: [{ id: "aws-mine", harness: "claude-code", auth: "oauth-token", credentials: "personal" }] };\n',
       );
-      await writeFile(join(root, "lgtmoose.config.ts"), "export default {};\n");
-      expect(await readConfigPath(nodeFiles, {}, root)).toBe(join(root, "lgtmoose.config.ts"));
+      const h = harness(paths);
+      const result = await h.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
+      expect(result.exitCode).toBe(0);
+      expect(h.providers).toEqual(["claude-mine/claude-code/oauth-token"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("never reads the compose config without --secrets-dir, so AWS needs lgtmoose.config.ts", async () => {
+    const { root, paths } = await composeCheckout(CONFIG);
+    try {
+      const h = harness(paths);
+      const result = await h.go(["claude", "--mine", "--paste"]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(
+        `No config at ${paths.configPath}. Run pnpm lgtmoose setup first.`,
+      );
+      expect(h.stored).toEqual([]);
+      expect(h.where).toEqual([]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
   it("says which file is broken when the compose config isn't JSON, or isn't a config", async () => {
-    const root = await composeCheckout('{ "region": "us-east-1", ');
+    const { root, paths } = await composeCheckout('{ "region": "us-east-1", ');
     try {
-      const configPath = await readConfigPath(nodeFiles, {}, root);
-      const h = harness({ configPath });
+      const h = harness(paths);
       const result = await h.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
       expect(result.exitCode).toBe(1);
-      expect(result.stderr).toContain(`Couldn't load ${join(root, COMPOSE_CONFIG)}`);
+      expect(result.stderr).toContain(`Couldn't load ${paths.composeConfigPath}`);
       expect(h.stored).toEqual([]);
       await writeFile(
-        join(root, COMPOSE_CONFIG),
+        paths.composeConfigPath,
         JSON.stringify({ $schema: "x", region: "us-east-1" }),
       );
       const invalid = await h.go(["remove", "--mine", "--yes", "--secrets-dir", dir]);
@@ -700,6 +738,9 @@ describe("--mine under docker compose, with only deploy/compose/lgtmoose.config.
       expect(invalid.stderr).toContain("allowedOrgs");
       expect(invalid.stderr).not.toContain("$schema");
       expect(h.removed).toEqual([]);
+      await rm(paths.composeConfigPath);
+      const missing = await h.go(["remove", "--mine", "--yes", "--secrets-dir", dir]);
+      expect(missing.stderr).toContain(`No config at ${paths.composeConfigPath}`);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
