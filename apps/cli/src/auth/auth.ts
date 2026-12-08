@@ -62,10 +62,9 @@ export interface AuthDeps {
   configPath: string;
   /**
    * Docker compose's config, which `--mine --secrets-dir` reads: its `path`
-   * (`COMPOSE_CONFIG_PATH`, whatever LGTMOOSE_CONFIG says), read as JSON with `readJson`. Unset,
-   * those commands read `configPath`.
+   * (`COMPOSE_CONFIG_PATH`, whatever LGTMOOSE_CONFIG says), read as JSON with `readJson`.
    */
-  compose?: { path: string; readJson: (path: string) => Promise<unknown> };
+  compose: { path: string; readJson: (path: string) => Promise<unknown> };
   files: Pick<SetupFiles, "exists" | "loadConfig">;
   prompter: AuthPrompter;
   credentials: (region: string) => CredentialStore;
@@ -418,11 +417,10 @@ async function loadMineConfig(
   flags: Flags,
   deps: AuthDeps,
 ): Promise<{ config: DeployConfig; file: string }> {
-  const compose = flags.secretsDir === undefined ? undefined : deps.compose;
-  if (compose === undefined) {
+  if (flags.secretsDir === undefined) {
     return { config: await loadConfig(deps), file: basename(deps.configPath) };
   }
-  const { path, readJson } = compose;
+  const { path, readJson } = deps.compose;
   const config = await loadDeployConfig(deps.files, path, { readJson });
   if (config === undefined) {
     throw new AuthError(
@@ -670,6 +668,13 @@ function legacyClaude(config: DeployConfig): ProviderConfig {
 }
 
 /**
+ * How a changed lgtmoose.config.json takes effect under docker compose: the runner and the
+ * dashboard read it at start, and `up -d` doesn't restart them for it (docs/compose.md). From
+ * the repo root, where the CLI runs; compose still reads `.env` beside compose.yaml.
+ */
+const COMPOSE_RESTART = "docker compose -f deploy/compose/compose.yaml restart runner dashboard";
+
+/**
  * The personal provider a `--mine` command stores for, and the auth method: the one `--id`
  * names, or the only personal provider that takes one of `targets`. With none in the config,
  * `auth claude --mine` stores for the deprecated personal Claude provider, as before personal
@@ -727,7 +732,8 @@ function pickPersonalProvider(
     const example = JSON.stringify({ id: target?.harness, ...target, credentials: "personal" });
     throw new AuthError(
       `No personal provider in ${file} takes ${kind.targets.map((t) => JSON.stringify(t)).join(" or ")}. ` +
-        `Add one to "providers", for example ${example}, then ${COMPOSE_RESTART}.`,
+        `Add one to "providers", for example ${example}, then restart the runner and the ` +
+        `dashboard: ${COMPOSE_RESTART}`,
     );
   }
   throw new AuthError(
@@ -737,13 +743,6 @@ function pickPersonalProvider(
       `then run ${CLI} deploy.`,
   );
 }
-
-/**
- * How a changed lgtmoose.config.json takes effect under docker compose: the runner and the
- * dashboard read it at start (docs/compose.md).
- */
-const COMPOSE_RESTART =
-  "restart the runner (docker compose restart runner), and the dashboard if you run it";
 
 /**
  * ` --secrets-dir <dir>` when it was given, for the commands hints print: without it, the command
@@ -859,7 +858,7 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
     const apply =
       flags.secretsDir === undefined
         ? "deployed"
-        : "the runner restarted (docker compose restart runner)";
+        : `the runner and the dashboard restarted (${COMPOSE_RESTART})`;
     off = `personalCredentials.claude is off and ${file} has no personal provider, so nothing uses it until one is added and ${apply}.\n`;
   } else if (provider.id === LEGACY_PERSONAL_PROVIDER_ID) {
     off =

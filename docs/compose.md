@@ -48,6 +48,13 @@ its App ID, private key and webhook secret), and a credential for each provider.
    as JSON. `region` is required but unused here. Bedrock and Vertex providers, and Bedrock
    embeddings, need a cloud account and are refused: use an API key or plan token.
 
+   The runner and the dashboard read `lgtmoose.config.json` when they start. After you change
+   it, restart both, from the repository root as the CLI prints it:
+
+   ```bash
+   docker compose -f deploy/compose/compose.yaml restart runner dashboard
+   ```
+
 2. Put the secrets in `deploy/compose/secrets/`, one file each, readable only by you. A secret's
    file is its name with `/` written as `__`:
 
@@ -269,6 +276,14 @@ docker compose --profile build build
 
 ```bash
 docker compose up -d
+```
+
+`docker compose up -d` recreates only the containers whose image or settings changed: a change
+to the mounted `lgtmoose.config.json` alone isn't one. After changing only the config, restart
+the runner and the dashboard, from the repository root (see [Setting it up](#setting-it-up)):
+
+```bash
+docker compose -f deploy/compose/compose.yaml restart runner dashboard
 ```
 
 The runner applies new migrations at start. Reviews running when a runner stops are failed by

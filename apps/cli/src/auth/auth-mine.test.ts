@@ -81,27 +81,25 @@ function harness(
     describe: async (_userId, providerId) =>
       options.described?.[providerId] as Awaited<ReturnType<PersonCredentialStore["describe"]>>,
   };
+  // The same config for lgtmoose.config.ts and docker compose's JSON, unless read from the disk.
+  const config = () => ({
+    region: "eu-west-2",
+    allowedOrgs: ["acme"],
+    providers: options.providers ?? [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+    ...(options.providers === undefined
+      ? { personalCredentials: { claude: options.personal ?? true } }
+      : {}),
+  });
   const deps: AuthDeps = {
     configPath: options.configPath ?? "/repo/lgtmoose.config.ts",
-    ...(options.composeConfigPath === undefined
-      ? {}
-      : { compose: { path: options.composeConfigPath, readJson: readJsonConfig } }),
+    compose:
+      options.composeConfigPath === undefined
+        ? { path: "/repo/deploy/compose/lgtmoose.config.json", readJson: async () => config() }
+        : { path: options.composeConfigPath, readJson: readJsonConfig },
     files:
       options.configPath !== undefined
         ? nodeFiles
-        : {
-            exists: async () => true,
-            loadConfig: async () => ({
-              region: "eu-west-2",
-              allowedOrgs: ["acme"],
-              providers: options.providers ?? [
-                { id: "bedrock", harness: "claude-code", auth: "bedrock" },
-              ],
-              ...(options.providers === undefined
-                ? { personalCredentials: { claude: options.personal ?? true } }
-                : {}),
-            }),
-          },
+        : { exists: async () => true, loadConfig: async () => config() },
     prompter: {
       password: async ({ validate }) => {
         for (;;) {
@@ -180,7 +178,11 @@ describe("auth claude --mine", () => {
     ]);
     expect(result.exitCode).toBe(0);
     expect(h.where).toEqual([{ secretsDir: "deploy/compose/secrets/person" }]);
-    expect(result.stdout).toContain("personalCredentials.claude is off");
+    // The file it read and the advice both are compose's.
+    expect(result.stdout).toContain(
+      "personalCredentials.claude is off and lgtmoose.config.json has no personal provider",
+    );
+    expect(result.stdout).toContain("restart runner dashboard");
     expect(h.run).not.toHaveBeenCalled();
   });
 
@@ -777,7 +779,8 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
         'auth codex failed: No personal provider in lgtmoose.config.json takes {"harness":"codex","auth":"chatgpt-login"} ' +
           'or {"harness":"codex","auth":"access-token"}. Add one to "providers", for example ' +
           '{"id":"codex","harness":"codex","auth":"chatgpt-login","credentials":"personal"}, then ' +
-          "restart the runner (docker compose restart runner), and the dashboard if you run it.\n",
+          "restart the runner and the dashboard: docker compose -f deploy/compose/compose.yaml " +
+          "restart runner dashboard\n",
       );
       // The example is a provider the config takes.
       const example = JSON.parse(
@@ -796,7 +799,8 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
       expect(claude.exitCode).toBe(0);
       expect(claude.stdout).toContain(
         "personalCredentials.claude is off and lgtmoose.config.json has no personal provider, so " +
-          "nothing uses it until one is added and the runner restarted (docker compose restart runner).\n",
+          "nothing uses it until one is added and the runner and the dashboard restarted " +
+          "(docker compose -f deploy/compose/compose.yaml restart runner dashboard).\n",
       );
 
       const aws = harness({

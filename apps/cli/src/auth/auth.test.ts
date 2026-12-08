@@ -22,6 +22,7 @@ import type {
 import { CommandNotFound, type InteractiveRunner } from "./process.js";
 
 const CONFIG_PATH = "/repo/lgtmoose.config.ts";
+const COMPOSE_PATH = "/repo/deploy/compose/lgtmoose.config.json";
 const OAUTH = "sk-ant-oat01-SECRET-OAUTH";
 const ANTHROPIC_KEY = "sk-ant-api03-SECRET-KEY";
 const AUTH_JSON = JSON.stringify({
@@ -95,6 +96,7 @@ function harness(
   const run = vi.fn<InteractiveRunner>(options.run ?? (() => Promise.resolve(0)));
   const deps: AuthDeps = {
     configPath: CONFIG_PATH,
+    compose: { path: COMPOSE_PATH, readJson: () => Promise.reject(new Error("unused")) },
     files: {
       exists: () => Promise.resolve(options.config !== null),
       loadConfig: () => Promise.resolve(options.config ?? baseConfig),
@@ -524,6 +526,7 @@ describe("auth", () => {
     const result = await runAuth(["grok-build"], async () => {
       const deps = await Promise.resolve({
         configPath: CONFIG_PATH,
+        compose: { path: COMPOSE_PATH, readJson: () => Promise.reject(new Error("unused")) },
         files: { exists: async () => true, loadConfig: async () => baseConfig },
         prompter: { password: () => Promise.reject(cancel), confirm: async () => true },
         credentials: () => {
