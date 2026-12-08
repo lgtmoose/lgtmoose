@@ -355,6 +355,46 @@ describe("@lgtmoose verify with verify runs on", () => {
     expect(parseVerifyRunsBlock(HEAD_YAML)?.environment).toBe("production");
   });
 
+  it("says the base branch's block is the one that counts on every refusal after it's read", async () => {
+    const note =
+      " This pull request changes `.lgtmoose.yaml`, but only the `verify:` block on base branch";
+    const replyTo = async (options: Parameters<typeof fake>[0]) => {
+      const f = fake({ files: ["src/app.ts", ".lgtmoose.yaml"], ...options });
+      await handleConversation(f.deps, job());
+      expect(f.recorded).toEqual([]);
+      return answer(f.replies)[0] ?? "";
+    };
+    // Unapproved hosts.
+    expect(await replyTo({ policy: { repos: [REPO], hosts: [] } })).toBe(
+      `\`verify.hosts\` on base branch main lists hosts the deployment hasn't approved (\`api.staging.example.com\`), so nothing was run.${note} main counts.`,
+    );
+    // The base branch not listed on itself.
+    expect(await replyTo({ policy: POLICY, pull: { baseRef: "release" } })).toBe(
+      `Base branch release isn't in \`verify.branches\` on that branch, so nothing was run.${note} release counts.`,
+    );
+    // The default branch not listing it.
+    expect(
+      await replyTo({
+        policy: POLICY,
+        pull: { baseRef: "release" },
+        baseYaml: BASE_YAML.replace("branches: [main]", "branches: [release]"),
+        defaultYaml: BASE_YAML,
+      }),
+    ).toMatch(
+      new RegExp(
+        `A branch can run only once the default branch lists it\\.${note.replace(/[.`*]/g, "\\$&")} release counts\\.$`,
+      ),
+    );
+    // An invalid block on the base.
+    expect(await replyTo({ policy: POLICY, baseYaml: "verify:\n  environment: Prod\n" })).toMatch(
+      / is invalid \(.*\), so nothing was run\. This pull request changes `\.lgtmoose\.yaml`, but only the `verify:` block on base branch main counts\.$/,
+    );
+    // Without a change to .lgtmoose.yaml, no note.
+    const plain = fake({ policy: { repos: [REPO], hosts: [] } });
+    await handleConversation(plain.deps, job());
+    expect(answer(plain.replies)[0]).not.toContain("This pull request changes");
+  });
+
   it("runs as the base branch says when the PR changes verify: on its own branch", async () => {
     const f = fake({ policy: POLICY, files: [".lgtmoose.yaml"] });
     await handleConversation(f.deps, job());
@@ -370,7 +410,7 @@ describe("@lgtmoose verify with verify runs on", () => {
     const f = fake({ policy: { repos: [REPO], hosts: [] } });
     await handleConversation(f.deps, job());
     expect(answer(f.replies)).toEqual([
-      "`verify.hosts` lists hosts the deployment hasn't approved (`api.staging.example.com`), so nothing was run.",
+      "`verify.hosts` on base branch main lists hosts the deployment hasn't approved (`api.staging.example.com`), so nothing was run.",
     ]);
     expect(f.recorded).toEqual([]);
   });

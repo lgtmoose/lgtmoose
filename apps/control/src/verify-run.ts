@@ -152,6 +152,11 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     return cantRead();
   }
   const base = inline(baseRef);
+  const editsConfig = await changesRepoConfig(request);
+  // Every refusal after the block is read says the PR's own `.lgtmoose.yaml` doesn't count.
+  const editsNote = editsConfig
+    ? ` This pull request changes \`.lgtmoose.yaml\`, but only the \`verify:\` block on base branch ${base} counts.`
+    : "";
   let configSha: string;
   let block: VerifyRunsBlock | undefined;
   try {
@@ -160,10 +165,11 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     block = await blockAt(configSha);
   } catch (error) {
     if (error instanceof NotAFile) return notAFile(`base branch ${base}`, error);
-    if (error instanceof ConfigError) return refuse(invalidReply(error, `base branch ${base}`));
+    if (error instanceof ConfigError) {
+      return refuse(invalidReply(error, `base branch ${base}`) + editsNote);
+    }
     return cantRead(error);
   }
-  const editsConfig = await changesRepoConfig(request);
   if (block === undefined) {
     return refuse(
       `Base branch ${base} has no \`verify:\` block in \`.lgtmoose.yaml\`, so nothing was run.` +
@@ -174,7 +180,7 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   }
   if (!verifyRunsAllowBranch(block, baseRef)) {
     return refuse(
-      `Base branch ${base} isn't in \`verify.branches\` on that branch, so nothing was run.`,
+      `Base branch ${base} isn't in \`verify.branches\` on that branch, so nothing was run.${editsNote}`,
     );
   }
   const defaultBranch = pull.defaultBranch;
@@ -199,18 +205,19 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     }
     if (allowed !== "listed") {
       return refuse(
-        allowed === "invalid"
+        (allowed === "invalid"
           ? `The \`verify:\` block on ${where} is missing or invalid, and it must list base branch ${base} in \`verify.branches\`, so nothing was run.`
-          : `Base branch ${base} isn't in \`verify.branches\` on ${where}, so nothing was run. A branch can run only once the default branch lists it.`,
+          : `Base branch ${base} isn't in \`verify.branches\` on ${where}, so nothing was run. A branch can run only once the default branch lists it.`) +
+          editsNote,
       );
     }
   }
   const unapproved = unapprovedVerifyHosts(block, policy);
   if (unapproved.length > 0) {
     return refuse(
-      `\`verify.hosts\` lists hosts the deployment hasn't approved (${unapproved
+      `\`verify.hosts\` on base branch ${base} lists hosts the deployment hasn't approved (${unapproved
         .map((host) => `\`${host}\``)
-        .join(", ")}), so nothing was run.`,
+        .join(", ")}), so nothing was run.${editsNote}`,
     );
   }
   if (request.record === undefined) {

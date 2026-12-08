@@ -206,6 +206,25 @@ describe("lgtmoose verify env set", () => {
     expect(many.stored.size).toBe(0);
   });
 
+  it("refuses an environment past 32 KB under 100 variables, and stores nothing", async () => {
+    // 40 variables of 1 KB each: well under the count, past the bytes.
+    const big = Array.from({ length: 40 }, (_, i) => `V${i}=${"x".repeat(1024)}`).join("\n");
+    const h = harness({ file: big });
+    const result = await verify(h, "env", "set", "acme/web", "qa", "--from-file", ".env", "--yes");
+    expect(result).toMatchObject({
+      exitCode: 1,
+      stderr: "verify env set failed: The values take more than 32 KB. Nothing stored.\n",
+    });
+    expect(h.stored.size).toBe(0);
+    // Just under the limit is stored.
+    const fits = Array.from({ length: 30 }, (_, i) => `V${i}=${"x".repeat(1024)}`).join("\n");
+    const ok = harness({ file: fits });
+    expect(
+      (await verify(ok, "env", "set", "acme/web", "qa", "--from-file", ".env", "--yes")).exitCode,
+    ).toBe(0);
+    expect(ok.stored.size).toBe(1);
+  });
+
   it("stores __proto__, constructor and prototype as variables, typed or from a file", async () => {
     const odd = ["__proto__", "constructor", "prototype"];
     const typed = harness({ names: [...odd, ""], values: ["1", "2", "3"] });
