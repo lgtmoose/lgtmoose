@@ -340,6 +340,27 @@ describe("lgtmoose verify env list and remove", () => {
     );
   });
 
+  it("says when a stored environment's variable names aren't known, without a dangling comma", async () => {
+    const changed = new Date("2026-12-01T00:00:00Z");
+    const store: VerifyEnvStore = {
+      ...memoryStore().store,
+      list: async () => [
+        { environment: "a", keys: [], keyCount: undefined, lastChanged: changed },
+        { environment: "b", keys: [], keyCount: 0, lastChanged: undefined },
+        { environment: "c", keys: [], keyCount: 3, lastChanged: undefined },
+        { environment: "d", keys: ["A", "B"], keyCount: 5, lastChanged: undefined },
+      ],
+    };
+    const result = await verify(harness({ store }), "env", "list", "acme/web");
+    expect(result.stdout).toBe(
+      "Verify environments for acme/web (names only; values are never shown):\n" +
+        "  a: names unknown, changed 2026-12-01\n" +
+        "  b: no variables\n" +
+        "  c: 3 variables, names unknown\n" +
+        "  d: A, B, and 3 more\n",
+    );
+  });
+
   it("says when nothing is stored, or nothing uses what is", async () => {
     const h = harness({ config: { ...CONFIG, verify: { enabled: false } } });
     expect((await verify(h, "env", "list", "acme/web")).stdout).toBe(

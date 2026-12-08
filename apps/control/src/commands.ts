@@ -163,10 +163,14 @@ const OVERRIDE_SPAN = /^[,:]?\s*override\s+(`+)([^`]*?)\1(.*)$/is;
 
 const notOverride: Command = { name: "unknown", word: "override" };
 
+/** `verify` on the raw line: nothing after it but whitespace and one `.`, `!` or `?`. */
+const VERIFY_ALONE = /^[,:]?\s*verify\s*[.!?]?\s*$/i;
+
 /**
  * The command after a mention, from its text with code blanked (`text`) and as the body has it
- * (`raw`). `verify` reads `raw` only to refuse anything after it, a code span too. `override` reads `raw`: with a code span right after it, the check's name is the
- * span's text, and nothing but one `.`, `!` or `?` may follow ("override `migration-rollback`").
+ * (`raw`). `verify` reads `raw` only to refuse anything after it, a code span or more punctuation
+ * too. `override` reads `raw`: with a code span right after it, the check's name is the span's
+ * text, and nothing but one `.`, `!` or `?` may follow ("override `migration-rollback`").
  * Otherwise the raw line must read as the same command as the blanked one: a code span elsewhere
  * on the line, blanked out of `text`, would make them differ ("override a `b`"). Any other
  * `override` is refused as unknown, never read as some other check.
@@ -175,7 +179,7 @@ function commandOf(text: string, raw: string): Command {
   const command = parseCommand(text);
   // `verify` takes nothing after it, code spans included: "verify `plan`" gets help, not a run.
   if (command.name === "verify_run") {
-    return parseCommand(raw).name === "verify_run" ? command : { name: "unknown", word: "verify" };
+    return VERIFY_ALONE.test(raw) ? command : { name: "unknown", word: "verify" };
   }
   if (command.name !== "override" && !(command.name === "unknown" && command.word === "override")) {
     return command;
@@ -231,8 +235,9 @@ export function parseCommand(text: string): Command {
     case "verify-plan":
       return { name: "verify_plan" };
     case "verify":
-      // Nothing after it: `verify plan`, likely meant as verify-plan, gets help, not a run.
-      return second === "" ? { name: "verify_run" } : { name: "unknown", word: first };
+      // Nothing after it but one `.`, `!` or `?`: `verify plan`, likely meant as verify-plan, gets
+      // help, not a run, and so does punctuation that would strip to nothing (`verify . plan`).
+      return VERIFY_ALONE.test(trimmed) ? { name: "verify_run" } : { name: "unknown", word: first };
     case "forget":
     case "approve": {
       const id = words[1] ?? "";

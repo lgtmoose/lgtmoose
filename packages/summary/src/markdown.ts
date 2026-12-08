@@ -35,6 +35,24 @@ export function inline(text: string): string {
   );
 }
 
+/** Zero-width characters: they hide text, or join it, without showing. */
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+
+/**
+ * Untrusted text for inside one code span, such as a key path from a user's file: line breaks
+ * become spaces, and bidi controls, zero-width and other control characters and backticks (which
+ * would end the span) are removed. Nothing is escaped: Markdown isn't read inside code.
+ */
+export function codeText(text: string): string {
+  return text
+    .replace(/[\r\n\t\u2028\u2029]+/g, " ")
+    .replace(BIDI_CONTROLS, "")
+    .replace(ZERO_WIDTH, "")
+    .replace(/\p{Cc}/gu, "")
+    .replace(/`/g, "")
+    .trim();
+}
+
 /**
  * Escapes untrusted multi-line text as plain paragraphs. Each line is escaped like `inline`,
  * lines in a paragraph are kept apart with hard breaks, and blank lines separate paragraphs.

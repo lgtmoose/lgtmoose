@@ -191,6 +191,11 @@ describe("verify in lgtmoose.config.ts", () => {
     );
     expect(docs).toContain("each name plus one byte, less one when there are hosts");
     expect(docs).toContain(`at most ${VERIFY_RUNS_ENV_MAX_BYTES} bytes`);
+    // The limit holds with or without hosts, as the schema says.
+    const deploy = jsonSchemas()["lgtmoose.config.schema.json"] as SchemaNode;
+    expect(deploy.properties?.verify?.properties?.repos?.description).toContain(
+      `Together with verify.hosts, at most ${VERIFY_RUNS_ENV_MAX_BYTES} bytes`,
+    );
   });
 
   it("counts the policy's bytes as the documented rule does", () => {
@@ -342,6 +347,9 @@ describe("verify: in .lgtmoose.yaml", () => {
       "GHCR.IO/acme/web:1",
       "Registry.Example.com:5000/acme/web",
       "registry:5000/web",
+      // A bracketed IPv6 host, with or without a port.
+      "[::1]:5000/acme/web:1",
+      "[fe80::1]/web",
       // Path parts joined by `.`, `_`, `__` or hyphens.
       "acme/a__b",
       "acme/a---b",
@@ -367,6 +375,8 @@ describe("verify: in .lgtmoose.yaml", () => {
       "acme/a___b",
       "acme/-web",
       "Acme/web",
+      "[::1/web",
+      "[xyz]/web",
       // The name, without the tag, past 255.
       `acme/${"w".repeat(251)}:1`,
     ]) {

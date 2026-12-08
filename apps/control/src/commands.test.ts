@@ -284,7 +284,27 @@ describe("parseCommand", () => {
     ]) {
       expect(parseCommands(body, "lgtmoose")).toEqual([{ name: "unknown", word: "verify" }]);
     }
-    expect(parseCommands("@lgtmoose verify.", "lgtmoose")).toEqual([{ name: "verify_run" }]);
+    for (const body of [
+      "@lgtmoose verify.",
+      "@lgtmoose verify!",
+      "@lgtmoose verify ?",
+      "@lgtmoose verify",
+    ]) {
+      expect(parseCommands(body, "lgtmoose"), body).toEqual([{ name: "verify_run" }]);
+    }
+    // Punctuation that strips to nothing isn't nothing after it.
+    for (const body of [
+      "@lgtmoose verify . plan",
+      "@lgtmoose verify ... now please",
+      "@lgtmoose verify ?? hmm",
+      "@lgtmoose verify ..",
+    ]) {
+      expect(parseCommands(body, "lgtmoose"), body).toEqual([{ name: "unknown", word: "verify" }]);
+      expect(parseCommand(body.replace("@lgtmoose ", "")), body).toEqual({
+        name: "unknown",
+        word: "verify",
+      });
+    }
     // Other commands still ignore code spans.
     expect(parseCommands("@lgtmoose forget `abc`", "lgtmoose")).toEqual([
       { name: "unknown", word: "forget" },

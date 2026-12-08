@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { clip, inline, link, paragraphs } from "./markdown.js";
+import { clip, codeText, inline, link, paragraphs } from "./markdown.js";
 
 const J = "\u2060";
+
+describe("codeText", () => {
+  it("removes bidi, zero-width and control characters and backticks, and escapes nothing", () => {
+    expect(codeText("verify.a\u202Eb")).toBe("verify.ab");
+    expect(codeText("a\u200Bb\u2060c\uFEFFd")).toBe("abcd");
+    expect(codeText("a\u0000b\u001Bc\u007F")).toBe("abc");
+    expect(codeText("a`b\nc")).toBe("ab c");
+    expect(codeText("verify.ready[0]_*")).toBe("verify.ready[0]_*");
+  });
+});
 
 describe("inline", () => {
   it("makes table-breaking, HTML and formatting characters literal", () => {

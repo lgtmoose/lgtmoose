@@ -8,7 +8,7 @@ import {
   type VerifyRunsBlock,
   type VerifyRunsPolicy,
 } from "@lgtmoose/config";
-import { inline } from "@lgtmoose/summary";
+import { codeText, inline } from "@lgtmoose/summary";
 import type { PullInfo } from "./conversation.js";
 import { NotAFile } from "./repo-config.js";
 
@@ -283,7 +283,8 @@ function invalidReply(error: ConfigError, where: string): string {
   const parts = [
     ...new Set(
       error.issues.map((issue) => {
-        const path = (issue.path || "verify").replace(/[`\r\n]/g, "").slice(0, KEY_PATH_MAX);
+        // Bidi, zero-width and control characters out, so a key can't read as another.
+        const path = codeText(issue.path || "verify").slice(0, KEY_PATH_MAX);
         return path === "verify" ? `\`verify\`: ${issue.message}` : `\`${path}\``;
       }),
     ),

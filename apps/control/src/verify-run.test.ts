@@ -390,6 +390,10 @@ describe("@lgtmoose verify with verify runs on", () => {
     expect(await replyTo(`${BASE_YAML}  env: { TOKEN: x }\n`)).toBe(
       "The `verify:` block on base branch main is invalid (`verify.env`), so nothing was run.",
     );
+    // A key with a bidi override or a zero-width space reads in the reply as it is.
+    expect(await replyTo(`${BASE_YAML}  "a\u202Eb\u200Bc": x\n`)).toBe(
+      "The `verify:` block on base branch main is invalid (`verify.abc`), so nothing was run.",
+    );
     expect(await replyTo(BASE_YAML.replace(/  start: .*\n/, ""))).toBe(
       "The `verify:` block on base branch main is invalid (`verify`: give start (a list of commands) or image: neither is set), so nothing was run.",
     );

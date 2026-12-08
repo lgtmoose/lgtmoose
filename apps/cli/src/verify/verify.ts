@@ -308,17 +308,25 @@ async function envList(
   }
   lines.push(`Verify environments for ${repo} (names only; values are never shown):`);
   for (const env of found) {
-    const more =
-      env.keyCount !== undefined && env.keyCount > env.keys.length
-        ? `${env.keys.length === 0 ? "" : ", "}and ${env.keyCount - env.keys.length} more`
-        : "";
     const changed =
       env.lastChanged === undefined
         ? ""
         : `, changed ${env.lastChanged.toISOString().slice(0, 10)}`;
-    lines.push(`  ${env.environment}: ${env.keys.join(", ")}${more}${changed}`);
+    lines.push(`  ${env.environment}: ${variableNames(env)}${changed}`);
   }
   return { stdout: `${lines.join("\n")}\n`, stderr };
+}
+
+/** An environment's variables as `list` shows them: names as far as they're known. */
+function variableNames(env: { keys: readonly string[]; keyCount: number | undefined }): string {
+  const { keys, keyCount } = env;
+  if (keys.length === 0) {
+    if (keyCount === undefined) return "names unknown";
+    if (keyCount === 0) return "no variables";
+    return `${keyCount} variable${keyCount === 1 ? "" : "s"}, names unknown`;
+  }
+  const more = keyCount !== undefined && keyCount > keys.length;
+  return `${keys.join(", ")}${more ? `, and ${keyCount - keys.length} more` : ""}`;
 }
 
 async function envRemove(

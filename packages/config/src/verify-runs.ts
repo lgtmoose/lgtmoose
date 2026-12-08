@@ -72,7 +72,7 @@ export const verifyRunsDeploySchema = z
       .max(VERIFY_RUNS_DEPLOY_LIMITS.repos)
       .default([])
       .describe(
-        "Repositories, as owner/name, that may start verify runs: at most 50. Each must be in allowedOrgs, and must also have a verify: block on its base and default branches. With hosts, at most 1536 bytes: each name plus one byte for its comma or semicolon, less one when there are hosts.",
+        "Repositories, as owner/name, that may start verify runs: at most 50. Each must be in allowedOrgs, and must also have a verify: block on its base and default branches. Together with verify.hosts, at most 1536 bytes: each name plus one byte for its comma or semicolon, less one when there are hosts.",
       ),
     hosts: z
       .array(verifyHost)
@@ -172,10 +172,11 @@ const DOMAIN_PART = "[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?";
 /** A repository path's part: lower-case alphanumerics joined by `.`, `_`, `__` or hyphens. */
 const PATH_PART = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
 /**
- * A registry: a host with a dot (`ghcr.io`), `localhost`, or any host with a port
- * (`registry:5000`). Without one of those, Docker reads the first part as a path part.
+ * A registry: a host with a dot (`ghcr.io`), `localhost`, a bracketed IPv6 address (`[::1]`),
+ * each with an optional port, or any host with a port (`registry:5000`). Without one of those,
+ * Docker reads the first part as a path part.
  */
-const DOMAIN = `(?:(?:${DOMAIN_PART}(?:\\.${DOMAIN_PART})+|localhost)(?::[0-9]+)?|${DOMAIN_PART}:[0-9]+)`;
+const DOMAIN = `(?:(?:${DOMAIN_PART}(?:\\.${DOMAIN_PART})+|localhost|\\[[A-Fa-f0-9:]+\\])(?::[0-9]+)?|${DOMAIN_PART}:[0-9]+)`;
 
 /** The most characters an image's name (registry and path, without tag or digest) takes. */
 export const IMAGE_NAME_MAX = 255;
