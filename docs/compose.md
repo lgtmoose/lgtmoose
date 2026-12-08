@@ -256,9 +256,10 @@ only by the lease holder, for the same account, into `secrets/`.
 ## Upgrading and stopping
 
 Read the [upgrade notes](upgrading.md#notes-for-specific-changes) first: some changes need a
-step under docker compose too, such as renaming a provider or a secret's file. The runner reads
-`lgtmoose.config.json` with the same rules as `deploy`, so a config the new version refuses
-stops it from starting.
+step under docker compose too, such as renaming a provider or a secret's file. The runner, the
+dashboard and the egress-hosts command read `lgtmoose.config.json` with the same rules as
+`deploy`, so a config the new version refuses (such as a personal provider named `person`)
+stops the runner and the dashboard from starting, and fails the egress-hosts command.
 
 Pull or check out the new version, then rebuild and restart:
 

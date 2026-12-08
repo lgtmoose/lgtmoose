@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
@@ -683,6 +683,80 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
         dir,
       ]);
       expect(unknown.stderr).toContain('lgtmoose.config.json has no personal provider "nope"');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("names --secrets-dir in every command it prints, so a copied one stays on compose", async () => {
+    const { root, paths } = await composeCheckout(CONFIG);
+    try {
+      const h = harness(paths);
+      const spaced = "my secrets/person";
+      const stored = await h.go([
+        "claude",
+        "--mine",
+        "--paste",
+        "--id",
+        "claude-mine",
+        "--secrets-dir",
+        spaced,
+      ]);
+      expect(stored.exitCode).toBe(0);
+      // The vendor-terms warning's removal hint, and the one after storing.
+      expect(stored.all).toContain(
+        `pnpm lgtmoose auth remove --mine --id claude-mine --secrets-dir 'my secrets/person'\n`,
+      );
+      expect(stored.stdout).toContain(
+        "Remove it with pnpm lgtmoose auth remove --mine --id claude-mine --secrets-dir 'my secrets/person'.",
+      );
+      const list = await h.go(["list", "--mine", "--secrets-dir", dir]);
+      expect(list.exitCode).toBe(0);
+      expect(list.stdout).toContain(
+        `nothing stored: pnpm lgtmoose auth claude --mine --id claude-mine --secrets-dir ${dir}`,
+      );
+      // Without it, nothing names a secrets directory.
+      const aws = harness();
+      const plain = await aws.go(["claude", "--mine", "--paste"]);
+      expect(plain.exitCode).toBe(0);
+      expect(plain.all).not.toContain("--secrets-dir");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("removes a `person` credential after the provider's renamed, as the upgrade notes say", async () => {
+    const { root, paths } = await composeCheckout(CONFIG);
+    const secrets = join(root, dir);
+    try {
+      // Stored before the upgrade, under the personal provider then called `person`.
+      const store = secretsDirPersonStore(secrets);
+      await store.store(
+        583231,
+        "dev",
+        { providerId: "person", harness: "claude-code", auth: "oauth-token" },
+        TOKEN,
+      );
+      expect((await readdir(secrets)).sort()).toEqual([
+        "lgtmoose__person__583231__person",
+        "lgtmoose__person__583231__person.auth",
+        "lgtmoose__person__583231__person.login",
+      ]);
+      // The config now names it `claude-mine`; the documented step removes the old one.
+      const h = harness({ ...paths, store });
+      const result = await h.go([
+        "remove",
+        "--mine",
+        "--id",
+        "person",
+        "--yes",
+        "--secrets-dir",
+        secrets,
+      ]);
+      expect(result.stderr).toBe("");
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain("Deleted your person credential from the secrets directory.");
+      expect(await readdir(secrets)).toEqual([]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

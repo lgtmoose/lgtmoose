@@ -61,10 +61,17 @@ export interface AuthPrompter {
 export interface AuthDeps {
   configPath: string;
   /**
-   * The config `--mine --secrets-dir` reads under docker compose (`composeConfigPath`): its JSON
-   * config, or LGTMOOSE_CONFIG. Unset: `configPath`.
+   * The config `--mine --secrets-dir` reads under docker compose (`composeConfigPath` in paths.ts):
+   * LGTMOOSE_CONFIG when it's set, else deploy/compose/lgtmoose.config.json. Unset, `loadMineConfig`
+   * falls back to `loadConfig(deps)`, which reads `configPath`. Set `readJson` with it: a JSON
+   * config is only read through `readJson`, and without it `files.loadConfig` imports the file.
    */
   composeConfigPath?: string;
+  /**
+   * LGTMOOSE_CONFIG's value when it chose `composeConfigPath`, so a missing file is blamed on it.
+   * Unset when the compose default was used.
+   */
+  composeConfigFromEnv?: string;
   /** Reads a JSON config for `composeConfigPath`; without it, a config is only imported. */
   readJson?: (path: string) => Promise<unknown>;
   files: Pick<SetupFiles, "exists" | "loadConfig">;
@@ -426,8 +433,12 @@ async function loadMineConfig(
   const config = await loadDeployConfig(deps.files, path, { readJson: deps.readJson });
   if (config === undefined) {
     throw new AuthError(
-      `No config at ${path}. Under docker compose, copy deploy/compose/lgtmoose.config.example.json ` +
-        "to lgtmoose.config.json (docs/compose.md), or set LGTMOOSE_CONFIG to the config.",
+      deps.composeConfigFromEnv === undefined
+        ? `No config at ${path}. Under docker compose, copy deploy/compose/lgtmoose.config.example.json ` +
+            "to lgtmoose.config.json (docs/compose.md), or set LGTMOOSE_CONFIG to the config."
+        : `No config at ${path}, which LGTMOOSE_CONFIG (${deps.composeConfigFromEnv}) names. ` +
+            "Point LGTMOOSE_CONFIG at docker compose's config, or unset it to use " +
+            "deploy/compose/lgtmoose.config.json.",
     );
   }
   return { config, file: basename(path) };
@@ -728,6 +739,14 @@ function pickPersonalProvider(
   );
 }
 
+/**
+ * ` --secrets-dir <dir>` when it was given, for the commands hints print: without it, the command
+ * they copy reads lgtmoose.config.ts and Secrets Manager, not docker compose's.
+ */
+function secretsDirArg(flags: Flags): string {
+  return flags.secretsDir === undefined ? "" : ` --secrets-dir ${shellQuote(flags.secretsDir)}`;
+}
+
 /** Where a person's credential is kept, for messages. */
 function mineWhere(config: DeployConfig, flags: Flags, userId: number, providerId: string) {
   const name = personCredentialName(userId, providerId);
@@ -759,6 +778,7 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
       harness: provider.harness,
       auth,
       ...(named ? { providerId: provider.id } : {}),
+      ...(flags.secretsDir === undefined ? {} : { secretsDir: shellQuote(flags.secretsDir) }),
     }),
   );
   const plan = isPlanCredential({ harness: provider.harness, auth });
@@ -811,7 +831,7 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
     outcome
   ];
   const where = mineWhere(config, flags, me.id, provider.id);
-  const remove = `Remove it with ${CLI} auth remove --mine${named ? ` --id ${provider.id}` : ""}.\n`;
+  const remove = `Remove it with ${CLI} auth remove --mine${named ? ` --id ${provider.id}` : ""}${secretsDirArg(flags)}.\n`;
   const label = `your ${noun}`;
   if (runnerCannotRead !== undefined && runnerCannotRead.length > 0) {
     // Compose: written as this user, mode 0600, so the runner (uid 10001) can't read it yet.
@@ -889,7 +909,7 @@ async function authListMine(flags: Flags, deps: AuthDeps): Promise<string> {
       const add = providers.includes(provider)
         ? command
         : command.replace(` --id ${provider.id}`, "");
-      lines.push(`${head}  nothing stored: ${add}`);
+      lines.push(`${head}  nothing stored: ${add}${secretsDirArg(flags)}`);
       continue;
     }
     const when =
@@ -956,7 +976,7 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
     });
     if (!go) throw new AuthError("Nothing deleted.");
   }
-  const again = `${CLI} auth remove --mine${flags.id === undefined ? "" : ` --id ${flags.id}`}`;
+  const again = `${CLI} auth remove --mine${flags.id === undefined ? "" : ` --id ${flags.id}`}${secretsDirArg(flags)}`;
   const lines: string[] = [];
   const failed: string[] = [];
   let removed = false;
@@ -1006,7 +1026,7 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
             : `on ${result.deletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
         lines.push(
           `${stopped} ${name}, with every version, is deleted ${when}. If you store a new ` +
-            `${short} before then${legacy ? ` (${CLI} auth claude --mine)` : ""}, the secret is kept, and the removed ${short}'s version stays ` +
+            `${short} before then${legacy ? ` (${CLI} auth claude --mine${secretsDirArg(flags)})` : ""}, the secret is kept, and the removed ${short}'s version stays ` +
             "in it, though LGTMoose never uses it.",
         );
       }

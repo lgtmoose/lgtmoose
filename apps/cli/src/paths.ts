@@ -29,12 +29,21 @@ export function configPath(env: NodeJS.ProcessEnv = process.env): string {
 export const COMPOSE_CONFIG = "deploy/compose/lgtmoose.config.json";
 
 /**
+ * LGTMOOSE_CONFIG as docker compose's runner reads it: trimmed, and unset when that leaves it
+ * empty (`process.env.LGTMOOSE_CONFIG?.trim() || default` there).
+ */
+export function composeConfigFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env.LGTMOOSE_CONFIG?.trim() || undefined;
+}
+
+/**
  * The config `auth --mine --secrets-dir` reads, under docker compose: LGTMOOSE_CONFIG when it's
- * set and not empty (as the runner reads it), else `COMPOSE_CONFIG`. Never lgtmoose.config.ts,
- * which is the AWS deployment's even when the checkout has both.
+ * set and not empty or only whitespace (`composeConfigFromEnv`, as the runner reads it), else
+ * `COMPOSE_CONFIG`. Never lgtmoose.config.ts, which is the AWS deployment's even when the
+ * checkout has both.
  */
 export function composeConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  return env.LGTMOOSE_CONFIG ? configPath(env) : resolve(REPO_ROOT, COMPOSE_CONFIG);
+  return resolve(REPO_ROOT, composeConfigFromEnv(env) ?? COMPOSE_CONFIG);
 }
 
 /** Reads a JSON config, such as docker compose's, as the runner does. */

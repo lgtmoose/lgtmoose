@@ -6,4 +6,4 @@ The dashboard's Runs page names who reviewed a run's batches on its PR author's 
 
 If you deployed from `main` and named a personal provider `person`, rename it: that id is now refused for a personal provider (see docs/upgrading.md).
 
-With `--secrets-dir` (docker compose), `lgtmoose auth ... --mine`, `auth list --mine` and `auth remove --mine` read `deploy/compose/lgtmoose.config.json`, without its `$schema` as the runner does, or `LGTMOOSE_CONFIG` when it's set; before, they read only `lgtmoose.config.ts`. Every other command reads the config as before.
+With `--secrets-dir` (docker compose), `lgtmoose auth ... --mine`, `auth list --mine` and `auth remove --mine` read `deploy/compose/lgtmoose.config.json`, without its `$schema` as the runner does, or `LGTMOOSE_CONFIG` when it's set and not empty or only whitespace, as the runner reads it; before, they read only `lgtmoose.config.ts`. The commands they print, such as how to remove a credential, name `--secrets-dir` too. Every other command reads the config as before.
