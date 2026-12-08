@@ -52,9 +52,10 @@ export function isPlanCredential(provider: { harness: Harness; auth: AuthMethod 
 export const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
 /**
- * A provider id no config may use: `provider_usage` rows recorded on a PR author's token before
- * personal providers were named have it (`PERSON_USAGE_PROVIDER` in `@lgtmoose/db`), and the
- * dashboard reads such a row as the author's credential, not as a provider.
+ * A provider id no personal provider may use: `provider_usage` rows recorded on a PR author's
+ * token before personal providers were named have it (`PERSON_USAGE_PROVIDER` in `@lgtmoose/db`)
+ * beside their `person_id`, and the dashboard reads such a row as the author's credential, not as
+ * a provider. A shared provider's rows have no `person_id`, so a shared provider may use it.
  */
 export const RESERVED_PROVIDER_ID = "person";
 
@@ -124,14 +125,9 @@ const providerSchema = z
     id: z
       .string()
       .regex(PROVIDER_ID_PATTERN, "use lowercase letters, digits and hyphens (max 32)")
-      .refine((id) => id !== RESERVED_PROVIDER_ID, {
-        message: `"${RESERVED_PROVIDER_ID}" is reserved for PR authors' own tokens recorded before personal providers: choose another id`,
-      })
-      .meta({
-        description: `Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it. "${RESERVED_PROVIDER_ID}" is reserved.`,
-        // What the refine above says, for editors reading the JSON schema.
-        not: { const: RESERVED_PROVIDER_ID },
-      }),
+      .describe(
+        `Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it. A personal provider can't be called "${RESERVED_PROVIDER_ID}".`,
+      ),
     harness: z
       .enum(HARNESSES, {
         // Cursor is now Grok Build: the old harness name is refused rather than mapped.
@@ -209,9 +205,27 @@ const providerSchema = z
       .describe("Sandbox tasks that may use this provider's credential at once, across reviews."),
   })
   .strict()
+  // What the superRefine below says about the reserved id, for editors reading the JSON schema:
+  // no personal provider called that.
+  .meta({
+    not: {
+      properties: { credentials: { const: "personal" }, id: { const: RESERVED_PROVIDER_ID } },
+      required: ["credentials", "id"],
+    },
+  })
   .superRefine((provider, ctx) => {
     const methods = Array.isArray(provider.auth) ? provider.auth : [provider.auth];
     const personal = provider.credentials === "personal";
+    // Rows on a PR author's token recorded before personal providers have this id beside their
+    // `person_id`, so a personal provider (whose rows have a `person_id`) can't have it. A shared
+    // provider's rows have no `person_id`, so it may.
+    if (personal && provider.id === RESERVED_PROVIDER_ID) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["id"],
+        message: `"${RESERVED_PROVIDER_ID}" is reserved for PR authors' own tokens recorded before personal providers: give the personal provider another id`,
+      });
+    }
     if (!personal && Array.isArray(provider.auth) && provider.auth.length !== 1) {
       ctx.addIssue({
         code: "custom",

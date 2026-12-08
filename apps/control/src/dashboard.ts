@@ -738,7 +738,8 @@ export async function handleDashboardRequest(
         number === undefined ? RUNS_LIMIT : PR_RUNS_LIMIT,
         number,
       );
-      // Personal providers only for whom the Contributors page shows them to (NIC-1335).
+      // Personal providers only for those the Contributors page shows them to (`runForViewer`,
+      // NIC-1335).
       return json(200, { runs: runs.map((run) => runForViewer(run, session)) });
     }
     case "GET /api/learnings":

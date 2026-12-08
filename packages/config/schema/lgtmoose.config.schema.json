@@ -35,10 +35,7 @@
           "id": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{0,31}$",
-            "description": "Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it. \"person\" is reserved.",
-            "not": {
-              "const": "person"
-            }
+            "description": "Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it. A personal provider can't be called \"person\"."
           },
           "harness": {
             "type": "string",
@@ -155,7 +152,21 @@
           "harness",
           "auth"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "not": {
+          "properties": {
+            "credentials": {
+              "const": "personal"
+            },
+            "id": {
+              "const": "person"
+            }
+          },
+          "required": [
+            "credentials",
+            "id"
+          ]
+        }
       },
       "description": "Model providers in fallback order: a rate limit, a used-up plan or a rejected credential moves a run to the next one."
     },

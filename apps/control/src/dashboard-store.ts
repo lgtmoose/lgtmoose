@@ -619,7 +619,7 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
           }
           add(authors, row.runId, row.personId);
           // A person's token recorded before personal providers names none (`person`, which no
-          // provider may be called): it's the author's credential, never a provider.
+          // personal provider may be called): it's the author's credential, never a provider.
           if (row.providerId === PERSON_USAGE_PROVIDER) legacy.add(row.runId);
           else add(personal, row.runId, row.providerId);
         }

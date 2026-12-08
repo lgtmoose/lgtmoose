@@ -102,8 +102,8 @@ export interface BatchCredentialAttempt {
 
 /**
  * What `provider_id` says for an attempt on a PR author's own token recorded before personal
- * providers (each attempt since names its own), beside its `person_id`. No config may name a
- * provider this (`RESERVED_PROVIDER_ID`), so the dashboard reads such a row as the author's
+ * providers (each attempt since names its own), beside its `person_id`. No personal provider may
+ * be called this (`RESERVED_PROVIDER_ID`), so the dashboard reads such a row as the author's
  * credential, never as a provider.
  */
 export const PERSON_USAGE_PROVIDER = RESERVED_PROVIDER_ID;
@@ -129,8 +129,8 @@ export interface BatchOutputUsage {
  * token the reason as `details.personFallback`.
  *
  * The batch's usage, from its output, goes on the attempt that produced that output (the one
- * `reviewed`): only that attempt has tokens and cost. Attempts that fell back or failed carry none,
- * so a batch that fell back is counted, and costed, once.
+ * `reviewed`): only that attempt has tokens and cost. Attempts that fell back or failed carry
+ * none, so a batch that fell back is counted, and costed, once.
  */
 export function batchUsageRows(
   runId: string,

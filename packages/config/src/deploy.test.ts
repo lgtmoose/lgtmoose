@@ -394,7 +394,7 @@ describe("parseDeployConfig", () => {
     ]);
   });
 
-  it("reserves the provider id that legacy rows on a PR author's token have (NIC-1335)", () => {
+  it("refuses a personal provider with the id legacy rows on a PR author's token have (NIC-1335)", () => {
     const issues = issuesOf({
       ...minimal,
       providers: [
@@ -413,6 +413,14 @@ describe("parseDeployConfig", () => {
         message: expect.stringContaining('"person" is reserved'),
       },
     ]);
+  });
+
+  it("accepts a shared provider called person: its rows have no person_id (NIC-1335)", () => {
+    const config = parseDeployConfig({
+      ...minimal,
+      providers: [{ id: RESERVED_PROVIDER_ID, harness: "claude-code", auth: "bedrock" }],
+    });
+    expect(config.providers.map((provider) => provider.id)).toEqual([RESERVED_PROVIDER_ID]);
   });
 
   it("rejects unknown keys, so typos don't pass silently", () => {

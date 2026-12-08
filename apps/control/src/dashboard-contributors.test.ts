@@ -1469,12 +1469,23 @@ describe("a run's personal providers by viewer (NIC-1335)", () => {
     );
   });
 
-  it("matches the run's repository to the owner's whatever its case", () => {
-    const mixed = { ...run, repo: "Acme/App" };
-    expect(runForViewer(mixed, viewer(1, ["acme"]))).toMatchObject({
-      repo: "Acme/App",
+  it("keeps a legacy row's author's credential beside the personal providers it names", () => {
+    // One batch on a token recorded before personal providers, one on `claude-personal`.
+    const both = { ...run, authorCredential: true };
+    const bothShown: RunSummary = { ...both };
+    delete (bothShown as Partial<StoredRunSummary>).authorIds;
+    // Whom it's hidden from: the author's credential, no id.
+    expect(runForViewer(both, viewer(1, []))).toEqual({
+      ...bothShown,
+      personalProviders: [],
+      authorCredential: true,
+    });
+    expect(JSON.stringify(runForViewer(both, undefined))).not.toContain("claude-personal");
+    // An owner: the id, and still the author's credential for the legacy row.
+    expect(runForViewer(both, viewer(1, ["acme"]))).toEqual({
+      ...bothShown,
       personalProviders: ["claude-personal"],
-      authorCredential: false,
+      authorCredential: true,
     });
   });
 

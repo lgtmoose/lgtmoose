@@ -15,12 +15,23 @@ describe("JSON schemas", () => {
     expect(schema).toContain("service-account");
   });
 
-  it("tells editors the reserved provider id is refused (NIC-1335)", () => {
+  it("tells editors the reserved provider id is refused for a personal provider (NIC-1335)", () => {
     const schema = jsonSchemas()["lgtmoose.config.schema.json"] as {
-      properties: { providers: { items: { properties: { id: Record<string, unknown> } } } };
+      properties: {
+        providers: {
+          items: Record<string, unknown> & {
+            properties: { id: Record<string, unknown> };
+          };
+        };
+      };
     };
-    const id = schema.properties.providers.items.properties.id;
-    expect(id.not).toEqual({ const: "person" });
-    expect(id.description).toContain('"person" is reserved');
+    const provider = schema.properties.providers.items;
+    expect(provider.not).toEqual({
+      properties: { credentials: { const: "personal" }, id: { const: "person" } },
+      required: ["credentials", "id"],
+    });
+    expect(provider.properties.id.description).toContain(
+      'A personal provider can\'t be called "person"',
+    );
   });
 });
