@@ -347,7 +347,7 @@ export async function readCoverage(
  * An earlier run's tickets as it ended them (NIC-1206): each checker batch's checklist read from
  * that run's outputs, so a run that checks no tickets itself (a claims-only recheck) decides with
  * the same ticket gaps. One whose check didn't finish says so, as it did then. No batch of this
- * run's: none has an index.
+ * run's: none has an index or a `cacheVersion`.
  */
 export async function ticketsOfRun(
   store: ArtifactStore,
@@ -357,6 +357,8 @@ export async function ticketsOfRun(
   const tickets: TicketJob[] = [];
   for (const job of manifest.tickets) {
     const { index, ...rest } = job;
+    // Dropped with `index`, as in prepare's spend cap: `no-unused-vars` flags a rest sibling.
+    delete rest.cacheVersion;
     const coverage =
       rest.coverage ?? (index === undefined ? undefined : await readCoverage(store, runId, index));
     if (coverage !== undefined) tickets.push({ ...rest, coverage });

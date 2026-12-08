@@ -6606,6 +6606,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         expect.objectContaining({ key: "ENG-7", note: TICKET_SPEND_CAP_NOTE }),
       ]);
       expect(second.manifest.tickets?.tickets[0]?.index).toBeUndefined();
+      expect(second.manifest.tickets?.tickets[0]?.cacheVersion).toBeUndefined();
       expect(sealed.at(-1)).toEqual(await blobsAt(`${headSha}:src/app.ts`));
     });
   });
@@ -6670,6 +6671,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
             {
               key: "ENG-1",
               title: "Round totals",
+              cacheVersion: 2,
               coverage: {
                 requirements: [{ text: "Round to cents", core: true, status: "missing" }],
               },
@@ -6681,6 +6683,8 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     const { prepared, manifest, posted } = await run(h, 3, [], namedFix, claimsOnlyJob);
     expect(manifest.reviewedBefore).toEqual({ complete: true });
     expect(manifest.tickets?.tickets).toEqual([expect.objectContaining({ key: "ENG-1" })]);
+    // The head's batch version isn't carried: this run built no ticket batch.
+    expect(manifest.tickets?.tickets[0]?.cacheVersion).toBeUndefined();
     // No ticket check of its own: only the recheck runs.
     expect(prepared.batches.map((batch) => batch.index)).toEqual([manifest.recheck?.index]);
     expect(row.status).toBe("fixed");
