@@ -16,13 +16,13 @@ describe("defaultAuthDeps: the docker compose config", () => {
   it("reads deploy/compose/lgtmoose.config.json, whatever LGTMOOSE_CONFIG says", async () => {
     vi.stubEnv("LGTMOOSE_CONFIG", undefined);
     const unset = await defaultAuthDeps();
-    expect(unset.compose?.path).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
+    expect(unset.compose.path).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
     // lgtmoose.config.ts stays the config for everything else.
     expect(unset.configPath).toBe(resolve(REPO_ROOT, "lgtmoose.config.ts"));
     // On the host, LGTMOOSE_CONFIG overrides the AWS deployment's config, not compose's.
     vi.stubEnv("LGTMOOSE_CONFIG", "/x/lgtmoose.config.ts");
     const set = await defaultAuthDeps();
-    expect(set.compose?.path).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
+    expect(set.compose.path).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
     expect(set.configPath).toBe("/x/lgtmoose.config.ts");
   });
 
@@ -44,7 +44,7 @@ describe("defaultAuthDeps: the docker compose config", () => {
           },
         },
         compose: {
-          path: real.compose?.path ?? "unset",
+          path: real.compose.path,
           readJson: async (path) => {
             read.push(path);
             return {
