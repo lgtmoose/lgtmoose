@@ -3,6 +3,7 @@ import type { ReviewJob } from "@lgtmoose/core";
 import { memoryLearningStore, type Permission } from "@lgtmoose/learnings";
 import { describe, expect, it } from "vitest";
 import { helpText } from "./commands.js";
+import { NotAFile } from "./repo-config.js";
 import {
   handleConversation,
   REPLY_MARKER,
@@ -377,6 +378,63 @@ describe("@lgtmoose verify with verify runs on", () => {
       /^The `verify:` block on base branch main is invalid \(.*`verify\.environment`.*\), so nothing was run\.$/,
     );
     expect(f.recorded).toEqual([]);
+  });
+
+  it("names unknown keys, gives the block's own issue, and says when the file isn't YAML", async () => {
+    const replyTo = async (baseYaml: string) => {
+      const f = fake({ policy: POLICY, baseYaml });
+      await handleConversation(f.deps, job());
+      expect(f.recorded).toEqual([]);
+      return answer(f.replies)[0];
+    };
+    expect(await replyTo(`${BASE_YAML}  env: { TOKEN: x }\n`)).toBe(
+      "The `verify:` block on base branch main is invalid (`verify.env`), so nothing was run.",
+    );
+    expect(await replyTo(BASE_YAML.replace(/  start: .*\n/, ""))).toBe(
+      "The `verify:` block on base branch main is invalid (`verify`: give start (a list of commands) or image: neither is set), so nothing was run.",
+    );
+    expect(await replyTo("verify: [\n  oops\n")).toMatch(
+      /^`\.lgtmoose\.yaml` on base branch main isn't valid YAML \(line \d+\), so nothing was run\.$/,
+    );
+  });
+
+  it("says what's wrong, not to try again, when .lgtmoose.yaml isn't a file", async () => {
+    const notAFile = (tip: string) => {
+      const f = fake({
+        policy: POLICY,
+        pull: { baseRef: "release" },
+        baseYaml: BASE_YAML.replace("branches: [main]", "branches: [release]"),
+        defaultYaml: BASE_YAML.replace("branches: [main]", "branches: [main, release]"),
+      });
+      const github = f.deps.github(7).then((gh) => {
+        const read = gh.verifyRunsBlockAt?.bind(gh);
+        gh.verifyRunsBlockAt = async (repo, sha) => {
+          if (sha === tip) throw new NotAFile(".lgtmoose.yaml is a directory.");
+          return read?.(repo, sha);
+        };
+        return gh;
+      });
+      f.deps.github = async () => github;
+      return f;
+    };
+    const base = notAFile(OTHER_TIP);
+    await handleConversation(base.deps, job());
+    expect(answer(base.replies)).toEqual([
+      "`.lgtmoose.yaml` on base branch release isn't a file LGTMoose can read: it's a directory, a submodule, a symlink out of the repository, or over 1 MB. Nothing was run.",
+    ]);
+    const onDefault = notAFile(BASE_TIP);
+    await handleConversation(onDefault.deps, job());
+    expect(answer(onDefault.replies)).toEqual([
+      "`.lgtmoose.yaml` on default branch main isn't a file LGTMoose can read: it's a directory, a submodule, a symlink out of the repository, or over 1 MB. Nothing was run.",
+    ]);
+    for (const f of [base, onDefault]) {
+      expect(f.recorded).toEqual([]);
+      expect(f.logs).toContainEqual(
+        expect.objectContaining({
+          message: "verify: `.lgtmoose.yaml` isn't a file GitHub returns as text",
+        }),
+      );
+    }
   });
 
   it("refuses on a closed pull request", async () => {

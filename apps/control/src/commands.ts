@@ -121,7 +121,7 @@ export function mentions(body: string, handles: string | readonly string[]): str
 
 /**
  * `mentions`, each with `raw`: the same text after the mention as the body has it, code spans
- * kept. Only `override` reads it, for a check name written in a code span.
+ * kept. `override` reads it for a check name written in a code span, and `verify` to refuse one.
  */
 function mentionsWithLine(
   body: string,
@@ -165,7 +165,7 @@ const notOverride: Command = { name: "unknown", word: "override" };
 
 /**
  * The command after a mention, from its text with code blanked (`text`) and as the body has it
- * (`raw`). Only `override` reads `raw`: with a code span right after it, the check's name is the
+ * (`raw`). `verify` reads `raw` only to refuse anything after it, a code span too. `override` reads `raw`: with a code span right after it, the check's name is the
  * span's text, and nothing but one `.`, `!` or `?` may follow ("override `migration-rollback`").
  * Otherwise the raw line must read as the same command as the blanked one: a code span elsewhere
  * on the line, blanked out of `text`, would make them differ ("override a `b`"). Any other
@@ -173,6 +173,10 @@ const notOverride: Command = { name: "unknown", word: "override" };
  */
 function commandOf(text: string, raw: string): Command {
   const command = parseCommand(text);
+  // `verify` takes nothing after it, code spans included: "verify `plan`" gets help, not a run.
+  if (command.name === "verify_run") {
+    return parseCommand(raw).name === "verify_run" ? command : { name: "unknown", word: "verify" };
+  }
   if (command.name !== "override" && !(command.name === "unknown" && command.word === "override")) {
     return command;
   }

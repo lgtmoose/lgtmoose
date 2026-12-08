@@ -187,9 +187,27 @@ describe("verify in lgtmoose.config.ts", () => {
     expect("api-01.staging.example.com".length).toBe(26);
     const docs = readFileSync(new URL("../../../docs/verify.md", import.meta.url), "utf8");
     expect(docs).toContain(
-      "fit: 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 1569 bytes.",
+      "fit: 50 × 19 + 20 × 27 − 1 = 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 50 × 21 + 20 × 26 − 1 = 1569 bytes.",
     );
+    expect(docs).toContain("each name plus one byte, less one when there are hosts");
     expect(docs).toContain(`at most ${VERIFY_RUNS_ENV_MAX_BYTES} bytes`);
+  });
+
+  it("counts the policy's bytes as the documented rule does", () => {
+    // Each name plus one byte, less one when there are hosts: what verifyRunsEnv writes.
+    const rule = (repos: string[], hosts: string[]) =>
+      [...repos, ...hosts].reduce((sum, name) => sum + name.length + 1, 0) -
+      (hosts.length > 0 ? 1 : 0);
+    for (const [repos, hosts] of [
+      [["acme/web"], []],
+      [["acme/web"], ["a.example.com"]],
+      [
+        ["acme/web", "acme/api"],
+        ["a.example.com", "b.example.com", "c.example.com"],
+      ],
+    ] as const) {
+      expect(verifyRunsEnv({ repos, hosts }).length).toBe(rule([...repos], [...hosts]));
+    }
   });
 
   it("holds repos and hosts to what fits the conversation Lambda's environment", () => {
@@ -212,7 +230,9 @@ describe("verify in lgtmoose.config.ts", () => {
     // Longer names past the byte budget are refused, naming it; off, they aren't given.
     const long = repos.map((name) => `${name}${"y".repeat(20)}`);
     expect(issuesOf(long, hosts).map((issue) => issue.message)).toEqual([
-      expect.stringMatching(/take \d+ bytes together .* past 1536/),
+      expect.stringMatching(
+        /take \d+ bytes together \(each name plus one byte for its comma or semicolon, less one when there are hosts\), past 1536/,
+      ),
     ]);
     expect(issuesOf(long, hosts, false)).toEqual([]);
   });
@@ -268,10 +288,26 @@ describe("verify: in .lgtmoose.yaml", () => {
   it("wants start or image, not both or neither", () => {
     const base = "  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n";
     expect(blockIssues(`verify:\n${base}`)).toEqual([
-      { path: "verify", message: "give start (a list of commands) or image, not both" },
+      { path: "verify", message: "give start (a list of commands) or image: neither is set" },
     ]);
     expect(blockIssues(`verify:\n  start: [a]\n  image: ghcr.io/acme/x:1\n${base}`)).toEqual([
-      { path: "verify.image", message: "give start (a list of commands) or image, not both" },
+      { path: "verify.image", message: "give start or image, not both" },
+    ]);
+  });
+
+  it("names an unknown key by its own path, and keeps zod's message for the block itself", () => {
+    const base = "  start: [a]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n";
+    expect(blockIssues(`verify:\n${base}  env: { A: b }\n  secrets: x\n`)).toEqual([
+      { path: "verify.env", message: "unknown key" },
+      { path: "verify.secrets", message: "unknown key" },
+    ]);
+    expect(
+      blockIssues(
+        `verify:\n${base.replace("ready: { port: 3000 }", "ready: { port: 3000, path: /x }")}`,
+      ),
+    ).toEqual([{ path: "verify.ready.path", message: "unknown key" }]);
+    expect(blockIssues("verify: on\n")).toEqual([
+      { path: "verify", message: expect.stringMatching(/expected object/) },
     ]);
   });
 
@@ -281,7 +317,7 @@ describe("verify: in .lgtmoose.yaml", () => {
     );
     expect(issues.map((issue) => issue.path).sort()).toEqual(
       [
-        "verify",
+        "verify.env",
         "verify.branches",
         "verify.environment",
         "verify.hosts[0]",
@@ -302,6 +338,16 @@ describe("verify: in .lgtmoose.yaml", () => {
       "localhost:5000/acme/web:1",
       `ghcr.io/acme/web${digest}`,
       `ghcr.io/acme/web:V2${digest}`,
+      // Upper case in the registry host, as Docker allows; a host with only a port.
+      "GHCR.IO/acme/web:1",
+      "Registry.Example.com:5000/acme/web",
+      "registry:5000/web",
+      // Path parts joined by `.`, `_`, `__` or hyphens.
+      "acme/a__b",
+      "acme/a---b",
+      "acme/a.b_c",
+      // A name at its longest, with a long tag.
+      `acme/${"w".repeat(250)}:${"t".repeat(128)}`,
     ]) {
       expect(parseVerifyRunsBlock(yaml(image))?.image, image).toBe(image);
       expect(new RegExp(IMAGE_REFERENCE.source).test(image), image).toBe(true);
@@ -315,6 +361,14 @@ describe("verify: in .lgtmoose.yaml", () => {
       "acme/web:1:2",
       "acme//web",
       `acme/web@sha256:${"A".repeat(64)}`,
+      // Separators Docker doesn't take, and an upper-case first part with no dot or port.
+      "acme/web-",
+      "acme/web..x",
+      "acme/a___b",
+      "acme/-web",
+      "Acme/web",
+      // The name, without the tag, past 255.
+      `acme/${"w".repeat(251)}:1`,
     ]) {
       expect(
         issuesOf(image).map((issue) => issue.path),

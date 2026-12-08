@@ -295,6 +295,13 @@ async function envList(
   } else if (!verifyRunsAllowRepo(policy, repo)) {
     lines.push(`${repo} isn't in verify.repos: nothing uses these.`);
   }
+  if (found.length === 0 && all.length > 0) {
+    // Not "none stored": the warnings name what's there.
+    lines.push(
+      `None of the verify environments stored for ${repo} could be read (${all.length} skipped; see the warnings).`,
+    );
+    return { stdout: `${lines.join("\n")}\n`, stderr };
+  }
   if (found.length === 0) {
     lines.push(`No verify environments stored for ${repo}.`);
     return { stdout: `${lines.join("\n")}\n`, stderr };

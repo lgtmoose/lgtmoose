@@ -458,10 +458,15 @@ export function parseVerifyRunsBlock(
   if (!result.success) {
     throw new ConfigError(
       source,
-      result.error.issues.map((issue) => ({
-        path: formatPath(["verify", ...issue.path]),
-        message: issue.message,
-      })),
+      // An unknown key is named by its own path, not the block's, so the reply can name it.
+      result.error.issues.flatMap((issue) =>
+        issue.code === "unrecognized_keys"
+          ? issue.keys.map((key) => ({
+              path: formatPath(["verify", ...issue.path, key]),
+              message: "unknown key",
+            }))
+          : [{ path: formatPath(["verify", ...issue.path]), message: issue.message }],
+      ),
     );
   }
   return result.data;

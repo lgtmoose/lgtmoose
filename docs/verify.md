@@ -33,7 +33,7 @@ verify: {
 
 Each repository must be in `allowedOrgs`. Hosts are exact hostnames; GitHub's are refused. Then run `pnpm lgtmoose deploy`.
 
-The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes, counting each name plus one. Fifty repositories of 18 characters, such as `acme/web-dashboard`, and twenty hosts of 26 characters, such as `api-01.staging.example.com`, fit: 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 1569 bytes. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB.
+The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes: the names joined by commas, with a semicolon between the two lists, so each name plus one byte, less one when there are hosts. Fifty repositories of 18 characters, such as `acme/web-dashboard`, and twenty hosts of 26 characters, such as `api-01.staging.example.com`, fit: 50 × 19 + 20 × 27 − 1 = 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 50 × 21 + 20 × 26 − 1 = 1569 bytes. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB.
 
 Left out, or with `enabled: false`, nothing changes: the stacks, the review path and every command are as before. `@lgtmoose verify` only answers that verify runs aren't turned on, and the help list doesn't show it.
 
@@ -66,7 +66,7 @@ verify:
 | `branches`        | Base branches whose pull requests may start a run.                                                                              |
 | `blocking`        | `true`: a failed run blocks the merge. `false` by default: results are advice.                                                  |
 
-The block is read from the **tip of the pull request's base branch**, never from the pull request. A pull request that adds or edits `verify:` on its own branch doesn't turn verify runs on, and doesn't change how its own run works: the run uses the base branch's block, and the reply says so. An invalid block never fails a review; `@lgtmoose verify` names its bad keys.
+The block is read from the **tip of the pull request's base branch**, never from the pull request. A pull request that adds or edits `verify:` on its own branch doesn't turn verify runs on, and doesn't change how its own run works: the run uses the base branch's block, and the reply says so. An invalid block never fails a review; `@lgtmoose verify` names its bad keys, or says the file isn't valid YAML, or isn't a file it can read (a directory, a submodule, or over 1 MB).
 
 When the base branch isn't the repository's default branch, the **default branch's** block, read at its tip, must list the base branch in `branches` too. The run is still set up by the base branch's block: its `start` or `image`, `ready`, `environment` and `hosts` describe the code on that branch, which can differ from the default branch's. The default branch only decides which branches may run at all. For a pull request against the default branch, both are the same block.
 

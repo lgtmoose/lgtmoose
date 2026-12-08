@@ -276,6 +276,15 @@ describe("parseCommand", () => {
     expect(parseCommands("@lgtmoose override changelog.", "lgtmoose")).toEqual([
       { name: "override", check: "changelog" },
     ]);
+    // `verify` takes nothing after it, a code span included: help, not a run.
+    for (const body of [
+      "@lgtmoose verify `plan`",
+      "@lgtmoose verify `staging`.",
+      "@lgtmoose verify ``x``",
+    ]) {
+      expect(parseCommands(body, "lgtmoose")).toEqual([{ name: "unknown", word: "verify" }]);
+    }
+    expect(parseCommands("@lgtmoose verify.", "lgtmoose")).toEqual([{ name: "verify_run" }]);
     // Other commands still ignore code spans.
     expect(parseCommands("@lgtmoose forget `abc`", "lgtmoose")).toEqual([
       { name: "unknown", word: "forget" },

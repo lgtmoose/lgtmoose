@@ -117,7 +117,7 @@ describe("verify runs in the stacks", () => {
     if (verify === undefined) throw new Error("no verify");
     verify.repos = repos.map((repo) => `${repo}${"y".repeat(60)}`);
     expect(() => synth(config)).toThrow(
-      /conversation Lambda's environment would be about \d+ bytes, past Lambda's 4096\. Largest: LGTMOOSE_VERIFY_RUNS/,
+      /conversation Lambda's environment would be about \d+ bytes, past Lambda's 4096\. Largest: LGTMOOSE_VERIFY_RUNS \(\d+ bytes\).*\. Fewer or shorter verify\.repos and verify\.hosts, or fewer commandAliases, in lgtmoose\.config\.ts bring it under\./,
     );
   });
 });

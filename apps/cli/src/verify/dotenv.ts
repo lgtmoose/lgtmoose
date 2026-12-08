@@ -21,7 +21,8 @@ export function parseDotEnv(text: string): Record<string, string> {
     const line = raw.trim();
     const at = `line ${index + 1}`;
     if (line === "" || line.startsWith("#")) continue;
-    const match = /^(?:export\s+)?([^=\s]+)\s*=\s*(.*)$/.exec(line);
+    // The value keeps its leading whitespace here, so ` # note` reads as a comment, not a value.
+    const match = /^(?:export\s+)?([^=\s]+)\s*=(.*)$/.exec(line);
     const name = match?.[1];
     if (match === null || name === undefined) {
       throw new DotEnvError(`${at} isn't NAME=value.`);
@@ -40,7 +41,10 @@ export function parseDotEnv(text: string): Record<string, string> {
 /** What a backslash escape in double quotes stands for; any other character stands for itself. */
 const ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
 
-function valueOf(rest: string, at: string): string {
+function valueOf(raw: string, at: string): string {
+  const rest = raw.trimStart();
+  // Only a comment after the `=`: `TOKEN= # fill in later` is empty.
+  if (rest.startsWith("#") && rest !== raw) return "";
   const quote = rest[0];
   if (quote === "'" || quote === '"') {
     let value = "";

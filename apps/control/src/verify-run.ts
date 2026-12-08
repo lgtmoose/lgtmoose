@@ -10,6 +10,7 @@ import {
 } from "@lgtmoose/config";
 import { inline } from "@lgtmoose/summary";
 import type { PullInfo } from "./conversation.js";
+import { NotAFile } from "./repo-config.js";
 
 /**
  * `@lgtmoose verify` (NIC-1319): asks for a verify run, which starts the pull request's own app
@@ -139,6 +140,13 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
       "The `verify:` block on the base branch couldn't be read, so nothing was run. Try again later.",
       error,
     );
+  // Asking again gives the same answer, so the reply says what's wrong, not to try again.
+  const notAFile = (where: string, error: NotAFile): VerifyRunOutcome =>
+    unavailable(
+      "`.lgtmoose.yaml` isn't a file GitHub returns as text",
+      `\`.lgtmoose.yaml\` on ${where} isn't a file LGTMoose can read: it's a directory, a submodule, a symlink out of the repository, or over 1 MB. Nothing was run.`,
+      error,
+    );
   const { branchTip, blockAt } = request;
   if (baseRef === undefined || branchTip === undefined || blockAt === undefined) {
     return cantRead();
@@ -151,16 +159,8 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     configSha = await branchTip(baseRef);
     block = await blockAt(configSha);
   } catch (error) {
-    if (error instanceof ConfigError) {
-      const keys = [...new Set(error.issues.map((issue) => issue.path || "verify"))]
-        .slice(0, 5)
-        // Key paths from the schema, never values from the file.
-        .map((path) => `\`${path}\``)
-        .join(", ");
-      return refuse(
-        `The \`verify:\` block on base branch ${base} is invalid (${keys}), so nothing was run.`,
-      );
-    }
+    if (error instanceof NotAFile) return notAFile(`base branch ${base}`, error);
+    if (error instanceof ConfigError) return refuse(invalidReply(error, `base branch ${base}`));
     return cantRead(error);
   }
   const editsConfig = await changesRepoConfig(request);
@@ -190,6 +190,7 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     try {
       allowed = await defaultBranchAllows(branchTip, blockAt, defaultBranch, baseRef);
     } catch (error) {
+      if (error instanceof NotAFile) return notAFile(where, error);
       return unavailable(
         "the default branch's verify block couldn't be read",
         `The \`verify:\` block on ${where} couldn't be read, so nothing was run. Try again later.`,
@@ -261,6 +262,33 @@ async function defaultBranchAllows(
     if (error instanceof ConfigError) return "invalid";
     throw error;
   }
+}
+
+/** Longest a key path from the file may be in a reply. */
+const KEY_PATH_MAX = 100;
+
+/**
+ * The reply for an invalid `verify:` block: its bad keys as code, an issue on the block itself
+ * with zod's message, or that the file isn't YAML at all (with its line). Never a value from the
+ * file: key paths and the schema's messages only.
+ */
+function invalidReply(error: ConfigError, where: string): string {
+  const yaml = error.issues.find(
+    (issue) => issue.path === "" && issue.message.startsWith("not valid YAML"),
+  );
+  if (yaml !== undefined) {
+    const line = /\(line (\d+)\)/.exec(yaml.message)?.[1];
+    return `\`.lgtmoose.yaml\` on ${where} isn't valid YAML${line === undefined ? "" : ` (line ${line})`}, so nothing was run.`;
+  }
+  const parts = [
+    ...new Set(
+      error.issues.map((issue) => {
+        const path = (issue.path || "verify").replace(/[`\r\n]/g, "").slice(0, KEY_PATH_MAX);
+        return path === "verify" ? `\`verify\`: ${issue.message}` : `\`${path}\``;
+      }),
+    ),
+  ].slice(0, 5);
+  return `The \`verify:\` block on ${where} is invalid (${parts.join(", ")}), so nothing was run.`;
 }
 
 /** Whether the pull request changes `.lgtmoose.yaml`. False when the files can't be read. */

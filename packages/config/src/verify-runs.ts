@@ -42,7 +42,9 @@ const verifyHost = hostname.refine(
 export const VERIFY_RUNS_DEPLOY_LIMITS = { repos: 50, hosts: 20 } as const;
 
 /**
- * The most bytes `VERIFY_RUNS_ENV`'s value may take: each repository and host plus one byte.
+ * The most bytes `VERIFY_RUNS_ENV`'s value may take, as `verifyRunsEnv` writes it: the names
+ * joined by commas, with a semicolon between the lists. That's each name plus one byte, less one
+ * when there are hosts (the last host has nothing after it; the last repository has `;`).
  * What's left of the conversation Lambda's 4 KB holds its other variables, with room to spare.
  */
 export const VERIFY_RUNS_ENV_MAX_BYTES = 1536;
@@ -70,7 +72,7 @@ export const verifyRunsDeploySchema = z
       .max(VERIFY_RUNS_DEPLOY_LIMITS.repos)
       .default([])
       .describe(
-        "Repositories, as owner/name, that may start verify runs: at most 50. Each must be in allowedOrgs, and must also have a verify: block on its base and default branches. With hosts, at most 1536 bytes (each name plus one).",
+        "Repositories, as owner/name, that may start verify runs: at most 50. Each must be in allowedOrgs, and must also have a verify: block on its base and default branches. With hosts, at most 1536 bytes: each name plus one byte for its comma or semicolon, less one when there are hosts.",
       ),
     hosts: z
       .array(verifyHost)
@@ -95,7 +97,7 @@ export const verifyRunsDeploySchema = z
       ctx.addIssue({
         code: "custom",
         path: ["repos"],
-        message: `repos and hosts take ${bytes} bytes together (each name plus one), past ${VERIFY_RUNS_ENV_MAX_BYTES}: the conversation Lambda's environment holds 4 KB in all`,
+        message: `repos and hosts take ${bytes} bytes together (each name plus one byte for its comma or semicolon, less one when there are hosts), past ${VERIFY_RUNS_ENV_MAX_BYTES}: the conversation Lambda's environment holds 4 KB in all`,
       });
     }
   });
@@ -165,13 +167,34 @@ export function readVerifyRunsEnv(value: string | undefined): VerifyRunsPolicy |
 /** Hosts a ready URL may use without being listed: the app runs next to the check. */
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+/** A registry host's part: letters (either case), digits and inner hyphens, as Docker's. */
+const DOMAIN_PART = "[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?";
+/** A repository path's part: lower-case alphanumerics joined by `.`, `_`, `__` or hyphens. */
+const PATH_PART = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
 /**
- * A container image reference, such as `ghcr.io/acme/web-verify:V1.0` or one pinned by digest:
- * an optional registry (with a port), lower-case path parts, then an optional tag, which takes
- * upper case as Docker's do (`[A-Za-z0-9_.-]`, not starting with `.` or `-`), and a digest.
+ * A registry: a host with a dot (`ghcr.io`), `localhost`, or any host with a port
+ * (`registry:5000`). Without one of those, Docker reads the first part as a path part.
  */
-export const IMAGE_REFERENCE =
-  /^(?:[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?\/)?[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$/;
+const DOMAIN = `(?:(?:${DOMAIN_PART}(?:\\.${DOMAIN_PART})+|localhost)(?::[0-9]+)?|${DOMAIN_PART}:[0-9]+)`;
+
+/** The most characters an image's name (registry and path, without tag or digest) takes. */
+export const IMAGE_NAME_MAX = 255;
+
+/**
+ * A container image reference by Docker's grammar, such as `ghcr.io/acme/web-verify:V1.0` or
+ * one pinned by digest: an optional registry, lower-case path parts, then an optional tag
+ * (`[A-Za-z0-9_.-]`, up to 128, not starting with `.` or `-`) and an optional sha256 digest.
+ */
+export const IMAGE_REFERENCE = new RegExp(
+  `^(?:${DOMAIN}/)?${PATH_PART}(?:/${PATH_PART})*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$`,
+);
+
+/** An image reference's name: without its digest and tag. */
+function imageName(reference: string): string {
+  const withoutDigest = reference.split("@")[0] ?? "";
+  const tag = withoutDigest.lastIndexOf(":");
+  return tag > withoutDigest.lastIndexOf("/") ? withoutDigest.slice(0, tag) : withoutDigest;
+}
 
 const readySchema = z.union([
   z
@@ -224,8 +247,13 @@ export const verifyRunsRepoSchema = z
       ),
     image: z
       .string()
-      .max(255)
+      // The name, the tag and the digest at their longest.
+      .max(IMAGE_NAME_MAX + 1 + 128 + 72)
       .regex(IMAGE_REFERENCE, "use a container image reference, such as ghcr.io/acme/web-verify:1")
+      .refine(
+        (image) => imageName(image).length <= IMAGE_NAME_MAX,
+        `an image's name, without its tag or digest, is at most ${IMAGE_NAME_MAX} characters`,
+      )
       .optional()
       .describe(
         "A container image that starts the app, instead of start. Pin it by digest where you can.",
@@ -273,11 +301,17 @@ export const verifyRunsRepoSchema = z
   })
   .strict()
   .superRefine((block, ctx) => {
-    if ((block.start === undefined) === (block.image === undefined)) {
+    if (block.start === undefined && block.image === undefined) {
       ctx.addIssue({
         code: "custom",
-        path: block.start === undefined ? [] : ["image"],
-        message: "give start (a list of commands) or image, not both",
+        path: [],
+        message: "give start (a list of commands) or image: neither is set",
+      });
+    } else if (block.start !== undefined && block.image !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["image"],
+        message: "give start or image, not both",
       });
     }
     if ("url" in block.ready && URL.canParse(block.ready.url)) {

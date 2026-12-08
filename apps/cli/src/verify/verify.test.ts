@@ -376,6 +376,12 @@ describe("parseDotEnv", () => {
     ).toEqual({ A: "1", B: 'x\ny "q"', C: "a#b \\n", D: "spaced", E: "a#b" });
   });
 
+  it("reads a value that's only a comment as empty", () => {
+    expect(
+      parseDotEnv("OPTIONAL_TOKEN= # fill in later\nB = # note\nC=#not-a-comment\nD=\t# tab\n"),
+    ).toEqual({ OPTIONAL_TOKEN: "", B: "", C: "#not-a-comment", D: "" });
+  });
+
   it("throws a DotEnvError naming the line only", () => {
     expect(() => parseDotEnv(`X=1\nno equals ${SECRETS[0]}`)).toThrow(
       new DotEnvError("line 2 isn't NAME=value."),
@@ -471,6 +477,45 @@ describe("the AWS store", () => {
       },
     ]);
     expect(sent.map((s) => s.name)).toEqual([ListSecretsCommand.name]);
+  });
+
+  it("schedules a restored secret's deletion again when AWS refuses its new values", async () => {
+    const scheduled = () => named("InvalidRequestException", "It's scheduled for deletion.");
+    // Refused outright: the restore is undone.
+    const refused = sender({
+      CreateSecretCommand: scheduled(),
+      PutSecretValueCommand: named("AccessDeniedException", "not allowed"),
+    });
+    await expect(
+      awsVerifyEnvStore(refused.client, "us-east-1").put("acme/web", "qa", { A: SECRETS[0] ?? "" }),
+    ).rejects.toThrow(
+      /failed on storing lgtmoose\/verify\/acme\/web\/qa: .*It was restored first, so it's been scheduled for deletion again, on 2026-12-15 10:00 UTC: its OLD values aren't used\./,
+    );
+    expect(refused.sent.map((s) => s.name)).toEqual([
+      CreateSecretCommand.name,
+      RestoreSecretCommand.name,
+      PutSecretValueCommand.name,
+      DeleteSecretCommand.name,
+    ]);
+    expect(refused.sent.at(-1)?.input).toMatchObject({ RecoveryWindowInDays: 7 });
+    // The deletion fails too: says the OLD values are live.
+    const both = sender({
+      CreateSecretCommand: scheduled(),
+      PutSecretValueCommand: named("AccessDeniedException", "not allowed"),
+      DeleteSecretCommand: named("AccessDeniedException", "not allowed either"),
+    });
+    await expect(
+      awsVerifyEnvStore(both.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+    ).rejects.toThrow(/scheduling its deletion again failed too .*it holds its OLD values/);
+    // Maybe applied (a server error): never deleted, since the new values may be there.
+    const unsure = sender({
+      CreateSecretCommand: scheduled(),
+      PutSecretValueCommand: named("InternalServiceError", "try later"),
+    });
+    await expect(
+      awsVerifyEnvStore(unsure.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+    ).rejects.toThrow(/may hold its OLD values or the new ones/);
+    expect(unsure.sent.map((s) => s.name)).not.toContain(DeleteSecretCommand.name);
   });
 
   it("schedules a removal, and says when there's nothing to remove", async () => {
@@ -570,6 +615,21 @@ describe("the docker compose store", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toMatch(/\n {2}staging: A, changed \d{4}-\d{2}-\d{2}\n$/);
     expect(result.stdout).not.toContain("broken");
+    // Every file skipped: none could be read, not none stored.
+    const only = join(dir, "only");
+    await mkdir(only);
+    await writeFile(join(only, "lgtmoose__verify__acme__web__broken"), "{");
+    const none = await verify(
+      harness({ store: secretsDirVerifyEnvStore(only) }),
+      "env",
+      "list",
+      "acme/web",
+    );
+    expect(none.stdout).toBe(
+      "None of the verify environments stored for acme/web could be read (1 skipped; see the warnings).\n",
+    );
+    expect(none.stdout).not.toContain("No verify environments stored");
+    expect(none.stderr).toContain('Warning: skipped environment "broken"');
     expect(result.stderr).toBe(
       `Warning: skipped environment "broken": ${broken}: The stored verify environment isn't JSON.\n` +
         `Warning: skipped environment "wrong": ${join(secrets, "lgtmoose__verify__acme__web__wrong")}: The stored verify environment holds a variable that isn't NAME: string.\n`,
