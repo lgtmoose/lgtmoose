@@ -19,9 +19,12 @@ export async function collaboratorPermission(
   log: Log,
 ): Promise<Permission> {
   try {
-    return await collaboratorPermissionOrThrow(client, target, login);
+    return toCollaboratorPermission(
+      await client.request<CollaboratorReply>("GET", collaboratorPath(target, login)),
+    );
   } catch (error) {
-    // Not a collaborator: no access. Anything else is a failed read, treated the same way.
+    // Not a collaborator (a 404): no access. Anything else is a failed read, treated the same
+    // way. Both are logged.
     log("collaborator permission unread", {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -38,15 +41,23 @@ export async function collaboratorPermissionOrThrow(
   target: { owner: string; repo: string },
   login: string,
 ): Promise<Permission> {
-  const path = `/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/collaborators/${encodeURIComponent(login)}/permission`;
-  let reply: { permission?: unknown; role_name?: unknown };
+  let reply: CollaboratorReply;
   try {
-    reply = await client.request<{ permission?: unknown; role_name?: unknown }>("GET", path);
+    reply = await client.request<CollaboratorReply>("GET", collaboratorPath(target, login));
   } catch (error) {
     if (error instanceof GitHubError && error.status === 404) return "none";
     throw error;
   }
-  // `role_name` has maintain and triage; `permission` folds them into write and read.
+  return toCollaboratorPermission(reply);
+}
+
+type CollaboratorReply = { permission?: unknown; role_name?: unknown };
+
+const collaboratorPath = (target: { owner: string; repo: string }, login: string) =>
+  `/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/collaborators/${encodeURIComponent(login)}/permission`;
+
+/** `role_name` has maintain and triage; `permission` folds them into write and read. */
+function toCollaboratorPermission(reply: CollaboratorReply): Permission {
   const role = typeof reply.role_name === "string" ? reply.role_name : undefined;
   const permission = typeof reply.permission === "string" ? reply.permission : undefined;
   const named = toPermission(role);

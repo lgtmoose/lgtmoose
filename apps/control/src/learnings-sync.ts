@@ -12,6 +12,7 @@ import {
   type PermissionReader,
 } from "@lgtmoose/learnings";
 import { GitHubError } from "@lgtmoose/poster";
+import { commandHandle } from "./prepare.js";
 
 /**
  * The learnings sync (NIC-838). For each repository that opts in (`learnings.sync.enabled` in
@@ -71,15 +72,23 @@ export const DEFAULT_SYNC_BUDGET_MS = 10 * 60_000;
 
 const PULL_TITLE = "LGTMoose learnings sync";
 const COMMIT_MESSAGE = "Sync LGTMoose learnings";
-const PULL_BODY = [
-  `This PR writes the active learnings LGTMoose reviews this repository with to \`${LEARNINGS_FILE_PATH}\`.`,
-  "",
-  `- **To retire one of this repository's learnings**, delete its line from the file in this PR and merge it. LGTMoose retires it within a day, as \`@lgtmoose forget\` by whoever merged, with the same access check (write access).`,
-  "- **Org-wide learnings** aren't listed. Use `@lgtmoose forget` for them.",
-  "- **Other edits aren't kept.** Use `@lgtmoose learn:` and `@lgtmoose forget` to change learnings.",
-  "",
-  `LGTMoose updates this PR every 30 days while learnings change, and resets \`${SYNC_BRANCH}\` when it does, so merge or close it before then. Turn it off with \`learnings.sync.enabled: false\` in \`.lgtmoose.yaml\`.`,
-].join("\n");
+/**
+ * The sync PR's body. Commands are named with `handle` (`commandHandle`: the App's slug, else
+ * the deployment's first alias); with neither, by name only, rather than a guessed `@lgtmoose`.
+ */
+export function pullBody(handle: string | undefined): string {
+  const command = (name: string) =>
+    handle === undefined ? `LGTMoose's \`${name}\` command` : `\`@${handle} ${name}\``;
+  return [
+    `This PR writes the active learnings LGTMoose reviews this repository with to \`${LEARNINGS_FILE_PATH}\`.`,
+    "",
+    `- **To retire one of this repository's learnings**, delete its line from the file in this PR and merge it. LGTMoose retires it within a day, as ${command("forget")} by whoever merged, with the same access check (write access).`,
+    `- **Org-wide learnings** aren't listed. Use ${command("forget")} for them.`,
+    `- **Other edits aren't kept.** Use ${command("learn:")} and ${command("forget")} to change learnings.`,
+    "",
+    `LGTMoose updates this PR every 30 days while learnings change, and resets \`${SYNC_BRANCH}\` when it does, so merge or close it before then. Turn it off with \`learnings.sync.enabled: false\` in \`.lgtmoose.yaml\`.`,
+  ].join("\n");
+}
 
 /**
  * GitHub refused a write for a reason other than a missing permission, such as a ruleset on the
@@ -159,6 +168,8 @@ export interface LearningsSyncGitHub {
    */
   installations(): Promise<{ id: number; account: string; canWrite: boolean }[]>;
   forInstallation(installationId: number): Promise<LearningsSyncRepos>;
+  /** The App's slug: commands are `@<slug>`. */
+  slug?: () => Promise<string>;
 }
 
 /** A commit the sync pushed (`learning_syncs`). */
@@ -197,6 +208,8 @@ export interface LearningsSyncDeps {
   learnings: LearningStore;
   /** GitHub orgs or users whose repositories may be reviewed. */
   allowedOrgs: readonly string[];
+  /** `commandAliases`: the PR body names the first when the App's slug can't be read. */
+  commandAliases?: readonly string[];
   /** Shadow mode: nothing is written to GitHub, so the sync doesn't run. */
   shadow: boolean;
   /** How long a run starts new repositories for (`DEFAULT_SYNC_BUDGET_MS`). */
@@ -525,7 +538,7 @@ async function syncRepo(
         head: SYNC_BRANCH,
         base: base.name,
         title: PULL_TITLE,
-        body: PULL_BODY,
+        body: pullBody(await commandHandle(deps, deps.github)),
       });
     } catch (error) {
       // An error, not a skip: the repository isn't marked checked, so tomorrow's run pushes

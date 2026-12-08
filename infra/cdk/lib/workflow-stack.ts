@@ -976,6 +976,8 @@ export class WorkflowStack extends Stack {
         GITHUB_APP_SECRET_ARN: secretId(props.githubAppSecret),
         ALLOWED_ORGS: props.allowedOrgs.join(","),
         LGTMOOSE_SHADOW: String(props.shadow),
+        // The PR body names the first when the App's slug can't be read.
+        LGTMOOSE_COMMAND_ALIASES: (props.commandAliases ?? []).join(","),
         // Lets Node verify the RDS server certificate.
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
       },

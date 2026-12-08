@@ -38,6 +38,8 @@ interface FakeRepo {
   archived?: boolean;
   /** Runs as a commit is made, before the branch moves. */
   onCommit?: () => void;
+  /** The bodies of the PRs the sync opened. */
+  bodies?: string[];
   /** The sync branch's tip, and each commit's parent. */
   branchHead?: string;
   parents: Map<string, string>;
@@ -134,7 +136,8 @@ function fakeGitHub(
         target.branchHead = sha;
         return sha;
       },
-      async createPull(name) {
+      async createPull(name, pull) {
+        (repo(name).bodies ??= []).push(pull.body);
         if (repo(name).refusePull === true) {
           repo(name).refusePull = false;
           throw new GitHubError(403, "Resource not accessible by integration", "POST", "/pulls");
@@ -970,5 +973,35 @@ describe("syncLearnings", () => {
     expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 1, errors: 1 });
     const statuses = [(await get(one.id))?.status, (await get(two.id))?.status];
     expect(statuses).toEqual(expect.arrayContaining(["active", "retired"]));
+  });
+
+  it("names commands in the PR body with the App's handle", async () => {
+    for (const [slug, aliases, handle] of [
+      ["lgtmoose-acme", [], "@lgtmoose-acme"],
+      [undefined, ["moose"], "@moose"],
+      [undefined, [], undefined],
+    ] as const) {
+      const shop = fakeRepo(ENABLED);
+      const { deps, learnings } = setup({ "acme/shop": shop });
+      await learnings.insert(learning(), []);
+      deps.commandAliases = aliases;
+      deps.github = {
+        ...deps.github,
+        slug: async () => {
+          if (slug === undefined) throw new GitHubError(502, "Bad gateway", "GET", "/app");
+          return slug;
+        },
+      };
+      expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+      const body = shop.bodies?.[0] ?? "";
+      if (handle === undefined) {
+        expect(body).toContain("LGTMoose's `forget` command");
+        expect(body).not.toContain("@");
+      } else {
+        expect(body).toContain(`\`${handle} forget\``);
+        expect(body).toContain(`\`${handle} learn:\``);
+      }
+      expect(body).not.toContain("@lgtmoose ");
+    }
   });
 });

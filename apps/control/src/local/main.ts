@@ -406,6 +406,7 @@ async function main(): Promise<void> {
     store: drizzleLearningSyncStore(db),
     learnings: drizzleLearningStore(db),
     allowedOrgs: config.allowedOrgs,
+    commandAliases: config.commandAliases,
     shadow: config.shadow,
     log,
   };

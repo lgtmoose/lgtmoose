@@ -3,7 +3,7 @@ import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { databasePool, parseSecret, readSecret } from "./database.js";
-import { readLearningsSyncEnv } from "./env.js";
+import { readCommandAliases, readLearningsSyncEnv } from "./env.js";
 import {
   syncLearnings,
   type LearningsSyncCounts,
@@ -55,6 +55,7 @@ function syncDeps(): Promise<LearningsSyncDeps> {
       store: drizzleLearningSyncStore(db),
       learnings: drizzleLearningStore(db),
       allowedOrgs: env.allowedOrgs,
+      commandAliases: readCommandAliases(process.env),
       shadow: env.shadow,
       budgetMs: SYNC_BUDGET_MS,
       log,

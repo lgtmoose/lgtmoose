@@ -1,7 +1,8 @@
+import { generateKeyPairSync } from "node:crypto";
 import { GitHubClient } from "@lgtmoose/poster";
 import { describe, expect, it } from "vitest";
 import { SyncWriteRefused } from "./learnings-sync.js";
-import { installationLearningsSync } from "./learnings-sync-aws.js";
+import { githubLearningsSync, installationLearningsSync } from "./learnings-sync-aws.js";
 
 /** A fetch that answers `METHOD path` from `replies` (404 otherwise), and records each request. */
 function fakeFetch(replies: Record<string, { status?: number; body: unknown }>) {
@@ -165,5 +166,19 @@ describe("installationLearningsSync", () => {
     expect(await github.permissions("acme/shop", "maya")).toBe("maintain");
     expect(await github.permissions("acme/shop", "ghost")).toBe("none");
     await expect(github.permissions("acme/shop", "down")).rejects.toThrow("HTTP 502");
+  });
+});
+
+describe("githubLearningsSync", () => {
+  it("reads the App's slug once with the App JWT", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const { fetchFn, asked } = fakeFetch({ "GET /app": { body: { slug: "lgtmoose-acme" } } });
+    const github = githubLearningsSync(
+      { appId: 1, privateKey: privateKey.export({ type: "pkcs1", format: "pem" }).toString() },
+      { timeoutMs: 1000, log: () => {}, fetch: fetchFn },
+    );
+    expect(await github.slug?.()).toBe("lgtmoose-acme");
+    expect(await github.slug?.()).toBe("lgtmoose-acme");
+    expect(asked.map((request) => request.key)).toEqual(["GET /app"]);
   });
 });

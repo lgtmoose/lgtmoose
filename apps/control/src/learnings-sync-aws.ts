@@ -134,7 +134,19 @@ export function githubLearningsSync(
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     });
   const asApp = client(async () => appJwt(app.appId, app.privateKey));
+  // The App's slug, read once with its own JWT, as the conversation Lambda does.
+  let slugOnce: Promise<string> | undefined;
   return {
+    slug() {
+      slugOnce ??= asApp.request<{ slug?: unknown }>("GET", "/app").then((reply) => {
+        if (typeof reply.slug !== "string") throw new Error("GET /app returned no slug.");
+        return reply.slug;
+      });
+      slugOnce.catch(() => {
+        slugOnce = undefined;
+      });
+      return slugOnce;
+    },
     async installations() {
       const rows = installationsReply.parse(await asApp.list("/app/installations"));
       return rows.flatMap((row) =>
