@@ -73,6 +73,7 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
       version: RESULT_VERSION,
       status: "blocked",
       blocked: { reason: "runner_error", message: `The runner failed (${kind}).` },
+      ...(options.signal?.aborted ? { stopped: true as const } : {}),
       summary: { pass: 0, fail: 0, blocked: 0 },
       scenarios: [],
       appOutput: { untrusted: true, text: "", bytes: 0, truncated: false },
@@ -426,10 +427,16 @@ async function finish(
       until: Date.now() + OUTPUT_READ_MS,
       ...(signal ? { signal } : {}),
     })) ?? "";
-  // A stop signal that arrived after the run itself ended (while the output was read) still
-  // stops it: the result says so, and the CLI exits 3. Scenarios that ran keep their verdicts.
-  const stoppedLate = !parts.blocked && signal?.aborted === true;
-  const given = stoppedLate ? { reason: "aborted" as const, message: STOPPED } : parts.blocked;
+  // A stop signal, whenever it arrived, marks the result `stopped`, and the CLI exits 3. A run
+  // that wasn't blocked becomes blocked as `aborted`; one already blocked for another reason
+  // (a setup command that failed as the signal came) keeps that reason, with a note that the run
+  // was stopped. Scenarios that ran keep their verdicts.
+  const stopped = signal?.aborted === true;
+  let given = parts.blocked;
+  if (stopped && !given) given = { reason: "aborted", message: STOPPED };
+  else if (stopped && given && given.reason !== "aborted") {
+    given = { ...given, message: `${given.message} ${STOPPED}` };
+  }
   const blocked = given && {
     ...given,
     ...(given.errors
@@ -440,6 +447,7 @@ async function finish(
     version: RESULT_VERSION,
     status: blocked ? "blocked" : "completed",
     ...(blocked ? { blocked } : {}),
+    ...(stopped ? { stopped: true as const } : {}),
     summary,
     scenarios,
     appOutput: {

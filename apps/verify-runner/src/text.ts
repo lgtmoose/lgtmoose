@@ -14,13 +14,14 @@
 // The scenario format refuses the same set (@lgtmoose/verify-scenarios, schema.ts).
 const ANSI = new RegExp(
   [
-    // OSC (a title, an OSC 8 hyperlink), ended by BEL or ST, payload included; up to 2000
-    // characters, so it never stands for more than a run of stripped characters may.
-    "\\u001B\\][^\\u0007\\u001B]{0,2000}(?:\\u0007|\\u001B\\\\)",
-    "\\u009D[^\\u0007\\u009C]{0,2000}(?:\\u0007|\\u009C)",
-    // DCS, SOS, PM and APC, ended by ST, payload included.
-    "\\u001B[PX^_][^\\u001B]{0,2000}\\u001B\\\\",
-    "[\\u0090\\u0098\\u009E\\u009F][^\\u009C]{0,2000}\\u009C",
+    // OSC (a title, an OSC 8 hyperlink), ended by BEL or ST, and DCS, SOS, PM and APC, ended by
+    // ST, each with what it carries: up to 2000 characters, so it never stands for more than a
+    // run of stripped characters may. What it carries holds no ESC and no C1 control, so a scan
+    // stops at the next one, and a flood of introducers is read in linear time.
+    "\\u001B\\][^\\u0007\\u001B\\u0080-\\u009F]{0,2000}(?:\\u0007|\\u001B\\\\|\\u009C)",
+    "\\u009D[^\\u0007\\u001B\\u0080-\\u009F]{0,2000}(?:\\u0007|\\u001B\\\\|\\u009C)",
+    "\\u001B[PX^_][^\\u001B\\u0080-\\u009F]{0,2000}(?:\\u001B\\\\|\\u009C)",
+    "[\\u0090\\u0098\\u009E\\u009F][^\\u001B\\u0080-\\u009F]{0,2000}(?:\\u001B\\\\|\\u009C)",
     // CSI, and the other two-character escapes.
     "\\u001B\\[[0-?]*[ -/]*[@-~]",
     "\\u001B[@-Z\\\\-_]",
@@ -30,11 +31,6 @@ const ANSI = new RegExp(
 );
 const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 const INVISIBLE = /[\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
-/**
- * An escape that the end of a text cut short: its introducer and parameters, with no final
- * character. Before a redacted value it's the escape that took the value's first character.
- */
-const DANGLING_ESCAPE = /(?:\x1B\[|\x9B)[0-?]*[ -/]*$|\x1B$/;
 /* oxlint-enable no-control-regex */
 
 /**
@@ -66,7 +62,20 @@ export function sanitize(text: string): string {
   return text.replace(STRIPPED, strippedTo);
 }
 
-/** `text` with a cut-short escape at its end taken out (see `DANGLING_ESCAPE`). */
-export function dropDanglingEscape(text: string): string {
-  return text.replace(DANGLING_ESCAPE, "");
+/**
+ * Where an escape that the end of `text` cut short starts: its introducer (`ESC [` or CSI) and
+ * parameters with no final character, or a lone ESC. Before a redacted value it's the escape
+ * that took the value's first character; at a cut, it's half an escape. `text.length` when there
+ * is none. It reads back only over the escape's own characters.
+ */
+export function danglingEscapeStart(text: string): number {
+  const code = (at: number) => text.charCodeAt(at);
+  let i = text.length;
+  if (i > 0 && code(i - 1) === 0x1b) return i - 1;
+  // Intermediate characters (0x20-0x2F), then parameters (0x30-0x3F), read backwards.
+  while (i > 0 && code(i - 1) >= 0x20 && code(i - 1) <= 0x2f) i--;
+  while (i > 0 && code(i - 1) >= 0x30 && code(i - 1) <= 0x3f) i--;
+  if (i > 0 && code(i - 1) === 0x9b) return i - 1;
+  if (i > 1 && code(i - 1) === 0x5b && code(i - 2) === 0x1b) return i - 2;
+  return text.length;
 }

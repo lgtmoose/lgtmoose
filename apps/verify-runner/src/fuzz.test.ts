@@ -123,7 +123,9 @@ const ENCODINGS: {
   {
     name: "base64 wrapped at 76 or 64 columns",
     long: true,
-    encode: (v, pick) => wrapped(v, 50 + Math.floor(pick() * 30), pick() < 0.5 ? 76 : 64),
+    // As the tools print it: on lines of its own, or after a label on the first line.
+    encode: (v, pick) =>
+      `${pick() < 0.5 ? "\n" : " token: "}${wrapped(v, 50 + Math.floor(pick() * 30), pick() < 0.5 ? 76 : 64)}\n`,
   },
   { name: "with CRLF around it", encode: (v) => `\r\n${v}\r\n` },
 ];
@@ -176,7 +178,24 @@ function makeValues(pick: () => number): string[] {
   return values;
 }
 
-/** Decodes what a reader of the output could decode: percent encoding and escapes, twice. */
+/**
+ * Each run of base64 (either alphabet, its lines joined across LF and CRLF), decoded at each of
+ * the four alignments it can start at, so a value's base64 anywhere inside it decodes whole.
+ */
+function base64Decoded(text: string): string[] {
+  const out: string[] = [];
+  for (const [found] of text.matchAll(/[A-Za-z0-9+/_-]+(?:\r?\n[A-Za-z0-9+/_-]+)*/g)) {
+    const run = found.replace(/\r?\n/g, "").replace(/-/g, "+").replace(/_/g, "/");
+    if (run.length < 8) continue;
+    for (let k = 0; k < 4; k++) out.push(Buffer.from(run.slice(k), "base64").toString("utf8"));
+  }
+  return out;
+}
+
+/**
+ * Decodes what a reader of the output could decode: percent encoding and escapes, twice, and
+ * base64 (see `base64Decoded`), as it is or once percent-decoded.
+ */
 function decodedForms(text: string): string[] {
   const percent = (t: string) =>
     t.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
@@ -189,7 +208,12 @@ function decodedForms(text: string): string[] {
   const unescape = (t: string) =>
     t.replace(/\\u([0-9A-Fa-f]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
   const once = [text, percent(text), unescape(text), unescape(percent(text))];
-  return [...once, ...once.map((t) => unescape(percent(unescape(percent(t)))))].map(sanitize);
+  return [
+    ...once,
+    ...once.map((t) => unescape(percent(unescape(percent(t))))),
+    ...base64Decoded(text),
+    ...base64Decoded(percent(text)),
+  ].map(sanitize);
 }
 
 const isTokenChar = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_]/.test(c);

@@ -1,4 +1,4 @@
-import { INTRODUCERS, STRIPPED, dropDanglingEscape, sanitize, strippedTo } from "./text.js";
+import { INTRODUCERS, STRIPPED, danglingEscapeStart, strippedTo } from "./text.js";
 
 /** What a redacted value is replaced with. */
 export const REDACTED = "[REDACTED]";
@@ -28,14 +28,22 @@ const HASHED_FORM_LENGTH = 32;
 export type Range = [number, number];
 
 /**
- * For `cleanPart`: past `until` (epoch ms) it throws `OutOfTime`. With `most`, it renders only
- * about that many characters, from the start (or from the end, with `fromEnd`): enough to cut.
+ * How a part of a text is rendered. With `most`, rendering stops once about that many characters
+ * are written, from the start (or from the end, with `fromEnd`): enough to cut. The search
+ * itself always covers the whole text.
  */
-export interface PartOptions {
-  until?: number;
+export interface RenderOptions {
   most?: number;
   fromEnd?: boolean;
 }
+
+/** For `cleanPart`: past `until` (epoch ms) it throws `OutOfTime`. */
+export interface PartOptions extends RenderOptions {
+  until?: number;
+}
+
+/** Renders a part `[from, to)` of a text that `Redactor.prepare` searched. */
+export type PreparedText = (from: number, to: number, options?: RenderOptions) => Promise<string>;
 
 /** Replaces environment values in text. */
 export interface Redactor {
@@ -45,7 +53,7 @@ export interface Redactor {
    */
   text: (value: string) => string;
   /**
-   * For untrusted text: every value found (see `rangesOf`) replaced by `[REDACTED]`, and the
+   * For untrusted text: every value found (see `rangeSteps`) replaced by `[REDACTED]`, and the
    * rest stripped of escapes, controls and invisible characters (see `sanitize`).
    */
   clean: (value: string) => string;
@@ -55,6 +63,12 @@ export interface Redactor {
    * reading stopped can hold part of a value that ran past it, so callers keep clear of them.
    */
   cleanPart: (text: string, from: number, to: number, options?: PartOptions) => string;
+  /**
+   * `cleanPart` for a long text read in steps: searches `text` once, and returns a function that
+   * renders any part of it. The work is done in small steps, and `check` is called about every
+   * 20 ms of it: it can let other events in (a signal), and throw to stop the work.
+   */
+  prepare: (text: string, check: () => Promise<void>) => Promise<PreparedText>;
   /**
    * `clean`, cut to at most `max` characters (plus the `…` that marks a cut), never through a
    * `[REDACTED]` marker. Only the first `max + maxMatchLength` characters are read, more while
@@ -71,7 +85,7 @@ export interface Redactor {
   ) => string;
   /**
    * The longest stretch of text one value can take up in any form it's matched in, through every
-   * view (see `rangesOf`). The one margin every cut keeps from where reading stopped.
+   * view (see `rangeSteps`). The one margin every cut keeps from where reading stopped.
    */
   readonly maxMatchLength: number;
   /** A template tag that redacts each interpolated string (numbers are left as they are). */
@@ -103,8 +117,8 @@ export interface Redactor {
  * encoding nested deeper than above, a value an app deliberately transforms, a short value right
  * against a long one, a value with a run of more than MAX_STRIPPED_RUN stripped characters
  * inside it, a value both encoded and split by an escape or invisible character, an escape or
- * invisible character itself encoded inside a value, and text inside images (screenshots). Text escaped and then percent-encoded is caught: percent decoding comes
- * first.
+ * invisible character itself encoded inside a value, and text inside images (screenshots).
+ * Text escaped and then percent-encoded is caught: percent decoding comes first.
  *
  * Matching is a plain multi-string search, not a regular expression, so no value, however long,
  * can make building the redactor fail, and no error can quote a value.
@@ -147,55 +161,74 @@ export function createRedactor(values: Iterable<string>): Redactor {
   // as it is and decoded (see `decodedViews`); and, as it is only, with escapes, controls and
   // invisible characters taken out, and with only each escape's introducer taken out (an
   // escape's final character can be a value's first); and with line-wrapped base64 joined. Each
-  // view maps back to the original, so no match is applied before all are found. Past `until`
-  // (epoch ms), it throws `OutOfTime` between views.
-  const rangesOf = (text: string, until = Infinity): Int32Array => {
+  // view maps back to the original, so no match is applied before all are found. A match inside
+  // a control string (an OSC 8 link's target) is widened to the whole string. The work is done
+  // in steps (see `Steps`), one after each view and more inside long ones.
+  function* rangeSteps(text: string): Steps<Int32Array> {
     if (text === "" || none) return NO_RANGES;
     const hits = new Hits(text.length);
-    const searchIn = (view: View, base: View, finder: Finder) => {
-      finder(view.text, (start, end) => {
+    function* searchIn(view: View, base: View, finder: Finder): Steps<void> {
+      yield* finder(view.text, (start, end) => {
         let from = view.map ? view.map.starts[start]! : start;
         let to = view.map ? view.map.ends[end - 1]! : end;
         if (base.map) [from, to] = [base.map.starts[from]!, base.map.ends[to - 1]!];
         hits.add(from, to);
       });
-      if (Date.now() > until) throw new OutOfTime();
-    };
-    const search = (base: View, views: Iterable<{ view: View; spacedOnly?: boolean }>) => {
-      for (const { view, spacedOnly } of views) {
-        if (!spacedOnly) searchIn(view, base, find);
+      yield;
+    }
+    function* search(base: View, views: Iterable<DecodedView | undefined>): Steps<void> {
+      for (const item of views) {
+        if (item === undefined) {
+          yield;
+          continue;
+        }
+        const { view, spacedOnly } = item;
+        if (!spacedOnly) yield* searchIn(view, base, find);
         // Whitespace collapsed: only a form with a space can match differently there.
         if (findSpaced && (spacedOnly || LOOSE_WHITESPACE.test(view.text))) {
-          searchIn(through(collapsedView(view.text), view), base, findSpaced);
+          const collapsed = yield* collapsedView(view.text);
+          yield* searchIn(yield* through(collapsed, view), base, findSpaced);
         }
       }
-    };
+    }
     const raw: View = { text };
-    search(raw, decodedViews(text));
+    yield* search(raw, decodedViews(text));
     if (hasStripped(text)) {
-      const stripped = strippedView(text, STRIPPED);
-      search(stripped, [{ view: { text: stripped.text } }]);
+      const stripped = yield* strippedView(text, STRIPPED);
+      yield* search(stripped, [{ view: { text: stripped.text } }]);
       if (HAS_INTRODUCER.test(text)) {
-        const bare = strippedView(text, INTRODUCERS);
-        search(bare, [{ view: { text: bare.text } }]);
+        const bare = yield* strippedView(text, INTRODUCERS);
+        yield* search(bare, [{ view: { text: bare.text } }]);
       }
     }
-    if (WRAPPED_BASE64.test(text)) {
-      const joined = strippedView(text, BASE64_LINE_BREAK, false);
-      search(joined, [{ view: { text: joined.text } }]);
+    if (yield* hasWrappedBase64(text)) {
+      const joined = yield* strippedView(text, BASE64_LINE_BREAK, false);
+      yield* search(joined, [{ view: { text: joined.text } }]);
     }
-    return hits.ranges();
+    const ranges = yield* hits.ranges();
+    return HAS_CONTROL_STRING.test(text) ? widenOverControlStrings(text, ranges) : ranges;
+  }
+  const text = (value: string) => applyRanges(value, runSteps(rangeSteps(value)));
+  const cleanPart = (value: string, from: number, to: number, options: PartOptions = {}) => {
+    const until = options.until ?? Infinity;
+    return runSteps(
+      renderSteps(value, runSteps(rangeSteps(value), until), from, to, options),
+      until,
+    );
   };
-  const text = (value: string) => applyRanges(value, rangesOf(value));
-  const cleanPart = (value: string, from: number, to: number, options: PartOptions = {}) =>
-    render(value, rangesOf(value, options.until), from, to, options);
   const clean = (value: string) => cleanPart(value, 0, value.length);
+  const prepare = async (value: string, check: () => Promise<void>): Promise<PreparedText> => {
+    const ranges = await runStepsAsync(rangeSteps(value), check);
+    return (from, to, options) =>
+      runStepsAsync(renderSteps(value, ranges, from, to, options), check);
+  };
   const forms = [...long, ...short];
   const maxMatchLength = forms.length === 0 ? 0 : Math.max(...forms.map(matchSpan));
   return {
     text,
     clean,
     cleanPart,
+    prepare,
     cleanCut: (value, max, options = {}) => {
       // Read the cap plus the margin; more while stripping leaves less than the cap, up to a
       // fixed bound. What's shown stops the margin short of where reading stopped, unless the
@@ -258,21 +291,23 @@ const HAS_INTRODUCER = /[\x1B\x9B]/;
 /**
  * `text[from, to)` with each range replaced by `[REDACTED]` and the rest sanitized, a stretch at
  * a time, so an escape before a marker can't eat into it. A range that runs across `from` or `to`
- * is left out whole. An escape cut short just before a range took the value's first character:
- * it goes too, so its introducer doesn't stay behind as a stray `[`. The ranges must be merged
- * and sorted.
+ * is left out whole. An escape cut short at the end of a stretch, before a marker or at the cut,
+ * goes too (see `danglingEscapeStart`), so its introducer doesn't stay behind as a stray `[`.
+ * With `most`, it stops once about that many characters are written: stretches past them aren't
+ * read, and a long stretch is sanitized only that far (from its start, or keeping its end). The
+ * ranges must be merged and sorted.
  */
-function render(
+function* renderSteps(
   text: string,
   ranges: Int32Array,
   from: number,
   to: number,
-  options: PartOptions = {},
-): string {
+  options: RenderOptions = {},
+): Steps<string> {
   // Most text has nothing to strip: then each stretch is copied as it is.
   const strip = hasStripped(text);
-  const clean = (part: string, beforeMarker: boolean) =>
-    strip ? sanitize(beforeMarker ? dropDanglingEscape(part) : part) : part;
+  const fromEnd = options.fromEnd === true;
+  const most = options.most ?? Infinity;
   // The ranges inside [from, to): one that runs across either end is left out whole.
   const inside: number[] = [];
   for (let k = 0; k < ranges.length; k += 2) {
@@ -283,36 +318,76 @@ function render(
     if (start < from) from = end;
     else if (end > to) to = start;
     else inside.push(start, end);
+    if ((k & (STEP - 1)) === 0) yield;
   }
   if (from >= to) return "";
-  const most = options.most ?? Infinity;
   const out: string[] = [];
   let length = 0;
-  const add = (part: string) => {
+  function* add(start: number, end: number): Steps<void> {
+    let part = text.slice(start, end);
+    if (strip) {
+      part = part.slice(0, danglingEscapeStart(part));
+      part = yield* sanitizeSteps(part, most - length, fromEnd);
+    }
     out.push(part);
     length += part.length;
-  };
-  if (!options.fromEnd) {
+  }
+  if (!fromEnd) {
     let at = from;
     for (let k = 0; k < inside.length && length < most; k += 2) {
-      add(clean(text.slice(at, inside[k]!), true));
-      add(REDACTED);
+      yield* add(at, inside[k]!);
+      out.push(REDACTED);
+      length += REDACTED.length;
       at = inside[k + 1]!;
     }
-    if (length < most && at < to) add(clean(text.slice(at, to), false));
+    if (length < most && at < to) yield* add(at, to);
     return out.join("");
   }
   // From the end: stretches are made back to front, then put in order.
   let at = to;
-  let last = true;
   for (let k = inside.length - 2; k >= 0 && length < most; k -= 2) {
-    add(clean(text.slice(inside[k + 1]!, at), !last));
-    add(REDACTED);
+    yield* add(inside[k + 1]!, at);
+    out.push(REDACTED);
+    length += REDACTED.length;
     at = inside[k]!;
-    last = false;
   }
-  if (length < most && from < at) add(clean(text.slice(from, at), inside.length > 0));
+  if (length < most && from < at) yield* add(from, at);
   return out.reverse().join("");
+}
+
+/**
+ * `sanitize(text)`, in steps. With `fromEnd` false it stops once it has written `most`
+ * characters (what it returns is the start of the whole); with `fromEnd`, it reads to the end and
+ * keeps at least the last `most` characters.
+ */
+function* sanitizeSteps(text: string, most: number, fromEnd: boolean): Steps<string> {
+  const find = new RegExp(STRIPPED.source, STRIPPED.flags);
+  let out: string[] = [];
+  let length = 0;
+  let at = 0;
+  let count = 0;
+  const keep = (part: string) => {
+    if (part === "") return;
+    out.push(part);
+    length += part.length;
+  };
+  for (let match = find.exec(text); match; match = find.exec(text)) {
+    keep(text.slice(at, match.index));
+    keep(strippedTo(match[0]));
+    at = match.index + match[0].length;
+    if (!fromEnd && length >= most) return out.join("");
+    if (fromEnd && length > 2 * most + 4096) {
+      const tail = out.join("").slice(-(most + 4096));
+      out = [tail];
+      length = tail.length;
+    }
+    if (++count === STEP) {
+      count = 0;
+      yield;
+    }
+  }
+  keep(text.slice(at));
+  return out.join("");
 }
 
 const NO_RANGES = new Int32Array(0);
@@ -320,6 +395,91 @@ const NO_RANGES = new Int32Array(0);
 /** Thrown when a search runs past its time; what was being cleaned mustn't be shown. */
 export class OutOfTime extends Error {
   override name = "OutOfTime";
+}
+
+/** About how many characters of work go between two steps (see `Steps`). */
+const STEP = 1 << 15;
+
+/** How often, in ms of work, `runStepsAsync` calls its `check`. */
+const SLICE_MS = 20;
+
+/**
+ * Work done in steps: a generator that yields after each view it searches, and every STEP
+ * characters or so inside a long one, so a caller can check the time, or let other events in,
+ * without the work holding the thread for long.
+ */
+type Steps<T> = Generator<undefined, T, undefined>;
+
+/** Runs `steps` to the end. Past `until` (epoch ms) it throws `OutOfTime`, at the next step. */
+function runSteps<T>(steps: Steps<T>, until = Infinity): T {
+  for (;;) {
+    const next = steps.next();
+    if (next.done) return next.value;
+    if (Date.now() > until) throw new OutOfTime();
+  }
+}
+
+/** Runs `steps` to the end, calling `check` (which can yield, and throw) about every SLICE_MS. */
+async function runStepsAsync<T>(steps: Steps<T>, check: () => Promise<void>): Promise<T> {
+  let last = Date.now();
+  for (;;) {
+    const next = steps.next();
+    if (next.done) return next.value;
+    if (Date.now() - last >= SLICE_MS) {
+      await check();
+      last = Date.now();
+    }
+  }
+}
+
+/** Whether text can hold a control string: an OSC, DCS, SOS, PM or APC introducer. */
+// oxlint-disable-next-line no-control-regex -- ESC and the C1 introducers.
+const HAS_CONTROL_STRING = /[\x1B\x90\x98\x9D\x9E\x9F]/;
+
+/** The characters that end a control string's payload: BEL, ESC and C1 controls. */
+const endsPayload = (code: number) => code === 7 || code === 0x1b || (code >= 0x80 && code <= 0x9f);
+
+/** The most characters looked at on each side of a match for a control string around it. */
+const CONTROL_STRING_REACH = 2002;
+
+/**
+ * The ranges, each one inside a control string (a value in an OSC 8 link's target, or in a
+ * window title) widened to the whole string, introducer to terminator, so none of what the
+ * string carries shows beside the marker. Then merged again.
+ */
+function widenOverControlStrings(text: string, ranges: Int32Array): Int32Array {
+  const widened: number[] = [];
+  for (let k = 0; k < ranges.length; k += 2) {
+    const around = controlStringAround(text, ranges[k]!, ranges[k + 1]!);
+    const start = around ? Math.min(around[0], ranges[k]!) : ranges[k]!;
+    const end = around ? Math.max(around[1], ranges[k + 1]!) : ranges[k + 1]!;
+    const last = widened.length - 1;
+    if (last >= 0 && start <= widened[last]!) widened[last] = Math.max(widened[last]!, end);
+    else widened.push(start, end);
+  }
+  return Int32Array.from(widened);
+}
+
+/** The control string `[start, end)` lies in, if it lies in one: [introducer, after terminator). */
+function controlStringAround(text: string, start: number, end: number): Range | undefined {
+  const low = Math.max(0, start - CONTROL_STRING_REACH);
+  let i = start - 1;
+  while (i >= low && !endsPayload(text.charCodeAt(i))) i--;
+  if (i < low) return undefined;
+  const code = text.charCodeAt(i);
+  let osc: boolean;
+  if (code === 0x1b && "]PX^_".includes(text[i + 1] ?? "")) osc = text[i + 1] === "]";
+  else if (code === 0x9d || code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) {
+    osc = code === 0x9d;
+  } else return undefined;
+  const high = Math.min(text.length, end + CONTROL_STRING_REACH);
+  let j = end;
+  while (j < high && !endsPayload(text.charCodeAt(j))) j++;
+  if (j >= high) return undefined;
+  const next = text.charCodeAt(j);
+  if ((next === 7 && osc) || next === 0x9c) return [i, j + 1];
+  if (next === 0x1b && text[j + 1] === "\\") return [i, j + 2];
+  return undefined;
 }
 
 /**
@@ -337,34 +497,37 @@ class Hits {
   }
 
   /** The merged ranges, sorted, as [start, end] pairs; ranges that touch are merged too. */
-  ranges(): Int32Array {
+  *ranges(): Steps<Int32Array> {
     const reach = this.reach;
     if (!reach) return NO_RANGES;
     // Two passes, counting and then filling, so no array of pairs is built on the way.
-    const sweep = (emit: (start: number, end: number) => void) => {
-      let start = -1;
-      let end = -1;
-      for (let i = 0; i < reach.length; i++) {
-        const to = reach[i]!;
-        if (to <= i) continue;
-        if (end >= 0 && i <= end) {
-          if (to > end) end = to;
-        } else {
-          if (end >= 0) emit(start, end);
-          start = i;
-          end = to;
-        }
-      }
-      if (end >= 0) emit(start, end);
-    };
     let count = 0;
-    sweep(() => count++);
+    let end = -1;
+    for (let i = 0; i < reach.length; i++) {
+      if ((i & (STEP - 1)) === STEP - 1) yield;
+      const to = reach[i]!;
+      if (to <= i) continue;
+      if (end >= 0 && i <= end) {
+        if (to > end) end = to;
+      } else {
+        count++;
+        end = to;
+      }
+    }
     const merged = new Int32Array(count * 2);
-    let k = 0;
-    sweep((start, end) => {
-      merged[k++] = start;
-      merged[k++] = end;
-    });
+    let k = -1;
+    end = -1;
+    for (let i = 0; i < reach.length; i++) {
+      if ((i & (STEP - 1)) === STEP - 1) yield;
+      const to = reach[i]!;
+      if (to <= i) continue;
+      if (end >= 0 && i <= end) {
+        if (to > end) merged[k] = end = to;
+      } else {
+        merged[++k] = i;
+        merged[++k] = end = to;
+      }
+    }
     return merged;
   }
 }
@@ -385,7 +548,7 @@ const BREAK = String.fromCharCode(0);
  * `keepCarriageReturns` is false). A run of more than MAX_STRIPPED_RUN characters taken out
  * leaves a break.
  */
-function strippedView(text: string, pattern: RegExp, keepCarriageReturns = true): View {
+function* strippedView(text: string, pattern: RegExp, keepCarriageReturns = true): Steps<View> {
   const out = new ViewBuilder(text.length);
   const find = new RegExp(pattern.source, pattern.flags);
   let at = 0;
@@ -395,7 +558,12 @@ function strippedView(text: string, pattern: RegExp, keepCarriageReturns = true)
     if (run > MAX_STRIPPED_RUN) out.push(BREAK, runStart, runStart + run);
     run = 0;
   };
+  let count = 0;
   for (let match = find.exec(text); match; match = find.exec(text)) {
+    if (++count === STEP) {
+      count = 0;
+      yield;
+    }
     if (match.index > at) {
       endRun();
       out.copy(text, at, match.index);
@@ -416,13 +584,42 @@ function strippedView(text: string, pattern: RegExp, keepCarriageReturns = true)
   return out.view();
 }
 
-/** A line of base64 wrapped at 64 (`openssl base64`) or 76 (`base64`, MIME) columns. */
-const WRAPPED_BASE64 = /^[A-Za-z0-9+/]{64}\r?$|^[A-Za-z0-9+/]{76}\r?$/m;
+/**
+ * Whether text holds a line of base64 wrapped at 64 (`openssl base64`) or 76 (`base64`, MIME)
+ * columns: exactly that many base64 characters at the end of a line, alone on it or after other
+ * text (`token: `). One pass, in steps.
+ */
+function* hasWrappedBase64(text: string): Steps<boolean> {
+  let run = 0;
+  for (let i = 0; i <= text.length; i++) {
+    if ((i & (STEP - 1)) === STEP - 1) yield;
+    const code = i < text.length ? text.charCodeAt(i) : 10;
+    if (isBase64(code)) {
+      run++;
+      continue;
+    }
+    const lineEnd = code === 10 || (code === 13 && text.charCodeAt(i + 1) === 10);
+    if (lineEnd && (run === 64 || run === 76)) return true;
+    run = 0;
+  }
+  return false;
+}
+
+/** Whether a UTF-16 code unit is a standard base64 character (A-Z a-z 0-9 + /). */
+function isBase64(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 43 ||
+    code === 47
+  );
+}
 /** A line break between two base64 characters. */
 const BASE64_LINE_BREAK = /(?<=[A-Za-z0-9+/])\r?\n(?=[A-Za-z0-9+/])/g;
 
 /**
- * The most characters of text a match of `form` can stand for, in any view (see `rangesOf`). A
+ * The most characters of text a match of `form` can stand for, in any view (see `rangeSteps`). A
  * character of a view stands for at most 36 of the text: a `\uXXXX` escape whose characters are
  * escaped again (6 times 6), or 4 UTF-8 bytes percent-encoded twice with every character of the
  * inner encoding encoded (4 times 9). A space of a collapsed view stands for a run of up to 8
@@ -479,7 +676,7 @@ function isToken(text: string, index: number): boolean {
  * of zeros) stays linear. Two hashes modulo primes near 2^26 make a false match about one in
  * 2^52; one would only redact more than it should.
  */
-type Finder = (text: string, onHit: (start: number, end: number) => void) => void;
+type Finder = (text: string, onHit: (start: number, end: number) => void) => Steps<void>;
 
 function matcher(long: Set<string>, short: Set<string>): Finder {
   const anchor = MIN_SUBSTRING_LENGTH;
@@ -501,16 +698,16 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
     byLength.set(form.length, set);
     shortFirst.add(form.charCodeAt(0));
   }
-  return (text, onHit) => {
+  return function* (text, onHit) {
     let prefixes: PrefixHashes | undefined;
     for (let i = 0; i < text.length; i++) {
+      if ((i & (STEP - 1)) === STEP - 1) yield;
       const c = text.charCodeAt(i);
       if (longFirst.has(c)) {
         for (const { form, hash } of byPrefix.get(text.slice(i, i + anchor)) ?? []) {
           if (i + form.length > text.length) continue;
-          const same = hash
-            ? (prefixes ??= prefixHashes(text)).matches(i, hash)
-            : text.startsWith(form, i);
+          if (hash && !prefixes) prefixes = yield* prefixHashes(text);
+          const same = hash ? prefixes!.matches(i, hash) : text.startsWith(form, i);
           if (same) onHit(i, i + form.length);
         }
       }
@@ -559,11 +756,12 @@ interface PrefixHashes {
   matches: (at: number, form: FormHash) => boolean;
 }
 
-function prefixHashes(text: string): PrefixHashes {
+function* prefixHashes(text: string): Steps<PrefixHashes> {
   // Values stay below 2^26, so a product stays below 2^53 and is exact.
   const h1 = new Int32Array(text.length + 1);
   const h2 = new Int32Array(text.length + 1);
   for (let i = 0; i < text.length; i++) {
+    if ((i & (STEP - 1)) === STEP - 1) yield;
     const c = text.charCodeAt(i);
     h1[i + 1] = (h1[i]! * B1 + c) % P1;
     h2[i + 1] = (h2[i]! * B2 + c) % P2;
@@ -598,7 +796,10 @@ interface View {
 
 /** Builds a view's text and map one character at a time. */
 class ViewBuilder {
+  // Parts are joined into chunks as they come, so the view's text is never one join of millions
+  // of short parts (a step's worth of work at a time).
   private parts: string[] = [];
+  private chunks: string[] = [];
   private starts: Int32Array;
   private ends: Int32Array;
   private length = 0;
@@ -609,7 +810,7 @@ class ViewBuilder {
   }
 
   push(chars: string, start: number, end: number): void {
-    this.parts.push(chars);
+    this.add(chars);
     for (let k = 0; k < chars.length; k++) {
       if (this.length === this.starts.length) this.grow();
       this.starts[this.length] = start;
@@ -621,7 +822,7 @@ class ViewBuilder {
   /** Copies `text[from, to)` as it is: each character from its own position. */
   copy(text: string, from: number, to: number): void {
     if (to <= from) return;
-    this.parts.push(text.slice(from, to));
+    this.add(text.slice(from, to));
     while (this.length + (to - from) > this.starts.length) this.grow();
     for (let at = from; at < to; at++) {
       this.starts[this.length] = at;
@@ -630,9 +831,19 @@ class ViewBuilder {
     }
   }
 
+  private add(part: string): void {
+    this.parts.push(part);
+    if (this.parts.length === 4096) {
+      this.chunks.push(this.parts.join(""));
+      this.parts = [];
+    }
+  }
+
   view(): View {
+    this.chunks.push(this.parts.join(""));
+    this.parts = [];
     return {
-      text: this.parts.join(""),
+      text: this.chunks.join(""),
       map: {
         starts: this.starts.subarray(0, this.length),
         ends: this.ends.subarray(0, this.length),
@@ -660,30 +871,39 @@ const ESCAPED = /\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[\\/"'bfnrt])/;
  * the text has something it would change, and one at a time, so only a few are held at once.
  * `spacedOnly`: only a form with a space can match there differently (`+` decoded as a space).
  */
-function* decodedViews(text: string): Generator<{ view: View; spacedOnly?: boolean }> {
+function* decodedViews(text: string): Generator<DecodedView | undefined, void, undefined> {
   let last: View = { text };
   yield { view: last };
   for (let n = 0; n < 2 && ESCAPED.test(last.text); n++) {
-    last = through(unescaped(last.text), last);
+    last = yield* through(yield* unescaped(last.text), last);
     yield { view: last };
   }
   if (PERCENT.test(text)) {
-    const decoded = percentDecoded(text, false);
+    const decoded = yield* percentDecoded(text, false);
     yield { view: decoded };
-    if (ESCAPED.test(decoded.text)) yield { view: through(unescaped(decoded.text), decoded) };
+    if (ESCAPED.test(decoded.text)) {
+      yield { view: yield* through(yield* unescaped(decoded.text), decoded) };
+    }
     if (PERCENT.test(decoded.text)) {
-      yield { view: through(percentDecoded(decoded.text, false), decoded) };
+      yield { view: yield* through(yield* percentDecoded(decoded.text, false), decoded) };
     }
   }
-  if (text.includes("+")) yield { view: percentDecoded(text, true), spacedOnly: true };
+  if (text.includes("+")) yield { view: yield* percentDecoded(text, true), spacedOnly: true };
+}
+
+/** A view to search; `spacedOnly`: only a form with a space can match there differently. */
+interface DecodedView {
+  view: View;
+  spacedOnly?: boolean;
 }
 
 /** A view of `outer`'s text, mapped through `outer` into the original. */
-function through(inner: View, outer: View): View {
+function* through(inner: View, outer: View): Steps<View> {
   if (!outer.map) return inner;
   const { starts, ends } = inner.map!;
   const mapped = { starts: new Int32Array(starts.length), ends: new Int32Array(ends.length) };
   for (let i = 0; i < starts.length; i++) {
+    if ((i & (STEP - 1)) === STEP - 1) yield;
     mapped.starts[i] = outer.map.starts[starts[i]!]!;
     mapped.ends[i] = outer.map.ends[ends[i]! - 1]!;
   }
@@ -697,11 +917,16 @@ const LOOSE_WHITESPACE = /[^\S ]|\s{2,}/;
  * The text with each run of whitespace as one space. A run counts up to 8 characters, the bound
  * `matchSpan` assumes.
  */
-function collapsedView(text: string): View {
+function* collapsedView(text: string): Steps<View> {
   const out = new ViewBuilder(text.length);
   const run = /\s{1,8}/g;
   let i = 0;
+  let count = 0;
   for (let match = run.exec(text); match; match = run.exec(text)) {
+    if (++count === STEP) {
+      count = 0;
+      yield;
+    }
     out.copy(text, i, match.index);
     out.push(" ", match.index, match.index + match[0].length);
     i = match.index + match[0].length;
@@ -713,17 +938,22 @@ function collapsedView(text: string): View {
 const HEX2 = /^[0-9A-Fa-f]{2}$/;
 
 /** Decodes %XX runs as UTF-8 (and `+` as a space when asked), one character at a time. */
-function percentDecoded(text: string, plusIsSpace: boolean): View {
+function* percentDecoded(text: string, plusIsSpace: boolean): Steps<View> {
   const out = new ViewBuilder(text.length);
   const special = plusIsSpace ? /[%+]/g : /%/g;
   let i = 0;
+  let next = STEP;
   while (i < text.length) {
+    if (i >= next) {
+      next = i + STEP;
+      yield;
+    }
     // Characters up to the next `%` (or `+`) stand for themselves.
     special.lastIndex = i;
-    const next = special.exec(text)?.index ?? text.length;
-    if (next > i) {
-      out.copy(text, i, next);
-      i = next;
+    const stop = special.exec(text)?.index ?? text.length;
+    if (stop > i) {
+      out.copy(text, i, stop);
+      i = stop;
       continue;
     }
     if (text[i] === "%" && HEX2.test(text.slice(i + 1, i + 3))) {
@@ -759,11 +989,16 @@ function utf8Length(lead: number): number {
 const SINGLE_ESCAPES: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
 
 /** Decodes `\uXXXX`, `\xXX` and single-character backslash escapes. */
-function unescaped(text: string): View {
+function* unescaped(text: string): Steps<View> {
   const out = new ViewBuilder(text.length);
   const escape = /\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|([\\/"'bfnrt]))/y;
   let i = 0;
+  let nextStep = STEP;
   while (i < text.length) {
+    if (i >= nextStep) {
+      nextStep = i + STEP;
+      yield;
+    }
     // Characters up to the next backslash stand for themselves.
     const next = text.indexOf("\\", i);
     const stop = next === -1 ? text.length : next;
@@ -773,7 +1008,9 @@ function unescaped(text: string): View {
       continue;
     }
     escape.lastIndex = i;
-    const match = text[i] === "\\" ? escape.exec(text) : null;
+    // After ESC, a backslash ends a control string (ST): it never starts an escape.
+    const terminator = i > 0 && text.charCodeAt(i - 1) === 0x1b;
+    const match = text[i] === "\\" && !terminator ? escape.exec(text) : null;
     if (match) {
       const single = match[3];
       const char =

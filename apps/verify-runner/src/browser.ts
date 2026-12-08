@@ -16,6 +16,13 @@ import {
 const MAX_EVIDENCE_TEXT = 1000;
 /** Playwright's error text in a step's `detail`. */
 const MAX_DETAIL = 1000;
+/**
+ * Page text cleaned while a step runs (a step's `detail`) gets this long at most; past it, the
+ * text is replaced by NOT_CLEANED.
+ */
+const STEP_CLEAN_MS = 1000;
+/** What a step's page text is replaced with when it couldn't be cleaned in time. */
+export const NOT_CLEANED = "[not shown: it couldn't be cleaned in time]";
 /** Extra time past a step's timeout before the runner gives up on Playwright itself. */
 const HARD_TIMEOUT_GRACE_MS = 2000;
 /**
@@ -306,7 +313,7 @@ function fail(message: string, redactor: Redactor, detail?: string): StepOutcome
     fields:
       detail === undefined
         ? { message }
-        : { message, detail: redactor.cleanCut(detail, MAX_DETAIL) },
+        : { message, detail: cutInTime(redactor, detail, MAX_DETAIL) },
   };
 }
 
@@ -425,7 +432,7 @@ async function expectText(
   return fail(
     r`Expected ${describeSelector(step.target)} to ${step.exact ? "be" : "contain"} "${step.text}", but it didn't within ${timeout} ms.`,
     redactor,
-    seen === undefined ? undefined : `It showed: "${normalize(redactor.cleanCut(seen, 300))}"`,
+    seen === undefined ? undefined : `It showed: "${normalize(cutInTime(redactor, seen, 300))}"`,
   );
 }
 
@@ -444,7 +451,7 @@ async function expectUrl(
       return fail(
         redactor.tag`Expected the URL to ${match === "exact" ? "be" : "start with"} ${want}.`,
         redactor,
-        `It was ${redactor.cleanCut(url, 300)}`,
+        `It was ${cutInTime(redactor, url, 300)}`,
       );
     }
     await delay(Math.min(100, deadline - Date.now()));
@@ -770,5 +777,18 @@ function pad(n: number): string {
 function firstLine(error: unknown, redactor: Redactor): string {
   const text = error instanceof Error ? error.message : String(error);
   const [head = ""] = text.split(/\n\s*Call log:/);
-  return redactor.cleanCut(head, MAX_DETAIL).trim();
+  return cutInTime(redactor, head, MAX_DETAIL).trim();
+}
+
+/**
+ * Page text cleaned and cut while a step runs, within STEP_CLEAN_MS: past it, NOT_CLEANED, so
+ * no page text can hold a step (or a signal) up for long.
+ */
+export function cutInTime(redactor: Redactor, text: string, max: number): string {
+  try {
+    return redactor.cleanCut(text, max, { until: Date.now() + STEP_CLEAN_MS });
+  } catch (error) {
+    if (error instanceof OutOfTime) return NOT_CLEANED;
+    throw error;
+  }
 }

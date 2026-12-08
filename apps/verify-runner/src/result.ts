@@ -96,6 +96,11 @@ export interface VerifyResult {
   status: "completed" | "blocked";
   /** Why the run was blocked, when it was. */
   blocked?: { reason: BlockedReason; message: string; errors?: string[] };
+  /**
+   * Set when a stop signal (SIGTERM, SIGINT, SIGHUP) was received, whatever the reason in
+   * `blocked`: the CLI then exits 3.
+   */
+  stopped?: true;
   summary: { pass: number; fail: number; blocked: number };
   scenarios: ScenarioResult[];
   /** The app's stdout and stderr (setup commands included). Untrusted, capped, never a verdict. */

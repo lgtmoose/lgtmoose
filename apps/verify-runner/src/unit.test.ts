@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { setFlagsFromString } from "node:v8";
@@ -21,6 +21,7 @@ import {
   outputEndBytes,
   runToCompletion,
   spawnErrorMessage,
+  REAPER_SOURCE,
   spawnReaper,
   startProcess,
 } from "./process.js";
@@ -1048,16 +1049,21 @@ describe("createRedactor: line-wrapped base64", () => {
     for (const input of [secret, `user:${secret}`, `ab${secret}\n`]) {
       const encoded = encode(command, [...args], input, width);
       expect(encoded.split("\n").length).toBeGreaterThan(2);
-      const out = redactor.clean(`token:\n${encoded}end`);
-      expect(out).toContain(REDACTED);
-      // No line of the value's base64 is left, at any alignment.
-      const flat = out.replace(/\n/g, "");
-      for (const pad of ["", "a", "ab"]) {
-        const core = Buffer.from(pad + secret)
-          .toString("base64")
-          .slice(4, -4);
-        for (let i = 0; i + 12 <= core.length; i++) {
-          expect(flat).not.toContain(core.slice(i, i + 12));
+      // On lines of its own, or with its first line after a label.
+      for (const out of [
+        redactor.clean(`token:\n${encoded}end`),
+        redactor.clean(`token: ${encoded}end`),
+      ]) {
+        expect(out).toContain(REDACTED);
+        // No line of the value's base64 is left, at any alignment.
+        const flat = out.replace(/\n/g, "");
+        for (const pad of ["", "a", "ab"]) {
+          const core = Buffer.from(pad + secret)
+            .toString("base64")
+            .slice(4, -4);
+          for (let i = 0; i + 12 <= core.length; i++) {
+            expect(flat).not.toContain(core.slice(i, i + 12));
+          }
         }
       }
     }
@@ -1101,17 +1107,22 @@ describe("reading in time", () => {
     expect(() => redactor.cleanPart(`a ${KEY}`, 0, 5, { until })).toThrow(OutOfTime);
   });
 
-  it("shows no output, only why, once the time is up or the run is stopped", async () => {
+  it("shows no output, only why, once the time is up", async () => {
     const buffer = new OutputBuffer(64, createRedactor([KEY]));
     buffer.write(Buffer.from(`log ${KEY}\n`.repeat(50)));
     expect(await buffer.text({ until: Date.now() - 1 })).toBe(
       `[... ${buffer.bytes} bytes not read: they couldn't be cleaned in time ...]`,
     );
+  });
+
+  it("reads the output when the signal came before the read, over the cap too", async () => {
+    const buffer = new OutputBuffer(64, createRedactor([KEY]));
+    buffer.write(Buffer.from(`log ${KEY}\n`.repeat(50)));
     const controller = new AbortController();
     controller.abort();
-    expect(await buffer.text({ signal: controller.signal })).toBe(
-      `[... ${buffer.bytes} bytes not read: the run was stopped ...]`,
-    );
+    const out = await buffer.text({ signal: controller.signal });
+    expect(out).toMatch(/^log \[REDACTED\]\n/);
+    expect(out).toMatch(/bytes dropped/);
   });
 
   it("drops an evidence item whose cleaning runs past the budget", async () => {
@@ -1165,6 +1176,201 @@ describe("runVerify: old screenshots on an early return", () => {
       expect(readdirSync(join(folder, "screenshots"))).toEqual(["holiday.png"]);
     } finally {
       rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a flood of control-string introducers", () => {
+  const MiB = 1024 * 1024;
+  const value = Array.from({ length: 32 * 1024 }, (_, i) =>
+    String.fromCharCode(97 + ((i * 7) % 26)),
+  ).join("");
+  const ESC = String.fromCharCode(0x1b);
+
+  it.each([
+    ["U+0090 (DCS)", String.fromCharCode(0x90)],
+    ["U+009D (OSC)", String.fromCharCode(0x9d)],
+    ["ESC ]", `${ESC}]`],
+    ["ESC P", `${ESC}P`],
+  ])(
+    "is read in linear time: 4 Mi characters of %s",
+    (_, introducer) => {
+      const redactor = createRedactor([KEY]);
+      const flood = introducer.repeat((4 * MiB) / introducer.length);
+      const started = Date.now();
+      // About a second; quadratic, 4 Mi characters of U+0090 took over a minute.
+      expect(redactor.cleanCut(flood, 3000)).toBe("");
+      expect(Date.now() - started).toBeLessThan(10_000);
+    },
+    60_000,
+  );
+
+  /** 4 Mi characters of short values on every token, with a 32 KiB value: long views. */
+  const dense = () => {
+    const lines: string[] = [];
+    for (let i = 0, length = 0; length < 4 * MiB; i++) {
+      const line = `1 x 0 1 x 0 ${i} 1 x 0\n`;
+      lines.push(line);
+      length += line.length;
+    }
+    return lines.join("");
+  };
+
+  it.each([
+    ["a flood of U+0090", () => String.fromCharCode(0x90).repeat(4 * MiB)],
+    ["short values on every token", dense],
+  ])(
+    "stops cleanCut soon after its deadline, inside a long view: %s",
+    (_, make) => {
+      const redactor = createRedactor([value, "1", "x", "0"]);
+      const text = make();
+      const started = Date.now();
+      expect(() => redactor.cleanCut(text, 3000, { until: started + 20 })).toThrow(OutOfTime);
+      // A few ms past the deadline; one view of this text takes hundreds.
+      expect(Date.now() - started).toBeLessThan(120);
+    },
+    30_000,
+  );
+
+  it.each([
+    ["a flood of U+0090", Buffer.from(String.fromCharCode(0x90).repeat(256 * 1024))],
+    ["short values on every token", Buffer.from(dense().slice(0, 512 * 1024))],
+  ])(
+    "never holds up other events for long while it reads the output: %s",
+    async (_, chunk) => {
+      const buffer = new OutputBuffer(MiB, createRedactor([value, "1", "x", "0"]));
+      while (buffer.bytes < 20 * MiB) buffer.write(chunk);
+      // The longest the event loop waits for a turn while the output is read: how long a
+      // signal can wait to be seen.
+      let longest = 0;
+      let last = Date.now();
+      let reading = true;
+      const tick = () => {
+        const now = Date.now();
+        longest = Math.max(longest, now - last);
+        last = now;
+        if (reading) setImmediate(tick);
+      };
+      setImmediate(tick);
+      await buffer.text();
+      reading = false;
+      // About 40 ms; without steps inside a view, one took 400.
+      expect(longest).toBeLessThan(150);
+    },
+    30_000,
+  );
+
+  it("sees a signal during the output read, and shows only why", async () => {
+    const buffer = new OutputBuffer(MiB, createRedactor([value]));
+    const chunk = Buffer.from(String.fromCharCode(0x90).repeat(256 * 1024));
+    while (buffer.bytes < 20 * MiB) buffer.write(chunk);
+    const controller = new AbortController();
+    let abortedAt = 0;
+    const timer = setTimeout(() => {
+      abortedAt = Date.now();
+      controller.abort();
+    }, 100);
+    const out = await buffer.text({ signal: controller.signal });
+    clearTimeout(timer);
+    expect(abortedAt).toBeGreaterThan(0);
+    expect(Date.now() - abortedAt).toBeLessThan(150);
+    expect(out).toBe(`[... ${buffer.bytes} bytes not read: the run was stopped ...]`);
+  }, 30_000);
+});
+
+describe("clean: a value inside a control string", () => {
+  const ESC = String.fromCharCode(0x1b);
+  const BEL = String.fromCharCode(7);
+  const secret = "link-target-secret";
+
+  it("replaces the whole OSC 8 link around a value in its target", () => {
+    const redactor = createRedactor([secret]);
+    for (const end of [BEL, `${ESC}\\`, String.fromCharCode(0x9c)]) {
+      const link = `${ESC}]8;;http://example.invalid/?token=${secret}&next=1${end}`;
+      expect(redactor.clean(`see ${link}the docs${ESC}]8;;${end} now`)).toBe(
+        `see ${REDACTED}the docs now`,
+      );
+    }
+  });
+
+  it("doesn't read the backslash that ends a control string as an escape", () => {
+    const redactor = createRedactor([secret]);
+    const backslash = String.fromCharCode(92);
+    // Every character of the value as a `\uXXXX` escape, right after the link's ST (ESC \).
+    const escaped = secret
+      .split("")
+      .map((c) => `${backslash}u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
+      .join("");
+    const st = `${ESC}${backslash}`;
+    const text = `${ESC}]8;;http://example.invalid/${st}docs${ESC}]8;;${st}${escaped}!`;
+    expect(redactor.clean(text)).toBe(`docs${REDACTED}!`);
+  });
+
+  it("replaces a window title that holds a value, and leaves other text alone", () => {
+    const redactor = createRedactor([secret]);
+    const title = `${String.fromCharCode(0x9d)}0;job ${secret} running${BEL}`;
+    expect(redactor.clean(`a ${title}b`)).toBe(`a ${REDACTED}b`);
+    expect(redactor.clean(`a ${secret} ${ESC}]0;title${BEL}b`)).toBe(`a ${REDACTED} b`);
+  });
+});
+
+describe("cleanPart: an escape cut at the edge", () => {
+  it("leaves no stray [ where the cut falls inside an escape", () => {
+    const redactor = createRedactor(["Kabcdefghijklmnop"]);
+    const text = "start \x1B[Kabcdefghijklmnop and more";
+    expect(redactor.cleanPart(text, 0, 10)).toBe("start ");
+    expect(createRedactor([]).cleanPart("start \x1B[1;3", 0, 13)).toBe("start ");
+  });
+});
+
+describe("the reaper forgets a group", () => {
+  it("as soon as the group's leader exits, while the group is still there", async () => {
+    const calls: string[] = [];
+    const reaper = {
+      watch: (pid: number) => calls.push(`+${pid}`),
+      forget: (pid: number) => calls.push(`-${pid}`),
+    };
+    // The leader starts a child in its group and exits; the child stays.
+    const child = startProcess("sleep 30 & exit 0", {
+      cwd: tmpdir(),
+      env: appEnvironment({}),
+      output: new OutputBuffer(1024, createRedactor([])),
+      reaper,
+    });
+    const pid = child.pid!;
+    expect(calls).toEqual([`+${pid}`]);
+    await child.exited;
+    await vi.waitFor(() => expect(calls).toEqual([`+${pid}`, `-${pid}`]));
+    // The group outlived its leader; the runner itself still stops it.
+    expect(() => process.kill(-pid, 0)).not.toThrow();
+    await child.stop(100);
+  });
+
+  it("and the reaper process signals only the groups it still has", async () => {
+    const start = () => {
+      const group = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+      return group.pid!;
+    };
+    const kept = start();
+    const killed = start();
+    try {
+      const reaper = spawn(process.execPath, ["-e", REAPER_SOURCE], {
+        stdio: ["pipe", "ignore", "ignore"],
+      });
+      // As the runner writes it: both watched, then the first forgotten. Closing the pipe is
+      // the runner dying.
+      reaper.stdin.end(`+${kept}\n+${killed}\n-${kept}\n`);
+      await new Promise((resolve) => reaper.once("exit", resolve));
+      await vi.waitFor(() => expect(() => process.kill(-killed, 0)).toThrow());
+      expect(() => process.kill(-kept, 0)).not.toThrow();
+    } finally {
+      for (const pid of [kept, killed]) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
     }
   });
 });

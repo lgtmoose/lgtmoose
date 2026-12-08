@@ -106,19 +106,23 @@ export class OutputBuffer {
   }
 
   /**
-   * The kept text, cleaned (see `Redactor.clean`) and cut. It yields to other events between
-   * windows and stops at an abort, or once `until` (epoch ms) has passed; then it shows none of
-   * the output, only a line that says why, since what it hadn't cleaned can't be shown.
+   * The kept text, cleaned (see `Redactor.clean`) and cut. The work is done in small steps, and
+   * every 20 ms or so it yields to other events. It stops at an abort that arrives while it
+   * reads (one that came before still lets it read), or once `until` (epoch ms) has passed; then
+   * it shows none of the output, only a line that says why, since what it hadn't cleaned can't
+   * be shown.
    */
   async text(options: { until?: number; signal?: AbortSignal } = {}): Promise<string> {
     const until = options.until ?? Infinity;
+    const { signal } = options;
+    const abortedBefore = signal?.aborted === true;
     const check = async () => {
       await yieldToEvents();
-      if (options.signal?.aborted) throw new Stopped();
+      if (!abortedBefore && signal?.aborted) throw new Stopped();
       if (Date.now() > until) throw new OutOfTime();
     };
     try {
-      return await this.read(until, check);
+      return await this.read(check);
     } catch (error) {
       if (error instanceof Stopped)
         return `[... ${this.bytes} bytes not read: the run was stopped ...]`;
@@ -129,29 +133,31 @@ export class OutputBuffer {
     }
   }
 
-  private async read(until: number, check: () => Promise<void>): Promise<string> {
+  private async read(check: () => Promise<void>): Promise<string> {
     const nothingDropped = this.bytes === this.headBytes + this.tailBytes;
     if (nothingDropped) {
       // One buffer, so a character split between head and tail decodes whole.
       const whole = Buffer.concat([...this.head, ...this.tail]);
       if (this.bytes > this.cap) {
-        const head = await this.window(whole, true, until, check);
-        const tail = await this.window(whole, false, until, check);
+        const head = await this.window(whole, true, check);
+        const tail = await this.window(whole, false, check);
         if (head.read + tail.read < whole.length) return this.join(head.text, tail.text);
       }
-      // All of it is read as one (it's under the cap, or the windows meet).
+      // All of it is read as one (it's under the cap, or the windows meet): searched once, and
+      // rendered once, or twice more for the two ends when it's over the cap once cleaned.
       const text = whole.toString("utf8");
-      const all = this.redactor.cleanPart(text, 0, text.length, { until, most: this.cap + 1 });
-      if (all.length <= this.cap) return this.cutWhole(all);
       await check();
+      const part = await this.redactor.prepare(text, check);
+      const all = await part(0, text.length, { most: this.cap + 1 });
+      if (all.length <= this.cap) return this.cutWhole(all);
       const most = this.half + 1;
       return this.join(
-        this.redactor.cleanPart(text, 0, text.length, { until, most }),
-        this.redactor.cleanPart(text, 0, text.length, { until, most, fromEnd: true }),
+        await part(0, text.length, { most }),
+        await part(0, text.length, { most, fromEnd: true }),
       );
     }
-    const head = await this.window(Buffer.concat(this.head), true, until, check);
-    const tail = await this.window(Buffer.concat(this.tail), false, until, check);
+    const head = await this.window(Buffer.concat(this.head), true, check);
+    const tail = await this.window(Buffer.concat(this.tail), false, check);
     return this.join(head.text, tail.text);
   }
 
@@ -165,7 +171,6 @@ export class OutputBuffer {
   private async window(
     raw: Buffer,
     atStart: boolean,
-    until: number,
     check: () => Promise<void>,
   ): Promise<{ text: string; read: number }> {
     const margin = this.redactor.maxMatchLength;
@@ -179,13 +184,10 @@ export class OutputBuffer {
       if (atStart) while (to < raw.length && to > 0 && (raw[to]! & 0xc0) === 0x80) to--;
       else while (from > 0 && from < raw.length && (raw[from]! & 0xc0) === 0x80) from++;
       const read = raw.subarray(from, to).toString("utf8");
+      const part = await this.redactor.prepare(read, check);
       const text = atStart
-        ? this.redactor.cleanPart(read, 0, Math.max(0, read.length - margin), { until, most })
-        : this.redactor.cleanPart(read, Math.min(read.length, margin), read.length, {
-            until,
-            most,
-            fromEnd: true,
-          });
+        ? await part(0, Math.max(0, read.length - margin), { most })
+        : await part(Math.min(read.length, margin), read.length, { most, fromEnd: true });
       if (size >= raw.length || Buffer.byteLength(text) >= this.half) return { text, read: size };
       size = Math.min(raw.length, size * 2);
     }
@@ -307,8 +309,15 @@ export function spawnErrorMessage(error: unknown): string {
  */
 export function startProcess(
   command: Command,
-  options: { cwd: string; env: Record<string, string>; output: OutputBuffer },
+  options: {
+    cwd: string;
+    env: Record<string, string>;
+    output: OutputBuffer;
+    /** Who is told about the group; the runner's own reaper unless a test gives one. */
+    reaper?: Reaper;
+  },
 ): RunningProcess {
+  const tell = () => options.reaper ?? reaper();
   const [file, args] =
     typeof command === "string" ? ["/bin/sh", ["-c", command]] : [command[0]!, command.slice(1)];
   let child: ChildProcess;
@@ -362,19 +371,21 @@ export function startProcess(
   };
   // Every SIGKILL checks the group is still there: once it's gone, its id can be reused.
   const entry = {
-    pid: child.pid,
     kill: (signal: NodeJS.Signals) => {
       if (groupAlive()) killGroup(signal);
+    },
+    forget: () => {
+      if (child.pid !== undefined) tell().forget(child.pid);
     },
   };
   live.add(entry);
   if (child.pid !== undefined) {
     const pid = child.pid;
-    reaper().watch(pid);
+    tell().watch(pid);
     // The reaper forgets the group once its leader exits: from then on the group can empty and
     // its id be reused, and the reaper must never signal another group. What's left of the group
     // is still stopped in-process (`stop`, `killAllProcessGroups`).
-    void exited.then(() => reaper().forget(pid));
+    void exited.then(() => tell().forget(pid));
   }
 
   return {
@@ -391,7 +402,7 @@ export function startProcess(
       while (groupAlive() && Date.now() < until) await delay(Math.min(50, until - Date.now()));
       if (groupAlive()) killGroup("SIGKILL");
       live.delete(entry);
-      if (child.pid !== undefined) reaper().forget(child.pid);
+      entry.forget();
     },
   };
 }
@@ -439,13 +450,13 @@ export function abortPromise(signal: AbortSignal | undefined): {
 }
 
 // Every process group still running, so a runner that's exiting can kill them synchronously.
-const live = new Set<{ pid: number | undefined; kill: (signal: NodeJS.Signals) => void }>();
+const live = new Set<{ kill: (signal: NodeJS.Signals) => void; forget: () => void }>();
 
 /** Kills every process group the runner started that hasn't been stopped. */
 export function killAllProcessGroups(): void {
-  for (const { pid, kill } of live) {
+  for (const { kill, forget } of live) {
     kill("SIGKILL");
-    if (pid !== undefined) reaper().forget(pid);
+    forget();
   }
   live.clear();
 }
@@ -455,7 +466,7 @@ export function killAllProcessGroups(): void {
  * groups are running over a pipe. When the pipe closes, because the runner exited in any way (out
  * of memory, SIGKILL, a crash, where no exit handler runs), it kills every group still running.
  */
-const REAPER_SOURCE = `
+export const REAPER_SOURCE = `
 const groups = new Set();
 let pending = "";
 process.stdin.setEncoding("utf8");

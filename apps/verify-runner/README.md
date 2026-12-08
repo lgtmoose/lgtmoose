@@ -10,12 +10,12 @@ verify-runner <input.json> <result.json>
 
 Exit codes:
 
-| Code | When                                                                                |
-| ---- | ----------------------------------------------------------------------------------- |
-| 0    | A result was written, whatever its verdicts.                                        |
-| 2    | The input was refused (`input_invalid`). A blocked result is still written.         |
-| 3    | SIGTERM, SIGINT or SIGHUP stopped the run (`aborted`). A blocked result is written. |
-| 1    | No result could be written (bad usage, or the result file couldn't be written).     |
+| Code | When                                                                              |
+| ---- | --------------------------------------------------------------------------------- |
+| 0    | A result was written, whatever its verdicts.                                      |
+| 2    | The input was refused (`input_invalid`). A blocked result is still written.       |
+| 3    | SIGTERM, SIGINT or SIGHUP stopped the run (`stopped: true`). A result is written. |
+| 1    | No result could be written (bad usage, or the result file couldn't be written).   |
 
 Screenshots go in `screenshots/` next to the result.
 
@@ -227,15 +227,20 @@ When the run as a whole is blocked (nothing could run, or it was stopped), `stat
 and `blocked` gives the reason. Scenarios that had already finished keep their verdicts, and every
 other scenario is listed as blocked with that reason.
 
+When a stop signal was received at any point, the result has `"stopped": true` and the runner
+exits 3, whatever else happened. A run that wasn't blocked is blocked as `aborted`. A run already
+blocked for another reason (a setup command that failed as the signal came) keeps that reason,
+and its message ends with "The run was stopped."
+
 **`host_refused`.** A refusal is a connection refused, a proxy or tunnel failure, or a name that
-didn't resolve (`net::ERR_NAME_NOT_RESOLVED`, which is how a network without DNS for a host
-refuses it), for a host off loopback other than the app's. Loopback is `127.0.0.0/8`, `[::1]`,
-`localhost` and every name under it (`app.localhost`), with or without a trailing dot, as
-Chromium resolves them, the unspecified addresses `0.0.0.0` and `[::]`, which connect to the
-local host on Linux, and `127.0.0.0/8` as an IPv4-mapped address (`[::ffff:127.0.0.1]`). Nothing on loopback is behind the egress policy, so a refused connection
-there is the app's own failure and is never counted. A
-failed scenario is blocked only when the failing step depended on a refusal. That means one of
-these was refused during the failing step or the step before it:
+didn't resolve (`net::ERR_NAME_NOT_RESOLVED`, which is how a network without DNS for a host refuses
+it), for a host off loopback other than the app's. Loopback is `127.0.0.0/8`, `[::1]`, `localhost`
+and every name under it (`app.localhost`), with or without a trailing dot, as Chromium resolves
+them, the unspecified addresses `0.0.0.0` and `[::]`, which connect to the local host on Linux, and
+`127.0.0.0/8` as an IPv4-mapped address (`[::ffff:127.0.0.1]`). Nothing on loopback is behind the
+egress policy, so a refused connection there is the app's own failure and is never counted. A failed
+scenario is blocked only when the failing step depended on a refusal. That means one of these was
+refused during the failing step or the step before it:
 
 - a navigation of the page itself (not of an iframe);
 - a WebSocket;
@@ -255,12 +260,13 @@ names no host, since the page chose it: it says a host the step needed was refus
 - **Only the given environment.** The app and its setup commands get exactly `env`, plus
   `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` when `env` doesn't set one.
   Nothing from the runner's own environment is passed to them. Chromium is launched with an empty
-  environment too. This keeps values out by accident, not by force: the app runs as the runner's
-  own user, so it can read the runner's environment (`/proc/<pid>/environ`) and the input file,
-  which holds every `env` value; and Chromium runs without its own sandbox. Isolating the app
-  from the runner needs a separate user or the runner's container (NIC-1321). An `env` value, a command or an argv holding NUL is refused as
-  `input_invalid`, with a message that doesn't quote it. Node's own spawn errors, which can quote
-  a value, are never written: the runner says what went wrong in its own words.
+  environment too. This keeps values out by accident, not by force: the app runs as the runner's own
+  user, so it can read the runner's environment (`/proc/<pid>/environ`) and the input file, which
+  holds every `env` value; and Chromium runs without its own sandbox. Isolating the app from the
+  runner needs a separate user or the runner's container (NIC-1321). An `env` value, a command or an
+  argv holding NUL is refused as `input_invalid`, with a message that doesn't quote it. Node's own
+  spawn errors, which can quote a value, are never written: the runner says what went wrong in its
+  own words.
 - **Redaction.** Every `env` value is replaced with `[REDACTED]` in what the runner writes. That
   covers:
 
@@ -300,8 +306,10 @@ names no host, since the page chose it: it says a host the step needed was refus
     taken out; and with the line breaks of wrapped base64 taken out. Every view maps back to the
     original text, so every match, in every view, is a range of the original. Each match is
     marked over the original as it's found (4 bytes a character, however many matches there
-    are), and the marks are applied once, then the text between them is stripped. A run of more
-    than 2048 stripped characters counts as a break that no value matches across. So a value split
+    are), and the marks are applied once, then the text between them is stripped. A match inside
+    a control string (a value in an OSC 8 link's target, or in a window title) is widened to the
+    whole string, so nothing it carries shows beside the marker. A run of more than 2048 stripped
+    characters counts as a break that no value matches across. So a value split
     by a zero-width character or a terminal escape is caught, a value an escape runs into (`ESC [`
     directly before `K...`, where the `K` would end the escape) is replaced whole with the escape,
     and a value that holds another value (a database URL and its port) is caught whole even when
@@ -326,12 +334,16 @@ names no host, since the page chose it: it says a host the step needed was refus
     copies bytes, so a flood of output can't exhaust memory or hold up a signal. The output is
     read once the app and the browser have been stopped. Each end is read in a window that
     doubles until its cleaned text, less the margin, holds half the cap, or until it holds the
-    whole end, and only as much of a window is written out as the cut needs. Output under the cap
-    is read in one go. A longer read yields to other events between windows, and has 15 seconds:
-    at a stop signal, or once the time is up, none of the output is shown, only a line that says
-    how many bytes weren't read and why. 20 MB
-    of output with a 32 KiB value and short values on every token reads in about a second, with
-    a few hundred megabytes at most (a test holds it to 10 seconds and 768 MB).
+    whole end. Each window is searched whole, once; then only as much of it is rendered as the
+    cut needs. Output that's read whole (under the cap, or where the two ends meet) is searched
+    once too. The work is done in small steps: every 20 ms or so it yields to other events, so a
+    signal is seen within about that long. The read has 15 seconds. A stop signal that arrives
+    while it reads, or the end of that time, stops it: then none of the output is shown, only a
+    line that says how many bytes weren't read and why. A signal that came before the read
+    doesn't stop it. 20 MB of output with a 32 KiB value and short values on every token reads in
+    about a second, with a few hundred megabytes at most (a test holds it to 10 seconds and
+    768 MB). A flood of escape or control-string introducers is read in linear time: 4 Mi
+    characters of U+0090 take about a second.
     Output that strips to almost nothing (a flood of control characters), or a margin larger than
     an end keeps (values hundreds of kilobytes long in total), shows less than the cap.
   - **The longest form.** A character of a value can stand for up to 36 characters of text (a
@@ -345,17 +357,15 @@ names no host, since the page chose it: it says a host the step needed was refus
   - **Any length.** The matcher is a plain multi-string search, not a regular expression, so a
     value of any length allowed (32 KiB) works, and no error can quote a value.
   - **Not covered:** other encodings (hex, HTML entities, compression or encryption), a value the
-    app deliberately transforms (reversed, split across lines), a value percent-encoded and
-    then backslash-escaped, so that the `%` itself is escaped (`secr\u002565tvalue`), escapes or
-    percent encoding nested deeper than listed above (escaped three times, percent-encoded three
-    times, or escaped twice inside percent encoding), a short value inside a longer word or
-    written right against a long value (`<long value>1`, where the `1` isn't a whole token), the
-    base64 of a short value, a value with a run of more than 2048 stripped characters inside it,
-    a value both encoded (escaped, percent-encoded, base64) and split by an escape or an
-    invisible character, and an escape or invisible character that is itself encoded inside a
-    value (`\u200b` or `%E2%80%8B` for a zero-width space, a surrogate pair split around an
-    escape). A
-    value escaped and then
+    app deliberately transforms (reversed, split across lines), a value percent-encoded and then
+    backslash-escaped, so that the `%` itself is escaped (`secr\u002565tvalue`), escapes or percent
+    encoding nested deeper than listed above (escaped three times, percent-encoded three times, or
+    escaped twice inside percent encoding), a short value inside a longer word or written right
+    against a long value (`<long value>1`, where the `1` isn't a whole token), the base64 of a short
+    value, a value with a run of more than 2048 stripped characters inside it, a value both encoded
+    (escaped, percent-encoded, base64) and split by an escape or an invisible character, and an
+    escape or invisible character that is itself encoded inside a value (`\u200b` or `%E2%80%8B` for
+    a zero-width space, a surrogate pair split around an escape). A value escaped and then
     percent-encoded (`%5Cu0065`) is caught. Redaction is a guard against accidental leaks, not
     against an app that's trying to leak.
 
@@ -367,47 +377,50 @@ names no host, since the page chose it: it says a host the step needed was refus
   from that folder (files named like `01-08-cart-total.png`), and nothing else, so screenshots
   from an earlier run never sit beside a new result. The count is capped by
   `limits.maxScreenshots`, and only screenshots actually taken count against it.
-- **The app's output is untrusted.** Its stdout and stderr are capped (the first and last halves
-  of `limits.maxAppOutputBytes` are kept, cut by bytes at a character boundary), and stripped of
-  terminal escapes (OSC sequences, such as a title or an OSC 8 hyperlink, and DCS, SOS, PM and
-  APC strings go whole, with what they carry), C0 and C1 controls, and invisible characters: every format character
-  (bidirectional, zero-width, the soft hyphen, tag characters, annotation marks), every
-  default-ignorable character (the variation selectors, U+FE0F included, so an emoji shows in its
-  default style; the combining grapheme joiner; the Mongolian free variation selectors; Hangul
-  fillers), the line and paragraph separators, and lone surrogates. The scenario format refuses the same
-  characters. It's kept in `appOutput`, apart from the
-  verdicts. Console errors and failed requests are cleaned the same way, capped in count and
-  length, and kept in each scenario's `evidence`. They're held raw while the scenario runs, each
-  text a copy of its first 256 KiB (so a 16 MB console error doesn't stay in memory), and
-  cleaned once it ends, refused origins included. Cleaning yields between items, so it sees a
-  stop signal, and has its own budget for each scenario: 2 seconds, cut short by the run's
-  deadline, but at least half a second. The budget holds inside an item too: an item still being
-  cleaned when it runs out is dropped. What isn't cleaned by then, or once the run is stopped,
-  is dropped and counted in `evidence.dropped`, never shown raw. A step's `detail` can quote the page, so it's
-  untrusted and cleaned too. `verdict` and `reason` are the runner's own. `message` is the
-  runner's wording, and quotes only the scenario's own text (a selector, an expected text, a URL
-  path), redacted. It never quotes the page or the app: not an error, not a hostname. A
-  `host_refused` message says a host was refused, and `evidence.refusedOrigins` says which.
-- **Process groups.** Every command starts in its own process group. When a command or the run
-  ends, the runner sends the group SIGTERM, waits up to 3 seconds for the whole group to exit
-  (not only the process it started), then sends SIGKILL to whatever is left. A setup command's
-  leftover background processes get the same once the command exits: a setup step can't leave a
-  process running beside the app. A group that's already gone gets no signal, since its id can
-  be reused, and the same check comes before every SIGKILL. If the runner itself dies without
-  running its exit handlers (out of memory, or SIGKILL), a small reaper process it started, in a
-  group of its own, sees its pipe to the runner close and SIGKILLs every group still running. It
-  forgets a group as soon as that group's leader exits (the runner itself still stops what's
-  left of it). If the reaper can't start, the runner says so on stderr and goes on. Run the runner under an init
-  (`docker run --init`, or tini as PID 1), so the reaper and anything orphaned are reaped. Chromium exits by itself when its pipe to
-  the runner closes. A process that leaves
-  the group (with `setsid`, or by daemonizing into a new session) escapes this. Containing those
-  is the runner's container's job (NIC-1321): it is torn down after every run.
+- **The app's output is untrusted.** Its stdout and stderr are capped (the first and last halves of
+  `limits.maxAppOutputBytes` are kept, cut by bytes at a character boundary), and stripped of
+  terminal escapes (OSC sequences, such as a title or an OSC 8 hyperlink, and DCS, SOS, PM and APC
+  strings go whole, with what they carry), C0 and C1 controls, and invisible characters: every
+  format character (bidirectional, zero-width, the soft hyphen, tag characters, annotation marks),
+  every default-ignorable character (the variation selectors, U+FE0F included, so an emoji shows in
+  its default style; the combining grapheme joiner; the Mongolian free variation selectors; Hangul
+  fillers), the line and paragraph separators, and lone surrogates. The scenario format refuses the
+  same characters. It's kept in `appOutput`, apart from the verdicts. Console errors and failed
+  requests are cleaned the same way, capped in count and length, and kept in each scenario's
+  `evidence`. They're held raw while the scenario runs, each text a copy of its first 256 KiB (so a
+  16 MB console error doesn't stay in memory), and cleaned once it ends, refused origins included.
+  Cleaning yields between items, so it sees a stop signal, and has its own budget for each scenario:
+  2 seconds, cut short by the run's deadline, but at least half a second. The budget holds inside an
+  item too: an item still being cleaned when it runs out is dropped. What isn't cleaned by then, or
+  once the run is stopped, is dropped and counted in `evidence.dropped`, never shown raw. A step's
+  `detail` can quote the page, so it's untrusted and cleaned too, within a second: past that, it
+  says only that it couldn't be cleaned in time. `verdict` and `reason` are the runner's own.
+  `message` is the runner's wording, and quotes only the scenario's own text (a selector, an
+  expected text, a URL path), redacted. It never quotes the page or the app: not an error, not a
+  hostname. A `host_refused` message says a host was refused, and `evidence.refusedOrigins` says
+  which.
+- **Process groups.** Every command starts in its own process group. When a command or the run ends,
+  the runner sends the group SIGTERM, waits up to 3 seconds for the whole group to exit (not only
+  the process it started), then sends SIGKILL to whatever is left. A setup command's leftover
+  background processes get the same once the command exits: a setup step can't leave a process
+  running beside the app. A group that's already gone gets no signal, since its id can be reused,
+  and the same check comes before every SIGKILL. If the runner itself dies without running its exit
+  handlers (out of memory, or SIGKILL), a small reaper process it started, in a group of its own,
+  sees its pipe to the runner close and SIGKILLs every group still running. It forgets a group as
+  soon as that group's leader exits (the runner itself still stops what's left of it). If the reaper
+  can't start, the runner says so on stderr and goes on. Run the runner under an init
+  (`docker run --init`, or tini as PID 1), so the reaper and anything orphaned are reaped. Chromium
+  exits by itself when its pipe to the runner closes. A process that leaves the group (with
+  `setsid`, or by daemonizing into a new session) escapes this. Containing those is the runner's
+  container's job (NIC-1321): it is torn down after every run.
 - **Signals.** SIGTERM, SIGINT and SIGHUP stop the run at once, in any phase: setup, the ready
   wait or a step. Every process group is stopped, unfinished scenarios are blocked as `aborted`,
-  the result is written, and the runner exits 3. A signal that arrives after the scenarios
-  ended, while the output is read, does the same: `blocked.reason` is `aborted`, the scenarios
-  that ran keep their verdicts, and output still being read is shown only as a line that says
-  it wasn't read. Chromium is launched without Playwright's own
+  the result is written with `"stopped": true`, and the runner exits 3. Any signal received does
+  this, whenever it came: a run that ended before it is blocked as `aborted` (its scenarios keep
+  their verdicts), and a run already blocked for another reason keeps that reason, with a note
+  that it was stopped. The app's output is still read when the signal came first; a signal that
+  arrives while the output is read cuts the read short, and the output is shown only as a line
+  that says it wasn't read. Chromium is launched without Playwright's own
   signal handlers, so a signal never closes the browser under a running step.
 - **Isolation between scenarios.** Each scenario gets a fresh browser context: no cookies, storage
   or service workers carry over.
@@ -421,31 +434,35 @@ names no host, since the page chose it: it says a host the step needed was refus
 pnpm --filter @lgtmoose/verify-runner test
 ```
 
-The fixtures in `fixtures/` are tiny Node HTTP servers with no dependencies: `working`,
-`seeded-bug` (the cart total counts one item too many), `never-ready` (never listens),
-`slow-headers` (answers a byte every 500 ms and never finishes its headers), and `needs-env`. Without `SHOP_API_KEY`, `needs-env` prints its whole environment and exits. With it,
-it leaks the key every way it can: in its output (raw, encoded, base64, escaped), on the page, in
-console errors, in a raw `fetch` and in a GET form. `working` and `never-ready` can fork a child,
-to prove the whole group is killed both when a run ends normally and when it's stopped. A
-fixture never outlives its test (`fixtures/lifetime.mjs`): it exits once the process that started
-it is gone, and after five minutes in any case; the child it forks stops after two minutes. The
-test files also stop every process group a run started, and every runner they started, when they
-end, even after a failed or timed-out test.
+The fixtures in `fixtures/` are tiny Node HTTP servers with no dependencies: `working`, `seeded-bug`
+(the cart total counts one item too many), `never-ready` (never listens), `slow-headers` (answers a
+byte every 500 ms and never finishes its headers), and `needs-env`. Without `SHOP_API_KEY`,
+`needs-env` prints its whole environment and exits. With it, it leaks the key every way it can: in
+its output (raw, encoded, base64, escaped), on the page, in console errors, in a raw `fetch` and in
+a GET form. `working` and `never-ready` can fork a child, to prove the whole group is killed both
+when a run ends normally and when it's stopped. A fixture never outlives its test
+(`fixtures/lifetime.mjs`): it exits once the process that started it is gone, and after five minutes
+in any case; the child it forks stops after two minutes. The test files also stop every process
+group a run started, and every runner they started, when they end, even after a failed or timed-out
+test.
 
 The tests cover every blocked reason (`time_limit` during setup, the ready wait and a step;
 `runner_error` with a browser that fails under the scenario, and with one closed during a step;
-`app_exited` after the app exits mid-run; the app's group killed when the runner dies of
-SIGKILL), a seeded fuzz test of redaction (random values, ASCII, Cyrillic, CJK and emoji, 21
-encodings, values inside values, short values as tokens of their own, filler, caps, chunked
-output, and megabytes of output with values where bytes are dropped), a bound on the memory and
-time a large log takes to read, `ready.port`, the caps on console errors and failed
-requests and their dropped counts, page errors, each step option (`expect_url` by prefix,
-`wait_for` hidden and detached, `press` on a target, a full-page screenshot), private screenshots, only the runner's own old screenshots removed from
-a reused folder (on early returns too), the process group's grace period, signals during setup,
-the ready wait, a step and while the output is read, the CLI's exit codes and that a result is always written, Chromium's empty
-environment, and redaction in every encoding above. They also cover each kind of refused
-request: a fetch and a WebSocket excuse a failing step; an iframe, a `sendBeacon` ping, images
-and anything on loopback don't. Third-party hosts are `*.invalid` names, which never resolve.
+`app_exited` after the app exits mid-run; the app's group killed when the runner dies of SIGKILL), a
+seeded fuzz test of redaction (random values, ASCII, Cyrillic, CJK and emoji, 21 encodings, values
+inside values, short values as tokens of their own, filler, caps, chunked output, and megabytes of
+output with values where bytes are dropped; what it checks decodes percent encoding, escapes and
+base64 at every alignment), a bound on the memory and time a large log takes to read, floods of
+control-string introducers read in linear time, a deadline and a signal seen within a fraction of a
+second, the reaper forgetting a group when its leader exits, `ready.port`, the caps on console
+errors and failed requests and their dropped counts, page errors, each step option (`expect_url` by
+prefix, `wait_for` hidden and detached, `press` on a target, a full-page screenshot), private
+screenshots, only the runner's own old screenshots removed from a reused folder (on early returns
+too), the process group's grace period, signals during setup, the ready wait, a step and while the
+output is read, the CLI's exit codes and that a result is always written, Chromium's empty
+environment, and redaction in every encoding above. They also cover each kind of refused request: a
+fetch and a WebSocket excuse a failing step; an iframe, a `sendBeacon` ping, images and anything on
+loopback don't. Third-party hosts are `*.invalid` names, which never resolve.
 
 The browser tests run when Playwright's Chromium can start, and are skipped otherwise. With
 `LGTMOOSE_TEST_BROWSER=1` a browser that won't start fails them instead. CI's

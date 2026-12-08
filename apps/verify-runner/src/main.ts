@@ -21,8 +21,9 @@ const MAX_INPUT_BYTES = 4 * 1024 * 1024;
 const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 
 function exitCodeFor(result: VerifyResult): number {
+  // A stop signal comes first, whatever else blocked the run.
+  if (result.stopped || result.blocked?.reason === "aborted") return EXIT_CODES.stopped;
   if (result.blocked?.reason === "input_invalid") return EXIT_CODES.inputRefused;
-  if (result.blocked?.reason === "aborted") return EXIT_CODES.stopped;
   return EXIT_CODES.written;
 }
 

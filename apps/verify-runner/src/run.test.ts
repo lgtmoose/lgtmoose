@@ -601,6 +601,48 @@ describe("every blocked reason, and the run's own limits", () => {
     });
   });
 
+  it("keeps setup_failed when a signal came as the run ended, and marks the result stopped", async () => {
+    const port = await freePort();
+    const controller = new AbortController();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [cartScenario],
+        setup: [[process.execPath, "-e", "process.exit(2)"]],
+      }),
+      {
+        outputDir,
+        signal: controller.signal,
+        // The setup command has failed, and the run is ending.
+        log: (line) => {
+          if (line === "stopped the app") controller.abort();
+        },
+      },
+    );
+    expect(result.blocked).toEqual({
+      reason: "setup_failed",
+      message: "Setup command 1 failed (exit code 2). The run was stopped.",
+    });
+    // The CLI exits 3 for a stopped result, whatever its reason.
+    expect(result.stopped).toBe(true);
+  });
+
+  it("leaves a result that no signal stopped unmarked", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [cartScenario],
+        setup: [[process.execPath, "-e", "process.exit(2)"]],
+      }),
+      { outputDir, signal: new AbortController().signal },
+    );
+    expect(result.blocked?.reason).toBe("setup_failed");
+    expect(result.stopped).toBeUndefined();
+  });
+
   it("blocks with time_limit when the run's time runs out during setup", async () => {
     const port = await freePort();
     const result = await runVerify(
@@ -974,5 +1016,8 @@ describe.skipIf(!browserAvailable)("a stop signal after the scenarios ended", ()
     expect(result.status).toBe("blocked");
     expect(result.blocked).toEqual({ reason: "aborted", message: "The run was stopped." });
     expect(result.scenarios[0]!.verdict).toBe("pass");
+    expect(result.stopped).toBe(true);
+    // The signal came before the output was read, so the output is still shown.
+    expect(result.appOutput.text).toMatch(/listening/);
   }, 30_000);
 });
