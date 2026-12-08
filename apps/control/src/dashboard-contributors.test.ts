@@ -1463,6 +1463,21 @@ describe("a run's personal providers by viewer (NIC-1335)", () => {
     expect(runForViewer(run, viewer(7, []))).toEqual(shown);
   });
 
+  it("names them to an owner only for a repository they could see at sign-in", () => {
+    expect(runForViewer(run, { userId: 1, repos: ["acme/other"], ownerOrgs: ["acme"] })).toEqual(
+      hidden,
+    );
+  });
+
+  it("matches the run's repository to the owner's whatever its case", () => {
+    const mixed = { ...run, repo: "Acme/App" };
+    expect(runForViewer(mixed, viewer(1, ["acme"]))).toMatchObject({
+      repo: "Acme/App",
+      personalProviders: ["claude-personal"],
+      authorCredential: false,
+    });
+  });
+
   it("only says the author's credential ran it to anyone else", () => {
     // A member, an owner of another org, a session without a user ID, and a token.
     expect(runForViewer(run, viewer(1, []))).toEqual(hidden);

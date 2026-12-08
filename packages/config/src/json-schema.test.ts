@@ -14,4 +14,13 @@ describe("JSON schemas", () => {
     expect(schema).toContain("chatgpt-login");
     expect(schema).toContain("service-account");
   });
+
+  it("tells editors the reserved provider id is refused (NIC-1335)", () => {
+    const schema = jsonSchemas()["lgtmoose.config.schema.json"] as {
+      properties: { providers: { items: { properties: { id: Record<string, unknown> } } } };
+    };
+    const id = schema.properties.providers.items.properties.id;
+    expect(id.not).toEqual({ const: "person" });
+    expect(id.description).toContain('"person" is reserved');
+  });
 });

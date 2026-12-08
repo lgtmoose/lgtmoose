@@ -548,6 +548,13 @@ describe("dashboard API", () => {
       personalProviders: ["claude-personal"],
       authorCredential: false,
     });
+    // Not by login: someone signed in as Bob with another user ID (a renamed account whose old
+    // login was taken) isn't the author.
+    const sameLogin = await runsAs(
+      fakeGitHub({ login: async () => "Bob", identity: async () => ({ login: "Bob", id: 8 }) }),
+    );
+    expect(sameLogin.runs[0]).toMatchObject({ personalProviders: [], authorCredential: true });
+    expect(sameLogin.body).not.toContain("claude-personal");
   });
 
   it("refuses a state-changing request from another origin", async () => {

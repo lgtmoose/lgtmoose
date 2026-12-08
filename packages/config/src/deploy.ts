@@ -127,9 +127,11 @@ const providerSchema = z
       .refine((id) => id !== RESERVED_PROVIDER_ID, {
         message: `"${RESERVED_PROVIDER_ID}" is reserved for PR authors' own tokens recorded before personal providers: choose another id`,
       })
-      .describe(
-        "Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it.",
-      ),
+      .meta({
+        description: `Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it. "${RESERVED_PROVIDER_ID}" is reserved.`,
+        // What the refine above says, for editors reading the JSON schema.
+        not: { const: RESERVED_PROVIDER_ID },
+      }),
     harness: z
       .enum(HARNESSES, {
         // Cursor is now Grok Build: the old harness name is refused rather than mapped.

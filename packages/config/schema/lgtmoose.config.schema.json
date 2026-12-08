@@ -35,7 +35,10 @@
           "id": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{0,31}$",
-            "description": "Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it."
+            "description": "Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it. \"person\" is reserved.",
+            "not": {
+              "const": "person"
+            }
           },
           "harness": {
             "type": "string",
