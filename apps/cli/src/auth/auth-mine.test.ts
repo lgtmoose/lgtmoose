@@ -182,7 +182,9 @@ describe("auth claude --mine", () => {
     expect(result.stdout).toContain(
       "personalCredentials.claude is off and lgtmoose.config.json has no personal provider",
     );
-    expect(result.stdout).toContain('docs/compose.md, "Applying a config change"');
+    expect(result.stdout).toContain(
+      'Then apply the config change as in docs/compose.md, "Applying a config change".',
+    );
     expect(result.stdout).not.toContain("deployed");
     expect(h.run).not.toHaveBeenCalled();
   });
@@ -780,7 +782,7 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
         'auth codex failed: No personal provider in lgtmoose.config.json takes {"harness":"codex","auth":"chatgpt-login"} ' +
           'or {"harness":"codex","auth":"access-token"}. Add one to "providers", for example ' +
           '{"id":"codex","harness":"codex","auth":"chatgpt-login","credentials":"personal"}, then ' +
-          'apply it as in docs/compose.md, "Applying a config change".\n',
+          'apply the config change as in docs/compose.md, "Applying a config change".\n',
       );
       // The example is a provider the config takes.
       const example = JSON.parse(
@@ -800,7 +802,7 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
       expect(claude.stdout).toContain(
         "personalCredentials.claude is off and lgtmoose.config.json has no personal provider, so " +
           "nothing uses it until one is added. Then " +
-          'apply it as in docs/compose.md, "Applying a config change".\n',
+          'apply the config change as in docs/compose.md, "Applying a config change".\n',
       );
 
       const aws = harness({

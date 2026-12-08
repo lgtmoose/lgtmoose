@@ -669,10 +669,11 @@ function legacyClaude(config: DeployConfig): ProviderConfig {
 
 /**
  * How a changed lgtmoose.config.json takes effect under docker compose: a pointer to the one
- * place the procedure lives, which checks the egress hosts and recreates the containers that
- * read the config.
+ * place the procedure lives. It re-checks the egress hosts and recreates the runner, the egress
+ * proxy and (if used) the dashboard, which read the config and `.env` only at start.
  */
-const COMPOSE_APPLY_CONFIG = 'apply it as in docs/compose.md, "Applying a config change".';
+const COMPOSE_APPLY_CONFIG =
+  'apply the config change as in docs/compose.md, "Applying a config change".';
 
 /**
  * The personal provider a `--mine` command stores for, and the auth method: the one `--id`
