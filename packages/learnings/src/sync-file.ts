@@ -57,6 +57,18 @@ function inline(text: string): string {
   return text.replace(/\s+/g, " ").trim().replace(/&/g, "&amp;").replace(/</g, "&lt;");
 }
 
+/** A value for a double-quoted HTML attribute: `&`, `<`, `>` and `"` escaped, so it can't end the
+ * attribute, add another, or open a comment. */
+function attribute(text: string): string {
+  return text
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 function sameRepo(a: string | undefined, b: string): boolean {
   return a !== undefined && a.toLowerCase() === b.toLowerCase();
 }
@@ -81,15 +93,17 @@ function scopeOf(learning: Learning): { order: string; title: string } {
  * marker as a raw HTML block (it starts with `<!--`): no inline parsing, so no code spans. Text in
  * backticks is HTML there like the rest, which is why `inline` escapes `<` and `&` everywhere on
  * it, backticks or not. (The path-glob heading is Markdown, so its code span is real: see
- * `scopeOf`.)
+ * `scopeOf`.) For the same reason the source PR is an HTML `<a>`: a Markdown link there would
+ * show as its literal text.
  */
 function entry(learning: Learning, repo: string, webUrl: string): string {
   const category = learning.category === undefined ? "" : ` (${inline(learning.category)})`;
-  // Only a PR in this repository is linked: another repository's name could be private.
+  // An HTML link, not a Markdown one: the line is HTML (see above). Only a PR in this repository
+  // is linked: another repository's name could be private.
   const source =
     learning.sourcePr === undefined || !sameRepo(learning.sourceRepo, repo)
       ? ""
-      : ` From [${learning.sourceRepo}#${learning.sourcePr}](${webUrl}/${learning.sourceRepo}/pull/${learning.sourcePr}).`;
+      : ` From <a href="${attribute(`${webUrl}/${learning.sourceRepo}/pull/${learning.sourcePr}`)}">${inline(`${learning.sourceRepo}#${learning.sourcePr}`)}</a>.`;
   return `- <!-- learning:${learning.id} -->${category} ${inline(learning.text)}${source}`;
 }
 

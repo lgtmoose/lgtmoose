@@ -75,12 +75,12 @@ describe("renderLearningsFile", () => {
         "",
         "### This repository",
         "",
-        "- <!-- learning:a1 --> Use the money helpers. From [acme/shop#7](https://github.com/acme/shop/pull/7).",
-        "- <!-- learning:a2 --> Prefer early returns. From [acme/shop#7](https://github.com/acme/shop/pull/7).",
+        '- <!-- learning:a1 --> Use the money helpers. From <a href="https://github.com/acme/shop/pull/7">acme/shop#7</a>.',
+        '- <!-- learning:a2 --> Prefer early returns. From <a href="https://github.com/acme/shop/pull/7">acme/shop#7</a>.',
         "",
         "### Paths matching `src/api/**`",
         "",
-        "- <!-- learning:b1 --> Handlers return JSON. From [acme/shop#7](https://github.com/acme/shop/pull/7).",
+        '- <!-- learning:b1 --> Handlers return JSON. From <a href="https://github.com/acme/shop/pull/7">acme/shop#7</a>.',
         "",
       ].join("\n"),
     );
@@ -126,6 +126,26 @@ describe("renderLearningsFile", () => {
     // The same learnings read back the same: an unchanged file stays unchanged.
     expect(sameLearnings(file, renderLearningsFile("acme/shop", [code]))).toBe(true);
     expect([...learningIdsInFile(file)]).toEqual(["c1"]);
+  });
+
+  it("links the source PR with an HTML anchor whose URL and text can't break out", () => {
+    const linked = learning({ id: "l1", repo: 'acme/a&"b', sourceRepo: 'acme/a&"b', sourcePr: 7 });
+    const file = renderLearningsFile('acme/a&"b', [linked], {
+      webUrl: 'https://git.test/" onmouseover="x"><!-- learning:evil --><b>',
+    });
+    const line = file.split("\n").find((text) => text.includes("learning:l1")) ?? "";
+    // The line is HTML, so the link is an anchor; every `"`, `<` and `>` in the URL is escaped.
+    expect(line).toContain(
+      ' From <a href="https://git.test/&quot; onmouseover=&quot;x&quot;&gt;&lt;!-- learning:evil --&gt;&lt;b&gt;/acme/a&amp;&quot;b/pull/7">acme/a&amp;"b#7</a>.',
+    );
+    // One tag, one attribute: the URL can't end it or add another.
+    expect(line.match(/<a [^>]*>/g)).toHaveLength(1);
+    expect(line.match(/<a ([^>]*)>/)?.[1]).toMatch(/^href="[^"]*"$/);
+    expect([...learningIdsInFile(file)]).toEqual(["l1"]);
+    const again = renderLearningsFile('acme/a&"b', [linked], {
+      webUrl: 'https://git.test/" onmouseover="x"><!-- learning:evil --><b>',
+    });
+    expect(sameLearnings(file, again)).toBe(true);
   });
 
   it("never lets code in backticks open a comment or forge a marker", () => {

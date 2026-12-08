@@ -95,8 +95,8 @@ export function pullBody(handle: string | undefined): string {
 }
 
 /**
- * GitHub refused a write for a reason other than a missing permission, such as a ruleset on the
- * branch. The repository is skipped like one the App can't write to.
+ * A write GitHub refused: a 403 that isn't a rate limit, or a 422 such as a ruleset on the branch.
+ * The repository is skipped like one the App can't write to.
  */
 export class SyncWriteRefused extends Error {
   /**

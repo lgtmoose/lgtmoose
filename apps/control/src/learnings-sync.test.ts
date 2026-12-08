@@ -390,7 +390,7 @@ describe("syncLearnings", () => {
     // Org-wide learnings come from other repositories, which may be private.
     expect(file).not.toContain(org.id);
     expect(file).not.toContain("Short commits.");
-    expect(file).toContain("(https://github.com/acme/shop/pull/3)");
+    expect(file).toContain('<a href="https://github.com/acme/shop/pull/3">acme/shop#3</a>');
     expect(file).not.toContain("Not this repo.");
     expect(file).not.toContain("Not yet.");
     expect(store.rows).toMatchObject([{ repo: "acme/shop", prNumber: 100, learningIds: [own.id] }]);
