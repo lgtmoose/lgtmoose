@@ -668,20 +668,11 @@ function legacyClaude(config: DeployConfig): ProviderConfig {
 }
 
 /**
- * How a changed lgtmoose.config.json takes effect under docker compose (docs/compose.md,
- * "Upgrading and stopping"). The runner and the dashboard read it only at start, and the runner
- * refuses to start when `LGTMOOSE_EGRESS_HOSTS` in `.env` doesn't match it, as a personal
- * provider's hosts can change it. `restart` doesn't read a changed `.env` and `up -d` doesn't
- * see a changed mounted file, so the egress hosts are checked, then the runner and the egress
- * proxy (and the dashboard, when it runs) are recreated; `--no-deps` leaves Postgres and the
- * gateway alone. From the repo root, where the CLI runs; compose still reads `.env` beside
- * compose.yaml.
+ * How a changed lgtmoose.config.json takes effect under docker compose: a pointer to the one
+ * place the procedure lives, which checks the egress hosts and recreates the containers that
+ * read the config.
  */
-const COMPOSE_APPLY_CONFIG =
-  "re-run the egress-hosts command (docs/compose.md, step 3), update LGTMOOSE_EGRESS_HOSTS in " +
-  "deploy/compose/.env if its list changed, and recreate the runner and the egress proxy " +
-  "(add dashboard if you run it):\n" +
-  "  docker compose -f deploy/compose/compose.yaml up -d --no-deps --force-recreate runner egress-proxy";
+const COMPOSE_APPLY_CONFIG = 'apply it as in docs/compose.md, "Applying a config change".';
 
 /**
  * The personal provider a `--mine` command stores for, and the auth method: the one `--id`

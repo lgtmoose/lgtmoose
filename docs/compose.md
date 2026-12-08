@@ -98,9 +98,8 @@ its App ID, private key and webhook secret), and a credential for each provider.
    ```
 
    The runner applies the database migrations and creates the gateway's login on every start.
-   The runner and the dashboard read `lgtmoose.config.json` only at start, and the runner checks
-   it against `LGTMOOSE_EGRESS_HOSTS`: after changing it, apply it as in
-   [Upgrading and stopping](#upgrading-and-stopping).
+   The runner and the dashboard read `lgtmoose.config.json` only at start: after changing it,
+   apply it as in [Applying a config change](#applying-a-config-change).
 
 5. Point the App's webhook URL at `https://<your host>/webhooks/github` (see below).
 
@@ -256,6 +255,28 @@ credential broker works as on AWS: each provider's credential is leased per sand
 `concurrency` (always 1 for a ChatGPT sign-in), and a refreshed `auth.json` is written back
 only by the lease holder, for the same account, into `secrets/`.
 
+## Applying a config change
+
+The runner and the dashboard read `lgtmoose.config.json` only at start, and the runner refuses
+to start when `LGTMOOSE_EGRESS_HOSTS` in `.env` doesn't match the config, a personal provider's
+hosts included. `docker compose up -d` doesn't recreate a container for a change to the mounted
+config alone, and `docker compose restart` doesn't read a changed `.env`. So after changing the
+config, in `deploy/compose`:
+
+1. Run the egress-hosts command from [Setting it up](#setting-it-up), step 3, again.
+2. If its list differs, update `LGTMOOSE_EGRESS_HOSTS` in `.env`.
+3. Recreate the runner and the egress proxy:
+
+   ```bash
+   docker compose up -d --no-deps --force-recreate runner egress-proxy
+   ```
+
+   - If you run the dashboard, add `dashboard` to the end.
+   - If you run more than one runner, add `--scale runner=N` (see
+     [More than one runner](#more-than-one-runner)): without it, `up` leaves one.
+
+   `--no-deps` leaves Postgres alone.
+
 ## Upgrading and stopping
 
 Read the [upgrade notes](upgrading.md#notes-for-specific-changes) first: some changes need a
@@ -274,20 +295,8 @@ docker compose --profile build build
 docker compose up -d
 ```
 
-`docker compose up -d` recreates only the containers whose image or settings changed: a change
-to the mounted `lgtmoose.config.json` alone isn't one, and `docker compose restart` doesn't read
-a changed `.env`. After changing the config, run the egress-hosts command from step 3 of
-[Setting it up](#setting-it-up) again, and if its list differs, update `LGTMOOSE_EGRESS_HOSTS`
-in `.env`: a personal provider's hosts count too, and the runner refuses to start when they
-don't match. Then recreate the runner and the egress proxy, in `deploy/compose` (the CLI prints
-the same command for the repository root, with `-f deploy/compose/compose.yaml`):
-
-```bash
-docker compose up -d --no-deps --force-recreate runner egress-proxy
-```
-
-If you run the dashboard, add `dashboard` to the end. `--no-deps` leaves Postgres, whose data
-is in its named volume either way, and the gateway running.
+`docker compose up -d` doesn't pick up a change to the mounted `lgtmoose.config.json` alone:
+for that, see [Applying a config change](#applying-a-config-change).
 
 The runner applies new migrations at start. Reviews running when a runner stops are failed by
 another runner, or by the next start, once its heartbeat is stale, and redone on the next push

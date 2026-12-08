@@ -182,7 +182,8 @@ describe("auth claude --mine", () => {
     expect(result.stdout).toContain(
       "personalCredentials.claude is off and lgtmoose.config.json has no personal provider",
     );
-    expect(result.stdout).toContain("up -d --no-deps --force-recreate runner egress-proxy");
+    expect(result.stdout).toContain('docs/compose.md, "Applying a config change"');
+    expect(result.stdout).not.toContain("deployed");
     expect(h.run).not.toHaveBeenCalled();
   });
 
@@ -779,11 +780,7 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
         'auth codex failed: No personal provider in lgtmoose.config.json takes {"harness":"codex","auth":"chatgpt-login"} ' +
           'or {"harness":"codex","auth":"access-token"}. Add one to "providers", for example ' +
           '{"id":"codex","harness":"codex","auth":"chatgpt-login","credentials":"personal"}, then ' +
-          "re-run the egress-hosts command (docs/compose.md, step 3), update LGTMOOSE_EGRESS_HOSTS " +
-          "in deploy/compose/.env if its list changed, and recreate the runner and the egress " +
-          "proxy (add dashboard if you run it):\n" +
-          "  docker compose -f deploy/compose/compose.yaml up -d --no-deps --force-recreate " +
-          "runner egress-proxy\n",
+          'apply it as in docs/compose.md, "Applying a config change".\n',
       );
       // The example is a provider the config takes.
       const example = JSON.parse(
@@ -803,11 +800,7 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
       expect(claude.stdout).toContain(
         "personalCredentials.claude is off and lgtmoose.config.json has no personal provider, so " +
           "nothing uses it until one is added. Then " +
-          "re-run the egress-hosts command (docs/compose.md, step 3), update LGTMOOSE_EGRESS_HOSTS " +
-          "in deploy/compose/.env if its list changed, and recreate the runner and the egress " +
-          "proxy (add dashboard if you run it):\n" +
-          "  docker compose -f deploy/compose/compose.yaml up -d --no-deps --force-recreate " +
-          "runner egress-proxy\n",
+          'apply it as in docs/compose.md, "Applying a config change".\n',
       );
 
       const aws = harness({
