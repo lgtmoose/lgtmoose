@@ -32,7 +32,7 @@ interface FakeRepo {
   pulls: Map<number, SyncPull>;
   commits: { branch: string; content: string; fresh?: boolean }[];
   /** How GitHub refuses the branch update, if it does. */
-  refuse?: "forbidden" | "ruleset";
+  refuse?: "forbidden" | "ruleset" | "workflows";
   /** GitHub refuses to open a PR, once. */
   refusePull?: boolean;
   /** GitHub refuses to read `.lgtmoose.yaml` with a 403, once. */
@@ -150,6 +150,9 @@ function fakeGitHub(
           throw new GitHubError(403, "Resource not accessible by integration", "POST", "/x");
         }
         if (target.refuse === "ruleset") throw new SyncWriteRefused("Repository rule violations");
+        if (target.refuse === "workflows") {
+          throw new SyncWriteRefused("refusing to allow a GitHub App", { retryNextDay: true });
+        }
         target.onCommit?.();
         const sha = `sync-${nextCommit++}`;
         const files = new Map(target.files.get(base.sha));
@@ -1310,5 +1313,23 @@ describe("syncLearnings", () => {
     later();
     await syncLearnings(deps);
     expect(shop.commits.map((commit) => commit.fresh)).toEqual([true, false]);
+  });
+
+  it("looks again the next day after a refused move of an open sync PR's branch", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, later, tick } = setup({ "acme/shop": shop });
+    await learnings.insert(learning({ text: "One." }), []);
+    await syncLearnings(deps);
+    await learnings.insert(learning({ text: "Two." }), []);
+    shop.refuse = "workflows";
+    later();
+    expect(await syncLearnings(deps)).toMatchObject({ skippedPermission: 1, errors: 0 });
+
+    // Someone closes the sync PR; the next day's run recreates the branch and opens a new one.
+    await deps.github.forInstallation(1).then((repos) => repos.closePull("acme/shop", 100));
+    delete shop.refuse;
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+    expect(shop.commits.at(-1)?.fresh).toBe(true);
   });
 });

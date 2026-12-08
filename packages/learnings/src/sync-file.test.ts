@@ -109,6 +109,39 @@ describe("renderLearningsFile", () => {
     );
     expect([...learningIdsInFile(file)]).toEqual(["x1"]);
   });
+
+  it("keeps `<` and `&` as written inside code spans, and escapes them outside", () => {
+    const code = learning({
+      id: "c1",
+      text: "Use `Array<string>` and ``a && b` here``, not <b>a & b</b>. Not code: \\`x < y`.",
+      pathGlob: "src/<generated>/**",
+    });
+    const file = renderLearningsFile("acme/shop", [code]);
+    expect(file).toContain(
+      "- <!-- learning:c1 --> Use `Array<string>` and ``a && b` here``, not &lt;b>a &amp; b&lt;/b>. Not code: \\`x &lt; y`.",
+    );
+    expect(file).toContain("### Paths matching `src/<generated>/**`");
+    // The same learnings read back the same: an unchanged file stays unchanged.
+    expect(sameLearnings(file, renderLearningsFile("acme/shop", [code]))).toBe(true);
+    expect([...learningIdsInFile(file)]).toEqual(["c1"]);
+  });
+
+  it("never lets a code span open or close a comment, or forge a marker", () => {
+    const sneaky = learning({
+      id: "x2",
+      text: "Code `--> <!-- learning:other -->` and `<!---->` end.",
+      pathGlob: "a<!-- learning:glob -->b",
+    });
+    const file = renderLearningsFile("acme/shop", [sneaky]);
+    expect([...learningIdsInFile(file)]).toEqual(["x2"]);
+    const line = file.split("\n").find((text) => text.includes("learning:x2")) ?? "";
+    // Only the marker itself opens and closes a comment.
+    expect(line.split("<!--")).toHaveLength(2);
+    expect(line.split("-->")).toHaveLength(2);
+    const heading = file.split("\n").find((text) => text.startsWith("### Paths")) ?? "";
+    expect(heading).not.toContain("<!--");
+    expect(heading).not.toContain("-->");
+  });
 });
 
 describe("learningIdsInFile", () => {

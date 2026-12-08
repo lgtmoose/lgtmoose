@@ -143,7 +143,9 @@ describe("installationLearningsSync", () => {
       const error = await commit(fetchFn).catch((thrown: unknown) => thrown);
       expect(error).toBeInstanceOf(SyncWriteRefused);
       expect(String(error)).toContain(".github/workflows");
-      expect(String(error)).toContain("closing the sync PR lets the next run recreate the branch");
+      // Looked at again the next day, so closing the PR takes effect then.
+      expect((error as SyncWriteRefused).options.retryNextDay).toBe(true);
+      expect(String(error)).toContain("closing the sync PR lets the next day's run recreate");
     }
   });
 
@@ -172,7 +174,9 @@ describe("installationLearningsSync", () => {
       ...objects,
       [`DELETE ${refs}`]: { status: 422, body: { message: "Repository rule violations found" } },
     });
-    await expect(commit(fetchFn, true)).rejects.toBeInstanceOf(SyncWriteRefused);
+    const refused = await commit(fetchFn, true).catch((thrown: unknown) => thrown);
+    expect(refused).toBeInstanceOf(SyncWriteRefused);
+    expect((refused as SyncWriteRefused).options.retryNextDay).toBeUndefined();
     expect(asked.map((request) => request.key)).not.toContain("POST /repos/acme/shop/git/refs");
   });
 

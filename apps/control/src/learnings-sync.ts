@@ -99,7 +99,14 @@ export function pullBody(handle: string | undefined): string {
  * branch. The repository is skipped like one the App can't write to.
  */
 export class SyncWriteRefused extends Error {
-  constructor(message: string) {
+  /**
+   * @param options.retryNextDay The repository is looked at again the next day rather than in
+   *   30: GitHub refused to move an open sync PR's branch, which closing the PR fixes.
+   */
+  constructor(
+    message: string,
+    readonly options: { retryNextDay?: boolean } = {},
+  ) {
     super(message);
     this.name = "SyncWriteRefused";
   }
@@ -442,8 +449,11 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
             repo,
             error: reason(error),
           });
-          // Only a write is refused, after the config turned the sync on.
-          await deps.store.markChecked(key, true).catch((markError: unknown) => {
+          // Only a write is refused, after the config turned the sync on. A refused move of an
+          // open sync PR's branch is looked at again the next day, as with the sync off, so
+          // closing the PR takes effect then.
+          const retryNextDay = error.options.retryNextDay === true;
+          await deps.store.markChecked(key, !retryNextDay).catch((markError: unknown) => {
             counts.errors += 1;
             deps.log("learnings sync: repository not marked checked", {
               repo,

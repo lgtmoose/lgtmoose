@@ -35,11 +35,68 @@ export function isLearningMarkerId(id: string): boolean {
 }
 
 /**
- * One line of untrusted text: whitespace folded, and `&` and `<` escaped, so the text can't
- * start an HTML comment, hide the lines after it, or make a marker of its own.
+ * Text inside a code span, where GitHub shows `&lt;` literally: only `<!--` and `-->` are broken
+ * up, with a zero-width space, so the text can't open or close a comment or make a marker.
+ */
+function codeText(text: string): string {
+  let out = text;
+  for (let before = ""; before !== out;) {
+    before = out;
+    out = out.replace(/<!--/g, "<!\u200B--").replace(/-->/g, "--\u200B>");
+  }
+  return out;
+}
+
+/** Outside code spans, `&` and `<` are escaped. */
+const plainText = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+/**
+ * One line of untrusted text: whitespace folded, so it can't start a heading or a list item of
+ * its own, and escaped so it can't start an HTML comment, hide the lines after it, or make a
+ * marker of its own. Outside code spans `&` and `<` are escaped; inside one (a run of backticks
+ * closed by a run of the same length, as Markdown reads it) they're kept, so `Array<string>`
+ * shows as written, and only `<!--` and `-->` are broken up.
  */
 function inline(text: string): string {
-  return text.replace(/\s+/g, " ").trim().replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const folded = text.replace(/\s+/g, " ").trim();
+  let out = "";
+  let at = 0;
+  let plainFrom = 0;
+  while (at < folded.length) {
+    if (folded[at] !== "`") {
+      at += 1;
+      continue;
+    }
+    let run = 1;
+    while (folded[at + run] === "`") run += 1;
+    // A backtick after an odd number of backslashes is literal: it opens nothing.
+    let slashes = 0;
+    while (folded[at - 1 - slashes] === "\\") slashes += 1;
+    const ticks = "`".repeat(run);
+    let close = -1;
+    if (slashes % 2 === 0) {
+      for (let from = at + run; ;) {
+        const found = folded.indexOf(ticks, from);
+        if (found === -1) break;
+        let end = found + run;
+        while (folded[end] === "`") end += 1;
+        if (end - found === run) {
+          close = found;
+          break;
+        }
+        from = end;
+      }
+    }
+    if (close === -1) {
+      at += run;
+      continue;
+    }
+    out += plainText(folded.slice(plainFrom, at));
+    out += ticks + codeText(folded.slice(at + run, close)) + ticks;
+    at = close + run;
+    plainFrom = at;
+  }
+  return out + plainText(folded.slice(plainFrom));
 }
 
 function sameRepo(a: string | undefined, b: string): boolean {
@@ -56,7 +113,8 @@ function scopeOf(learning: Learning): { order: string; title: string } {
   if (learning.pathGlob === undefined) return { order: "0", title: "This repository" };
   return {
     order: `1${learning.pathGlob}`,
-    title: `Paths matching \`${inline(learning.pathGlob).replace(/`/g, "")}\``,
+    // All of it in one code span: backticks dropped, whitespace folded, comments broken up.
+    title: `Paths matching \`${codeText(learning.pathGlob.replace(/`/g, "").replace(/\s+/g, " ").trim())}\``,
   };
 }
 

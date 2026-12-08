@@ -326,13 +326,15 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
           error instanceof GitHubError &&
           (error.status === 422 || (exists && error.status === 403 && !error.rateLimited))
         ) {
-          throw new SyncWriteRefused(
-            exists
-              ? `${error.message} (if the default branch changed .github/workflows files since ` +
+          throw exists
+            ? new SyncWriteRefused(
+                `${error.message} (if the default branch changed .github/workflows files since ` +
                   "the sync PR was opened, GitHub refuses to move its branch without the " +
-                  "workflows permission; closing the sync PR lets the next run recreate the branch)"
-              : error.message,
-          );
+                  "workflows permission; closing the sync PR lets the next day's run recreate " +
+                  "the branch)",
+                { retryNextDay: true },
+              )
+            : new SyncWriteRefused(error.message);
         }
         throw error;
       }
