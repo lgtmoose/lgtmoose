@@ -29,10 +29,11 @@ export const VERIFY_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** The most variables one verify environment holds, and the most bytes its stored JSON takes. */
 export const VERIFY_ENVIRONMENT_LIMITS = { variables: 100, bytes: 32 * 1024 } as const;
 
-const verifyHost = hostname.refine(
-  (host) => !isGitHubHost(host),
-  "GitHub's hosts can't be allowed: a verify run must never reach GitHub",
-);
+/** The issue a GitHub host in either `verify.hosts` gets: `@lgtmoose verify` names it in its reply. */
+export const VERIFY_GITHUB_HOST_ISSUE =
+  "GitHub's hosts can't be listed: a verify run must never reach GitHub";
+
+const verifyHost = hostname.refine((host) => !isGitHubHost(host), VERIFY_GITHUB_HOST_ISSUE);
 
 /**
  * The most repositories and approved hosts the deployment's `verify` lists. The conversation
@@ -282,7 +283,7 @@ export const verifyRunsRepoSchema = z
       .max(VERIFY_RUNS_DEPLOY_LIMITS.hosts)
       .default([])
       .describe(
-        "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames.",
+        "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames; GitHub's are refused.",
       ),
     branches: z
       .array(

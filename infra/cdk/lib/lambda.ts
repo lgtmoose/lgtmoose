@@ -85,7 +85,7 @@ export function environmentBytes(variables: Record<string, unknown>): number {
 }
 
 /** What brings a function that reads the providers under 4 KB: the default advice. */
-export const PROVIDERS_ENVIRONMENT_ADVICE =
+const PROVIDERS_ENVIRONMENT_ADVICE =
   "Fewer providers or shorter ids and models in lgtmoose.config.ts bring it under.";
 
 /**

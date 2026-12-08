@@ -367,7 +367,7 @@
         },
         "hosts": {
           "default": [],
-          "description": "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames.",
+          "description": "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames; GitHub's are refused.",
           "maxItems": 20,
           "type": "array",
           "items": {

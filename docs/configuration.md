@@ -149,7 +149,7 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `verify.ready.port` | integer, 1 to 65535 |  | The other form of ready: a port that accepts connections once the app is up. |
 | `verify.timeout_minutes` | integer, 1 to 60 | `10` | How long the app may take to start and pass its ready check before the run is blocked. |
 | `verify.environment` | string matching `^[a-z][a-z0-9-]{0,39}$` |  | The named environment the run gets, stored by lgtmoose verify env set. A name, never a value. Test or staging credentials only. |
-| `verify.hosts` | list of string matching `^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$` | `[]` | Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames. |
+| `verify.hosts` | list of string matching `^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$` | `[]` | Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames; GitHub's are refused. |
 | `verify.branches` | list of string matching `^[^\s~^:?*[\\]+$`, at least 1 |  | Base branches whose pull requests may start a verify run, such as [main]. |
 | `verify.blocking` | boolean | `false` | true: a failed verify run blocks the merge. Off by default: results are advice. |
 | `learnings` | object | `{}` | The monthly PR that writes this repository's learnings into the repository. |

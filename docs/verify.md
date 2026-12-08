@@ -62,7 +62,7 @@ verify:
 | `ready`           | How the runner knows the app is up: `{ url: <health URL> }` or `{ port: <number> }`. A URL's host is `localhost`, `127.0.0.1`, `[::1]` or in `hosts`. |
 | `timeout_minutes` | How long the app may take to start and pass its ready check. 1 to 60; 10 by default.                                                                  |
 | `environment`     | The named environment the run gets. A name, never a value.                                                                                            |
-| `hosts`           | Egress hosts the app needs. Each must also be in the deployment's `verify.hosts`.                                                                     |
+| `hosts`           | Egress hosts the app needs. Each must also be in the deployment's `verify.hosts`. GitHub's hosts are refused.                                         |
 | `branches`        | Base branches whose pull requests may start a run.                                                                                                    |
 | `blocking`        | `true`: a failed run blocks the merge. `false` by default: results are advice.                                                                        |
 

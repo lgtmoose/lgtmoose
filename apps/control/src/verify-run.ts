@@ -1,6 +1,7 @@
 import {
   ConfigError,
   unapprovedVerifyHosts,
+  VERIFY_GITHUB_HOST_ISSUE,
   verifyRunSetup,
   verifyRunsAllowBranch,
   verifyRunsAllowRepo,
@@ -276,8 +277,8 @@ const KEY_PATH_MAX = 100;
 
 /**
  * The reply for an invalid `verify:` block: its bad keys as code, an issue on the block itself
- * with zod's message, or that the file isn't YAML at all (with its line). Never a value from the
- * file: key paths and the schema's messages only.
+ * with zod's message, or that the file isn't YAML at all (with its line). A GitHub host in
+ * `verify.hosts` also says why. Never a value from the file: key paths and the schema's messages only.
  */
 function invalidReply(error: ConfigError, where: string): string {
   const yaml = error.issues.find(
@@ -292,7 +293,11 @@ function invalidReply(error: ConfigError, where: string): string {
       error.issues.map((issue) => {
         // Bidi, zero-width and control characters out, so a key can't read as another.
         const path = codeText(issue.path || "verify", KEY_PATH_MAX);
-        return path === "verify" ? `\`verify\`: ${issue.message}` : `\`${path}\``;
+        if (path === "verify") return `\`verify\`: ${issue.message}`;
+        // The schema's own reason, never the host: a GitHub host is refused for good.
+        return issue.message === VERIFY_GITHUB_HOST_ISSUE
+          ? `\`${path}\`: GitHub's hosts can't be listed`
+          : `\`${path}\``;
       }),
     ),
   ].slice(0, 5);

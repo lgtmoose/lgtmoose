@@ -482,6 +482,12 @@ describe("@lgtmoose verify with verify runs on", () => {
     expect(await replyTo(`${BASE_YAML}  env: { TOKEN: x }\n`)).toBe(
       "The `verify:` block on base branch main is invalid (`verify.env`), so nothing was run.",
     );
+    // A GitHub host says why, and never echoes the host.
+    const github = await replyTo(BASE_YAML.replace("api.staging.example.com", "api.github.com"));
+    expect(github).toBe(
+      "The `verify:` block on base branch main is invalid (`verify.hosts[0]`: GitHub's hosts can't be listed), so nothing was run.",
+    );
+    expect(github).not.toContain("api.github.com");
     // A key with a bidi override or a zero-width space reads in the reply as it is.
     expect(await replyTo(`${BASE_YAML}  "a\u202Eb\u200Bc": x\n`)).toBe(
       "The `verify:` block on base branch main is invalid (`verify.abc`), so nothing was run.",
