@@ -27,6 +27,16 @@ const HASHED_FORM_LENGTH = 32;
 /** A half-open range of character positions, [start, end). */
 export type Range = [number, number];
 
+/**
+ * For `cleanPart`: past `until` (epoch ms) it throws `OutOfTime`. With `most`, it renders only
+ * about that many characters, from the start (or from the end, with `fromEnd`): enough to cut.
+ */
+export interface PartOptions {
+  until?: number;
+  most?: number;
+  fromEnd?: boolean;
+}
+
 /** Replaces environment values in text. */
 export interface Redactor {
   /**
@@ -44,16 +54,21 @@ export interface Redactor {
    * across `from` or `to` is left out whole. The parts of `text` within `maxMatchLength` of where
    * reading stopped can hold part of a value that ran past it, so callers keep clear of them.
    */
-  cleanPart: (text: string, from: number, to: number) => string;
+  cleanPart: (text: string, from: number, to: number, options?: PartOptions) => string;
   /**
    * `clean`, cut to at most `max` characters (plus the `…` that marks a cut), never through a
    * `[REDACTED]` marker. Only the first `max + maxMatchLength` characters are read, more while
    * stripping leaves less than `max`, up to `MAX_CLEAN_WINDOW + maxMatchLength`; what's shown
    * stops `maxMatchLength` short of where reading stopped. So a huge page text costs no more
    * than a short one, and a value running across the cut is never shown in part. With
-   * `complete: false`, `value` is only the start of the text.
+   * `complete: false`, `value` is only the start of the text. Past `until` (epoch ms) it throws
+   * `OutOfTime`, and nothing of the text may be shown.
    */
-  cleanCut: (value: string, max: number, options?: { complete?: boolean }) => string;
+  cleanCut: (
+    value: string,
+    max: number,
+    options?: { complete?: boolean; until?: number },
+  ) => string;
   /**
    * The longest stretch of text one value can take up in any form it's matched in, through every
    * view (see `rangesOf`). The one margin every cut keeps from where reading stopped.
@@ -75,7 +90,8 @@ export interface Redactor {
  *   inside JSON, `\\u00e9` as Python's `ensure_ascii` writes it twice);
  * - percent-encoded twice (`encodeURIComponent` of a URL that holds it, as `next=` and
  *   `return_to=` parameters do);
- * - base64-encoded, standard or URL-safe, at any alignment inside longer base64 text;
+ * - base64-encoded, standard or URL-safe, at any alignment inside longer base64 text, and
+ *   wrapped at 64 or 76 columns;
  * - for a multi-line value (a PEM key), line by line;
  * - trimmed, and with each run of whitespace inside it as any run of whitespace, so a value that
  *   an app trims, or that a page's text collapses (a tab shown as a space), is still matched. The
@@ -84,8 +100,10 @@ export interface Redactor {
  * Values shorter than 6 characters are matched only as a whole token, and only as they are or
  * once decoded. What isn't covered: other encodings (hex, HTML entities, compression), text that
  * was percent-encoded and then backslash-escaped (the `%` itself escaped), escapes and percent
- * encoding nested deeper than above, a value an app deliberately transforms, and text inside
- * images (screenshots). Text escaped and then percent-encoded is caught: percent decoding comes
+ * encoding nested deeper than above, a value an app deliberately transforms, a short value right
+ * against a long one, a value with a run of more than MAX_STRIPPED_RUN stripped characters
+ * inside it, a value both encoded and split by an escape or invisible character, an escape or
+ * invisible character itself encoded inside a value, and text inside images (screenshots). Text escaped and then percent-encoded is caught: percent decoding comes
  * first.
  *
  * Matching is a plain multi-string search, not a regular expression, so no value, however long,
@@ -113,39 +131,67 @@ export function createRedactor(values: Iterable<string>): Redactor {
     }
   }
   const find = matcher(long, short);
+  // Forms with a space: only these can match where whitespace was collapsed, or `+` decoded.
+  const spaced = [...long, ...short].filter((form) => form.includes(" "));
+  const findSpaced =
+    spaced.length === 0
+      ? undefined
+      : matcher(
+          new Set(spaced.filter((f) => f.length >= MIN_SUBSTRING_LENGTH)),
+          new Set(spaced.filter((f) => f.length < MIN_SUBSTRING_LENGTH)),
+        );
   const none = long.size === 0 && short.size === 0;
 
-  // Every match, in every view, as ranges of the original text. The text is searched as it is,
-  // with escapes, controls and invisible characters taken out, and with only each escape's
-  // introducer taken out (an escape's final character can be a value's first); and each of
-  // those decoded (see `views`). Every view maps back to the original, so all the ranges are
-  // found before any is applied, and no match can hide another.
-  const rangesOf = (text: string): Range[] => {
-    if (text === "" || none) return [];
-    const found: Range[] = [];
-    const search = (base: View) => {
-      for (const view of views(base.text)) {
-        for (const [start, end] of find(view.text)) {
-          let from = view.map ? view.map.starts[start]! : start;
-          let to = view.map ? view.map.ends[end - 1]! : end;
-          if (base.map) [from, to] = [base.map.starts[from]!, base.map.ends[to - 1]!];
-          found.push([from, to]);
+  // Every match, in every view, marked on the original text as it's found (see `Hits`), so the
+  // memory is a fixed 4 bytes a character however many matches there are. The text is searched
+  // as it is and decoded (see `decodedViews`); and, as it is only, with escapes, controls and
+  // invisible characters taken out, and with only each escape's introducer taken out (an
+  // escape's final character can be a value's first); and with line-wrapped base64 joined. Each
+  // view maps back to the original, so no match is applied before all are found. Past `until`
+  // (epoch ms), it throws `OutOfTime` between views.
+  const rangesOf = (text: string, until = Infinity): Int32Array => {
+    if (text === "" || none) return NO_RANGES;
+    const hits = new Hits(text.length);
+    const searchIn = (view: View, base: View, finder: Finder) => {
+      finder(view.text, (start, end) => {
+        let from = view.map ? view.map.starts[start]! : start;
+        let to = view.map ? view.map.ends[end - 1]! : end;
+        if (base.map) [from, to] = [base.map.starts[from]!, base.map.ends[to - 1]!];
+        hits.add(from, to);
+      });
+      if (Date.now() > until) throw new OutOfTime();
+    };
+    const search = (base: View, views: Iterable<{ view: View; spacedOnly?: boolean }>) => {
+      for (const { view, spacedOnly } of views) {
+        if (!spacedOnly) searchIn(view, base, find);
+        // Whitespace collapsed: only a form with a space can match differently there.
+        if (findSpaced && (spacedOnly || LOOSE_WHITESPACE.test(view.text))) {
+          searchIn(through(collapsedView(view.text), view), base, findSpaced);
         }
       }
     };
-    search({ text });
+    const raw: View = { text };
+    search(raw, decodedViews(text));
     if (hasStripped(text)) {
-      search(strippedView(text, STRIPPED));
-      if (HAS_INTRODUCER.test(text)) search(strippedView(text, INTRODUCERS));
+      const stripped = strippedView(text, STRIPPED);
+      search(stripped, [{ view: { text: stripped.text } }]);
+      if (HAS_INTRODUCER.test(text)) {
+        const bare = strippedView(text, INTRODUCERS);
+        search(bare, [{ view: { text: bare.text } }]);
+      }
     }
-    return merge(found);
+    if (WRAPPED_BASE64.test(text)) {
+      const joined = strippedView(text, BASE64_LINE_BREAK, false);
+      search(joined, [{ view: { text: joined.text } }]);
+    }
+    return hits.ranges();
   };
   const text = (value: string) => applyRanges(value, rangesOf(value));
-  const cleanPart = (value: string, from: number, to: number) =>
-    render(value, rangesOf(value), from, to);
+  const cleanPart = (value: string, from: number, to: number, options: PartOptions = {}) =>
+    render(value, rangesOf(value, options.until), from, to, options);
   const clean = (value: string) => cleanPart(value, 0, value.length);
   const forms = [...long, ...short];
-  const maxMatchLength = Math.max(0, ...forms.map(matchSpan));
+  const maxMatchLength = forms.length === 0 ? 0 : Math.max(...forms.map(matchSpan));
   return {
     text,
     clean,
@@ -155,17 +201,23 @@ export function createRedactor(values: Iterable<string>): Redactor {
       // fixed bound. What's shown stops the margin short of where reading stopped, unless the
       // whole text was read.
       const limit = MAX_CLEAN_WINDOW + maxMatchLength;
-      let size = Math.min(value.length, max + maxMatchLength, limit);
+      // At least one character, so a cap of 0 still moves on.
+      let size = Math.min(value.length, Math.max(1, max + maxMatchLength), limit);
       for (;;) {
         const read = value.slice(0, size);
         const whole = size >= value.length && options.complete !== false;
-        const out = cleanPart(read, 0, whole ? size : Math.max(0, size - maxMatchLength));
+        const to = whole ? size : Math.max(0, size - maxMatchLength);
+        // Rendered only as far as the cut needs: one character past the cap.
+        const out = cleanPart(read, 0, to, {
+          ...(options.until === undefined ? {} : { until: options.until }),
+          most: max + 1,
+        });
         if (whole && out.length <= max) return out;
         if (out.length > max || size >= value.length || size >= limit) {
           const at = Math.min(max, out.length);
           return `${out.slice(0, cutBefore(markerRanges(out), out, at))}…`;
         }
-        size = Math.min(value.length, limit, size * 2);
+        size = Math.min(value.length, limit, Math.max(1, size * 2));
       }
     },
     maxMatchLength,
@@ -210,52 +262,177 @@ const HAS_INTRODUCER = /[\x1B\x9B]/;
  * it goes too, so its introducer doesn't stay behind as a stray `[`. The ranges must be merged
  * and sorted.
  */
-function render(text: string, ranges: readonly Range[], from: number, to: number): string {
-  let out = "";
-  let at = from;
-  for (const [start, end] of ranges) {
-    if (end <= at) continue;
+function render(
+  text: string,
+  ranges: Int32Array,
+  from: number,
+  to: number,
+  options: PartOptions = {},
+): string {
+  // Most text has nothing to strip: then each stretch is copied as it is.
+  const strip = hasStripped(text);
+  const clean = (part: string, beforeMarker: boolean) =>
+    strip ? sanitize(beforeMarker ? dropDanglingEscape(part) : part) : part;
+  // The ranges inside [from, to): one that runs across either end is left out whole.
+  const inside: number[] = [];
+  for (let k = 0; k < ranges.length; k += 2) {
+    const start = ranges[k]!;
+    const end = ranges[k + 1]!;
+    if (end <= from) continue;
     if (start >= to) break;
-    if (start < at) {
-      at = end;
-      continue;
-    }
-    if (end > to) {
-      to = start;
-      break;
-    }
-    out += sanitize(dropDanglingEscape(text.slice(at, start))) + REDACTED;
-    at = end;
+    if (start < from) from = end;
+    else if (end > to) to = start;
+    else inside.push(start, end);
   }
-  return at < to ? out + sanitize(text.slice(at, to)) : out;
+  if (from >= to) return "";
+  const most = options.most ?? Infinity;
+  const out: string[] = [];
+  let length = 0;
+  const add = (part: string) => {
+    out.push(part);
+    length += part.length;
+  };
+  if (!options.fromEnd) {
+    let at = from;
+    for (let k = 0; k < inside.length && length < most; k += 2) {
+      add(clean(text.slice(at, inside[k]!), true));
+      add(REDACTED);
+      at = inside[k + 1]!;
+    }
+    if (length < most && at < to) add(clean(text.slice(at, to), false));
+    return out.join("");
+  }
+  // From the end: stretches are made back to front, then put in order.
+  let at = to;
+  let last = true;
+  for (let k = inside.length - 2; k >= 0 && length < most; k -= 2) {
+    add(clean(text.slice(inside[k + 1]!, at), !last));
+    add(REDACTED);
+    at = inside[k]!;
+    last = false;
+  }
+  if (length < most && from < at) add(clean(text.slice(from, at), inside.length > 0));
+  return out.reverse().join("");
 }
 
-/** The text with what `pattern` matches taken out (a carriage return kept as a newline). */
-function strippedView(text: string, pattern: RegExp): View {
+const NO_RANGES = new Int32Array(0);
+
+/** Thrown when a search runs past its time; what was being cleaned mustn't be shown. */
+export class OutOfTime extends Error {
+  override name = "OutOfTime";
+}
+
+/**
+ * Matches marked over the original text: for each start, the furthest end found. Memory is fixed
+ * (4 bytes a character, allocated on the first match), and a match found twice costs nothing.
+ */
+class Hits {
+  private reach: Int32Array | undefined;
+
+  constructor(private readonly length: number) {}
+
+  add(start: number, end: number): void {
+    this.reach ??= new Int32Array(this.length);
+    if (end > this.reach[start]!) this.reach[start] = end;
+  }
+
+  /** The merged ranges, sorted, as [start, end] pairs; ranges that touch are merged too. */
+  ranges(): Int32Array {
+    const reach = this.reach;
+    if (!reach) return NO_RANGES;
+    // Two passes, counting and then filling, so no array of pairs is built on the way.
+    const sweep = (emit: (start: number, end: number) => void) => {
+      let start = -1;
+      let end = -1;
+      for (let i = 0; i < reach.length; i++) {
+        const to = reach[i]!;
+        if (to <= i) continue;
+        if (end >= 0 && i <= end) {
+          if (to > end) end = to;
+        } else {
+          if (end >= 0) emit(start, end);
+          start = i;
+          end = to;
+        }
+      }
+      if (end >= 0) emit(start, end);
+    };
+    let count = 0;
+    sweep(() => count++);
+    const merged = new Int32Array(count * 2);
+    let k = 0;
+    sweep((start, end) => {
+      merged[k++] = start;
+      merged[k++] = end;
+    });
+    return merged;
+  }
+}
+
+/**
+ * The most characters a run of stripped characters can take up and still be read as part of the
+ * text around it. A longer run (a flood of invisible characters) stands as a break that no value
+ * matches across, so the margin (`matchSpan`) stays bounded: a value with more than this many
+ * stripped characters inside it isn't covered.
+ */
+export const MAX_STRIPPED_RUN = 2048;
+
+/** A character no form holds (an env value with NUL is refused): a break in a view. */
+const BREAK = String.fromCharCode(0);
+
+/**
+ * The text with what `pattern` matches taken out (a carriage return kept as a newline, unless
+ * `keepCarriageReturns` is false). A run of more than MAX_STRIPPED_RUN characters taken out
+ * leaves a break.
+ */
+function strippedView(text: string, pattern: RegExp, keepCarriageReturns = true): View {
   const out = new ViewBuilder(text.length);
   const find = new RegExp(pattern.source, pattern.flags);
   let at = 0;
+  let runStart = 0;
+  let run = 0;
+  const endRun = () => {
+    if (run > MAX_STRIPPED_RUN) out.push(BREAK, runStart, runStart + run);
+    run = 0;
+  };
   for (let match = find.exec(text); match; match = find.exec(text)) {
-    out.copy(text, at, match.index);
-    const kept = strippedTo(match[0]);
-    if (kept) out.push(kept, match.index, match.index + match[0].length);
+    if (match.index > at) {
+      endRun();
+      out.copy(text, at, match.index);
+    }
+    const kept = keepCarriageReturns ? strippedTo(match[0]) : "";
+    if (kept) {
+      endRun();
+      out.push(kept, match.index, match.index + match[0].length);
+    } else {
+      if (run === 0) runStart = match.index;
+      run += match[0].length;
+    }
     at = match.index + match[0].length;
+    if (match[0].length === 0) find.lastIndex++;
   }
+  endRun();
   out.copy(text, at, text.length);
   return out.view();
 }
 
+/** A line of base64 wrapped at 64 (`openssl base64`) or 76 (`base64`, MIME) columns. */
+const WRAPPED_BASE64 = /^[A-Za-z0-9+/]{64}\r?$|^[A-Za-z0-9+/]{76}\r?$/m;
+/** A line break between two base64 characters. */
+const BASE64_LINE_BREAK = /(?<=[A-Za-z0-9+/])\r?\n(?=[A-Za-z0-9+/])/g;
+
 /**
- * The most characters of text a match of `form` can stand for, in any view (see `views`). A
+ * The most characters of text a match of `form` can stand for, in any view (see `rangesOf`). A
  * character of a view stands for at most 36 of the text: a `\uXXXX` escape whose characters are
  * escaped again (6 times 6), or 4 UTF-8 bytes percent-encoded twice with every character of the
  * inner encoding encoded (4 times 9). A space of a collapsed view stands for a run of up to 8
- * whitespace characters, each up to 36.
+ * whitespace characters, each up to 36. A value can also hold a run of up to MAX_STRIPPED_RUN
+ * stripped characters.
  */
 function matchSpan(form: string): number {
   let spaces = 0;
   for (let i = 0; i < form.length; i++) if (form.charCodeAt(i) === 32) spaces++;
-  return 36 * form.length + (288 - 36) * spaces;
+  return 36 * form.length + (288 - 36) * spaces + MAX_STRIPPED_RUN;
 }
 
 /** Where `[REDACTED]` already stands in text. */
@@ -273,16 +450,16 @@ function collapse(value: string): string {
 }
 
 /** Replaces each range of `text` with `[REDACTED]`. The ranges must be merged and sorted. */
-function applyRanges(text: string, ranges: readonly Range[]): string {
+function applyRanges(text: string, ranges: Int32Array): string {
   if (ranges.length === 0) return text;
-  let out = "";
+  const out: string[] = [];
   let at = 0;
-  for (const [start, end] of ranges) {
-    if (start >= text.length) break;
-    out += text.slice(at, start) + REDACTED;
-    at = end;
+  for (let k = 0; k < ranges.length; k += 2) {
+    out.push(text.slice(at, ranges[k]), REDACTED);
+    at = ranges[k + 1]!;
   }
-  return out + text.slice(at);
+  out.push(text.slice(at));
+  return out.join("");
 }
 
 /** Whether the character at `index` is a token character (a letter, digit or `_`). */
@@ -302,7 +479,9 @@ function isToken(text: string, index: number): boolean {
  * of zeros) stays linear. Two hashes modulo primes near 2^26 make a false match about one in
  * 2^52; one would only redact more than it should.
  */
-function matcher(long: Set<string>, short: Set<string>): (text: string) => Range[] {
+type Finder = (text: string, onHit: (start: number, end: number) => void) => void;
+
+function matcher(long: Set<string>, short: Set<string>): Finder {
   const anchor = MIN_SUBSTRING_LENGTH;
   const byPrefix = new Map<string, { form: string; hash?: FormHash }[]>();
   const longFirst = new Set<number>();
@@ -322,8 +501,7 @@ function matcher(long: Set<string>, short: Set<string>): (text: string) => Range
     byLength.set(form.length, set);
     shortFirst.add(form.charCodeAt(0));
   }
-  return (text) => {
-    const found: Range[] = [];
+  return (text, onHit) => {
     let prefixes: PrefixHashes | undefined;
     for (let i = 0; i < text.length; i++) {
       const c = text.charCodeAt(i);
@@ -333,18 +511,17 @@ function matcher(long: Set<string>, short: Set<string>): (text: string) => Range
           const same = hash
             ? (prefixes ??= prefixHashes(text)).matches(i, hash)
             : text.startsWith(form, i);
-          if (same) found.push([i, i + form.length]);
+          if (same) onHit(i, i + form.length);
         }
       }
       if (shortFirst.has(c) && !isToken(text, i - 1)) {
         for (const [length, forms] of byLength) {
           if (forms.has(text.slice(i, i + length)) && !isToken(text, i + length)) {
-            found.push([i, i + length]);
+            onHit(i, i + length);
           }
         }
       }
     }
-    return found;
   };
 }
 
@@ -402,17 +579,6 @@ function prefixHashes(text: string): PrefixHashes {
       );
     },
   };
-}
-
-function merge(ranges: Range[]): Range[] {
-  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const merged: Range[] = [];
-  for (const [start, end] of ranges) {
-    const last = merged[merged.length - 1];
-    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
-    else merged.push([start, end]);
-  }
-  return merged;
 }
 
 /** Where each character of a view comes from in the original: [starts[i], ends[i]). */
@@ -488,41 +654,28 @@ const PERCENT = /%[0-9A-Fa-f]{2}/;
 const ESCAPED = /\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[\\/"'bfnrt])/;
 
 /**
- * The text as it is, and decoded in each way a value might be encoded inside it: percent
- * decoding (with `+` as a space or not, and twice), backslash unescaping (twice for the text as it
- * is), and both, percent first; and each of those with every run of whitespace as one space. Made
- * one at a time, so only a few are held at once.
+ * The text as it is, and decoded in each way a value might be encoded inside it: backslash
+ * unescaping (twice: JSON inside JSON), percent decoding (twice: a URL that holds the value,
+ * itself encoded), percent decoding then unescaping, and `+` as a space. A view is made only where
+ * the text has something it would change, and one at a time, so only a few are held at once.
+ * `spacedOnly`: only a form with a space can match there differently (`+` decoded as a space).
  */
-function* views(text: string): Generator<View> {
-  // Unescaped twice only from the text as it is: JSON inside JSON.
-  yield* withDerived({ text }, 2);
-  if (PERCENT.test(text) || text.includes("+")) {
-    const decoded = percentDecoded(text, false);
-    yield* withDerived(decoded, 1);
-    // Percent-decoded twice: a URL that holds the value, itself percent-encoded.
-    if (PERCENT.test(decoded.text)) {
-      yield* withDerived(through(percentDecoded(decoded.text, false), decoded), 0);
-    }
-    if (text.includes("+")) yield* withDerived(percentDecoded(text, true), 1);
-  }
-}
-
-/**
- * A view, unescaped up to `unescapes` times, and each of those with its whitespace collapsed,
- * where they have any to change.
- */
-function* withDerived(base: View, unescapes: number): Generator<View> {
-  yield base;
-  const all = [base];
-  let last = base;
-  for (let n = 0; n < unescapes && ESCAPED.test(last.text); n++) {
+function* decodedViews(text: string): Generator<{ view: View; spacedOnly?: boolean }> {
+  let last: View = { text };
+  yield { view: last };
+  for (let n = 0; n < 2 && ESCAPED.test(last.text); n++) {
     last = through(unescaped(last.text), last);
-    all.push(last);
-    yield last;
+    yield { view: last };
   }
-  for (const view of all) {
-    if (LOOSE_WHITESPACE.test(view.text)) yield through(collapsedView(view.text), view);
+  if (PERCENT.test(text)) {
+    const decoded = percentDecoded(text, false);
+    yield { view: decoded };
+    if (ESCAPED.test(decoded.text)) yield { view: through(unescaped(decoded.text), decoded) };
+    if (PERCENT.test(decoded.text)) {
+      yield { view: through(percentDecoded(decoded.text, false), decoded) };
+    }
   }
+  if (text.includes("+")) yield { view: percentDecoded(text, true), spacedOnly: true };
 }
 
 /** A view of `outer`'s text, mapped through `outer` into the original. */

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Command } from "./input.js";
-import { cutBefore, cutOutside, markerRanges, type Redactor } from "./redact.js";
+import { OutOfTime, cutBefore, cutOutside, markerRanges, type Redactor } from "./redact.js";
 
 /**
  * The only PATH the app gets unless its environment sets one. Nothing else from the runner's own
@@ -39,6 +39,9 @@ export function outputEndBytes(cap: number, redactor: Redactor): number {
 
 /** The redactor's margin in UTF-8 bytes: a UTF-16 code unit takes at most 3. */
 const marginBytes = (redactor: Redactor) => 3 * redactor.maxMatchLength;
+
+/** Thrown inside a read the run's abort stopped. */
+class Stopped extends Error {}
 
 /** Lets signals and other events in between steps of a long read. */
 const yieldToEvents = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -103,38 +106,73 @@ export class OutputBuffer {
   }
 
   /**
-   * The kept text, cleaned (see `Redactor.clean`) and cut. Its time is bounded by the windows'
-   * size, and it yields to other events between windows, so a signal is still handled.
+   * The kept text, cleaned (see `Redactor.clean`) and cut. It yields to other events between
+   * windows and stops at an abort, or once `until` (epoch ms) has passed; then it shows none of
+   * the output, only a line that says why, since what it hadn't cleaned can't be shown.
    */
-  async text(): Promise<string> {
+  async text(options: { until?: number; signal?: AbortSignal } = {}): Promise<string> {
+    const until = options.until ?? Infinity;
+    const check = async () => {
+      await yieldToEvents();
+      if (options.signal?.aborted) throw new Stopped();
+      if (Date.now() > until) throw new OutOfTime();
+    };
+    try {
+      return await this.read(until, check);
+    } catch (error) {
+      if (error instanceof Stopped)
+        return `[... ${this.bytes} bytes not read: the run was stopped ...]`;
+      if (error instanceof OutOfTime) {
+        return `[... ${this.bytes} bytes not read: they couldn't be cleaned in time ...]`;
+      }
+      throw error;
+    }
+  }
+
+  private async read(until: number, check: () => Promise<void>): Promise<string> {
     const nothingDropped = this.bytes === this.headBytes + this.tailBytes;
     if (nothingDropped) {
       // One buffer, so a character split between head and tail decodes whole.
       const whole = Buffer.concat([...this.head, ...this.tail]);
-      if (this.bytes <= this.cap) return this.cutWhole(this.redactor.clean(whole.toString("utf8")));
-      const head = await this.window(whole, true);
-      const tail = await this.window(whole, false);
-      // The windows meet: the whole output is no more than they read, so it's read as one.
-      if (head.read + tail.read >= whole.length) {
-        return this.cutWhole(this.redactor.clean(whole.toString("utf8")));
+      if (this.bytes > this.cap) {
+        const head = await this.window(whole, true, until, check);
+        const tail = await this.window(whole, false, until, check);
+        if (head.read + tail.read < whole.length) return this.join(head.text, tail.text);
       }
-      return this.join(head.text, tail.text);
+      // All of it is read as one (it's under the cap, or the windows meet).
+      const text = whole.toString("utf8");
+      const all = this.redactor.cleanPart(text, 0, text.length, { until, most: this.cap + 1 });
+      if (all.length <= this.cap) return this.cutWhole(all);
+      await check();
+      const most = this.half + 1;
+      return this.join(
+        this.redactor.cleanPart(text, 0, text.length, { until, most }),
+        this.redactor.cleanPart(text, 0, text.length, { until, most, fromEnd: true }),
+      );
     }
-    const head = await this.window(Buffer.concat(this.head), true);
-    const tail = await this.window(Buffer.concat(this.tail), false);
+    const head = await this.window(Buffer.concat(this.head), true, until, check);
+    const tail = await this.window(Buffer.concat(this.tail), false, until, check);
     return this.join(head.text, tail.text);
   }
 
   /**
    * The start (or end) of `raw`, cleaned, less the margin where the window stopped: read until
-   * that holds half the cap or the window holds all of `raw`. Returns how many raw bytes were
-   * read. A window that stops short stops at a character boundary, so it never decodes half a
-   * character. `raw` ends (or starts) where bytes were dropped, so the margin is kept there too.
+   * that holds half the cap or the window holds all of `raw`. Only about half the cap is
+   * rendered. Returns how many raw bytes were read. A window that stops short stops at a
+   * character boundary, so it never decodes half a character. `raw` ends (or starts) where bytes
+   * were dropped, so the margin is kept there too.
    */
-  private async window(raw: Buffer, atStart: boolean): Promise<{ text: string; read: number }> {
+  private async window(
+    raw: Buffer,
+    atStart: boolean,
+    until: number,
+    check: () => Promise<void>,
+  ): Promise<{ text: string; read: number }> {
     const margin = this.redactor.maxMatchLength;
+    const most = this.half + 1;
     let size = Math.min(raw.length, Math.max(this.half + marginBytes(this.redactor), 4096));
     for (;;) {
+      await check();
       let from = atStart ? 0 : raw.length - size;
       let to = atStart ? size : raw.length;
       // A UTF-8 continuation byte (10xxxxxx) is inside a character: move past it.
@@ -142,11 +180,14 @@ export class OutputBuffer {
       else while (from > 0 && from < raw.length && (raw[from]! & 0xc0) === 0x80) from++;
       const read = raw.subarray(from, to).toString("utf8");
       const text = atStart
-        ? this.redactor.cleanPart(read, 0, Math.max(0, read.length - margin))
-        : this.redactor.cleanPart(read, Math.min(read.length, margin), read.length);
+        ? this.redactor.cleanPart(read, 0, Math.max(0, read.length - margin), { until, most })
+        : this.redactor.cleanPart(read, Math.min(read.length, margin), read.length, {
+            until,
+            most,
+            fromEnd: true,
+          });
       if (size >= raw.length || Buffer.byteLength(text) >= this.half) return { text, read: size };
       size = Math.min(raw.length, size * 2);
-      await yieldToEvents();
     }
   }
 
@@ -319,9 +360,22 @@ export function startProcess(
       return false;
     }
   };
-  const entry = { pid: child.pid, kill: killGroup };
+  // Every SIGKILL checks the group is still there: once it's gone, its id can be reused.
+  const entry = {
+    pid: child.pid,
+    kill: (signal: NodeJS.Signals) => {
+      if (groupAlive()) killGroup(signal);
+    },
+  };
   live.add(entry);
-  if (child.pid !== undefined) reaper().watch(child.pid);
+  if (child.pid !== undefined) {
+    const pid = child.pid;
+    reaper().watch(pid);
+    // The reaper forgets the group once its leader exits: from then on the group can empty and
+    // its id be reused, and the reaper must never signal another group. What's left of the group
+    // is still stopped in-process (`stop`, `killAllProcessGroups`).
+    void exited.then(() => reaper().forget(pid));
+  }
 
   return {
     pid: child.pid,
@@ -417,7 +471,7 @@ process.stdin.on("data", (chunk) => {
 });
 const reap = () => {
   for (const pid of groups) {
-    try { process.kill(-pid, "SIGKILL"); } catch {}
+    try { process.kill(-pid, 0); process.kill(-pid, "SIGKILL"); } catch {}
   }
   process.exit(0);
 };
@@ -425,24 +479,40 @@ process.stdin.on("end", reap);
 process.stdin.on("error", reap);
 `;
 
-interface Reaper {
+export interface Reaper {
   watch(pid: number): void;
   forget(pid: number): void;
 }
 
 let started: Reaper | undefined;
 
-/** The reaper, started on first use. If it can't start, groups are still stopped in-process. */
-function reaper(): Reaper {
-  if (started) return started;
+/** Where the runner says the reaper couldn't start. */
+const reaperLog = (line: string) => process.stderr.write(`verify-runner: ${line}\n`);
+
+/**
+ * Starts a reaper with `command` (Node) and returns how to tell it about groups. If it can't
+ * start, `log` says so, once, and groups are still stopped in-process; only a fatal exit of the
+ * runner can then leave them running.
+ */
+export function spawnReaper(command: string, log: (line: string) => void): Reaper {
   let send = (_line: string) => {};
+  let failed = false;
+  const fail = (error: unknown) => {
+    if (failed) return;
+    failed = true;
+    send = () => {};
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    log(
+      `the reaper couldn't start (${typeof code === "string" ? code : "unknown error"}): if the runner dies without its exit handlers, the app can keep running`,
+    );
+  };
   try {
-    const child = spawn(process.execPath, ["-e", REAPER_SOURCE], {
+    const child = spawn(command, ["-e", REAPER_SOURCE], {
       detached: true,
       env: {},
       stdio: ["pipe", "ignore", "ignore"],
     });
-    child.on("error", () => undefined);
+    child.on("error", fail);
     child.stdin?.on("error", () => undefined);
     // Neither the reaper nor its pipe keeps the runner alive.
     child.unref();
@@ -450,13 +520,18 @@ function reaper(): Reaper {
     send = (line) => {
       child.stdin?.write(line);
     };
-  } catch {
-    // No reaper: killAllProcessGroups on exit still covers every exit but a fatal one.
+  } catch (error) {
+    fail(error);
   }
-  started = {
+  return {
     watch: (pid) => send(`+${pid}\n`),
     forget: (pid) => send(`-${pid}\n`),
   };
+}
+
+/** The reaper, started on first use. */
+function reaper(): Reaper {
+  started ??= spawnReaper(process.execPath, reaperLog);
   return started;
 }
 

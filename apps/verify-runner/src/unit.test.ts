@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
@@ -20,9 +21,16 @@ import {
   outputEndBytes,
   runToCompletion,
   spawnErrorMessage,
+  spawnReaper,
   startProcess,
 } from "./process.js";
-import { MAX_CLEAN_WINDOW, REDACTED, createRedactor } from "./redact.js";
+import {
+  MAX_CLEAN_WINDOW,
+  MAX_STRIPPED_RUN,
+  OutOfTime,
+  REDACTED,
+  createRedactor,
+} from "./redact.js";
 import { sanitize } from "./text.js";
 import { emptyEvidence } from "./result.js";
 import { runVerify } from "./run.js";
@@ -993,6 +1001,170 @@ describe("stop: a group that's already gone", () => {
       expect(signals).toEqual([]);
     } finally {
       kill.mockRestore();
+    }
+  });
+});
+
+describe("clean: OSC, DCS, SOS, PM and APC strings", () => {
+  const ESC = String.fromCharCode(0x1b);
+  const BEL = String.fromCharCode(7);
+  const secret = "hyperlinked-secret-value";
+
+  it("strips each whole, with what it carries", () => {
+    expect(sanitize(`a${ESC}]8;;http://example.invalid/x${BEL}b`)).toBe("ab");
+    expect(sanitize(`a${ESC}]0;a title${ESC}\\b`)).toBe("ab");
+    expect(sanitize(`a${ESC}Pq#0;2;0;0;0${ESC}\\b`)).toBe("ab");
+    expect(sanitize(`a${ESC}_an APC string${ESC}\\b`)).toBe("ab");
+  });
+
+  it("redacts a value an OSC 8 hyperlink splits", () => {
+    const redactor = createRedactor([secret]);
+    for (const end of [BEL, `${ESC}\\`]) {
+      const link = `${ESC}]8;;http://example.invalid/docs${end}`;
+      const text = `see ${secret.slice(0, 11)}${link}${secret.slice(11)}${ESC}]8;;${end} done`;
+      expect(redactor.clean(text)).toBe(`see ${REDACTED} done`);
+    }
+  });
+});
+
+describe("createRedactor: line-wrapped base64", () => {
+  // 90 bytes: 120 characters of base64, so `base64` wraps it at 76 and `openssl` at 64.
+  const secret = "wrapped-secret-".repeat(6);
+  /** What a tool prints for `input`, or the same wrapping done here where the tool is missing. */
+  const encode = (command: string, args: string[], input: string, width: number) => {
+    try {
+      return execFileSync(command, args, { input, encoding: "utf8" });
+    } catch {
+      const flat = Buffer.from(input).toString("base64");
+      return `${flat.match(new RegExp(`.{1,${width}}`, "g"))!.join("\n")}\n`;
+    }
+  };
+
+  it.each([
+    ["base64", ["-w", "76"], 76],
+    ["openssl", ["base64"], 64],
+  ] as const)("redacts what %s prints for a 90-byte value", (command, args, width) => {
+    const redactor = createRedactor([secret]);
+    for (const input of [secret, `user:${secret}`, `ab${secret}\n`]) {
+      const encoded = encode(command, [...args], input, width);
+      expect(encoded.split("\n").length).toBeGreaterThan(2);
+      const out = redactor.clean(`token:\n${encoded}end`);
+      expect(out).toContain(REDACTED);
+      // No line of the value's base64 is left, at any alignment.
+      const flat = out.replace(/\n/g, "");
+      for (const pad of ["", "a", "ab"]) {
+        const core = Buffer.from(pad + secret)
+          .toString("base64")
+          .slice(4, -4);
+        for (let i = 0; i + 12 <= core.length; i++) {
+          expect(flat).not.toContain(core.slice(i, i + 12));
+        }
+      }
+    }
+  });
+});
+
+describe("createRedactor: a run of stripped characters inside a value", () => {
+  const secret = "stripped-run-secret";
+  const ZWSP = String.fromCodePoint(0x200b);
+
+  it("matches across a run up to MAX_STRIPPED_RUN, and counts it in the margin", () => {
+    const redactor = createRedactor([secret]);
+    const run = ZWSP.repeat(MAX_STRIPPED_RUN);
+    expect(redactor.clean(`a ${secret.slice(0, 9)}${run}${secret.slice(9)} b`)).toBe(
+      `a ${REDACTED} b`,
+    );
+    expect(redactor.maxMatchLength).toBeGreaterThanOrEqual(36 * secret.length + MAX_STRIPPED_RUN);
+  });
+
+  it("treats a longer run as a break, so reading stays bounded", () => {
+    const redactor = createRedactor([secret]);
+    const run = ZWSP.repeat(MAX_STRIPPED_RUN + 1);
+    // Not covered (README): the halves are shown, the run is stripped.
+    expect(redactor.clean(`${secret.slice(0, 9)}${run}${secret.slice(9)}`)).toBe(secret);
+  });
+});
+
+describe("cleanCut: a cap of 0", () => {
+  it("returns only the mark of a cut, with no values or with some", () => {
+    expect(createRedactor([]).cleanCut("abc", 0)).toBe("…");
+    expect(createRedactor(["x"]).cleanCut("abc", 0)).toBe("…");
+    expect(createRedactor([]).cleanCut("", 0)).toBe("");
+  });
+});
+
+describe("reading in time", () => {
+  it("throws OutOfTime from cleanCut and cleanPart past their deadline", () => {
+    const redactor = createRedactor([KEY]);
+    const until = Date.now() - 1;
+    expect(() => redactor.cleanCut(`a ${KEY}`, 100, { until })).toThrow(OutOfTime);
+    expect(() => redactor.cleanPart(`a ${KEY}`, 0, 5, { until })).toThrow(OutOfTime);
+  });
+
+  it("shows no output, only why, once the time is up or the run is stopped", async () => {
+    const buffer = new OutputBuffer(64, createRedactor([KEY]));
+    buffer.write(Buffer.from(`log ${KEY}\n`.repeat(50)));
+    expect(await buffer.text({ until: Date.now() - 1 })).toBe(
+      `[... ${buffer.bytes} bytes not read: they couldn't be cleaned in time ...]`,
+    );
+    const controller = new AbortController();
+    controller.abort();
+    expect(await buffer.text({ signal: controller.signal })).toBe(
+      `[... ${buffer.bytes} bytes not read: the run was stopped ...]`,
+    );
+  });
+
+  it("drops an evidence item whose cleaning runs past the budget", async () => {
+    const pending = pendingEvidence();
+    pending.consoleErrors.push({ text: raw(`failed: ${KEY}`) });
+    const evidence = emptyEvidence();
+    // The clock passes the budget once the item has started: inside `cleanCut`.
+    const start = Date.now();
+    let calls = 0;
+    const now = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => (calls++ === 0 ? start : start + 60_000));
+    try {
+      await cleanEvidence(pending, evidence, createRedactor([KEY]), { until: start + 1000 });
+    } finally {
+      now.mockRestore();
+    }
+    expect(evidence.consoleErrors).toEqual([]);
+    expect(evidence.dropped.consoleErrors).toBe(1);
+  });
+});
+
+describe("the reaper", () => {
+  it("logs once that it couldn't start, and the runner goes on", async () => {
+    const lines: string[] = [];
+    const reaper = spawnReaper(join(tmpdir(), "no-such-node", "node"), (line) => lines.push(line));
+    reaper.watch(12345);
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    reaper.forget(12345);
+    reaper.watch(12346);
+    expect(lines).toEqual([
+      "the reaper couldn't start (ENOENT): if the runner dies without its exit handlers, the app can keep running",
+    ]);
+  });
+});
+
+describe("runVerify: old screenshots on an early return", () => {
+  it.each([
+    ["an input it refuses", {}, false],
+    ["a run stopped before it starts", { version: 1 }, true],
+  ])("removes them for %s", async (_, input, aborted) => {
+    const folder = mkdtempSync(join(tmpdir(), "verify-runner-early-"));
+    try {
+      mkdirSync(join(folder, "screenshots"));
+      writeFileSync(join(folder, "screenshots", "01-01-old.png"), "stale");
+      writeFileSync(join(folder, "screenshots", "holiday.png"), "someone else's");
+      const controller = new AbortController();
+      if (aborted) controller.abort();
+      const result = await runVerify(input, { outputDir: folder, signal: controller.signal });
+      expect(result.blocked?.reason).toBe(aborted ? "aborted" : "input_invalid");
+      expect(readdirSync(join(folder, "screenshots"))).toEqual(["holiday.png"]);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
     }
   });
 });

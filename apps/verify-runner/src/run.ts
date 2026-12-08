@@ -41,6 +41,15 @@ export interface RunOptions {
   signal?: AbortSignal;
 }
 
+/** The message for a run a signal stopped. */
+const STOPPED = "The run was stopped.";
+
+/**
+ * How long the app's output may take to read once the run has ended. It's bounded by the sizes
+ * of the windows in any case; this is the guard for a pathological mix of long values and output.
+ */
+const OUTPUT_READ_MS = 15_000;
+
 /** An error in `errors` is cut to this many characters. */
 const MAX_ERROR_TEXT = 300;
 
@@ -55,7 +64,7 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
   const startedAt = new Date();
   try {
     // The app and the browser are stopped when `run` returns, before the output is read.
-    return await finish(await run(rawInput, options, startedAt));
+    return await finish(await run(rawInput, options, startedAt), options.signal);
   } catch (error) {
     // A last resort, for a bug in the runner itself (redaction included): a result built from
     // nothing but the runner's own words, so it can't quote a value.
@@ -76,7 +85,11 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
   const redactor = createRedactor(envValuesOf(rawInput));
   const r = redactor.tag;
   const log = (line: string) => options.log?.(line);
-  const stopped = "The run was stopped.";
+  const stopped = STOPPED;
+  // Screenshots from an earlier run in the same folder would sit beside this run's result, on
+  // every path, an early one included. Only the runner's own files go: the folder can hold
+  // anything else (`~/screenshots`).
+  await removeOldScreenshots(join(options.outputDir, "screenshots"));
   // A signal before anything ran (while the input was read or checked) stops the run too.
   if (options.signal?.aborted) {
     return draft(redactor, startedAt, {
@@ -147,9 +160,6 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
     return blockAll("checkout_missing", "The checkout (or app.cwd inside it) isn't a directory.");
   }
   if (options.signal?.aborted) return blockAll("aborted", stopped);
-  // Screenshots from an earlier run in the same folder would sit beside this run's result. Only
-  // the runner's own files go: the folder can hold anything else (`~/screenshots`).
-  await removeOldScreenshots(join(options.outputDir, "screenshots"));
 
   const env = appEnvironment(input.env);
   let app: RunningProcess | undefined;
@@ -396,7 +406,10 @@ function draft(redactor: Redactor, startedAt: Date, parts: Draft["parts"]): Draf
  * and numbers are the runner's own and are left alone, so a short env value such as `pass` or
  * `1` can't blank them out.
  */
-async function finish({ redactor, startedAt, parts }: Draft): Promise<VerifyResult> {
+async function finish(
+  { redactor, startedAt, parts }: Draft,
+  signal?: AbortSignal,
+): Promise<VerifyResult> {
   const summary = { pass: 0, fail: 0, blocked: 0 };
   for (const scenario of parts.scenarios) summary[scenario.verdict] += 1;
   const scenarios = parts.scenarios.map((scenario): ScenarioResult => ({
@@ -408,10 +421,19 @@ async function finish({ redactor, startedAt, parts }: Draft): Promise<VerifyResu
       : {}),
     steps: scenario.steps.map((step) => ({ ...step, step: redactStep(step.step, redactor) })),
   }));
-  const blocked = parts.blocked && {
-    ...parts.blocked,
-    ...(parts.blocked.errors
-      ? { errors: parts.blocked.errors.map((e) => redactor.cleanCut(e, MAX_ERROR_TEXT)) }
+  const outputText =
+    (await parts.output?.text({
+      until: Date.now() + OUTPUT_READ_MS,
+      ...(signal ? { signal } : {}),
+    })) ?? "";
+  // A stop signal that arrived after the run itself ended (while the output was read) still
+  // stops it: the result says so, and the CLI exits 3. Scenarios that ran keep their verdicts.
+  const stoppedLate = !parts.blocked && signal?.aborted === true;
+  const given = stoppedLate ? { reason: "aborted" as const, message: STOPPED } : parts.blocked;
+  const blocked = given && {
+    ...given,
+    ...(given.errors
+      ? { errors: given.errors.map((e) => redactor.cleanCut(e, MAX_ERROR_TEXT)) }
       : {}),
   };
   return {
@@ -422,7 +444,7 @@ async function finish({ redactor, startedAt, parts }: Draft): Promise<VerifyResu
     scenarios,
     appOutput: {
       untrusted: true,
-      text: (await parts.output?.text()) ?? "",
+      text: outputText,
       bytes: parts.output?.bytes ?? 0,
       truncated: parts.output?.truncated ?? false,
     },

@@ -12,7 +12,22 @@
 // - lone surrogates (\p{Cs} under the `u` flag), which never pair with anything. Whole surrogate
 //   pairs are left as they are.
 // The scenario format refuses the same set (@lgtmoose/verify-scenarios, schema.ts).
-const ANSI = /\u001B\[[0-?]*[ -/]*[@-~]|\u001B[@-Z\\-_]|\u009B[0-?]*[ -/]*[@-~]/g;
+const ANSI = new RegExp(
+  [
+    // OSC (a title, an OSC 8 hyperlink), ended by BEL or ST, payload included; up to 2000
+    // characters, so it never stands for more than a run of stripped characters may.
+    "\\u001B\\][^\\u0007\\u001B]{0,2000}(?:\\u0007|\\u001B\\\\)",
+    "\\u009D[^\\u0007\\u009C]{0,2000}(?:\\u0007|\\u009C)",
+    // DCS, SOS, PM and APC, ended by ST, payload included.
+    "\\u001B[PX^_][^\\u001B]{0,2000}\\u001B\\\\",
+    "[\\u0090\\u0098\\u009E\\u009F][^\\u009C]{0,2000}\\u009C",
+    // CSI, and the other two-character escapes.
+    "\\u001B\\[[0-?]*[ -/]*[@-~]",
+    "\\u001B[@-Z\\\\-_]",
+    "\\u009B[0-?]*[ -/]*[@-~]",
+  ].join("|"),
+  "g",
+);
 const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 const INVISIBLE = /[\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
 /**

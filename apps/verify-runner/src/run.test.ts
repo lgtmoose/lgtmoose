@@ -955,3 +955,24 @@ describe.skipIf(!browserAvailable)("the runner's own checks, in headless Chromiu
     }
   }, 30_000);
 });
+
+describe.skipIf(!browserAvailable)("a stop signal after the scenarios ended", () => {
+  it("still blocks the run as aborted, and keeps the verdicts", async () => {
+    const port = await freePort();
+    const controller = new AbortController();
+    const result = await runVerify(
+      inputFor({ fixture: "working", port, scenarios: [cartScenario] }),
+      {
+        outputDir,
+        signal: controller.signal,
+        // The app has stopped and `finish` is about to read its output.
+        log: (line) => {
+          if (line === "stopped the app") controller.abort();
+        },
+      },
+    );
+    expect(result.status).toBe("blocked");
+    expect(result.blocked).toEqual({ reason: "aborted", message: "The run was stopped." });
+    expect(result.scenarios[0]!.verdict).toBe("pass");
+  }, 30_000);
+});

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Browser, BrowserContext, LaunchOptions, Locator, Page, Request } from "playwright";
 import type { Scenario, Selector, Step } from "@lgtmoose/verify-scenarios";
 import { abortPromise, delay, withTimeout } from "./process.js";
-import type { Redactor } from "./redact.js";
+import { OutOfTime, type Redactor } from "./redact.js";
 import {
   emptyEvidence,
   type BlockedReason,
@@ -544,37 +544,48 @@ export async function cleanEvidence(
   redactor: Redactor,
   budget: { until: number; signal?: AbortSignal },
 ): Promise<void> {
+  // The budget holds inside an item too: a cut that runs past it throws, and the item is dropped.
   const clean = (value: RawText, max: number) =>
-    redactor.cleanCut(value.text, max, { complete: value.complete });
+    redactor.cleanCut(value.text, max, { complete: value.complete, until: budget.until });
   const open = async () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     return Date.now() < budget.until && !budget.signal?.aborted;
   };
+  /** Cleans one item, or returns undefined when the time ran out. */
+  const within = <T>(make: () => T): T | undefined => {
+    try {
+      return make();
+    } catch (error) {
+      if (error instanceof OutOfTime) return undefined;
+      throw error;
+    }
+  };
   for (const origin of pending.refusedOrigins) {
-    if (await open()) evidence.refusedOrigins.push(clean(origin, MAX_EVIDENCE_TEXT));
-    else evidence.dropped.refusedOrigins += 1;
+    const shown = (await open()) ? within(() => clean(origin, MAX_EVIDENCE_TEXT)) : undefined;
+    if (shown === undefined) evidence.dropped.refusedOrigins += 1;
+    else evidence.refusedOrigins.push(shown);
   }
   for (const item of pending.consoleErrors) {
-    if (!(await open())) {
-      evidence.dropped.consoleErrors += 1;
-      continue;
-    }
-    evidence.consoleErrors.push({
-      text: clean(item.text, MAX_EVIDENCE_TEXT),
-      ...(item.url ? { url: clean(item.url, MAX_EVIDENCE_TEXT) } : {}),
-    });
+    const shown = (await open())
+      ? within(() => ({
+          text: clean(item.text, MAX_EVIDENCE_TEXT),
+          ...(item.url ? { url: clean(item.url, MAX_EVIDENCE_TEXT) } : {}),
+        }))
+      : undefined;
+    if (shown === undefined) evidence.dropped.consoleErrors += 1;
+    else evidence.consoleErrors.push(shown);
   }
   for (const item of pending.failedRequests) {
-    if (!(await open())) {
-      evidence.dropped.failedRequests += 1;
-      continue;
-    }
-    evidence.failedRequests.push({
-      method: clean(item.method, 20),
-      url: clean(item.url, MAX_EVIDENCE_TEXT),
-      ...(item.status === undefined ? {} : { status: item.status }),
-      ...(item.error === undefined ? {} : { error: clean(item.error, 200) }),
-    });
+    const shown = (await open())
+      ? within(() => ({
+          method: clean(item.method, 20),
+          url: clean(item.url, MAX_EVIDENCE_TEXT),
+          ...(item.status === undefined ? {} : { status: item.status }),
+          ...(item.error === undefined ? {} : { error: clean(item.error, 200) }),
+        }))
+      : undefined;
+    if (shown === undefined) evidence.dropped.failedRequests += 1;
+    else evidence.failedRequests.push(shown);
   }
   pending.refusedOrigins = [];
   pending.consoleErrors = [];
