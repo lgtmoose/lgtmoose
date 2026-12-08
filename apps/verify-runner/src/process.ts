@@ -12,8 +12,17 @@ export const MINIMAL_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/
 /** How long a process group gets between SIGTERM and SIGKILL. */
 export const KILL_GRACE_MS = 3000;
 
-/** The most text kept past each cut for redaction, whatever the longest env value is. */
-const MAX_MARGIN_BYTES = 4 * 1024 * 1024;
+/**
+ * The most bytes the buffer grows each end to while stripping leaves too little text (output
+ * full of invisible characters). Each end always keeps at least what one cut needs.
+ */
+const MAX_GROWTH_BYTES = 64 * 1024 * 1024;
+
+/**
+ * How many bytes of redacted, stripped text one character of output can become: a one-character
+ * value is replaced by the 10-byte marker, and any other character takes at most 3 bytes.
+ */
+const MAX_BYTES_PER_CHARACTER = 10;
 
 /** The app's environment: exactly the given variables, plus PATH if they don't set one. */
 export function appEnvironment(env: Record<string, string>): Record<string, string> {
@@ -24,16 +33,28 @@ export function appEnvironment(env: Record<string, string>): Record<string, stri
  * The app's stdout and stderr, capped: about the first and last halves of the cap are kept, with
  * a marker for what was dropped between them. It is untrusted data, never read as a verdict.
  *
- * Each end keeps a margin of the redactor's longest match past the cut, and the text is redacted
- * before it's cut, so an env value running across a cut is still found and replaced whole.
+ * The text is redacted and stripped before it's cut, and each end keeps a margin past its cut, so
+ * an env value running across a cut is still found and replaced whole. The margin is counted in
+ * that redacted, stripped text: each end's raw bytes grow (doubling, as `Redactor.cleanCut`'s
+ * window does) while stripping leaves less than half the cap plus the margin. Where bytes were
+ * dropped, the cut also stays a margin inside each end, so a value cut off by the dropped bytes,
+ * which no form matches any more, is never shown in part.
  */
 export class OutputBuffer {
   private head: Buffer[] = [];
   private headBytes = 0;
+  private headKeep: number;
+  /** Set once the head has stopped growing; everything after it goes to the tail. */
+  private headDone = false;
   private tail: Buffer[] = [];
   private tailBytes = 0;
+  private tailKeep: number;
   private readonly half: number;
-  private readonly keep: number;
+  /** Bytes of redacted, stripped text that a value cut off at a raw edge can take up. */
+  private readonly margin: number;
+  /** The redacted, stripped bytes each end needs: half the cap plus the margin. */
+  private readonly need: number;
+  private readonly limit: number;
   /** Every byte the app wrote, kept or not. */
   bytes = 0;
 
@@ -42,13 +63,25 @@ export class OutputBuffer {
     private readonly redactor: Redactor,
   ) {
     this.half = Math.floor(cap / 2);
-    this.keep = this.half + Math.min(MAX_MARGIN_BYTES, redactor.maxMatchLength * 3);
+    this.margin = redactor.maxMatchLength * MAX_BYTES_PER_CHARACTER;
+    this.need = this.half + this.margin;
+    this.headKeep = this.need;
+    this.tailKeep = this.need;
+    this.limit = Math.max(this.need, Math.min(this.need * 64, MAX_GROWTH_BYTES));
   }
 
   write(chunk: Buffer): void {
     this.bytes += chunk.length;
-    if (this.headBytes < this.keep) {
-      const take = chunk.subarray(0, this.keep - this.headBytes);
+    while (chunk.length > 0 && !this.headDone) {
+      if (this.headBytes >= this.headKeep) {
+        // The head is full: it grows while its text, stripped, is shorter than a cut needs.
+        if (this.headKeep >= this.limit || !this.short(this.head)) {
+          this.headDone = true;
+          break;
+        }
+        this.headKeep = Math.min(this.limit, this.headKeep * 2);
+      }
+      const take = chunk.subarray(0, this.headKeep - this.headBytes);
       this.head.push(take);
       this.headBytes += take.length;
       chunk = chunk.subarray(take.length);
@@ -56,16 +89,16 @@ export class OutputBuffer {
     if (chunk.length === 0) return;
     this.tail.push(chunk);
     this.tailBytes += chunk.length;
-    while (this.tailBytes > this.keep) {
-      const first = this.tail[0]!;
-      const excess = this.tailBytes - this.keep;
-      if (first.length <= excess) {
-        this.tail.shift();
-        this.tailBytes -= first.length;
-      } else {
-        this.tail[0] = first.subarray(excess);
-        this.tailBytes -= excess;
+    // Trimmed only once it holds twice what it keeps, so the check below runs once per `tailKeep`
+    // bytes written, not on every write.
+    while (this.tailBytes > this.tailKeep * 2) {
+      const kept = lastBytes(this.tail, this.tailKeep);
+      if (this.tailKeep < this.limit && this.short(kept)) {
+        this.tailKeep = Math.min(this.limit, this.tailKeep * 2);
+        continue;
       }
+      this.tail = kept;
+      this.tailBytes = this.tailKeep;
     }
   }
 
@@ -95,13 +128,26 @@ export class OutputBuffer {
     return sanitize(this.redactor.text(text));
   }
 
-  /** Cuts by bytes, at a character boundary, outside any value. No tail: both ends of `head`. */
+  /** Whether these bytes, redacted and stripped, are fewer than a cut needs. */
+  private short(buffers: Buffer[]): boolean {
+    return Buffer.byteLength(this.strip(Buffer.concat(buffers).toString("utf8"))) < this.need;
+  }
+
+  /**
+   * Cuts by bytes, at a character boundary, outside any value. No tail: both ends of `head`, which
+   * is the whole output. With a tail, bytes were dropped between them, so each cut also stays a
+   * margin away from the dropped bytes.
+   */
   private cutText(head: string, tail: string | undefined): string {
     const tailSource = tail ?? head;
+    const inside = (text: string) =>
+      tail === undefined
+        ? this.half
+        : Math.min(this.half, Math.max(0, Buffer.byteLength(text) - this.margin));
     const headRanges = this.redactor.cutRanges(head);
-    const headCut = cutOutside(headRanges, prefixLength(head, this.half));
+    const headCut = cutOutside(headRanges, prefixLength(head, inside(head)));
     const tailRanges = tail === undefined ? headRanges : this.redactor.cutRanges(tail);
-    let tailCut = suffixStart(tailSource, this.half);
+    let tailCut = suffixStart(tailSource, inside(tailSource));
     for (const [start, end] of tailRanges) if (start < tailCut && tailCut < end) tailCut = start;
     if (tail === undefined) tailCut = Math.max(tailCut, headCut);
 
@@ -116,6 +162,19 @@ export class OutputBuffer {
     const dropped = Math.max(0, this.bytes - kept);
     return `${keptHead}\n[... ${dropped} bytes dropped ...]\n${keptTail}`;
   }
+}
+
+/** The last `bytes` bytes of these buffers. */
+function lastBytes(buffers: Buffer[], bytes: number): Buffer[] {
+  const out: Buffer[] = [];
+  let left = bytes;
+  for (let i = buffers.length - 1; i >= 0 && left > 0; i--) {
+    const buffer = buffers[i]!;
+    const part = buffer.length <= left ? buffer : buffer.subarray(buffer.length - left);
+    out.unshift(part);
+    left -= part.length;
+  }
+  return out;
 }
 
 /** How many bytes a UTF-16 code unit's character takes in UTF-8 (a pair counts as 4 at its start). */

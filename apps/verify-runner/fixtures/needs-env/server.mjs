@@ -25,10 +25,15 @@ console.log(
   `trimmed: ${(process.env.TRAILING_SPACE ?? "").trim()} ${(process.env.TRAILING_CR ?? "").trim()}`,
 );
 
+// The password split by characters JavaScript's \s counts as whitespace but the runner strips (a
+// zero-width no-break space, a line separator), written as entities.
+const db = process.env.DB_PASSWORD ?? "";
+const split = (at, entity) => `${db.slice(0, at)}${entity}${db.slice(at)}`;
+
 // The key's paragraph also holds a right-to-left override and a terminal escape, which a step's
 // detail must not pass on.
 const page = `<!doctype html><html><head><meta charset="utf-8"><title>Keys</title></head><body>
-<h1>Key check</h1><p data-testid="tab">Tab: ${process.env.TAB_SECRET ?? ""}</p><p data-testid="key">Key: \u202E${key}\u001B[31m</p>
+<h1>Key check</h1><p data-testid="tab">Tab: ${process.env.TAB_SECRET ?? ""}</p><p data-testid="split">Split: ${split(5, "&#xFEFF;")} and ${split(10, "&#x2028;")}</p><p data-testid="key">Key: \u202E${key}\u001B[31m</p>
 <form action="/api/form" method="get"><input type="hidden" name="k" value="${key}"><button>Send</button></form>
 <script>
   const key = ${JSON.stringify(key)};

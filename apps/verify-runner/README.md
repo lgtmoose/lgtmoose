@@ -84,8 +84,10 @@ Parsing refuses:
 
 The runner parses each scenario on its own, so one that's refused is reported as blocked
 (`scenario_invalid`, with the parse errors) while the others still run. Parse errors are the
-parser's own words. The only scenario text they quote is an unknown field's name, and only when
-it's short and identifier-like (`"force"`); any other is described by its length. Each error is
+parser's own words. The only scenario text they quote is an unknown field's name, at any level
+(a step, or its `target`), and only when it's short and identifier-like (`"force"`); any other
+is described by its length. A URL's scheme is named only when it's a well-known one (`file:`);
+any other is refused as "must use the http or https scheme". Each error is
 stripped of control and invisible characters and cut to 300 characters, and there are at most 20
 (plus a count of the rest).
 
@@ -229,7 +231,8 @@ other scenario is listed as blocked with that reason.
 didn't resolve (`net::ERR_NAME_NOT_RESOLVED`, which is how a network without DNS for a host
 refuses it), for a host off loopback other than the app's. Loopback is `127.0.0.0/8`, `[::1]`,
 `localhost` and every name under it (`app.localhost`), with or without a trailing dot, as
-Chromium resolves them. Nothing on loopback is behind the egress policy, so a refused connection
+Chromium resolves them, and the unspecified addresses `0.0.0.0` and `[::]`, which connect to the
+local host on Linux. Nothing on loopback is behind the egress policy, so a refused connection
 there is the app's own failure and is never counted. A
 failed scenario is blocked only when the failing step depended on a refusal. That means one of
 these was refused during the failing step or the step before it:
@@ -280,13 +283,21 @@ names no host, since the page chose it: it says a host the step needed was refus
     - each line of a multi-line value;
     - trimmed, and with each run of whitespace inside it matching any run of up to 8 whitespace
       characters, so a value with a trailing space or `\r` that the app trims, or a tab that a
-      page's text shows as a space, is still caught.
+      page's text shows as a space, is still caught. The trimmed value's base64 is matched too
+      (a trimmed password sent as Basic auth).
   - **Order.** Page and app text is redacted, stripped of controls, terminal escapes and invisible
     characters, and redacted again before it's cut to its cap. So a value split by a zero-width
     character or a terminal escape is caught too, and a value running across a cut is replaced
     whole. Only the cap plus the longest form a value can take is read (more only when stripping
     leaves less than that), so a page that logs megabytes costs no more than one that logs a
-    line. Overlapping values are replaced as one stretch.
+    line. Overlapping values are replaced as one stretch. A step's `detail` is cleaned before
+    its whitespace is collapsed, so a character that is stripped (U+FEFF, U+2028) never shows as
+    a space inside a value.
+  - **The app's output.** Each end of the output keeps enough raw bytes that, once redacted and
+    stripped, it still holds half the cap plus a margin of the longest form a value can take
+    (growing while redaction or stripping shrinks it, up to 64 MiB). Where bytes were dropped
+    between the ends, each cut also stays that margin away from them, so a value the dropped
+    bytes cut in two, which no form matches any more, is never shown in part.
   - **Any length.** The matcher is a plain multi-string search, not a regular expression, so a
     value of any length allowed (32 KiB) works, and no error can quote a value.
   - **Not covered:** other encodings (hex, HTML entities, compression or encryption), a value the

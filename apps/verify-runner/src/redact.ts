@@ -62,7 +62,8 @@ export interface Redactor {
  * - base64-encoded, standard or URL-safe, at any alignment inside longer base64 text;
  * - for a multi-line value (a PEM key), line by line;
  * - trimmed, and with each run of whitespace inside it as any run of whitespace, so a value that
- *   an app trims, or that a page's text collapses (a tab shown as a space), is still matched.
+ *   an app trims, or that a page's text collapses (a tab shown as a space), is still matched. The
+ *   trimmed value's base64 is matched too.
  *
  * Values shorter than 6 characters are matched only as a whole token, and only as they are or
  * once decoded. What isn't covered: other encodings (hex, HTML entities, compression), text that
@@ -89,7 +90,11 @@ export function createRedactor(values: Iterable<string>): Redactor {
       if (form.trim() === "") continue;
       (form.length >= MIN_SUBSTRING_LENGTH ? long : short).add(form);
     }
-    if (value.length >= MIN_SUBSTRING_LENGTH) for (const core of base64Cores(value)) long.add(core);
+    // Base64 of the value as it is, and trimmed, as an app that trims it would encode it.
+    for (const encoded of new Set([value, value.trim()])) {
+      if (encoded.length < MIN_SUBSTRING_LENGTH) continue;
+      for (const core of base64Cores(encoded)) long.add(core);
+    }
   }
   const find = matcher(long, short);
 

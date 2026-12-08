@@ -49,12 +49,15 @@ const DATA_REQUESTS = new Set(["fetch", "xhr", "eventsource"]);
 export function onLoopback(origin: string): boolean {
   try {
     // Chromium resolves `localhost` and every name under it to loopback, with or without the
-    // trailing dot.
+    // trailing dot. The unspecified addresses, 0.0.0.0 and [::], connect to the local host on
+    // Linux, so they're loopback too.
     const host = new URL(origin).hostname.replace(/\.$/, "");
     return (
       host === "localhost" ||
       host.endsWith(".localhost") ||
       host === "[::1]" ||
+      host === "0.0.0.0" ||
+      host === "[::]" ||
       /^127\.\d+\.\d+\.\d+$/.test(host)
     );
   } catch {
@@ -348,13 +351,16 @@ async function expectText(
   const r = redactor.tag;
   const deadline = Date.now() + timeout;
   const want = normalize(step.text);
+  // The text as the page gave it: cleaned before its whitespace is collapsed, since `\s` also
+  // matches characters `sanitize` strips (U+FEFF, U+2028), which would split a value with a space.
   let seen: string | undefined;
   for (;;) {
     const left = deadline - Date.now();
     if (left <= 0) break;
     try {
-      seen = normalize(await locator.innerText({ timeout: left }));
-      if (step.exact ? seen === want : seen.includes(want)) return pass();
+      seen = await locator.innerText({ timeout: left });
+      const shown = normalize(seen);
+      if (step.exact ? shown === want : shown.includes(want)) return pass();
     } catch (error) {
       if (seen === undefined) {
         // Only a timeout means the element wasn't there; anything else (several elements

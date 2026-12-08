@@ -188,11 +188,30 @@ export function urlProblem(value: string): string | undefined {
     return "must be a path starting with / or an absolute http(s) URL on the app's origin";
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    return `must not use the ${url.protocol} scheme`;
+    // The scheme is model-written: only a well-known one is quoted.
+    return KNOWN_SCHEMES.has(url.protocol)
+      ? `must not use the ${url.protocol} scheme`
+      : "must use the http or https scheme";
   }
   if (url.username || url.password) return "must not contain credentials";
   return undefined;
 }
+
+/** Schemes an error may name, since they're fixed words, not text a model chose. */
+const KNOWN_SCHEMES = new Set([
+  "about:",
+  "blob:",
+  "chrome:",
+  "file:",
+  "ftp:",
+  "mailto:",
+  "sms:",
+  "tel:",
+  "vbscript:",
+  "view-source:",
+  "ws:",
+  "wss:",
+]);
 
 // The four ways to find an element. Each is a strict object, so `{ css: "..." }` or a stray
 // field is refused.
@@ -243,7 +262,18 @@ export const SelectorSchema = z.unknown().transform((value, ctx): Selector => {
   const parsed = SELECTOR_FORMS[kind].safeParse(value);
   if (!parsed.success) {
     for (const issue of parsed.error.issues) {
-      ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
+      // An unknown key keeps its code, so the parser describes it as it does any unknown field
+      // (by its length, unless it's short and identifier-like), never quoting zod's message.
+      ctx.addIssue(
+        issue.code === "unrecognized_keys"
+          ? {
+              code: "unrecognized_keys",
+              keys: issue.keys,
+              message: issue.message,
+              path: issue.path,
+            }
+          : { code: "custom", message: issue.message, path: issue.path },
+      );
     }
     return z.NEVER;
   }

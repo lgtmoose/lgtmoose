@@ -363,6 +363,14 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
             ],
           },
           {
+            id: "split-shown",
+            title: "The split value shows",
+            steps: [
+              { action: "navigate", url: "/" },
+              { action: "expect_text", target: { testId: "split" }, text: "Split: none" },
+            ],
+          },
+          {
             id: "key-shown",
             title: "The key check page shows no key",
             steps: [
@@ -375,9 +383,11 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
       }),
       { outputDir },
     );
-    const [form, tab, shown] = result.scenarios;
+    const [form, tab, split, shown] = result.scenarios;
     // innerText shows the tab as one space; the value is still found.
     expect(tab!.steps[1]!.detail).toBe('It showed: "Tab: [REDACTED]"');
+    // A zero-width no-break space and a line separator are stripped, not shown as a space.
+    expect(split!.steps[1]!.detail).toBe('It showed: "Split: [REDACTED] and [REDACTED]"');
     // Both trimmed values, side by side, are one redacted stretch.
     expect(result.appOutput.text).toContain("trimmed: [REDACTED]\n");
     expect(form!.verdict).toBe("fail");

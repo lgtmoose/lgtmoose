@@ -340,6 +340,15 @@ describe("createRedactor: whitespace in a value", () => {
     );
   });
 
+  it("redacts the base64 of a value the app trims (Basic auth)", () => {
+    const redactor = createRedactor(["abcdefghijklmnop1234\n"]);
+    const alone = Buffer.from("abcdefghijklmnop1234").toString("base64");
+    expect(alone).toBe("YWJjZGVmZ2hpamtsbW5vcDEyMzQ=");
+    expect(redactor.text(`Authorization: Basic ${alone}`)).toBe(`Authorization: Basic ${REDACTED}`);
+    const withUser = Buffer.from("user:abcdefghijklmnop1234").toString("base64");
+    expect(redactor.text(`Authorization: Basic ${withUser}`)).toContain(REDACTED);
+  });
+
   it("redacts a value whose whitespace a page collapses or widens", () => {
     const redactor = createRedactor(["pass\tword123"]);
     expect(redactor.text("Tab: pass word123")).toBe(`Tab: ${REDACTED}`);
@@ -378,9 +387,9 @@ describe("cuts: a value split by an invisible character or a terminal escape", (
 describe("OutputBuffer: a character split between head and tail", () => {
   it("decodes it whole when nothing was dropped", () => {
     const buffer = new OutputBuffer(1024, createRedactor([]));
-    // The head keeps 560 bytes here (half the cap plus a margin): the euro sign's three bytes
-    // start at byte 559, so the head ends inside it.
-    buffer.write(Buffer.from(`${"a".repeat(559)}€${"b".repeat(500)}`));
+    // The head keeps 672 bytes here (half the cap plus a margin): the euro sign's three bytes
+    // start at byte 671, so the head ends inside it.
+    buffer.write(Buffer.from(`${"a".repeat(671)}€${"b".repeat(500)}`));
     const out = buffer.text();
     expect(out).toContain("€");
     expect(out).not.toContain(String.fromCharCode(0xfffd));
@@ -413,10 +422,17 @@ describe("onLoopback", () => {
       "http://app.localhost.",
       "http://127.8.9.10",
       "http://[::1]:80",
+      "http://0.0.0.0:39999",
+      "http://[::]:39999",
     ]) {
       expect(onLoopback(origin)).toBe(true);
     }
-    for (const origin of ["http://localhost.example", "http://example.com", "http://10.0.0.1"]) {
+    for (const origin of [
+      "http://localhost.example",
+      "http://example.com",
+      "http://10.0.0.1",
+      "http://0.0.0.1",
+    ]) {
       expect(onLoopback(origin)).toBe(false);
     }
   });
@@ -440,4 +456,63 @@ describe("RunnerInputSchema: the app's origin", () => {
       }).success,
     ).toBe(true);
   });
+});
+
+describe("OutputBuffer: a value at the edge of what was dropped", () => {
+  /** Whether `out` shows any 8 characters of `value` in a row. */
+  const showsPart = (out: string, value: string) =>
+    Array.from({ length: value.length - 7 }, (_, i) => value.slice(i, i + 8)).some((part) =>
+      out.includes(part),
+    );
+
+  it("never shows part of a value when redaction shortens the text (a value on every line)", () => {
+    const secret = "S".repeat(40) + "0123456789".repeat(6) + "TT";
+    const redactor = createRedactor([secret]);
+    const buffer = new OutputBuffer(64 * 1024, redactor);
+    for (let i = 0; i < 20000; i++) buffer.write(Buffer.from(`req ${i} KEY=${secret}\n`));
+    const out = buffer.text();
+    expect(out).toMatch(/bytes dropped/);
+    expect(showsPart(out, secret)).toBe(false);
+    // Still about half the cap at each end, as before.
+    const [head = "", tail = ""] = out.split(/\n\[\.\.\. \d+ bytes dropped \.\.\.\]\n/);
+    expect(Buffer.byteLength(head)).toBeGreaterThan(30 * 1024);
+    expect(Buffer.byteLength(tail)).toBeGreaterThan(30 * 1024);
+  }, 30_000);
+
+  it("never shows part of a value when stripping shortens the text (invisible padding)", () => {
+    const secret = "SUPERSECRETVALUE-0123";
+    const redactor = createRedactor([secret]);
+    const zwsp = String.fromCodePoint(0x200b);
+    // Each line is 206 bytes, mostly invisible; offsets move where each end's edge falls in it.
+    for (let offset = 0; offset < 206; offset += 11) {
+      const buffer = new OutputBuffer(1024, redactor);
+      buffer.write(Buffer.from("a".repeat(offset)));
+      for (let i = 0; i < 100; i++) buffer.write(Buffer.from(`${zwsp.repeat(60)}KEY=${secret}\n`));
+      const out = buffer.text();
+      expect(out).toMatch(/bytes dropped/);
+      expect(showsPart(out, secret), `offset ${offset}`).toBe(false);
+      expect(out).toContain(`KEY=${REDACTED}`);
+    }
+  }, 30_000);
+
+  it("never shows part of a value even when an end can't grow far enough", () => {
+    const secret = "SUPERSECRETVALUE-0123";
+    const redactor = createRedactor([secret]);
+    // A stripped control character: bytes that leave no text behind.
+    const filler = (bytes: number) => Buffer.alloc(bytes, 1);
+    for (const inHead of [2, 6, 12, 20]) {
+      const buffer = new OutputBuffer(1024, redactor);
+      // The most bytes an end grows to, read from the buffer so the edge can be placed exactly.
+      const limit = (buffer as unknown as { limit: number }).limit;
+      // The head stops growing at `limit` bytes, inside the value.
+      buffer.write(filler(limit - 4 - inHead));
+      buffer.write(Buffer.from(`KEY=${secret}\n`));
+      // The tail keeps the last `limit` bytes, which start inside the value.
+      buffer.write(filler(limit * 2));
+      buffer.write(Buffer.concat([Buffer.from(`KEY=${secret}`), filler(limit - inHead)]));
+      const out = buffer.text();
+      expect(out).toMatch(/bytes dropped/);
+      expect(showsPart(out, secret), `${inHead} bytes in`).toBe(false);
+    }
+  }, 30_000);
 });
