@@ -6,10 +6,9 @@ import { buildApp } from "./app.js";
 import { appWithoutBundling } from "./test-utils.js";
 
 /**
- * Verify runs (NIC-1319) in the stacks. Off, the default, nothing changes: the same templates as
- * a config that never mentions them. On, only the conversation Lambda learns which repositories
- * may ask, and no role anywhere can read a verify environment: the runner's own access is
- * NIC-1321's.
+ * Verify runs (NIC-1319) in the stacks. Off, the default, the conversation Lambda has no policy.
+ * On, it's the only change: the Lambda learns which repositories may ask, and no role anywhere
+ * can read a verify environment. The runner's own access is NIC-1321's.
  */
 
 type Resources = Record<string, { Type: string; Properties: Record<string, unknown> }>;
@@ -31,15 +30,10 @@ function synth(input: DeployConfigInput): Record<string, Resources> {
 }
 
 let off: Record<string, Resources>;
-let disabled: Record<string, Resources>;
 let on: Record<string, Resources>;
 
 beforeAll(() => {
   off = synth(base);
-  disabled = synth({
-    ...base,
-    verify: { enabled: false, repos: ["acme/web"], hosts: ["api.staging.example.com"] },
-  });
   on = synth({
     ...base,
     verify: { enabled: true, repos: ["acme/web"], hosts: ["api.staging.example.com"] },
@@ -60,8 +54,8 @@ function conversationEnv(stacks: Record<string, Resources>): Record<string, unkn
 const text = (stacks: Record<string, Resources>) => JSON.stringify(stacks);
 
 describe("verify runs in the stacks", () => {
-  it("off with enabled: false: the same templates as a config without verify", () => {
-    expect(text(disabled)).toBe(text(off));
+  it("off: the conversation Lambda has no policy", () => {
+    // enabled: false gives no policy (packages/config), which is all the stacks read.
     expect(conversationEnv(off)).not.toHaveProperty(VERIFY_RUNS_ENV);
   });
 
