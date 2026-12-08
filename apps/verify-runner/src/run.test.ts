@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Browser } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MINIMAL_PATH } from "./process.js";
 import type { VerifyResult } from "./result.js";
@@ -12,6 +13,8 @@ import {
   freePort,
   inputFor,
   navigationScenario,
+  REFUSED_HOST,
+  SLOW_SETUP,
   waitUntilGone,
   waitingScenario,
 } from "./test-helpers.js";
@@ -285,11 +288,14 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
 
   it("fails the scenario that hits the seeded bug, even beside refused third-party assets", async () => {
     const port = await freePort();
-    const closed = await freePort();
-    // The page also loads a stylesheet, an image and a script from a host that refuses them.
+    // The page also loads a stylesheet, an image and a script, and sends a tracking pixel on add
+    // to cart (during the failing step's window), from a host that's refused.
     const cart = {
       ...cartScenario,
-      steps: [{ action: "navigate", url: `/?asset=${closed}` }, ...cartScenario.steps.slice(1)],
+      steps: [
+        { action: "navigate", url: `/?asset=${REFUSED_HOST}` },
+        ...cartScenario.steps.slice(1),
+      ],
     };
     const result = await runVerify(
       inputFor({
@@ -310,7 +316,7 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
     expect(failed).toMatchObject({ index: 5, action: "expect_text", status: "fail" });
     expect(failed.detail).toBe('It showed: "Total: 30"');
     expect(failedCart!.steps.slice(6).map((step) => step.status)).toEqual(["skipped", "skipped"]);
-    expect(failedCart!.evidence.refusedOrigins).toEqual([`http://127.0.0.1:${closed}`]);
+    expect(failedCart!.evidence.refusedOrigins).toEqual([`http://${REFUSED_HOST}`]);
     expect(result.summary).toEqual({ pass: 1, fail: 1, blocked: 0 });
   }, 60_000);
 
@@ -355,6 +361,7 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
     const consoleText = shown!.evidence.consoleErrors.map((e) => e.text);
     expect(consoleText).toContain("using key [REDACTED] with db [REDACTED]");
     expect(consoleText).toContain("as base64 [REDACTED] and escaped [REDACTED]");
+    expect(consoleText).toContain("hidden[REDACTED]end");
     // The 980 x's and the key straddle the 1000-character cut: redacted before it's cut.
     expect(consoleText.some((t) => /^x{980}\[REDACTED\]/.test(t))).toBe(true);
     const urls = [...form!.evidence.failedRequests, ...shown!.evidence.failedRequests].map(
@@ -367,32 +374,58 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
     expectNoEnvValues(result, env);
   }, 60_000);
 
-  it("blocks a failing scenario whose connection to another host was refused", async () => {
+  it("blocks a failure only when the failing step depended on a refused host off loopback", async () => {
     const port = await freePort();
     const closed = await freePort();
+    const partner = (id: string, query: string) => ({
+      id,
+      title: `Partner offers load (${id})`,
+      steps: [
+        { action: "navigate", url: `/partner?${query}` },
+        { action: "expect_text", target: { testId: "partner" }, text: "Partner: loaded" },
+      ],
+    });
     const result = await runVerify(
       inputFor({
         fixture: "working",
         port,
         scenarios: [
-          {
-            id: "partner-offers",
-            title: "Partner offers load",
-            steps: [
-              { action: "navigate", url: `/partner?port=${closed}` },
-              { action: "expect_text", target: { testId: "partner" }, text: "Partner: loaded" },
-            ],
-          },
+          // Data fetched from a refused host: blocked.
+          partner("by-fetch", `host=${REFUSED_HOST}`),
+          // A refused WebSocket never fails as a request; it's still the data the step needed.
+          partner("by-websocket", `host=${REFUSED_HOST}&via=websocket`),
+          // A refused iframe is a navigation, but not the page's: the failure stands.
+          partner("by-frame", `host=${REFUSED_HOST}&via=frame`),
+          // Nothing on loopback is behind the egress policy: a refused connection there is the
+          // app's own failure, and no refused origin is listed.
+          partner("on-loopback", `host=127.0.0.1:${closed}`),
+          // 120 refused images from as many hosts first, then the refused data fetch: the images
+          // don't push the fetch out, and the origins past 20 are counted.
+          partner("after-images", `host=${REFUSED_HOST}&images=120`),
         ],
+        limits: { stepTimeoutMs: 3000 },
       }),
       { outputDir },
     );
-    const [scenario] = result.scenarios;
-    expect(scenario).toMatchObject({ verdict: "blocked", reason: "host_refused" });
-    expect(scenario!.message).toMatch(/needed http:\/\/127\.0\.0\.1:\d+, which was refused/);
-    expect(scenario!.evidence.failedRequests[0]?.error).toBe("net::ERR_CONNECTION_REFUSED");
-    expect(result.summary).toEqual({ pass: 0, fail: 0, blocked: 1 });
-  }, 60_000);
+    const byId = Object.fromEntries(result.scenarios.map((scenario) => [scenario.id, scenario]));
+    expect(byId["by-fetch"]).toMatchObject({ verdict: "blocked", reason: "host_refused" });
+    expect(byId["by-fetch"]!.message).toContain(`needed http://${REFUSED_HOST}, which was refused`);
+    expect(byId["by-fetch"]!.evidence.failedRequests[0]?.error).toBe("net::ERR_NAME_NOT_RESOLVED");
+    expect(byId["by-websocket"]).toMatchObject({ verdict: "blocked", reason: "host_refused" });
+    expect(byId["by-websocket"]!.evidence.refusedOrigins).toEqual([`ws://${REFUSED_HOST}`]);
+    expect(byId["by-frame"]!.verdict).toBe("fail");
+    expect(byId["by-frame"]!.evidence.refusedOrigins).toEqual([`http://${REFUSED_HOST}`]);
+    expect(byId["on-loopback"]!.verdict).toBe("fail");
+    expect(byId["on-loopback"]!.evidence.refusedOrigins).toEqual([]);
+    expect(byId["on-loopback"]!.evidence.failedRequests[0]?.error).toBe(
+      "net::ERR_CONNECTION_REFUSED",
+    );
+    const afterImages = byId["after-images"]!;
+    expect(afterImages).toMatchObject({ verdict: "blocked", reason: "host_refused" });
+    expect(afterImages.evidence.refusedOrigins).toHaveLength(20);
+    expect(afterImages.evidence.dropped.refusedOrigins).toBe(101);
+    expect(result.summary).toEqual({ pass: 0, fail: 2, blocked: 3 });
+  }, 90_000);
 
   it("blocks with time_limit, not fail, when the run's total time runs out during a step", async () => {
     const port = await freePort();
@@ -443,5 +476,214 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
     expect(result.scenarios[0]!.screenshots).toHaveLength(1);
     expect(result.scenarios[2]!.screenshots).toHaveLength(0);
     expect(result.scenarios[2]!.steps[1]!.message).toMatch(/screenshot limit/);
+  }, 60_000);
+});
+
+describe("every blocked reason, and the run's own limits", () => {
+  it("refuses a ready URL off the app's origin the same way, whatever else the input holds", async () => {
+    const port = await freePort();
+    const offOrigin = (extra: Partial<ReturnType<typeof inputFor>>) => ({
+      ...inputFor({ fixture: "working", port, scenarios: [cartScenario] }),
+      ready: { url: "http://example.com/health", timeoutMs: 1000 },
+      ...extra,
+    });
+    const missingEnv = offOrigin({
+      app: { ...inputFor({ fixture: "working", port, scenarios: [] }).app, requiredEnv: ["NOPE"] },
+    });
+    const badScenarios = offOrigin({ scenarios: { version: 1, scenarios: [{ id: "Bad" }] } });
+    for (const input of [missingEnv, badScenarios]) {
+      const result = await runVerify(input, { outputDir });
+      expect(result.blocked?.reason).toBe("input_invalid");
+      expect(result.blocked?.errors).toEqual([
+        "ready.url: must be a path or a URL on the app's origin",
+      ]);
+    }
+  });
+
+  it("writes a result for a 32 KiB env value, with the value redacted", async () => {
+    const port = await freePort();
+    const big = "v".repeat(16 * 1024) + "w".repeat(16 * 1024);
+    const env = { BIG: big };
+    const result = await runVerify(
+      {
+        ...inputFor({ fixture: "working", port, scenarios: [cartScenario], env }),
+        // The value is quoted in an error too: a refused scenario holding it.
+        scenarios: { version: 1, scenarios: [{ id: "x", title: big.slice(0, 400), steps: [] }] },
+      },
+      { outputDir },
+    );
+    expect(result.status).toBe("blocked");
+    expect(result.blocked?.reason).toBe("scenarios_invalid");
+    expect(JSON.stringify(result)).not.toContain("v".repeat(100));
+  });
+
+  it("blocks with checkout_missing when the checkout isn't a directory", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      {
+        ...inputFor({ fixture: "working", port, scenarios: [cartScenario] }),
+        checkoutDir: join(outputDir, "no-such-checkout"),
+      },
+      { outputDir },
+    );
+    expect(result.blocked?.reason).toBe("checkout_missing");
+  });
+
+  it("blocks with setup_failed, giving the exit code in the runner's own words", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [cartScenario],
+        // An env value of "3" mustn't blank out the exit code in the message.
+        env: { CODE: "3" },
+        setup: [[process.execPath, "-e", "process.exit(Number(process.env.CODE))"]],
+      }),
+      { outputDir },
+    );
+    expect(result.blocked).toEqual({
+      reason: "setup_failed",
+      message: "Setup command 1 failed (exit code 3).",
+    });
+  });
+
+  it("blocks with time_limit when the run's time runs out during setup", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [cartScenario],
+        setup: [SLOW_SETUP],
+        limits: { totalTimeoutMs: 5000 },
+      }),
+      { outputDir },
+    );
+    expect(result.blocked?.reason).toBe("time_limit");
+    expect(result.scenarios[0]).toMatchObject({ verdict: "blocked", reason: "time_limit" });
+  }, 20_000);
+
+  it("blocks with time_limit, not app_not_ready, when the run's time runs out during the ready wait", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "never-ready",
+        port,
+        scenarios: [cartScenario],
+        readyTimeoutMs: 60_000,
+        limits: { totalTimeoutMs: 5000 },
+      }),
+      { outputDir },
+    );
+    expect(result.blocked?.reason).toBe("time_limit");
+    expect(result.blocked?.message).toMatch(/time limit was reached while waiting for the app/);
+  }, 20_000);
+
+  it("gives up on an app that sends its headers a byte at a time, by the ready timeout", async () => {
+    const port = await freePort();
+    const started = Date.now();
+    const result = await runVerify(
+      inputFor({ fixture: "slow-headers", port, scenarios: [cartScenario], readyTimeoutMs: 1500 }),
+      { outputDir },
+    );
+    expect(result.blocked?.reason).toBe("app_not_ready");
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 20_000);
+
+  it("stops at once on abort while an app sends its headers a byte at a time", async () => {
+    const port = await freePort();
+    const controller = new AbortController();
+    let abortedAt = 0;
+    setTimeout(() => {
+      abortedAt = Date.now();
+      controller.abort();
+    }, 1500);
+    const result = await runVerify(
+      inputFor({
+        fixture: "slow-headers",
+        port,
+        scenarios: [cartScenario],
+        readyTimeoutMs: 60_000,
+      }),
+      { outputDir, signal: controller.signal },
+    );
+    expect(result.blocked?.reason).toBe("aborted");
+    // The app's group gets a SIGTERM and stops at once; the probe itself must not hold the run.
+    expect(Date.now() - abortedAt).toBeLessThan(1000);
+  }, 20_000);
+
+  it("blocks a scenario with runner_error when the browser fails under it", async () => {
+    const port = await freePort();
+    const broken = {
+      newContext: () => Promise.reject(new Error("the browser went away")),
+      close: () => Promise.resolve(),
+    } as unknown as Browser;
+    const result = await runVerify(
+      inputFor({ fixture: "working", port, scenarios: [cartScenario] }),
+      { outputDir, launchBrowser: () => Promise.resolve(broken) },
+    );
+    expect(result.scenarios[0]).toMatchObject({ verdict: "blocked", reason: "runner_error" });
+    expect(result.scenarios[0]!.message).toBe(
+      "The browser couldn't run the scenario: the browser went away",
+    );
+  }, 20_000);
+});
+
+describe.skipIf(!browserAvailable)("page text and names, in headless Chromium", () => {
+  it("redacts a screenshot's name, reports why text couldn't be read, and cuts huge console text first", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        // The screenshot's name is an env value.
+        env: { SHOT: "cart-total" },
+        scenarios: [
+          cartScenario,
+          {
+            id: "two-paragraphs",
+            title: "The total paragraph reads Total",
+            steps: [
+              { action: "navigate", url: "/" },
+              // Two paragraphs match: a strict-mode violation, not a missing element.
+              { action: "expect_text", target: { role: "paragraph" }, text: "Total" },
+            ],
+          },
+          {
+            id: "big-console",
+            title: "A page that logs 8 MB still passes",
+            steps: [
+              { action: "navigate", url: "/big?mb=8" },
+              { action: "expect_visible", target: { role: "heading", name: "Big page" } },
+              { action: "expect_visible", target: { role: "heading", name: "Big page" } },
+            ],
+          },
+        ],
+      }),
+      { outputDir },
+    );
+    const [cart, paragraphs, big] = result.scenarios;
+    expect(cart!.verdict).toBe("pass");
+    expect(cart!.screenshots).toEqual([
+      {
+        name: "[REDACTED]",
+        path: join("screenshots", "01-08-redacted.png"),
+        mayShowEnvValues: true,
+      },
+    ]);
+    expect(cart!.steps[7]!.step).toEqual({ action: "screenshot", name: "[REDACTED]" });
+    expect(existsSync(join(outputDir, "screenshots", "01-08-redacted.png"))).toBe(true);
+
+    expect(paragraphs!.verdict).toBe("fail");
+    expect(paragraphs!.steps[1]!.message).toBe(
+      'the paragraph couldn\'t be read to check its text for "Total".',
+    );
+    expect(paragraphs!.steps[1]!.detail).toMatch(/strict mode violation/);
+
+    expect(big!.verdict).toBe("pass");
+    expect(big!.evidence.consoleErrors).toHaveLength(1);
+    expect(big!.evidence.consoleErrors[0]!.text).toBe(`${"x".repeat(1000)}…`);
+    expect(big!.durationMs).toBeLessThan(10_000);
   }, 60_000);
 });

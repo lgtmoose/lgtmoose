@@ -112,12 +112,14 @@ export const ARIA_ROLES = [
   "treeitem",
 ] as const;
 
-// Control characters other than tab and newline (C0, DEL and C1), bidirectional overrides and
-// isolates, and zero-width characters. Nothing a scenario types or matches needs them, and they
-// can make a scenario read differently from what it does.
+// Characters a scenario never needs, and that can make it read differently from what it does:
+// C0, DEL and C1 controls other than tab and newline; every format character (\p{Cf}: bidi
+// overrides and isolates, zero-width characters, the soft hyphen, tag characters ...); the line
+// and paragraph separators; Hangul fillers that render as blank space; and lone surrogates.
+// The runner strips the same set from page text (apps/verify-runner/src/text.ts).
 const CONTROL =
   // oxlint-disable-next-line no-control-regex
-  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/;
+  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\p{Cf}\p{Cs}\u2028\u2029\u115F\u1160\u3164\uFFA0\u{E0000}-\u{E007F}]/u;
 // Script markup and script URLs. The runner never runs any of it (a value is typed, a selector is
 // matched as text), but a scenario has no need for it, and it's the mark of injected model output.
 const SCRIPT = /<\s*\/?\s*script\b|\bjavascript\s*:|\bvbscript\s*:/i;

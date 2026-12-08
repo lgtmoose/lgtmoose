@@ -68,6 +68,12 @@ export function inputFor(options: InputOptions) {
   };
 }
 
+/**
+ * A host off loopback that the browser's requests to are refused: `.invalid` never resolves, the
+ * way a deny-by-default network without DNS refuses a host (net::ERR_NAME_NOT_RESOLVED).
+ */
+export const REFUSED_HOST = "refused.invalid";
+
 /** A setup command that runs for 30 seconds unless it's stopped. */
 export const SLOW_SETUP = [process.execPath, "-e", "setTimeout(() => {}, 30000)"];
 

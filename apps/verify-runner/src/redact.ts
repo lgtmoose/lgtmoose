@@ -1,4 +1,4 @@
-import { sanitize } from "./text.js";
+import { cut, sanitize } from "./text.js";
 
 /** What a redacted value is replaced with. */
 export const REDACTED = "[REDACTED]";
@@ -9,8 +9,11 @@ export const REDACTED = "[REDACTED]";
  */
 export const MIN_SUBSTRING_LENGTH = 6;
 
-/** Base64 of a value is only matched when at least this many characters of it are fixed. */
-const MIN_BASE64_CORE = 8;
+/**
+ * Base64 of a value is matched once at least this many of its characters are fixed. A 6-character
+ * value has 7 fixed characters at its worst alignment inside longer base64.
+ */
+const MIN_BASE64_CORE = 7;
 
 /** A half-open range of character positions, [start, end). */
 export type Range = [number, number];
@@ -24,6 +27,12 @@ export interface Redactor {
    * `sanitize`), then redacted again, so a value split by an invisible character is caught too.
    */
   clean: (value: string) => string;
+  /**
+   * `clean`, cut to `max` characters. Only the first `max + maxMatchLength` characters are read,
+   * so a huge page text costs no more than a short one, and a value running across the cut is
+   * still replaced whole.
+   */
+  cleanCut: (value: string, max: number) => string;
   /** The merged ranges of `text` that hold a value. */
   ranges: (value: string) => Range[];
   /**
@@ -36,22 +45,25 @@ export interface Redactor {
   tag: (strings: TemplateStringsArray, ...values: unknown[]) => string;
 }
 
-// A token character. A short value is redacted only where it isn't next to one of these.
-const TOKEN = "A-Za-z0-9_";
-
 /**
  * Builds a redactor for these values. Each value is matched:
  *
  * - as it is, and JSON-escaped;
  * - percent-encoded, with `+` for a space or not, fully or partly (the text is decoded and
  *   matched, then the matching stretch of the original is replaced);
- * - with `\uXXXX` or `\xXX` escapes for any of its characters (decoded the same way);
+ * - with backslash escapes for any of its characters: `\uXXXX`, `\xXX`, and the single-character
+ *   escapes of JSON and JavaScript (`\/`, `\"`, `\'`, `\\`, `\n` ...), decoded the same way, and
+ *   also after percent decoding, so a value with both kinds mixed is caught;
  * - base64-encoded, standard or URL-safe, at any alignment inside longer base64 text;
  * - for a multi-line value (a PEM key), line by line.
  *
  * Values shorter than 6 characters are matched only as a whole token, and only as they are or
- * once decoded. What isn't covered: other encodings (hex, HTML entities, compression), a value
- * an app deliberately transforms, and text inside images (screenshots).
+ * once decoded. What isn't covered: other encodings (hex, HTML entities, compression), text that
+ * was escaped and then percent-encoded, a value an app deliberately transforms, and text inside
+ * images (screenshots).
+ *
+ * Matching is a plain multi-string search, not a regular expression, so no value, however long,
+ * can make building the redactor fail, and no error can quote a value.
  */
 export function createRedactor(values: Iterable<string>): Redactor {
   const long = new Set<string>();
@@ -72,30 +84,34 @@ export function createRedactor(values: Iterable<string>): Redactor {
     }
     if (value.length >= MIN_SUBSTRING_LENGTH) for (const core of base64Cores(value)) long.add(core);
   }
-  // Longest first, so a value that contains another is matched whole.
-  const byLength = (a: string, b: string) => b.length - a.length;
-  const parts = [
-    ...[...long].sort(byLength).map(escapeRegExp),
-    ...[...short].sort(byLength).map((v) => `(?<![${TOKEN}])${escapeRegExp(v)}(?![${TOKEN}])`),
-  ];
-  const pattern = parts.length > 0 ? new RegExp(parts.join("|"), "g") : undefined;
+  const find = matcher(long, short);
 
   const ranges = (text: string): Range[] => {
-    if (!pattern || text === "") return [];
+    if (text === "" || (long.size === 0 && short.size === 0)) return [];
     const found: Range[] = [];
     for (const view of views(text)) {
-      for (const [start, end] of matches(pattern, view.text)) {
+      for (const [start, end] of find(view.text)) {
         found.push(view.map ? [view.map[start]![0], view.map[end - 1]![1]] : [start, end]);
       }
     }
     return merge(found);
   };
   const text = (value: string) => applyRanges(value, ranges(value));
+  const clean = (value: string) => text(sanitize(text(value)));
+  const maxMatchLength = longest * 9 + 16;
   return {
     text,
-    clean: (value) => text(sanitize(text(value))),
+    clean,
+    cleanCut: (value, max) => {
+      if (value.length <= max) return clean(value);
+      const window = value.slice(0, max + maxMatchLength);
+      const found = ranges(window);
+      const kept = clean(applyRanges(window.slice(0, cutOutside(found, max)), found));
+      // A value at the cut is replaced whole, so the text can run a marker's length past `max`.
+      return kept.length > max + REDACTED.length ? cut(kept, max) : `${kept}…`;
+    },
     ranges,
-    maxMatchLength: longest * 9 + 16,
+    maxMatchLength,
     tag: (strings, ...values) =>
       strings.reduce((out, part, i) => {
         if (i >= values.length) return out + part;
@@ -105,27 +121,79 @@ export function createRedactor(values: Iterable<string>): Redactor {
   };
 }
 
+/**
+ * Where to cut text at about `at` so no range runs across the cut: `at`, or the end of the range
+ * that holds it. The ranges must be merged and sorted.
+ */
+export function cutOutside(ranges: readonly Range[], at: number): number {
+  for (const [start, end] of ranges) if (start < at && at < end) return end;
+  return at;
+}
+
 /** Replaces each range of `text` with `[REDACTED]`. The ranges must be merged and sorted. */
 export function applyRanges(text: string, ranges: readonly Range[]): string {
   if (ranges.length === 0) return text;
   let out = "";
   let at = 0;
   for (const [start, end] of ranges) {
+    if (start >= text.length) break;
     out += text.slice(at, start) + REDACTED;
     at = end;
   }
   return out + text.slice(at);
 }
 
-/** Every match, overlapping ones included: after a match, the search resumes one character on. */
-function matches(pattern: RegExp, text: string): Range[] {
-  const found: Range[] = [];
-  pattern.lastIndex = 0;
-  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
-    found.push([match.index, match.index + match[0].length]);
-    pattern.lastIndex = match.index + 1;
+/** Whether the character at `index` is a token character (a letter, digit or `_`). */
+function isToken(text: string, index: number): boolean {
+  if (index < 0 || index >= text.length) return false;
+  const c = text.charCodeAt(index);
+  return (
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 // 0-9 A-Z a-z _
+  );
+}
+
+/**
+ * Finds every occurrence of every form, overlapping ones included. Long forms are found anywhere,
+ * by their first few characters and then compared whole; short forms only as a whole token.
+ */
+function matcher(long: Set<string>, short: Set<string>): (text: string) => Range[] {
+  const anchor = MIN_SUBSTRING_LENGTH;
+  const byPrefix = new Map<string, string[]>();
+  const longFirst = new Set<number>();
+  for (const form of long) {
+    const key = form.slice(0, anchor);
+    const list = byPrefix.get(key);
+    if (list) list.push(form);
+    else byPrefix.set(key, [form]);
+    longFirst.add(form.charCodeAt(0));
   }
-  return found;
+  const byLength = new Map<number, Set<string>>();
+  const shortFirst = new Set<number>();
+  for (const form of short) {
+    const set = byLength.get(form.length) ?? new Set<string>();
+    set.add(form);
+    byLength.set(form.length, set);
+    shortFirst.add(form.charCodeAt(0));
+  }
+  return (text) => {
+    const found: Range[] = [];
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (longFirst.has(c)) {
+        for (const form of byPrefix.get(text.slice(i, i + anchor)) ?? []) {
+          if (text.startsWith(form, i)) found.push([i, i + form.length]);
+        }
+      }
+      if (shortFirst.has(c) && !isToken(text, i - 1)) {
+        for (const [length, forms] of byLength) {
+          if (forms.has(text.slice(i, i + length)) && !isToken(text, i + length)) {
+            found.push([i, i + length]);
+          }
+        }
+      }
+    }
+    return found;
+  };
 }
 
 function merge(ranges: Range[]): Range[] {
@@ -145,14 +213,30 @@ interface View {
   map?: Range[];
 }
 
-/** The text as it is, and decoded in each way a value might be encoded inside it. */
+const PERCENT = /%[0-9A-Fa-f]{2}/;
+const ESCAPED = /\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[\\/"'bfnrt])/;
+
+/**
+ * The text as it is, and decoded in each way a value might be encoded inside it: percent
+ * decoding (with `+` as a space or not), backslash unescaping, and both, percent first.
+ */
 function views(text: string): View[] {
-  const out: View[] = [{ text }];
-  if (/%[0-9A-Fa-f]{2}/.test(text) || text.includes("+")) {
-    out.push(percentDecoded(text, false), percentDecoded(text, true));
+  const bases: View[] = [{ text }];
+  if (PERCENT.test(text) || text.includes("+")) {
+    bases.push(percentDecoded(text, false), percentDecoded(text, true));
   }
-  if (/\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})/.test(text)) out.push(unescaped(text));
+  const out = [...bases];
+  for (const base of bases) {
+    if (!ESCAPED.test(base.text)) continue;
+    const decoded = unescaped(base.text);
+    out.push(base.map ? { text: decoded.text, map: compose(decoded.map!, base.map) } : decoded);
+  }
   return out;
+}
+
+/** A map into a view, followed through that view's own map into the original text. */
+function compose(inner: Range[], outer: Range[]): Range[] {
+  return inner.map(([start, end]) => [outer[start]![0], outer[end - 1]![1]]);
 }
 
 const HEX2 = /^[0-9A-Fa-f]{2}$/;
@@ -197,17 +281,23 @@ function utf8Length(lead: number): number {
   return 1;
 }
 
-/** Decodes `\uXXXX` and `\xXX` escapes. */
+const SINGLE_ESCAPES: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+
+/** Decodes `\uXXXX`, `\xXX` and single-character backslash escapes. */
 function unescaped(text: string): View {
   let decoded = "";
   const map: Range[] = [];
-  const escape = /\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2}))/y;
+  const escape = /\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|([\\/"'bfnrt]))/y;
   let i = 0;
   while (i < text.length) {
     escape.lastIndex = i;
     const match = text[i] === "\\" ? escape.exec(text) : null;
     if (match) {
-      decoded += String.fromCharCode(parseInt(match[1] ?? match[2]!, 16));
+      const single = match[3];
+      decoded +=
+        single === undefined
+          ? String.fromCharCode(parseInt(match[1] ?? match[2]!, 16))
+          : (SINGLE_ESCAPES[single] ?? single);
       map.push([i, i + match[0].length]);
       i += match[0].length;
     } else {
@@ -221,27 +311,23 @@ function unescaped(text: string): View {
 
 /**
  * The characters of a value's base64 that don't depend on what comes before or after it, at each
- * of the three alignments it can have inside longer base64 text, in both alphabets.
+ * of the three alignments it can have inside longer base64 text, in both alphabets. Where the
+ * value ends the base64, its last character and the padding are fixed too, so those forms are
+ * added as well.
  */
 function base64Cores(value: string): string[] {
   const bytes = Buffer.from(value, "utf8");
-  // The whole value's own base64, padding and all, so nothing of it is left beside a match.
-  const whole = bytes.toString("base64");
-  const cores: string[] = [whole, whole.replace(/\+/g, "-").replace(/\//g, "_")];
+  const forms: string[] = [bytes.toString("base64")];
   for (const offset of [0, 1, 2]) {
-    const encoded = Buffer.concat([Buffer.alloc(offset), bytes])
-      .toString("base64")
-      .replace(/=+$/, "");
-    // Characters that mix in the padding bytes before, or whatever follows after.
+    const padded = Buffer.concat([Buffer.alloc(offset), bytes]).toString("base64");
+    const encoded = padded.replace(/=+$/, "");
+    // Characters that mix in the bytes before, or whatever follows after.
     const skip = [0, 2, 3][offset]!;
     const drop = (offset + bytes.length) % 3 === 0 ? 0 : 1;
     const core = encoded.slice(skip, encoded.length - drop);
     if (core.length < MIN_BASE64_CORE) continue;
-    cores.push(core, core.replace(/\+/g, "-").replace(/\//g, "_"));
+    forms.push(core);
+    if (drop) forms.push(padded.slice(skip), encoded.slice(skip));
   }
-  return cores;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return forms.flatMap((form) => [form, form.replace(/\+/g, "-").replace(/\//g, "_")]);
 }

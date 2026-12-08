@@ -26,10 +26,15 @@ export async function waitForReady(options: {
   const started = Date.now();
   const deadline = started + options.timeoutMs;
   const base = new URL(options.baseUrl);
-  const probe =
-    "url" in options.check
-      ? probeUrl.bind(undefined, new URL(options.check.url, base))
-      : probePort.bind(undefined, base.hostname.replace(/^\[|\]$/g, ""), options.check.port);
+  const check = options.check;
+  // Each probe gets at most PROBE_TIMEOUT_MS, never past the deadline, and ends at once on abort:
+  // an app that answers a byte at a time can't hold the run.
+  const probe = (): Promise<boolean> => {
+    const limitMs = Math.max(1, Math.min(PROBE_TIMEOUT_MS, deadline - Date.now()));
+    return "url" in check
+      ? probeUrl(new URL(check.url, base), limitMs, options.signal)
+      : probePort(base.hostname.replace(/^\[|\]$/g, ""), check.port, limitMs, options.signal);
+  };
   for (;;) {
     if (options.signal?.aborted) {
       return {
@@ -59,32 +64,59 @@ export async function waitForReady(options: {
   }
 }
 
-function probeUrl(url: URL): Promise<boolean> {
+/**
+ * Settles a probe once: with its own answer, or with false when the time is up or the run is
+ * aborted, after `end` has torn the probe down.
+ */
+function bounded(
+  limitMs: number,
+  signal: AbortSignal | undefined,
+  start: (settle: (ok: boolean) => void) => () => void,
+): Promise<boolean> {
   return new Promise((resolve) => {
-    const send = url.protocol === "https:" ? httpsRequest : request;
-    // The runner's own proxy settings never apply: the app is on loopback.
-    const req = send(url, { method: "GET", timeout: PROBE_TIMEOUT_MS, agent: false }, (res) => {
-      res.resume();
-      const status = res.statusCode ?? 0;
-      resolve(status >= 200 && status < 400);
-    });
-    req.on("timeout", () => req.destroy());
-    req.on("error", () => resolve(false));
-    req.end();
+    let done = false;
+    let end = () => {};
+    const settle = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      end();
+      resolve(ok);
+    };
+    const onAbort = () => settle(false);
+    const timer = setTimeout(() => settle(false), limitMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    end = start(settle);
+    if (signal?.aborted) settle(false);
   });
 }
 
-function probePort(host: string, port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = connect({ host, port, timeout: PROBE_TIMEOUT_MS });
-    socket.once("connect", () => {
-      socket.destroy();
-      resolve(true);
+function probeUrl(url: URL, limitMs: number, signal?: AbortSignal): Promise<boolean> {
+  return bounded(limitMs, signal, (settle) => {
+    const send = url.protocol === "https:" ? httpsRequest : request;
+    // The runner's own proxy settings never apply: the app is on loopback.
+    const req = send(url, { method: "GET", agent: false }, (res) => {
+      res.resume();
+      const status = res.statusCode ?? 0;
+      settle(status >= 200 && status < 400);
     });
-    socket.once("timeout", () => {
-      socket.destroy();
-      resolve(false);
-    });
-    socket.once("error", () => resolve(false));
+    req.on("error", () => settle(false));
+    req.end();
+    return () => req.destroy();
+  });
+}
+
+function probePort(
+  host: string,
+  port: number,
+  limitMs: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  return bounded(limitMs, signal, (settle) => {
+    const socket = connect({ host, port });
+    socket.once("connect", () => settle(true));
+    socket.once("error", () => settle(false));
+    return () => socket.destroy();
   });
 }

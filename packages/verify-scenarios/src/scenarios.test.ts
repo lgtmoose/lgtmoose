@@ -173,6 +173,36 @@ describe("malicious scenarios are refused when parsed", () => {
       /zero-width/,
     ],
     [
+      "a Unicode tag character",
+      { action: "fill", target: { label: "A" }, value: `ok${String.fromCodePoint(0xe0041)}` },
+      /control/,
+    ],
+    [
+      "a line separator",
+      { action: "expect_text", target: { text: "x" }, text: `a${String.fromCodePoint(0x2028)}b` },
+      /control/,
+    ],
+    [
+      "a soft hyphen in a selector",
+      { action: "click", target: { role: "button", name: `Pa${String.fromCodePoint(0xad)}y` } },
+      /control/,
+    ],
+    [
+      "a Hangul filler",
+      { action: "fill", target: { label: "A" }, value: `a${String.fromCodePoint(0x3164)}` },
+      /control/,
+    ],
+    [
+      "an interlinear annotation mark",
+      { action: "fill", target: { label: "A" }, value: `a${String.fromCodePoint(0xfff9)}` },
+      /control/,
+    ],
+    [
+      "a lone surrogate",
+      { action: "fill", target: { label: "A" }, value: `a${String.fromCharCode(0xd83d)}` },
+      /control/,
+    ],
+    [
       "an oversized string",
       { action: "fill", target: { label: "A" }, value: "a".repeat(501) },
       /500/,
@@ -198,6 +228,15 @@ describe("malicious scenarios are refused when parsed", () => {
         true,
       );
     }
+  });
+
+  it("accepts text with whole surrogate pairs, such as an emoji", () => {
+    const step = {
+      action: "fill",
+      target: { label: "A" },
+      value: `Great ${String.fromCodePoint(0x1f600)}`,
+    };
+    expect(parseScenario(withStep(step), { origin: ORIGIN }).ok).toBe(true);
   });
 
   it("returns an error, not a throw, for an origin that isn't http(s)", () => {

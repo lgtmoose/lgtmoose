@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Browser, BrowserContext, LaunchOptions, Locator, Page } from "playwright";
+import type { Browser, BrowserContext, LaunchOptions, Locator, Page, Request } from "playwright";
 import type { Scenario, Selector, Step } from "@lgtmoose/verify-scenarios";
 import { abortPromise, delay, withTimeout } from "./process.js";
 import type { Redactor } from "./redact.js";
@@ -11,7 +11,6 @@ import {
   type Screenshot,
   type StepResult,
 } from "./result.js";
-import { cut } from "./text.js";
 
 /** A page-produced string (console text, a URL, an error) is cut to this many characters. */
 const MAX_EVIDENCE_TEXT = 1000;
@@ -19,13 +18,17 @@ const MAX_EVIDENCE_TEXT = 1000;
 const MAX_DETAIL = 1000;
 /** Extra time past a step's timeout before the runner gives up on Playwright itself. */
 const HARD_TIMEOUT_GRACE_MS = 2000;
-/** Refused requests remembered per scenario, to judge `host_refused`. */
+/** The latest refusals remembered per scenario, to judge `host_refused`. */
 const MAX_REFUSALS = 100;
+/** Refused origins listed per scenario; past this many they're only counted. */
+const MAX_REFUSED_ORIGINS = 20;
 
 /**
  * Network errors that mean a host was refused, so the scenario couldn't reach something it
  * needed: a refused connection, the egress proxy turning a host away, or a name the runner's
- * network won't resolve (how a deny-by-default network without DNS refuses a host).
+ * network won't resolve (how a deny-by-default network without DNS refuses a host). They only
+ * count for a host off loopback: nothing on loopback is behind the egress policy, so a refused
+ * connection there is the app's own doing.
  */
 const REFUSED = new Set([
   "net::ERR_CONNECTION_REFUSED",
@@ -35,10 +38,22 @@ const REFUSED = new Set([
 ]);
 
 /**
- * Requests a step's outcome plausibly depends on: data the page fetches. A refused stylesheet,
- * font, image, script or beacon (analytics) doesn't excuse a failure.
+ * Requests a step's outcome plausibly depends on, besides a main-frame navigation and a WebSocket:
+ * data the page fetches. Every fetch and XHR counts, analytics sent that way included, since the
+ * runner can't tell them apart. A refused stylesheet, font, image, script, frame or
+ * `navigator.sendBeacon` ping doesn't excuse a failure.
  */
-const DATA_REQUESTS = new Set(["fetch", "xhr", "eventsource", "websocket"]);
+const DATA_REQUESTS = new Set(["fetch", "xhr", "eventsource"]);
+
+/** Hosts on loopback, where a refusal isn't the egress policy's. */
+function onLoopback(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname;
+    return host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * How Chromium is launched: headless, with an empty environment (no proxy settings, tokens or
@@ -76,7 +91,6 @@ export interface ScenarioRunOptions {
 interface Refusal {
   origin: string;
   at: number;
-  relevant: boolean;
 }
 
 /** Runs one parsed scenario in a fresh browser context, so scenarios share no cookies or storage. */
@@ -202,13 +216,13 @@ export async function runScenario(
   }
 
   // A failure can't be told apart from a bug when the failing step depended on a host that was
-  // refused: a refused navigation, or data the page fetched during the failing step or the one
-  // before it. Then the scenario is blocked. Any other refusal (a font, an analytics beacon) is
-  // only evidence, and the failure stands.
+  // refused: a refused main-frame navigation, WebSocket or data request (see DATA_REQUESTS)
+  // during the failing step or the one before it. Then the scenario is blocked. Any other refusal
+  // (a font, an image, a frame) is only evidence, and the failure stands.
   if (result.verdict === "fail") {
     const failedAt = steps.findIndex((step) => step.status === "fail");
     const from = stepStarts[Math.max(0, failedAt - 1)] ?? started;
-    const refused = refusals.find((refusal) => refusal.relevant && refusal.at >= from);
+    const refused = refusals.find((refusal) => refusal.at >= from);
     if (refused) {
       block(
         "host_refused",
@@ -241,7 +255,7 @@ function fail(message: string, redactor: Redactor, detail?: string): StepOutcome
     fields:
       detail === undefined
         ? { message }
-        : { message, detail: cut(redactor.clean(detail), MAX_DETAIL) },
+        : { message, detail: redactor.cleanCut(detail, MAX_DETAIL) },
   };
 }
 
@@ -301,15 +315,17 @@ async function runStep(page: Page, step: Step, ctx: StepContext): Promise<StepOu
       if (ctx.screenshots.remaining <= 0) {
         return pass("Not taken: the run's screenshot limit was reached.");
       }
-      // Unique by position, whatever the scenario's id and the screenshot's name.
-      const file = `${pad(ctx.scenarioIndex + 1)}-${pad(ctx.stepIndex + 1)}-${step.name}.png`;
+      // The name is the scenario's text, so it's redacted like the step echo, in the result and in
+      // the file name. The file is unique by position, whatever the id and the name.
+      const name = redactor.text(step.name);
+      const file = `${pad(ctx.scenarioIndex + 1)}-${pad(ctx.stepIndex + 1)}-${name === step.name ? name : "redacted"}.png`;
       const path = join("screenshots", file);
       const image = await page.screenshot({ fullPage: step.fullPage ?? false, timeout });
       await mkdir(join(ctx.outputDir, "screenshots"), { recursive: true, mode: 0o700 });
       // It may show an env value, so it's as private as the result.
       await writeFile(join(ctx.outputDir, path), image, { mode: 0o600 });
       ctx.screenshots.remaining -= 1;
-      ctx.taken.push({ name: step.name, path, mayShowEnvValues: true });
+      ctx.taken.push({ name, path, mayShowEnvValues: true });
       return pass();
     }
   }
@@ -334,8 +350,13 @@ async function expectText(
       if (step.exact ? seen === want : seen.includes(want)) return pass();
     } catch (error) {
       if (seen === undefined) {
+        // Only a timeout means the element wasn't there; anything else (several elements
+        // matched, the page went away) is reported as it is.
+        const timedOut = error instanceof Error && error.name === "TimeoutError";
         return fail(
-          r`${describeSelector(step.target)} wasn't found to check its text for "${step.text}".`,
+          timedOut
+            ? r`${describeSelector(step.target)} wasn't found to check its text for "${step.text}".`
+            : r`${describeSelector(step.target)} couldn't be read to check its text for "${step.text}".`,
           redactor,
           firstLine(error, redactor),
         );
@@ -346,7 +367,7 @@ async function expectText(
   return fail(
     r`Expected ${describeSelector(step.target)} to ${step.exact ? "be" : "contain"} "${step.text}", but it didn't within ${timeout} ms.`,
     redactor,
-    seen === undefined ? undefined : `It showed: "${cut(redactor.clean(seen), 300)}"`,
+    seen === undefined ? undefined : `It showed: "${normalize(redactor.cleanCut(seen, 300))}"`,
   );
 }
 
@@ -365,7 +386,7 @@ async function expectUrl(
       return fail(
         redactor.tag`Expected the URL to ${match === "exact" ? "be" : "start with"} ${want}.`,
         redactor,
-        `It was ${cut(redactor.clean(url), 300)}`,
+        `It was ${redactor.cleanCut(url, 300)}`,
       );
     }
     await delay(Math.min(100, deadline - Date.now()));
@@ -387,7 +408,11 @@ export function locate(page: Page, selector: Selector): Locator {
   return page.getByTestId(selector.testId);
 }
 
-/** Collects what the page produced. Every string is redacted, then cleaned, then cut. */
+/**
+ * Collects what the page produced. Every string is cut to its cap plus the redactor's longest
+ * match first, so a huge console message costs no more than a short one, then redacted, cleaned
+ * and cut to its cap.
+ */
 function collectEvidence(
   page: Page,
   context: BrowserContext,
@@ -396,7 +421,7 @@ function collectEvidence(
   appOrigin: string,
   options: ScenarioRunOptions,
 ): void {
-  const clean = (text: string, max: number) => cut(options.redactor.clean(text), max);
+  const clean = (text: string, max: number) => options.redactor.cleanCut(text, max);
   const addConsole = (text: string, url?: string) => {
     if (evidence.consoleErrors.length >= options.maxConsoleErrors) {
       evidence.dropped.consoleErrors += 1;
@@ -428,23 +453,37 @@ function collectEvidence(
     if (message.type() === "error") addConsole(message.text(), message.location().url);
   });
   page.on("pageerror", (error) => addConsole(`Uncaught ${error.name}: ${error.message}`));
+  const refused = (url: string, error: string, relevant: boolean) => {
+    const origin = originOf(url);
+    if (!REFUSED.has(error) || origin === appOrigin || onLoopback(origin)) return;
+    const shown = options.redactor.clean(origin);
+    if (!evidence.refusedOrigins.includes(shown)) {
+      if (evidence.refusedOrigins.length < MAX_REFUSED_ORIGINS) evidence.refusedOrigins.push(shown);
+      else evidence.dropped.refusedOrigins += 1;
+    }
+    // Only refusals that can excuse a failure are kept, the latest ones, so many refused images
+    // can't push out a refused data request.
+    if (!relevant) return;
+    if (refusals.length >= MAX_REFUSALS) refusals.shift();
+    refusals.push({ origin: shown, at: Date.now() });
+  };
   context.on("requestfailed", (request) => {
     const error = request.failure()?.errorText ?? "unknown error";
     addRequest({ method: request.method(), url: request.url(), error });
-    const origin = originOf(request.url());
-    if (REFUSED.has(error) && origin !== appOrigin) {
-      const shown = options.redactor.clean(origin);
-      if (!evidence.refusedOrigins.includes(shown) && evidence.refusedOrigins.length < 20) {
-        evidence.refusedOrigins.push(shown);
-      }
-      if (refusals.length < MAX_REFUSALS) {
-        refusals.push({
-          origin: shown,
-          at: Date.now(),
-          relevant: request.isNavigationRequest() || DATA_REQUESTS.has(request.resourceType()),
-        });
-      }
-    }
+    refused(
+      request.url(),
+      error,
+      (request.isNavigationRequest() && inMainFrame(request, page)) ||
+        DATA_REQUESTS.has(request.resourceType()),
+    );
+  });
+  // A refused WebSocket never fails as a request; it only reports a socket error.
+  page.on("websocket", (socket) => {
+    socket.on("socketerror", (message) => {
+      const error = /net::ERR_[A-Z_]+/.exec(message)?.[0] ?? "unknown error";
+      addRequest({ method: "GET", url: socket.url(), error });
+      refused(socket.url(), error, true);
+    });
   });
   context.on("response", (response) => {
     if (response.status() >= 400) {
@@ -455,6 +494,15 @@ function collectEvidence(
       });
     }
   });
+}
+
+/** Whether a request was made by the page's main frame (not an iframe or a worker). */
+function inMainFrame(request: Request, page: Page): boolean {
+  try {
+    return request.frame() === page.mainFrame();
+  } catch {
+    return false;
+  }
 }
 
 function failure(step: Step, error: unknown, timeout: number, redactor: Redactor): StepOutcome {
@@ -546,5 +594,5 @@ function pad(n: number): string {
 function firstLine(error: unknown, redactor: Redactor): string {
   const text = error instanceof Error ? error.message : String(error);
   const [head = ""] = text.split(/\n\s*Call log:/);
-  return cut(redactor.clean(head).trim(), MAX_DETAIL);
+  return redactor.cleanCut(head, MAX_DETAIL).trim();
 }

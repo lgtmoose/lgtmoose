@@ -10,20 +10,27 @@ function page(title, body) {
   return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`;
 }
 
-// Third-party assets from a port on loopback: a stylesheet, an image and a script, the kind of
-// requests (fonts, analytics) that a refused host shouldn't turn into an excuse for a failure.
-function assets(port) {
-  if (!port) return "";
-  const base = `http://127.0.0.1:${Number(port)}`;
+// A host for third-party requests, from a query parameter: a name such as `refused.invalid`,
+// which never resolves, so the browser's request is refused the way a deny-by-default network
+// refuses it; or `127.0.0.1:<port>` with nothing listening.
+function hostOf(value) {
+  return value && /^[a-z0-9.-]+(:\d+)?$/.test(value) ? value : "";
+}
+
+// Third-party assets: a stylesheet, an image and a script, the kind of requests (fonts,
+// analytics) that a refused host shouldn't turn into an excuse for a failure.
+function assets(host) {
+  if (!host) return "";
+  const base = `http://${host}`;
   return `<link rel="stylesheet" href="${base}/fonts.css"><img alt="" src="${base}/pixel.gif"><script src="${base}/analytics.js"></script>`;
 }
 
-function home(bug, assetPort) {
+function home(bug, assetHost) {
   // The seeded bug: the total counts one item too many.
   const total = bug ? "(quantity + 1) * price" : "quantity * price";
   return page(
     "Moose shop",
-    `${assets(assetPort)}<h1>Moose shop</h1>
+    `${assets(assetHost)}<h1>Moose shop</h1>
 <form id="cart" onsubmit="return false">
   <label for="qty">Quantity</label><input id="qty" type="number" value="1" min="1">
   <label for="size">Size</label>
@@ -35,7 +42,7 @@ function home(bug, assetPort) {
 <a href="/cart">View cart</a>
 <script>
   const price = ${PRICE};
-  const assetBase = ${JSON.stringify(assetPort ? `http://127.0.0.1:${Number(assetPort)}` : "")};
+  const assetBase = ${JSON.stringify(assetHost ? `http://${assetHost}` : "")};
   document.getElementById("cart").addEventListener("submit", () => {
     // A tracking pixel on every add to cart, from the third-party host.
     if (assetBase) new Image().src = assetBase + "/track.gif?event=add";
@@ -51,18 +58,36 @@ function home(bug, assetPort) {
 
 const cart = page("Cart", `<h1>Your cart</h1><a href="/">Back to the shop</a>`);
 
-// Loads data from a partner service on another origin (a port on loopback) and says whether it
-// could. With nothing listening there, the browser's request is refused.
-function partner(port) {
+// Loads offers from a partner service on another host and says whether it could. `via` picks
+// how: `fetch` (the default), `websocket`, or `frame`, an iframe that the page's own text doesn't
+// depend on. `images` first loads that many images from distinct hosts under the partner's.
+function partner(host, via, images) {
+  const base = `${host}`;
+  const pictures = Array.from(
+    { length: Math.min(Number(images) || 0, 200) },
+    (_, i) => `<img alt="" src="http://img${i}.${base}/p.gif">`,
+  ).join("");
+  const loaders = {
+    fetch: `setTimeout(() => fetch("http://${base}/offers").then(loaded, unavailable), ${images ? 500 : 0});`,
+    websocket: `const socket = new WebSocket("ws://${base}/offers"); socket.onopen = loaded; socket.onerror = unavailable;`,
+    frame: `document.body.insertAdjacentHTML("beforeend", '<iframe src="http://${base}/offers"></iframe>');`,
+  };
   return page(
     "Partner",
-    `<h1>Partner offers</h1><p data-testid="partner">Partner: loading</p>
+    `<h1>Partner offers</h1>${pictures}<p data-testid="partner">Partner: loading</p>
 <script>
-  fetch("http://127.0.0.1:${Number(port)}/offers")
-    .then(() => { document.querySelector("[data-testid=partner]").textContent = "Partner: loaded"; })
-    .catch(() => { document.querySelector("[data-testid=partner]").textContent = "Partner: unavailable"; });
+  const shown = (text) => () => { document.querySelector("[data-testid=partner]").textContent = text; };
+  const loaded = shown("Partner: loaded");
+  const unavailable = shown("Partner: unavailable");
+  ${loaders[via] ?? loaders.fetch}
 </script>`,
   );
+}
+
+// A page that writes `mb` megabytes of text to the console and shows a short heading.
+function big(mb) {
+  const size = Math.min(Number(mb) || 1, 32) * 1024 * 1024;
+  return page("Big", `<h1>Big page</h1><script>console.error("x".repeat(${size}));</script>`);
 }
 
 export function serveShop({ bug = false } = {}) {
@@ -82,10 +107,19 @@ export function serveShop({ bug = false } = {}) {
       res.end(body);
     };
     if (url.pathname === "/")
-      return send(200, "text/html", home(bug, url.searchParams.get("asset")));
+      return send(200, "text/html", home(bug, hostOf(url.searchParams.get("asset"))));
     if (url.pathname === "/cart") return send(200, "text/html", cart);
     if (url.pathname === "/partner")
-      return send(200, "text/html", partner(url.searchParams.get("port")));
+      return send(
+        200,
+        "text/html",
+        partner(
+          hostOf(url.searchParams.get("host")),
+          url.searchParams.get("via"),
+          url.searchParams.get("images"),
+        ),
+      );
+    if (url.pathname === "/big") return send(200, "text/html", big(url.searchParams.get("mb")));
     if (url.pathname === "/health") return send(200, "application/json", '{"ok":true}');
     if (url.pathname === "/admin") return send(403, "text/plain", "forbidden");
     return send(404, "text/plain", "not found");

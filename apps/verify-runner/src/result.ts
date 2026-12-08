@@ -80,10 +80,13 @@ export interface ScenarioResult {
     untrusted: true;
     consoleErrors: ConsoleError[];
     failedRequests: FailedRequest[];
-    /** Origins other than the app's that refused a connection during the scenario. */
+    /**
+     * Origins off loopback, other than the app's, that refused a connection during the scenario
+     * (the first 20; `dropped.refusedOrigins` counts the rest).
+     */
     refusedOrigins: string[];
     /** How many of each were dropped past the caps. */
-    dropped: { consoleErrors: number; failedRequests: number };
+    dropped: { consoleErrors: number; failedRequests: number; refusedOrigins: number };
   };
 }
 
@@ -106,7 +109,7 @@ export function emptyEvidence(): ScenarioResult["evidence"] {
     consoleErrors: [],
     failedRequests: [],
     refusedOrigins: [],
-    dropped: { consoleErrors: 0, failedRequests: 0 },
+    dropped: { consoleErrors: 0, failedRequests: 0, refusedOrigins: 0 },
   };
 }
 

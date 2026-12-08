@@ -205,3 +205,128 @@ describe("RunnerInputSchema", () => {
     expect(JSON.stringify(parsed.error?.issues)).not.toContain("topsecret");
   });
 });
+
+describe("createRedactor: hostile values and text", () => {
+  it("builds for a 32 KiB value, and redacts it raw, JSON-escaped and in base64", () => {
+    // A single alternation regex over this many forms is too large for the engine; the matcher
+    // isn't a regex.
+    const value = Array.from({ length: 32 * 1024 }, (_, i) =>
+      String.fromCharCode(97 + ((i * 7) % 26)),
+    ).join("");
+    const redactor = createRedactor([value, `${value}/"x`]);
+    const base64 = Buffer.from(`ab${value}`).toString("base64");
+    const out = redactor.text(`raw ${value} json ${JSON.stringify(`${value}/"x`)} b64 ${base64}`);
+    expect(out).toBe(`raw ${REDACTED} json "${REDACTED}" b64 ${base64.slice(0, 3)}${REDACTED}`);
+  });
+
+  it.each(["hunter", "hunter2"])(
+    "redacts the base64 of %s at every alignment, with bytes before and after",
+    (value) => {
+      const redactor = createRedactor([value]);
+      for (const before of ["", "a", "ab"]) {
+        for (const after of ["", "z", "yz"]) {
+          const standard = Buffer.from(`${before}${value}${after}`).toString("base64");
+          for (const encoded of [standard, standard.replace(/\+/g, "-").replace(/\//g, "_")]) {
+            const out = redactor.text(encoded);
+            expect(out).toContain(REDACTED);
+            // Only the characters that hold the bytes around the value are left: at most 3
+            // before it, and 4 after it with the padding.
+            expect(out.replace(REDACTED, "").length).toBeLessThanOrEqual(9);
+          }
+        }
+      }
+    },
+  );
+
+  it("redacts a 6-character value at the end of Basic credentials", () => {
+    const redactor = createRedactor(["hunter"]);
+    expect(redactor.text("Authorization: Basic dXNlcjpodW50ZXI=")).toBe(
+      `Authorization: Basic dXNlcjp${REDACTED}`,
+    );
+    expect(redactor.text("dWh1bnRlcg==")).toBe(`dW${REDACTED}`);
+  });
+
+  it("redacts a value written with JSON's and JavaScript's single-character escapes", () => {
+    const value = "wJalrXUtnFEMI/K7MDENG/bPxRfiCY";
+    const redactor = createRedactor([value, `it's "quoted"`]);
+    // PHP's json_encode escapes every slash.
+    expect(redactor.text('{"k":"wJalrXUtnFEMI\\/K7MDENG\\/bPxRfiCY"}')).toBe(`{"k":"${REDACTED}"}`);
+    // JSON inside JSON: the quotes and the backslashes are escaped again.
+    const twice = JSON.stringify(JSON.stringify({ k: `it's "quoted"` }));
+    expect(redactor.text(twice)).not.toContain("quoted");
+    expect(redactor.text("'it\\'s \"quoted\"'")).toBe(`'${REDACTED}'`);
+  });
+
+  it("redacts a value with percent and backslash escapes mixed", () => {
+    const redactor = createRedactor(["secretvalue"]);
+    expect(redactor.text("k=secr\\u0065t%76alue&x=1")).toBe(`k=${REDACTED}&x=1`);
+    expect(redactor.text("k=%73ecr\\x65tvalu%65")).toBe(`k=${REDACTED}`);
+  });
+
+  it("reads only the start of a huge text when it cleans and cuts it", () => {
+    const redactor = createRedactor([KEY]);
+    const huge = `${"x".repeat(990)}${KEY}${"y".repeat(48 * 1024 * 1024)}`;
+    const started = Date.now();
+    const out = redactor.cleanCut(huge, 1000);
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(out).toBe(`${"x".repeat(990)}${REDACTED}…`);
+  });
+
+  it("cuts after a value that runs across the cut, never through it", () => {
+    const redactor = createRedactor([KEY]);
+    expect(redactor.cleanCut(`abc${KEY}${"z".repeat(50)}`, 10)).toBe(`abc${REDACTED}…`);
+    expect(redactor.cleanCut("short", 10)).toBe("short");
+  });
+});
+
+describe("sanitize and cut: every invisible character", () => {
+  const hidden = String.fromCodePoint(
+    0xe0001, // language tag
+    0xe0041, // tag letter A
+    0xe007f, // cancel tag
+    0x2028, // line separator
+    0x2029, // paragraph separator
+    0xad, // soft hyphen
+    0x180e, // Mongolian vowel separator
+    0x3164, // Hangul filler
+    0x115f, // Hangul choseong filler
+    0x1160, // Hangul jungseong filler
+    0xffa0, // halfwidth Hangul filler
+    0xfff9, // interlinear annotation anchor
+    0xfffa, // interlinear annotation separator
+    0xfffb, // interlinear annotation terminator
+    0x2066, // left-to-right isolate
+  );
+
+  it("strips tag characters, separators, fillers and annotation marks", () => {
+    expect(sanitize(`to${hidden}tal`)).toBe("total");
+  });
+
+  it("keeps whole surrogate pairs and strips lone ones", () => {
+    const smile = String.fromCodePoint(0x1f600);
+    const lone = String.fromCharCode(0xd83d);
+    expect(sanitize(`a${smile}b${lone}c`)).toBe(`a${smile}bc`);
+  });
+
+  it("never cuts a surrogate pair in two", () => {
+    const smile = String.fromCodePoint(0x1f600);
+    expect(cut(`ab${smile}`, 3)).toBe("ab…");
+    expect(cut(`ab${smile}c`, 4)).toBe(`ab${smile}…`);
+  });
+
+  it("redacts a value hidden with tag characters", () => {
+    const redactor = createRedactor([KEY]);
+    expect(redactor.clean(`k=${KEY.slice(0, 5)}${hidden}${KEY.slice(5)}`)).toBe(`k=${REDACTED}`);
+  });
+});
+
+describe("OutputBuffer: multibyte output", () => {
+  it("cuts by bytes, so multibyte output stays within the cap", () => {
+    const buffer = new OutputBuffer(1024, createRedactor([]));
+    buffer.write(Buffer.from("€".repeat(3000)));
+    const [head = "", tail = ""] = buffer.text().split(/\n\[\.\.\. \d+ bytes dropped \.\.\.\]\n/);
+    expect(Buffer.byteLength(head) + Buffer.byteLength(tail)).toBeLessThanOrEqual(1024);
+    expect(Buffer.byteLength(head)).toBeGreaterThan(500);
+    expect(head).not.toContain(String.fromCharCode(0xfffd));
+  });
+});

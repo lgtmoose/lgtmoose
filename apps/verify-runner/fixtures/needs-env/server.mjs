@@ -27,6 +27,11 @@ const page = `<!doctype html><html><head><meta charset="utf-8"><title>Keys</titl
   console.error("as base64 " + btoa(key) + " and escaped ${escaped.replace(/\\/g, "\\\\")}");
   console.error("x".repeat(980) + key);
   fetch("/api/echo?key=" + key);
+  // Characters that render as nothing (tag characters, separators, fillers, annotation marks),
+  // around the key in the page and in the console.
+  const hidden = String.fromCodePoint(0xe0041, 0x2028, 0xad, 0x180e, 0x3164, 0xffa0, 0xfff9);
+  document.querySelector("[data-testid=key]").append(hidden);
+  console.error("hidden" + hidden + key + hidden + "end");
 </script></body></html>`;
 
 createServer((req, res) => {

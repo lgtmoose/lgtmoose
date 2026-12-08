@@ -8,7 +8,7 @@ import {
   type Step,
 } from "@lgtmoose/verify-scenarios";
 import { launchChromium, runScenario } from "./browser.js";
-import { RunnerInputSchema, envValuesOf, type RunnerInput } from "./input.js";
+import { RunnerInputSchema, envValuesOf, readyUrlOf, type RunnerInput } from "./input.js";
 import {
   OutputBuffer,
   appEnvironment,
@@ -50,6 +50,25 @@ type Item = { scenario: Scenario } | { blocked: ScenarioResult };
  */
 export async function runVerify(rawInput: unknown, options: RunOptions): Promise<VerifyResult> {
   const startedAt = new Date();
+  try {
+    return await run(rawInput, options, startedAt);
+  } catch (error) {
+    // A last resort, for a bug in the runner itself (redaction included): a result built from
+    // nothing but the runner's own words, so it can't quote a value.
+    const kind = error instanceof Error ? error.name : "unknown error";
+    return {
+      version: RESULT_VERSION,
+      status: "blocked",
+      blocked: { reason: "runner_error", message: `The runner failed (${kind}).` },
+      summary: { pass: 0, fail: 0, blocked: 0 },
+      scenarios: [],
+      appOutput: { untrusted: true, text: "", bytes: 0, truncated: false },
+      timing: { startedAt: startedAt.toISOString(), totalMs: Date.now() - startedAt.getTime() },
+    };
+  }
+}
+
+async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Promise<VerifyResult> {
   const redactor = createRedactor(envValuesOf(rawInput));
   const r = redactor.tag;
   const log = (line: string) => options.log?.(line);
@@ -100,16 +119,16 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
     });
   const stopped = "The run was stopped.";
 
+  const readyCheck = readyCheckOf(input);
+  if (!readyCheck) {
+    return blockAll("input_invalid", "ready.url must be a path or a URL on the app's origin.");
+  }
   const missing = (input.app.requiredEnv ?? []).filter((name) => !input.env[name]);
   if (missing.length > 0) {
     return blockAll("env_missing", r`Missing environment variables: ${missing.join(", ")}.`);
   }
   if (runnable.length === 0) {
     return blockAll("scenarios_invalid", "No scenario could be parsed, so the app wasn't started.");
-  }
-  const readyCheck = readyCheckOf(input);
-  if (!readyCheck) {
-    return blockAll("input_invalid", "ready.url must be a path or a URL on the app's origin.");
   }
   const cwd = resolve(input.checkoutDir, input.app.cwd ?? ".");
   if (!(await isDirectory(cwd)) || !(cwd + sep).startsWith(resolve(input.checkoutDir) + sep)) {
@@ -144,23 +163,33 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
         );
       }
       if (result.code !== 0) {
-        return blockAll("setup_failed", r`Setup command ${index + 1} failed (${how(result)}).`);
+        // The exit is the runner's own words: a short env value such as `1` mustn't blank it out.
+        return blockAll("setup_failed", `Setup command ${index + 1} failed (${how(result)}).`);
       }
     }
     if (options.signal?.aborted) return blockAll("aborted", stopped);
 
     log("starting the app");
     app = startProcess(input.app.start, { cwd, env, output });
+    // The run's total time left can be shorter than the ready timeout. When that's what runs out,
+    // the app wasn't too slow by its own limit: the run ran out of time.
+    const left = Math.max(0, deadline - Date.now());
     const ready = await waitForReady({
       baseUrl: input.app.baseUrl,
       check: readyCheck,
       app,
-      timeoutMs: Math.min(input.ready.timeoutMs, Math.max(0, deadline - Date.now())),
+      timeoutMs: Math.min(input.ready.timeoutMs, left),
       ...(options.signal ? { signal: options.signal } : {}),
     });
     if (!ready.ready) {
       const error = app.exitInfo()?.error;
       if (error) return blockAll("input_invalid", r`The start command couldn't start: ${error}.`);
+      if (ready.reason === "app_not_ready" && left < input.ready.timeoutMs) {
+        return blockAll(
+          "time_limit",
+          `The run's time limit was reached while waiting for the app to be ready (${left} ms were left).`,
+        );
+      }
       return blockAll(ready.reason, ready.message);
     }
     log(r`ready after ${ready.ms} ms`);
@@ -207,7 +236,7 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
       });
       if (options.signal?.aborted) return blockAll("aborted", stopped, ready.ms);
       const exit = app.exitInfo();
-      if (exit) appGone = r`The app exited during an earlier scenario (${how(exit)}).`;
+      if (exit) appGone = `The app exited during an earlier scenario (${how(exit)}).`;
     }
     return finish(redactor, startedAt, {
       scenarios: items.map((item, index) => ("blocked" in item ? item.blocked : done[index]!)),
@@ -280,13 +309,8 @@ function idOf(value: unknown): string | undefined {
 
 function readyCheckOf(input: RunnerInput): { url: string } | { port: number } | undefined {
   if (input.ready.port !== undefined) return { port: input.ready.port };
-  const base = new URL(input.app.baseUrl);
-  try {
-    const url = new URL(input.ready.url ?? "/", base);
-    return url.origin === base.origin ? { url: url.href } : undefined;
-  } catch {
-    return undefined;
-  }
+  const url = readyUrlOf(input.app.baseUrl, input.ready.url ?? "/");
+  return url === null ? undefined : { url };
 }
 
 async function isDirectory(path: string): Promise<boolean> {

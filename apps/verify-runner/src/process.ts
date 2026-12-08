@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Command } from "./input.js";
-import { applyRanges, type Range, type Redactor } from "./redact.js";
+import { applyRanges, cutOutside, type Range, type Redactor } from "./redact.js";
 
 /**
  * The only PATH the app gets unless its environment sets one. Nothing else from the runner's own
@@ -80,11 +80,11 @@ export class OutputBuffer {
     if (nothingDropped && this.bytes <= this.cap) return this.redactor.clean(head + tail);
     const [headSource, tailSource] = nothingDropped ? [head + tail, head + tail] : [head, tail];
 
+    // The cuts are by bytes, at a character boundary, and moved outside any value.
     const headRanges = this.redactor.ranges(headSource);
-    let headCut = Math.min(this.half, headSource.length);
-    for (const [start, end] of headRanges) if (start < headCut && headCut < end) headCut = end;
+    const headCut = cutOutside(headRanges, prefixLength(headSource, this.half));
     const tailRanges = this.redactor.ranges(tailSource);
-    let tailCut = Math.max(0, tailSource.length - this.half);
+    let tailCut = suffixStart(tailSource, this.half);
     for (const [start, end] of tailRanges) if (start < tailCut && tailCut < end) tailCut = start;
     if (nothingDropped) tailCut = Math.max(tailCut, headCut);
 
@@ -99,6 +99,46 @@ export class OutputBuffer {
     const dropped = Math.max(0, this.bytes - kept);
     return this.redactor.clean(`${keptHead}\n[... ${dropped} bytes dropped ...]\n${keptTail}`);
   }
+}
+
+/** How many bytes a UTF-16 code unit's character takes in UTF-8 (a pair counts as 4 at its start). */
+function utf8Size(code: number): number {
+  if (code < 0x80) return 1;
+  if (code < 0x800) return 2;
+  return 3;
+}
+
+const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+/** The length of the longest start of `text` that fits in `bytes` of UTF-8, pairs kept whole. */
+export function prefixLength(text: string, bytes: number): number {
+  let used = 0;
+  let i = 0;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    const pair = isHigh(code) && isLow(text.charCodeAt(i + 1));
+    const size = pair ? 4 : utf8Size(code);
+    if (used + size > bytes) break;
+    used += size;
+    i += pair ? 2 : 1;
+  }
+  return i;
+}
+
+/** Where the longest end of `text` that fits in `bytes` of UTF-8 starts, pairs kept whole. */
+export function suffixStart(text: string, bytes: number): number {
+  let used = 0;
+  let i = text.length;
+  while (i > 0) {
+    const code = text.charCodeAt(i - 1);
+    const pair = isLow(code) && i > 1 && isHigh(text.charCodeAt(i - 2));
+    const size = pair ? 4 : utf8Size(code);
+    if (used + size > bytes) break;
+    used += size;
+    i -= pair ? 2 : 1;
+  }
+  return i;
 }
 
 /** The ranges inside [from, to), shifted to start at `from`. */
