@@ -81,6 +81,7 @@ export {
   deployConfigSchema,
   modelFor,
   parseDeployConfig,
+  withoutSchemaKey,
   personalClaude,
   personalModelFor,
   providerChain,

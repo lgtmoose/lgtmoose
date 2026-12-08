@@ -5,13 +5,13 @@ import {
   migratePersonSecrets,
   secretsManagerPersonStore,
 } from "@lgtmoose/person-credentials";
-import { configPath, nodeFiles } from "../paths.js";
+import { nodeFiles, readConfigPath } from "../paths.js";
 import type { MigrateDeps } from "./migrate.js";
 
 /** The real thing: Secrets Manager in the config's region, or the compose secrets directory. */
-export function defaultMigrateDeps(): MigrateDeps {
+export async function defaultMigrateDeps(): Promise<MigrateDeps> {
   return {
-    configPath: configPath(),
+    configPath: await readConfigPath(nodeFiles),
     files: nodeFiles,
     migrate: async (where) => {
       if ("secretsDir" in where) {

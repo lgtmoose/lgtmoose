@@ -1,7 +1,12 @@
-import { access, writeFile } from "node:fs/promises";
+import { access, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CLI_COMMAND, parseDeployConfig, type DeployConfig } from "@lgtmoose/config";
+import {
+  CLI_COMMAND,
+  parseDeployConfig,
+  withoutSchemaKey,
+  type DeployConfig,
+} from "@lgtmoose/config";
 import type { SetupFiles } from "./setup/setup.js";
 import { errorMessage } from "./errors.js";
 
@@ -20,6 +25,28 @@ export function configPath(env: NodeJS.ProcessEnv = process.env): string {
   return resolve(REPO_ROOT, env.LGTMOOSE_CONFIG ?? "lgtmoose.config.ts");
 }
 
+/** Docker compose's config, from the repo root: JSON, which the runner reads. */
+export const COMPOSE_CONFIG = "deploy/compose/lgtmoose.config.json";
+
+/**
+ * The config for commands that only read it, such as `auth` and `migrate`: `configPath`, or in
+ * a checkout run under docker compose (no lgtmoose.config.ts, no LGTMOOSE_CONFIG), the compose
+ * config, so `auth --mine --secrets-dir deploy/compose/secrets/person` needs no setup. Never for
+ * `setup` or `deploy`, which write or deploy lgtmoose.config.ts.
+ */
+export async function readConfigPath(
+  files: Pick<SetupFiles, "exists">,
+  env: NodeJS.ProcessEnv = process.env,
+  root: string = REPO_ROOT,
+): Promise<string> {
+  const path = resolve(root, env.LGTMOOSE_CONFIG ?? "lgtmoose.config.ts");
+  if (env.LGTMOOSE_CONFIG !== undefined || (await files.exists(path))) return path;
+  const compose = resolve(root, COMPOSE_CONFIG);
+  return (await files.exists(compose)) ? compose : path;
+}
+
+const isJson = (path: string) => path.toLowerCase().endsWith(".json");
+
 /** The disk, for commands that read or write lgtmoose.config.ts. */
 export const nodeFiles: SetupFiles = {
   exists: (path) =>
@@ -28,14 +55,18 @@ export const nodeFiles: SetupFiles = {
       () => false,
     ),
   write: (path, content) => writeFile(path, content, "utf8"),
-  // Node 24 strips the types from a .ts file on import, the same way `cdk synth` loads it.
+  // A .json config (docker compose's) is parsed as the runner reads it. Node 24 strips the types
+  // from a .ts file on import, the same way `cdk synth` loads it.
   loadConfig: async (path) =>
-    ((await import(pathToFileURL(path).href)) as { default?: unknown }).default,
+    isJson(path)
+      ? (JSON.parse(await readFile(path, "utf8")) as unknown)
+      : ((await import(pathToFileURL(path).href)) as { default?: unknown }).default,
 };
 
 /**
- * Loads and validates lgtmoose.config.ts, or undefined when there is none. Throws when it can't
- * be imported or fails validation; each command decides what that means for it.
+ * Loads and validates lgtmoose.config.ts, or a .json config such as docker compose's without its
+ * `$schema` (as the runner does), or undefined when there is none. Throws when it can't be read
+ * or fails validation; each command decides what that means for it.
  */
 export async function loadDeployConfig(
   files: Pick<SetupFiles, "exists" | "loadConfig">,
@@ -49,5 +80,5 @@ export async function loadDeployConfig(
     const message = errorMessage(error);
     throw new Error(`Couldn't load ${path}: ${message}`, { cause: error });
   }
-  return parseDeployConfig(module, path);
+  return parseDeployConfig(isJson(path) ? withoutSchemaKey(module) : module, path);
 }

@@ -4,6 +4,7 @@ import { ConfigError } from "./errors.js";
 import {
   LEGACY_PERSONAL_PROVIDER_ID,
   RESERVED_PROVIDER_ID,
+  withoutSchemaKey,
   accessPolicy,
   chainFor,
   credentialConcurrency,
@@ -421,6 +422,15 @@ describe("parseDeployConfig", () => {
       providers: [{ id: RESERVED_PROVIDER_ID, harness: "claude-code", auth: "bedrock" }],
     });
     expect(config.providers.map((provider) => provider.id)).toEqual([RESERVED_PROVIDER_ID]);
+  });
+
+  it("drops a JSON config's $schema, which isn't config, and leaves anything else as it is", () => {
+    const raw = { $schema: "../schema.json", ...minimal };
+    expect(parseDeployConfig(withoutSchemaKey(raw))).toEqual(parseDeployConfig(minimal));
+    expect(raw.$schema).toBe("../schema.json");
+    expect(withoutSchemaKey(minimal)).toBe(minimal);
+    expect(withoutSchemaKey(null)).toBeNull();
+    expect(withoutSchemaKey(["$schema"])).toEqual(["$schema"]);
   });
 
   it("rejects unknown keys, so typos don't pass silently", () => {

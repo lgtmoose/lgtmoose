@@ -962,6 +962,19 @@ export function defineConfig(config: DeployConfigInput): DeployConfigInput {
   return config;
 }
 
+/**
+ * A JSON config (docker compose's `lgtmoose.config.json`) without its `$schema` key, which points
+ * editors at the JSON Schema and isn't config. Anything else is returned as it is.
+ */
+export function withoutSchemaKey(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw) || !("$schema" in raw)) {
+    return raw;
+  }
+  const rest: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  delete rest.$schema;
+  return rest;
+}
+
 /** Validates a deploy config and fills defaults. Throws ConfigError naming each bad key. */
 export function parseDeployConfig(input: unknown, source = "lgtmoose.config.ts"): DeployConfig {
   const result = deployConfigSchema.safeParse(input);

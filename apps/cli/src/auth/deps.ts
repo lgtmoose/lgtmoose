@@ -4,7 +4,7 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { secretsDirPersonStore, secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { resolveGitHubToken } from "../review/token.js";
 import { verifyGitHubIdentity } from "./identity.js";
-import { configPath, nodeFiles } from "../paths.js";
+import { nodeFiles, readConfigPath } from "../paths.js";
 import type { AuthDeps, AuthPrompter } from "./auth.js";
 import { createBedrockAccess } from "./bedrock.js";
 import { createCredentialStore } from "./credential-store.js";
@@ -22,7 +22,7 @@ async function inquirerAuthPrompter(): Promise<AuthPrompter> {
 /** The real thing: inquirer, AWS Secrets Manager and Bedrock, and the vendor CLIs. */
 export async function defaultAuthDeps(): Promise<AuthDeps> {
   return {
-    configPath: configPath(),
+    configPath: await readConfigPath(nodeFiles),
     files: nodeFiles,
     prompter: await inquirerAuthPrompter(),
     credentials: createCredentialStore,

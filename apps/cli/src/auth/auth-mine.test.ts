@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
@@ -11,6 +11,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { runAuth, type AuthDeps } from "./auth.js";
 import { IdentityError, verifyGitHubIdentity } from "./identity.js";
+import { COMPOSE_CONFIG, nodeFiles, readConfigPath } from "../paths.js";
 
 /** `lgtmoose auth claude --mine` and `auth remove --mine` (NIC-1230). */
 
@@ -41,6 +42,8 @@ function harness(
     store?: PersonCredentialStore;
     /** What the recording store's remove says. */
     removeOutcome?: RemoveOutcome;
+    /** Read this config from the disk, in place of a lgtmoose.config.ts built from the above. */
+    configPath?: string;
   } = {},
 ) {
   const stored: { userId: number; login: string; token: string }[] = [];
@@ -78,20 +81,23 @@ function harness(
       options.described?.[providerId] as Awaited<ReturnType<PersonCredentialStore["describe"]>>,
   };
   const deps: AuthDeps = {
-    configPath: "/repo/lgtmoose.config.ts",
-    files: {
-      exists: async () => true,
-      loadConfig: async () => ({
-        region: "eu-west-2",
-        allowedOrgs: ["acme"],
-        providers: options.providers ?? [
-          { id: "bedrock", harness: "claude-code", auth: "bedrock" },
-        ],
-        ...(options.providers === undefined
-          ? { personalCredentials: { claude: options.personal ?? true } }
-          : {}),
-      }),
-    },
+    configPath: options.configPath ?? "/repo/lgtmoose.config.ts",
+    files:
+      options.configPath !== undefined
+        ? nodeFiles
+        : {
+            exists: async () => true,
+            loadConfig: async () => ({
+              region: "eu-west-2",
+              allowedOrgs: ["acme"],
+              providers: options.providers ?? [
+                { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+              ],
+              ...(options.providers === undefined
+                ? { personalCredentials: { claude: options.personal ?? true } }
+                : {}),
+            }),
+          },
     prompter: {
       password: async ({ validate }) => {
         for (;;) {
@@ -605,5 +611,97 @@ describe("--mine for personal providers", () => {
     expect(bad.exitCode).not.toBe(0);
     expect(bad.stderr).toContain('"Not_An_Id" isn\'t a provider id: lowercase letters');
     expect(bad.stderr).not.toContain("not a provider id");
+  });
+});
+
+describe("--mine under docker compose, with only deploy/compose/lgtmoose.config.json", () => {
+  // A checkout run under compose: no lgtmoose.config.ts, and a JSON config with `$schema`.
+  const composeCheckout = async (config: string) => {
+    const root = await mkdtemp(join(tmpdir(), "lgtmoose-compose-"));
+    await mkdir(join(root, "deploy/compose/secrets/person"), { recursive: true });
+    await writeFile(join(root, COMPOSE_CONFIG), config);
+    return root;
+  };
+  const CONFIG = JSON.stringify({
+    $schema: "../../packages/config/schema/lgtmoose.config.schema.json",
+    region: "us-east-1",
+    allowedOrgs: ["acme"],
+    providers: [
+      { id: "claude", harness: "claude-code", auth: "api-key" },
+      { id: "claude-mine", harness: "claude-code", auth: "oauth-token", credentials: "personal" },
+    ],
+  });
+  const dir = "deploy/compose/secrets/person";
+
+  it("finds the compose config, drops its $schema, and stores and removes a person's own token", async () => {
+    const root = await composeCheckout(CONFIG);
+    try {
+      const configPath = await readConfigPath(nodeFiles, {}, root);
+      expect(configPath).toBe(join(root, COMPOSE_CONFIG));
+      const h = harness({
+        configPath,
+        described: { "claude-mine": { login: "dev", auth: "oauth-token" } },
+      });
+      const stored = await h.go([
+        "claude",
+        "--mine",
+        "--paste",
+        "--id",
+        "claude-mine",
+        "--secrets-dir",
+        dir,
+      ]);
+      expect(stored.stderr).toBe("");
+      expect(stored.exitCode).toBe(0);
+      expect(h.providers).toEqual(["claude-mine/claude-code/oauth-token"]);
+      expect(h.where).toEqual([{ secretsDir: dir }]);
+      const removed = await h.go(["remove", "--mine", "--yes", "--secrets-dir", dir]);
+      expect(removed.stderr).toBe("");
+      expect(removed.exitCode).toBe(0);
+      expect(h.providers).toEqual(["claude-mine/claude-code/oauth-token", "claude-mine"]);
+      // It reads the file as it is now: renamed, as in the upgrade note, the new id is used.
+      await writeFile(join(root, COMPOSE_CONFIG), CONFIG.replaceAll("claude-mine", "claude-new"));
+      const renamed = await h.go(["remove", "--mine", "--yes", "--secrets-dir", dir]);
+      expect(renamed.exitCode).toBe(0);
+      expect(h.providers.at(-1)).toBe("claude-new");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("prefers lgtmoose.config.ts and LGTMOOSE_CONFIG to the compose config", async () => {
+    const root = await composeCheckout(CONFIG);
+    try {
+      expect(await readConfigPath(nodeFiles, { LGTMOOSE_CONFIG: "other.ts" }, root)).toBe(
+        join(root, "other.ts"),
+      );
+      await writeFile(join(root, "lgtmoose.config.ts"), "export default {};\n");
+      expect(await readConfigPath(nodeFiles, {}, root)).toBe(join(root, "lgtmoose.config.ts"));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("says which file is broken when the compose config isn't JSON, or isn't a config", async () => {
+    const root = await composeCheckout('{ "region": "us-east-1", ');
+    try {
+      const configPath = await readConfigPath(nodeFiles, {}, root);
+      const h = harness({ configPath });
+      const result = await h.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(`Couldn't load ${join(root, COMPOSE_CONFIG)}`);
+      expect(h.stored).toEqual([]);
+      await writeFile(
+        join(root, COMPOSE_CONFIG),
+        JSON.stringify({ $schema: "x", region: "us-east-1" }),
+      );
+      const invalid = await h.go(["remove", "--mine", "--yes", "--secrets-dir", dir]);
+      expect(invalid.exitCode).toBe(1);
+      expect(invalid.stderr).toContain("allowedOrgs");
+      expect(invalid.stderr).not.toContain("$schema");
+      expect(h.removed).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

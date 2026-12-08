@@ -155,6 +155,10 @@ its API, on one origin, with the same sign-in, sessions and checks as on AWS. It
    pnpm lgtmoose auth remove --mine --secrets-dir deploy/compose/secrets/person
    ```
 
+   The CLI reads `deploy/compose/lgtmoose.config.json`, without its `$schema`, as the runner
+   does, when the checkout has no `lgtmoose.config.ts`. If it has one, put
+   `LGTMOOSE_CONFIG=deploy/compose/lgtmoose.config.json` before the command.
+
 3. In `.env`, set `DASHBOARD_DB_PASSWORD` (16+ characters) and `DASHBOARD_ORIGIN`, the https
    address people open it at, without a path: `https://lgtmoose.example.com`. Sign-in redirects
    there, and changes are accepted only from it.
