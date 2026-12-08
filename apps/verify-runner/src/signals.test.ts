@@ -275,6 +275,23 @@ describe("the CLI", () => {
   );
 });
 
+describe("a runner that dies without an exit handler", () => {
+  it("still has the app's process group killed", async () => {
+    const runner = spawn(process.execPath, ["--import", "tsx", join(FIXTURES, "dies-hard.mjs")], {
+      cwd: PACKAGE_DIR,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    children.add(runner);
+    let stdout = "";
+    runner.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    const signal = await new Promise((resolve) => runner.once("exit", (_, s) => resolve(s)));
+    expect(signal).toBe("SIGKILL");
+    const pid = Number(stdout.trim());
+    expect(pid).toBeGreaterThan(0);
+    expect(await waitUntilGone(pid)).toBe(true);
+  }, 30_000);
+});
+
 describe("fixtures", () => {
   it("exit by themselves once the process that started them is gone", async () => {
     const port = await freePort();

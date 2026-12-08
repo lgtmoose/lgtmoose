@@ -24,10 +24,17 @@ const HARD_TIMEOUT_GRACE_MS = 2000;
  */
 const MAX_RAW_EVIDENCE = 256 * 1024;
 /**
- * A scenario's evidence is cleaned after it ends, until the run's deadline, or for at least this
- * long when the deadline has passed. What isn't cleaned by then is dropped and counted.
+ * A scenario's evidence is cleaned after it ends, for at most this long, and never past the run's
+ * deadline (or for MIN_EVIDENCE_CLEANING_MS when the deadline has passed), so one scenario's
+ * evidence can't take a later scenario's time. What isn't cleaned by then is dropped and counted.
  */
+const EVIDENCE_CLEANING_MS = 2000;
 const MIN_EVIDENCE_CLEANING_MS = 500;
+/**
+ * Distinct refused origins remembered per scenario, so a page that makes up hosts can't grow the
+ * set without end. Past it, each refusal of an origin not remembered is counted as dropped.
+ */
+const MAX_SEEN_ORIGINS = 200;
 /** The latest refusals remembered per scenario, to judge `host_refused`. */
 const MAX_REFUSALS = 100;
 /** Refused origins listed per scenario; past this many they're only counted. */
@@ -110,11 +117,6 @@ export interface ScenarioRunOptions {
   signal?: AbortSignal;
 }
 
-interface Refusal {
-  origin: string;
-  at: number;
-}
-
 /** Runs one parsed scenario in a fresh browser context, so scenarios share no cookies or storage. */
 export async function runScenario(
   browser: Browser,
@@ -125,7 +127,8 @@ export async function runScenario(
   const started = Date.now();
   const origin = new URL(options.baseUrl).origin;
   const evidence = emptyEvidence();
-  const refusals: Refusal[] = [];
+  /** When each refusal that can excuse a failure happened, the latest ones. */
+  const refusals: number[] = [];
   const steps: StepResult[] = [];
   const stepStarts: number[] = [];
   const screenshots: Screenshot[] = [];
@@ -254,8 +257,8 @@ export async function runScenario(
   }
   // Cleaned now, not as the page produced it: one cut can take a while with long env values, and
   // here it's bounded by the run's time and stops on abort.
-  cleanEvidence(pending, evidence, options.redactor, {
-    until: Math.max(options.deadline, Date.now() + MIN_EVIDENCE_CLEANING_MS),
+  await cleanEvidence(pending, evidence, options.redactor, {
+    until: evidenceDeadline(Date.now(), options.deadline),
     ...(options.signal ? { signal: options.signal } : {}),
   });
 
@@ -270,7 +273,7 @@ export async function runScenario(
   if (result.verdict === "fail") {
     const failedAt = steps.findIndex((step) => step.status === "fail");
     const from = stepStarts[Math.max(0, failedAt - 1)] ?? started;
-    const refused = refusals.find((refusal) => refusal.at >= from);
+    const refused = refusals.some((at) => at >= from);
     if (refused) {
       block(
         "host_refused",
@@ -369,11 +372,11 @@ async function runStep(page: Page, step: Step, ctx: StepContext): Promise<StepOu
       const file = `${pad(ctx.scenarioIndex + 1)}-${pad(ctx.stepIndex + 1)}-${name === step.name ? name : "redacted"}.png`;
       const path = join("screenshots", file);
       const image = await page.screenshot({ fullPage: step.fullPage ?? false, timeout });
-      // It may show an env value, so it's as private as the result. The modes are set outright: an
-      // existing folder or file keeps its own otherwise.
+      // It may show an env value, so it's as private as the result. The file's mode is set
+      // outright: an existing file keeps its own otherwise. A folder the runner creates is 0700;
+      // one that was already there is someone else's, and keeps its mode.
       const folder = join(ctx.outputDir, "screenshots");
-      await mkdir(folder, { recursive: true, mode: 0o700 });
-      await chmod(folder, 0o700);
+      if (await mkdir(folder, { recursive: true, mode: 0o700 })) await chmod(folder, 0o700);
       await writeFile(join(ctx.outputDir, path), image, { mode: 0o600 });
       await chmod(join(ctx.outputDir, path), 0o600);
       ctx.screenshots.remaining -= 1;
@@ -470,14 +473,23 @@ interface RawText {
   complete: boolean;
 }
 
-function raw(text: string): RawText {
-  return text.length <= MAX_RAW_EVIDENCE
-    ? { text, complete: true }
-    : { text: text.slice(0, MAX_RAW_EVIDENCE), complete: false };
+/**
+ * Holds a page-produced string, its first MAX_RAW_EVIDENCE characters. The start is copied into a
+ * string of its own: a slice of a string can keep the whole string alive in V8, so 30 console
+ * errors of 16 MB each would otherwise hold half a gigabyte. A round trip through a buffer copies
+ * every UTF-16 code unit as it is, lone surrogates included.
+ */
+export function raw(text: string): RawText {
+  const complete = text.length <= MAX_RAW_EVIDENCE;
+  const start = complete ? text : text.slice(0, MAX_RAW_EVIDENCE);
+  return { text: Buffer.from(start, "utf16le").toString("utf16le"), complete };
 }
 
 /** Evidence as the page produced it, not yet cleaned. */
 export interface PendingEvidence {
+  /** Distinct refused origins to list, and every origin seen (up to MAX_SEEN_ORIGINS). */
+  refusedOrigins: RawText[];
+  seenOrigins: Set<string>;
   consoleErrors: { text: RawText; url?: RawText }[];
   failedRequests: {
     method: RawText;
@@ -488,24 +500,62 @@ export interface PendingEvidence {
 }
 
 export function pendingEvidence(): PendingEvidence {
-  return { consoleErrors: [], failedRequests: [] };
+  return { refusedOrigins: [], seenOrigins: new Set(), consoleErrors: [], failedRequests: [] };
+}
+
+/**
+ * Until when a scenario's evidence is cleaned, once it ends at `now`: EVIDENCE_CLEANING_MS, cut
+ * short by the run's deadline, but never less than MIN_EVIDENCE_CLEANING_MS.
+ */
+export function evidenceDeadline(now: number, deadline: number): number {
+  return Math.min(now + EVIDENCE_CLEANING_MS, Math.max(deadline, now + MIN_EVIDENCE_CLEANING_MS));
+}
+
+/**
+ * Notes a refused origin, raw: the first MAX_REFUSED_ORIGINS distinct ones are listed, the rest
+ * counted once each. The set of origins seen is bounded too (MAX_SEEN_ORIGINS); past it, a refusal
+ * of an origin not in it is counted each time.
+ */
+export function noteRefusedOrigin(
+  pending: PendingEvidence,
+  evidence: ScenarioResult["evidence"],
+  origin: string,
+): void {
+  // Keyed on the start that can be shown, held as a copy of its own (see `raw`).
+  const key = raw(origin.slice(0, MAX_EVIDENCE_TEXT)).text;
+  if (pending.seenOrigins.has(key)) return;
+  if (pending.seenOrigins.size >= MAX_SEEN_ORIGINS) {
+    evidence.dropped.refusedOrigins += 1;
+    return;
+  }
+  pending.seenOrigins.add(key);
+  if (pending.refusedOrigins.length < MAX_REFUSED_ORIGINS) pending.refusedOrigins.push(raw(origin));
+  else evidence.dropped.refusedOrigins += 1;
 }
 
 /**
  * Cleans held evidence into the result, in the order the page produced it, until `until` or an
- * abort. What's left then is dropped and counted in `evidence.dropped`, never shown raw.
+ * abort. It yields to other events between items, so an abort during cleaning is seen. What's
+ * left then is dropped and counted in `evidence.dropped`, never shown raw.
  */
-export function cleanEvidence(
+export async function cleanEvidence(
   pending: PendingEvidence,
   evidence: ScenarioResult["evidence"],
   redactor: Redactor,
   budget: { until: number; signal?: AbortSignal },
-): void {
+): Promise<void> {
   const clean = (value: RawText, max: number) =>
     redactor.cleanCut(value.text, max, { complete: value.complete });
-  const open = () => Date.now() < budget.until && !budget.signal?.aborted;
+  const open = async () => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    return Date.now() < budget.until && !budget.signal?.aborted;
+  };
+  for (const origin of pending.refusedOrigins) {
+    if (await open()) evidence.refusedOrigins.push(clean(origin, MAX_EVIDENCE_TEXT));
+    else evidence.dropped.refusedOrigins += 1;
+  }
   for (const item of pending.consoleErrors) {
-    if (!open()) {
+    if (!(await open())) {
       evidence.dropped.consoleErrors += 1;
       continue;
     }
@@ -515,7 +565,7 @@ export function cleanEvidence(
     });
   }
   for (const item of pending.failedRequests) {
-    if (!open()) {
+    if (!(await open())) {
       evidence.dropped.failedRequests += 1;
       continue;
     }
@@ -526,6 +576,7 @@ export function cleanEvidence(
       ...(item.error === undefined ? {} : { error: clean(item.error, 200) }),
     });
   }
+  pending.refusedOrigins = [];
   pending.consoleErrors = [];
   pending.failedRequests = [];
 }
@@ -539,7 +590,7 @@ function collectEvidence(
   context: BrowserContext,
   pending: PendingEvidence,
   evidence: ScenarioResult["evidence"],
-  refusals: Refusal[],
+  refusals: number[],
   appOrigin: string,
   options: ScenarioRunOptions,
 ): void {
@@ -571,22 +622,15 @@ function collectEvidence(
     if (message.type() === "error") addConsole(message.text(), message.location().url);
   });
   page.on("pageerror", (error) => addConsole(`Uncaught ${error.name}: ${error.message}`));
-  const seenOrigins = new Set<string>();
   const refused = (url: string, error: string, relevant: boolean) => {
     const origin = originOf(url);
     if (!REFUSED.has(error) || origin === appOrigin || onLoopback(origin)) return;
-    const shown = options.redactor.clean(origin);
-    // Distinct origins: the first MAX_REFUSED_ORIGINS are listed, the rest counted once each.
-    if (!seenOrigins.has(shown)) {
-      seenOrigins.add(shown);
-      if (evidence.refusedOrigins.length < MAX_REFUSED_ORIGINS) evidence.refusedOrigins.push(shown);
-      else evidence.dropped.refusedOrigins += 1;
-    }
+    noteRefusedOrigin(pending, evidence, origin);
     // Only refusals that can excuse a failure are kept, the latest ones, so many refused images
     // can't push out a refused data request.
     if (!relevant) return;
     if (refusals.length >= MAX_REFUSALS) refusals.shift();
-    refusals.push({ origin: shown, at: Date.now() });
+    refusals.push(Date.now());
   };
   context.on("requestfailed", (request) => {
     const error = request.failure()?.errorText ?? "unknown error";

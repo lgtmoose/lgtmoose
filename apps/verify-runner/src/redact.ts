@@ -16,8 +16,8 @@ export const MIN_SUBSTRING_LENGTH = 6;
 const MIN_BASE64_CORE = 7;
 
 /**
- * The most characters `cleanCut` reads. Past it, the cut stays clear of the end of what was read,
- * so the text can come out shorter than asked.
+ * The most characters `cleanCut` reads past the margin (`maxMatchLength`) while stripping leaves
+ * less than the cap. Past it, what's shown can be shorter than the cap.
  */
 export const MAX_CLEAN_WINDOW = 4 * 1024 * 1024;
 
@@ -29,38 +29,36 @@ export type Range = [number, number];
 
 /** Replaces environment values in text. */
 export interface Redactor {
-  /** The text with every value, in every form below, replaced by `[REDACTED]`. */
+  /**
+   * The text with every value, in every form below, replaced by `[REDACTED]`. For the runner's
+   * own text and the scenario's, which hold no controls; untrusted text goes through `clean`.
+   */
   text: (value: string) => string;
   /**
-   * For untrusted text: redacted, then searched again with escapes, controls and invisible
-   * characters taken out (see `sanitize`), and with only escapes' introducers taken out, so a
-   * value split by an invisible character, or by an escape that took one of its characters, is
-   * caught too. Then stripped, the markers kept whole.
+   * For untrusted text: every value found (see `rangesOf`) replaced by `[REDACTED]`, and the
+   * rest stripped of escapes, controls and invisible characters (see `sanitize`).
    */
   clean: (value: string) => string;
   /**
+   * `clean` for the part `[from, to)` of `text`, with `text` searched whole. A value that runs
+   * across `from` or `to` is left out whole. The parts of `text` within `maxMatchLength` of where
+   * reading stopped can hold part of a value that ran past it, so callers keep clear of them.
+   */
+  cleanPart: (text: string, from: number, to: number) => string;
+  /**
    * `clean`, cut to at most `max` characters (plus the `…` that marks a cut), never through a
-   * `[REDACTED]` marker. Only the first `max + edgeChars` characters are read, more while
-   * stripping leaves less than that, up to `MAX_CLEAN_WINDOW`; so a huge page text costs no more
-   * than a short one, and a value running across the cut is still replaced whole. With
+   * `[REDACTED]` marker. Only the first `max + maxMatchLength` characters are read, more while
+   * stripping leaves less than `max`, up to `MAX_CLEAN_WINDOW + maxMatchLength`; what's shown
+   * stops `maxMatchLength` short of where reading stopped. So a huge page text costs no more
+   * than a short one, and a value running across the cut is never shown in part. With
    * `complete: false`, `value` is only the start of the text.
    */
   cleanCut: (value: string, max: number, options?: { complete?: boolean }) => string;
-  /** The merged ranges of `text` that hold a value. */
-  ranges: (value: string) => Range[];
   /**
    * The longest stretch of text one value can take up in any form it's matched in, through every
-   * decoded view (see `views`). A buffer that keeps this much text past a cut can always tell
-   * whether a value runs across the cut.
+   * view (see `rangesOf`). The one margin every cut keeps from where reading stopped.
    */
   readonly maxMatchLength: number;
-  /**
-   * How much cleaned text the part of a value before the end of the text read can take up, in
-   * UTF-8 bytes (`edgeBytes`) and in characters (`edgeChars`). Text kept this far from where
-   * reading stopped never holds part of a value that ran past it.
-   */
-  readonly edgeBytes: number;
-  readonly edgeChars: number;
   /** A template tag that redacts each interpolated string (numbers are left as they are). */
   tag: (strings: TemplateStringsArray, ...values: unknown[]) => string;
 }
@@ -115,70 +113,62 @@ export function createRedactor(values: Iterable<string>): Redactor {
     }
   }
   const find = matcher(long, short);
+  const none = long.size === 0 && short.size === 0;
 
-  const ranges = (text: string): Range[] => {
-    if (text === "" || (long.size === 0 && short.size === 0)) return [];
+  // Every match, in every view, as ranges of the original text. The text is searched as it is,
+  // with escapes, controls and invisible characters taken out, and with only each escape's
+  // introducer taken out (an escape's final character can be a value's first); and each of
+  // those decoded (see `views`). Every view maps back to the original, so all the ranges are
+  // found before any is applied, and no match can hide another.
+  const rangesOf = (text: string): Range[] => {
+    if (text === "" || none) return [];
     const found: Range[] = [];
-    for (const view of views(text)) {
-      for (const [start, end] of find(view.text)) {
-        found.push(view.map ? [view.map.starts[start]!, view.map.ends[end - 1]!] : [start, end]);
+    const search = (base: View) => {
+      for (const view of views(base.text)) {
+        for (const [start, end] of find(view.text)) {
+          let from = view.map ? view.map.starts[start]! : start;
+          let to = view.map ? view.map.ends[end - 1]! : end;
+          if (base.map) [from, to] = [base.map.starts[from]!, base.map.ends[to - 1]!];
+          found.push([from, to]);
+        }
       }
+    };
+    search({ text });
+    if (hasStripped(text)) {
+      search(strippedView(text, STRIPPED));
+      if (HAS_INTRODUCER.test(text)) search(strippedView(text, INTRODUCERS));
     }
     return merge(found);
   };
-  const text = (value: string) => applyRanges(value, ranges(value));
-  // The ranges of `view`'s text that hold a value, mapped back into the text it was made from.
-  const rangesThrough = (view: View, into: Range[]) => {
-    for (const [start, end] of ranges(view.text)) {
-      into.push([view.map!.starts[start]!, view.map!.ends[end - 1]!]);
-    }
-  };
-  const clean = (value: string) => {
-    const marked = text(value);
-    // Searched again where stripping would change the text: with everything stripped, and with
-    // only escapes' introducers taken out. Matches map back into `marked`, then it's stripped
-    // around the markers, so an escape before a marker can't eat into it.
-    if (!hasStripped(marked)) return marked;
-    const found: Range[] = [];
-    rangesThrough(strippedView(marked, STRIPPED), found);
-    if (HAS_INTRODUCER.test(marked)) rangesThrough(strippedView(marked, INTRODUCERS), found);
-    return sanitizeAround(found.length === 0 ? marked : applyRanges(marked, merge(found)));
-  };
+  const text = (value: string) => applyRanges(value, rangesOf(value));
+  const cleanPart = (value: string, from: number, to: number) =>
+    render(value, rangesOf(value), from, to);
+  const clean = (value: string) => cleanPart(value, 0, value.length);
   const forms = [...long, ...short];
   const maxMatchLength = Math.max(0, ...forms.map(matchSpan));
-  // Part of a value cut off by the end of what was read spans at most `maxMatchLength` characters
-  // of the text, and less once cleaned, except where markers replaced values inside it. Matches
-  // next to each other merge into one marker, so each marker stands for at least one character
-  // more than the shortest form; any other character stays one character, of at most 3 bytes.
-  const shortest = forms.length === 0 ? 1 : Math.min(...forms.map((f) => f.length));
-  const markers = Math.floor(maxMatchLength / (shortest + 1)) + 1;
-  const edgeChars = maxMatchLength + REDACTED.length * markers;
-  const edgeBytes = 3 * maxMatchLength + REDACTED.length * markers;
   return {
     text,
     clean,
+    cleanPart,
     cleanCut: (value, max, options = {}) => {
-      // Only the start is read: the cap plus the edge margin, once cleaned. The window grows
-      // while stripping leaves less than that (a page full of invisible characters), up to
-      // MAX_CLEAN_WINDOW characters.
-      const need = max + edgeChars;
-      let size = Math.min(value.length, need, MAX_CLEAN_WINDOW);
-      let cleaned = clean(value.slice(0, size));
-      while (cleaned.length < need && size < value.length && size < MAX_CLEAN_WINDOW) {
-        size = Math.min(value.length, MAX_CLEAN_WINDOW, size * 2);
-        cleaned = clean(value.slice(0, size));
+      // Read the cap plus the margin; more while stripping leaves less than the cap, up to a
+      // fixed bound. What's shown stops the margin short of where reading stopped, unless the
+      // whole text was read.
+      const limit = MAX_CLEAN_WINDOW + maxMatchLength;
+      let size = Math.min(value.length, max + maxMatchLength, limit);
+      for (;;) {
+        const read = value.slice(0, size);
+        const whole = size >= value.length && options.complete !== false;
+        const out = cleanPart(read, 0, whole ? size : Math.max(0, size - maxMatchLength));
+        if (whole && out.length <= max) return out;
+        if (out.length > max || size >= value.length || size >= limit) {
+          const at = Math.min(max, out.length);
+          return `${out.slice(0, cutBefore(markerRanges(out), out, at))}…`;
+        }
+        size = Math.min(value.length, limit, size * 2);
       }
-      const whole = size >= value.length && options.complete !== false;
-      if (whole && cleaned.length <= max) return cleaned;
-      // Where reading stopped short, the end of `cleaned` can hold the start of a value no form
-      // matches any more, so the cut stays clear of it.
-      const at = whole ? max : Math.min(max, Math.max(0, cleaned.length - edgeChars));
-      return `${cleaned.slice(0, cutBefore(markerRanges(cleaned), cleaned, at))}…`;
     },
-    ranges,
     maxMatchLength,
-    edgeBytes,
-    edgeChars,
     tag: (strings, ...values) =>
       strings.reduce((out, part, i) => {
         if (i >= values.length) return out + part;
@@ -189,8 +179,8 @@ export function createRedactor(values: Iterable<string>): Redactor {
 }
 
 /**
- * Where to cut text at about `at` so no range runs across the cut: `at`, or the end of the range
- * that holds it. The ranges must be merged and sorted.
+ * Where to cut text at or after `at` so no range runs across the cut: `at`, or the end of the
+ * range that holds it. The ranges must be merged and sorted.
  */
 export function cutOutside(ranges: readonly Range[], at: number): number {
   for (const [start, end] of ranges) if (start < at && at < end) return end;
@@ -213,15 +203,31 @@ const hasStripped = (text: string) => ANY_STRIPPED.test(text);
 // oxlint-disable-next-line no-control-regex -- ESC and CSI start a terminal escape.
 const HAS_INTRODUCER = /[\x1B\x9B]/;
 
-/** `sanitize`, with each `[REDACTED]` marker kept whole: an escape before one can't eat into it. */
-function sanitizeAround(text: string): string {
-  if (!text.includes(REDACTED)) return sanitize(text);
-  const parts = text.split(REDACTED);
-  // An escape cut short just before a marker took the value's first character: it goes too, so
-  // its introducer doesn't stay behind as a stray `[`.
-  return parts
-    .map((part, index) => sanitize(index < parts.length - 1 ? dropDanglingEscape(part) : part))
-    .join(REDACTED);
+/**
+ * `text[from, to)` with each range replaced by `[REDACTED]` and the rest sanitized, a stretch at
+ * a time, so an escape before a marker can't eat into it. A range that runs across `from` or `to`
+ * is left out whole. An escape cut short just before a range took the value's first character:
+ * it goes too, so its introducer doesn't stay behind as a stray `[`. The ranges must be merged
+ * and sorted.
+ */
+function render(text: string, ranges: readonly Range[], from: number, to: number): string {
+  let out = "";
+  let at = from;
+  for (const [start, end] of ranges) {
+    if (end <= at) continue;
+    if (start >= to) break;
+    if (start < at) {
+      at = end;
+      continue;
+    }
+    if (end > to) {
+      to = start;
+      break;
+    }
+    out += sanitize(dropDanglingEscape(text.slice(at, start))) + REDACTED;
+    at = end;
+  }
+  return at < to ? out + sanitize(text.slice(at, to)) : out;
 }
 
 /** The text with what `pattern` matches taken out (a carriage return kept as a newline). */
@@ -267,7 +273,7 @@ function collapse(value: string): string {
 }
 
 /** Replaces each range of `text` with `[REDACTED]`. The ranges must be merged and sorted. */
-export function applyRanges(text: string, ranges: readonly Range[]): string {
+function applyRanges(text: string, ranges: readonly Range[]): string {
   if (ranges.length === 0) return text;
   let out = "";
   let at = 0;

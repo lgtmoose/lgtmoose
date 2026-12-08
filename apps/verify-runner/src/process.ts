@@ -29,25 +29,32 @@ export function appEnvironment(env: Record<string, string>): Record<string, stri
 }
 
 /**
- * How many raw bytes each end of an `OutputBuffer` keeps: half the cap, the redactor's edge margin
- * (up to 4 MiB), and 1 MiB of slack. With the cap at most 1 MiB, an end never holds more than
- * 5.5 MiB, whatever the app writes.
+ * How many raw bytes each end of an `OutputBuffer` keeps: half the cap, the redactor's margin in
+ * bytes (up to 4 MiB), and 1 MiB of slack. With the cap at most 1 MiB, an end never holds more
+ * than 5.5 MiB, whatever the app writes.
  */
 export function outputEndBytes(cap: number, redactor: Redactor): number {
-  return Math.floor(cap / 2) + Math.min(redactor.edgeBytes, MAX_MARGIN_BYTES) + SLACK_BYTES;
+  return Math.floor(cap / 2) + Math.min(marginBytes(redactor), MAX_MARGIN_BYTES) + SLACK_BYTES;
 }
+
+/** The redactor's margin in UTF-8 bytes: a UTF-16 code unit takes at most 3. */
+const marginBytes = (redactor: Redactor) => 3 * redactor.maxMatchLength;
+
+/** Lets signals and other events in between steps of a long read. */
+const yieldToEvents = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /**
  * The app's stdout and stderr, capped: about the first and last halves of the cap are kept, with
- * a marker for what was dropped between them. It is untrusted data, never read as a verdict.
+ * a marker for what was left out between them. It is untrusted data, never read as a verdict.
  *
  * Each end keeps a fixed number of raw bytes (`outputEndBytes`), so memory is bounded and a write
- * only copies bytes. All the work is done once, when the text is read: each end is cleaned (see
- * `Redactor.clean`) in a window that grows (doubling) until it holds half the cap plus the
- * redactor's edge margin, or the whole end. Each cut is then made in that text, never through a
- * `[REDACTED]` marker, and a margin away from where the window stopped or bytes were dropped, so
- * a value cut there, which no form matches any more, is never shown in part. The text shown is
- * at most the cap, markers included, plus the line that counts what was dropped.
+ * only copies bytes. The work is done once, when the text is read: each end is decoded in a
+ * window that grows (doubling) until its cleaned text, less the redactor's margin where the
+ * window stopped or bytes were dropped, holds half the cap, or until it holds the whole end. The
+ * window is searched whole (see `Redactor.cleanPart`), so a value cut off at its edge, which no
+ * form matches any more, is never shown in part. Each end is then cut to half the cap, never
+ * through a `[REDACTED]` marker. The text shown is at most the cap, plus the line that counts what
+ * was left out.
  */
 export class OutputBuffer {
   private head: Buffer[] = [];
@@ -56,10 +63,6 @@ export class OutputBuffer {
   private tailBytes = 0;
   private readonly half: number;
   private readonly keep: number;
-  /** Bytes of cleaned text that part of a value cut off at an edge can take up. */
-  private readonly margin: number;
-  /** The cleaned bytes each end's window reads to: half the cap plus the margin. */
-  private readonly need: number;
   /** Every byte the app wrote, kept or not. */
   bytes = 0;
 
@@ -69,8 +72,6 @@ export class OutputBuffer {
   ) {
     this.half = Math.floor(cap / 2);
     this.keep = outputEndBytes(cap, redactor);
-    this.margin = redactor.edgeBytes;
-    this.need = this.half + this.margin;
   }
 
   write(chunk: Buffer): void {
@@ -101,76 +102,86 @@ export class OutputBuffer {
     return this.bytes > this.cap;
   }
 
-  /** The kept text, cleaned (see `Redactor.clean`) and cut. */
-  text(): string {
+  /**
+   * The kept text, cleaned (see `Redactor.clean`) and cut. Its time is bounded by the windows'
+   * size, and it yields to other events between windows, so a signal is still handled.
+   */
+  async text(): Promise<string> {
     const nothingDropped = this.bytes === this.headBytes + this.tailBytes;
     if (nothingDropped) {
       // One buffer, so a character split between head and tail decodes whole.
       const whole = Buffer.concat([...this.head, ...this.tail]);
-      if (this.bytes <= this.cap) {
-        // Redaction can lengthen text (a short value becomes the marker), so it's cut if it has
-        // to be, like longer output.
-        const cleaned = this.redactor.clean(whole.toString("utf8"));
-        return Buffer.byteLength(cleaned) <= this.cap ? cleaned : this.cutText(cleaned, undefined);
-      }
-      const head = this.window(whole, true);
-      const tail = this.window(whole, false);
+      if (this.bytes <= this.cap) return this.cutWhole(this.redactor.clean(whole.toString("utf8")));
+      const head = await this.window(whole, true);
+      const tail = await this.window(whole, false);
       // The windows meet: the whole output is no more than they read, so it's read as one.
       if (head.read + tail.read >= whole.length) {
-        return this.cutText(this.redactor.clean(whole.toString("utf8")), undefined);
+        return this.cutWhole(this.redactor.clean(whole.toString("utf8")));
       }
-      return this.cutText(head.text, tail.text);
+      return this.join(head.text, tail.text);
     }
-    const head = this.window(Buffer.concat(this.head), true);
-    const tail = this.window(Buffer.concat(this.tail), false);
-    return this.cutText(head.text, tail.text);
+    const head = await this.window(Buffer.concat(this.head), true);
+    const tail = await this.window(Buffer.concat(this.tail), false);
+    return this.join(head.text, tail.text);
   }
 
   /**
-   * The start (or end) of `raw`, cleaned, read until it holds `need` bytes or all of `raw`; and
-   * how many raw bytes were read. A window that stops short stops at a character boundary, so it
-   * never decodes half a character.
+   * The start (or end) of `raw`, cleaned, less the margin where the window stopped: read until
+   * that holds half the cap or the window holds all of `raw`. Returns how many raw bytes were
+   * read. A window that stops short stops at a character boundary, so it never decodes half a
+   * character. `raw` ends (or starts) where bytes were dropped, so the margin is kept there too.
    */
-  private window(raw: Buffer, atStart: boolean): { text: string; read: number } {
-    let size = Math.min(raw.length, Math.max(this.need, 4096));
+  private async window(raw: Buffer, atStart: boolean): Promise<{ text: string; read: number }> {
+    const margin = this.redactor.maxMatchLength;
+    let size = Math.min(raw.length, Math.max(this.half + marginBytes(this.redactor), 4096));
     for (;;) {
       let from = atStart ? 0 : raw.length - size;
       let to = atStart ? size : raw.length;
       // A UTF-8 continuation byte (10xxxxxx) is inside a character: move past it.
       if (atStart) while (to < raw.length && to > 0 && (raw[to]! & 0xc0) === 0x80) to--;
       else while (from > 0 && from < raw.length && (raw[from]! & 0xc0) === 0x80) from++;
-      const text = this.redactor.clean(raw.subarray(from, to).toString("utf8"));
-      if (size >= raw.length || Buffer.byteLength(text) >= this.need) return { text, read: size };
+      const read = raw.subarray(from, to).toString("utf8");
+      const text = atStart
+        ? this.redactor.cleanPart(read, 0, Math.max(0, read.length - margin))
+        : this.redactor.cleanPart(read, Math.min(read.length, margin), read.length);
+      if (size >= raw.length || Buffer.byteLength(text) >= this.half) return { text, read: size };
       size = Math.min(raw.length, size * 2);
+      await yieldToEvents();
     }
   }
 
-  /**
-   * Cuts cleaned text by bytes, at a character boundary, never through a marker: the head's cut
-   * moves back before one, the tail's forward past one, so neither end passes half the cap. No
-   * tail: both ends of `head`, which is the whole output. With a tail, bytes were dropped or not
-   * read between them, so each cut also stays a margin away from where its text stops.
-   */
-  private cutText(head: string, tail: string | undefined): string {
-    const tailSource = tail ?? head;
-    const inside = (text: string) =>
-      tail === undefined
-        ? this.half
-        : Math.min(this.half, Math.max(0, Buffer.byteLength(text) - this.margin));
-    const headMarkers = markerRanges(head);
-    const headCut = cutBefore(headMarkers, head, prefixLength(head, inside(head)));
-    const tailMarkers = tail === undefined ? headMarkers : markerRanges(tailSource);
-    let tailCut = cutOutside(tailMarkers, suffixStart(tailSource, inside(tailSource)));
-    if (tail === undefined) tailCut = Math.max(tailCut, headCut);
+  /** Cleaned text of the whole output, cut to the cap if redaction made it longer. */
+  private cutWhole(cleaned: string): string {
+    const bytes = Buffer.byteLength(cleaned);
+    if (bytes <= this.cap) return cleaned;
+    const markers = markerRanges(cleaned);
+    const headCut = cutBefore(markers, cleaned, prefixLength(cleaned, this.half));
+    const tailCut = Math.max(headCut, cutOutside(markers, suffixStart(cleaned, this.half)));
+    const head = cleaned.slice(0, headCut);
+    const tail = cleaned.slice(tailCut);
+    // What isn't shown, in bytes of the cleaned text.
+    const left = bytes - Buffer.byteLength(head) - Buffer.byteLength(tail);
+    return `${head}\n[... ${left} bytes dropped ...]\n${tail}`;
+  }
 
+  /**
+   * Joins the two ends, each cut to half the cap, at a character boundary and never through a
+   * marker: the head's cut moves back before one, the tail's forward past one. Bytes were dropped
+   * or not read between them.
+   */
+  private join(head: string, tail: string): string {
+    const headCut = cutBefore(markerRanges(head), head, prefixLength(head, this.half));
+    const tailCut = cutOutside(markerRanges(tail), suffixStart(tail, this.half));
     const keptHead = head.slice(0, headCut);
-    const keptTail = tailSource.slice(tailCut);
-    // Counts what isn't shown: the bytes between the cuts, and any stripped characters.
-    const dropped = Math.max(
-      0,
+    const keptTail = tail.slice(tailCut);
+    // Raw bytes not shown: at least those between the ends, which the app wrote and the runner
+    // never read.
+    const left = Math.max(
+      this.bytes - this.headBytes - this.tailBytes,
       this.bytes - Buffer.byteLength(keptHead) - Buffer.byteLength(keptTail),
+      1,
     );
-    return `${keptHead}\n[... ${dropped} bytes dropped ...]\n${keptTail}`;
+    return `${keptHead}\n[... ${left} bytes dropped ...]\n${keptTail}`;
   }
 }
 
@@ -308,21 +319,25 @@ export function startProcess(
       return false;
     }
   };
-  live.add(killGroup);
+  const entry = { pid: child.pid, kill: killGroup };
+  live.add(entry);
+  if (child.pid !== undefined) reaper().watch(child.pid);
 
   return {
     pid: child.pid,
     exited,
     exitInfo: () => info,
     async stop(graceMs = KILL_GRACE_MS) {
-      killGroup("SIGTERM");
+      // Only while the group is there: once it's gone, its id can be reused by another group.
+      if (groupAlive()) killGroup("SIGTERM");
       const until = Date.now() + graceMs;
       await withTimeout(exited, graceMs);
       // The group can outlive its leader (a server the start script forked): wait for the rest of
       // it within the same grace period, then kill whatever is left.
       while (groupAlive() && Date.now() < until) await delay(Math.min(50, until - Date.now()));
-      killGroup("SIGKILL");
-      live.delete(killGroup);
+      if (groupAlive()) killGroup("SIGKILL");
+      live.delete(entry);
+      if (child.pid !== undefined) reaper().forget(child.pid);
     },
   };
 }
@@ -370,12 +385,79 @@ export function abortPromise(signal: AbortSignal | undefined): {
 }
 
 // Every process group still running, so a runner that's exiting can kill them synchronously.
-const live = new Set<(signal: NodeJS.Signals) => void>();
+const live = new Set<{ pid: number | undefined; kill: (signal: NodeJS.Signals) => void }>();
 
 /** Kills every process group the runner started that hasn't been stopped. */
 export function killAllProcessGroups(): void {
-  for (const kill of live) kill("SIGKILL");
+  for (const { pid, kill } of live) {
+    kill("SIGKILL");
+    if (pid !== undefined) reaper().forget(pid);
+  }
   live.clear();
+}
+
+/**
+ * The reaper: a small process of its own, in its own group, that the runner tells which process
+ * groups are running over a pipe. When the pipe closes, because the runner exited in any way (out
+ * of memory, SIGKILL, a crash, where no exit handler runs), it kills every group still running.
+ */
+const REAPER_SOURCE = `
+const groups = new Set();
+let pending = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  pending += chunk;
+  for (let end = pending.indexOf("\\n"); end !== -1; end = pending.indexOf("\\n")) {
+    const line = pending.slice(0, end);
+    pending = pending.slice(end + 1);
+    const pid = Number(line.slice(1));
+    if (line[0] === "+") groups.add(pid);
+    else groups.delete(pid);
+  }
+});
+const reap = () => {
+  for (const pid of groups) {
+    try { process.kill(-pid, "SIGKILL"); } catch {}
+  }
+  process.exit(0);
+};
+process.stdin.on("end", reap);
+process.stdin.on("error", reap);
+`;
+
+interface Reaper {
+  watch(pid: number): void;
+  forget(pid: number): void;
+}
+
+let started: Reaper | undefined;
+
+/** The reaper, started on first use. If it can't start, groups are still stopped in-process. */
+function reaper(): Reaper {
+  if (started) return started;
+  let send = (_line: string) => {};
+  try {
+    const child = spawn(process.execPath, ["-e", REAPER_SOURCE], {
+      detached: true,
+      env: {},
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    child.on("error", () => undefined);
+    child.stdin?.on("error", () => undefined);
+    // Neither the reaper nor its pipe keeps the runner alive.
+    child.unref();
+    (child.stdin as unknown as { unref?: () => void } | null)?.unref?.();
+    send = (line) => {
+      child.stdin?.write(line);
+    };
+  } catch {
+    // No reaper: killAllProcessGroups on exit still covers every exit but a fatal one.
+  }
+  started = {
+    watch: (pid) => send(`+${pid}\n`),
+    forget: (pid) => send(`-${pid}\n`),
+  };
+  return started;
 }
 
 /** Waits `ms`, or less if the signal fires first. */

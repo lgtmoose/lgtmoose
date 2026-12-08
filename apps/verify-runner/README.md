@@ -243,8 +243,10 @@ these was refused during the failing step or the step before it:
   can't tell them apart from the page's own data.
 
 A refused stylesheet, font, image, script, iframe or `navigator.sendBeacon` ping never excuses a
-failure. Refused origins are listed in `evidence.refusedOrigins`, the first 20 distinct ones;
-`evidence.dropped.refusedOrigins` counts the other distinct origins. The scenario's `message`
+failure. Refused origins are listed in `evidence.refusedOrigins`, the first 20 distinct ones,
+each cut to 1000 characters; `evidence.dropped.refusedOrigins` counts the other distinct origins.
+The runner remembers at most 200 distinct origins a scenario; past that, each refusal of an origin
+it doesn't remember is counted. The scenario's `message`
 names no host, since the page chose it: it says a host the step needed was refused.
 
 ## Security
@@ -290,38 +292,42 @@ names no host, since the page chose it: it says a host the step needed was refus
       characters, so a value with a trailing space or `\r` that the app trims, or a tab that a
       page's text shows as a space, is still caught. The trimmed value's base64 is matched too
       (a trimmed password sent as Basic auth).
-  - **Order.** Page and app text is redacted, then searched again twice: with controls, terminal
-    escapes and invisible characters taken out, and with only each escape's introducer (`ESC`,
-    `ESC [`, CSI) taken out. Matches map back to the text, which is then stripped with every
-    `[REDACTED]` marker kept whole. So a value split by a zero-width character or a terminal
-    escape is caught, and so is one an escape runs into (`ESC [` directly before `K...`, where the
-    `K` would end the escape): the value is replaced whole and the escape goes with it. A value
-    running across a cut is replaced whole. Only the cap plus an edge margin is read (more only
-    when stripping leaves less than that), so a page that logs megabytes costs no more than one
-    that logs a line.
+  - **One search, on the original text.** Page and app text is searched as it is, with controls,
+    terminal escapes and invisible characters taken out, and with only each escape's introducer
+    (`ESC`, `ESC [`, CSI) taken out; and each of those decoded in every way above. Every view maps
+    back to the original text, so every match, in every view, is a range of the original. The
+    ranges are merged and applied once, then the text between them is stripped. So a value split
+    by a zero-width character or a terminal escape is caught, a value an escape runs into (`ESC [`
+    directly before `K...`, where the `K` would end the escape) is replaced whole with the escape,
+    and a value that holds another value (a database URL and its port) is caught whole even when
+    it's split: no match is applied before the others are found. Overlapping values are replaced
+    as one stretch. A step's `detail` is cleaned before its whitespace is collapsed, so a
+    character that is stripped (U+FEFF, U+2028) never shows as a space inside a value.
+  - **One margin.** The longest stretch of text one value can take up, in any form (see below), is
+    the margin. Where reading stopped short of the end of a text, part of a value can run past
+    it, and no form matches that part any more. So what's shown always stops that margin short of
+    where reading stopped (where bytes of the app's output were dropped, too), and a value that
+    runs across where it stops is left out whole. The margin is counted in the original text, so
+    a short value such as `1` beside a long one doesn't change it.
   - **Caps.** Text shown is at most its cap (plus the `…` or the line that marks a cut), even when
     redaction made it longer than the cap, and a cut never goes through a `[REDACTED]` marker: it
-    moves back before one. Overlapping values are replaced as one stretch. A step's `detail` is cleaned before
-    its whitespace is collapsed, so a character that is stripped (U+FEFF, U+2028) never shows as
-    a space inside a value.
+    moves back before one.
+  - **Page text.** `cleanCut` reads the cap plus the margin, more while stripping leaves less than
+    the cap, but never more than 4 Mi characters plus the margin. So a page that logs megabytes
+    costs no more than one that logs a line.
   - **The app's output.** Each end of the output keeps a fixed number of raw bytes: half the cap,
-    a margin for the longest form a value can take once redacted and stripped (up to 4 MiB), and
-    1 MiB of slack for output that redaction or stripping shortens. With the cap at most 1 MiB,
-    an end never holds more than 5.5 MiB, and a write only copies bytes, so a flood of output
-    can't exhaust memory or hold up a signal. When the output is read, each end is redacted and
-    stripped in a window that doubles until it holds half the cap plus the margin, or the whole
-    end. Each cut stays that margin away from where its window stopped or bytes were dropped, so
-    a value cut off there, which no form matches any more, is never shown in part. Output that
-    strips to almost nothing (a flood of control characters) shows less than the cap.
-  - **Page text** is read the same way: `cleanCut` reads the cap plus the edge margin, more
-    while stripping leaves less than that, but never more than 4 Mi characters. Where it stopped
-    short, the cut stays clear of the end of what it read. The edge margin is the longest form,
-    plus room for the markers that can stand inside it, so a short value such as `1` or `3000`
-    next to a long one doesn't shrink what's shown: close to the whole cap is.
+    the margin in bytes (up to 4 MiB), and 1 MiB of slack for output that redaction or stripping
+    shortens. With the cap at most 1 MiB, an end never holds more than 5.5 MiB, and a write only
+    copies bytes, so a flood of output can't exhaust memory or hold up a signal. The output is
+    read once the app and the browser have been stopped. Each end is read in a window that
+    doubles until its cleaned text, less the margin, holds half the cap, or until it holds the
+    whole end; the read yields to other events between windows, so a signal is still handled.
+    Output that strips to almost nothing (a flood of control characters), or a margin larger than
+    an end keeps (values hundreds of kilobytes long in total), shows less than the cap.
   - **The longest form.** A character of a value can stand for up to 36 characters of text (a
     `\uXXXX` escape escaped again, or a 4-byte character percent-encoded twice), and a space in
-    a value for a run of up to 8 whitespace characters, each up to 36. The margins above are
-    counted from the forms themselves, base64 included.
+    a value for a run of up to 8 whitespace characters, each up to 36. The margin is counted from
+    the forms themselves, base64 included.
   - **Long runs.** A form longer than 32 characters is compared by a hash of the text, so even a
     value that repeats one character (4 KiB of zeros, in a page of zeros) is found in linear
     time.
@@ -337,10 +343,11 @@ names no host, since the page chose it: it says a host the step needed was refus
     against an app that's trying to leak.
 
 - **Screenshots** are images, which text redaction can't reach. Each is flagged
-  `mayShowEnvValues: true` and written with mode 0600, like the result, in a `screenshots`
-  folder with mode 0700. The modes are set explicitly, not only on creation, and the folder is
-  emptied at the start of each run, so screenshots from an earlier run never sit beside a new
-  result. The count is capped by
+  `mayShowEnvValues: true` and written with mode 0600, like the result, set explicitly, in a
+  `screenshots` folder that the runner creates with mode 0700. A folder that was already there
+  keeps its own mode. At the start of each run the runner removes its own earlier screenshots
+  from that folder (files named like `01-08-cart-total.png`), and nothing else, so screenshots
+  from an earlier run never sit beside a new result. The count is capped by
   `limits.maxScreenshots`, and only screenshots actually taken count against it.
 - **The app's output is untrusted.** Its stdout and stderr are capped (the first and last halves
   of `limits.maxAppOutputBytes` are kept, cut by bytes at a character boundary), and stripped of
@@ -351,10 +358,12 @@ names no host, since the page chose it: it says a host the step needed was refus
   fillers), the line and paragraph separators, and lone surrogates. The scenario format refuses the same
   characters. It's kept in `appOutput`, apart from the
   verdicts. Console errors and failed requests are cleaned the same way, capped in count and
-  length, and kept in each scenario's `evidence`. They're held raw while the scenario runs (each
-  text up to 256 KiB), and cleaned once it ends, until the run's deadline or half a second,
-  whichever is later. What isn't cleaned by then, or once the run is stopped, is dropped and
-  counted in `evidence.dropped`, never shown raw. A step's `detail` can quote the page, so it's
+  length, and kept in each scenario's `evidence`. They're held raw while the scenario runs, each
+  text a copy of its first 256 KiB (so a 16 MB console error doesn't stay in memory), and
+  cleaned once it ends, refused origins included. Cleaning yields between items, so it sees a
+  stop signal, and has its own budget for each scenario: 2 seconds, cut short by the run's
+  deadline, but at least half a second. What isn't cleaned by then, or once the run is stopped,
+  is dropped and counted in `evidence.dropped`, never shown raw. A step's `detail` can quote the page, so it's
   untrusted and cleaned too. `verdict` and `reason` are the runner's own. `message` is the
   runner's wording, and quotes only the scenario's own text (a selector, an expected text, a URL
   path), redacted. It never quotes the page or the app: not an error, not a hostname. A
@@ -363,7 +372,11 @@ names no host, since the page chose it: it says a host the step needed was refus
   ends, the runner sends the group SIGTERM, waits up to 3 seconds for the whole group to exit
   (not only the process it started), then sends SIGKILL to whatever is left. A setup command's
   leftover background processes get the same once the command exits: a setup step can't leave a
-  process running beside the app. A process that leaves
+  process running beside the app. A group that's already gone gets no signal, since its id can
+  be reused. If the runner itself dies without running its exit handlers (out of memory, or
+  SIGKILL), a small reaper process it started, in a group of its own, sees its pipe to the
+  runner close and SIGKILLs every group still running. Chromium exits by itself when its pipe to
+  the runner closes. A process that leaves
   the group (with `setsid`, or by daemonizing into a new session) escapes this. Containing those
   is the runner's container's job (NIC-1321): it is torn down after every run.
 - **Signals.** SIGTERM, SIGINT and SIGHUP stop the run at once, in any phase: setup, the ready
@@ -395,10 +408,12 @@ end, even after a failed or timed-out test.
 
 The tests cover every blocked reason (`time_limit` during setup, the ready wait and a step;
 `runner_error` with a browser that fails under the scenario, and with one closed during a step;
-`app_exited` after the app exits mid-run), `ready.port`, the caps on console errors and failed
+`app_exited` after the app exits mid-run; the app's group killed when the runner dies of
+SIGKILL), a seeded fuzz test of redaction (random values, 16 encodings, values inside values,
+filler, caps and chunked output), `ready.port`, the caps on console errors and failed
 requests and their dropped counts, page errors, each step option (`expect_url` by prefix,
-`wait_for` hidden and detached, `press` on a target, a full-page screenshot), private and fresh
-screenshots in a reused folder, the process group's grace period, signals during setup, the ready
+`wait_for` hidden and detached, `press` on a target, a full-page screenshot), private screenshots, only the runner's own old screenshots removed from
+a reused folder, the process group's grace period, signals during setup, the ready
 wait and a step, the CLI's exit codes and that a result is always written, Chromium's empty
 environment, and redaction in every encoding above. They also cover each kind of refused
 request: a fetch and a WebSocket excuse a failing step; an iframe, a `sendBeacon` ping, images

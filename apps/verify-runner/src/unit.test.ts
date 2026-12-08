@@ -1,8 +1,17 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { cleanEvidence, onLoopback, pendingEvidence } from "./browser.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  cleanEvidence,
+  evidenceDeadline,
+  noteRefusedOrigin,
+  onLoopback,
+  pendingEvidence,
+  raw,
+} from "./browser.js";
 import { RunnerInputSchema } from "./input.js";
 import {
   MINIMAL_PATH,
@@ -14,12 +23,13 @@ import {
   startProcess,
 } from "./process.js";
 import { MAX_CLEAN_WINDOW, REDACTED, createRedactor } from "./redact.js";
-import { cut, sanitize } from "./text.js";
+import { sanitize } from "./text.js";
 import { emptyEvidence } from "./result.js";
 import { runVerify } from "./run.js";
 import { cartScenario, inputFor } from "./test-helpers.js";
 
 const KEY = "top secret/key-ABCDEFGHIJKLMNOP";
+const ALPHABET = "abcdefghijklmnopqrstuvwxyz";
 
 /** Every way the tests expect a value to be written, encoded or not. */
 function encodedForms(value: string): string[] {
@@ -118,42 +128,42 @@ describe("createRedactor", () => {
 describe("OutputBuffer", () => {
   const none = createRedactor([]);
 
-  it("keeps about the first and last halves of the cap and counts what it dropped", () => {
+  it("keeps about the first and last halves of the cap and counts what it dropped", async () => {
     const buffer = new OutputBuffer(10, none);
     buffer.write(Buffer.from("0123456789"));
     buffer.write(Buffer.from("abcdefghij"));
     expect(buffer.bytes).toBe(20);
     expect(buffer.truncated).toBe(true);
-    expect(buffer.text()).toBe("01234\n[... 10 bytes dropped ...]\nfghij");
+    expect(await buffer.text()).toBe("01234\n[... 10 bytes dropped ...]\nfghij");
   });
 
-  it("keeps everything under the cap", () => {
+  it("keeps everything under the cap", async () => {
     const buffer = new OutputBuffer(100, none);
     buffer.write(Buffer.from("hello "));
     buffer.write(Buffer.from("world"));
     expect(buffer.truncated).toBe(false);
-    expect(buffer.text()).toBe("hello world");
+    expect(await buffer.text()).toBe("hello world");
   });
 
   it.each([500, 510, 1000, 1500, 2500, 3990])(
     "redacts a value that runs across a cut (at byte %i), whole",
-    (at) => {
+    async (at) => {
       const redactor = createRedactor([KEY]);
       const buffer = new OutputBuffer(1024, redactor);
       const text = `${"a".repeat(at)}${KEY}${"b".repeat(4000 - at)}`;
       // Written in small chunks, as a process writes, so the value is split between writes too.
       for (let i = 0; i < text.length; i += 7) buffer.write(Buffer.from(text.slice(i, i + 7)));
-      const out = buffer.text();
+      const out = await buffer.text();
       expect(out).not.toMatch(/top|secret|ABCDEF|MNOP/);
       expect(out).toMatch(/bytes dropped/);
     },
   );
 
-  it("redacts an encoded value across a cut", () => {
+  it("redacts an encoded value across a cut", async () => {
     const redactor = createRedactor([KEY]);
     const buffer = new OutputBuffer(1024, redactor);
     buffer.write(Buffer.from(`${"a".repeat(505)}${encodeURIComponent(KEY)}${"b".repeat(3000)}`));
-    expect(buffer.text()).not.toMatch(/top|secret|ABCDEF|MNOP/);
+    expect(await buffer.text()).not.toMatch(/top|secret|ABCDEF|MNOP/);
   });
 
   it("strips terminal escapes, C1 controls and invisible characters", () => {
@@ -163,10 +173,11 @@ describe("OutputBuffer", () => {
   });
 });
 
-describe("cut", () => {
+describe("cleanCut", () => {
   it("marks a cut", () => {
-    expect(cut("abcdef", 3)).toBe("abc…");
-    expect(cut("abc", 3)).toBe("abc");
+    const redactor = createRedactor([]);
+    expect(redactor.cleanCut("abcdef", 3)).toBe("abc…");
+    expect(redactor.cleanCut("abc", 3)).toBe("abc");
   });
 });
 
@@ -362,8 +373,9 @@ describe("sanitize and cut: every invisible character", () => {
 
   it("never cuts a surrogate pair in two", () => {
     const smile = String.fromCodePoint(0x1f600);
-    expect(cut(`ab${smile}`, 3)).toBe("ab…");
-    expect(cut(`ab${smile}c`, 4)).toBe(`ab${smile}…`);
+    const redactor = createRedactor([]);
+    expect(redactor.cleanCut(`ab${smile}`, 3)).toBe("ab…");
+    expect(redactor.cleanCut(`ab${smile}c`, 4)).toBe(`ab${smile}…`);
   });
 
   it("redacts a value hidden with tag characters", () => {
@@ -373,10 +385,12 @@ describe("sanitize and cut: every invisible character", () => {
 });
 
 describe("OutputBuffer: multibyte output", () => {
-  it("cuts by bytes, so multibyte output stays within the cap", () => {
+  it("cuts by bytes, so multibyte output stays within the cap", async () => {
     const buffer = new OutputBuffer(1024, createRedactor([]));
     buffer.write(Buffer.from("€".repeat(3000)));
-    const [head = "", tail = ""] = buffer.text().split(/\n\[\.\.\. \d+ bytes dropped \.\.\.\]\n/);
+    const [head = "", tail = ""] = (await buffer.text()).split(
+      /\n\[\.\.\. \d+ bytes dropped \.\.\.\]\n/,
+    );
     expect(Buffer.byteLength(head) + Buffer.byteLength(tail)).toBeLessThanOrEqual(1024);
     expect(Buffer.byteLength(head)).toBeGreaterThan(500);
     expect(head).not.toContain(String.fromCharCode(0xfffd));
@@ -424,19 +438,19 @@ describe("cuts: a value split by an invisible character or a terminal escape", (
   it.each([
     ["a zero-width space", zwsp],
     ["a terminal escape", escape],
-  ])("is redacted whole at an output cut, split by %s", (_, split) => {
+  ])("is redacted whole at an output cut, split by %s", async (_, split) => {
     const redactor = createRedactor([KEY]);
     const buffer = new OutputBuffer(1024, redactor);
     buffer.write(Buffer.from(`${"a".repeat(495)}${KEY.slice(0, 8)}${split}${KEY.slice(8)}`));
     buffer.write(Buffer.from("b".repeat(3000)));
-    const out = buffer.text();
+    const out = await buffer.text();
     expect(out).not.toMatch(/top|secret|ABCDEF|MNOP/);
     expect(out.startsWith(`${"a".repeat(495)}${REDACTED}`)).toBe(true);
   });
 });
 
 describe("OutputBuffer: a character split between head and tail", () => {
-  it("decodes it whole when nothing was dropped", () => {
+  it("decodes it whole when nothing was dropped", async () => {
     const redactor = createRedactor([]);
     // A cap above what the head keeps, so nothing is cut: the euro sign's three bytes start at
     // the head's last byte, so the head ends inside it.
@@ -444,7 +458,7 @@ describe("OutputBuffer: a character split between head and tail", () => {
     const head = outputEndBytes(cap, redactor);
     const buffer = new OutputBuffer(cap, redactor);
     buffer.write(Buffer.from(`${"a".repeat(head - 1)}€${"b".repeat(500)}`));
-    const out = buffer.text();
+    const out = await buffer.text();
     expect(out).toContain("€");
     expect(out).not.toContain(String.fromCharCode(0xfffd));
   });
@@ -524,12 +538,12 @@ describe("OutputBuffer: a value at the edge of what was dropped", () => {
       out.includes(part),
     );
 
-  it("never shows part of a value when redaction shortens the text (a value on every line)", () => {
+  it("never shows part of a value when redaction shortens the text (a value on every line)", async () => {
     const secret = "S".repeat(40) + "0123456789".repeat(6) + "TT";
     const redactor = createRedactor([secret]);
     const buffer = new OutputBuffer(64 * 1024, redactor);
     for (let i = 0; i < 20000; i++) buffer.write(Buffer.from(`req ${i} KEY=${secret}\n`));
-    const out = buffer.text();
+    const out = await buffer.text();
     expect(out).toMatch(/bytes dropped/);
     expect(showsPart(out, secret)).toBe(false);
     // Still about half the cap at each end, as before.
@@ -538,7 +552,7 @@ describe("OutputBuffer: a value at the edge of what was dropped", () => {
     expect(Buffer.byteLength(tail)).toBeGreaterThan(30 * 1024);
   }, 30_000);
 
-  it("never shows part of a value when stripping shortens the text (invisible padding)", () => {
+  it("never shows part of a value when stripping shortens the text (invisible padding)", async () => {
     const secret = "SUPERSECRETVALUE-0123";
     const redactor = createRedactor([secret]);
     const zwsp = String.fromCodePoint(0x200b);
@@ -547,14 +561,14 @@ describe("OutputBuffer: a value at the edge of what was dropped", () => {
       const buffer = new OutputBuffer(1024, redactor);
       buffer.write(Buffer.from("a".repeat(offset)));
       for (let i = 0; i < 100; i++) buffer.write(Buffer.from(`${zwsp.repeat(60)}KEY=${secret}\n`));
-      const out = buffer.text();
+      const out = await buffer.text();
       expect(out).toMatch(/bytes dropped/);
       expect(showsPart(out, secret), `offset ${offset}`).toBe(false);
       expect(out).toContain(`KEY=${REDACTED}`);
     }
   }, 30_000);
 
-  it("never shows part of a value cut off at the edge of an end", () => {
+  it("never shows part of a value cut off at the edge of an end", async () => {
     const secret = "SUPERSECRETVALUE-0123";
     const redactor = createRedactor([secret]);
     // A stripped control character: bytes that leave no text behind.
@@ -569,7 +583,7 @@ describe("OutputBuffer: a value at the edge of what was dropped", () => {
       // The tail keeps the last `limit` bytes, which start inside the value.
       buffer.write(filler(limit * 2));
       buffer.write(Buffer.concat([Buffer.from(`KEY=${secret}`), filler(limit - inHead)]));
-      const out = buffer.text();
+      const out = await buffer.text();
       expect(out).toMatch(/bytes dropped/);
       expect(showsPart(out, secret), `${inHead} bytes in`).toBe(false);
     }
@@ -591,7 +605,7 @@ describe("OutputBuffer: bounded memory and time", () => {
     ["a 21-character value", "SUPERSECRETVALUE-0123"],
   ])(
     "keeps a flood of stripped output to a fixed size, and reads it quickly, with %s",
-    (_, value) => {
+    async (_, value) => {
       const redactor = createRedactor([value]);
       // Each end's bytes are fixed: at most 5.5 MiB, however the output strips.
       expect(outputEndBytes(MiB, redactor)).toBeLessThanOrEqual(5.5 * MiB);
@@ -604,7 +618,7 @@ describe("OutputBuffer: bounded memory and time", () => {
         buffer.write(flood);
         slowestWrite = Math.max(slowestWrite, Date.now() - at);
       }
-      const out = buffer.text();
+      const out = await buffer.text();
       // A write only copies bytes, so it never holds up the event loop (a signal is handled).
       expect(slowestWrite).toBeLessThan(100);
       expect(Date.now() - started).toBeLessThan(10_000);
@@ -615,7 +629,7 @@ describe("OutputBuffer: bounded memory and time", () => {
     60_000,
   );
 
-  it("reads ordinary logs quickly, however long", () => {
+  it("reads ordinary logs quickly, however long", async () => {
     const redactor = createRedactor(["SUPERSECRETVALUE-0123"]);
     const buffer = new OutputBuffer(64 * 1024, redactor);
     const chunk = Buffer.from(
@@ -623,7 +637,7 @@ describe("OutputBuffer: bounded memory and time", () => {
     );
     const started = Date.now();
     while (buffer.bytes < 100 * MiB) buffer.write(chunk);
-    const out = buffer.text();
+    const out = await buffer.text();
     expect(Date.now() - started).toBeLessThan(3000);
     expect(out).toMatch(/^GET \/api\/items\/0 200/);
   }, 30_000);
@@ -635,15 +649,16 @@ describe("OutputBuffer: bounded memory and time", () => {
     // whitespace, make the redactor build its collapsed views over whatever it reads.
     const line = `${String.fromCodePoint(0x200b).repeat(999)}${String.fromCodePoint(0x2028)}`;
     const filler = (chars: number) => line.repeat(Math.ceil(chars / 1000)).slice(0, chars);
-    // The value runs across the end of the most `cleanCut` reads, and 32 Mi characters follow.
-    const page = `${"x".repeat(4000)}${filler(MAX_CLEAN_WINDOW - 4008)}${secret}${filler(32 * 1024 * 1024)}`;
+    // The value runs across the end of what `cleanCut` reads at most, past the margin, and
+    // 32 Mi characters follow.
+    const page = `${"x".repeat(2000)}${filler(MAX_CLEAN_WINDOW - 2008)}${secret}${filler(32 * 1024 * 1024)}`;
     const started = Date.now();
     const out = redactor.cleanCut(page, 3000);
     // About a second for 4 Mi characters read; the whole page takes over 20.
     expect(Date.now() - started).toBeLessThan(8000);
-    // Stripping leaves less than the cap, so the window grew to its most. Its end can hold part
-    // of a value, so the cut keeps clear of it: what's shown stops short of the cap.
-    expect(out).toMatch(/^x{2000,2999}…$/);
+    // Stripping leaves less than the cap, so the window grew to its most. The value runs across
+    // where what's shown stops (the margin short of where reading stopped), so it's left out.
+    expect(out).toBe(`${"x".repeat(2000)}…`);
   }, 30_000);
 });
 
@@ -683,21 +698,21 @@ describe("cleanCut: a short value beside a long one", () => {
 });
 
 describe("OutputBuffer: redaction that lengthens output under the cap", () => {
-  it("cuts it to the cap", () => {
+  it("cuts it to the cap", async () => {
     const redactor = createRedactor(["a"]);
     const buffer = new OutputBuffer(4096, redactor);
     buffer.write(Buffer.from("a\n".repeat(1500)));
-    const out = buffer.text();
+    const out = await buffer.text();
     expect(out).toMatch(/bytes dropped/);
     const shown = out.replace(/\n\[\.\.\. \d+ bytes dropped \.\.\.\]\n/, "");
     expect(Buffer.byteLength(shown)).toBeLessThanOrEqual(4096);
     expect(shown).not.toMatch(/\[RED(?!ACTED\])|(?<!\[REDACT)ED\]/);
   });
 
-  it("shows multibyte output over the cap without a broken character", () => {
+  it("shows multibyte output over the cap without a broken character", async () => {
     const buffer = new OutputBuffer(1000, createRedactor([]));
     buffer.write(Buffer.from(`${"€".repeat(33_333)}x`));
-    expect(buffer.text()).not.toContain(String.fromCharCode(0xfffd));
+    expect(await buffer.text()).not.toContain(String.fromCharCode(0xfffd));
   });
 });
 
@@ -753,9 +768,7 @@ describe("the redactor's matcher: long runs of one character", () => {
 });
 
 describe("cleanEvidence", () => {
-  const raw = (text: string) => ({ text, complete: true });
-
-  it("cleans what the page produced while there's time", () => {
+  it("cleans what the page produced while there's time", async () => {
     const pending = pendingEvidence();
     pending.consoleErrors.push({ text: raw(`failed: ${KEY}`) });
     pending.failedRequests.push({
@@ -764,17 +777,17 @@ describe("cleanEvidence", () => {
       status: 500,
     });
     const evidence = emptyEvidence();
-    cleanEvidence(pending, evidence, createRedactor([KEY]), { until: Date.now() + 5000 });
+    await cleanEvidence(pending, evidence, createRedactor([KEY]), { until: Date.now() + 5000 });
     expect(evidence.consoleErrors).toEqual([{ text: `failed: ${REDACTED}` }]);
     expect(evidence.failedRequests).toHaveLength(1);
   });
 
-  it("drops and counts what is left when the time runs out or the run is aborted", () => {
+  it("drops and counts what is left when the time runs out or the run is aborted", async () => {
     const pending = pendingEvidence();
     pending.consoleErrors.push({ text: raw(KEY) }, { text: raw(KEY) });
     pending.failedRequests.push({ method: raw("GET"), url: raw(KEY) });
     const evidence = emptyEvidence();
-    cleanEvidence(pending, evidence, createRedactor([KEY]), { until: Date.now() - 1 });
+    await cleanEvidence(pending, evidence, createRedactor([KEY]), { until: Date.now() - 1 });
     expect(evidence.consoleErrors).toEqual([]);
     expect(evidence.failedRequests).toEqual([]);
     expect(evidence.dropped).toMatchObject({ consoleErrors: 2, failedRequests: 1 });
@@ -784,11 +797,75 @@ describe("cleanEvidence", () => {
     const again = pendingEvidence();
     again.consoleErrors.push({ text: raw(KEY) });
     const after = emptyEvidence();
-    cleanEvidence(again, after, createRedactor([KEY]), {
+    await cleanEvidence(again, after, createRedactor([KEY]), {
       until: Date.now() + 5000,
       signal: controller.signal,
     });
     expect(after.dropped.consoleErrors).toBe(1);
+  });
+
+  it("sees an abort that arrives while it cleans", async () => {
+    const pending = pendingEvidence();
+    for (let i = 0; i < 50; i++) pending.consoleErrors.push({ text: raw(`error ${i}: ${KEY}`) });
+    const evidence = emptyEvidence();
+    const controller = new AbortController();
+    const cleaning = cleanEvidence(pending, evidence, createRedactor([KEY]), {
+      until: Date.now() + 60_000,
+      signal: controller.signal,
+    });
+    // Fires once cleaning has started: between two items, never before the first.
+    setImmediate(() => controller.abort());
+    await cleaning;
+    expect(evidence.consoleErrors.length).toBeGreaterThan(0);
+    expect(evidence.consoleErrors.length).toBeLessThan(50);
+    expect(evidence.consoleErrors.length + evidence.dropped.consoleErrors).toBe(50);
+  });
+
+  it("gives each scenario its own time, cut short by the run's deadline", () => {
+    const now = 1_000_000;
+    expect(evidenceDeadline(now, now + 60_000)).toBe(now + 2000);
+    expect(evidenceDeadline(now, now + 1000)).toBe(now + 1000);
+    expect(evidenceDeadline(now, now - 5000)).toBe(now + 500);
+  });
+
+  it("cuts a refused origin, cleans it later, and bounds the origins it remembers", async () => {
+    const pending = pendingEvidence();
+    const evidence = emptyEvidence();
+    noteRefusedOrigin(pending, evidence, `http://${"a".repeat(100_000)}${KEY}.invalid`);
+    for (let i = 0; i < 300; i++) noteRefusedOrigin(pending, evidence, `http://host${i}.invalid`);
+    // Held raw until the scenario ends; nothing is cleaned in the event handler.
+    expect(evidence.refusedOrigins).toEqual([]);
+    expect(pending.seenOrigins.size).toBe(200);
+    await cleanEvidence(pending, evidence, createRedactor([KEY]), { until: Date.now() + 5000 });
+    expect(evidence.refusedOrigins).toHaveLength(20);
+    expect(evidence.refusedOrigins[0]!.length).toBeLessThanOrEqual(1001);
+    // 300 + 1 origins: 20 listed, the other 180 remembered counted once, and 101 refusals of
+    // origins past the set's bound counted each time.
+    expect(evidence.dropped.refusedOrigins).toBe(281);
+  });
+});
+
+describe("raw evidence", () => {
+  it("holds a copy of the start of a huge string, not the whole string", () => {
+    // `gc` is only exposed when asked for; V8 allows asking at run time.
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    gc();
+    const before = process.memoryUsage().heapUsed;
+    const held: unknown[] = [];
+    for (let i = 0; i < 30; i++) {
+      // A flat 16 MB string each time, as a page's console error arrives.
+      const huge = `${String(i).padStart(4, "0")}${"x".repeat(16 * 1024 * 1024)}`.toLowerCase();
+      held.push(raw(huge));
+    }
+    gc();
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(100 * 1024 * 1024);
+    expect(held).toHaveLength(30);
+  }, 60_000);
+
+  it("keeps every UTF-16 code unit as it was, lone surrogates included", () => {
+    const text = `a${String.fromCharCode(0xd800)}b${String.fromCodePoint(0x1f600)}c`;
+    expect(raw(text)).toEqual({ text, complete: true });
   });
 });
 
@@ -853,5 +930,69 @@ describe("runVerify before anything starts", () => {
       { outputDir: tmpdir() },
     );
     expect(result.blocked?.reason).toBe("env_missing");
+  });
+});
+
+describe("redaction: a value that holds another value", () => {
+  const ESC = String.fromCharCode(0x1b);
+  const ZWSP = String.fromCodePoint(0x200b);
+
+  it.each([
+    [
+      "a database URL with its port, its host coloured",
+      ["postgres://app:Xk9pQ2mZ7wLs@db.internal:5432/app", "5432"],
+      `url=postgres://app:Xk9pQ2mZ7wLs@${ESC}[36mdb.internal${ESC}[0m:5432/app ok`,
+    ],
+    [
+      "a key id and the key, split by a zero-width space",
+      ["AKIAID1234", "AKIAID1234:topsecretpart"],
+      `creds=AKIAID1234:top${ZWSP}secretpart ok`,
+    ],
+  ])("redacts %s whole", async (_, values, text) => {
+    const redactor = createRedactor(values);
+    const leaks = (out: string) => /Xk9pQ2|db\.internal|topsecret|secretpart/.test(out);
+    expect(redactor.clean(text)).toMatch(/=\[REDACTED\] ok$/);
+    expect(leaks(redactor.cleanCut(`${text}${"z".repeat(5000)}`, 200))).toBe(false);
+    const buffer = new OutputBuffer(1024, redactor);
+    buffer.write(Buffer.from(`${text}\n`.repeat(400)));
+    expect(leaks(await buffer.text())).toBe(false);
+  });
+});
+
+describe("cleanCut: a very long value beside a one-character value", () => {
+  it("still shows close to the whole cap", () => {
+    const long = Array.from({ length: 20_000 }, (_, i) => ALPHABET[(i * 7) % 26]).join("");
+    const redactor = createRedactor([long, "1"]);
+    // 6 MB of log with no whole token `1` in it.
+    const text = Array.from({ length: 400_000 }, (_, i) => `entry x${i} ok\n`).join("");
+    const out = redactor.cleanCut(text, 1000);
+    expect(out.length).toBeGreaterThan(900);
+    expect(out.length).toBeLessThanOrEqual(1001);
+    expect(out.startsWith("entry x0 ok\nentry x1 ok\n")).toBe(true);
+  });
+});
+
+describe("OutputBuffer: the line that counts what isn't shown", () => {
+  it("never says 0 bytes when it cut", async () => {
+    const buffer = new OutputBuffer(4096, createRedactor(["a"]));
+    buffer.write(Buffer.from("a\n".repeat(1500)));
+    expect(await buffer.text()).toMatch(/\n\[\.\.\. [1-9]\d* bytes dropped \.\.\.\]\n/);
+  });
+});
+
+describe("stop: a group that's already gone", () => {
+  it("sends it no signal, since its id can be reused", async () => {
+    const output = new OutputBuffer(1024, createRedactor([]));
+    const child = startProcess([process.execPath, "-e", ""], { cwd: tmpdir(), env: {}, output });
+    await child.exited;
+    // The group was only the leader: it's gone once the leader is reaped.
+    const kill = vi.spyOn(process, "kill");
+    try {
+      await child.stop();
+      const signals = kill.mock.calls.map(([, signal]) => signal).filter((s) => s !== 0);
+      expect(signals).toEqual([]);
+    } finally {
+      kill.mockRestore();
+    }
   });
 });

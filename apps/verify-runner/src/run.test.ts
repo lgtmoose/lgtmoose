@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -912,24 +913,45 @@ describe.skipIf(!browserAvailable)("the runner's own checks, in headless Chromiu
     expect(result.scenarios[0]!.verdict).toBe("fail");
   }, 30_000);
 
-  it("removes stale screenshots and keeps the folder and files private in a reused folder", async () => {
+  it("removes only its own old screenshots from a folder that was already there, and writes new ones private", async () => {
     const reused = mkdtempSync(join(tmpdir(), "verify-runner-reused-"));
     try {
       const folder = join(reused, "screenshots");
       mkdirSync(folder, { mode: 0o755 });
+      chmodSync(folder, 0o755);
       writeFileSync(join(folder, "01-01-old.png"), "stale", { mode: 0o644 });
       writeFileSync(join(folder, "01-08-cart-total.png"), "stale", { mode: 0o644 });
+      writeFileSync(join(folder, "holiday.png"), "someone else's");
+      writeFileSync(join(folder, "notes.txt"), "someone else's");
       const port = await freePort();
       const result = await runVerify(
         inputFor({ fixture: "working", port, scenarios: [cartScenario] }),
         { outputDir: reused },
       );
       expect(result.scenarios[0]!.verdict).toBe("pass");
-      expect(readdirSync(folder)).toEqual(["01-08-cart-total.png"]);
-      expect(statSync(folder).mode & 0o777).toBe(0o700);
+      expect(readdirSync(folder).sort()).toEqual([
+        "01-08-cart-total.png",
+        "holiday.png",
+        "notes.txt",
+      ]);
+      // The folder was there already: its mode is its owner's.
+      expect(statSync(folder).mode & 0o777).toBe(0o755);
       expect(statSync(join(folder, "01-08-cart-total.png")).mode & 0o777).toBe(0o600);
     } finally {
       rmSync(reused, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("creates its screenshots folder private", async () => {
+    const fresh = mkdtempSync(join(tmpdir(), "verify-runner-fresh-"));
+    try {
+      const port = await freePort();
+      await runVerify(inputFor({ fixture: "working", port, scenarios: [cartScenario] }), {
+        outputDir: fresh,
+      });
+      expect(statSync(join(fresh, "screenshots")).mode & 0o777).toBe(0o700);
+    } finally {
+      rmSync(fresh, { recursive: true, force: true });
     }
   }, 30_000);
 });

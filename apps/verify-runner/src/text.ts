@@ -55,14 +55,3 @@ export function sanitize(text: string): string {
 export function dropDanglingEscape(text: string): string {
   return text.replace(DANGLING_ESCAPE, "");
 }
-
-/**
- * Cuts text to at most `max` characters, marking the cut. It never cuts a surrogate pair in two.
- * Redact before cutting, never after.
- */
-export function cut(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const code = text.charCodeAt(max - 1);
-  const end = code >= 0xd800 && code <= 0xdbff ? max - 1 : max;
-  return `${text.slice(0, end)}…`;
-}

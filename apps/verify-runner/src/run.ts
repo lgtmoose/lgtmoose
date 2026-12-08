@@ -1,4 +1,4 @@
-import { rm, stat } from "node:fs/promises";
+import { readdir, rm, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import type { Browser } from "playwright";
 import {
@@ -54,7 +54,8 @@ type Item = { scenario: Scenario } | { blocked: ScenarioResult };
 export async function runVerify(rawInput: unknown, options: RunOptions): Promise<VerifyResult> {
   const startedAt = new Date();
   try {
-    return await run(rawInput, options, startedAt);
+    // The app and the browser are stopped when `run` returns, before the output is read.
+    return await finish(await run(rawInput, options, startedAt));
   } catch (error) {
     // A last resort, for a bug in the runner itself (redaction included): a result built from
     // nothing but the runner's own words, so it can't quote a value.
@@ -71,14 +72,14 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
   }
 }
 
-async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Promise<VerifyResult> {
+async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Promise<Draft> {
   const redactor = createRedactor(envValuesOf(rawInput));
   const r = redactor.tag;
   const log = (line: string) => options.log?.(line);
   const stopped = "The run was stopped.";
   // A signal before anything ran (while the input was read or checked) stops the run too.
   if (options.signal?.aborted) {
-    return finish(redactor, startedAt, {
+    return draft(redactor, startedAt, {
       blocked: { reason: "aborted", message: stopped },
       scenarios: [],
     });
@@ -89,7 +90,7 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
     const errors = parsed.error.issues
       .slice(0, 20)
       .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`);
-    return finish(redactor, startedAt, {
+    return draft(redactor, startedAt, {
       blocked: { reason: "input_invalid", message: "The runner input is invalid.", errors },
       scenarios: [],
     });
@@ -100,7 +101,7 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
 
   const envelope = readScenarioEnvelope(input.scenarios);
   if (!envelope.ok) {
-    return finish(redactor, startedAt, {
+    return draft(redactor, startedAt, {
       blocked: {
         reason: "scenarios_invalid",
         message: "The scenario document couldn't be parsed.",
@@ -117,7 +118,7 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
   // with the same reason.
   const done: ScenarioResult[] = [];
   const blockAll = (reason: BlockedReason, message: string, readyMs?: number) =>
-    finish(redactor, startedAt, {
+    draft(redactor, startedAt, {
       blocked: { reason, message },
       scenarios: items.map((item, index) => {
         if ("blocked" in item) return item.blocked;
@@ -146,8 +147,9 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
     return blockAll("checkout_missing", "The checkout (or app.cwd inside it) isn't a directory.");
   }
   if (options.signal?.aborted) return blockAll("aborted", stopped);
-  // Screenshots from an earlier run in the same folder would sit beside this run's result.
-  await rm(join(options.outputDir, "screenshots"), { recursive: true, force: true });
+  // Screenshots from an earlier run in the same folder would sit beside this run's result. Only
+  // the runner's own files go: the folder can hold anything else (`~/screenshots`).
+  await removeOldScreenshots(join(options.outputDir, "screenshots"));
 
   const env = appEnvironment(input.env);
   let app: RunningProcess | undefined;
@@ -253,7 +255,7 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
       const exit = app.exitInfo();
       if (exit) appGone = `The app exited during an earlier scenario (${how(exit)}).`;
     }
-    return finish(redactor, startedAt, {
+    return draft(redactor, startedAt, {
       scenarios: items.map((item, index) => ("blocked" in item ? item.blocked : done[index]!)),
       output,
       readyMs: ready.ms,
@@ -331,6 +333,21 @@ function readyCheckOf(input: RunnerInput): { url: string } | { port: number } {
   return { url };
 }
 
+/** The names the runner gives screenshots: `<scenario>-<step>-<name>.png` (see browser.ts). */
+const SCREENSHOT_FILE = /^\d{2,}-\d{2,}-[a-z0-9][a-z0-9-]*\.png$/;
+
+async function removeOldScreenshots(folder: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(folder);
+  } catch {
+    return;
+  }
+  for (const name of names.filter((n) => SCREENSHOT_FILE.test(n))) {
+    await rm(join(folder, name), { force: true });
+  }
+}
+
 async function isDirectory(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();
@@ -355,6 +372,22 @@ function redactStep(step: Step, redactor: Redactor): Step {
   return walk(step) as Step;
 }
 
+/** What a run ended with, before the result is assembled (see `finish`). */
+interface Draft {
+  redactor: Redactor;
+  startedAt: Date;
+  parts: {
+    blocked?: VerifyResult["blocked"];
+    scenarios: ScenarioResult[];
+    output?: OutputBuffer;
+    readyMs?: number;
+  };
+}
+
+function draft(redactor: Redactor, startedAt: Date, parts: Draft["parts"]): Draft {
+  return { redactor, startedAt, parts };
+}
+
 /**
  * Assembles the result. Redaction is by field, never over the whole result: the runner's own
  * words (messages, built with `redactor.tag`) were redacted where they quoted scenario or page
@@ -363,16 +396,7 @@ function redactStep(step: Step, redactor: Redactor): Step {
  * and numbers are the runner's own and are left alone, so a short env value such as `pass` or
  * `1` can't blank them out.
  */
-function finish(
-  redactor: Redactor,
-  startedAt: Date,
-  parts: {
-    blocked?: VerifyResult["blocked"];
-    scenarios: ScenarioResult[];
-    output?: OutputBuffer;
-    readyMs?: number;
-  },
-): VerifyResult {
+async function finish({ redactor, startedAt, parts }: Draft): Promise<VerifyResult> {
   const summary = { pass: 0, fail: 0, blocked: 0 };
   for (const scenario of parts.scenarios) summary[scenario.verdict] += 1;
   const scenarios = parts.scenarios.map((scenario): ScenarioResult => ({
@@ -398,7 +422,7 @@ function finish(
     scenarios,
     appOutput: {
       untrusted: true,
-      text: parts.output?.text() ?? "",
+      text: (await parts.output?.text()) ?? "",
       bytes: parts.output?.bytes ?? 0,
       truncated: parts.output?.truncated ?? false,
     },
