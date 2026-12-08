@@ -442,7 +442,7 @@ export function statusLabels(config: RepoConfig): readonly [string, string, stri
  * undefined when there's none. Throws a `ConfigError` naming its keys when the block is invalid,
  * or the file isn't YAML. The rest of the file isn't looked at, so a problem elsewhere doesn't
  * refuse a run, and an invalid block never fails a review (`repoConfigSchema` reads it as left
- * out). Read this from the base branch only.
+ * out). Read this at branch tips only: the base branch, and the default branch for `branches`.
  */
 export function parseVerifyRunsBlock(
   text: string | undefined,

@@ -134,17 +134,17 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     });
     return refuse(reply);
   };
-  const cantRead = (error?: unknown): VerifyRunOutcome =>
+  const cantRead = (error?: unknown, note = ""): VerifyRunOutcome =>
     unavailable(
       "the base branch's verify block couldn't be read",
-      "The `verify:` block on the base branch couldn't be read, so nothing was run. Try again later.",
+      `The \`verify:\` block on the base branch couldn't be read, so nothing was run. Try again later.${note}`,
       error,
     );
   // Asking again gives the same answer, so the reply says what's wrong, not to try again.
-  const notAFile = (where: string, error: NotAFile): VerifyRunOutcome =>
+  const notAFile = (where: string, error: NotAFile, note: string): VerifyRunOutcome =>
     unavailable(
       "`.lgtmoose.yaml` isn't a file GitHub returns as text",
-      `\`.lgtmoose.yaml\` on ${where} isn't a file LGTMoose can read: it's a directory, a submodule, a symlink out of the repository, or over 1 MB. Nothing was run.`,
+      `\`.lgtmoose.yaml\` on ${where} isn't a file LGTMoose can read: it's a directory, a submodule, a symlink out of the repository, or over 1 MB. Nothing was run.${note}`,
       error,
     );
   const { branchTip, blockAt } = request;
@@ -153,7 +153,7 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   }
   const base = inline(baseRef);
   const editsConfig = await changesRepoConfig(request);
-  // Every refusal after the block is read says the PR's own `.lgtmoose.yaml` doesn't count.
+  // Every refusal from here on, the block read or not, says the PR's own `.lgtmoose.yaml` doesn't count.
   const editsNote = editsConfig
     ? ` This pull request changes \`.lgtmoose.yaml\`, but only the \`verify:\` block on base branch ${base} counts.`
     : "";
@@ -164,11 +164,11 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     configSha = await branchTip(baseRef);
     block = await blockAt(configSha);
   } catch (error) {
-    if (error instanceof NotAFile) return notAFile(`base branch ${base}`, error);
+    if (error instanceof NotAFile) return notAFile(`base branch ${base}`, error, editsNote);
     if (error instanceof ConfigError) {
       return refuse(invalidReply(error, `base branch ${base}`) + editsNote);
     }
-    return cantRead(error);
+    return cantRead(error, editsNote);
   }
   if (block === undefined) {
     return refuse(
@@ -187,7 +187,7 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   if (defaultBranch === undefined) {
     return unavailable(
       "the repository's default branch is unknown",
-      "The repository's default branch couldn't be read, so nothing was run. Try again later.",
+      `The repository's default branch couldn't be read, so nothing was run. Try again later.${editsNote}`,
     );
   }
   if (defaultBranch !== baseRef) {
@@ -196,10 +196,10 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     try {
       allowed = await defaultBranchAllows(branchTip, blockAt, defaultBranch, baseRef);
     } catch (error) {
-      if (error instanceof NotAFile) return notAFile(where, error);
+      if (error instanceof NotAFile) return notAFile(where, error, editsNote);
       return unavailable(
         "the default branch's verify block couldn't be read",
-        `The \`verify:\` block on ${where} couldn't be read, so nothing was run. Try again later.`,
+        `The \`verify:\` block on ${where} couldn't be read, so nothing was run. Try again later.${editsNote}`,
         error,
       );
     }
@@ -223,7 +223,7 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   if (request.record === undefined) {
     return unavailable(
       "there's no store to record the run in",
-      "This deployment can't record verify runs here, so nothing was run.",
+      `This deployment can't record verify runs here, so nothing was run.${editsNote}`,
     );
   }
   await request.record({

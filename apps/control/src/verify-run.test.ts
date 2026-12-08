@@ -358,8 +358,16 @@ describe("@lgtmoose verify with verify runs on", () => {
   it("says the base branch's block is the one that counts on every refusal after it's read", async () => {
     const note =
       " This pull request changes `.lgtmoose.yaml`, but only the `verify:` block on base branch";
-    const replyTo = async (options: Parameters<typeof fake>[0]) => {
+    const replyTo = async (
+      options: Parameters<typeof fake>[0],
+      tweak?: (f: ReturnType<typeof fake>, github: ConversationGitHub) => void,
+    ) => {
       const f = fake({ files: ["src/app.ts", ".lgtmoose.yaml"], ...options });
+      if (tweak !== undefined) {
+        const github = await f.deps.github(7);
+        tweak(f, github);
+        f.deps.github = async () => github;
+      }
       await handleConversation(f.deps, job());
       expect(f.recorded).toEqual([]);
       return answer(f.replies)[0] ?? "";
@@ -388,6 +396,46 @@ describe("@lgtmoose verify with verify runs on", () => {
     // An invalid block on the base.
     expect(await replyTo({ policy: POLICY, baseYaml: "verify:\n  environment: Prod\n" })).toMatch(
       / is invalid \(.*\), so nothing was run\. This pull request changes `\.lgtmoose\.yaml`, but only the `verify:` block on base branch main counts\.$/,
+    );
+    // Replies that can't decide, once the base block is read.
+    const onRelease = {
+      policy: POLICY,
+      pull: { baseRef: "release" },
+      baseYaml: BASE_YAML.replace("branches: [main]", "branches: [release]"),
+    };
+    const failDefault = (thrown: Error) => (_f: unknown, github: ConversationGitHub) => {
+      const read = github.verifyRunsBlockAt?.bind(github);
+      github.verifyRunsBlockAt = async (repo, sha) => {
+        if (sha === BASE_TIP) throw thrown;
+        return read?.(repo, sha);
+      };
+    };
+    expect(await replyTo(onRelease, failDefault(new Error("GitHub answered 502")))).toBe(
+      `The \`verify:\` block on default branch main couldn't be read, so nothing was run. Try again later.${note} release counts.`,
+    );
+    expect(
+      await replyTo(onRelease, failDefault(new NotAFile(".lgtmoose.yaml is a directory."))),
+    ).toBe(
+      `\`.lgtmoose.yaml\` on default branch main isn't a file LGTMoose can read: it's a directory, a submodule, a symlink out of the repository, or over 1 MB. Nothing was run.${note} release counts.`,
+    );
+    expect(
+      await replyTo({ policy: POLICY }, (_f, github) => {
+        const pull = github.pull.bind(github);
+        github.pull = async (...args) => {
+          const info = { ...(await pull(...args)) };
+          delete info.defaultBranch;
+          return info;
+        };
+      }),
+    ).toBe(
+      `The repository's default branch couldn't be read, so nothing was run. Try again later.${note} main counts.`,
+    );
+    expect(
+      await replyTo({ policy: POLICY }, (f) => {
+        delete f.deps.store.recordVerifyRun;
+      }),
+    ).toBe(
+      `This deployment can't record verify runs here, so nothing was run.${note} main counts.`,
     );
     // Without a change to .lgtmoose.yaml, no note.
     const plain = fake({ policy: { repos: [REPO], hosts: [] } });

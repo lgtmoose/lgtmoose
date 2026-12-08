@@ -151,8 +151,8 @@ export interface ConversationGitHub {
   verifyPlanEnabled?(repo: string, baseSha: string): Promise<boolean>;
   /**
    * The `verify:` block in `.lgtmoose.yaml` at commit `sha` (NIC-1319), undefined when there's
-   * none. Throws a `ConfigError` when the block there is invalid. Only ever asked at the tip of
-   * the PR's base branch. Optional: without it, `verify` can't be accepted.
+   * none. Throws a `ConfigError` when the block there is invalid. Only ever asked at branch tips:
+   * the base branch, and the default branch for `branches`. Optional: without it, `verify` can't be accepted.
    */
   verifyRunsBlockAt?(repo: string, sha: string): Promise<VerifyRunsBlock | undefined>;
   /** The paths the PR changes, at head. */
