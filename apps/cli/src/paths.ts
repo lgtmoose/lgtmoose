@@ -29,22 +29,12 @@ export function configPath(env: NodeJS.ProcessEnv = process.env): string {
 export const COMPOSE_CONFIG = "deploy/compose/lgtmoose.config.json";
 
 /**
- * LGTMOOSE_CONFIG as docker compose's runner reads it: trimmed, and unset when that leaves it
- * empty (`process.env.LGTMOOSE_CONFIG?.trim() || default` there).
+ * The config `auth --mine --secrets-dir` reads, under docker compose: always `COMPOSE_CONFIG`.
+ * Not LGTMOOSE_CONFIG: compose.yaml mounts this file at a fixed path in the runner, which never
+ * sees the host's variable, and on the host that variable overrides the AWS deployment's
+ * lgtmoose.config.ts. Never lgtmoose.config.ts, even when the checkout has both.
  */
-export function composeConfigFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return env.LGTMOOSE_CONFIG?.trim() || undefined;
-}
-
-/**
- * The config `auth --mine --secrets-dir` reads, under docker compose: LGTMOOSE_CONFIG when it's
- * set and not empty or only whitespace (`composeConfigFromEnv`, as the runner reads it), else
- * `COMPOSE_CONFIG`. Never lgtmoose.config.ts, which is the AWS deployment's even when the
- * checkout has both.
- */
-export function composeConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  return resolve(REPO_ROOT, composeConfigFromEnv(env) ?? COMPOSE_CONFIG);
-}
+export const COMPOSE_CONFIG_PATH = resolve(REPO_ROOT, COMPOSE_CONFIG);
 
 /** Reads a JSON config, such as docker compose's, as the runner does. */
 export async function readJsonConfig(path: string): Promise<unknown> {
@@ -68,7 +58,7 @@ export const nodeFiles: SetupFiles = {
  * Loads and validates lgtmoose.config.ts, or undefined when there is none. Throws when it can't
  * be imported or fails validation; each command decides what that means for it. With `readJson`
  * (only `auth --mine --secrets-dir`, for docker compose), a .json config is read with it and
- * loses its `$schema`, as the runner reads it; other commands only import a config.
+ * loses its `$schema`, which isn't config; other commands only import a config.
  */
 export async function loadDeployConfig(
   files: Pick<SetupFiles, "exists" | "loadConfig">,

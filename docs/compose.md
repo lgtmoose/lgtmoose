@@ -156,8 +156,8 @@ its API, on one origin, with the same sign-in, sessions and checks as on AWS. It
    ```
 
    With `--secrets-dir`, the CLI reads `deploy/compose/lgtmoose.config.json`, without its
-   `$schema`, as the runner does (or `LGTMOOSE_CONFIG`, when it's set and not empty), never
-   `lgtmoose.config.ts`.
+   `$schema`. It never reads `lgtmoose.config.ts`, and ignores `LGTMOOSE_CONFIG`, which on the
+   host points at the AWS deployment's config.
 
 3. In `.env`, set `DASHBOARD_DB_PASSWORD` (16+ characters) and `DASHBOARD_ORIGIN`, the https
    address people open it at, without a path: `https://lgtmoose.example.com`. Sign-in redirects

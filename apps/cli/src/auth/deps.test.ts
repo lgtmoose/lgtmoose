@@ -13,45 +13,65 @@ describe("defaultAuthDeps: the docker compose config", () => {
     vi.unstubAllEnvs();
   });
 
-  it("reads deploy/compose/lgtmoose.config.json, or LGTMOOSE_CONFIG when set and not blank", async () => {
+  it("reads deploy/compose/lgtmoose.config.json, whatever LGTMOOSE_CONFIG says", async () => {
     vi.stubEnv("LGTMOOSE_CONFIG", undefined);
     const unset = await defaultAuthDeps();
     expect(unset.composeConfigPath).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
     // lgtmoose.config.ts stays the config for everything else.
     expect(unset.configPath).toBe(resolve(REPO_ROOT, "lgtmoose.config.ts"));
-    // Empty is unset, as the runner reads it.
-    vi.stubEnv("LGTMOOSE_CONFIG", "");
-    expect((await defaultAuthDeps()).composeConfigPath).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
-    // So is only whitespace, which the runner trims away.
-    vi.stubEnv("LGTMOOSE_CONFIG", "  \t ");
-    const blank = await defaultAuthDeps();
-    expect(blank.composeConfigPath).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
-    expect(blank.composeConfigFromEnv).toBeUndefined();
-    vi.stubEnv("LGTMOOSE_CONFIG", " elsewhere/config.json ");
+    // On the host, LGTMOOSE_CONFIG overrides the AWS deployment's config, not compose's.
+    vi.stubEnv("LGTMOOSE_CONFIG", "/x/lgtmoose.config.ts");
     const set = await defaultAuthDeps();
-    expect(set.composeConfigPath).toBe(resolve(REPO_ROOT, "elsewhere/config.json"));
-    expect(set.composeConfigFromEnv).toBe("elsewhere/config.json");
+    expect(set.composeConfigPath).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
+    expect(set.configPath).toBe("/x/lgtmoose.config.ts");
   });
 
-  it("names LGTMOOSE_CONFIG as the source when the file it names is missing", async () => {
-    const root = await mkdtemp(join(tmpdir(), "lgtmoose-deps-"));
-    try {
-      const missing = join(root, "nope.json");
-      vi.stubEnv("LGTMOOSE_CONFIG", missing);
-      const real = await defaultAuthDeps();
-      const result = await runAuth(["list", "--mine", "--secrets-dir", root], async () => ({
+  it("never imports LGTMOOSE_CONFIG's .ts with --secrets-dir: it reads the compose JSON", async () => {
+    vi.stubEnv("LGTMOOSE_CONFIG", "/x/lgtmoose.config.ts");
+    const real = await defaultAuthDeps();
+    const imported: string[] = [];
+    const read: string[] = [];
+    const removed: string[] = [];
+    const result = await runAuth(
+      ["remove", "--mine", "--yes", "--secrets-dir", "dir"],
+      async () => ({
         ...real,
+        files: {
+          exists: async () => true,
+          loadConfig: async (path) => {
+            imported.push(path);
+            throw new Error("imported");
+          },
+        },
+        readJson: async (path) => {
+          read.push(path);
+          return {
+            $schema: "x",
+            region: "us-east-1",
+            allowedOrgs: ["acme"],
+            providers: [
+              { id: "claude", harness: "claude-code", auth: "api-key" },
+              { id: "mine", harness: "claude-code", auth: "oauth-token", credentials: "personal" },
+            ],
+          };
+        },
         out: () => {},
+        personCredentials: () => ({
+          store: async () => ({ outcome: "created" }),
+          describe: async () => undefined,
+          remove: async (_userId, providerId) => {
+            removed.push(providerId);
+            return { status: "removed" };
+          },
+        }),
         whoAmI: async () => ({ id: 583231, login: "dev" }),
-      }));
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr).toContain(
-        `No config at ${missing}, which LGTMOOSE_CONFIG (${missing}) names`,
-      );
-      expect(result.stderr).not.toContain("set LGTMOOSE_CONFIG to the config");
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+      }),
+    );
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(imported).toEqual([]);
+    expect(read).toEqual([resolve(REPO_ROOT, COMPOSE_CONFIG)]);
+    expect(removed).toEqual(["mine"]);
   });
 
   it("removes a person's own token with a JSON config that has $schema, end to end", async () => {
@@ -70,7 +90,6 @@ describe("defaultAuthDeps: the docker compose config", () => {
           ],
         }),
       );
-      vi.stubEnv("LGTMOOSE_CONFIG", config);
       const removed: string[] = [];
       const store: PersonCredentialStore = {
         store: async () => ({ outcome: "created" }),
@@ -85,6 +104,7 @@ describe("defaultAuthDeps: the docker compose config", () => {
         ["remove", "--mine", "--yes", "--secrets-dir", root],
         async () => ({
           ...real,
+          composeConfigPath: config,
           out: () => {},
           personCredentials: () => store,
           whoAmI: async () => ({ id: 583231, login: "dev" }),

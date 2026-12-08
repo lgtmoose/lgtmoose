@@ -4,7 +4,6 @@ import {
   egressAllowlist,
   modelFor,
   parseDeployConfig,
-  withoutSchemaKey,
   personalChainOf,
   personalChainForRole,
   personalProviders,
@@ -12,6 +11,7 @@ import {
   providerNeedsSecret,
   roleProvider,
   SECRET_NAMES,
+  withoutSchemaKey,
   type DeployConfig,
 } from "@lgtmoose/config";
 import {

@@ -61,17 +61,13 @@ export interface AuthPrompter {
 export interface AuthDeps {
   configPath: string;
   /**
-   * The config `--mine --secrets-dir` reads under docker compose (`composeConfigPath` in paths.ts):
-   * LGTMOOSE_CONFIG when it's set, else deploy/compose/lgtmoose.config.json. Unset, `loadMineConfig`
-   * falls back to `loadConfig(deps)`, which reads `configPath`. Set `readJson` with it: a JSON
-   * config is only read through `readJson`, and without it `files.loadConfig` imports the file.
+   * The config `--mine --secrets-dir` reads under docker compose (`COMPOSE_CONFIG_PATH` in
+   * paths.ts): deploy/compose/lgtmoose.config.json, whatever LGTMOOSE_CONFIG says. Unset,
+   * `loadMineConfig` falls back to `loadConfig(deps)`, which reads `configPath`. Set `readJson`
+   * with it: a JSON config is only read through `readJson`, and without it `files.loadConfig`
+   * imports the file.
    */
   composeConfigPath?: string;
-  /**
-   * LGTMOOSE_CONFIG's value when it chose `composeConfigPath`, so a missing file is blamed on it.
-   * Unset when the compose default was used.
-   */
-  composeConfigFromEnv?: string;
   /** Reads a JSON config for `composeConfigPath`; without it, a config is only imported. */
   readJson?: (path: string) => Promise<unknown>;
   files: Pick<SetupFiles, "exists" | "loadConfig">;
@@ -189,7 +185,7 @@ Options:
   --mine                    Your own credential, for a personal provider, not a shared one
   --secrets-dir <dir>       With --mine: docker compose's people's secrets directory
                             (deploy/compose/secrets/person), not AWS. The config is then
-                            deploy/compose/lgtmoose.config.json, or LGTMOOSE_CONFIG
+                            deploy/compose/lgtmoose.config.json
   -y, --yes                 remove: don't ask for confirmation
   -h, --help
 `;
@@ -433,12 +429,8 @@ async function loadMineConfig(
   const config = await loadDeployConfig(deps.files, path, { readJson: deps.readJson });
   if (config === undefined) {
     throw new AuthError(
-      deps.composeConfigFromEnv === undefined
-        ? `No config at ${path}. Under docker compose, copy deploy/compose/lgtmoose.config.example.json ` +
-            "to lgtmoose.config.json (docs/compose.md), or set LGTMOOSE_CONFIG to the config."
-        : `No config at ${path}, which LGTMOOSE_CONFIG (${deps.composeConfigFromEnv}) names. ` +
-            "Point LGTMOOSE_CONFIG at docker compose's config, or unset it to use " +
-            "deploy/compose/lgtmoose.config.json.",
+      `No config at ${path}. Under docker compose, copy deploy/compose/lgtmoose.config.example.json ` +
+        "to deploy/compose/lgtmoose.config.json (docs/compose.md).",
     );
   }
   return { config, file: basename(path) };
@@ -1026,7 +1018,7 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
             : `on ${result.deletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
         lines.push(
           `${stopped} ${name}, with every version, is deleted ${when}. If you store a new ` +
-            `${short} before then${legacy ? ` (${CLI} auth claude --mine${secretsDirArg(flags)})` : ""}, the secret is kept, and the removed ${short}'s version stays ` +
+            `${short} before then${legacy ? ` (${CLI} auth claude --mine)` : ""}, the secret is kept, and the removed ${short}'s version stays ` +
             "in it, though LGTMoose never uses it.",
         );
       }

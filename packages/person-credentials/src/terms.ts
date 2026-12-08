@@ -15,10 +15,10 @@ import {
 
 /**
  * Which credential the removal hint names: its provider (`--id`), and, under docker compose, the
- * secrets directory it's in (`--secrets-dir`), already one shell word. Without the directory, the
- * command would look in Secrets Manager.
+ * secrets directory it's in (`--secrets-dir`). Without the directory, the command would look in
+ * Secrets Manager.
  */
-interface RemoveTarget {
+export interface RemoveTarget {
   providerId?: string | undefined;
   secretsDir?: string | undefined;
 }
@@ -37,23 +37,24 @@ To remove it at any time:
 /**
  * What Anthropic's terms say about a person storing their own plan token for reviews of their
  * own pull requests, and how to take it back. Unlike a provider's, there's no provider config to
- * change: the token is theirs, and so is the choice.
+ * change: the token is theirs, and so is the choice. `target.secretsDir` goes into the removal
+ * command as it is, so the caller passes it already quoted as one shell word.
  */
-export function personalTokenAdvice(cli: string, providerId?: string, secretsDir?: string): string {
+export function personalTokenAdvice(cli: string, target: RemoveTarget = {}): string {
   return `It's your own Claude plan: Pro, Max and Ultra fall under Anthropic's consumer terms, which
 forbid making your account available to anyone else; Team and Enterprise fall under its
 commercial terms. Claude Code documents setup-token for running Claude yourself in scripts and
 CI. Your token reviews only the pull requests you open, and their runs draw on your plan's
 usage limits. Whether your plan allows this automated use is for you to check: if it doesn't,
 or you'd rather not, don't store it, and your pull requests stay on the shared providers.
-${removal(cli, "Anthropic (claude.ai settings)", { providerId, secretsDir })}`;
+${removal(cli, "Anthropic (claude.ai settings)", target)}`;
 }
 
 /** What each kind of personal credential means for its owner, by harness/auth. */
 function advice(cli: string, harness: Harness, auth: AuthMethod, target: RemoveTarget): string {
   switch (`${harness}/${auth}`) {
     case "claude-code/oauth-token":
-      return personalTokenAdvice(cli, target.providerId, target.secretsDir);
+      return personalTokenAdvice(cli, target);
     case "claude-code/api-key":
     case "agent-sdk/api-key":
       return `It's your own Anthropic API key: its use bills to your Console organization, under
@@ -91,7 +92,7 @@ export function personalTokenWarning(
   cli: string,
   credential?: { harness: Harness; auth: AuthMethod; providerId?: string; secretsDir?: string },
 ): string {
-  const { harness, auth, providerId, secretsDir } = credential ?? {
+  const { harness, auth } = credential ?? {
     harness: "claude-code" as const,
     auth: "oauth-token" as const,
   };
@@ -101,7 +102,7 @@ export function personalTokenWarning(
   return (
     `\n${header}LGTMoose will use it to review the pull requests you open, ${what}, when ` +
     `the deployment has this personal provider. Other people's pull requests never use it.\n` +
-    `${advice(cli, harness, auth, { providerId, secretsDir })}\n` +
+    `${advice(cli, harness, auth, credential ?? {})}\n` +
     "Details and sources: docs/providers.md." +
     (plan ? " Go on only if your plan's terms allow this use." : "") +
     "\n\n"
