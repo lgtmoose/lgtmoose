@@ -15,6 +15,12 @@ export const MIN_SUBSTRING_LENGTH = 6;
  */
 const MIN_BASE64_CORE = 7;
 
+/**
+ * The most characters `cleanCut` reads while stripping leaves too little text. Past it, the cut
+ * stays clear of the end of what was read, so the text can come out shorter than asked.
+ */
+export const MAX_CLEAN_WINDOW = 4 * 1024 * 1024;
+
 /** A half-open range of character positions, [start, end). */
 export type Range = [number, number];
 
@@ -28,9 +34,9 @@ export interface Redactor {
    */
   clean: (value: string) => string;
   /**
-   * `clean`, cut to `max` characters. Only the first `max + maxMatchLength` characters are read,
-   * so a huge page text costs no more than a short one, and a value running across the cut is
-   * still replaced whole.
+   * `clean`, cut to `max` characters. Only the first `max + maxMatchLength` characters are read
+   * (more while stripping leaves less than that, up to `MAX_CLEAN_WINDOW`), so a huge page text
+   * costs no more than a short one, and a value running across the cut is still replaced whole.
    */
   cleanCut: (value: string, max: number) => string;
   /** The merged ranges of `text` that hold a value. */
@@ -41,11 +47,17 @@ export interface Redactor {
    */
   cutRanges: (value: string) => Range[];
   /**
-   * The longest stretch of text one value can take up in any form it's matched in (percent
-   * encoding can make a value up to 9 times longer). A buffer that keeps this much text past a cut
-   * can always tell whether a value runs across the cut.
+   * The longest stretch of text one value can take up in any form it's matched in, through every
+   * decoded view (see `views`). A buffer that keeps this much text past a cut can always tell
+   * whether a value runs across the cut.
    */
   readonly maxMatchLength: number;
+  /**
+   * How much redacted, stripped text the part of a value before the end of the text read can take
+   * up, in UTF-8 bytes. Text kept this far from where reading stopped never holds part of a value
+   * that ran past it.
+   */
+  readonly edgeBytes: number;
   /** A template tag that redacts each interpolated string (numbers are left as they are). */
   tag: (strings: TemplateStringsArray, ...values: unknown[]) => string;
 }
@@ -67,8 +79,9 @@ export interface Redactor {
  *
  * Values shorter than 6 characters are matched only as a whole token, and only as they are or
  * once decoded. What isn't covered: other encodings (hex, HTML entities, compression), text that
- * was escaped and then percent-encoded, a value an app deliberately transforms, and text inside
- * images (screenshots).
+ * was percent-encoded and then backslash-escaped (the `%` itself escaped), a value an app
+ * deliberately transforms, and text inside images (screenshots). Text escaped and then
+ * percent-encoded is caught: percent decoding comes first.
  *
  * Matching is a plain multi-string search, not a regular expression, so no value, however long,
  * can make building the redactor fail, and no error can quote a value.
@@ -76,10 +89,8 @@ export interface Redactor {
 export function createRedactor(values: Iterable<string>): Redactor {
   const long = new Set<string>();
   const short = new Set<string>();
-  let longest = 0;
   for (const value of values) {
     if (value.trim() === "") continue;
-    longest = Math.max(longest, value.length);
     const forms = [value, JSON.stringify(value).slice(1, -1), value.trim(), collapse(value)];
     if (value.includes("\n")) {
       forms.push(
@@ -103,7 +114,7 @@ export function createRedactor(values: Iterable<string>): Redactor {
     const found: Range[] = [];
     for (const view of views(text)) {
       for (const [start, end] of find(view.text)) {
-        found.push(view.map ? [view.map[start]![0], view.map[end - 1]![1]] : [start, end]);
+        found.push(view.map ? [view.map.starts[start]!, view.map.ends[end - 1]!] : [start, end]);
       }
     }
     return merge(found);
@@ -113,7 +124,14 @@ export function createRedactor(values: Iterable<string>): Redactor {
   // text, so a value split by an invisible character or a terminal escape is found whole.
   const stripped = (value: string) => sanitize(text(value));
   const clean = (value: string) => text(stripped(value));
-  const maxMatchLength = longest * 9 + 16;
+  const forms = [...long, ...short];
+  const maxMatchLength = Math.max(0, ...forms.map(matchSpan));
+  // A match takes at least as many characters as the shortest form, and becomes the 10-character
+  // marker; any other character stays one character, of at most 3 bytes.
+  const growth =
+    forms.length === 0 ? 1 : Math.ceil(REDACTED.length / Math.min(...forms.map((f) => f.length)));
+  const edgeBytes = maxMatchLength * Math.max(3, growth);
+  const edgeChars = maxMatchLength * Math.max(1, growth);
   // On text already redacted once: the values left, and the markers, which a cut mustn't split.
   const cutRanges = (value: string) => merge([...ranges(value), ...markerRanges(value)]);
   return {
@@ -122,23 +140,29 @@ export function createRedactor(values: Iterable<string>): Redactor {
     cleanCut: (value, max) => {
       if (value.length <= max) return clean(value);
       // Only the start is read: the cap plus the longest match, after stripping. The window grows
-      // while stripping leaves less than that (a page full of invisible characters).
+      // while stripping leaves less than that (a page full of invisible characters), up to
+      // MAX_CLEAN_WINDOW characters.
       const need = max + maxMatchLength;
       let size = need;
       let pre = stripped(value.slice(0, size));
-      while (pre.length < need && size < value.length) {
-        size *= 2;
+      while (pre.length < need && size < value.length && size < MAX_CLEAN_WINDOW) {
+        size = Math.min(MAX_CLEAN_WINDOW, size * 2);
         pre = stripped(value.slice(0, size));
       }
+      const whole = size >= value.length;
       const found = cutRanges(pre);
-      if (size >= value.length && pre.length <= max) return applyRanges(pre, found);
-      const kept = applyRanges(pre.slice(0, cutOutside(found, max)), found);
+      if (whole && pre.length <= max) return applyRanges(pre, found);
+      // Where reading stopped short, the end of `pre` can hold the start of a value no form
+      // matches any more, so the cut stays clear of it.
+      const at = whole ? max : Math.min(max, Math.max(0, pre.length - edgeChars));
+      const kept = applyRanges(pre.slice(0, cutOutside(found, at)), found);
       // A value at the cut is replaced whole, so the text can run a marker's length past `max`.
       return kept.length > max + REDACTED.length ? cut(kept, max) : `${kept}…`;
     },
     ranges,
     cutRanges,
     maxMatchLength,
+    edgeBytes,
     tag: (strings, ...values) =>
       strings.reduce((out, part, i) => {
         if (i >= values.length) return out + part;
@@ -155,6 +179,18 @@ export function createRedactor(values: Iterable<string>): Redactor {
 export function cutOutside(ranges: readonly Range[], at: number): number {
   for (const [start, end] of ranges) if (start < at && at < end) return end;
   return at;
+}
+
+/**
+ * The most characters of text a match of `form` can stand for, in any view. A character of a view
+ * stands for at most 18 of the text: a `\uXXXX` escape (6), each of whose characters is
+ * percent-encoded (3 each). A percent-decoded character stands for at most 12 (4 UTF-8 bytes). A
+ * space of a collapsed view stands for a run of up to 8 whitespace characters, each up to 18.
+ */
+function matchSpan(form: string): number {
+  let spaces = 0;
+  for (let i = 0; i < form.length; i++) if (form.charCodeAt(i) === 32) spaces++;
+  return 18 * form.length + (144 - 18) * spaces;
 }
 
 /** Where `[REDACTED]` already stands in text. */
@@ -248,10 +284,73 @@ function merge(ranges: Range[]): Range[] {
   return merged;
 }
 
-/** A decoded view of text, with each decoded character's range in the original. */
+/** Where each character of a view comes from in the original: [starts[i], ends[i]). */
+interface ViewMap {
+  starts: Int32Array;
+  ends: Int32Array;
+}
+
+/**
+ * A decoded view of text, with each decoded character's range in the original. The ranges are
+ * typed arrays, 8 bytes a character, so a view of megabytes of text stays a few times its size.
+ */
 interface View {
   text: string;
-  map?: Range[];
+  map?: ViewMap;
+}
+
+/** Builds a view's text and map one character at a time. */
+class ViewBuilder {
+  private parts: string[] = [];
+  private starts: Int32Array;
+  private ends: Int32Array;
+  private length = 0;
+
+  constructor(capacity: number) {
+    this.starts = new Int32Array(Math.max(16, capacity));
+    this.ends = new Int32Array(Math.max(16, capacity));
+  }
+
+  push(chars: string, start: number, end: number): void {
+    this.parts.push(chars);
+    for (let k = 0; k < chars.length; k++) {
+      if (this.length === this.starts.length) this.grow();
+      this.starts[this.length] = start;
+      this.ends[this.length] = end;
+      this.length++;
+    }
+  }
+
+  /** Copies `text[from, to)` as it is: each character from its own position. */
+  copy(text: string, from: number, to: number): void {
+    if (to <= from) return;
+    this.parts.push(text.slice(from, to));
+    while (this.length + (to - from) > this.starts.length) this.grow();
+    for (let at = from; at < to; at++) {
+      this.starts[this.length] = at;
+      this.ends[this.length] = at + 1;
+      this.length++;
+    }
+  }
+
+  view(): View {
+    return {
+      text: this.parts.join(""),
+      map: {
+        starts: this.starts.subarray(0, this.length),
+        ends: this.ends.subarray(0, this.length),
+      },
+    };
+  }
+
+  private grow(): void {
+    const starts = new Int32Array(this.starts.length * 2);
+    const ends = new Int32Array(this.ends.length * 2);
+    starts.set(this.starts);
+    ends.set(this.ends);
+    this.starts = starts;
+    this.ends = ends;
+  }
 }
 
 const PERCENT = /%[0-9A-Fa-f]{2}/;
@@ -259,76 +358,76 @@ const ESCAPED = /\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[\\/"'bfnrt])/;
 
 /**
  * The text as it is, and decoded in each way a value might be encoded inside it: percent
- * decoding (with `+` as a space or not), backslash unescaping, and both, percent first.
+ * decoding (with `+` as a space or not), backslash unescaping, and both, percent first; and each
+ * of those with every run of whitespace as one space. Made one at a time, so only a few are held
+ * at once.
  */
-function views(text: string): View[] {
-  const bases: View[] = [{ text }];
+function* views(text: string): Generator<View> {
+  yield* withDerived({ text });
   if (PERCENT.test(text) || text.includes("+")) {
-    bases.push(percentDecoded(text, false), percentDecoded(text, true));
+    yield* withDerived(percentDecoded(text, false));
+    if (text.includes("+")) yield* withDerived(percentDecoded(text, true));
   }
-  const out = [...bases];
-  for (const base of bases) {
-    if (!ESCAPED.test(base.text)) continue;
-    const decoded = unescaped(base.text);
-    out.push(base.map ? { text: decoded.text, map: compose(decoded.map!, base.map) } : decoded);
+}
+
+/** A view, unescaped, and both with their whitespace collapsed, where they have any to change. */
+function* withDerived(base: View): Generator<View> {
+  yield base;
+  const escaped = ESCAPED.test(base.text) ? through(unescaped(base.text), base) : undefined;
+  if (escaped) yield escaped;
+  for (const view of [base, escaped]) {
+    if (view && LOOSE_WHITESPACE.test(view.text)) yield through(collapsedView(view.text), view);
   }
-  // Each view again with every run of whitespace as one space, where it has any other kind.
-  for (const view of out.slice()) {
-    if (!LOOSE_WHITESPACE.test(view.text)) continue;
-    const collapsed = collapsedView(view.text);
-    out.push(
-      view.map ? { text: collapsed.text, map: compose(collapsed.map!, view.map) } : collapsed,
-    );
+}
+
+/** A view of `outer`'s text, mapped through `outer` into the original. */
+function through(inner: View, outer: View): View {
+  if (!outer.map) return inner;
+  const { starts, ends } = inner.map!;
+  const mapped = { starts: new Int32Array(starts.length), ends: new Int32Array(ends.length) };
+  for (let i = 0; i < starts.length; i++) {
+    mapped.starts[i] = outer.map.starts[starts[i]!]!;
+    mapped.ends[i] = outer.map.ends[ends[i]! - 1]!;
   }
-  return out;
+  return { text: inner.text, map: mapped };
 }
 
 /** Whitespace other than a single space: a tab, a newline, or a run of several. */
 const LOOSE_WHITESPACE = /[^\S ]|\s{2,}/;
 
 /**
- * The text with each run of whitespace as one space. A run counts up to 8 characters, so a match
- * here never spans more than 9 characters of the text per character of the value, the bound
- * `maxMatchLength` assumes.
+ * The text with each run of whitespace as one space. A run counts up to 8 characters, the bound
+ * `matchSpan` assumes.
  */
 function collapsedView(text: string): View {
-  let decoded = "";
-  const map: Range[] = [];
-  const run = /\s{1,8}/y;
+  const out = new ViewBuilder(text.length);
+  const run = /\s{1,8}/g;
   let i = 0;
-  while (i < text.length) {
-    run.lastIndex = i;
-    const match = run.exec(text);
-    if (match) {
-      decoded += " ";
-      map.push([i, i + match[0].length]);
-      i += match[0].length;
-    } else {
-      decoded += text[i];
-      map.push([i, i + 1]);
-      i += 1;
-    }
+  for (let match = run.exec(text); match; match = run.exec(text)) {
+    out.copy(text, i, match.index);
+    out.push(" ", match.index, match.index + match[0].length);
+    i = match.index + match[0].length;
   }
-  return { text: decoded, map };
-}
-
-/** A map into a view, followed through that view's own map into the original text. */
-function compose(inner: Range[], outer: Range[]): Range[] {
-  return inner.map(([start, end]) => [outer[start]![0], outer[end - 1]![1]]);
+  out.copy(text, i, text.length);
+  return out.view();
 }
 
 const HEX2 = /^[0-9A-Fa-f]{2}$/;
 
 /** Decodes %XX runs as UTF-8 (and `+` as a space when asked), one character at a time. */
 function percentDecoded(text: string, plusIsSpace: boolean): View {
-  let decoded = "";
-  const map: Range[] = [];
-  const push = (chars: string, start: number, end: number) => {
-    decoded += chars;
-    for (let k = 0; k < chars.length; k++) map.push([start, end]);
-  };
+  const out = new ViewBuilder(text.length);
+  const special = plusIsSpace ? /[%+]/g : /%/g;
   let i = 0;
   while (i < text.length) {
+    // Characters up to the next `%` (or `+`) stand for themselves.
+    special.lastIndex = i;
+    const next = special.exec(text)?.index ?? text.length;
+    if (next > i) {
+      out.copy(text, i, next);
+      i = next;
+      continue;
+    }
     if (text[i] === "%" && HEX2.test(text.slice(i + 1, i + 3))) {
       const lead = parseInt(text.slice(i + 1, i + 3), 16);
       const length = utf8Length(lead);
@@ -338,17 +437,17 @@ function percentDecoded(text: string, plusIsSpace: boolean): View {
         bytes.push(parseInt(text.slice(j + 1, j + 3), 16));
         j += 3;
       }
-      push(Buffer.from(bytes).toString("utf8"), i, j);
+      out.push(Buffer.from(bytes).toString("utf8"), i, j);
       i = j;
     } else if (plusIsSpace && text[i] === "+") {
-      push(" ", i, i + 1);
+      out.push(" ", i, i + 1);
       i += 1;
     } else {
-      push(text[i]!, i, i + 1);
+      out.push(text[i]!, i, i + 1);
       i += 1;
     }
   }
-  return { text: decoded, map };
+  return out.view();
 }
 
 /** How many bytes a UTF-8 sequence starting with this byte has (1 for a stray byte). */
@@ -363,28 +462,34 @@ const SINGLE_ESCAPES: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "
 
 /** Decodes `\uXXXX`, `\xXX` and single-character backslash escapes. */
 function unescaped(text: string): View {
-  let decoded = "";
-  const map: Range[] = [];
+  const out = new ViewBuilder(text.length);
   const escape = /\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|([\\/"'bfnrt]))/y;
   let i = 0;
   while (i < text.length) {
+    // Characters up to the next backslash stand for themselves.
+    const next = text.indexOf("\\", i);
+    const stop = next === -1 ? text.length : next;
+    if (stop > i) {
+      out.copy(text, i, stop);
+      i = stop;
+      continue;
+    }
     escape.lastIndex = i;
     const match = text[i] === "\\" ? escape.exec(text) : null;
     if (match) {
       const single = match[3];
-      decoded +=
+      const char =
         single === undefined
           ? String.fromCharCode(parseInt(match[1] ?? match[2]!, 16))
           : (SINGLE_ESCAPES[single] ?? single);
-      map.push([i, i + match[0].length]);
+      out.push(char, i, i + match[0].length);
       i += match[0].length;
     } else {
-      decoded += text[i];
-      map.push([i, i + 1]);
+      out.push(text[i]!, i, i + 1);
       i += 1;
     }
   }
-  return { text: decoded, map };
+  return out.view();
 }
 
 /**

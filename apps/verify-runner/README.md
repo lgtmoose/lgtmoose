@@ -231,8 +231,8 @@ other scenario is listed as blocked with that reason.
 didn't resolve (`net::ERR_NAME_NOT_RESOLVED`, which is how a network without DNS for a host
 refuses it), for a host off loopback other than the app's. Loopback is `127.0.0.0/8`, `[::1]`,
 `localhost` and every name under it (`app.localhost`), with or without a trailing dot, as
-Chromium resolves them, and the unspecified addresses `0.0.0.0` and `[::]`, which connect to the
-local host on Linux. Nothing on loopback is behind the egress policy, so a refused connection
+Chromium resolves them, the unspecified addresses `0.0.0.0` and `[::]`, which connect to the
+local host on Linux, and `127.0.0.0/8` as an IPv4-mapped address (`[::ffff:127.0.0.1]`). Nothing on loopback is behind the egress policy, so a refused connection
 there is the app's own failure and is never counted. A
 failed scenario is blocked only when the failing step depended on a refusal. That means one of
 these was refused during the failing step or the step before it:
@@ -293,17 +293,29 @@ names no host, since the page chose it: it says a host the step needed was refus
     line. Overlapping values are replaced as one stretch. A step's `detail` is cleaned before
     its whitespace is collapsed, so a character that is stripped (U+FEFF, U+2028) never shows as
     a space inside a value.
-  - **The app's output.** Each end of the output keeps enough raw bytes that, once redacted and
-    stripped, it still holds half the cap plus a margin of the longest form a value can take
-    (growing while redaction or stripping shrinks it, up to 64 MiB). Where bytes were dropped
-    between the ends, each cut also stays that margin away from them, so a value the dropped
-    bytes cut in two, which no form matches any more, is never shown in part.
+  - **The app's output.** Each end of the output keeps a fixed number of raw bytes: half the cap,
+    a margin for the longest form a value can take once redacted and stripped (up to 4 MiB), and
+    1 MiB of slack for output that redaction or stripping shortens. With the cap at most 1 MiB,
+    an end never holds more than 5.5 MiB, and a write only copies bytes, so a flood of output
+    can't exhaust memory or hold up a signal. When the output is read, each end is redacted and
+    stripped in a window that doubles until it holds half the cap plus the margin, or the whole
+    end. Each cut stays that margin away from where its window stopped or bytes were dropped, so
+    a value cut off there, which no form matches any more, is never shown in part. Output that
+    strips to almost nothing (a flood of control characters) shows less than the cap.
+  - **Page text** is read the same way: `cleanCut` reads the cap plus the longest form, more
+    while stripping leaves less than that, but never more than 4 Mi characters. Where it stopped
+    short, the cut stays clear of the end of what it read.
+  - **The longest form.** A character of a value can stand for up to 18 characters of text (a
+    `\uXXXX` escape with each character percent-encoded), and a space in a value for a run of up
+    to 8 whitespace characters, each up to 18. The margins above are counted from the forms
+    themselves, base64 included.
   - **Any length.** The matcher is a plain multi-string search, not a regular expression, so a
     value of any length allowed (32 KiB) works, and no error can quote a value.
   - **Not covered:** other encodings (hex, HTML entities, compression or encryption), a value the
-    app deliberately transforms (reversed, split across lines), a value escaped and then
-    percent-encoded (`%5Cu0065`), a short value inside a longer word, and the base64 of a short
-    value. Redaction is a guard against accidental leaks, not
+    app deliberately transforms (reversed, split across lines), a value percent-encoded and
+    then backslash-escaped, so that the `%` itself is escaped (`secr\u002565tvalue`), a short
+    value inside a longer word, and the base64 of a short value. A value escaped and then
+    percent-encoded (`%5Cu0065`) is caught. Redaction is a guard against accidental leaks, not
     against an app that's trying to leak.
 
 - **Screenshots** are images, which text redaction can't reach. Each is flagged

@@ -49,7 +49,7 @@ export function parseScenarioDocument(
 /** Parses one scenario, as the runner does for each item, so one bad item blocks only itself. */
 export function parseScenario(input: unknown, options: ParseOptions = {}): ParseResult<Scenario> {
   const parsed = ScenarioSchema.safeParse(input);
-  if (!parsed.success) return { ok: false, errors: formatIssues(parsed.error.issues) };
+  if (!parsed.success) return { ok: false, errors: formatIssues(parsed.error.issues, "scenario") };
   const errors = originErrors(parsed.data, options, "");
   return errors.length > 0 ? { ok: false, errors: cap(errors) } : { ok: true, value: parsed.data };
 }
@@ -128,8 +128,12 @@ function normalizeOrigin(origin: string): string | null {
  * written by a model, so a long or odd one is described by its length instead. Every error is
  * stripped of control and invisible characters and cut, and there are at most MAX_ERRORS of them.
  */
-function formatIssues(issues: readonly z.core.$ZodIssue[]): string[] {
-  return cap(issues.map((issue) => `${formatPath(issue.path) || "document"}: ${describe(issue)}`));
+function formatIssues(
+  issues: readonly z.core.$ZodIssue[],
+  /** What an error about the whole input is about: a document, or one scenario. */
+  root: "document" | "scenario" = "document",
+): string[] {
+  return cap(issues.map((issue) => `${formatPath(issue.path) || root}: ${describe(issue)}`));
 }
 
 function describe(issue: z.core.$ZodIssue): string {

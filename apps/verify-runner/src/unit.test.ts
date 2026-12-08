@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { onLoopback } from "./browser.js";
 import { RunnerInputSchema } from "./input.js";
-import { MINIMAL_PATH, OutputBuffer, appEnvironment, spawnErrorMessage } from "./process.js";
-import { REDACTED, createRedactor } from "./redact.js";
+import {
+  MINIMAL_PATH,
+  OutputBuffer,
+  appEnvironment,
+  outputEndBytes,
+  spawnErrorMessage,
+} from "./process.js";
+import { MAX_CLEAN_WINDOW, REDACTED, createRedactor } from "./redact.js";
 import { cut, sanitize } from "./text.js";
 
 const KEY = "top secret/key-ABCDEFGHIJKLMNOP";
@@ -258,10 +264,44 @@ describe("createRedactor: hostile values and text", () => {
     expect(redactor.text("'it\\'s \"quoted\"'")).toBe(`'${REDACTED}'`);
   });
 
+  it("redacts a value escaped and then percent-encoded, as the README says", () => {
+    const redactor = createRedactor(["secretvalue"]);
+    expect(redactor.text("k=secr%5Cu0065tvalue&x=1")).toBe(`k=${REDACTED}&x=1`);
+    // Not covered, as documented: percent-encoded, then escaped so the % itself is escaped.
+    expect(redactor.text("k=secr\\u002565tvalue")).toBe("k=secr\\u002565tvalue");
+  });
+
   it("redacts a value with percent and backslash escapes mixed", () => {
     const redactor = createRedactor(["secretvalue"]);
     expect(redactor.text("k=secr\\u0065t%76alue&x=1")).toBe(`k=${REDACTED}&x=1`);
     expect(redactor.text("k=%73ecr\\x65tvalu%65")).toBe(`k=${REDACTED}`);
+  });
+
+  it("reads far enough to find a value percent-encoded inside backslash escapes", () => {
+    const value = "fakekey_0123456789abcdefghijABCDEFGHIJxyz";
+    const redactor = createRedactor([value]);
+    const escaped = value
+      .split("")
+      .map((c) =>
+        `BSu${c.charCodeAt(0).toString(16).padStart(4, "0")}`.replace(
+          "BS",
+          String.fromCharCode(92),
+        ),
+      )
+      .join("");
+    const encoded = escaped
+      .split("")
+      .map((c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`)
+      .join("");
+    // 18 characters for each of the value's.
+    expect(encoded).toHaveLength(738);
+    const url = `http://127.0.0.1:4100/api?k=${encoded}&rest=${"y".repeat(2000)}`;
+    expect(redactor.text(url)).toBe(
+      `http://127.0.0.1:4100/api?k=${REDACTED}&rest=${"y".repeat(2000)}`,
+    );
+    const out = redactor.cleanCut(url, 300);
+    expect(out.startsWith(`http://127.0.0.1:4100/api?k=${REDACTED}&rest=yyy`)).toBe(true);
+    expect(out.endsWith("y…")).toBe(true);
   });
 
   it("reads only the start of a huge text when it cleans and cuts it", () => {
@@ -386,10 +426,13 @@ describe("cuts: a value split by an invisible character or a terminal escape", (
 
 describe("OutputBuffer: a character split between head and tail", () => {
   it("decodes it whole when nothing was dropped", () => {
-    const buffer = new OutputBuffer(1024, createRedactor([]));
-    // The head keeps 672 bytes here (half the cap plus a margin): the euro sign's three bytes
-    // start at byte 671, so the head ends inside it.
-    buffer.write(Buffer.from(`${"a".repeat(671)}€${"b".repeat(500)}`));
+    const redactor = createRedactor([]);
+    // A cap above what the head keeps, so nothing is cut: the euro sign's three bytes start at
+    // the head's last byte, so the head ends inside it.
+    const cap = 4 * 1024 * 1024;
+    const head = outputEndBytes(cap, redactor);
+    const buffer = new OutputBuffer(cap, redactor);
+    buffer.write(Buffer.from(`${"a".repeat(head - 1)}€${"b".repeat(500)}`));
     const out = buffer.text();
     expect(out).toContain("€");
     expect(out).not.toContain(String.fromCharCode(0xfffd));
@@ -424,6 +467,9 @@ describe("onLoopback", () => {
       "http://[::1]:80",
       "http://0.0.0.0:39999",
       "http://[::]:39999",
+      "http://[::ffff:127.0.0.1]:3000",
+      "http://[::ffff:7f00:1]",
+      "http://[0:0:0:0:0:ffff:127.200.3.4]/",
     ]) {
       expect(onLoopback(origin)).toBe(true);
     }
@@ -432,6 +478,8 @@ describe("onLoopback", () => {
       "http://example.com",
       "http://10.0.0.1",
       "http://0.0.0.1",
+      "http://[::ffff:10.0.0.1]",
+      "http://[::ffff:8000:1]",
     ]) {
       expect(onLoopback(origin)).toBe(false);
     }
@@ -495,16 +543,16 @@ describe("OutputBuffer: a value at the edge of what was dropped", () => {
     }
   }, 30_000);
 
-  it("never shows part of a value even when an end can't grow far enough", () => {
+  it("never shows part of a value cut off at the edge of an end", () => {
     const secret = "SUPERSECRETVALUE-0123";
     const redactor = createRedactor([secret]);
     // A stripped control character: bytes that leave no text behind.
     const filler = (bytes: number) => Buffer.alloc(bytes, 1);
+    // The raw bytes each end keeps, so the edges can be placed exactly.
+    const limit = outputEndBytes(1024, redactor);
     for (const inHead of [2, 6, 12, 20]) {
       const buffer = new OutputBuffer(1024, redactor);
-      // The most bytes an end grows to, read from the buffer so the edge can be placed exactly.
-      const limit = (buffer as unknown as { limit: number }).limit;
-      // The head stops growing at `limit` bytes, inside the value.
+      // The head ends inside the value.
       buffer.write(filler(limit - 4 - inHead));
       buffer.write(Buffer.from(`KEY=${secret}\n`));
       // The tail keeps the last `limit` bytes, which start inside the value.
@@ -514,5 +562,76 @@ describe("OutputBuffer: a value at the edge of what was dropped", () => {
       expect(out).toMatch(/bytes dropped/);
       expect(showsPart(out, secret), `${inHead} bytes in`).toBe(false);
     }
+  }, 30_000);
+});
+
+describe("OutputBuffer: bounded memory and time", () => {
+  const MiB = 1024 * 1024;
+  /** A 32 KiB value, the longest the input allows. */
+  const long = Array.from({ length: 32 * 1024 }, (_, i) =>
+    String.fromCharCode(97 + ((i * 7) % 26)),
+  ).join("");
+  /** 1 MiB of a control character, which stripping removes, with a newline every 60000 bytes. */
+  const flood = Buffer.alloc(MiB, 1);
+  for (let i = 59_999; i < MiB; i += 60_000) flood[i] = 10;
+
+  it.each([
+    ["a 32 KiB value", long],
+    ["a 21-character value", "SUPERSECRETVALUE-0123"],
+  ])(
+    "keeps a flood of stripped output to a fixed size, and reads it quickly, with %s",
+    (_, value) => {
+      const redactor = createRedactor([value]);
+      // Each end's bytes are fixed: at most 5.5 MiB, however the output strips.
+      expect(outputEndBytes(MiB, redactor)).toBeLessThanOrEqual(5.5 * MiB);
+      const buffer = new OutputBuffer(MiB, redactor);
+      const before = process.memoryUsage().heapUsed;
+      const started = Date.now();
+      let slowestWrite = 0;
+      for (let i = 0; i < 256; i++) {
+        const at = Date.now();
+        buffer.write(flood);
+        slowestWrite = Math.max(slowestWrite, Date.now() - at);
+      }
+      const out = buffer.text();
+      // A write only copies bytes, so it never holds up the event loop (a signal is handled).
+      expect(slowestWrite).toBeLessThan(100);
+      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(process.memoryUsage().heapUsed - before).toBeLessThan(512 * MiB);
+      expect(out).toMatch(/bytes dropped/);
+      expect(out.includes(value.slice(0, 12))).toBe(false);
+    },
+    60_000,
+  );
+
+  it("reads ordinary logs quickly, however long", () => {
+    const redactor = createRedactor(["SUPERSECRETVALUE-0123"]);
+    const buffer = new OutputBuffer(64 * 1024, redactor);
+    const chunk = Buffer.from(
+      Array.from({ length: 1000 }, (_, i) => `GET /api/items/${i} 200 3ms user=alice\n`).join(""),
+    );
+    const started = Date.now();
+    while (buffer.bytes < 100 * MiB) buffer.write(chunk);
+    const out = buffer.text();
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(out).toMatch(/^GET \/api\/items\/0 200/);
+  }, 30_000);
+
+  it("reads a bounded window of a page full of invisible characters", () => {
+    const secret = "SUPERSECRETVALUE-0123";
+    const redactor = createRedactor([secret]);
+    // Zero-width spaces and line separators: stripping leaves nothing, and the separators, being
+    // whitespace, make the redactor build its collapsed views over whatever it reads.
+    const line = `${String.fromCodePoint(0x200b).repeat(999)}${String.fromCodePoint(0x2028)}`;
+    const filler = (chars: number) => line.repeat(Math.ceil(chars / 1000)).slice(0, chars);
+    // The value runs across the end of the most `cleanCut` reads, and 32 Mi characters follow.
+    const page = `${"x".repeat(2000)}${filler(MAX_CLEAN_WINDOW - 2008)}${secret}${filler(32 * 1024 * 1024)}`;
+    const started = Date.now();
+    const out = redactor.cleanCut(page, 3000);
+    // About a second for 4 Mi characters read; the whole page takes over 20.
+    expect(Date.now() - started).toBeLessThan(8000);
+    // Stripping leaves less than the cap, so the window grew to its most. Its end can hold part
+    // of a value, so the cut keeps clear of it: what's shown stops short of the 2000 x's.
+    expect(out).toMatch(/^x{900,1999}…$/);
   }, 30_000);
 });

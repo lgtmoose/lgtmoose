@@ -50,7 +50,7 @@ export function onLoopback(origin: string): boolean {
   try {
     // Chromium resolves `localhost` and every name under it to loopback, with or without the
     // trailing dot. The unspecified addresses, 0.0.0.0 and [::], connect to the local host on
-    // Linux, so they're loopback too.
+    // Linux, so they're loopback too, and so is 127.0.0.0/8 written as an IPv4-mapped address.
     const host = new URL(origin).hostname.replace(/\.$/, "");
     return (
       host === "localhost" ||
@@ -58,6 +58,8 @@ export function onLoopback(origin: string): boolean {
       host === "[::1]" ||
       host === "0.0.0.0" ||
       host === "[::]" ||
+      // IPv4-mapped loopback, ::ffff:127.0.0.0/8, which the URL parser writes in hex.
+      /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(host) ||
       /^127\.\d+\.\d+\.\d+$/.test(host)
     );
   } catch {

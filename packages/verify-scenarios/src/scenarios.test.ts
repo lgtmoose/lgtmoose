@@ -312,6 +312,16 @@ describe("malicious scenarios are refused when parsed", () => {
     );
   });
 
+  it("labels an error about the whole input by what was parsed", () => {
+    expect(
+      errorsOf(parseScenario({ ...withStep({ action: "navigate", url: "/" }), force: 1 })),
+    ).toMatch(/^scenario: unknown field "force"$/);
+    expect(errorsOf(parseScenario("not a scenario"))).toMatch(/^scenario: /);
+    expect(errorsOf(parseScenarioDocument({ version: 1, scenarios: [], extra: 1 }))).toMatch(
+      /^document: /m,
+    );
+  });
+
   it("caps the number of errors", () => {
     const steps = Array.from({ length: 40 }, () => ({ action: "click" }));
     const result = parseScenario({ id: "many", title: "Many", steps }, { origin: ORIGIN });
