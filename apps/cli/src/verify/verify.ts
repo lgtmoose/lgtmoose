@@ -280,15 +280,22 @@ async function envList(
 ): Promise<{ stdout: string; stderr: string }> {
   const config = await loadConfig(deps);
   const policy = verifyRunsPolicy(config);
-  const all = await storeFor(config, flags, deps).list(repo);
+  const store = storeFor(config, flags, deps);
+  const all = await store.list(repo);
   const found = all.filter((env) => env.unreadable === undefined);
-  const stderr = all
-    .flatMap((env) =>
+  // Named, never read: a file an interrupted `set` left may hold values.
+  const leftovers = (await store.leftovers?.(repo)) ?? [];
+  const stderr = [
+    ...all.flatMap((env) =>
       env.unreadable === undefined
         ? []
         : [`Warning: skipped environment "${env.environment}": ${env.unreadable}\n`],
-    )
-    .join("");
+    ),
+    ...leftovers.map(
+      (file) =>
+        `Warning: ${file} is left from an interrupted \`set\` and may hold values: delete it.\n`,
+    ),
+  ].join("");
   const lines: string[] = [];
   // Only about what's stored: with nothing there, there's nothing for it to be about.
   if (all.length > 0) {

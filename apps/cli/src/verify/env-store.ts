@@ -70,6 +70,11 @@ export interface VerifyEnvStore {
   ): Promise<{ outcome: "created" | "updated" | "restored" }>;
   /** A repository's environments, by name. */
   list(repo: string): Promise<StoredVerifyEnvironment[]>;
+  /**
+   * Files an interrupted `set` left behind (docker compose): they may hold values, so `list`
+   * names them. Optional: AWS writes no such file.
+   */
+  leftovers?(repo: string): Promise<string[]>;
   /** Whether one environment is stored, scheduled for deletion by an earlier remove, or not there. */
   state(repo: string, environment: string): Promise<"stored" | "scheduled" | "missing">;
   remove(repo: string, environment: string, recoveryDays: number): Promise<VerifyRemoveResult>;
@@ -110,6 +115,7 @@ export function verifyEnvironmentTags(
 type Command =
   | CreateSecretCommand
   | DeleteSecretCommand
+  | DescribeSecretCommand
   | ListSecretsCommand
   | PutSecretValueCommand
   | RestoreSecretCommand
@@ -248,7 +254,8 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
           const environment = entry.Name?.startsWith(prefix)
             ? entry.Name.slice(prefix.length)
             : undefined;
-          // The name filter matches prefixes: skip another repository whose name starts alike.
+          // ListSecrets' name filter isn't a strict prefix match (it ignores case, and matches
+          // words inside a name too): keep only an environment right under this exact prefix.
           if (environment === undefined || !VERIFY_ENVIRONMENT_NAME.test(environment)) continue;
           // Defensive: ListSecrets leaves out secrets scheduled for deletion unless it's asked
           // for them (IncludePlannedDeletion, which this doesn't set).
@@ -304,6 +311,23 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
 export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
   const fileOf = (repo: string, environment: string) =>
     join(dir, verifySecretFile(repo, environment));
+  // Only a missing file is "not there": any other error (EACCES, ENOTDIR) is a failure.
+  const exists = (file: string) =>
+    stat(file).then(
+      () => true,
+      (error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+        throw error;
+      },
+    );
+  const names = async () => {
+    try {
+      return await readdir(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+  };
   return {
     where: (repo, environment) => fileOf(repo, environment),
     async put(repo, environment, variables) {
@@ -311,10 +335,7 @@ export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       // mkdir's mode applies only to a directory it makes: hold one that was there to 0700 too.
       await chmod(dir, 0o700);
-      const existed = await stat(file).then(
-        () => true,
-        () => false,
-      );
+      const existed = await exists(file);
       const temporary = `${file}.${randomUUID()}.tmp`;
       try {
         await writeFile(temporary, JSON.stringify(variables), { mode: 0o600, flag: "wx" });
@@ -327,15 +348,8 @@ export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
     },
     async list(repo) {
       const prefix = verifySecretFile(repo, "x").slice(0, -1);
-      let names: string[];
-      try {
-        names = await readdir(dir);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-        throw error;
-      }
       const found: StoredVerifyEnvironment[] = [];
-      for (const name of names) {
+      for (const name of await names()) {
         if (!name.startsWith(prefix)) continue;
         const environment = name.slice(prefix.length);
         if (!VERIFY_ENVIRONMENT_NAME.test(environment)) continue;
@@ -367,18 +381,26 @@ export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
       }
       return found.sort((a, b) => a.environment.localeCompare(b.environment));
     },
+    async leftovers(repo) {
+      // `put`'s temporary file, `<file>.<uuid>.tmp`, left when it was interrupted before rename.
+      const prefix = verifySecretFile(repo, "x").slice(0, -1);
+      return (await names())
+        .filter((name) => {
+          const match = /^(.+)\.[0-9a-f-]{36}\.tmp$/.exec(name);
+          return (
+            match?.[1]?.startsWith(prefix) === true &&
+            VERIFY_ENVIRONMENT_NAME.test(match[1].slice(prefix.length))
+          );
+        })
+        .map((name) => join(dir, name))
+        .sort();
+    },
     async state(repo, environment) {
-      return stat(fileOf(repo, environment)).then(
-        () => "stored" as const,
-        () => "missing" as const,
-      );
+      return (await exists(fileOf(repo, environment))) ? "stored" : "missing";
     },
     async remove(repo, environment) {
       const file = fileOf(repo, environment);
-      const existed = await stat(file).then(
-        () => true,
-        () => false,
-      );
+      const existed = await exists(file);
       await rm(file, { force: true });
       return existed ? { status: "removed" } : { status: "missing" };
     },

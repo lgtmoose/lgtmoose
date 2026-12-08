@@ -14,7 +14,12 @@ import {
   type ConversationGitHub,
   type PullInfo,
 } from "./conversation.js";
-import { VERIFY_RUNNER_NOT_DEPLOYED, VERIFY_RUNS_OFF, type VerifyRunRecord } from "./verify-run.js";
+import {
+  PULL_FILES_LISTED_MAX,
+  VERIFY_RUNNER_NOT_DEPLOYED,
+  VERIFY_RUNS_OFF,
+  type VerifyRunRecord,
+} from "./verify-run.js";
 
 /**
  * `@lgtmoose verify` (NIC-1319): off by default, and who may start a verify run when it's on.
@@ -583,6 +588,24 @@ describe("@lgtmoose verify with verify runs on", () => {
     );
   });
 
+  it("says .lgtmoose.yaml may be changed when GitHub's file list stops at its limit", async () => {
+    const many = Array.from({ length: PULL_FILES_LISTED_MAX }, (_, i) => `src/f${i}.ts`);
+    const refused = fake({ policy: { repos: [REPO], hosts: [] }, files: many });
+    await handleConversation(refused.deps, job());
+    expect(answer(refused.replies)[0]).toContain(
+      "This pull request changes more than 3,000 files, more than GitHub lists, so it may change `.lgtmoose.yaml`, but only the `verify:` block on base branch main counts.",
+    );
+    const accepted = fake({ policy: POLICY, files: many });
+    await handleConversation(accepted.deps, job());
+    expect(answer(accepted.replies)[0]).toContain(
+      "It uses the `verify:` block on base branch main, not any change this pull request makes to `.lgtmoose.yaml` (it changes more files than GitHub lists).",
+    );
+    // One short of the limit is the whole list: no note.
+    const whole = fake({ policy: POLICY, files: many.slice(1) });
+    await handleConversation(whole.deps, job());
+    expect(answer(whole.replies)[0]).not.toContain(".lgtmoose.yaml");
+  });
+
   it("runs as the base branch says when the PR changes verify: on its own branch", async () => {
     const f = fake({ policy: POLICY, files: [".lgtmoose.yaml"] });
     await handleConversation(f.deps, job());
@@ -713,6 +736,25 @@ describe("@lgtmoose verify with verify runs on", () => {
     expect(f.logs.map((log) => log.message)).toContain(
       "verify: the base branch's verify block couldn't be read",
     );
+  });
+
+  it("logs a thrown value that isn't an Error, even a circular one, and still replies", async () => {
+    const f = fake({ policy: POLICY });
+    const github = await f.deps.github(7);
+    const circular: Record<string, unknown> = { big: 1n };
+    circular.self = circular;
+    github.verifyRunsBlockAt = async () => {
+      throw circular;
+    };
+    f.deps.github = async () => github;
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual([
+      "The `verify:` block on the base branch couldn't be read, so nothing was run. Try again later.",
+    ]);
+    expect(f.logs).toContainEqual({
+      message: "verify: the base branch's verify block couldn't be read",
+      fields: { repo: REPO, prNumber: 12, error: "[object Object]" },
+    });
   });
 
   it("says the default branch couldn't be read, not the base, when that read fails", async () => {

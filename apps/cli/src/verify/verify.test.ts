@@ -1,5 +1,5 @@
 import type * as FsPromises from "node:fs/promises";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -516,8 +516,11 @@ describe("the AWS store", () => {
                 ],
                 LastChangedDate: new Date("2026-12-01T00:00:00Z"),
               },
-              // Another repository whose name starts the same way.
-              { Name: "lgtmoose/verify/acme/web/x/qa" },
+              // What the name filter can also return, as it isn't a strict prefix match: another
+              // case, the words further in, and a deeper name. None is this repository's.
+              { Name: "LGTMOOSE/verify/acme/web/qa" },
+              { Name: "backup/lgtmoose/verify/acme/web/qa" },
+              { Name: "lgtmoose/verify/acme/web/qa/old" },
             ],
           };
         }
@@ -776,6 +779,46 @@ describe("the docker compose store", () => {
   });
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
+  });
+
+  it("treats only a missing file as missing: other errors fail", async () => {
+    // A file where the directory should be: stat says ENOTDIR, not ENOENT.
+    const notDir = join(dir, "not-a-dir");
+    await writeFile(notDir, "");
+    const store = secretsDirVerifyEnvStore(notDir);
+    await expect(store.state("acme/web", "qa")).rejects.toMatchObject({ code: "ENOTDIR" });
+    await expect(store.remove("acme/web", "qa", 7)).rejects.toMatchObject({ code: "ENOTDIR" });
+    const result = await verify(harness({ store }), "env", "remove", "acme/web", "qa", "--yes");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("ENOTDIR");
+    expect(result.stderr).not.toContain("doesn't exist");
+  });
+
+  it("names a file an interrupted set left, never its values, and cleans up after a failed write", async () => {
+    const secrets = join(dir, "verify");
+    const store = secretsDirVerifyEnvStore(secrets);
+    await store.put("acme/web", "staging", { A: "1" });
+    const left = join(
+      secrets,
+      "lgtmoose__verify__acme__web__qa.0f8fad5b-d9cb-469f-a165-70867728950e.tmp",
+    );
+    await writeFile(left, JSON.stringify({ A: SECRETS[0] }), { mode: 0o600 });
+    // Another repository's is its own business.
+    await writeFile(
+      join(secrets, "lgtmoose__verify__acme__other__qa.0f8fad5b-d9cb-469f-a165-70867728950e.tmp"),
+      "{}",
+    );
+    const result = await verify(harness({ store }), "env", "list", "acme/web");
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe(
+      `Warning: ${left} is left from an interrupted \`set\` and may hold values: delete it.\n`,
+    );
+    expect(result.stdout).toContain("  staging: A");
+    // A write that fails removes its own temporary file: here the target is a directory.
+    const target = join(secrets, "lgtmoose__verify__acme__web__dev");
+    await mkdir(join(target, "inside"), { recursive: true });
+    await expect(store.put("acme/web", "dev", { A: SECRETS[1] ?? "" })).rejects.toThrow();
+    expect((await readdir(secrets)).filter((name) => name.includes("__dev."))).toEqual([]);
   });
 
   it("writes a private file per environment, lists names only, and deletes at once", async () => {

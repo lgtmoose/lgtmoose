@@ -85,8 +85,11 @@ export interface VerifyRunRequest {
    * `ConfigError` when it's invalid. Optional: without it, the block can't be read.
    */
   blockAt?: (sha: string) => Promise<VerifyRunsBlock | undefined>;
-  /** The paths the pull request changes, to say when it edits `.lgtmoose.yaml`. */
-  files?: () => Promise<readonly string[]>;
+  /**
+   * The files the pull request changes, to say when it edits `.lgtmoose.yaml`: each one's paths,
+   * and how many files GitHub listed (it lists `PULL_FILES_LISTED_MAX` at most).
+   */
+  files?: () => Promise<{ paths: readonly string[]; listed: number }>;
   /** Records an accepted run. Optional: without it, the request can't be accepted. */
   record?: (run: VerifyRunRecord) => Promise<void>;
   log(message: string, fields?: Record<string, unknown>): void;
@@ -126,13 +129,10 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   const baseRef = pull.baseRef;
   // Each way a request can't be decided says which part was missing, in the reply and the log.
   const unavailable = (log: string, reply: string, error?: unknown): VerifyRunOutcome => {
-    request.log(`verify: ${log}`, {
-      repo,
-      prNumber: request.prNumber,
-      ...(error === undefined
-        ? {}
-        : { error: error instanceof Error ? error.message : JSON.stringify(error) }),
-    });
+    const fields: Record<string, unknown> = { repo, prNumber: request.prNumber };
+    // String(), never JSON.stringify: that throws on a circular or BigInt value.
+    if (error !== undefined) fields.error = errorText(error);
+    request.log(`verify: ${log}`, fields);
     return refuse(reply);
   };
   const cantRead = (error?: unknown, note = ""): VerifyRunOutcome =>
@@ -155,9 +155,11 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   const base = inline(baseRef);
   const editsConfig = await changesRepoConfig(request);
   // Every refusal from here on, the block read or not, says the PR's own `.lgtmoose.yaml` doesn't count.
-  const editsNote = editsConfig
-    ? ` This pull request changes \`.lgtmoose.yaml\`, but only the \`verify:\` block on base branch ${base} counts.`
-    : "";
+  const changes = editsConfig === "maybe" ? MAYBE_CHANGES : "This pull request changes";
+  const editsNote =
+    editsConfig === "no"
+      ? ""
+      : ` ${changes} \`.lgtmoose.yaml\`, but only the \`verify:\` block on base branch ${base} counts.`;
   let configSha: string;
   let block: VerifyRunsBlock | undefined;
   try {
@@ -174,9 +176,9 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
   if (block === undefined) {
     return refuse(
       `Base branch ${base} has no \`verify:\` block in \`.lgtmoose.yaml\`, so nothing was run.` +
-        (editsConfig
-          ? " This pull request changes `.lgtmoose.yaml`, but a `verify:` block counts only once it's on the base branch."
-          : ""),
+        (editsConfig === "no"
+          ? ""
+          : ` ${changes} \`.lgtmoose.yaml\`, but a \`verify:\` block counts only once it's on the base branch.`),
     );
   }
   if (!verifyRunsAllowBranch(block, baseRef)) {
@@ -247,9 +249,7 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     reply:
       `Verify run recorded for ${pull.headSha.slice(0, 7)} with environment \`${block.environment}\`, ` +
       `but it's blocked: ${VERIFY_RUNNER_NOT_DEPLOYED}. Nothing was run.` +
-      (editsConfig
-        ? ` It uses the \`verify:\` block on base branch ${base}, not this pull request's changes to \`.lgtmoose.yaml\`.`
-        : ""),
+      usesNote(editsConfig, base),
   };
 }
 
@@ -311,17 +311,43 @@ function invalidReply(error: ConfigError, where: string): string {
   return `The \`verify:\` block on ${where} is invalid (${parts.join(", ")}), so nothing was run.`;
 }
 
-/** Whether the pull request changes `.lgtmoose.yaml`. False when the files can't be read. */
-async function changesRepoConfig(request: VerifyRunRequest): Promise<boolean> {
-  if (request.files === undefined) return false;
+/** On an accepted run, which `verify:` block it uses when the pull request (maybe) changes one. */
+function usesNote(editsConfig: "yes" | "no" | "maybe", base: string): string {
+  if (editsConfig === "no") return "";
+  const changes =
+    editsConfig === "yes"
+      ? "this pull request's changes to `.lgtmoose.yaml`"
+      : "any change this pull request makes to `.lgtmoose.yaml` (it changes more files than GitHub lists)";
+  return ` It uses the \`verify:\` block on base branch ${base}, not ${changes}.`;
+}
+
+/** An error for the log: its message, or `String()` of anything else (never JSON, which can throw). */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The most files GitHub lists for a pull request (`/pulls/{n}/files`). */
+export const PULL_FILES_LISTED_MAX = 3000;
+
+/** The note's start when the file list was cut off, so a change can't be ruled out. */
+const MAYBE_CHANGES = `This pull request changes more than ${PULL_FILES_LISTED_MAX.toLocaleString("en-US")} files, more than GitHub lists, so it may change`;
+
+/**
+ * Whether the pull request changes `.lgtmoose.yaml`: "maybe" when GitHub's list stopped at its
+ * limit without it. "no" when the files can't be read.
+ */
+async function changesRepoConfig(request: VerifyRunRequest): Promise<"yes" | "no" | "maybe"> {
+  if (request.files === undefined) return "no";
   try {
-    return (await request.files()).includes(".lgtmoose.yaml");
+    const { paths, listed } = await request.files();
+    if (paths.includes(".lgtmoose.yaml")) return "yes";
+    return listed >= PULL_FILES_LISTED_MAX ? "maybe" : "no";
   } catch (error) {
     request.log("verify: the pull request's files couldn't be read", {
       repo: request.repo,
       prNumber: request.prNumber,
       error: error instanceof Error ? error.message : String(error),
     });
-    return false;
+    return "no";
   }
 }

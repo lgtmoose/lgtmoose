@@ -1102,6 +1102,7 @@ const helpOptions = (deps: ConversationDeps) => ({ verifyRuns: deps.verifyRuns !
 function verifyRun(context: Context): Promise<Outcome> {
   const { deps, github, job } = context;
   const { store } = deps;
+  const tip = github.branchTip?.bind(github);
   return verifyRunCommand({
     policy: deps.verifyRuns,
     repo: job.repo,
@@ -1110,22 +1111,20 @@ function verifyRun(context: Context): Promise<Outcome> {
     requestKey: context.sourceKey,
     pull: context.pull,
     hasWrite: () => hasWrite(context),
-    ...(github.branchTip === undefined
-      ? {}
-      : {
-          branchTip: async (branch: string) => {
-            if (github.branchTip === undefined) throw new Error("no branch reader");
-            return github.branchTip(job.repo, branch);
-          },
-        }),
+    ...(tip === undefined ? {} : { branchTip: (branch: string) => tip(job.repo, branch) }),
     ...(github.verifyRunsBlockAt === undefined
       ? {}
       : { blockAt: async (sha: string) => github.verifyRunsBlockAt?.(job.repo, sha) }),
     // A rename counts both paths: moving `.lgtmoose.yaml` away changes it too.
-    files: async () =>
-      (await github.files(job.repo, job.prNumber)).flatMap((file) =>
-        file.previousPath === undefined ? [file.path] : [file.path, file.previousPath],
-      ),
+    files: async () => {
+      const files = await github.files(job.repo, job.prNumber);
+      return {
+        paths: files.flatMap((file) =>
+          file.previousPath === undefined ? [file.path] : [file.path, file.previousPath],
+        ),
+        listed: files.length,
+      };
+    },
     ...(store.recordVerifyRun === undefined
       ? {}
       : { record: async (run: VerifyRunRecord) => store.recordVerifyRun?.(run) }),
