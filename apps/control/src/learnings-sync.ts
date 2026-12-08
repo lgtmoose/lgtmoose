@@ -7,6 +7,7 @@ import {
   learningIdsInFile,
   ownedBy,
   renderLearningsFile,
+  sameLearnings,
   type LearningStore,
   type OrgRoleReader,
   type PermissionReader,
@@ -47,10 +48,12 @@ import { commandHandle } from "./prepare.js";
  *   closed meanwhile is settled against what it actually merged first. And a merged PR
  *   retires anything only if the recorded commit is in the history of the head it merged:
  *   GitHub moves a PR's head after a branch update asynchronously, so a PR can still merge
- *   an older push. One that didn't is settled without retiring anything.
+ *   an older push, and a rebased branch has new commits. One that didn't is settled without
+ *   retiring anything, and so is one that left something other than a readable file there.
  *   An archived repository is still settled, but never synced. One no installation lists any
  *   more (removed from the installation, renamed, deleted, transferred) can't be read, so its
- *   pending push is dropped and a merge there retires nothing.
+ *   pending push is dropped and a merge there retires nothing. A suspended installation, or one
+ *   whose listing failed, is skipped, and its repositories' pending pushes are kept.
  * - **Only the repository's own learnings.** Org-wide ones, and other repositories' names, are
  *   left out of the file: they may come from private repositories, and this one may be public.
  */
@@ -83,6 +86,7 @@ export function pullBody(handle: string | undefined): string {
     `This PR writes the active learnings LGTMoose reviews this repository with to \`${LEARNINGS_FILE_PATH}\`.`,
     "",
     `- **To retire one of this repository's learnings**, delete its line from the file in this PR and merge it. LGTMoose retires it within a day, as ${command("forget")} by whoever merged, with the same access check (write access).`,
+    `- **Merge without rebasing the branch.** A rebased branch (updated with a rebase, or force-pushed) retires nothing; use ${command("forget")} instead.`,
     `- **Org-wide learnings** aren't listed. Use ${command("forget")} for them.`,
     `- **Other edits aren't kept.** Use ${command("learn:")} and ${command("forget")} to change learnings.`,
     "",
@@ -98,6 +102,17 @@ export class SyncWriteRefused extends Error {
   constructor(message: string) {
     super(message);
     this.name = "SyncWriteRefused";
+  }
+}
+
+/**
+ * The path holds something that isn't a readable text file: a directory, a submodule, or a file
+ * too large for the contents API. Unlike a failed read, asking again won't help.
+ */
+export class SyncFileUnreadable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SyncFileUnreadable";
   }
 }
 
@@ -125,7 +140,10 @@ export interface LearningsSyncRepos {
    * repository, which has no commit.
    */
   defaultBranch(repo: string): Promise<{ name: string; sha: string; treeSha: string } | undefined>;
-  /** A file's text at a commit or branch; undefined when there's none. */
+  /**
+   * A file's text at a commit or branch; undefined when there's none. Throws
+   * `SyncFileUnreadable` when the path isn't a readable text file.
+   */
   fileAt(repo: string, path: string, ref: string): Promise<string | undefined>;
   pull(repo: string, number: number): Promise<SyncPull>;
   /**
@@ -166,7 +184,9 @@ export interface LearningsSyncGitHub {
    * The App's installations, with the account each is on and whether it was granted Contents
    * and Pull requests write.
    */
-  installations(): Promise<{ id: number; account: string; canWrite: boolean }[]>;
+  installations(): Promise<
+    { id: number; account: string; canWrite: boolean; suspended?: boolean }[]
+  >;
   forInstallation(installationId: number): Promise<LearningsSyncRepos>;
   /** The App's slug: commands are `@<slug>`. */
   slug?: () => Promise<string>;
@@ -240,6 +260,8 @@ export interface LearningsSyncCounts {
   deferred: number;
   /** Unsettled pushes to repositories no installation lists any more, dropped. */
   expired: number;
+  /** Suspended installations, skipped. */
+  suspended: number;
   errors: number;
 }
 
@@ -277,6 +299,7 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
     learningsRetired: 0,
     deferred: 0,
     expired: 0,
+    suspended: 0,
     errors: 0,
   };
   if (deps.shadow) {
@@ -298,9 +321,21 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
       canWrite: boolean;
       archived: boolean;
     }[] = [];
-    let listedAll = true;
+    // Accounts whose installation wasn't listed (suspended, or the listing failed): their
+    // pending pushes are kept, not dropped as no longer listed.
+    const unlistedOwners = new Set<string>();
     for (const installation of await deps.github.installations()) {
       if (!allowed(installation.account)) continue;
+      if (installation.suspended === true) {
+        // GitHub refuses a suspended installation a token: nothing can be read until it's back.
+        counts.suspended += 1;
+        unlistedOwners.add(installation.account.toLowerCase());
+        deps.log("learnings sync: installation suspended, skipped", {
+          installationId: installation.id,
+          account: installation.account,
+        });
+        continue;
+      }
       if (!installation.canWrite) {
         counts.skippedPermission += 1;
         deps.log(
@@ -318,7 +353,7 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
           }
         }
       } catch (error) {
-        listedAll = false;
+        unlistedOwners.add(installation.account.toLowerCase());
         counts.errors += 1;
         deps.log("learnings sync: installation not listed", {
           installationId: installation.id,
@@ -351,11 +386,11 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
       }
     }
     // A pending repository nobody lists any more (renamed, deleted, transferred) is dropped,
-    // so it isn't looked for every day. Only once every installation was listed.
-    if (listedAll) {
+    // so it isn't looked for every day. Not when its account's installation wasn't listed.
+    {
       const seen = new Set(listed.map(({ repo }) => repo.toLowerCase()));
       for (const key of unsettled) {
-        if (seen.has(key)) continue;
+        if (seen.has(key) || unlistedOwners.has(key.split("/")[0] ?? "")) continue;
         try {
           const record = await deps.store.latest(key);
           if (record !== undefined) await deps.store.settle(record.id);
@@ -451,6 +486,11 @@ async function settle(
         pr: record.prNumber,
         commit: record.commitSha,
         head: pull.headSha,
+        why:
+          pull.headSha === undefined
+            ? "GitHub gave no head commit"
+            : "the recorded commit isn't in the merged head's history: the branch was rebased or " +
+              "force-pushed, or GitHub merged an older push",
       });
     }
   }
@@ -496,7 +536,16 @@ async function syncRepo(
   });
   const content = renderLearningsFile(repo, learnings);
   const contentSha256 = sha256(content);
-  if ((await github.fileAt(repo, LEARNINGS_FILE_PATH, base.sha)) === content) {
+  // The default branch's file, compared by the learnings it describes: one a merged PR left
+  // with an empty heading, or without "No active learnings.", has the same learnings.
+  const current = await github
+    .fileAt(repo, LEARNINGS_FILE_PATH, base.sha)
+    .catch((error: unknown) => {
+      // Not a readable file (say a directory): not the current file, so the PR replaces it.
+      if (error instanceof SyncFileUnreadable) return undefined;
+      throw error;
+    });
+  if (current !== undefined && sameLearnings(current, content)) {
     // The default branch has it already. An open PR proposes something older: merged, it
     // would write stale learnings back, so it's closed.
     // One with no record (say the run stopped after opening it) is closed too.
@@ -576,8 +625,26 @@ async function retireRemoved(
   pull: SyncPull,
   counts: LearningsSyncCounts,
 ): Promise<void> {
-  if (pull.mergeCommitSha === undefined || pull.mergedBy === undefined) return;
-  const merged = await github.fileAt(repo, LEARNINGS_FILE_PATH, pull.mergeCommitSha);
+  if (pull.mergeCommitSha === undefined || pull.mergedBy === undefined) {
+    deps.log("learnings sync: merged PR has no merge commit or merger, nothing retired", {
+      repo,
+      pr: record.prNumber,
+    });
+    return;
+  }
+  let merged: string | undefined;
+  try {
+    merged = await github.fileAt(repo, LEARNINGS_FILE_PATH, pull.mergeCommitSha);
+  } catch (error) {
+    // Asking again won't help, so it's settled. Any other failure throws, and it's retried.
+    if (!(error instanceof SyncFileUnreadable)) throw error;
+    deps.log("learnings sync: merged learnings file can't be read, nothing retired", {
+      repo,
+      pr: record.prNumber,
+      error: reason(error),
+    });
+    return;
+  }
   if (merged === undefined) {
     deps.log("learnings sync: merged PR has no learnings file, nothing retired", {
       repo,

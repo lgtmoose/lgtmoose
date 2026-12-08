@@ -80,4 +80,5 @@ export {
   learningIdsInFile,
   ownedBy,
   renderLearningsFile,
+  sameLearnings,
 } from "./sync-file.js";

@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { GitHubClient } from "@lgtmoose/poster";
 import { describe, expect, it } from "vitest";
-import { SyncWriteRefused } from "./learnings-sync.js";
+import { SyncFileUnreadable, SyncWriteRefused } from "./learnings-sync.js";
 import { githubLearningsSync, installationLearningsSync } from "./learnings-sync-aws.js";
 
 /** A fetch that answers `METHOD path` from `replies` (404 otherwise), and records each request. */
@@ -24,6 +24,33 @@ const client = (fetchFn: typeof fetch) =>
   new GitHubClient({ token: async () => "t", fetch: fetchFn });
 
 describe("installationLearningsSync", () => {
+  it("reads a path that isn't a readable file as unreadable, and a failed read as an error", async () => {
+    const contents = "GET /repos/acme/shop/contents/.lgtmoose/learnings.md?ref=";
+    const { fetchFn } = fakeFetch({
+      [`${contents}dir`]: { body: [{ name: "a.md", type: "file" }] },
+      [`${contents}big`]: { body: { type: "file", content: "", encoding: "none" } },
+      [`${contents}sub`]: { body: { type: "submodule", submodule_git_url: "x" } },
+      [`${contents}ok`]: {
+        body: {
+          type: "file",
+          content: Buffer.from("# x\n").toString("base64"),
+          encoding: "base64",
+        },
+      },
+      [`${contents}broken`]: { status: 502, body: { message: "Bad gateway" } },
+    });
+    const github = installationLearningsSync(client(fetchFn), () => {});
+    const read = (ref: string) => github.fileAt("acme/shop", ".lgtmoose/learnings.md", ref);
+    for (const ref of ["dir", "big", "sub"]) {
+      await expect(read(ref)).rejects.toBeInstanceOf(SyncFileUnreadable);
+    }
+    expect(await read("ok")).toBe("# x\n");
+    expect(await read("missing")).toBeUndefined();
+    const failed = await read("broken").catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(Error);
+    expect(failed).not.toBeInstanceOf(SyncFileUnreadable);
+  });
+
   it("lists archived repositories too, marked, so a merged sync PR in one is still settled", async () => {
     const { fetchFn } = fakeFetch({
       "GET /installation/repositories?per_page=100&page=1": {
@@ -169,7 +196,36 @@ describe("installationLearningsSync", () => {
   });
 });
 
+const { privateKey: appKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const APP = { appId: 1, privateKey: appKey.export({ type: "pkcs1", format: "pem" }).toString() };
+
 describe("githubLearningsSync", () => {
+  it("marks a suspended installation", async () => {
+    const { fetchFn } = fakeFetch({
+      "GET /app/installations?per_page=100&page=1": {
+        body: [
+          {
+            id: 1,
+            account: { login: "acme" },
+            permissions: { contents: "write", pull_requests: "write" },
+            suspended_at: null,
+          },
+          {
+            id: 2,
+            account: { login: "beta" },
+            permissions: { contents: "read" },
+            suspended_at: "2026-11-01T00:00:00Z",
+          },
+        ],
+      },
+    });
+    const github = githubLearningsSync(APP, { timeoutMs: 1000, log: () => {}, fetch: fetchFn });
+    expect(await github.installations()).toEqual([
+      { id: 1, account: "acme", canWrite: true, suspended: false },
+      { id: 2, account: "beta", canWrite: false, suspended: true },
+    ]);
+  });
+
   it("reads the App's slug once with the App JWT", async () => {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const { fetchFn, asked } = fakeFetch({ "GET /app": { body: { slug: "lgtmoose-acme" } } });

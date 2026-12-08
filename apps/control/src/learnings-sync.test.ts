@@ -10,7 +10,9 @@ import { describe, expect, it } from "vitest";
 import {
   SYNC_BRANCH,
   SYNC_INTERVAL_MS,
+  SyncFileUnreadable,
   SyncWriteRefused,
+  pullBody,
   syncLearnings,
   type LearningSyncRecord,
   type LearningSyncStore,
@@ -38,6 +40,10 @@ interface FakeRepo {
   archived?: boolean;
   /** Runs as a commit is made, before the branch moves. */
   onCommit?: () => void;
+  /** Refs where the learnings file isn't a readable file (a directory, or over 1 MB). */
+  unreadable?: Set<string>;
+  /** Reads of the learnings file that fail with a 502 before one succeeds. */
+  failingReads?: number;
   /** The bodies of the PRs the sync opened. */
   bodies?: string[];
   /** The sync branch's tip, and each commit's parent. */
@@ -69,6 +75,8 @@ function setConfig(repo: FakeRepo, config: string) {
 interface FakeInstallation {
   account: string;
   canWrite: boolean;
+  /** GitHub refuses a suspended installation a token. */
+  suspended?: boolean;
   repos: Record<string, FakeRepo>;
 }
 
@@ -101,6 +109,15 @@ function fakeGitHub(
         if (path === ".lgtmoose.yaml" && target.refuseConfigRead === true) {
           target.refuseConfigRead = false;
           throw new GitHubError(403, "Resource not accessible by integration", "GET", "/x");
+        }
+        if (path === LEARNINGS_FILE_PATH) {
+          if (target.unreadable?.has(ref) === true) {
+            throw new SyncFileUnreadable(`${path} is a directory.`);
+          }
+          if ((target.failingReads ?? 0) > 0) {
+            target.failingReads = (target.failingReads ?? 0) - 1;
+            throw new GitHubError(502, "Bad gateway", "GET", "/contents");
+          }
         }
         return target.files.get(ref)?.get(path);
       },
@@ -175,8 +192,14 @@ function fakeGitHub(
         id: index + 1,
         account: installation.account,
         canWrite: installation.canWrite,
+        ...(installation.suspended === true ? { suspended: true } : {}),
       })),
-    forInstallation: async (id) => forRepos(installations[id - 1]?.repos ?? {}),
+    forInstallation: async (id) => {
+      if (installations[id - 1]?.suspended === true) {
+        throw new GitHubError(403, "This installation has been suspended", "POST", "/token");
+      }
+      return forRepos(installations[id - 1]?.repos ?? {});
+    },
   };
 }
 
@@ -1002,6 +1025,138 @@ describe("syncLearnings", () => {
         expect(body).toContain(`\`${handle} learn:\``);
       }
       expect(body).not.toContain("@lgtmoose ");
+    }
+  });
+
+  it("tells people to merge without rebasing, and logs why a rebased merge retires nothing", async () => {
+    expect(pullBody("lgtmoose-acme")).toContain(
+      "**Merge without rebasing the branch.** A rebased branch (updated with a rebase, or force-pushed) retires nothing; use `@lgtmoose-acme forget` instead.",
+    );
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, tick } = setup(
+      { "acme/shop": shop },
+      { permissions: { maya: "write" } },
+    );
+    const removed = (await learnings.insert(learning({ text: "Remove me." }), [])).learning;
+    await syncLearnings(deps);
+    // Rebased: the merged head has new commits, not the recorded one.
+    shop.parents.set("rebased-1", "main-1");
+    merge(shop, 100, "# LGTMoose learnings\n", "maya", "rebased-1");
+    const fields: Record<string, unknown>[] = [];
+    deps.log = (message, extra) => {
+      if (message.includes("didn't merge the recorded push")) fields.push(extra ?? {});
+    };
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0, errors: 0 });
+    expect((await learnings.get(removed.id))?.status).toBe("active");
+    expect(String(fields[0]?.why)).toContain("rebased or force-pushed");
+  });
+
+  it("settles a merge whose learnings file isn't readable, and syncs again after", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, store, logs, tick, later } = setup(
+      { "acme/shop": shop },
+      { permissions: { maya: "write" } },
+    );
+    const kept = (await learnings.insert(learning({ text: "Kept." }), [])).learning;
+    await syncLearnings(deps);
+    // The merge left a directory (or a file over 1 MB) at the path.
+    merge(shop, 100, "# LGTMoose learnings\n");
+    shop.unreadable = new Set(["merge-100"]);
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0, errors: 0 });
+    expect(store.rows.every((row) => row.settled)).toBe(true);
+    expect((await learnings.get(kept.id))?.status).toBe("active");
+    expect(logs).toContain("learnings sync: merged learnings file can't be read, nothing retired");
+
+    // Not blocked: when it's due, the PR writes the file over what's there.
+    later();
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+  });
+
+  it("retries a merged learnings file whose read failed", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, store, tick } = setup(
+      { "acme/shop": shop },
+      { permissions: { maya: "write" } },
+    );
+    const removed = (await learnings.insert(learning({ text: "Remove me." }), [])).learning;
+    await syncLearnings(deps);
+    merge(shop, 100, "# LGTMoose learnings\n");
+    shop.failingReads = 1;
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0, errors: 1 });
+    expect(store.rows[0]?.settled).toBe(false);
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 1, errors: 0 });
+    expect((await learnings.get(removed.id))?.status).toBe("retired");
+  });
+
+  it("skips a suspended installation and still drops other accounts' unlisted pushes", async () => {
+    const gone = fakeRepo(ENABLED);
+    const paused = fakeRepo(ENABLED);
+    const acme: Record<string, FakeRepo> = { "acme/gone": gone };
+    const betaRepos: Record<string, FakeRepo> = { "beta/paused": paused };
+    const beta: FakeInstallation = { account: "beta", canWrite: true, repos: betaRepos };
+    const { deps, learnings, store, logs, tick } = setup(acme, { more: [beta] });
+    await learnings.insert(learning({ repo: "acme/gone" }), []);
+    await learnings.insert(learning({ org: "beta", repo: "beta/paused" }), []);
+    await syncLearnings(deps);
+    expect(store.rows.filter((row) => !row.settled)).toHaveLength(2);
+
+    delete acme["acme/gone"];
+    beta.suspended = true;
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ suspended: 1, expired: 1, errors: 0 });
+    expect(logs).toContain("learnings sync: installation suspended, skipped");
+    // The suspended account's pending push is kept for when it's back.
+    expect(store.rows.filter((row) => !row.settled)).toMatchObject([{ repo: "beta/paused" }]);
+  });
+
+  it("logs a merged PR with no merge commit or merger", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings, store, logs, tick } = setup({ "acme/shop": shop });
+    await learnings.insert(learning(), []);
+    await syncLearnings(deps);
+    shop.pulls.set(100, {
+      state: "closed",
+      merged: true,
+      mergeCommitSha: undefined,
+      mergedBy: undefined,
+      headSha: shop.branchHead,
+    });
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: 0, errors: 0 });
+    expect(logs).toContain(
+      "learnings sync: merged PR has no merge commit or merger, nothing retired",
+    );
+    expect(store.rows[0]?.settled).toBe(true);
+  });
+
+  it("opens no PR only to tidy headings a merge left empty", async () => {
+    for (const all of [false, true]) {
+      const shop = fakeRepo(ENABLED);
+      const { deps, learnings, later } = setup(
+        { "acme/shop": shop },
+        { permissions: { maya: "write" } },
+      );
+      const kept = (await learnings.insert(learning({ text: "Kept." }), [])).learning;
+      const alone = (
+        await learnings.insert(learning({ kind: "correction", text: "Alone under its kind." }), [])
+      ).learning;
+      await syncLearnings(deps);
+      // Delete one learning's line (leaving its heading), or every learning's line.
+      const edited = (shop.commits[0]?.content ?? "")
+        .split("\n")
+        .filter((line) => !line.includes(alone.id) && (!all || !line.includes(kept.id)))
+        .join("\n");
+      merge(shop, 100, edited);
+      later();
+      expect(await syncLearnings(deps)).toMatchObject({ learningsRetired: all ? 2 : 1 });
+      expect(shop.commits).toHaveLength(1);
+      later();
+      expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 0, unchanged: 1 });
+      expect(shop.commits).toHaveLength(1);
     }
   });
 });

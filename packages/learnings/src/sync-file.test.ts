@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Learning } from "./store.js";
-import { isLearningMarkerId, learningIdsInFile, renderLearningsFile } from "./sync-file.js";
+import {
+  isLearningMarkerId,
+  learningIdsInFile,
+  renderLearningsFile,
+  sameLearnings,
+} from "./sync-file.js";
 
 let next = 0;
 function learning(overrides: Partial<Learning> = {}): Learning {
@@ -125,5 +130,37 @@ describe("isLearningMarkerId", () => {
     expect(isLearningMarkerId("0B6C3C1E-6A43")).toBe(false);
     expect(isLearningMarkerId("a b")).toBe(false);
     expect(isLearningMarkerId("")).toBe(false);
+  });
+});
+
+describe("sameLearnings", () => {
+  const kept = learning({ text: "Kept." });
+  const alone = learning({ kind: "correction", text: "Alone." });
+  const full = renderLearningsFile("acme/shop", [kept, alone]);
+  const drop = (text: string, id: string) =>
+    text
+      .split("\n")
+      .filter((line) => !line.includes(id))
+      .join("\n");
+
+  it('ignores headings left empty and a missing "No active learnings."', () => {
+    expect(sameLearnings(drop(full, alone.id), renderLearningsFile("acme/shop", [kept]))).toBe(
+      true,
+    );
+    expect(
+      sameLearnings(drop(drop(full, alone.id), kept.id), renderLearningsFile("acme/shop", [])),
+    ).toBe(true);
+  });
+
+  it("tells apart a learning added, removed, reworded or moved to another heading", () => {
+    expect(sameLearnings(full, renderLearningsFile("acme/shop", [kept]))).toBe(false);
+    expect(sameLearnings(renderLearningsFile("acme/shop", [kept]), full)).toBe(false);
+    expect(
+      sameLearnings(full, renderLearningsFile("acme/shop", [{ ...kept, text: "Changed." }, alone])),
+    ).toBe(false);
+    expect(
+      sameLearnings(full, renderLearningsFile("acme/shop", [{ ...kept, kind: "scoping" }, alone])),
+    ).toBe(false);
+    expect(sameLearnings(full, full)).toBe(true);
   });
 });

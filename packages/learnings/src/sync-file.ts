@@ -121,6 +121,43 @@ export function renderLearningsFile(
 }
 
 /**
+ * Each learning a sync file lists, by ID: its line and the kind and scope headings it's under.
+ * Only lines with a marker count, so headings left empty and the "No active learnings." line
+ * don't.
+ */
+function listedLearnings(text: string): Map<string, string> {
+  const listed = new Map<string, string>();
+  let kind = "";
+  let scope = "";
+  for (const line of text.split("\n").map((part) => part.trim())) {
+    if (line.startsWith("### ")) scope = line;
+    else if (line.startsWith("## ")) {
+      kind = line;
+      scope = "";
+    } else {
+      for (const match of line.matchAll(MARKER)) {
+        listed.set(match[1] ?? "", `${kind}\n${scope}\n${line}`);
+      }
+    }
+  }
+  return listed;
+}
+
+/**
+ * Whether two sync files list the same learnings, each with the same line under the same
+ * headings: what a sync would change. The rest of the file (the intro, empty headings, "No
+ * active learnings.") doesn't count, so a merged file that only lost a heading with its last
+ * line is the same as the one rendered without it.
+ */
+export function sameLearnings(a: string, b: string): boolean {
+  const left = listedLearnings(a);
+  const right = listedLearnings(b);
+  if (left.size !== right.size) return false;
+  for (const [id, line] of left) if (right.get(id) !== line) return false;
+  return true;
+}
+
+/**
  * The learning IDs in a sync file's markers, wherever they are in it. Untrusted input: only
  * the marker's ID is read, and an ID only keeps a learning, so a stray marker can never retire
  * one.

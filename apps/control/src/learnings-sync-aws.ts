@@ -11,6 +11,7 @@ import { z } from "zod";
 import type { Db } from "./database.js";
 import { collaboratorPermissionOrThrow, orgRole } from "./github-access.js";
 import {
+  SyncFileUnreadable,
   SyncWriteRefused,
   type LearningSyncRecord,
   type LearningSyncStore,
@@ -18,7 +19,7 @@ import {
   type LearningsSyncRepos,
 } from "./learnings-sync.js";
 import type { GitHubAppCredentials } from "./reconcile-aws.js";
-import { fileTextAt } from "./repo-config.js";
+import { NotAFile, fileTextAt } from "./repo-config.js";
 
 /**
  * `learning_syncs` and `learning_sync_checks` (NIC-838): the commits the learnings sync pushed,
@@ -93,6 +94,7 @@ const installationsReply = z.array(
     id: z.number().int().positive(),
     account: z.object({ login: z.string() }).nullable(),
     permissions: z.record(z.string(), z.string()).default({}),
+    suspended_at: z.string().nullable().optional(),
   }),
 );
 const repositoriesReply = z.object({
@@ -158,6 +160,7 @@ export function githubLearningsSync(
                 account: row.account.login,
                 canWrite:
                   row.permissions.contents === "write" && row.permissions.pull_requests === "write",
+                suspended: typeof row.suspended_at === "string",
               },
             ],
       );
@@ -201,7 +204,14 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
       const branch = branchReply.parse(reply);
       return { name, sha: branch.commit.sha, treeSha: branch.commit.commit.tree.sha };
     },
-    fileAt: (repo, path, ref) => fileTextAt(github, repo, path, ref),
+    async fileAt(repo, path, ref) {
+      try {
+        return await fileTextAt(github, repo, path, ref);
+      } catch (error) {
+        if (error instanceof NotAFile) throw new SyncFileUnreadable(error.message);
+        throw error;
+      }
+    },
     async pull(repo, number) {
       const reply = pullReply.parse(await github.request("GET", `${base(repo)}/pulls/${number}`));
       return {
