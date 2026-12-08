@@ -119,6 +119,17 @@ const pullsReply = z.array(
 const shaReply = z.object({ sha: z.string() });
 const numberReply = z.object({ number: z.number().int().positive() });
 
+/**
+ * A write's failure as the caller reads it: a 403 that isn't a rate limit is GitHub refusing it
+ * (a missing permission), `SyncWriteRefused`; anything else is returned as it is.
+ */
+function refusedWrite(error: unknown): unknown {
+  if (error instanceof GitHubError && error.status === 403 && !error.rateLimited) {
+    return new SyncWriteRefused(error.message);
+  }
+  return error;
+}
+
 /** A ref that isn't there: GitHub answers 404, or 422 "Reference does not exist". */
 function notFound(error: GitHubError): boolean {
   return (
@@ -262,6 +273,7 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
       return rows.map((row) => ({ number: row.number, baseRef: row.base.ref }));
     },
     async commit(repo, branch, from, file, message, { fresh }) {
+      // Only the writes below map to `SyncWriteRefused`; the branch read throws as it is.
       let tree: string;
       try {
         tree = shaReply.parse(
@@ -271,20 +283,25 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
           }),
         ).sha;
       } catch (error) {
-        // Such as a file where the path needs a directory (`.lgtmoose` is a file): asking again
-        // won't help.
+        // A 422 is such as a file where the path needs a directory (`.lgtmoose` is a file):
+        // asking again won't help.
         if (error instanceof GitHubError && error.status === 422) {
           throw new SyncWriteRefused(`${file.path} can't be written there: ${error.message}`);
         }
-        throw error;
+        throw refusedWrite(error);
       }
-      const commit = shaReply.parse(
-        await github.request("POST", `${base(repo)}/git/commits`, {
-          message,
-          tree,
-          parents: [from.sha],
-        }),
-      ).sha;
+      let commit: string;
+      try {
+        commit = shaReply.parse(
+          await github.request("POST", `${base(repo)}/git/commits`, {
+            message,
+            tree,
+            parents: [from.sha],
+          }),
+        ).sha;
+      } catch (error) {
+        throw refusedWrite(error);
+      }
       const ref = `${base(repo)}/git/refs/heads/${branch}`;
       // With no sync PR open, the branch is deleted and created again, rather than force-moved
       // from a stale tip: GitHub can refuse that move to an App without the workflows
@@ -298,7 +315,7 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
             if (error instanceof GitHubError && error.status === 422) {
               throw new SyncWriteRefused(error.message);
             }
-            throw error;
+            throw refusedWrite(error);
           }
         }
       } else {
@@ -336,7 +353,7 @@ export function installationLearningsSync(github: GitHubClient, log: Log): Learn
               )
             : new SyncWriteRefused(error.message);
         }
-        throw error;
+        throw refusedWrite(error);
       }
       return commit;
     },

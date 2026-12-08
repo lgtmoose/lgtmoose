@@ -35,8 +35,9 @@ export function isLearningMarkerId(id: string): boolean {
 }
 
 /**
- * Text inside a code span, where GitHub shows `&lt;` literally: only `<!--` and `-->` are broken
- * up, with a zero-width space, so the text can't open or close a comment or make a marker.
+ * Text inside the path-glob heading's code span, where GitHub shows `&lt;` literally: only
+ * `<!--` and `-->` are broken up, with a zero-width space, so the text can't open or close a
+ * comment or make a marker.
  */
 function codeText(text: string): string {
   let out = text;
@@ -47,56 +48,13 @@ function codeText(text: string): string {
   return out;
 }
 
-/** Outside code spans, `&` and `<` are escaped. */
-const plainText = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-
 /**
- * One line of untrusted text: whitespace folded, so it can't start a heading or a list item of
- * its own, and escaped so it can't start an HTML comment, hide the lines after it, or make a
- * marker of its own. Outside code spans `&` and `<` are escaped; inside one (a run of backticks
- * closed by a run of the same length, as Markdown reads it) they're kept, so `Array<string>`
- * shows as written, and only `<!--` and `-->` are broken up.
+ * One line of untrusted text for an entry line: whitespace folded, so it can't start a heading
+ * or a list item of its own, and `&` and `<` escaped everywhere, code spans included, so it can't
+ * start an HTML comment or tag, hide the lines after it, or make a marker of its own.
  */
 function inline(text: string): string {
-  const folded = text.replace(/\s+/g, " ").trim();
-  let out = "";
-  let at = 0;
-  let plainFrom = 0;
-  while (at < folded.length) {
-    if (folded[at] !== "`") {
-      at += 1;
-      continue;
-    }
-    let run = 1;
-    while (folded[at + run] === "`") run += 1;
-    // A backtick after an odd number of backslashes is literal: it opens nothing.
-    let slashes = 0;
-    while (folded[at - 1 - slashes] === "\\") slashes += 1;
-    const ticks = "`".repeat(run);
-    let close = -1;
-    if (slashes % 2 === 0) {
-      for (let from = at + run; ;) {
-        const found = folded.indexOf(ticks, from);
-        if (found === -1) break;
-        let end = found + run;
-        while (folded[end] === "`") end += 1;
-        if (end - found === run) {
-          close = found;
-          break;
-        }
-        from = end;
-      }
-    }
-    if (close === -1) {
-      at += run;
-      continue;
-    }
-    out += plainText(folded.slice(plainFrom, at));
-    out += ticks + codeText(folded.slice(at + run, close)) + ticks;
-    at = close + run;
-    plainFrom = at;
-  }
-  return out + plainText(folded.slice(plainFrom));
+  return text.replace(/\s+/g, " ").trim().replace(/&/g, "&amp;").replace(/</g, "&lt;");
 }
 
 function sameRepo(a: string | undefined, b: string): boolean {
@@ -118,6 +76,13 @@ function scopeOf(learning: Learning): { order: string; title: string } {
   };
 }
 
+/**
+ * An entry line. It starts `- <!-- learning:ID -->`, so Markdown reads what follows the list
+ * marker as a raw HTML block (it starts with `<!--`): no inline parsing, so no code spans. Text in
+ * backticks is HTML there like the rest, which is why `inline` escapes `<` and `&` everywhere on
+ * it, backticks or not. (The path-glob heading is Markdown, so its code span is real: see
+ * `scopeOf`.)
+ */
 function entry(learning: Learning, repo: string, webUrl: string): string {
   const category = learning.category === undefined ? "" : ` (${inline(learning.category)})`;
   // Only a PR in this repository is linked: another repository's name could be private.

@@ -110,7 +110,7 @@ describe("renderLearningsFile", () => {
     expect([...learningIdsInFile(file)]).toEqual(["x1"]);
   });
 
-  it("keeps `<` and `&` as written inside code spans, and escapes them outside", () => {
+  it("escapes `<` and `&` everywhere on an entry line, code spans included, but not in a glob's heading", () => {
     const code = learning({
       id: "c1",
       text: "Use `Array<string>` and ``a && b` here``, not <b>a & b</b>. Not code: \\`x < y`.",
@@ -118,15 +118,17 @@ describe("renderLearningsFile", () => {
     });
     const file = renderLearningsFile("acme/shop", [code]);
     expect(file).toContain(
-      "- <!-- learning:c1 --> Use `Array<string>` and ``a && b` here``, not &lt;b>a &amp; b&lt;/b>. Not code: \\`x &lt; y`.",
+      "- <!-- learning:c1 --> Use `Array&lt;string>` and ``a &amp;&amp; b` here``, not &lt;b>a &amp; b&lt;/b>. Not code: \\`x &lt; y`.",
     );
+    // The heading is Markdown, so its code span shows the glob as written.
     expect(file).toContain("### Paths matching `src/<generated>/**`");
+    expect(file).not.toContain("Array<string>");
     // The same learnings read back the same: an unchanged file stays unchanged.
     expect(sameLearnings(file, renderLearningsFile("acme/shop", [code]))).toBe(true);
     expect([...learningIdsInFile(file)]).toEqual(["c1"]);
   });
 
-  it("never lets a code span open or close a comment, or forge a marker", () => {
+  it("never lets code in backticks open a comment or forge a marker", () => {
     const sneaky = learning({
       id: "x2",
       text: "Code `--> <!-- learning:other -->` and `<!---->` end.",
@@ -135,9 +137,10 @@ describe("renderLearningsFile", () => {
     const file = renderLearningsFile("acme/shop", [sneaky]);
     expect([...learningIdsInFile(file)]).toEqual(["x2"]);
     const line = file.split("\n").find((text) => text.includes("learning:x2")) ?? "";
-    // Only the marker itself opens and closes a comment.
+    // Only the marker opens a comment, and the marker's own `-->` is the first to close it: a
+    // later `-->` is plain text, with no `<!--` after it to open another.
     expect(line.split("<!--")).toHaveLength(2);
-    expect(line.split("-->")).toHaveLength(2);
+    expect(line.indexOf("-->")).toBe("- <!-- learning:x2 ".length);
     const heading = file.split("\n").find((text) => text.startsWith("### Paths")) ?? "";
     expect(heading).not.toContain("<!--");
     expect(heading).not.toContain("-->");

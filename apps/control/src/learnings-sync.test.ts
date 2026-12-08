@@ -33,6 +33,8 @@ interface FakeRepo {
   commits: { branch: string; content: string; fresh?: boolean }[];
   /** How GitHub refuses the branch update, if it does. */
   refuse?: "forbidden" | "ruleset" | "workflows";
+  /** A 403 reading the branch, before any write, once. */
+  refuseBranchRead?: boolean;
   /** GitHub refuses to open a PR, once. */
   refusePull?: boolean;
   /** GitHub refuses to read `.lgtmoose.yaml` with a 403, once. */
@@ -146,8 +148,13 @@ function fakeGitHub(
       },
       async commit(name, branch, base, file, _message, { fresh }) {
         const target = repo(name);
+        if (target.refuseBranchRead === true) {
+          target.refuseBranchRead = false;
+          throw new GitHubError(403, "Resource not accessible by integration", "GET", "/git/ref");
+        }
         if (target.refuse === "forbidden") {
-          throw new GitHubError(403, "Resource not accessible by integration", "POST", "/x");
+          // The real `commit` maps a refused write to `SyncWriteRefused` itself.
+          throw new SyncWriteRefused("Resource not accessible by integration");
         }
         if (target.refuse === "ruleset") throw new SyncWriteRefused("Repository rule violations");
         if (target.refuse === "workflows") {
@@ -824,6 +831,18 @@ describe("syncLearnings", () => {
 
   it("reads a refused read as an error, so a repository turned on is synced the next day", async () => {
     const shop = { ...fakeRepo(ENABLED), refuseConfigRead: true };
+    const { deps, learnings, tick } = setup({ "acme/shop": shop });
+    await learnings.insert(learning(), []);
+    expect(await syncLearnings(deps)).toMatchObject({ skippedPermission: 0, errors: 1 });
+    expect(shop.commits).toEqual([]);
+
+    tick(86_400_000);
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+    expect(shop.commits).toHaveLength(1);
+  });
+
+  it("reads a 403 on the branch read as an error, not a refusal, and syncs the next day", async () => {
+    const shop = { ...fakeRepo(ENABLED), refuseBranchRead: true };
     const { deps, learnings, tick } = setup({ "acme/shop": shop });
     await learnings.insert(learning(), []);
     expect(await syncLearnings(deps)).toMatchObject({ skippedPermission: 0, errors: 1 });

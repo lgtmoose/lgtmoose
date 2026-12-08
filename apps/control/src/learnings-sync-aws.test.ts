@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { GitHubClient } from "@lgtmoose/poster";
+import { GitHubClient, GitHubError } from "@lgtmoose/poster";
 import { describe, expect, it } from "vitest";
 import { SyncFileUnreadable, SyncWriteRefused } from "./learnings-sync.js";
 import { githubLearningsSync, installationLearningsSync } from "./learnings-sync-aws.js";
@@ -190,6 +190,25 @@ describe("installationLearningsSync", () => {
     const error = await commit(fetchFn, true).catch((thrown: unknown) => thrown);
     expect(error).toBeInstanceOf(SyncWriteRefused);
     expect(String(error)).toContain(".lgtmoose/learnings.md can't be written there");
+  });
+
+  it("reads a 403 on a write as a refusal, but a 403 reading the branch as a plain error", async () => {
+    const forbidden = { status: 403, body: { message: "Resource not accessible by integration" } };
+    for (const write of ["POST /repos/acme/shop/git/trees", "POST /repos/acme/shop/git/commits"]) {
+      const { fetchFn } = fakeFetch({ ...objects, [write]: forbidden });
+      expect(await commit(fetchFn).catch((thrown: unknown) => thrown)).toBeInstanceOf(
+        SyncWriteRefused,
+      );
+    }
+    // A failed read isn't GitHub refusing a write: it's retried the next day, not parked.
+    const { fetchFn, asked } = fakeFetch({
+      ...objects,
+      "GET /repos/acme/shop/git/ref/heads/lgtmoose/learnings-sync": forbidden,
+    });
+    const error = await commit(fetchFn).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(GitHubError);
+    expect(error).not.toBeInstanceOf(SyncWriteRefused);
+    expect(asked.map((request) => request.key)).not.toContain("POST /repos/acme/shop/git/refs");
   });
 
   it("reads an empty repository as having no default branch", async () => {

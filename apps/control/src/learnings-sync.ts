@@ -166,8 +166,9 @@ export interface LearningsSyncRepos {
    * Commits `content` at `path` on top of `base` and points `branch` at that commit. With
    * `fresh` (no sync PR is open), the branch is deleted and created again at the commit, so a
    * stale tip is never force-moved; otherwise it's moved there, or created when missing. Returns
-   * the commit's SHA. Throws `SyncWriteRefused` when GitHub refuses the tree or the branch
-   * update, such as for a ruleset. `syncLearnings` reads a 403 from it, or from `closePull`, as
+   * the commit's SHA. Throws `SyncWriteRefused` when GitHub refuses one of its writes (a 403
+   * that isn't a rate limit, or a 422 such as a ruleset); a failed read, such as of the branch,
+   * throws a plain error, retried the next day. `syncLearnings` reads a 403 from `closePull` as
    * a refusal too.
    */
   commit(
@@ -648,10 +649,14 @@ async function syncRepo(
   if (open !== undefined && existing !== open.prNumber) {
     throw new Error(`Sync PR #${open.prNumber} changed during the run.`);
   }
-  const commitSha = await write(() =>
-    github.commit(repo, SYNC_BRANCH, base, { path: LEARNINGS_FILE_PATH, content }, COMMIT_MESSAGE, {
-      fresh: existing === undefined,
-    }),
+  // Not wrapped in `write`: `commit` reads the branch too, and tells its refused writes apart.
+  const commitSha = await github.commit(
+    repo,
+    SYNC_BRANCH,
+    base,
+    { path: LEARNINGS_FILE_PATH, content },
+    COMMIT_MESSAGE,
+    { fresh: existing === undefined },
   );
   // The PR may have been merged or closed between the lookup and the branch moving. Recorded
   // anyway, the new push would replace the one it merged, and the next run would diff the
