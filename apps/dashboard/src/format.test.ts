@@ -504,7 +504,7 @@ describe("a run's providers on the Runs page (NIC-1335)", () => {
       runProvidersLabel({
         providers: ["bedrock", "claude"],
         personalProviders: [],
-        authorToken: false,
+        authorCredential: false,
       }),
     ).toBe("bedrock, claude");
   });
@@ -514,30 +514,35 @@ describe("a run's providers on the Runs page (NIC-1335)", () => {
       runProvidersLabel({
         providers: [],
         personalProviders: ["claude-personal"],
-        authorToken: false,
+        authorCredential: false,
       }),
     ).toBe("claude-personal (author's)");
   });
 
-  it("lists only the shared provider a run fell back to", () => {
-    expect(runProvidersLabel({ providers: ["bedrock"], personalProviders: [] })).toBe("bedrock");
-  });
-
-  it("shows a token from before personal providers as the author's token, not a provider", () => {
-    const label = runProvidersLabel({ providers: [], personalProviders: [], authorToken: true });
-    expect(label).toBe("author's token");
+  it("shows a credential it doesn't name as the author's credential, not a provider", () => {
+    // Not shown to this viewer, or a token recorded before personal providers: the same words.
+    const label = runProvidersLabel({
+      providers: ["bedrock"],
+      personalProviders: [],
+      authorCredential: true,
+    });
+    expect(label).toBe("bedrock, author's credential");
     expect(label).not.toContain("person");
   });
 
-  it("lists both, and a dash for none or an older API's reply", () => {
+  it("lists shared and personal providers together", () => {
     expect(
       runProvidersLabel({
         providers: ["bedrock"],
         personalProviders: ["claude-personal"],
-        authorToken: false,
+        authorCredential: false,
       }),
     ).toBe("bedrock, claude-personal (author's)");
+  });
+
+  it("shows a dash for none, or for an older API's reply without the new fields", () => {
     expect(runProvidersLabel({ providers: [] })).toBe("—");
+    expect(runProvidersLabel({ providers: ["bedrock"] })).toBe("bedrock");
   });
 });
 

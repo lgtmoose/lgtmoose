@@ -110,8 +110,10 @@ function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSessio
         filesDone: 1,
         filesTotal: 1,
         providers: ["claude"],
-        personalProviders: [],
-        authorToken: false,
+        // Bob's (user 7) own credential reviewed it on his personal provider (NIC-1335).
+        personalProviders: ["claude-personal"],
+        authorCredential: false,
+        authorIds: [7],
         startedAt: undefined,
         finishedAt: undefined,
         createdAt: NOW.toISOString(),
@@ -508,6 +510,44 @@ describe("dashboard API", () => {
     expect(runs.runs).toEqual([expect.objectContaining({ decision: "comment", shadow: true })]);
     expect((await get("/api/runs", { repo: "acme/web", pr: "2147483648" })).status).toBe(400);
     expect((await get("/api/runs", { repo: "acme/secret", pr: "1" })).status).toBe(404);
+  });
+
+  it("shows a run's personal providers only to org owners and its author (NIC-1335)", async () => {
+    const runsAs = async (github: DashboardGitHub) => {
+      const { deps } = setup({ github });
+      const { session } = await signIn(deps);
+      const response = await handleDashboardRequest(
+        deps,
+        request("GET", "/api/runs", { cookies: { [SESSION_COOKIE]: session ?? "" } }),
+      );
+      return { body: response.body, runs: (JSON.parse(response.body) as { runs: unknown[] }).runs };
+    };
+    // A member who isn't the author: only that the author's credential ran it.
+    const member = await runsAs(fakeGitHub());
+    expect(member.runs[0]).toMatchObject({
+      providers: ["claude"],
+      personalProviders: [],
+      authorCredential: true,
+    });
+    expect(member.runs[0]).not.toHaveProperty("authorIds");
+    expect(member.body).not.toContain("claude-personal");
+    // An owner of the repository's org sees which, as on the Contributors page.
+    const owner = await runsAs(
+      fakeGitHub({ orgRole: async (_token, org) => (org === "acme" ? "admin" : "none") }),
+    );
+    expect(owner.runs[0]).toMatchObject({
+      personalProviders: ["claude-personal"],
+      authorCredential: false,
+    });
+    expect(owner.runs[0]).not.toHaveProperty("authorIds");
+    // So does the author, by user ID.
+    const author = await runsAs(
+      fakeGitHub({ login: async () => "Bob", identity: async () => ({ login: "Bob", id: 7 }) }),
+    );
+    expect(author.runs[0]).toMatchObject({
+      personalProviders: ["claude-personal"],
+      authorCredential: false,
+    });
   });
 
   it("refuses a state-changing request from another origin", async () => {

@@ -52,6 +52,13 @@ export function isPlanCredential(provider: { harness: Harness; auth: AuthMethod 
 export const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
 /**
+ * A provider id no config may use: `provider_usage` rows recorded on a PR author's token before
+ * personal providers were named have it (`PERSON_USAGE_PROVIDER` in `@lgtmoose/db`), and the
+ * dashboard reads such a row as the author's credential, not as a provider.
+ */
+export const RESERVED_PROVIDER_ID = "person";
+
+/**
  * The id of the personal Claude provider the deprecated `personalCredentials: { claude: true }`
  * stands for. Its people's tokens are still read from the old `lgtmoose/person/<user id>` until
  * `lgtmoose migrate person-secrets` copies them to `lgtmoose/person/<user id>/<this id>`.
@@ -117,6 +124,9 @@ const providerSchema = z
     id: z
       .string()
       .regex(PROVIDER_ID_PATTERN, "use lowercase letters, digits and hyphens (max 32)")
+      .refine((id) => id !== RESERVED_PROVIDER_ID, {
+        message: `"${RESERVED_PROVIDER_ID}" is reserved for PR authors' own tokens recorded before personal providers: choose another id`,
+      })
       .describe(
         "Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it.",
       ),

@@ -15,6 +15,7 @@ import {
 } from "./dashboard-http.js";
 import type { DashboardDeps } from "./dashboard.js";
 import { AnswerRefusedError, decisionReply, type AnswerTarget } from "./dashboard-store.js";
+import { runForViewer } from "./dashboard-contributors.js";
 import {
   authorMayDeclineBlocking,
   declineListCache,
@@ -407,7 +408,10 @@ async function runsForToken(
 ): Promise<DashboardResponse> {
   const pr = await readablePr(asker, query);
   if ("status" in pr) return pr;
-  return json(200, { runs: await deps.store.recentRuns([pr.repo], PR_RUNS_LIMIT, pr.number) });
+  const runs = await deps.store.recentRuns([pr.repo], PR_RUNS_LIMIT, pr.number);
+  // A token says who's asking, not whether they own the org or which user ID they are: never the
+  // author's personal providers (NIC-1335), only that their credential ran it.
+  return json(200, { runs: runs.map((run) => runForViewer(run, undefined)) });
 }
 
 /**

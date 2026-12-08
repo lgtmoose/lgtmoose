@@ -513,18 +513,19 @@ export function severityLabel(severity: string): string {
 
 /**
  * Who ran a run's batches, for the Runs page (NIC-1335): the deployment's providers, then the PR
- * author's personal ones as "<id> (author's)", then "author's token" for one of their tokens
- * recorded before personal providers were named. "—" when none is recorded.
+ * author's personal ones as "<id> (author's)" to those who may see them (org owners and the
+ * author), then "author's credential" when their credential ran batches the reply doesn't name:
+ * for anyone else, or recorded before personal providers were named. "—" when none is recorded.
  */
 export function runProvidersLabel(run: {
   providers: readonly string[];
   personalProviders?: readonly string[] | undefined;
-  authorToken?: boolean | undefined;
+  authorCredential?: boolean | undefined;
 }): string {
   const names = [
     ...run.providers,
     ...(run.personalProviders ?? []).map((id) => `${id} (author's)`),
-    ...(run.authorToken === true ? ["author's token"] : []),
+    ...(run.authorCredential === true ? ["author's credential"] : []),
   ];
   return names.length === 0 ? "—" : names.join(", ");
 }

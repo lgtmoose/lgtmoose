@@ -1,4 +1,4 @@
-import { isCooldownReason } from "@lgtmoose/config";
+import { RESERVED_PROVIDER_ID, isCooldownReason } from "@lgtmoose/config";
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { providerCooldowns, providerUsage } from "./schema.js";
@@ -102,12 +102,12 @@ export interface BatchCredentialAttempt {
 
 /**
  * What `provider_id` says for an attempt on a PR author's own token recorded before personal
- * providers (each attempt since names its own), beside its `person_id`. The
- * dashboard's provider usage leaves out every row with a `person_id`, so this never merges with a
- * provider's usage, whatever the providers are called; its runs list shows it as the author's
- * token, never as a provider called this.
+ * providers (each attempt since names its own), beside its `person_id`. The dashboard's provider
+ * usage leaves out every row with a `person_id`, so this never merges with a provider's usage,
+ * whatever the providers are called; its runs list shows it as the author's credential, never as a
+ * provider called this. No config may name a provider this (`RESERVED_PROVIDER_ID`).
  */
-export const PERSON_USAGE_PROVIDER = "person";
+export const PERSON_USAGE_PROVIDER = RESERVED_PROVIDER_ID;
 
 /** `details.source` on the rows the review workflow's post step writes. */
 export const WORKFLOW_USAGE_SOURCE = "workflow";
@@ -125,12 +125,13 @@ export interface BatchOutputUsage {
  * The `provider_usage` rows for a run's batch attempts (NIC-1230): one per attempt, in order. A
  * person's attempt has `person_id` set and `provider_id` its personal provider, or
  * `PERSON_USAGE_PROVIDER` (`person`) when it names none, as attempts recorded before personal
- * providers did; a shared provider's has its id and no `person_id`. An attempt that moved on records the next one as `fell_back_to`, a limit or refusal as
- * `limit_hit`, and for a person's token the reason as `details.personFallback`.
+ * providers did; a shared provider's has its id and no `person_id`. An attempt that moved on
+ * records the next one as `fell_back_to`, a limit or refusal as `limit_hit`, and for a person's
+ * token the reason as `details.personFallback`.
  *
  * The batch's usage, from its output, goes on the attempt that produced that output (the one
- * `reviewed`): only that attempt has tokens and cost. Attempts that fell back or failed carry
- * none, so a batch that fell back is counted, and costed, once.
+ * `reviewed`): only that attempt has tokens and cost. Attempts that fell back or failed carry none,
+ * so a batch that fell back is counted, and costed, once.
  */
 export function batchUsageRows(
   runId: string,

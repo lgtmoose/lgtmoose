@@ -177,10 +177,13 @@ interface Run {
   filesTotal: number | undefined;
   /** The deployment's providers that ran it; never the PR author's own credential. */
   providers: string[];
-  /** The PR author's personal providers that ran it on their credential (NIC-1335). */
+  /**
+   * The PR author's personal providers that ran it on their credential (NIC-1335): only for org
+   * owners and the author.
+   */
   personalProviders?: string[] | undefined;
-  /** Whether the author's token ran it, recorded before personal providers were named. */
-  authorToken?: boolean | undefined;
+  /** Whether the author's credential ran batches `personalProviders` doesn't name. */
+  authorCredential?: boolean | undefined;
   startedAt: string | undefined;
   finishedAt: string | undefined;
   createdAt: string;
