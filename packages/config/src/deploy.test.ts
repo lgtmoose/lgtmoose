@@ -4,7 +4,6 @@ import { ConfigError } from "./errors.js";
 import {
   LEGACY_PERSONAL_PROVIDER_ID,
   RESERVED_PROVIDER_ID,
-  withoutSchemaKey,
   accessPolicy,
   chainFor,
   credentialConcurrency,
@@ -19,6 +18,7 @@ import {
   providerChain,
   resolveRoles,
   roleProvider,
+  withoutSchemaKey,
   type DeployConfigInput,
 } from "./deploy.js";
 import { egressAllowlist } from "./egress.js";

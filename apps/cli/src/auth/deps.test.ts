@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { COMPOSE_CONFIG, REPO_ROOT } from "../paths.js";
+import { COMPOSE_CONFIG, REPO_ROOT, readJsonConfig } from "../paths.js";
 import { runAuth } from "./auth.js";
 import { defaultAuthDeps } from "./deps.js";
 
@@ -16,13 +16,13 @@ describe("defaultAuthDeps: the docker compose config", () => {
   it("reads deploy/compose/lgtmoose.config.json, whatever LGTMOOSE_CONFIG says", async () => {
     vi.stubEnv("LGTMOOSE_CONFIG", undefined);
     const unset = await defaultAuthDeps();
-    expect(unset.composeConfigPath).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
+    expect(unset.compose?.path).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
     // lgtmoose.config.ts stays the config for everything else.
     expect(unset.configPath).toBe(resolve(REPO_ROOT, "lgtmoose.config.ts"));
     // On the host, LGTMOOSE_CONFIG overrides the AWS deployment's config, not compose's.
     vi.stubEnv("LGTMOOSE_CONFIG", "/x/lgtmoose.config.ts");
     const set = await defaultAuthDeps();
-    expect(set.composeConfigPath).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
+    expect(set.compose?.path).toBe(resolve(REPO_ROOT, COMPOSE_CONFIG));
     expect(set.configPath).toBe("/x/lgtmoose.config.ts");
   });
 
@@ -43,17 +43,25 @@ describe("defaultAuthDeps: the docker compose config", () => {
             throw new Error("imported");
           },
         },
-        readJson: async (path) => {
-          read.push(path);
-          return {
-            $schema: "x",
-            region: "us-east-1",
-            allowedOrgs: ["acme"],
-            providers: [
-              { id: "claude", harness: "claude-code", auth: "api-key" },
-              { id: "mine", harness: "claude-code", auth: "oauth-token", credentials: "personal" },
-            ],
-          };
+        compose: {
+          path: real.compose?.path ?? "unset",
+          readJson: async (path) => {
+            read.push(path);
+            return {
+              $schema: "x",
+              region: "us-east-1",
+              allowedOrgs: ["acme"],
+              providers: [
+                { id: "claude", harness: "claude-code", auth: "api-key" },
+                {
+                  id: "mine",
+                  harness: "claude-code",
+                  auth: "oauth-token",
+                  credentials: "personal",
+                },
+              ],
+            };
+          },
         },
         out: () => {},
         personCredentials: () => ({
@@ -104,7 +112,7 @@ describe("defaultAuthDeps: the docker compose config", () => {
         ["remove", "--mine", "--yes", "--secrets-dir", root],
         async () => ({
           ...real,
-          composeConfigPath: config,
+          compose: { path: config, readJson: readJsonConfig },
           out: () => {},
           personCredentials: () => store,
           whoAmI: async () => ({ id: 583231, login: "dev" }),

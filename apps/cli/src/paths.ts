@@ -57,8 +57,8 @@ export const nodeFiles: SetupFiles = {
 /**
  * Loads and validates lgtmoose.config.ts, or undefined when there is none. Throws when it can't
  * be imported or fails validation; each command decides what that means for it. With `readJson`
- * (only `auth --mine --secrets-dir`, for docker compose), a .json config is read with it and
- * loses its `$schema`, which isn't config; other commands only import a config.
+ * (only `auth --mine --secrets-dir`, for docker compose's JSON config), the config is read with
+ * it and loses its `$schema`, which isn't config; otherwise it's imported.
  */
 export async function loadDeployConfig(
   files: Pick<SetupFiles, "exists" | "loadConfig">,
@@ -66,7 +66,7 @@ export async function loadDeployConfig(
   options: { readJson?: ((path: string) => Promise<unknown>) | undefined } = {},
 ): Promise<DeployConfig | undefined> {
   if (!(await files.exists(path))) return undefined;
-  const readJson = path.toLowerCase().endsWith(".json") ? options.readJson : undefined;
+  const { readJson } = options;
   let module: unknown;
   try {
     module =

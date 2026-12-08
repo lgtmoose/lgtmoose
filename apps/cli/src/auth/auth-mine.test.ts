@@ -85,7 +85,7 @@ function harness(
     configPath: options.configPath ?? "/repo/lgtmoose.config.ts",
     ...(options.composeConfigPath === undefined
       ? {}
-      : { composeConfigPath: options.composeConfigPath, readJson: readJsonConfig }),
+      : { compose: { path: options.composeConfigPath, readJson: readJsonConfig } }),
     files:
       options.configPath !== undefined
         ? nodeFiles
@@ -762,6 +762,65 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
     }
   });
 
+  it("tells compose to add JSON and restart, and AWS to add TS and deploy", async () => {
+    const shared = JSON.stringify({
+      region: "us-east-1",
+      allowedOrgs: ["acme"],
+      providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+    });
+    const { root, paths } = await composeCheckout(shared);
+    try {
+      const compose = harness(paths);
+      const codex = await compose.go(["codex", "--mine", "--secrets-dir", dir]);
+      expect(codex.exitCode).toBe(1);
+      expect(codex.stderr).toBe(
+        'auth codex failed: No personal provider in lgtmoose.config.json takes {"harness":"codex","auth":"chatgpt-login"} ' +
+          'or {"harness":"codex","auth":"access-token"}. Add one to "providers", for example ' +
+          '{"id":"codex","harness":"codex","auth":"chatgpt-login","credentials":"personal"}, then ' +
+          "restart the runner (docker compose restart runner), and the dashboard if you run it.\n",
+      );
+      // The example is a provider the config takes.
+      const example = JSON.parse(
+        codex.stderr.slice(codex.stderr.indexOf("example ") + 8, codex.stderr.indexOf("}, ") + 1),
+      ) as Record<string, unknown>;
+      await writeFile(
+        paths.composeConfigPath,
+        JSON.stringify({ ...(JSON.parse(shared) as object), providers: [example] }),
+      );
+      const parsed = await compose.go(["list", "--mine", "--secrets-dir", dir]);
+      expect(parsed.stderr).toBe("");
+      expect(parsed.stdout).toContain("codex");
+      // The old personal Claude token, with no personal provider: restart, not deploy.
+      await writeFile(paths.composeConfigPath, shared);
+      const claude = await compose.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
+      expect(claude.exitCode).toBe(0);
+      expect(claude.stdout).toContain(
+        "personalCredentials.claude is off and lgtmoose.config.json has no personal provider, so " +
+          "nothing uses it until one is added and the runner restarted (docker compose restart runner).\n",
+      );
+
+      const aws = harness({
+        providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+      });
+      const awsCodex = await aws.go(["codex", "--mine"]);
+      expect(awsCodex.exitCode).toBe(1);
+      expect(awsCodex.stderr).toBe(
+        'auth codex failed: No personal provider in lgtmoose.config.ts takes { harness: "codex", auth: "chatgpt-login" } ' +
+          'or { harness: "codex", auth: "access-token" }. Add one with credentials: "personal", for ' +
+          'example { id: "codex", harness: "codex", credentials: "personal", auth: "chatgpt-login" }, ' +
+          "then run pnpm lgtmoose deploy.\n",
+      );
+      const awsClaude = await aws.go(["claude", "--mine", "--paste"]);
+      expect(awsClaude.exitCode).toBe(0);
+      expect(awsClaude.stdout).toContain(
+        "personalCredentials.claude is off and lgtmoose.config.ts has no personal provider, so " +
+          "nothing uses it until one is added and deployed.\n",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("uses the compose config with --secrets-dir even when lgtmoose.config.ts exists", async () => {
     const { root, paths } = await composeCheckout(CONFIG);
     try {
@@ -814,7 +873,12 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
       expect(h.removed).toEqual([]);
       await rm(paths.composeConfigPath);
       const missing = await h.go(["remove", "--mine", "--yes", "--secrets-dir", dir]);
-      expect(missing.stderr).toContain(`No config at ${paths.composeConfigPath}`);
+      expect(missing.exitCode).toBe(1);
+      expect(missing.stderr).toBe(
+        `auth remove failed: No config at ${paths.composeConfigPath}. Under docker compose, copy ` +
+          "deploy/compose/lgtmoose.config.example.json to deploy/compose/lgtmoose.config.json " +
+          "(docs/compose.md).\n",
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }

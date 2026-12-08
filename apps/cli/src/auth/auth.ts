@@ -61,15 +61,11 @@ export interface AuthPrompter {
 export interface AuthDeps {
   configPath: string;
   /**
-   * The config `--mine --secrets-dir` reads under docker compose (`COMPOSE_CONFIG_PATH` in
-   * paths.ts): deploy/compose/lgtmoose.config.json, whatever LGTMOOSE_CONFIG says. Unset,
-   * `loadMineConfig` falls back to `loadConfig(deps)`, which reads `configPath`. Set `readJson`
-   * with it: a JSON config is only read through `readJson`, and without it `files.loadConfig`
-   * imports the file.
+   * Docker compose's config, which `--mine --secrets-dir` reads: its `path`
+   * (`COMPOSE_CONFIG_PATH`, whatever LGTMOOSE_CONFIG says), read as JSON with `readJson`. Unset,
+   * those commands read `configPath`.
    */
-  composeConfigPath?: string;
-  /** Reads a JSON config for `composeConfigPath`; without it, a config is only imported. */
-  readJson?: (path: string) => Promise<unknown>;
+  compose?: { path: string; readJson: (path: string) => Promise<unknown> };
   files: Pick<SetupFiles, "exists" | "loadConfig">;
   prompter: AuthPrompter;
   credentials: (region: string) => CredentialStore;
@@ -415,18 +411,19 @@ async function loadConfig(deps: AuthDeps): Promise<DeployConfig> {
 
 /**
  * The config a `--mine` command reads, and its file name for messages. With `--secrets-dir`
- * (docker compose) it's the compose config (`composeConfigPath`), JSON read as the runner reads
- * it, never lgtmoose.config.ts; without, lgtmoose.config.ts as for every other command.
+ * (docker compose) it's the compose config (`deps.compose`), read as JSON without its `$schema`,
+ * never lgtmoose.config.ts; without, lgtmoose.config.ts as for every other command.
  */
 async function loadMineConfig(
   flags: Flags,
   deps: AuthDeps,
 ): Promise<{ config: DeployConfig; file: string }> {
-  const path = flags.secretsDir === undefined ? undefined : deps.composeConfigPath;
-  if (path === undefined) {
+  const compose = flags.secretsDir === undefined ? undefined : deps.compose;
+  if (compose === undefined) {
     return { config: await loadConfig(deps), file: basename(deps.configPath) };
   }
-  const config = await loadDeployConfig(deps.files, path, { readJson: deps.readJson });
+  const { path, readJson } = compose;
+  const config = await loadDeployConfig(deps.files, path, { readJson });
   if (config === undefined) {
     throw new AuthError(
       `No config at ${path}. Under docker compose, copy deploy/compose/lgtmoose.config.example.json ` +
@@ -683,6 +680,7 @@ function pickPersonalProvider(
   kind: MineKind,
   id: string | undefined,
   file: string,
+  compose: boolean,
 ): { provider: ProviderConfig; auth: AuthMethod; configured: boolean } {
   const personal = personalProviders(config);
   const authFor = (provider: ProviderConfig) =>
@@ -723,13 +721,29 @@ function pickPersonalProvider(
   if (kind === MINE_KINDS.claude && personal.length === 0) {
     return { provider: legacyClaude(config), auth: "oauth-token", configured: false };
   }
+  const target = kind.targets[0];
+  if (compose) {
+    // lgtmoose.config.json: JSON the runner reads at start, so the example is JSON too.
+    const example = JSON.stringify({ id: target?.harness, ...target, credentials: "personal" });
+    throw new AuthError(
+      `No personal provider in ${file} takes ${kind.targets.map((t) => JSON.stringify(t)).join(" or ")}. ` +
+        `Add one to "providers", for example ${example}, then ${COMPOSE_RESTART}.`,
+    );
+  }
   throw new AuthError(
     `No personal provider in ${file} takes ${describeTargets(kind.targets)}. Add one ` +
-      `with credentials: "personal", for example { id: "${kind.targets[0]?.harness}", harness: ` +
-      `"${kind.targets[0]?.harness}", credentials: "personal", auth: "${kind.targets[0]?.auth}" }, ` +
+      `with credentials: "personal", for example { id: "${target?.harness}", harness: ` +
+      `"${target?.harness}", credentials: "personal", auth: "${target?.auth}" }, ` +
       `then run ${CLI} deploy.`,
   );
 }
+
+/**
+ * How a changed lgtmoose.config.json takes effect under docker compose: the runner and the
+ * dashboard read it at start (docs/compose.md).
+ */
+const COMPOSE_RESTART =
+  "restart the runner (docker compose restart runner), and the dashboard if you run it";
 
 /**
  * ` --secrets-dir <dir>` when it was given, for the commands hints print: without it, the command
@@ -759,7 +773,13 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
     flags.accessToken && kind === MINE_KINDS.codex
       ? { ...kind, targets: kind.targets.filter((target) => target.auth === "access-token") }
       : kind;
-  const { provider, auth, configured } = pickPersonalProvider(config, wanted, flags.id, file);
+  const { provider, auth, configured } = pickPersonalProvider(
+    config,
+    wanted,
+    flags.id,
+    file,
+    flags.secretsDir !== undefined,
+  );
   const me = await whoAmI(config.allowedOrgs, deps);
   deps.out(`GitHub says you're ${me.login} (user ID ${me.id}).\n`);
   // Hints name the provider, so they act on this credential alone: always, but for the old
@@ -836,7 +856,11 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
   let off =
     "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them on to the next credential.\n";
   if (!configured) {
-    off = `personalCredentials.claude is off and ${file} has no personal provider, so nothing uses it until one is added and deployed.\n`;
+    const apply =
+      flags.secretsDir === undefined
+        ? "deployed"
+        : "the runner restarted (docker compose restart runner)";
+    off = `personalCredentials.claude is off and ${file} has no personal provider, so nothing uses it until one is added and ${apply}.\n`;
   } else if (provider.id === LEGACY_PERSONAL_PROVIDER_ID) {
     off =
       "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them to the configured providers.\n";

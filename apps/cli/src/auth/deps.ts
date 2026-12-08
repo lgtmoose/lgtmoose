@@ -23,8 +23,7 @@ async function inquirerAuthPrompter(): Promise<AuthPrompter> {
 export async function defaultAuthDeps(): Promise<AuthDeps> {
   return {
     configPath: configPath(),
-    composeConfigPath: COMPOSE_CONFIG_PATH,
-    readJson: readJsonConfig,
+    compose: { path: COMPOSE_CONFIG_PATH, readJson: readJsonConfig },
     files: nodeFiles,
     prompter: await inquirerAuthPrompter(),
     credentials: createCredentialStore,

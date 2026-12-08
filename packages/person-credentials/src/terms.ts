@@ -20,6 +20,10 @@ import {
  */
 export interface RemoveTarget {
   providerId?: string | undefined;
+  /**
+   * Already quoted as one shell word (a plain path as it is, anything else single-quoted): it
+   * goes into the printed command as it is.
+   */
   secretsDir?: string | undefined;
 }
 
@@ -37,8 +41,7 @@ To remove it at any time:
 /**
  * What Anthropic's terms say about a person storing their own plan token for reviews of their
  * own pull requests, and how to take it back. Unlike a provider's, there's no provider config to
- * change: the token is theirs, and so is the choice. `target.secretsDir` goes into the removal
- * command as it is, so the caller passes it already quoted as one shell word.
+ * change: the token is theirs, and so is the choice.
  */
 export function personalTokenAdvice(cli: string, target: RemoveTarget = {}): string {
   return `It's your own Claude plan: Pro, Max and Ultra fall under Anthropic's consumer terms, which
@@ -85,12 +88,12 @@ ${removal(cli, "Grok Build", target)}`;
  * The warning before a person stores their own credential: what it's used for (reviews of the
  * pull requests they open, on their plan or account), what the terms say, and how to remove it.
  * Plan credentials get the plan-credential header too. Without `credential`, the personal Claude
- * token's, as before personal providers. With `secretsDir` (docker compose, one shell word), the
- * removal hint names it, so it removes the file there and not a secret in Secrets Manager.
+ * token's, as before personal providers. With `secretsDir` (docker compose), the removal hint
+ * names it, so it removes the file there and not a secret in Secrets Manager.
  */
 export function personalTokenWarning(
   cli: string,
-  credential?: { harness: Harness; auth: AuthMethod; providerId?: string; secretsDir?: string },
+  credential?: { harness: Harness; auth: AuthMethod } & RemoveTarget,
 ): string {
   const { harness, auth } = credential ?? {
     harness: "claude-code" as const,
