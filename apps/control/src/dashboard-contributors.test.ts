@@ -1434,7 +1434,7 @@ describe("a run's personal providers by viewer (NIC-1335)", () => {
     filesTotal: 1,
     providers: ["bedrock"],
     personalProviders: ["claude-personal"],
-    authorCredential: false,
+    legacyAuthorRow: false,
     authorIds: [7],
     startedAt: undefined,
     finishedAt: undefined,
@@ -1450,17 +1450,32 @@ describe("a run's personal providers by viewer (NIC-1335)", () => {
     repos: ["acme/app", "other/x"],
     ownerOrgs,
   });
-  // What's sent: never whose credential it was.
-  const shown: RunSummary = { ...run };
-  delete (shown as Partial<StoredRunSummary>).authorIds;
+  // What's sent: never whose credential it was, and a legacy row as the author's credential.
+  const sent = ({ authorIds: _ids, legacyAuthorRow, ...rest }: StoredRunSummary): RunSummary => ({
+    ...rest,
+    authorCredential: legacyAuthorRow,
+  });
+  const shown = sent(run);
   const hidden = { ...shown, personalProviders: [], authorCredential: true };
 
   it("names them to an owner of the repository's org, and never sends whose they were", () => {
-    expect(runForViewer(run, viewer(1, ["acme"]))).toEqual(shown);
+    const reply = runForViewer(run, viewer(1, ["acme"]));
+    expect(reply).toEqual(shown);
+    expect(reply).not.toHaveProperty("authorIds");
+    expect(reply).not.toHaveProperty("legacyAuthorRow");
   });
 
   it("names them to the author, by user ID", () => {
     expect(runForViewer(run, viewer(7, []))).toEqual(shown);
+  });
+
+  it("hides them from one author of a run that several people's credentials ran", () => {
+    // Bob (7) would otherwise learn which providers user 9 stored.
+    const shared = { ...run, authorIds: [7, 9] };
+    expect(runForViewer(shared, viewer(7, []))).toEqual(hidden);
+    expect(runForViewer(shared, viewer(9, []))).toEqual(hidden);
+    // An owner still sees them.
+    expect(runForViewer(shared, viewer(1, ["acme"]))).toEqual(shown);
   });
 
   it("names them to an owner only for a repository they could see at sign-in", () => {
@@ -1471,19 +1486,17 @@ describe("a run's personal providers by viewer (NIC-1335)", () => {
 
   it("keeps a legacy row's author's credential beside the personal providers it names", () => {
     // One batch on a token recorded before personal providers, one on `claude-personal`.
-    const both = { ...run, authorCredential: true };
-    const bothShown: RunSummary = { ...both };
-    delete (bothShown as Partial<StoredRunSummary>).authorIds;
+    const both = { ...run, legacyAuthorRow: true };
     // Whom it's hidden from: the author's credential, no id.
     expect(runForViewer(both, viewer(1, []))).toEqual({
-      ...bothShown,
+      ...sent(both),
       personalProviders: [],
       authorCredential: true,
     });
     expect(JSON.stringify(runForViewer(both, undefined))).not.toContain("claude-personal");
     // An owner: the id, and still the author's credential for the legacy row.
     expect(runForViewer(both, viewer(1, ["acme"]))).toEqual({
-      ...bothShown,
+      ...sent(both),
       personalProviders: ["claude-personal"],
       authorCredential: true,
     });
@@ -1497,10 +1510,10 @@ describe("a run's personal providers by viewer (NIC-1335)", () => {
     expect(runForViewer(run, undefined)).toEqual(hidden);
   });
 
-  it("leaves a run without personal providers as it is", () => {
-    const legacy = { ...run, personalProviders: [], authorCredential: true };
-    const legacyShown: RunSummary = { ...legacy };
-    delete (legacyShown as Partial<StoredRunSummary>).authorIds;
-    expect(runForViewer(legacy, undefined)).toEqual(legacyShown);
+  it("sends a run without personal providers as it is, a legacy row as the author's credential", () => {
+    const legacy = { ...run, personalProviders: [], legacyAuthorRow: true };
+    expect(runForViewer(legacy, undefined)).toEqual({ ...sent(legacy), authorCredential: true });
+    const none = { ...run, personalProviders: [], authorIds: [] };
+    expect(runForViewer(none, undefined)).toEqual({ ...sent(none), authorCredential: false });
   });
 });

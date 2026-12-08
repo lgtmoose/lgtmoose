@@ -490,12 +490,16 @@ export function runForViewer(
   run: StoredRunSummary,
   viewer: Pick<DashboardSession, "userId" | "repos" | "ownerOrgs"> | undefined,
 ): RunSummary {
-  const { authorIds, ...summary } = run;
+  const { authorIds, legacyAuthorRow, ...rest } = run;
+  // A legacy row names no provider, so everyone is told only that the author's credential ran it.
+  const summary: RunSummary = { ...rest, authorCredential: legacyAuthorRow };
   if (summary.personalProviders.length === 0) return summary;
   const owner =
     viewer !== undefined &&
     ownedRepos(viewer).some((repo) => repo.toLowerCase() === summary.repo.toLowerCase());
   const userId = viewer?.userId;
+  // Only when every credential that ran it was the viewer's: a run on two people's credentials
+  // would otherwise tell one of them which providers the other stored.
   const author =
     userId !== undefined && authorIds.length > 0 && authorIds.every((id) => id === userId);
   if (owner || author) return summary;

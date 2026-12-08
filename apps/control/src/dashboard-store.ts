@@ -190,9 +190,9 @@ export interface RunSummary {
    */
   personalProviders: string[];
   /**
-   * Whether the PR author's own credential ran batches of it without `personalProviders` naming
-   * it: recorded before personal providers were named (`provider_id` `person`), or not shown to
-   * this viewer.
+   * Whether the reply says the PR author's own credential ran batches of it without
+   * `personalProviders` naming it: a row recorded before personal providers were named
+   * (`StoredRunSummary.legacyAuthorRow`), or personal providers not shown to this viewer.
    */
   authorCredential: boolean;
   startedAt: string | undefined;
@@ -214,11 +214,24 @@ export interface RunSummary {
 }
 
 /**
- * A run as the store reads it: with the user IDs of the people whose own credentials ran its
- * batches, which decide who may see its personal providers and are never sent.
+ * A run as the store reads it, before `runForViewer` turns it into the reply: with the user IDs
+ * of the people whose own credentials ran its batches, which decide who may see its personal
+ * providers and are never sent.
  */
-export interface StoredRunSummary extends RunSummary {
+export interface StoredRunSummary extends Omit<RunSummary, "authorCredential"> {
+  /**
+   * Whether a person's token ran batches of it on a row recorded before personal providers were
+   * named (`provider_id` `person`), which names no personal provider.
+   */
+  legacyAuthorRow: boolean;
   authorIds: number[];
+}
+
+/** Adds `value` to the set `byRun` keeps for `runId`. */
+function addToRun<T>(byRun: Map<string, Set<T>>, runId: string, value: T): void {
+  const set = byRun.get(runId) ?? new Set<T>();
+  set.add(value);
+  byRun.set(runId, set);
 }
 
 /** A PR's latest decision, or that none was recorded, or that the newest isn't readable. */
@@ -607,21 +620,16 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
               PRODUCED_OUTPUT,
             ),
           );
-        const add = <T>(byRun: Map<string, Set<T>>, runId: string, value: T) => {
-          const set = byRun.get(runId) ?? new Set<T>();
-          set.add(value);
-          byRun.set(runId, set);
-        };
         for (const row of usage) {
           if (row.personId === null) {
-            add(shared, row.runId, row.providerId);
+            addToRun(shared, row.runId, row.providerId);
             continue;
           }
-          add(authors, row.runId, row.personId);
+          addToRun(authors, row.runId, row.personId);
           // A person's token recorded before personal providers names none (`person`, which no
           // personal provider may be called): it's the author's credential, never a provider.
           if (row.providerId === PERSON_USAGE_PROVIDER) legacy.add(row.runId);
-          else add(personal, row.runId, row.providerId);
+          else addToRun(personal, row.runId, row.providerId);
         }
       }
       return rows.map((row) => ({
@@ -638,7 +646,7 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         filesTotal: row.filesTotal ?? undefined,
         providers: [...(shared.get(row.id) ?? [])].sort(),
         personalProviders: [...(personal.get(row.id) ?? [])].sort(),
-        authorCredential: legacy.has(row.id),
+        legacyAuthorRow: legacy.has(row.id),
         authorIds: [...(authors.get(row.id) ?? [])].sort((a, b) => a - b),
         startedAt: iso(row.startedAt),
         finishedAt: iso(row.finishedAt),

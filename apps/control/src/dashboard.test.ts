@@ -112,7 +112,7 @@ function memoryStore(): DashboardStore & { sessions: Map<string, DashboardSessio
         providers: ["claude"],
         // Bob's (user 7) own credential reviewed it on his personal provider (NIC-1335).
         personalProviders: ["claude-personal"],
-        authorCredential: false,
+        legacyAuthorRow: false,
         authorIds: [7],
         startedAt: undefined,
         finishedAt: undefined,

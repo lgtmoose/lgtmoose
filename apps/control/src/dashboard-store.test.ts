@@ -553,7 +553,7 @@ describe("drizzleDashboardStore", () => {
     expect(listed).toMatchObject({
       providers: ["bedrock"],
       personalProviders: [],
-      authorCredential: false,
+      legacyAuthorRow: false,
     });
     expect(
       (await store.cooldowns(new Date("2026-11-15T10:00:00Z"))).map((row) => row.providerId),
@@ -602,7 +602,7 @@ describe("a run's providers, personal ones apart (NIC-1335)", () => {
     expect(listed).toMatchObject({
       providers: ["bedrock", "claude"],
       personalProviders: [],
-      authorCredential: false,
+      legacyAuthorRow: false,
       authorIds: [],
     });
   });
@@ -614,7 +614,7 @@ describe("a run's providers, personal ones apart (NIC-1335)", () => {
     expect(listed).toMatchObject({
       providers: [],
       personalProviders: ["claude-personal"],
-      authorCredential: false,
+      legacyAuthorRow: false,
       authorIds: [42],
     });
   });
@@ -635,7 +635,7 @@ describe("a run's providers, personal ones apart (NIC-1335)", () => {
     expect(listed).toMatchObject({
       providers: ["bedrock"],
       personalProviders: [],
-      authorCredential: false,
+      legacyAuthorRow: false,
       authorIds: [],
     });
   });
@@ -645,7 +645,7 @@ describe("a run's providers, personal ones apart (NIC-1335)", () => {
     expect(listed).toMatchObject({
       providers: [],
       personalProviders: [],
-      authorCredential: true,
+      legacyAuthorRow: true,
       authorIds: [42],
     });
   });
@@ -658,7 +658,7 @@ describe("a run's providers, personal ones apart (NIC-1335)", () => {
     expect(listed).toMatchObject({
       providers: ["bedrock"],
       personalProviders: ["claude-personal"],
-      authorCredential: false,
+      legacyAuthorRow: false,
       authorIds: [42],
     });
   });
@@ -671,7 +671,7 @@ describe("a run's providers, personal ones apart (NIC-1335)", () => {
     expect(listed).toMatchObject({
       providers: ["bedrock"],
       personalProviders: [],
-      authorCredential: true,
+      legacyAuthorRow: true,
       authorIds: [42],
     });
   });
@@ -692,7 +692,7 @@ describe("a run's providers, personal ones apart (NIC-1335)", () => {
     expect(listed).toMatchObject({
       providers: [],
       personalProviders: ["codex-personal"],
-      authorCredential: false,
+      legacyAuthorRow: false,
       authorIds: [42],
     });
   });
