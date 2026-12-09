@@ -1102,9 +1102,9 @@ export const learningSyncChecks = pgTable("learning_sync_checks", {
 });
 
 /**
- * A verify run's state (NIC-1247). Only `blocked` is written until the runner is deployed
- * (NIC-1321): an accepted `@lgtmoose verify` is recorded as waiting for a runner. The rest are
- * the runner's.
+ * A verify run's state (NIC-1247): queued when accepted, running once the runner starts, then
+ * passed, failed or blocked from its result. It's blocked instead when no runner is deployed or the
+ * run can't start.
  */
 export const verifyRunStatus = pgEnum("verify_run_status", [
   "queued",
@@ -1146,7 +1146,10 @@ export const verifyRuns = pgTable(
     /** `verify.blocking` at the base: whether a failure would block the merge. */
     blocking: boolean("blocking").notNull(),
     status: verifyRunStatus("status").notNull(),
-    /** Why a blocked run is blocked, such as "runner not deployed". */
+    /**
+     * Why a blocked run is blocked, such as "runner not deployed". On a passed or failed run, the
+     * workflow's error when a workflow step also failed.
+     */
     reason: text("reason"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

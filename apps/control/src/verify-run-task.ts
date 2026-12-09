@@ -9,6 +9,7 @@ import {
 } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
 import type { ControlDeps } from "./ports.js";
+import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./verify-findings.js";
 
 /**
  * A verify run in the verify workflow (NIC-1357). The conversation Lambda records an accepted
@@ -26,8 +27,8 @@ import type { ControlDeps } from "./ports.js";
  *    fetch container reads the environment itself; the input written here never holds its
  *    values.
  * 3. **Finish** (`finishVerifyRun`, control task), after the task is stopped: records a run that
- *    was blocked. A run the runner completed stays `running`: turning its result into a pass or
- *    a fail comes with NIC-1323. Its result JSON is kept with its artifacts either way.
+ *    was blocked. For a run the runner completed, it records the findings and settles the run as
+ *    passed, failed or blocked (NIC-1386). Its result JSON is kept with its artifacts either way.
  */
 
 /** The run's objects, beside a review run's under `runs/<id>/` (the presigner may sign these). */
@@ -128,7 +129,11 @@ export interface VerifyRunRow {
 export interface VerifyRunStore {
   get(id: string): Promise<VerifyRunRow | undefined>;
   /** Sets the status (and reason) of a run that's still `queued` or `running`; else nothing. */
-  settle(id: string, status: "running" | "blocked", reason?: string): Promise<void>;
+  settle(
+    id: string,
+    status: Exclude<VerifyRunRow["status"], "queued">,
+    reason?: string,
+  ): Promise<void>;
 }
 
 /** What the workflow's execution is started with (`startVerifyRun` in the conversation Lambda). */
@@ -270,12 +275,37 @@ export function readVerifyResult(text: string): VerifyRunResult | undefined {
 }
 
 /**
+ * The status a completed result settles a run to: `failed` when a scenario failed; `passed` when
+ * every scenario passed; else `blocked`, with why, when a scenario couldn't run or none did.
+ */
+export function completedStatus(result: VerifyRunResult): {
+  status: "passed" | "failed" | "blocked";
+  reason?: string;
+} {
+  const { failed, passed } = verifyOutcome(result);
+  if (failed.length > 0) return { status: "failed" };
+  const blocked = result.scenarios.filter((scenario) => scenario.verdict === "blocked").length;
+  if (blocked > 0) {
+    return {
+      status: "blocked",
+      reason: `${blocked} of ${result.scenarios.length} scenarios couldn't run`,
+    };
+  }
+  if (passed.size === 0) return { status: "blocked", reason: "the runner ran no scenarios" };
+  return { status: "passed" };
+}
+
+/**
  * Records how a run ended, once its task is stopped. `error` is the workflow's error name when a
- * step failed. Only a run still `queued` or `running` changes, and only to `blocked`: a run the
- * runner completed stays `running` until results are read (NIC-1323).
+ * step failed. Only a run still `queued` or `running` changes. A completed result records the
+ * run's findings, then settles the run from them (`completedStatus`), with the workflow's error
+ * as the reason when a workflow step also failed. Anything else settles it blocked.
  */
 export async function finishVerifyRun(
-  deps: Pick<ControlDeps, "store" | "log"> & { verifyRuns: VerifyRunStore },
+  deps: Pick<ControlDeps, "store" | "log"> & {
+    verifyRuns: VerifyRunStore;
+    verifyFindings: VerifyFindingStore;
+  },
   verifyRunId: string,
   error?: string,
 ): Promise<void> {
@@ -292,10 +322,32 @@ export async function finishVerifyRun(
     else if (parsed.status === "blocked") {
       reason = `the runner blocked the run (${parsed.blocked?.reason ?? "no reason given"})`;
     } else {
-      deps.log("verify run completed", { verifyRunId });
-      return;
+      return settleCompleted(deps, verifyRunId, parsed, error);
     }
   }
   await deps.verifyRuns.settle(verifyRunId, "blocked", reason);
   deps.log("verify run finished", { verifyRunId, reason });
+}
+
+async function settleCompleted(
+  deps: Parameters<typeof finishVerifyRun>[0],
+  verifyRunId: string,
+  result: VerifyRunResult,
+  error: string | undefined,
+): Promise<void> {
+  const row = await deps.verifyRuns.get(verifyRunId);
+  if (row === undefined) throw new Error("No such verify run.");
+  // Settled already (a repeated finish): its findings were recorded then.
+  if (row.status !== "queued" && row.status !== "running") return;
+  await recordVerifyFindings(deps, row, result);
+  const settled = completedStatus(result);
+  const failedStep =
+    error === undefined ? undefined : `a workflow step failed (${error.slice(0, 100)})`;
+  const reason = [settled.reason, failedStep].filter((part) => part !== undefined).join("; ");
+  await deps.verifyRuns.settle(row.id, settled.status, reason === "" ? undefined : reason);
+  deps.log("verify run finished", {
+    verifyRunId,
+    status: settled.status,
+    ...(reason === "" ? {} : { reason }),
+  });
 }

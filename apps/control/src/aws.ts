@@ -78,7 +78,7 @@ import { outcomeLearner } from "./outcome-learning-aws.js";
 import { s3ArtifactStore } from "./s3-store.js";
 import { drizzleChecksWaits } from "./dispatch-aws.js";
 import { drizzleNamedCheckStore } from "./named-checks-aws.js";
-import { drizzleVerifyRunStore } from "./verify-runs-aws.js";
+import { drizzleVerifyFindingStore, drizzleVerifyRunStore } from "./verify-runs-aws.js";
 
 export { s3ArtifactStore };
 
@@ -1344,6 +1344,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     findings: drizzleFindingStore(db),
     namedChecks: drizzleNamedCheckStore(db),
     verifyRuns: drizzleVerifyRunStore(db),
+    verifyFindings: drizzleVerifyFindingStore(db),
     tokens: parts.tokens,
     ...(parts.commandAliases === undefined ? {} : { commandAliases: parts.commandAliases }),
     shadow: parts.shadow,

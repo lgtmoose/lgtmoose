@@ -98,8 +98,10 @@ export function drizzleVerifyFindingStore(
               updatedAt: now(),
             },
             // One a person declined or resolved stays that way; one a later run closed is open
-            // again. Only a verify finding: the key is never one of ours from a review.
-            setWhere: sql`${eq(findings.source, "verify")} and ${inArray(findings.status, ["open", "fixed"])}`,
+            // again. Only a verify finding: the key is never one of ours from a review. One this
+            // run already left open is a retried Finish step: it is skipped, so it gets no second
+            // `raised` event.
+            setWhere: sql`${eq(findings.source, "verify")} and ${inArray(findings.status, ["open", "fixed"])} and (${eq(findings.status, "fixed")} or ${findings.verifyRunId} is distinct from ${verifyRunId})`,
           })
           .returning({ id: findings.id });
         if (rows.length === 0) return;

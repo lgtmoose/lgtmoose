@@ -15,8 +15,13 @@ import {
   type VerifyFinding,
   type VerifyFindingStore,
 } from "./verify-findings.js";
-import { readVerifyResult, type VerifyRunResult } from "./verify-run-task.js";
-import { drizzleVerifyFindingStore } from "./verify-runs-aws.js";
+import {
+  finishVerifyRun,
+  readVerifyResult,
+  verifyRunKeys,
+  type VerifyRunResult,
+} from "./verify-run-task.js";
+import { drizzleVerifyFindingStore, drizzleVerifyRunStore } from "./verify-runs-aws.js";
 
 /**
  * Verify findings (NIC-1323), from a stored result: the runner's result is read as untrusted
@@ -286,6 +291,16 @@ describe("verify findings in Postgres", () => {
     expect(await events(row?.id ?? "")).toEqual([{ type: "raised", sha: HEAD }]);
   });
 
+  it("writes one raised event when a retried Finish step records the same run again", async () => {
+    const run = await verifyRun(HEAD);
+    await recordVerifyFindings(deps, run, read([failed("checkout")]));
+    await recordVerifyFindings(deps, run, read([failed("checkout")]));
+    const [row, ...rest] = await rows();
+    expect(rest).toEqual([]);
+    expect(row).toMatchObject({ status: "open", verifyRunId: run.id });
+    expect(await events(row?.id ?? "")).toEqual([{ type: "raised", sha: HEAD }]);
+  });
+
   it("closes it when a later run passes the same scenario ID, and opens it again if it fails", async () => {
     await recordVerifyFindings(deps, await verifyRun(HEAD), read([failed("checkout")]));
     // A renamed scenario is another ID: it closes nothing.
@@ -354,6 +369,36 @@ describe("verify findings in Postgres", () => {
       .where(eq(findings.id, checkout?.id ?? ""));
     const conversation = drizzleConversationStore(db);
     expect(await conversation.pendingFixClaims?.("acme/web", 4, LATER, true)).toBe(false);
+  });
+
+  it("records a completed run's findings when it finishes, and settles the run", async () => {
+    const objects = new Map<string, string>();
+    const finish = (id: string, scenarios: unknown[]) => {
+      objects.set(verifyRunKeys(id).result, stored(scenarios));
+      return finishVerifyRun(
+        {
+          store: { getText: async (key: string) => objects.get(key) } as never,
+          log: () => undefined,
+          verifyRuns: drizzleVerifyRunStore(db),
+          verifyFindings: store,
+        },
+        id,
+      );
+    };
+    const status = async (id: string) =>
+      (await db.select().from(verifyRuns).where(eq(verifyRuns.id, id)))[0]?.status;
+    const first = await verifyRun(HEAD);
+    await finish(first.id, [failed("checkout"), passed("login")]);
+    expect(await status(first.id)).toBe("failed");
+    expect((await rows()).map((row) => [row.scenarioId, row.status])).toEqual([
+      ["checkout", "open"],
+    ]);
+    const second = await verifyRun(LATER);
+    await finish(second.id, [passed("checkout"), passed("login")]);
+    expect(await status(second.id)).toBe("passed");
+    expect((await rows()).map((row) => [row.scenarioId, row.status])).toEqual([
+      ["checkout", "fixed"],
+    ]);
   });
 
   it("finds the PR by its name in any case, and says when it has no row", async () => {
