@@ -113,6 +113,34 @@ jobs:
       - uses: ./.github/actions/setup
       - run: pnpm turbo run test:integration --filter=@lgtmoose/control
 
+  # The verify runner's tests in headless Chromium. The test job above skips them, since it has no
+  # browser; here Playwright installs its pinned Chromium headless shell, and
+  # LGTMOOSE_TEST_BROWSER=1 turns a browser that won't start into a failure instead of a skip.
+  # Like the other jobs, a pull request runs it only when it changes the runner or something it
+  # depends on, so others don't pay for installing Chromium.
+  verify-runner:
+    name: verify runner (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      LGTMOOSE_TEST_BROWSER: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - uses: ./.github/actions/setup
+      - name: Check whether the runner is affected
+        id: affected
+        run: |
+          count=$(pnpm --silent turbo ls $AFFECTED --filter=@lgtmoose/verify-runner --output=json | jq '.packages.count')
+          # Runs unless turbo says plainly that nothing it tests changed.
+          echo "run=$([ "$count" = "0" ] && echo false || echo true)" >> "$GITHUB_OUTPUT"
+      - name: Install Chromium
+        if: steps.affected.outputs.run == 'true'
+        run: pnpm --filter @lgtmoose/verify-runner exec playwright install --with-deps --only-shell chromium
+      - if: steps.affected.outputs.run == 'true'
+        run: pnpm turbo run test --filter=@lgtmoose/verify-runner
+
   # Builds every package, then runs the built CLI the way a user does.
   build:
     runs-on: ubuntu-latest
