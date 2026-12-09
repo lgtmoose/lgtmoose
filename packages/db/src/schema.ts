@@ -1103,7 +1103,8 @@ export const learningSyncChecks = pgTable("learning_sync_checks", {
 
 /**
  * A verify run's state (NIC-1247): queued when accepted, running once the runner starts, then
- * passed, failed or blocked from its result.
+ * passed, failed or blocked from its result. It's blocked instead when no runner is deployed or the
+ * run can't start.
  */
 export const verifyRunStatus = pgEnum("verify_run_status", [
   "queued",
