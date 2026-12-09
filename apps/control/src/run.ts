@@ -354,9 +354,15 @@ export async function runCommand(
       return;
     }
     case "verify-run-finish": {
-      const { verifyRuns } = deps;
-      if (verifyRuns === undefined) throw new Error("This deployment records no verify runs.");
-      await finishVerifyRun({ ...deps, verifyRuns }, command.verifyRunId, command.error);
+      const { verifyRuns, verifyFindings } = deps;
+      if (verifyRuns === undefined || verifyFindings === undefined) {
+        throw new Error("This deployment records no verify runs.");
+      }
+      await finishVerifyRun(
+        { ...deps, verifyRuns, verifyFindings },
+        command.verifyRunId,
+        command.error,
+      );
       return;
     }
   }
