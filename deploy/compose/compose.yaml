@@ -168,6 +168,8 @@ services:
   # internal network. Off unless started with the `verify` profile.
   verify-egress-proxy:
     <<: *hardened
+    build:
+      context: ../../apps/egress-proxy
     image: lgtmoose-egress-proxy:local
     profiles: [verify]
     environment:
@@ -206,7 +208,8 @@ networks:
   # Postgres and the services that use it. Internal: Postgres has no route out.
   db:
     internal: true
-  # Outbound for the runner (GitHub) and the proxy (model APIs).
+  # Outbound for the runner (GitHub), the egress proxy (model APIs) and the verify egress proxy
+  # (LGTMOOSE_VERIFY_HOSTS).
   egress: {}
   # Inbound webhooks to the gateway, and the dashboard's visitors and its calls to GitHub.
   web: {}

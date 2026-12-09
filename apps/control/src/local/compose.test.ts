@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
  */
 
 interface Service {
+  build?: unknown;
   profiles?: string[];
   environment?: Record<string, string>;
   networks?: Record<string, unknown> | string[];
@@ -68,6 +69,11 @@ describe("verify runs in compose.yaml", () => {
       /^\$\{LGTMOOSE_EGRESS_HOSTS/,
     );
     expect(networksOf("egress-proxy")).not.toContain("verify");
+  });
+
+  it("builds the verify proxy's image like the egress proxy's, so a fresh host doesn't pull it", () => {
+    expect(service("verify-egress-proxy").build).toEqual(service("egress-proxy").build);
+    expect(service("verify-egress-proxy").build).toBeDefined();
   });
 
   it("mounts no secrets or host paths into the verify proxy", () => {
