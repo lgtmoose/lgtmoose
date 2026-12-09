@@ -1,35 +1,99 @@
-# The whole IAM surface the off config deploys, from lib/verify-runs.test.ts. One line each:
-# - a statement, after the role holding it (stack/logical ID, then `trust` for its trust
-#   policy) or the resource and property holding a resource policy;
-# - a role or instance profile a resource names: `<resource> <property> -> <target>`;
-# - a managed policy or permissions boundary: `<role> managed|boundary <ARN>`;
-# - any other IAM-like value, or object with a principal, after its resource and property.
-# The stack's region and account read ⟪Region⟫ and ⟪Account⟫. A diff here is an IAM change:
+# Every resource setting the off config deploys, from lib/verify-runs.test.ts.
+# One line each:
+# - a policy statement, after the role holding it (stack/logical ID, then `trust` for its
+#   trust policy), or after the resource and property holding any other policy document;
+# - any other property, whole, after its resource, but the few `UNPINNED` lists;
+# - a condition, deletion or update policy, after its resource.
+# Imports read as the values they import, the stack's region and account as ⟪Region⟫ and
+# ⟪Account⟫, and asset hashes as ⟪Hash⟫. A diff here is a change to what's deployed:
 # review it before updating with `vitest -u`.
-Lgtmoose-Api/ApiGEThealthGatewayIntegrationPermission62D23A96 Properties {"Action":"lambda:InvokeFunction","FunctionName":"⟪GetAtt:GatewayFunctionA7138035.Arn⟫","Principal":"apigateway.amazonaws.com","SourceArn":"arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ApiF70053CD⟫/*/*/health"}
-Lgtmoose-Api/ApiPOSTwebhooksgithubGatewayIntegrationPermission6FD33A9E Properties {"Action":"lambda:InvokeFunction","FunctionName":"⟪GetAtt:GatewayFunctionA7138035.Arn⟫","Principal":"apigateway.amazonaws.com","SourceArn":"arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ApiF70053CD⟫/*/*/webhooks/github"}
-Lgtmoose-Api/GatewayFunctionA7138035 Role -> ⟪GetAtt:GatewayFunctionServiceRoleF00C07F4.Arn⟫
-Lgtmoose-Api/GatewayFunctionServiceRoleDefaultPolicyE24DE7D2 Roles -> ⟪Ref:GatewayFunctionServiceRoleF00C07F4⟫
-Lgtmoose-Api/GatewayFunctionServiceRoleF00C07F4 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+Lgtmoose-Api/ApiF70053CD Description "LGTMoose webhooks and REST API"
+Lgtmoose-Api/ApiF70053CD Name "Api"
+Lgtmoose-Api/ApiF70053CD ProtocolType "HTTP"
+Lgtmoose-Api/ApiGEThealthA417CA46 ApiId "⟪Ref:ApiF70053CD⟫"
+Lgtmoose-Api/ApiGEThealthA417CA46 AuthorizationType "NONE"
+Lgtmoose-Api/ApiGEThealthA417CA46 RouteKey "GET /health"
+Lgtmoose-Api/ApiGEThealthA417CA46 Target "integrations/⟪Ref:ApiGEThealthGatewayIntegrationAC1A614A⟫"
+Lgtmoose-Api/ApiGEThealthGatewayIntegrationAC1A614A ApiId "⟪Ref:ApiF70053CD⟫"
+Lgtmoose-Api/ApiGEThealthGatewayIntegrationAC1A614A IntegrationType "AWS_PROXY"
+Lgtmoose-Api/ApiGEThealthGatewayIntegrationAC1A614A IntegrationUri "⟪GetAtt:GatewayFunctionA7138035.Arn⟫"
+Lgtmoose-Api/ApiGEThealthGatewayIntegrationAC1A614A PayloadFormatVersion "2.0"
+Lgtmoose-Api/ApiGEThealthGatewayIntegrationPermission62D23A96 Action "lambda:InvokeFunction"
+Lgtmoose-Api/ApiGEThealthGatewayIntegrationPermission62D23A96 FunctionName "⟪GetAtt:GatewayFunctionA7138035.Arn⟫"
+Lgtmoose-Api/ApiGEThealthGatewayIntegrationPermission62D23A96 Principal "apigateway.amazonaws.com"
+Lgtmoose-Api/ApiGEThealthGatewayIntegrationPermission62D23A96 SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ApiF70053CD⟫/*/*/health"
+Lgtmoose-Api/ApiPOSTwebhooksgithub4348012C ApiId "⟪Ref:ApiF70053CD⟫"
+Lgtmoose-Api/ApiPOSTwebhooksgithub4348012C AuthorizationType "NONE"
+Lgtmoose-Api/ApiPOSTwebhooksgithub4348012C RouteKey "POST /webhooks/github"
+Lgtmoose-Api/ApiPOSTwebhooksgithub4348012C Target "integrations/⟪Ref:ApiGEThealthGatewayIntegrationAC1A614A⟫"
+Lgtmoose-Api/ApiPOSTwebhooksgithubGatewayIntegrationPermission6FD33A9E Action "lambda:InvokeFunction"
+Lgtmoose-Api/ApiPOSTwebhooksgithubGatewayIntegrationPermission6FD33A9E FunctionName "⟪GetAtt:GatewayFunctionA7138035.Arn⟫"
+Lgtmoose-Api/ApiPOSTwebhooksgithubGatewayIntegrationPermission6FD33A9E Principal "apigateway.amazonaws.com"
+Lgtmoose-Api/ApiPOSTwebhooksgithubGatewayIntegrationPermission6FD33A9E SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ApiF70053CD⟫/*/*/webhooks/github"
+Lgtmoose-Api/DeadLetterAlarmBB7AE56D AlarmDescription "LGTMoose jobs failed every attempt and are waiting in the dead-letter queue."
+Lgtmoose-Api/DeadLetterAlarmBB7AE56D ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Api/DeadLetterAlarmBB7AE56D Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:JobDeadLetterQueue4B560BCC.QueueName⟫"}]
+Lgtmoose-Api/DeadLetterAlarmBB7AE56D EvaluationPeriods 1
+Lgtmoose-Api/DeadLetterAlarmBB7AE56D MetricName "ApproximateNumberOfMessagesVisible"
+Lgtmoose-Api/DeadLetterAlarmBB7AE56D Namespace "AWS/SQS"
+Lgtmoose-Api/DeadLetterAlarmBB7AE56D Period 300
+Lgtmoose-Api/DeadLetterAlarmBB7AE56D Statistic "Maximum"
+Lgtmoose-Api/DeadLetterAlarmBB7AE56D Threshold 0
+Lgtmoose-Api/DeadLetterAlarmBB7AE56D TreatMissingData "notBreaching"
+Lgtmoose-Api/DefaultStageEE28A986 ApiId "⟪Ref:ApiF70053CD⟫"
+Lgtmoose-Api/DefaultStageEE28A986 AutoDeploy true
+Lgtmoose-Api/DefaultStageEE28A986 DefaultRouteSettings {"ThrottlingBurstLimit":100,"ThrottlingRateLimit":50}
+Lgtmoose-Api/DefaultStageEE28A986 StageName "$default"
+Lgtmoose-Api/GatewayFunctionA7138035 Architectures ["arm64"]
+Lgtmoose-Api/GatewayFunctionA7138035 Environment {"Variables":{"ALLOWED_ORGS":"acme","GITHUB_WEBHOOK_SECRET_ID":"lgtmoose/github-webhook-secret","JOB_QUEUE_URL":"⟪Ref:JobQueueEE3AD499⟫","LGTMOOSE_VERSION":"0.0.0"}}
+Lgtmoose-Api/GatewayFunctionA7138035 LoggingConfig {"LogGroup":"⟪Ref:GatewayLogs64F6314F⟫"}
+Lgtmoose-Api/GatewayFunctionA7138035 Role "⟪GetAtt:GatewayFunctionServiceRoleF00C07F4.Arn⟫"
+Lgtmoose-Api/GatewayFunctionServiceRoleDefaultPolicyE24DE7D2 Roles ["⟪Ref:GatewayFunctionServiceRoleF00C07F4⟫"]
+Lgtmoose-Api/GatewayFunctionServiceRoleF00C07F4 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
 Lgtmoose-Api/GatewayFunctionServiceRoleF00C07F4 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Api/GatewayFunctionServiceRoleF00C07F4 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/github-webhook-secret-??????"}
 Lgtmoose-Api/GatewayFunctionServiceRoleF00C07F4 {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:JobQueueEE3AD499.Arn⟫"}
+Lgtmoose-Api/GatewayLogs64F6314F DeletionPolicy "Delete"
+Lgtmoose-Api/GatewayLogs64F6314F UpdateReplacePolicy "Delete"
+Lgtmoose-Api/JobDeadLetterQueue4B560BCC DeletionPolicy "Delete"
+Lgtmoose-Api/JobDeadLetterQueue4B560BCC FifoQueue true
+Lgtmoose-Api/JobDeadLetterQueue4B560BCC MessageRetentionPeriod 1209600
+Lgtmoose-Api/JobDeadLetterQueue4B560BCC SqsManagedSseEnabled true
+Lgtmoose-Api/JobDeadLetterQueue4B560BCC UpdateReplacePolicy "Delete"
 Lgtmoose-Api/JobDeadLetterQueuePolicyC89F4250 PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:JobDeadLetterQueue4B560BCC.Arn⟫"}
-Lgtmoose-Api/JobQueueEE3AD499 RedrivePolicy {"deadLetterTargetArn":"⟪GetAtt:JobDeadLetterQueue4B560BCC.Arn⟫","maxReceiveCount":"5"}
+Lgtmoose-Api/JobDeadLetterQueuePolicyC89F4250 Queues ["⟪Ref:JobDeadLetterQueue4B560BCC⟫"]
+Lgtmoose-Api/JobQueueEE3AD499 ContentBasedDeduplication false
+Lgtmoose-Api/JobQueueEE3AD499 DeletionPolicy "Delete"
+Lgtmoose-Api/JobQueueEE3AD499 FifoQueue true
+Lgtmoose-Api/JobQueueEE3AD499 MessageRetentionPeriod 345600
+Lgtmoose-Api/JobQueueEE3AD499 RedrivePolicy {"deadLetterTargetArn":"⟪GetAtt:JobDeadLetterQueue4B560BCC.Arn⟫","maxReceiveCount":5}
+Lgtmoose-Api/JobQueueEE3AD499 SqsManagedSseEnabled true
+Lgtmoose-Api/JobQueueEE3AD499 UpdateReplacePolicy "Delete"
+Lgtmoose-Api/JobQueueEE3AD499 VisibilityTimeout 300
 Lgtmoose-Api/JobQueuePolicy1B11027A PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:JobQueueEE3AD499.Arn⟫"}
-Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Role -> ⟪GetAtt:CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265.Arn⟫
-Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+Lgtmoose-Api/JobQueuePolicy1B11027A Queues ["⟪Ref:JobQueueEE3AD499⟫"]
+Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Architectures ["arm64"]
+Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Environment {"Variables":{"AWS_CA_BUNDLE":"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"}}
+Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Layers ["⟪Ref:SiteDeploymentAwsCliLayerADBDEF4E⟫"]
+Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Role "⟪GetAtt:CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265.Arn⟫"
+Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265 {"Action":["cloudfront:CreateInvalidation","cloudfront:GetInvalidation"],"Effect":"Allow","Resource":"*"}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265 {"Action":["s3:Abort*","s3:DeleteObject*","s3:GetBucket*","s3:GetObject*","s3:List*","s3:PutObject","s3:PutObjectLegalHold","s3:PutObjectRetention","s3:PutObjectTagging","s3:PutObjectVersionTagging"],"Effect":"Allow","Resource":["⟪GetAtt:SiteBucket397A1860.Arn⟫","⟪GetAtt:SiteBucket397A1860.Arn⟫/*"]}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265 {"Action":["s3:GetBucket*","s3:GetObject*","s3:List*"],"Effect":"Allow","Resource":["arn:⟪Partition⟫:s3:::cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","arn:⟪Partition⟫:s3:::cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫/*"]}
-Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF Roles -> ⟪Ref:CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265⟫
-Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F Role -> ⟪GetAtt:CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092.Arn⟫
-Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF Roles ["⟪Ref:CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265⟫"]
+Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F Role "⟪GetAtt:CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092.Arn⟫"
+Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
 Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
-Lgtmoose-Dashboard/DashboardApiFunction06980FFF Role -> ⟪GetAtt:DashboardApiFunctionServiceRole098415C3.Arn⟫
-Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+Lgtmoose-Dashboard/DashboardApi9FF75625 Description "LGTMoose dashboard API, served by the dashboard's CloudFront distribution"
+Lgtmoose-Dashboard/DashboardApi9FF75625 Name "DashboardApi"
+Lgtmoose-Dashboard/DashboardApi9FF75625 ProtocolType "HTTP"
+Lgtmoose-Dashboard/DashboardApiFunction06980FFF Architectures ["arm64"]
+Lgtmoose-Dashboard/DashboardApiFunction06980FFF Environment {"Variables":{"ALLOWED_ORGS":"acme","ARTIFACT_BUCKET":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫","DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫","LGTMOOSE_BUDGETS":"{\"perPullRequest\":{},\"prices\":{}}","LGTMOOSE_PERSONAL_CREDENTIALS":"false","LGTMOOSE_SHADOW":"true","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem","OAUTH_SECRET_ID":"lgtmoose/github-app-oauth","ORIGIN_PARAMETER_NAME":"/lgtmoose/dashboard/origin","SIGNING_KEY_SECRET_ARN":"⟪Ref:SigningKeyEEFC2790⟫"}}
+Lgtmoose-Dashboard/DashboardApiFunction06980FFF LoggingConfig {"LogGroup":"⟪Ref:DashboardApiLogs1CB09409⟫"}
+Lgtmoose-Dashboard/DashboardApiFunction06980FFF Role "⟪GetAtt:DashboardApiFunctionServiceRole098415C3.Arn⟫"
+Lgtmoose-Dashboard/DashboardApiFunction06980FFF VpcConfig {"SecurityGroupIds":["⟪GetAtt:Lgtmoose-Network/ControlSgBD859011.GroupId⟫"],"SubnetIds":["⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":"secretsmanager:DeleteSecret","Condition":{"Bool":{"secretsmanager:ForceDeleteWithoutRecovery":"true"}},"Effect":"Deny","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/person/*"}
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":"secretsmanager:DeleteSecret","Condition":{"NumericLessThan":{"secretsmanager:RecoveryWindowInDays":"7"}},"Effect":"Deny","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/person/*"}
@@ -38,160 +102,556 @@ Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":"secretsman
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":"secretsmanager:UpdateSecretVersionStage","Condition":{"StringEquals":{"secretsmanager:VersionStage":"AWSCURRENT"}},"Effect":"Deny","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/person/*"}
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":"secretsmanager:UpdateSecretVersionStage","Condition":{"StringEquals":{"secretsmanager:VersionStage":"AWSPREVIOUS"}},"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/person/*"}
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":"ssm:GetParameter","Effect":"Allow","Resource":"arn:⟪Partition⟫:ssm:⟪Region⟫:⟪Account⟫:parameter/lgtmoose/dashboard/origin"}
-Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["s3:GetBucket*","s3:GetObject*","s3:List*"],"Effect":"Allow","Resource":["⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫","⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/reports/feedback/latest.json"]}
-Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["s3:GetBucket*","s3:GetObject*","s3:List*"],"Effect":"Allow","Resource":["⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫","⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/runs/heads/*/verify-plan.json"]}
+Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["s3:GetBucket*","s3:GetObject*","s3:List*"],"Effect":"Allow","Resource":["⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫","⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/reports/feedback/latest.json"]}
+Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["s3:GetBucket*","s3:GetObject*","s3:List*"],"Effect":"Allow","Resource":["⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫","⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/runs/heads/*/verify-plan.json"]}
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["secretsmanager:CreateSecret","secretsmanager:TagResource"],"Condition":{"StringEquals":{"aws:RequestTag/lgtmoose:kind":"person-credential"}},"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/person/*"}
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["secretsmanager:DeleteSecret","secretsmanager:DescribeSecret","secretsmanager:ListSecretVersionIds","secretsmanager:RestoreSecret","secretsmanager:UpdateSecret"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/person/*"}
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/github-app-oauth-??????"}
-Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputRefDatabaseSecretAttachmentE5D1B020633AEB73⟫"}
+Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫"}
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:SigningKeyEEFC2790⟫"}
-Lgtmoose-Dashboard/DashboardApiFunctionServiceRoleDefaultPolicyA516BE00 Roles -> ⟪Ref:DashboardApiFunctionServiceRole098415C3⟫
-Lgtmoose-Dashboard/DashboardApiGETapiproxyDashboardApiIntegrationPermission8C4DDB32 Properties {"Action":"lambda:InvokeFunction","FunctionName":"⟪GetAtt:DashboardApiFunction06980FFF.Arn⟫","Principal":"apigateway.amazonaws.com","SourceArn":"arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:DashboardApi9FF75625⟫/*/*/api/{proxy+}"}
-Lgtmoose-Dashboard/DashboardApiPOSTapiproxyDashboardApiIntegrationPermission8F519348 Properties {"Action":"lambda:InvokeFunction","FunctionName":"⟪GetAtt:DashboardApiFunction06980FFF.Arn⟫","Principal":"apigateway.amazonaws.com","SourceArn":"arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:DashboardApi9FF75625⟫/*/*/api/{proxy+}"}
-Lgtmoose-Dashboard/DashboardHeaders513F9B3A ResponseHeadersPolicyConfig {"Comment":"LGTMoose dashboard security headers","Name":"LgtmooseDashboardDashboardHeadersC5D4277D","SecurityHeadersConfig":{"ContentSecurityPolicy":{"ContentSecurityPolicy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'","Override":"true"},"ContentTypeOptions":{"Override":"true"},"FrameOptions":{"FrameOption":"DENY","Override":"true"},"ReferrerPolicy":{"Override":"true","ReferrerPolicy":"no-referrer"},"StrictTransportSecurity":{"AccessControlMaxAgeSec":"63072000","IncludeSubdomains":"true","Override":"true"}}}
-Lgtmoose-Dashboard/Distribution830FAC52 DistributionConfig.CacheBehaviors[0].CachePolicyId "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
-Lgtmoose-Dashboard/Distribution830FAC52 DistributionConfig.CacheBehaviors[0].OriginRequestPolicyId "b689b0a8-53d0-40ab-baf2-68738e2966ac"
-Lgtmoose-Dashboard/Distribution830FAC52 DistributionConfig.CacheBehaviors[0].ResponseHeadersPolicyId "⟪Ref:DashboardHeaders513F9B3A⟫"
-Lgtmoose-Dashboard/Distribution830FAC52 DistributionConfig.CacheBehaviors[0].ViewerProtocolPolicy "https-only"
-Lgtmoose-Dashboard/Distribution830FAC52 DistributionConfig.DefaultCacheBehavior.CachePolicyId "658327ea-f89d-4fab-a63d-7e88639e58f6"
-Lgtmoose-Dashboard/Distribution830FAC52 DistributionConfig.DefaultCacheBehavior.ResponseHeadersPolicyId "⟪Ref:DashboardHeaders513F9B3A⟫"
-Lgtmoose-Dashboard/Distribution830FAC52 DistributionConfig.DefaultCacheBehavior.ViewerProtocolPolicy "redirect-to-https"
-Lgtmoose-Dashboard/Distribution830FAC52 DistributionConfig.Origins[1].CustomOriginConfig.OriginProtocolPolicy "https-only"
-Lgtmoose-Dashboard/SiteBucket397A1860 PublicAccessBlockConfiguration.BlockPublicPolicy "true"
+Lgtmoose-Dashboard/DashboardApiFunctionServiceRoleDefaultPolicyA516BE00 Roles ["⟪Ref:DashboardApiFunctionServiceRole098415C3⟫"]
+Lgtmoose-Dashboard/DashboardApiGETapiproxy5B01F7B0 ApiId "⟪Ref:DashboardApi9FF75625⟫"
+Lgtmoose-Dashboard/DashboardApiGETapiproxy5B01F7B0 AuthorizationType "NONE"
+Lgtmoose-Dashboard/DashboardApiGETapiproxy5B01F7B0 RouteKey "GET /api/{proxy+}"
+Lgtmoose-Dashboard/DashboardApiGETapiproxy5B01F7B0 Target "integrations/⟪Ref:DashboardApiGETapiproxyDashboardApiIntegration0B2B57E4⟫"
+Lgtmoose-Dashboard/DashboardApiGETapiproxyDashboardApiIntegration0B2B57E4 ApiId "⟪Ref:DashboardApi9FF75625⟫"
+Lgtmoose-Dashboard/DashboardApiGETapiproxyDashboardApiIntegration0B2B57E4 IntegrationType "AWS_PROXY"
+Lgtmoose-Dashboard/DashboardApiGETapiproxyDashboardApiIntegration0B2B57E4 IntegrationUri "⟪GetAtt:DashboardApiFunction06980FFF.Arn⟫"
+Lgtmoose-Dashboard/DashboardApiGETapiproxyDashboardApiIntegration0B2B57E4 PayloadFormatVersion "2.0"
+Lgtmoose-Dashboard/DashboardApiGETapiproxyDashboardApiIntegrationPermission8C4DDB32 Action "lambda:InvokeFunction"
+Lgtmoose-Dashboard/DashboardApiGETapiproxyDashboardApiIntegrationPermission8C4DDB32 FunctionName "⟪GetAtt:DashboardApiFunction06980FFF.Arn⟫"
+Lgtmoose-Dashboard/DashboardApiGETapiproxyDashboardApiIntegrationPermission8C4DDB32 Principal "apigateway.amazonaws.com"
+Lgtmoose-Dashboard/DashboardApiGETapiproxyDashboardApiIntegrationPermission8C4DDB32 SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:DashboardApi9FF75625⟫/*/*/api/{proxy+}"
+Lgtmoose-Dashboard/DashboardApiLogs1CB09409 DeletionPolicy "Delete"
+Lgtmoose-Dashboard/DashboardApiLogs1CB09409 UpdateReplacePolicy "Delete"
+Lgtmoose-Dashboard/DashboardApiPOSTapiproxy5931C39D ApiId "⟪Ref:DashboardApi9FF75625⟫"
+Lgtmoose-Dashboard/DashboardApiPOSTapiproxy5931C39D AuthorizationType "NONE"
+Lgtmoose-Dashboard/DashboardApiPOSTapiproxy5931C39D RouteKey "POST /api/{proxy+}"
+Lgtmoose-Dashboard/DashboardApiPOSTapiproxy5931C39D Target "integrations/⟪Ref:DashboardApiGETapiproxyDashboardApiIntegration0B2B57E4⟫"
+Lgtmoose-Dashboard/DashboardApiPOSTapiproxyDashboardApiIntegrationPermission8F519348 Action "lambda:InvokeFunction"
+Lgtmoose-Dashboard/DashboardApiPOSTapiproxyDashboardApiIntegrationPermission8F519348 FunctionName "⟪GetAtt:DashboardApiFunction06980FFF.Arn⟫"
+Lgtmoose-Dashboard/DashboardApiPOSTapiproxyDashboardApiIntegrationPermission8F519348 Principal "apigateway.amazonaws.com"
+Lgtmoose-Dashboard/DashboardApiPOSTapiproxyDashboardApiIntegrationPermission8F519348 SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:DashboardApi9FF75625⟫/*/*/api/{proxy+}"
+Lgtmoose-Dashboard/DashboardApiStageD672FDAB ApiId "⟪Ref:DashboardApi9FF75625⟫"
+Lgtmoose-Dashboard/DashboardApiStageD672FDAB AutoDeploy true
+Lgtmoose-Dashboard/DashboardApiStageD672FDAB DefaultRouteSettings {"ThrottlingBurstLimit":20,"ThrottlingRateLimit":10}
+Lgtmoose-Dashboard/DashboardApiStageD672FDAB StageName "$default"
+Lgtmoose-Dashboard/DashboardHeaders513F9B3A ResponseHeadersPolicyConfig {"Comment":"LGTMoose dashboard security headers","Name":"LgtmooseDashboardDashboardHeadersC5D4277D","SecurityHeadersConfig":{"ContentSecurityPolicy":{"ContentSecurityPolicy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'","Override":true},"ContentTypeOptions":{"Override":true},"FrameOptions":{"FrameOption":"DENY","Override":true},"ReferrerPolicy":{"Override":true,"ReferrerPolicy":"no-referrer"},"StrictTransportSecurity":{"AccessControlMaxAgeSec":63072000,"IncludeSubdomains":true,"Override":true}}}
+Lgtmoose-Dashboard/Distribution830FAC52 DistributionConfig {"CacheBehaviors":[{"AllowedMethods":["GET","HEAD","OPTIONS","PUT","PATCH","POST","DELETE"],"CachePolicyId":"4135ea2d-6df8-44a3-9df3-4b5a84be39ad","Compress":true,"OriginRequestPolicyId":"b689b0a8-53d0-40ab-baf2-68738e2966ac","PathPattern":"/api/*","ResponseHeadersPolicyId":"⟪Ref:DashboardHeaders513F9B3A⟫","TargetOriginId":"LgtmooseDashboardDistributionOrigin2A1947EA8","ViewerProtocolPolicy":"https-only"}],"Comment":"LGTMoose dashboard","DefaultCacheBehavior":{"AllowedMethods":["GET","HEAD"],"CachePolicyId":"658327ea-f89d-4fab-a63d-7e88639e58f6","Compress":true,"ResponseHeadersPolicyId":"⟪Ref:DashboardHeaders513F9B3A⟫","TargetOriginId":"LgtmooseDashboardDistributionOrigin1F8D86323","ViewerProtocolPolicy":"redirect-to-https"},"DefaultRootObject":"index.html","Enabled":true,"HttpVersion":"http2and3","IPV6Enabled":true,"Origins":[{"DomainName":"⟪GetAtt:SiteBucket397A1860.RegionalDomainName⟫","Id":"LgtmooseDashboardDistributionOrigin1F8D86323","OriginAccessControlId":"⟪GetAtt:DistributionOrigin1S3OriginAccessControlEB606076.Id⟫","S3OriginConfig":{"OriginAccessIdentity":""}},{"CustomOriginConfig":{"OriginProtocolPolicy":"https-only","OriginSSLProtocols":["TLSv1.2"]},"DomainName":"⟪Ref:DashboardApi9FF75625⟫.execute-api.⟪Region⟫.⟪URLSuffix⟫","Id":"LgtmooseDashboardDistributionOrigin2A1947EA8"}],"PriceClass":"PriceClass_100"}
+Lgtmoose-Dashboard/DistributionOrigin1S3OriginAccessControlEB606076 OriginAccessControlConfig {"Name":"LgtmooseDashboardDistributioOrigin1S3OriginAccessControlDDFD390A","OriginAccessControlOriginType":"s3","SigningBehavior":"always","SigningProtocol":"sigv4"}
+Lgtmoose-Dashboard/OriginParameterA172E014 Description "The LGTMoose dashboard's origin, for its API's sign-in and request checks."
+Lgtmoose-Dashboard/OriginParameterA172E014 Name "/lgtmoose/dashboard/origin"
+Lgtmoose-Dashboard/OriginParameterA172E014 Type "String"
+Lgtmoose-Dashboard/OriginParameterA172E014 Value "https://⟪GetAtt:Distribution830FAC52.DomainName⟫"
+Lgtmoose-Dashboard/SigningKeyEEFC2790 DeletionPolicy "Delete"
+Lgtmoose-Dashboard/SigningKeyEEFC2790 Description "Signs the LGTMoose dashboard's sign-in cookie. Generated; never leaves AWS."
+Lgtmoose-Dashboard/SigningKeyEEFC2790 GenerateSecretString {"ExcludePunctuation":true,"PasswordLength":64}
+Lgtmoose-Dashboard/SigningKeyEEFC2790 UpdateReplacePolicy "Delete"
+Lgtmoose-Dashboard/SiteBucket397A1860 BucketEncryption {"ServerSideEncryptionConfiguration":[{"ServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}
+Lgtmoose-Dashboard/SiteBucket397A1860 DeletionPolicy "Delete"
+Lgtmoose-Dashboard/SiteBucket397A1860 PublicAccessBlockConfiguration {"BlockPublicAcls":true,"BlockPublicPolicy":true,"IgnorePublicAcls":true,"RestrictPublicBuckets":true}
+Lgtmoose-Dashboard/SiteBucket397A1860 UpdateReplacePolicy "Delete"
+Lgtmoose-Dashboard/SiteBucketAutoDeleteObjectsCustomResource9585E968 BucketName "⟪Ref:SiteBucket397A1860⟫"
+Lgtmoose-Dashboard/SiteBucketAutoDeleteObjectsCustomResource9585E968 DeletionPolicy "Delete"
+Lgtmoose-Dashboard/SiteBucketAutoDeleteObjectsCustomResource9585E968 ServiceToken "⟪GetAtt:CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F.Arn⟫"
+Lgtmoose-Dashboard/SiteBucketAutoDeleteObjectsCustomResource9585E968 UpdateReplacePolicy "Delete"
+Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 Bucket "⟪Ref:SiteBucket397A1860⟫"
 Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 PolicyDocument {"Action":"s3:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":["⟪GetAtt:SiteBucket397A1860.Arn⟫","⟪GetAtt:SiteBucket397A1860.Arn⟫/*"]}
 Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 PolicyDocument {"Action":"s3:GetObject","Condition":{"StringEquals":{"AWS:SourceArn":"arn:⟪Partition⟫:cloudfront::⟪Account⟫:distribution/⟪Ref:Distribution830FAC52⟫"}},"Effect":"Allow","Principal":{"Service":"cloudfront.amazonaws.com"},"Resource":"⟪GetAtt:SiteBucket397A1860.Arn⟫/*"}
 Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 PolicyDocument {"Action":["s3:DeleteObject*","s3:GetBucket*","s3:List*","s3:PutBucketPolicy"],"Effect":"Allow","Principal":{"AWS":"⟪GetAtt:CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092.Arn⟫"},"Resource":["⟪GetAtt:SiteBucket397A1860.Arn⟫","⟪GetAtt:SiteBucket397A1860.Arn⟫/*"]}
-Lgtmoose-Data/Artifacts82DD59A1 PublicAccessBlockConfiguration.BlockPublicPolicy "true"
+Lgtmoose-Dashboard/SiteDeploymentAwsCliLayerADBDEF4E Description "/opt/awscli/aws"
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 DeletionPolicy "Delete"
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 DestinationBucketName "⟪Ref:SiteBucket397A1860⟫"
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 DistributionId "⟪Ref:Distribution830FAC52⟫"
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 DistributionPaths ["/*"]
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 OutputObjectKeys true
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 Prune true
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 ServiceToken "⟪GetAtt:CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536.Arn⟫"
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 SourceBucketNames ["cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫"]
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 SourceObjectKeys ["⟪Hash⟫.zip"]
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 UpdateReplacePolicy "Delete"
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 WaitForDistributionInvalidation true
+Lgtmoose-Data/Artifacts82DD59A1 BucketEncryption {"ServerSideEncryptionConfiguration":[{"ServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}
+Lgtmoose-Data/Artifacts82DD59A1 DeletionPolicy "Retain"
+Lgtmoose-Data/Artifacts82DD59A1 LifecycleConfiguration {"Rules":[{"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":1},"ExpirationInDays":30,"Status":"Enabled"},{"ExpirationInDays":1,"Id":"CredentialHandoffs","Prefix":"credentials/handoffs/","Status":"Enabled"},{"ExpirationInDays":30,"Id":"CredentialRefreshes","Prefix":"credentials/refresh/","Status":"Enabled"},{"ExpirationInDays":2,"Id":"PersonWaitMarkers","Prefix":"credentials/person-leases/waited/","Status":"Enabled"}]}
+Lgtmoose-Data/Artifacts82DD59A1 OwnershipControls {"Rules":[{"ObjectOwnership":"BucketOwnerEnforced"}]}
+Lgtmoose-Data/Artifacts82DD59A1 PublicAccessBlockConfiguration {"BlockPublicAcls":true,"BlockPublicPolicy":true,"IgnorePublicAcls":true,"RestrictPublicBuckets":true}
+Lgtmoose-Data/Artifacts82DD59A1 UpdateReplacePolicy "Retain"
+Lgtmoose-Data/ArtifactsPolicy6E9058CC Bucket "⟪Ref:Artifacts82DD59A1⟫"
 Lgtmoose-Data/ArtifactsPolicy6E9058CC PolicyDocument {"Action":"s3:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":["⟪GetAtt:Artifacts82DD59A1.Arn⟫","⟪GetAtt:Artifacts82DD59A1.Arn⟫/*"]}
-Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Role -> ⟪GetAtt:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB.Arn⟫
-Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+Lgtmoose-Data/DatabaseB269D8BB AllocatedStorage "20"
+Lgtmoose-Data/DatabaseB269D8BB BackupRetentionPeriod 7
+Lgtmoose-Data/DatabaseB269D8BB CopyTagsToSnapshot true
+Lgtmoose-Data/DatabaseB269D8BB DBInstanceClass "db.t4g.micro"
+Lgtmoose-Data/DatabaseB269D8BB DBName "lgtmoose"
+Lgtmoose-Data/DatabaseB269D8BB DBParameterGroupName "⟪Ref:DatabaseParams946ED6E7⟫"
+Lgtmoose-Data/DatabaseB269D8BB DBSubnetGroupName "⟪Ref:DatabaseSubnetGroup7D60F180⟫"
+Lgtmoose-Data/DatabaseB269D8BB DeletionPolicy "Snapshot"
+Lgtmoose-Data/DatabaseB269D8BB DeletionProtection true
+Lgtmoose-Data/DatabaseB269D8BB EnableCloudwatchLogsExports ["postgresql"]
+Lgtmoose-Data/DatabaseB269D8BB Engine "postgres"
+Lgtmoose-Data/DatabaseB269D8BB EngineVersion "18"
+Lgtmoose-Data/DatabaseB269D8BB MasterUserPassword "{{resolve:secretsmanager:⟪Ref:LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb⟫:SecretString:password::}}"
+Lgtmoose-Data/DatabaseB269D8BB MasterUsername "lgtmoose"
+Lgtmoose-Data/DatabaseB269D8BB MaxAllocatedStorage 100
+Lgtmoose-Data/DatabaseB269D8BB MultiAZ false
+Lgtmoose-Data/DatabaseB269D8BB PubliclyAccessible false
+Lgtmoose-Data/DatabaseB269D8BB StorageEncrypted true
+Lgtmoose-Data/DatabaseB269D8BB StorageType "gp3"
+Lgtmoose-Data/DatabaseB269D8BB UpdateReplacePolicy "Snapshot"
+Lgtmoose-Data/DatabaseB269D8BB VPCSecurityGroups ["⟪GetAtt:DatabaseSgBF3CBC42.GroupId⟫"]
+Lgtmoose-Data/DatabaseLogRetentionpostgresqlFBE8A947 LogGroupName "/aws/rds/instance/⟪Ref:DatabaseB269D8BB⟫/postgresql"
+Lgtmoose-Data/DatabaseLogRetentionpostgresqlFBE8A947 ServiceToken "⟪GetAtt:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A.Arn⟫"
+Lgtmoose-Data/DatabaseParams946ED6E7 Description "Parameter group for postgres18"
+Lgtmoose-Data/DatabaseParams946ED6E7 Family "postgres18"
+Lgtmoose-Data/DatabaseParams946ED6E7 Parameters {"rds.force_ssl":"1"}
+Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020 SecretId "⟪Ref:LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb⟫"
+Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020 TargetId "⟪Ref:DatabaseB269D8BB⟫"
+Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020 TargetType "AWS::RDS::DBInstance"
+Lgtmoose-Data/DatabaseSgBF3CBC42 GroupDescription "LGTMoose Postgres"
+Lgtmoose-Data/DatabaseSgBF3CBC42 SecurityGroupEgress [{"CidrIp":"255.255.255.255/32","Description":"Disallow all traffic","FromPort":252,"IpProtocol":"icmp","ToPort":86}]
+Lgtmoose-Data/DatabaseSgBF3CBC42 VpcId "⟪Ref:Lgtmoose-Network/Vpc8378EB38⟫"
+Lgtmoose-Data/DatabaseSgfromLgtmooseNetworkControlSg353B8D345432A6259E29 Description "Control tasks and Lambdas"
+Lgtmoose-Data/DatabaseSgfromLgtmooseNetworkControlSg353B8D345432A6259E29 FromPort 5432
+Lgtmoose-Data/DatabaseSgfromLgtmooseNetworkControlSg353B8D345432A6259E29 GroupId "⟪GetAtt:DatabaseSgBF3CBC42.GroupId⟫"
+Lgtmoose-Data/DatabaseSgfromLgtmooseNetworkControlSg353B8D345432A6259E29 IpProtocol "tcp"
+Lgtmoose-Data/DatabaseSgfromLgtmooseNetworkControlSg353B8D345432A6259E29 SourceSecurityGroupId "⟪GetAtt:Lgtmoose-Network/ControlSgBD859011.GroupId⟫"
+Lgtmoose-Data/DatabaseSgfromLgtmooseNetworkControlSg353B8D345432A6259E29 ToPort 5432
+Lgtmoose-Data/DatabaseSubnetGroup7D60F180 DBSubnetGroupDescription "Subnet group for Database database"
+Lgtmoose-Data/DatabaseSubnetGroup7D60F180 SubnetIds ["⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫"]
+Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb DeletionPolicy "Retain"
+Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb Description "Generated by the CDK for stack: ⟪Ref:AWS::StackName⟫"
+Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb GenerateSecretString {"ExcludeCharacters":" %+~`#$&*()|[]{}:;<>?!'/@\"\\","GenerateStringKey":"password","PasswordLength":30,"SecretStringTemplate":"{\"username\":\"lgtmoose\"}"}
+Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb UpdateReplacePolicy "Retain"
+Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Role "⟪GetAtt:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB.Arn⟫"
+Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
 Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB {"Action":["logs:DeleteRetentionPolicy","logs:PutRetentionPolicy"],"Effect":"Allow","Resource":"*"}
-Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRoleDefaultPolicyADDA7DEB Roles -> ⟪Ref:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB⟫
-Lgtmoose-Data/MigrateFunction86058513 Role -> ⟪GetAtt:MigrateFunctionServiceRole09E2C13E.Arn⟫
-Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRoleDefaultPolicyADDA7DEB Roles ["⟪Ref:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB⟫"]
+Lgtmoose-Data/MigrateFunction86058513 Architectures ["arm64"]
+Lgtmoose-Data/MigrateFunction86058513 Environment {"Variables":{"DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Data/MigrateFunction86058513 Role "⟪GetAtt:MigrateFunctionServiceRole09E2C13E.Arn⟫"
+Lgtmoose-Data/MigrateFunction86058513 VpcConfig {"SecurityGroupIds":["⟪GetAtt:Lgtmoose-Network/ControlSgBD859011.GroupId⟫"],"SubnetIds":["⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
 Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
-Lgtmoose-Data/MigrateFunctionServiceRoleDefaultPolicyDA7D4EFF Roles -> ⟪Ref:MigrateFunctionServiceRole09E2C13E⟫
-Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Role -> ⟪GetAtt:MigrateProviderframeworkonEventServiceRoleF2E658E5.Arn⟫
-Lgtmoose-Data/MigrateProviderframeworkonEventServiceRoleDefaultPolicy42DDFCC7 Roles -> ⟪Ref:MigrateProviderframeworkonEventServiceRoleF2E658E5⟫
-Lgtmoose-Data/MigrateProviderframeworkonEventServiceRoleF2E658E5 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+Lgtmoose-Data/MigrateFunctionServiceRoleDefaultPolicyDA7D4EFF Roles ["⟪Ref:MigrateFunctionServiceRole09E2C13E⟫"]
+Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Environment {"Variables":{"USER_ON_EVENT_FUNCTION_ARN":"⟪GetAtt:MigrateFunction86058513.Arn⟫"}}
+Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 LoggingConfig {"ApplicationLogLevel":"FATAL","LogFormat":"JSON"}
+Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Role "⟪GetAtt:MigrateProviderframeworkonEventServiceRoleF2E658E5.Arn⟫"
+Lgtmoose-Data/MigrateProviderframeworkonEventServiceRoleDefaultPolicy42DDFCC7 Roles ["⟪Ref:MigrateProviderframeworkonEventServiceRoleF2E658E5⟫"]
+Lgtmoose-Data/MigrateProviderframeworkonEventServiceRoleF2E658E5 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
 Lgtmoose-Data/MigrateProviderframeworkonEventServiceRoleF2E658E5 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Data/MigrateProviderframeworkonEventServiceRoleF2E658E5 {"Action":"lambda:GetFunction","Effect":"Allow","Resource":"⟪GetAtt:MigrateFunction86058513.Arn⟫"}
 Lgtmoose-Data/MigrateProviderframeworkonEventServiceRoleF2E658E5 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:MigrateFunction86058513.Arn⟫","⟪GetAtt:MigrateFunction86058513.Arn⟫:*"]}
-Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd22872D164C4C Role -> ⟪GetAtt:AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2.Arn⟫
-Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+Lgtmoose-Data/Migrations DeletionPolicy "Delete"
+Lgtmoose-Data/Migrations ServiceToken "⟪GetAtt:MigrateProviderframeworkonEvent252E0912.Arn⟫"
+Lgtmoose-Data/Migrations UpdateReplacePolicy "Delete"
+Lgtmoose-Data/Migrations databaseEndpoint "⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫"
+Lgtmoose-Data/Migrations migrationsHash "⟪Hash⟫"
+Lgtmoose-Meta/Version6A868472 Description "Deployed LGTMoose version"
+Lgtmoose-Meta/Version6A868472 Name "/lgtmoose/version"
+Lgtmoose-Meta/Version6A868472 Type "String"
+Lgtmoose-Meta/Version6A868472 Value "0.0.0"
+Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd22872D164C4C Role "⟪GetAtt:AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2.Arn⟫"
+Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
 Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2 {"Action":"ec2:DescribeManagedPrefixLists","Effect":"Allow","Resource":"*"}
-Lgtmoose-Network/S3PrefixListLookupCustomResourcePolicyC56DC2F1 Roles -> ⟪Ref:AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2⟫
-Lgtmoose-Network/VpcpublicSubnet1NatInstance6B5DA608 IamInstanceProfile -> ⟪Ref:VpcpublicSubnet1NatInstanceInstanceProfileBFDE842A⟫
-Lgtmoose-Network/VpcpublicSubnet1NatInstanceInstanceProfileBFDE842A Roles -> ⟪Ref:VpcpublicSubnet1NatInstanceInstanceRoleE2CB6C6C⟫
+Lgtmoose-Network/ControlSgBD859011 GroupDescription "LGTMoose control tasks and Lambdas"
+Lgtmoose-Network/ControlSgBD859011 SecurityGroupEgress [{"CidrIp":"0.0.0.0/0","Description":"HTTPS to GitHub and AWS","FromPort":443,"IpProtocol":"tcp","ToPort":443},{"CidrIp":"⟪GetAtt:Vpc8378EB38.CidrBlock⟫","Description":"Postgres inside the VPC","FromPort":5432,"IpProtocol":"tcp","ToPort":5432}]
+Lgtmoose-Network/ControlSgBD859011 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/EndpointSg9223A863 GroupDescription "LGTMoose VPC interface endpoints"
+Lgtmoose-Network/EndpointSg9223A863 SecurityGroupEgress [{"CidrIp":"255.255.255.255/32","Description":"Disallow all traffic","FromPort":252,"IpProtocol":"icmp","ToPort":86}]
+Lgtmoose-Network/EndpointSg9223A863 SecurityGroupIngress [{"CidrIp":"⟪GetAtt:Vpc8378EB38.CidrBlock⟫","Description":"AWS services from inside the VPC","FromPort":443,"IpProtocol":"tcp","ToPort":443}]
+Lgtmoose-Network/EndpointSg9223A863 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/EndpointSgfromLgtmooseNetworkSandboxSg7435A1F0443D852321E Description "AWS services through VPC endpoints"
+Lgtmoose-Network/EndpointSgfromLgtmooseNetworkSandboxSg7435A1F0443D852321E FromPort 443
+Lgtmoose-Network/EndpointSgfromLgtmooseNetworkSandboxSg7435A1F0443D852321E GroupId "⟪GetAtt:EndpointSg9223A863.GroupId⟫"
+Lgtmoose-Network/EndpointSgfromLgtmooseNetworkSandboxSg7435A1F0443D852321E IpProtocol "tcp"
+Lgtmoose-Network/EndpointSgfromLgtmooseNetworkSandboxSg7435A1F0443D852321E SourceSecurityGroupId "⟪GetAtt:SandboxSgC1B78FE4.GroupId⟫"
+Lgtmoose-Network/EndpointSgfromLgtmooseNetworkSandboxSg7435A1F0443D852321E ToPort 443
+Lgtmoose-Network/ProxySgDFD428A2 GroupDescription "LGTMoose egress proxy"
+Lgtmoose-Network/ProxySgDFD428A2 SecurityGroupEgress [{"CidrIp":"0.0.0.0/0","Description":"HTTPS to model APIs","FromPort":443,"IpProtocol":"tcp","ToPort":443}]
+Lgtmoose-Network/ProxySgDFD428A2 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/ProxySgfromLgtmooseNetworkSandboxSg7435A1F031289D2C9AAA Description "Model APIs through the egress proxy"
+Lgtmoose-Network/ProxySgfromLgtmooseNetworkSandboxSg7435A1F031289D2C9AAA FromPort 3128
+Lgtmoose-Network/ProxySgfromLgtmooseNetworkSandboxSg7435A1F031289D2C9AAA GroupId "⟪GetAtt:ProxySgDFD428A2.GroupId⟫"
+Lgtmoose-Network/ProxySgfromLgtmooseNetworkSandboxSg7435A1F031289D2C9AAA IpProtocol "tcp"
+Lgtmoose-Network/ProxySgfromLgtmooseNetworkSandboxSg7435A1F031289D2C9AAA SourceSecurityGroupId "⟪GetAtt:SandboxSgC1B78FE4.GroupId⟫"
+Lgtmoose-Network/ProxySgfromLgtmooseNetworkSandboxSg7435A1F031289D2C9AAA ToPort 3128
+Lgtmoose-Network/S3PrefixListLookup6B4A9235 Create "{\"service\":\"EC2\",\"action\":\"describeManagedPrefixLists\",\"parameters\":{\"Filters\":[{\"Name\":\"prefix-list-name\",\"Values\":[\"com.amazonaws.⟪Region⟫.s3\"]}]},\"physicalResourceId\":{\"id\":\"s3-prefix-list\"},\"outputPaths\":[\"PrefixLists.0.PrefixListId\"]}"
+Lgtmoose-Network/S3PrefixListLookup6B4A9235 DeletionPolicy "Delete"
+Lgtmoose-Network/S3PrefixListLookup6B4A9235 InstallLatestAwsSdk false
+Lgtmoose-Network/S3PrefixListLookup6B4A9235 ServiceToken "⟪GetAtt:AWS679f53fac002430cb0da5b7982bd22872D164C4C.Arn⟫"
+Lgtmoose-Network/S3PrefixListLookup6B4A9235 Update "{\"service\":\"EC2\",\"action\":\"describeManagedPrefixLists\",\"parameters\":{\"Filters\":[{\"Name\":\"prefix-list-name\",\"Values\":[\"com.amazonaws.⟪Region⟫.s3\"]}]},\"physicalResourceId\":{\"id\":\"s3-prefix-list\"},\"outputPaths\":[\"PrefixLists.0.PrefixListId\"]}"
+Lgtmoose-Network/S3PrefixListLookup6B4A9235 UpdateReplacePolicy "Delete"
+Lgtmoose-Network/S3PrefixListLookupCustomResourcePolicyC56DC2F1 Roles ["⟪Ref:AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2⟫"]
+Lgtmoose-Network/SandboxSgC1B78FE4 GroupDescription "LGTMoose sandbox tasks"
+Lgtmoose-Network/SandboxSgC1B78FE4 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/SandboxSgtoIndirectPeer443EEF8C516 Description "S3 through the gateway endpoint"
+Lgtmoose-Network/SandboxSgtoIndirectPeer443EEF8C516 DestinationPrefixListId "⟪GetAtt:S3PrefixListLookup6B4A9235.PrefixLists.0.PrefixListId⟫"
+Lgtmoose-Network/SandboxSgtoIndirectPeer443EEF8C516 FromPort 443
+Lgtmoose-Network/SandboxSgtoIndirectPeer443EEF8C516 GroupId "⟪GetAtt:SandboxSgC1B78FE4.GroupId⟫"
+Lgtmoose-Network/SandboxSgtoIndirectPeer443EEF8C516 IpProtocol "tcp"
+Lgtmoose-Network/SandboxSgtoIndirectPeer443EEF8C516 ToPort 443
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkEndpointSgA6B443264439431AE59 Description "AWS services through VPC endpoints"
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkEndpointSgA6B443264439431AE59 DestinationSecurityGroupId "⟪GetAtt:EndpointSg9223A863.GroupId⟫"
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkEndpointSgA6B443264439431AE59 FromPort 443
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkEndpointSgA6B443264439431AE59 GroupId "⟪GetAtt:SandboxSgC1B78FE4.GroupId⟫"
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkEndpointSgA6B443264439431AE59 IpProtocol "tcp"
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkEndpointSgA6B443264439431AE59 ToPort 443
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkProxySgC9C91A843128AA06A3AB Description "Model APIs through the egress proxy"
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkProxySgC9C91A843128AA06A3AB DestinationSecurityGroupId "⟪GetAtt:ProxySgDFD428A2.GroupId⟫"
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkProxySgC9C91A843128AA06A3AB FromPort 3128
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkProxySgC9C91A843128AA06A3AB GroupId "⟪GetAtt:SandboxSgC1B78FE4.GroupId⟫"
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkProxySgC9C91A843128AA06A3AB IpProtocol "tcp"
+Lgtmoose-Network/SandboxSgtoLgtmooseNetworkProxySgC9C91A843128AA06A3AB ToPort 3128
+Lgtmoose-Network/Vpc8378EB38 CidrBlock "10.0.0.0/16"
+Lgtmoose-Network/Vpc8378EB38 EnableDnsHostnames true
+Lgtmoose-Network/Vpc8378EB38 EnableDnsSupport true
+Lgtmoose-Network/Vpc8378EB38 InstanceTenancy "default"
+Lgtmoose-Network/VpcEcrApiEndpoint25D60339 PrivateDnsEnabled true
+Lgtmoose-Network/VpcEcrApiEndpoint25D60339 SecurityGroupIds ["⟪GetAtt:EndpointSg9223A863.GroupId⟫"]
+Lgtmoose-Network/VpcEcrApiEndpoint25D60339 ServiceName "com.amazonaws.⟪Region⟫.ecr.api"
+Lgtmoose-Network/VpcEcrApiEndpoint25D60339 SubnetIds ["⟪Ref:VpcsandboxSubnet1Subnet65919BD7⟫"]
+Lgtmoose-Network/VpcEcrApiEndpoint25D60339 VpcEndpointType "Interface"
+Lgtmoose-Network/VpcEcrApiEndpoint25D60339 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcEcrDockerEndpoint53ED547B PrivateDnsEnabled true
+Lgtmoose-Network/VpcEcrDockerEndpoint53ED547B SecurityGroupIds ["⟪GetAtt:EndpointSg9223A863.GroupId⟫"]
+Lgtmoose-Network/VpcEcrDockerEndpoint53ED547B ServiceName "com.amazonaws.⟪Region⟫.ecr.dkr"
+Lgtmoose-Network/VpcEcrDockerEndpoint53ED547B SubnetIds ["⟪Ref:VpcsandboxSubnet1Subnet65919BD7⟫"]
+Lgtmoose-Network/VpcEcrDockerEndpoint53ED547B VpcEndpointType "Interface"
+Lgtmoose-Network/VpcEcrDockerEndpoint53ED547B VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcLogsEndpointDA7F7E44 PrivateDnsEnabled true
+Lgtmoose-Network/VpcLogsEndpointDA7F7E44 SecurityGroupIds ["⟪GetAtt:EndpointSg9223A863.GroupId⟫"]
+Lgtmoose-Network/VpcLogsEndpointDA7F7E44 ServiceName "com.amazonaws.⟪Region⟫.logs"
+Lgtmoose-Network/VpcLogsEndpointDA7F7E44 SubnetIds ["⟪Ref:VpcsandboxSubnet1Subnet65919BD7⟫"]
+Lgtmoose-Network/VpcLogsEndpointDA7F7E44 VpcEndpointType "Interface"
+Lgtmoose-Network/VpcLogsEndpointDA7F7E44 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcNatSecurityGroup8DA26EDC GroupDescription "Security Group for NAT instances"
+Lgtmoose-Network/VpcNatSecurityGroup8DA26EDC SecurityGroupEgress [{"CidrIp":"0.0.0.0/0","Description":"Allow all outbound traffic by default","IpProtocol":"-1"}]
+Lgtmoose-Network/VpcNatSecurityGroup8DA26EDC SecurityGroupIngress [{"CidrIp":"⟪GetAtt:Vpc8378EB38.CidrBlock⟫","Description":"from ⟪GetAtt:Vpc8378EB38.CidrBlock⟫:ALL TRAFFIC","IpProtocol":"-1"}]
+Lgtmoose-Network/VpcNatSecurityGroup8DA26EDC VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcS3Endpoint4A3DE4B5 RouteTableIds ["⟪Ref:VpcsandboxSubnet1RouteTableB9B1B649⟫","⟪Ref:VpcsandboxSubnet2RouteTable86CB63EA⟫","⟪Ref:VpcappSubnet1RouteTable072E8E09⟫","⟪Ref:VpcappSubnet2RouteTableB76BFC59⟫"]
+Lgtmoose-Network/VpcS3Endpoint4A3DE4B5 ServiceName "com.amazonaws.⟪Region⟫.s3"
+Lgtmoose-Network/VpcS3Endpoint4A3DE4B5 VpcEndpointType "Gateway"
+Lgtmoose-Network/VpcS3Endpoint4A3DE4B5 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcSecretsManagerEndpoint93E49F69 PrivateDnsEnabled true
+Lgtmoose-Network/VpcSecretsManagerEndpoint93E49F69 SecurityGroupIds ["⟪GetAtt:EndpointSg9223A863.GroupId⟫"]
+Lgtmoose-Network/VpcSecretsManagerEndpoint93E49F69 ServiceName "com.amazonaws.⟪Region⟫.secretsmanager"
+Lgtmoose-Network/VpcSecretsManagerEndpoint93E49F69 SubnetIds ["⟪Ref:VpcsandboxSubnet1Subnet65919BD7⟫"]
+Lgtmoose-Network/VpcSecretsManagerEndpoint93E49F69 VpcEndpointType "Interface"
+Lgtmoose-Network/VpcSecretsManagerEndpoint93E49F69 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcVPCGWBF912B6E InternetGatewayId "⟪Ref:VpcIGWD7BA715C⟫"
+Lgtmoose-Network/VpcVPCGWBF912B6E VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcappSubnet1DefaultRoute64294A8F DestinationCidrBlock "0.0.0.0/0"
+Lgtmoose-Network/VpcappSubnet1DefaultRoute64294A8F InstanceId "⟪Ref:VpcpublicSubnet1NatInstance6B5DA608⟫"
+Lgtmoose-Network/VpcappSubnet1DefaultRoute64294A8F RouteTableId "⟪Ref:VpcappSubnet1RouteTable072E8E09⟫"
+Lgtmoose-Network/VpcappSubnet1RouteTable072E8E09 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcappSubnet1RouteTableAssociation168BF781 RouteTableId "⟪Ref:VpcappSubnet1RouteTable072E8E09⟫"
+Lgtmoose-Network/VpcappSubnet1RouteTableAssociation168BF781 SubnetId "⟪Ref:VpcappSubnet1SubnetAE489B2F⟫"
+Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F AvailabilityZone "dummy1a"
+Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F CidrBlock "10.0.4.0/22"
+Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F MapPublicIpOnLaunch false
+Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcappSubnet2DefaultRouteEBCCC1EA DestinationCidrBlock "0.0.0.0/0"
+Lgtmoose-Network/VpcappSubnet2DefaultRouteEBCCC1EA InstanceId "⟪Ref:VpcpublicSubnet1NatInstance6B5DA608⟫"
+Lgtmoose-Network/VpcappSubnet2DefaultRouteEBCCC1EA RouteTableId "⟪Ref:VpcappSubnet2RouteTableB76BFC59⟫"
+Lgtmoose-Network/VpcappSubnet2RouteTableAssociation81E96A75 RouteTableId "⟪Ref:VpcappSubnet2RouteTableB76BFC59⟫"
+Lgtmoose-Network/VpcappSubnet2RouteTableAssociation81E96A75 SubnetId "⟪Ref:VpcappSubnet2Subnet2449FB56⟫"
+Lgtmoose-Network/VpcappSubnet2RouteTableB76BFC59 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcappSubnet2Subnet2449FB56 AvailabilityZone "dummy1b"
+Lgtmoose-Network/VpcappSubnet2Subnet2449FB56 CidrBlock "10.0.8.0/22"
+Lgtmoose-Network/VpcappSubnet2Subnet2449FB56 MapPublicIpOnLaunch false
+Lgtmoose-Network/VpcappSubnet2Subnet2449FB56 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcpublicSubnet1DefaultRouteB88F9E93 DestinationCidrBlock "0.0.0.0/0"
+Lgtmoose-Network/VpcpublicSubnet1DefaultRouteB88F9E93 GatewayId "⟪Ref:VpcIGWD7BA715C⟫"
+Lgtmoose-Network/VpcpublicSubnet1DefaultRouteB88F9E93 RouteTableId "⟪Ref:VpcpublicSubnet1RouteTable15C15F8E⟫"
+Lgtmoose-Network/VpcpublicSubnet1NatInstance6B5DA608 AvailabilityZone "dummy1a"
+Lgtmoose-Network/VpcpublicSubnet1NatInstance6B5DA608 IamInstanceProfile "⟪Ref:VpcpublicSubnet1NatInstanceInstanceProfileBFDE842A⟫"
+Lgtmoose-Network/VpcpublicSubnet1NatInstance6B5DA608 ImageId "⟪Ref:SsmParameterValueawsserviceamiamazonlinuxlatestal2023amikernel61arm64C96584B6F00A464EAD1953AFF4B05118Parameter⟫"
+Lgtmoose-Network/VpcpublicSubnet1NatInstance6B5DA608 InstanceType "t4g.micro"
+Lgtmoose-Network/VpcpublicSubnet1NatInstance6B5DA608 SecurityGroupIds ["⟪GetAtt:VpcNatSecurityGroup8DA26EDC.GroupId⟫"]
+Lgtmoose-Network/VpcpublicSubnet1NatInstance6B5DA608 SourceDestCheck false
+Lgtmoose-Network/VpcpublicSubnet1NatInstance6B5DA608 SubnetId "⟪Ref:VpcpublicSubnet1Subnet2BB74ED7⟫"
+Lgtmoose-Network/VpcpublicSubnet1NatInstance6B5DA608 UserData {"Fn::Base64":"#!/bin/bash\nset -euo pipefail\ndd if=/dev/zero of=/swapfile bs=1M count=512\nchmod 600 /swapfile\nmkswap /swapfile\nswapon /swapfile\ninstalled=0\nfor attempt in 1 2 3 4 5; do\n  if yum install iptables-services -y; then installed=1; break; fi\n  sleep 5\ndone\ntest \"$installed\" = 1\necho \"net.ipv4.ip_forward=1\" > /etc/sysctl.d/custom-ip-forwarding.conf\nsysctl -p /etc/sysctl.d/custom-ip-forwarding.conf\nnic=$(/sbin/ip -4 route show default | awk '{print $5; exit}')\ntest -n \"$nic\"\n/sbin/iptables -t nat -A POSTROUTING -o \"$nic\" -j MASQUERADE\n/sbin/iptables -P FORWARD ACCEPT\n/sbin/iptables -F FORWARD\n/sbin/iptables-save > /etc/sysconfig/iptables\nsystemctl enable iptables\nsystemctl start iptables"}
+Lgtmoose-Network/VpcpublicSubnet1NatInstanceInstanceProfileBFDE842A Roles ["⟪Ref:VpcpublicSubnet1NatInstanceInstanceRoleE2CB6C6C⟫"]
 Lgtmoose-Network/VpcpublicSubnet1NatInstanceInstanceRoleE2CB6C6C trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"}}
-Lgtmoose-Proxy/ServiceCloudmapService046058A4 DnsConfig.RoutingPolicy "MULTIVALUE"
-Lgtmoose-Proxy/Task79114B6B ExecutionRoleArn -> ⟪GetAtt:TaskExecutionRoleEF964934.Arn⟫
-Lgtmoose-Proxy/Task79114B6B TaskRoleArn -> ⟪GetAtt:TaskTaskRoleE98524A1.Arn⟫
-Lgtmoose-Proxy/TaskExecutionRoleDefaultPolicy72339918 Roles -> ⟪Ref:TaskExecutionRoleEF964934⟫
+Lgtmoose-Network/VpcpublicSubnet1RouteTable15C15F8E VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcpublicSubnet1RouteTableAssociation4E83B6E4 RouteTableId "⟪Ref:VpcpublicSubnet1RouteTable15C15F8E⟫"
+Lgtmoose-Network/VpcpublicSubnet1RouteTableAssociation4E83B6E4 SubnetId "⟪Ref:VpcpublicSubnet1Subnet2BB74ED7⟫"
+Lgtmoose-Network/VpcpublicSubnet1Subnet2BB74ED7 AvailabilityZone "dummy1a"
+Lgtmoose-Network/VpcpublicSubnet1Subnet2BB74ED7 CidrBlock "10.0.0.0/24"
+Lgtmoose-Network/VpcpublicSubnet1Subnet2BB74ED7 MapPublicIpOnLaunch true
+Lgtmoose-Network/VpcpublicSubnet1Subnet2BB74ED7 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcpublicSubnet2DefaultRoute732F0BEB DestinationCidrBlock "0.0.0.0/0"
+Lgtmoose-Network/VpcpublicSubnet2DefaultRoute732F0BEB GatewayId "⟪Ref:VpcIGWD7BA715C⟫"
+Lgtmoose-Network/VpcpublicSubnet2DefaultRoute732F0BEB RouteTableId "⟪Ref:VpcpublicSubnet2RouteTableC5A6DF77⟫"
+Lgtmoose-Network/VpcpublicSubnet2RouteTableAssociationCCE257FF RouteTableId "⟪Ref:VpcpublicSubnet2RouteTableC5A6DF77⟫"
+Lgtmoose-Network/VpcpublicSubnet2RouteTableAssociationCCE257FF SubnetId "⟪Ref:VpcpublicSubnet2SubnetE34B022A⟫"
+Lgtmoose-Network/VpcpublicSubnet2RouteTableC5A6DF77 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcpublicSubnet2SubnetE34B022A AvailabilityZone "dummy1b"
+Lgtmoose-Network/VpcpublicSubnet2SubnetE34B022A CidrBlock "10.0.1.0/24"
+Lgtmoose-Network/VpcpublicSubnet2SubnetE34B022A MapPublicIpOnLaunch true
+Lgtmoose-Network/VpcpublicSubnet2SubnetE34B022A VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcsandboxSubnet1RouteTableAssociation3483021B RouteTableId "⟪Ref:VpcsandboxSubnet1RouteTableB9B1B649⟫"
+Lgtmoose-Network/VpcsandboxSubnet1RouteTableAssociation3483021B SubnetId "⟪Ref:VpcsandboxSubnet1Subnet65919BD7⟫"
+Lgtmoose-Network/VpcsandboxSubnet1RouteTableB9B1B649 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcsandboxSubnet1Subnet65919BD7 AvailabilityZone "dummy1a"
+Lgtmoose-Network/VpcsandboxSubnet1Subnet65919BD7 CidrBlock "10.0.12.0/22"
+Lgtmoose-Network/VpcsandboxSubnet1Subnet65919BD7 MapPublicIpOnLaunch false
+Lgtmoose-Network/VpcsandboxSubnet1Subnet65919BD7 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcsandboxSubnet2RouteTable86CB63EA VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VpcsandboxSubnet2RouteTableAssociationA01150DF RouteTableId "⟪Ref:VpcsandboxSubnet2RouteTable86CB63EA⟫"
+Lgtmoose-Network/VpcsandboxSubnet2RouteTableAssociationA01150DF SubnetId "⟪Ref:VpcsandboxSubnet2SubnetEE427CDC⟫"
+Lgtmoose-Network/VpcsandboxSubnet2SubnetEE427CDC AvailabilityZone "dummy1b"
+Lgtmoose-Network/VpcsandboxSubnet2SubnetEE427CDC CidrBlock "10.0.16.0/22"
+Lgtmoose-Network/VpcsandboxSubnet2SubnetEE427CDC MapPublicIpOnLaunch false
+Lgtmoose-Network/VpcsandboxSubnet2SubnetEE427CDC VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Proxy/BlockedRequests492DD6DB FilterPattern "{ $.event = \"blocked\" }"
+Lgtmoose-Proxy/BlockedRequests492DD6DB LogGroupName "⟪Ref:Logs6819BB44⟫"
+Lgtmoose-Proxy/BlockedRequests492DD6DB MetricTransformations [{"MetricName":"EgressBlocked","MetricNamespace":"LGTMoose","MetricValue":"1"}]
+Lgtmoose-Proxy/Logs6819BB44 DeletionPolicy "Retain"
+Lgtmoose-Proxy/Logs6819BB44 UpdateReplacePolicy "Retain"
+Lgtmoose-Proxy/Namespace9B63B8C8 Description "LGTMoose services inside the VPC"
+Lgtmoose-Proxy/Namespace9B63B8C8 Name "lgtmoose.internal"
+Lgtmoose-Proxy/Namespace9B63B8C8 Vpc "⟪Ref:Lgtmoose-Network/Vpc8378EB38⟫"
+Lgtmoose-Proxy/ServiceCloudmapService046058A4 DnsConfig {"DnsRecords":[{"TTL":10,"Type":"A"}],"NamespaceId":"⟪GetAtt:Namespace9B63B8C8.Id⟫","RoutingPolicy":"MULTIVALUE"}
+Lgtmoose-Proxy/ServiceCloudmapService046058A4 HealthCheckCustomConfig {"FailureThreshold":1}
+Lgtmoose-Proxy/ServiceCloudmapService046058A4 Name "egress-proxy"
+Lgtmoose-Proxy/ServiceCloudmapService046058A4 NamespaceId "⟪GetAtt:Namespace9B63B8C8.Id⟫"
+Lgtmoose-Proxy/ServiceD69D759B Cluster "⟪Ref:ClusterEB0386A7⟫"
+Lgtmoose-Proxy/ServiceD69D759B DeploymentConfiguration {"Alarms":{"AlarmNames":[],"Enable":false,"Rollback":false},"DeploymentCircuitBreaker":{"Enable":true,"Rollback":true},"MaximumPercent":200,"MinimumHealthyPercent":100}
+Lgtmoose-Proxy/ServiceD69D759B DeploymentController {"Type":"ECS"}
+Lgtmoose-Proxy/ServiceD69D759B DesiredCount 1
+Lgtmoose-Proxy/ServiceD69D759B EnableECSManagedTags false
+Lgtmoose-Proxy/ServiceD69D759B LaunchType "FARGATE"
+Lgtmoose-Proxy/ServiceD69D759B NetworkConfiguration {"AwsvpcConfiguration":{"AssignPublicIp":"DISABLED","SecurityGroups":["⟪GetAtt:Lgtmoose-Network/ProxySgDFD428A2.GroupId⟫"],"Subnets":["⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫"]}}
+Lgtmoose-Proxy/ServiceD69D759B ServiceRegistries [{"RegistryArn":"⟪GetAtt:ServiceCloudmapService046058A4.Arn⟫"}]
+Lgtmoose-Proxy/ServiceD69D759B TaskDefinition "⟪Ref:Task79114B6B⟫"
+Lgtmoose-Proxy/Task79114B6B ContainerDefinitions [{"Environment":[{"Name":"ALLOWED_HOSTS","Value":"api.anthropic.com"},{"Name":"PORT","Value":"3128"}],"Essential":true,"HealthCheck":{"Command":["CMD","node","-e","fetch(\"http://127.0.0.1:3128/healthz\").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"],"Interval":30,"Retries":3,"StartPeriod":10,"Timeout":5},"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Hash⟫","LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:Logs6819BB44⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"egress-proxy"}},"Name":"Proxy","PortMappings":[{"ContainerPort":3128,"Protocol":"tcp"}],"ReadonlyRootFilesystem":true,"User":"node"}]
+Lgtmoose-Proxy/Task79114B6B Cpu "256"
+Lgtmoose-Proxy/Task79114B6B ExecutionRoleArn "⟪GetAtt:TaskExecutionRoleEF964934.Arn⟫"
+Lgtmoose-Proxy/Task79114B6B Family "LgtmooseProxyTask0C00E442"
+Lgtmoose-Proxy/Task79114B6B Memory "512"
+Lgtmoose-Proxy/Task79114B6B NetworkMode "awsvpc"
+Lgtmoose-Proxy/Task79114B6B RequiresCompatibilities ["FARGATE"]
+Lgtmoose-Proxy/Task79114B6B RuntimePlatform {"CpuArchitecture":"ARM64","OperatingSystemFamily":"LINUX"}
+Lgtmoose-Proxy/Task79114B6B TaskRoleArn "⟪GetAtt:TaskTaskRoleE98524A1.Arn⟫"
+Lgtmoose-Proxy/TaskExecutionRoleDefaultPolicy72339918 Roles ["⟪Ref:TaskExecutionRoleEF964934⟫"]
 Lgtmoose-Proxy/TaskExecutionRoleEF964934 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"}}
 Lgtmoose-Proxy/TaskExecutionRoleEF964934 {"Action":"ecr:GetAuthorizationToken","Effect":"Allow","Resource":"*"}
 Lgtmoose-Proxy/TaskExecutionRoleEF964934 {"Action":["ecr:BatchCheckLayerAvailability","ecr:BatchGetImage","ecr:GetDownloadUrlForLayer"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:ecr:⟪Region⟫:⟪Account⟫:repository/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫"}
 Lgtmoose-Proxy/TaskExecutionRoleEF964934 {"Action":["logs:CreateLogStream","logs:PutLogEvents"],"Effect":"Allow","Resource":"⟪GetAtt:Logs6819BB44.Arn⟫"}
 Lgtmoose-Proxy/TaskTaskRoleE98524A1 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"}}
-Lgtmoose-Workflow/ControlTask1543F403 ExecutionRoleArn -> ⟪GetAtt:ControlTaskExecutionRoleBF328382.Arn⟫
-Lgtmoose-Workflow/ControlTask1543F403 TaskRoleArn -> ⟪GetAtt:ControlTaskTaskRole9982E518.Arn⟫
+Lgtmoose-Workflow/ControlTask1543F403 ContainerDefinitions [{"Environment":[{"Name":"ARTIFACT_BUCKET","Value":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫"},{"Name":"DATABASE_SECRET_ARN","Value":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫"},{"Name":"DATABASE_NAME","Value":"lgtmoose"},{"Name":"LGTMOOSE_DATABASE_CA_FILE","Value":"/etc/ssl/rds-global-bundle.pem"},{"Name":"GITHUB_APP_SECRET_ARN","Value":"lgtmoose/github-app"},{"Name":"LGTMOOSE_REVIEWER_MODEL","Value":"sonnet"},{"Name":"LGTMOOSE_BATCH_TIMEOUT_MS","Value":"1200000"},{"Name":"LGTMOOSE_SHADOW","Value":"true"},{"Name":"LGTMOOSE_MAX_REPLY_JUDGEMENTS","Value":"10"},{"Name":"LGTMOOSE_MAX_EXPLANATIONS","Value":"5"},{"Name":"LGTMOOSE_COMMAND_ALIASES","Value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4"},{"Name":"LGTMOOSE_EMBEDDINGS","Value":"none"},{"Name":"LGTMOOSE_TICKETS","Value":"none"},{"Name":"LGTMOOSE_MAX_PENDING_LEARNINGS","Value":"5"},{"Name":"LGTMOOSE_BOOTSTRAP_MAX_COST_USD","Value":"5"},{"Name":"LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD","Value":"2"},{"Name":"LGTMOOSE_BUDGETS","Value":"{\"perPullRequest\":{},\"prices\":{}}"},{"Name":"LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER","Value":"/lgtmoose/dashboard/origin"}],"Essential":true,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Hash⟫","LinuxParameters":{"Capabilities":{"Drop":["AUDIT_WRITE","CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","MKNOD","NET_BIND_SERVICE","NET_RAW","SETFCAP","SYS_CHROOT"]},"InitProcessEnabled":false},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:ControlTaskLogs4F56CDD8⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"control"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":false,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"tmp"}],"Name":"control","ReadonlyRootFilesystem":true,"User":"0"}]
+Lgtmoose-Workflow/ControlTask1543F403 Cpu "1024"
+Lgtmoose-Workflow/ControlTask1543F403 EphemeralStorage {"SizeInGiB":50}
+Lgtmoose-Workflow/ControlTask1543F403 ExecutionRoleArn "⟪GetAtt:ControlTaskExecutionRoleBF328382.Arn⟫"
+Lgtmoose-Workflow/ControlTask1543F403 Family "LgtmooseWorkflowControlTaskFABAEC92"
+Lgtmoose-Workflow/ControlTask1543F403 Memory "2048"
+Lgtmoose-Workflow/ControlTask1543F403 NetworkMode "awsvpc"
+Lgtmoose-Workflow/ControlTask1543F403 RequiresCompatibilities ["FARGATE"]
+Lgtmoose-Workflow/ControlTask1543F403 RuntimePlatform {"CpuArchitecture":"ARM64","OperatingSystemFamily":"LINUX"}
+Lgtmoose-Workflow/ControlTask1543F403 TaskRoleArn "⟪GetAtt:ControlTaskTaskRole9982E518.Arn⟫"
+Lgtmoose-Workflow/ControlTask1543F403 Volumes [{"Name":"work"},{"Name":"tmp"}]
 Lgtmoose-Workflow/ControlTaskExecutionRoleBF328382 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"}}
 Lgtmoose-Workflow/ControlTaskExecutionRoleBF328382 {"Action":"ecr:GetAuthorizationToken","Effect":"Allow","Resource":"*"}
 Lgtmoose-Workflow/ControlTaskExecutionRoleBF328382 {"Action":["ecr:BatchCheckLayerAvailability","ecr:BatchGetImage","ecr:GetDownloadUrlForLayer"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:ecr:⟪Region⟫:⟪Account⟫:repository/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫"}
 Lgtmoose-Workflow/ControlTaskExecutionRoleBF328382 {"Action":["logs:CreateLogStream","logs:PutLogEvents"],"Effect":"Allow","Resource":"⟪GetAtt:ControlTaskLogs4F56CDD8.Arn⟫"}
-Lgtmoose-Workflow/ControlTaskExecutionRoleDefaultPolicyEC1BBE59 Roles -> ⟪Ref:ControlTaskExecutionRoleBF328382⟫
+Lgtmoose-Workflow/ControlTaskExecutionRoleDefaultPolicyEC1BBE59 Roles ["⟪Ref:ControlTaskExecutionRoleBF328382⟫"]
+Lgtmoose-Workflow/ControlTaskLogs4F56CDD8 DeletionPolicy "Delete"
+Lgtmoose-Workflow/ControlTaskLogs4F56CDD8 UpdateReplacePolicy "Delete"
 Lgtmoose-Workflow/ControlTaskTaskRole9982E518 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"}}
 Lgtmoose-Workflow/ControlTaskTaskRole9982E518 {"Action":"ecs:DescribeTasks","Effect":"Allow","Resource":"arn:⟪Partition⟫:ecs:⟪Region⟫:⟪Account⟫:task/⟪Ref:ClusterEB0386A7⟫/*"}
-Lgtmoose-Workflow/ControlTaskTaskRole9982E518 {"Action":"s3:*","Effect":"Deny","Resource":["⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/credentials/handoffs/*","⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/credentials/refresh/*"]}
+Lgtmoose-Workflow/ControlTaskTaskRole9982E518 {"Action":"s3:*","Effect":"Deny","Resource":["⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/credentials/handoffs/*","⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/credentials/refresh/*"]}
 Lgtmoose-Workflow/ControlTaskTaskRole9982E518 {"Action":"ssm:GetParameter","Effect":"Allow","Resource":"arn:⟪Partition⟫:ssm:⟪Region⟫:⟪Account⟫:parameter/lgtmoose/dashboard/origin"}
 Lgtmoose-Workflow/ControlTaskTaskRole9982E518 {"Action":"states:DescribeExecution","Effect":"Allow","Resource":"arn:⟪Partition⟫:states:⟪Region⟫:⟪Account⟫:execution:⟪Select:6:Split:::⟪Ref:ReviewStateMachineCFBDE53B⟫⟫:*"}
-Lgtmoose-Workflow/ControlTaskTaskRole9982E518 {"Action":["s3:Abort*","s3:DeleteObject*","s3:GetBucket*","s3:GetObject*","s3:List*","s3:PutObject","s3:PutObjectLegalHold","s3:PutObjectRetention","s3:PutObjectTagging","s3:PutObjectVersionTagging"],"Effect":"Allow","Resource":["⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫","⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/*"]}
+Lgtmoose-Workflow/ControlTaskTaskRole9982E518 {"Action":["s3:Abort*","s3:DeleteObject*","s3:GetBucket*","s3:GetObject*","s3:List*","s3:PutObject","s3:PutObjectLegalHold","s3:PutObjectRetention","s3:PutObjectTagging","s3:PutObjectVersionTagging"],"Effect":"Allow","Resource":["⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫","⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/*"]}
 Lgtmoose-Workflow/ControlTaskTaskRole9982E518 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/github-app-??????"}
-Lgtmoose-Workflow/ControlTaskTaskRole9982E518 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputRefDatabaseSecretAttachmentE5D1B020633AEB73⟫"}
+Lgtmoose-Workflow/ControlTaskTaskRole9982E518 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫"}
 Lgtmoose-Workflow/ControlTaskTaskRole9982E518 {"Action":["states:SendTaskFailure","states:SendTaskHeartbeat","states:SendTaskSuccess"],"Effect":"Allow","Resource":"⟪Ref:ReviewStateMachineCFBDE53B⟫"}
-Lgtmoose-Workflow/ControlTaskTaskRoleDefaultPolicy8F85F8B0 Roles -> ⟪Ref:ControlTaskTaskRole9982E518⟫
+Lgtmoose-Workflow/ControlTaskTaskRoleDefaultPolicy8F85F8B0 Roles ["⟪Ref:ControlTaskTaskRole9982E518⟫"]
+Lgtmoose-Workflow/ConversationDeadLetterAlarm8BD61172 AlarmDescription "LGTMoose comment jobs failed every attempt and wait in the dead-letter queue."
+Lgtmoose-Workflow/ConversationDeadLetterAlarm8BD61172 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Workflow/ConversationDeadLetterAlarm8BD61172 Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:ConversationDeadLetterQueueA52E6CD4.QueueName⟫"}]
+Lgtmoose-Workflow/ConversationDeadLetterAlarm8BD61172 EvaluationPeriods 1
+Lgtmoose-Workflow/ConversationDeadLetterAlarm8BD61172 MetricName "ApproximateNumberOfMessagesVisible"
+Lgtmoose-Workflow/ConversationDeadLetterAlarm8BD61172 Namespace "AWS/SQS"
+Lgtmoose-Workflow/ConversationDeadLetterAlarm8BD61172 Period 300
+Lgtmoose-Workflow/ConversationDeadLetterAlarm8BD61172 Statistic "Maximum"
+Lgtmoose-Workflow/ConversationDeadLetterAlarm8BD61172 Threshold 0
+Lgtmoose-Workflow/ConversationDeadLetterAlarm8BD61172 TreatMissingData "notBreaching"
+Lgtmoose-Workflow/ConversationDeadLetterQueueA52E6CD4 DeletionPolicy "Delete"
+Lgtmoose-Workflow/ConversationDeadLetterQueueA52E6CD4 FifoQueue true
+Lgtmoose-Workflow/ConversationDeadLetterQueueA52E6CD4 MessageRetentionPeriod 1209600
+Lgtmoose-Workflow/ConversationDeadLetterQueueA52E6CD4 SqsManagedSseEnabled true
+Lgtmoose-Workflow/ConversationDeadLetterQueueA52E6CD4 UpdateReplacePolicy "Delete"
 Lgtmoose-Workflow/ConversationDeadLetterQueuePolicy95574ABC PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:ConversationDeadLetterQueueA52E6CD4.Arn⟫"}
-Lgtmoose-Workflow/ConversationFunction7337ABEA Role -> ⟪GetAtt:ConversationFunctionServiceRoleBBAB46E1.Arn⟫
-Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+Lgtmoose-Workflow/ConversationDeadLetterQueuePolicy95574ABC Queues ["⟪Ref:ConversationDeadLetterQueueA52E6CD4⟫"]
+Lgtmoose-Workflow/ConversationFunction7337ABEA Architectures ["arm64"]
+Lgtmoose-Workflow/ConversationFunction7337ABEA Environment {"Variables":{"ARTIFACT_BUCKET":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫","DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫","GITHUB_APP_SECRET_ARN":"lgtmoose/github-app","JOB_QUEUE_URL":"⟪Ref:Lgtmoose-Api/JobQueueEE3AD499⟫","LGTMOOSE_COMMAND_ALIASES":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4","LGTMOOSE_COMMAND_HINT":"true","LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD":"2","LGTMOOSE_MAX_EXPLANATIONS":"5","LGTMOOSE_MAX_PENDING_LEARNINGS":"5","LGTMOOSE_SHADOW":"true","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Workflow/ConversationFunction7337ABEA LoggingConfig {"LogGroup":"⟪Ref:ConversationLogs69722CBC⟫"}
+Lgtmoose-Workflow/ConversationFunction7337ABEA Role "⟪GetAtt:ConversationFunctionServiceRoleBBAB46E1.Arn⟫"
+Lgtmoose-Workflow/ConversationFunction7337ABEA VpcConfig {"SecurityGroupIds":["⟪GetAtt:Lgtmoose-Network/ControlSgBD859011.GroupId⟫"],"SubnetIds":["⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
 Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
-Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":"s3:GetObject","Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/runs/heads/*/verify-plan.json"}
-Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":"s3:ListBucket","Condition":{"StringLike":{"s3:prefix":"runs/heads/*"}},"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫"}
+Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":"s3:GetObject","Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/runs/heads/*/verify-plan.json"}
+Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":"s3:ListBucket","Condition":{"StringLike":{"s3:prefix":"runs/heads/*"}},"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫"}
 Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/github-app-??????"}
-Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputRefDatabaseSecretAttachmentE5D1B020633AEB73⟫"}
+Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫"}
 Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":["sqs:ChangeMessageVisibility","sqs:DeleteMessage","sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:ReceiveMessage"],"Effect":"Allow","Resource":"⟪GetAtt:ConversationQueue15491B6D.Arn⟫"}
-Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Api:ExportsOutputFnGetAttJobQueueEE3AD499Arn6FF48E15⟫"}
-Lgtmoose-Workflow/ConversationFunctionServiceRoleDefaultPolicy3BD1781D Roles -> ⟪Ref:ConversationFunctionServiceRoleBBAB46E1⟫
-Lgtmoose-Workflow/ConversationQueue15491B6D RedrivePolicy {"deadLetterTargetArn":"⟪GetAtt:ConversationDeadLetterQueueA52E6CD4.Arn⟫","maxReceiveCount":"5"}
+Lgtmoose-Workflow/ConversationFunctionServiceRoleBBAB46E1 {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Api/JobQueueEE3AD499.Arn⟫"}
+Lgtmoose-Workflow/ConversationFunctionServiceRoleDefaultPolicy3BD1781D Roles ["⟪Ref:ConversationFunctionServiceRoleBBAB46E1⟫"]
+Lgtmoose-Workflow/ConversationFunctionSqsEventSourceLgtmooseWorkflowConversationQueue3F85A7A728BC29DD BatchSize 5
+Lgtmoose-Workflow/ConversationFunctionSqsEventSourceLgtmooseWorkflowConversationQueue3F85A7A728BC29DD EventSourceArn "⟪GetAtt:ConversationQueue15491B6D.Arn⟫"
+Lgtmoose-Workflow/ConversationFunctionSqsEventSourceLgtmooseWorkflowConversationQueue3F85A7A728BC29DD FunctionName "⟪Ref:ConversationFunction7337ABEA⟫"
+Lgtmoose-Workflow/ConversationFunctionSqsEventSourceLgtmooseWorkflowConversationQueue3F85A7A728BC29DD FunctionResponseTypes ["ReportBatchItemFailures"]
+Lgtmoose-Workflow/ConversationFunctionSqsEventSourceLgtmooseWorkflowConversationQueue3F85A7A728BC29DD ScalingConfig {"MaximumConcurrency":2}
+Lgtmoose-Workflow/ConversationLogs69722CBC DeletionPolicy "Delete"
+Lgtmoose-Workflow/ConversationLogs69722CBC UpdateReplacePolicy "Delete"
+Lgtmoose-Workflow/ConversationQueue15491B6D ContentBasedDeduplication false
+Lgtmoose-Workflow/ConversationQueue15491B6D DeletionPolicy "Delete"
+Lgtmoose-Workflow/ConversationQueue15491B6D FifoQueue true
+Lgtmoose-Workflow/ConversationQueue15491B6D MessageRetentionPeriod 345600
+Lgtmoose-Workflow/ConversationQueue15491B6D RedrivePolicy {"deadLetterTargetArn":"⟪GetAtt:ConversationDeadLetterQueueA52E6CD4.Arn⟫","maxReceiveCount":5}
+Lgtmoose-Workflow/ConversationQueue15491B6D SqsManagedSseEnabled true
+Lgtmoose-Workflow/ConversationQueue15491B6D UpdateReplacePolicy "Delete"
+Lgtmoose-Workflow/ConversationQueue15491B6D VisibilityTimeout 360
 Lgtmoose-Workflow/ConversationQueuePolicy30E6ED43 PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:ConversationQueue15491B6D.Arn⟫"}
-Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 Role -> ⟪GetAtt:CredentialHealthFunctionServiceRole527B5FFF.Arn⟫
-Lgtmoose-Workflow/CredentialHealthFunctionServiceRole527B5FFF managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+Lgtmoose-Workflow/ConversationQueuePolicy30E6ED43 Queues ["⟪Ref:ConversationQueue15491B6D⟫"]
+Lgtmoose-Workflow/CredentialAlarmclaude4219D231 AlarmDescription "The claude provider's credential is missing, being deleted, expiring, or was refused for auth. Run lgtmoose auth for it."
+Lgtmoose-Workflow/CredentialAlarmclaude4219D231 ComparisonOperator "GreaterThanOrEqualToThreshold"
+Lgtmoose-Workflow/CredentialAlarmclaude4219D231 Dimensions [{"Name":"Provider","Value":"claude"}]
+Lgtmoose-Workflow/CredentialAlarmclaude4219D231 EvaluationPeriods 1
+Lgtmoose-Workflow/CredentialAlarmclaude4219D231 MetricName "CredentialProblem"
+Lgtmoose-Workflow/CredentialAlarmclaude4219D231 Namespace "LGTMoose"
+Lgtmoose-Workflow/CredentialAlarmclaude4219D231 Period 21600
+Lgtmoose-Workflow/CredentialAlarmclaude4219D231 Statistic "Maximum"
+Lgtmoose-Workflow/CredentialAlarmclaude4219D231 Threshold 1
+Lgtmoose-Workflow/CredentialAlarmclaude4219D231 TreatMissingData "notBreaching"
+Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 Architectures ["arm64"]
+Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 Environment {"Variables":{"LGTMOOSE_CREDENTIALS":"{\"claude\":{\"secretId\":\"lgtmoose/provider/claude\",\"auth\":\"oauth-token\",\"limit\":2}}","LGTMOOSE_MODEL_CHECKS":"[]"}}
+Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 LoggingConfig {"LogGroup":"⟪Ref:CredentialHealthLogs9BA1BF31⟫"}
+Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 Role "⟪GetAtt:CredentialHealthFunctionServiceRole527B5FFF.Arn⟫"
+Lgtmoose-Workflow/CredentialHealthFunctionServiceRole527B5FFF ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
 Lgtmoose-Workflow/CredentialHealthFunctionServiceRole527B5FFF trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Workflow/CredentialHealthFunctionServiceRole527B5FFF {"Action":["secretsmanager:DescribeSecret","secretsmanager:ListSecretVersionIds"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/provider/claude-??????"}
-Lgtmoose-Workflow/CredentialHealthFunctionServiceRoleDefaultPolicy0FF516C6 Roles -> ⟪Ref:CredentialHealthFunctionServiceRole527B5FFF⟫
-Lgtmoose-Workflow/CredentialHealthSchedule16CF395E Target.RetryPolicy {"MaximumEventAgeInSeconds":"86400","MaximumRetryAttempts":"2"}
-Lgtmoose-Workflow/CredentialHealthSchedule16CF395E Target.RoleArn -> ⟪GetAtt:SchedulerRoleForTarget50cd8c9DBB3373.Arn⟫
-Lgtmoose-Workflow/DispatchFunction3BD6E874 Role -> ⟪GetAtt:DispatchFunctionServiceRole1CABC98F.Arn⟫
-Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+Lgtmoose-Workflow/CredentialHealthFunctionServiceRoleDefaultPolicy0FF516C6 Roles ["⟪Ref:CredentialHealthFunctionServiceRole527B5FFF⟫"]
+Lgtmoose-Workflow/CredentialHealthLogs9BA1BF31 DeletionPolicy "Delete"
+Lgtmoose-Workflow/CredentialHealthLogs9BA1BF31 UpdateReplacePolicy "Delete"
+Lgtmoose-Workflow/CredentialHealthSchedule16CF395E Description "Runs the credential health check."
+Lgtmoose-Workflow/CredentialHealthSchedule16CF395E FlexibleTimeWindow {"Mode":"OFF"}
+Lgtmoose-Workflow/CredentialHealthSchedule16CF395E ScheduleExpression "rate(6 hours)"
+Lgtmoose-Workflow/CredentialHealthSchedule16CF395E ScheduleExpressionTimezone "Etc/UTC"
+Lgtmoose-Workflow/CredentialHealthSchedule16CF395E State "ENABLED"
+Lgtmoose-Workflow/CredentialHealthSchedule16CF395E Target {"Arn":"⟪GetAtt:CredentialHealthFunctionE8B11447.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":2},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget50cd8c9DBB3373.Arn⟫"}
+Lgtmoose-Workflow/DispatchFunction3BD6E874 Architectures ["arm64"]
+Lgtmoose-Workflow/DispatchFunction3BD6E874 Environment {"Variables":{"CONVERSATION_QUEUE_URL":"⟪Ref:ConversationQueue15491B6D⟫","DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫","DEAD_LETTER_QUEUE_URL":"⟪Ref:Lgtmoose-Api/JobDeadLetterQueue4B560BCC⟫","LGTMOOSE_REVIEW_DEBOUNCE_SECONDS":"60","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem","STATE_MACHINE_ARN":"⟪Ref:ReviewStateMachineCFBDE53B⟫"}}
+Lgtmoose-Workflow/DispatchFunction3BD6E874 LoggingConfig {"LogGroup":"⟪Ref:DispatchLogsD81576BD⟫"}
+Lgtmoose-Workflow/DispatchFunction3BD6E874 Role "⟪GetAtt:DispatchFunctionServiceRole1CABC98F.Arn⟫"
+Lgtmoose-Workflow/DispatchFunction3BD6E874 VpcConfig {"SecurityGroupIds":["⟪GetAtt:Lgtmoose-Network/ControlSgBD859011.GroupId⟫"],"SubnetIds":["⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
 Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":"states:StartExecution","Effect":"Allow","Resource":"⟪Ref:ReviewStateMachineCFBDE53B⟫"}
-Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputRefDatabaseSecretAttachmentE5D1B020633AEB73⟫"}
-Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":["sqs:ChangeMessageVisibility","sqs:DeleteMessage","sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:ReceiveMessage"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Api:ExportsOutputFnGetAttJobQueueEE3AD499Arn6FF48E15⟫"}
+Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫"}
+Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":["sqs:ChangeMessageVisibility","sqs:DeleteMessage","sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:ReceiveMessage"],"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Api/JobQueueEE3AD499.Arn⟫"}
 Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:ConversationQueue15491B6D.Arn⟫"}
-Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Api:ExportsOutputFnGetAttJobDeadLetterQueue4B560BCCArn5D9EAB53⟫"}
+Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Api/JobDeadLetterQueue4B560BCC.Arn⟫"}
 Lgtmoose-Workflow/DispatchFunctionServiceRole1CABC98F {"Action":["states:DescribeExecution","states:StopExecution"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:states:⟪Region⟫:⟪Account⟫:execution:⟪Select:6:Split:::⟪Ref:ReviewStateMachineCFBDE53B⟫⟫:*"}
-Lgtmoose-Workflow/DispatchFunctionServiceRoleDefaultPolicy54273B22 Roles -> ⟪Ref:DispatchFunctionServiceRole1CABC98F⟫
-Lgtmoose-Workflow/LearningsSyncFunction65E7C305 Role -> ⟪GetAtt:LearningsSyncFunctionServiceRole4564D638.Arn⟫
-Lgtmoose-Workflow/LearningsSyncFunctionServiceRole4564D638 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-Lgtmoose-Workflow/LearningsSyncFunctionServiceRole4564D638 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+Lgtmoose-Workflow/DispatchFunctionServiceRoleDefaultPolicy54273B22 Roles ["⟪Ref:DispatchFunctionServiceRole1CABC98F⟫"]
+Lgtmoose-Workflow/DispatchFunctionSqsEventSourceLgtmooseApiJobQueueFADFE593FB6D49C5 BatchSize 10
+Lgtmoose-Workflow/DispatchFunctionSqsEventSourceLgtmooseApiJobQueueFADFE593FB6D49C5 EventSourceArn "⟪GetAtt:Lgtmoose-Api/JobQueueEE3AD499.Arn⟫"
+Lgtmoose-Workflow/DispatchFunctionSqsEventSourceLgtmooseApiJobQueueFADFE593FB6D49C5 FunctionName "⟪Ref:DispatchFunction3BD6E874⟫"
+Lgtmoose-Workflow/DispatchFunctionSqsEventSourceLgtmooseApiJobQueueFADFE593FB6D49C5 FunctionResponseTypes ["ReportBatchItemFailures"]
+Lgtmoose-Workflow/DispatchFunctionSqsEventSourceLgtmooseApiJobQueueFADFE593FB6D49C5 ScalingConfig {"MaximumConcurrency":5}
+Lgtmoose-Workflow/DispatchLogsD81576BD DeletionPolicy "Delete"
+Lgtmoose-Workflow/DispatchLogsD81576BD UpdateReplacePolicy "Delete"
+Lgtmoose-Workflow/LearningsSyncFunction65E7C305 Architectures ["arm64"]
+Lgtmoose-Workflow/LearningsSyncFunction65E7C305 Environment {"Variables":{"ALLOWED_ORGS":"acme","DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫","GITHUB_APP_SECRET_ARN":"lgtmoose/github-app","LGTMOOSE_COMMAND_ALIASES":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4","LGTMOOSE_SHADOW":"true","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Workflow/LearningsSyncFunction65E7C305 LoggingConfig {"LogGroup":"⟪Ref:LearningsSyncLogs8293ECE5⟫"}
+Lgtmoose-Workflow/LearningsSyncFunction65E7C305 ReservedConcurrentExecutions 1
+Lgtmoose-Workflow/LearningsSyncFunction65E7C305 Role "⟪GetAtt:LearningsSyncFunctionServiceRole4564D638.Arn⟫"
+Lgtmoose-Workflow/LearningsSyncFunction65E7C305 VpcConfig {"SecurityGroupIds":["⟪GetAtt:Lgtmoose-Network/ControlSgBD859011.GroupId⟫"],"SubnetIds":["⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Workflow/LearningsSyncFunctionServiceRole4564D638 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
 Lgtmoose-Workflow/LearningsSyncFunctionServiceRole4564D638 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Workflow/LearningsSyncFunctionServiceRole4564D638 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/github-app-??????"}
-Lgtmoose-Workflow/LearningsSyncFunctionServiceRole4564D638 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputRefDatabaseSecretAttachmentE5D1B020633AEB73⟫"}
-Lgtmoose-Workflow/LearningsSyncFunctionServiceRoleDefaultPolicy2E3C85D9 Roles -> ⟪Ref:LearningsSyncFunctionServiceRole4564D638⟫
-Lgtmoose-Workflow/LearningsSyncScheduleA5CA5A19 Target.RetryPolicy {"MaximumEventAgeInSeconds":"86400","MaximumRetryAttempts":"0"}
-Lgtmoose-Workflow/LearningsSyncScheduleA5CA5A19 Target.RoleArn -> ⟪GetAtt:SchedulerRoleForTargetdad7bbE7FDE99A.Arn⟫
-Lgtmoose-Workflow/ReconcileFunction30829CB6 Role -> ⟪GetAtt:ReconcileFunctionServiceRole1217CB0F.Arn⟫
-Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+Lgtmoose-Workflow/LearningsSyncFunctionServiceRole4564D638 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫"}
+Lgtmoose-Workflow/LearningsSyncFunctionServiceRoleDefaultPolicy2E3C85D9 Roles ["⟪Ref:LearningsSyncFunctionServiceRole4564D638⟫"]
+Lgtmoose-Workflow/LearningsSyncLogs8293ECE5 DeletionPolicy "Delete"
+Lgtmoose-Workflow/LearningsSyncLogs8293ECE5 UpdateReplacePolicy "Delete"
+Lgtmoose-Workflow/LearningsSyncScheduleA5CA5A19 Description "Runs the learnings sync."
+Lgtmoose-Workflow/LearningsSyncScheduleA5CA5A19 FlexibleTimeWindow {"Mode":"OFF"}
+Lgtmoose-Workflow/LearningsSyncScheduleA5CA5A19 ScheduleExpression "cron(17 6 * * ? *)"
+Lgtmoose-Workflow/LearningsSyncScheduleA5CA5A19 ScheduleExpressionTimezone "Etc/UTC"
+Lgtmoose-Workflow/LearningsSyncScheduleA5CA5A19 State "ENABLED"
+Lgtmoose-Workflow/LearningsSyncScheduleA5CA5A19 Target {"Arn":"⟪GetAtt:LearningsSyncFunction65E7C305.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":0},"RoleArn":"⟪GetAtt:SchedulerRoleForTargetdad7bbE7FDE99A.Arn⟫"}
+Lgtmoose-Workflow/ReconcileFunction30829CB6 Architectures ["arm64"]
+Lgtmoose-Workflow/ReconcileFunction30829CB6 Environment {"Variables":{"ALLOWED_ORGS":"acme","ARTIFACT_BUCKET":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫","DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫","FEEDBACK_ACCEPTANCE_THRESHOLD":"0.5","FEEDBACK_MAX_COMMENTS":"100","FEEDBACK_MIN_SAMPLES":"3","GITHUB_APP_SECRET_ARN":"lgtmoose/github-app","JOB_QUEUE_URL":"⟪Ref:Lgtmoose-Api/JobQueueEE3AD499⟫","LGTMOOSE_BOOTSTRAP_MAX_COST_USD":"5","LGTMOOSE_BUDGETS":"{\"perPullRequest\":{},\"prices\":{}}","LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD":"2","LGTMOOSE_MAX_PENDING_LEARNINGS":"5","LGTMOOSE_SHADOW":"true","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem","RECONCILE_LOOKBACK_HOURS":"24","STATE_MACHINE_ARN":"⟪Ref:ReviewStateMachineCFBDE53B⟫"}}
+Lgtmoose-Workflow/ReconcileFunction30829CB6 LoggingConfig {"LogGroup":"⟪Ref:ReconcileLogs36C88C19⟫"}
+Lgtmoose-Workflow/ReconcileFunction30829CB6 ReservedConcurrentExecutions 1
+Lgtmoose-Workflow/ReconcileFunction30829CB6 Role "⟪GetAtt:ReconcileFunctionServiceRole1217CB0F.Arn⟫"
+Lgtmoose-Workflow/ReconcileFunction30829CB6 VpcConfig {"SecurityGroupIds":["⟪GetAtt:Lgtmoose-Network/ControlSgBD859011.GroupId⟫"],"SubnetIds":["⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
 Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
-Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":"s3:ListBucket","Condition":{"StringLike":{"s3:prefix":"requests/learnings-bootstrap/*"}},"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫"}
+Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":"s3:ListBucket","Condition":{"StringLike":{"s3:prefix":"requests/learnings-bootstrap/*"}},"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫"}
 Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":"states:StartExecution","Effect":"Allow","Resource":"⟪Ref:ReviewStateMachineCFBDE53B⟫"}
-Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["s3:Abort*","s3:PutObject","s3:PutObjectLegalHold","s3:PutObjectRetention","s3:PutObjectTagging","s3:PutObjectVersionTagging"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/reports/feedback/latest.json"}
-Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["s3:DeleteObject","s3:GetObject"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/requests/learnings-bootstrap/*"}
-Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["s3:GetBucket*","s3:GetObject*","s3:List*"],"Effect":"Allow","Resource":["⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫","⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/runs/*/batches/*/attempts/*"]}
-Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["s3:GetBucket*","s3:GetObject*","s3:List*"],"Effect":"Allow","Resource":["⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫","⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/runs/*/batches/*/output.json"]}
+Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["s3:Abort*","s3:PutObject","s3:PutObjectLegalHold","s3:PutObjectRetention","s3:PutObjectTagging","s3:PutObjectVersionTagging"],"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/reports/feedback/latest.json"}
+Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["s3:DeleteObject","s3:GetObject"],"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/requests/learnings-bootstrap/*"}
+Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["s3:GetBucket*","s3:GetObject*","s3:List*"],"Effect":"Allow","Resource":["⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫","⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/runs/*/batches/*/attempts/*"]}
+Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["s3:GetBucket*","s3:GetObject*","s3:List*"],"Effect":"Allow","Resource":["⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫","⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/runs/*/batches/*/output.json"]}
 Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/github-app-??????"}
-Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputRefDatabaseSecretAttachmentE5D1B020633AEB73⟫"}
-Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Api:ExportsOutputFnGetAttJobQueueEE3AD499Arn6FF48E15⟫"}
-Lgtmoose-Workflow/ReconcileFunctionServiceRoleDefaultPolicyD01F2C45 Roles -> ⟪Ref:ReconcileFunctionServiceRole1217CB0F⟫
-Lgtmoose-Workflow/ReconcileSchedule3E7728F7 Target.RetryPolicy {"MaximumEventAgeInSeconds":"86400","MaximumRetryAttempts":"0"}
-Lgtmoose-Workflow/ReconcileSchedule3E7728F7 Target.RoleArn -> ⟪GetAtt:SchedulerRoleForTarget55debfE07298B4.Arn⟫
-Lgtmoose-Workflow/ReviewBrokerExecutionPolicyB1A7466A Roles -> ⟪Ref:ReviewBrokerFunctionServiceRole6DA21248⟫
-Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Role -> ⟪GetAtt:ReviewBrokerFunctionServiceRole6DA21248.Arn⟫
-Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫"}
+Lgtmoose-Workflow/ReconcileFunctionServiceRole1217CB0F {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Api/JobQueueEE3AD499.Arn⟫"}
+Lgtmoose-Workflow/ReconcileFunctionServiceRoleDefaultPolicyD01F2C45 Roles ["⟪Ref:ReconcileFunctionServiceRole1217CB0F⟫"]
+Lgtmoose-Workflow/ReconcileLogs36C88C19 DeletionPolicy "Delete"
+Lgtmoose-Workflow/ReconcileLogs36C88C19 UpdateReplacePolicy "Delete"
+Lgtmoose-Workflow/ReconcileSchedule3E7728F7 Description "Runs the reconciler."
+Lgtmoose-Workflow/ReconcileSchedule3E7728F7 FlexibleTimeWindow {"Mode":"OFF"}
+Lgtmoose-Workflow/ReconcileSchedule3E7728F7 ScheduleExpression "rate(30 minutes)"
+Lgtmoose-Workflow/ReconcileSchedule3E7728F7 ScheduleExpressionTimezone "Etc/UTC"
+Lgtmoose-Workflow/ReconcileSchedule3E7728F7 State "ENABLED"
+Lgtmoose-Workflow/ReconcileSchedule3E7728F7 Target {"Arn":"⟪GetAtt:ReconcileFunction30829CB6.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":0},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget55debfE07298B4.Arn⟫"}
+Lgtmoose-Workflow/ReviewBrokerExecutionPolicyB1A7466A Roles ["⟪Ref:ReviewBrokerFunctionServiceRole6DA21248⟫"]
+Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Architectures ["arm64"]
+Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Environment {"Variables":{"ARTIFACT_BUCKET":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫","LGTMOOSE_CREDENTIALS":"{\"claude\":{\"secretId\":\"lgtmoose/provider/claude\",\"auth\":\"oauth-token\",\"limit\":2}}","LGTMOOSE_LEASE_TTL_SECONDS":"2700"}}
+Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C LoggingConfig {"LogGroup":"⟪Ref:ReviewBrokerLogs6D1DE8B7⟫"}
+Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Role "⟪GetAtt:ReviewBrokerFunctionServiceRole6DA21248.Arn⟫"
+Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
 Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
-Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 {"Action":"s3:DeleteObject","Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/runs/*/batches/*/credential.json"}
-Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 {"Action":"s3:GetObject","Effect":"Allow","Resource":["⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/runs/*/batches/*/credential.json","⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/runs/*/batches/*/output.json"]}
-Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 {"Action":"s3:ListBucket","Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫"}
+Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 {"Action":"s3:DeleteObject","Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/runs/*/batches/*/credential.json"}
+Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 {"Action":"s3:GetObject","Effect":"Allow","Resource":["⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/runs/*/batches/*/credential.json","⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/runs/*/batches/*/output.json"]}
+Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 {"Action":"s3:ListBucket","Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫"}
 Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 {"Action":"states:DescribeExecution","Effect":"Allow","Resource":"arn:⟪Partition⟫:states:⟪Region⟫:⟪Account⟫:execution:⟪GetAtt:ReviewStateMachineCFBDE53B.Name⟫:*"}
-Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 {"Action":["s3:DeleteObject","s3:GetObject","s3:PutObject"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/credentials/leases/*"}
+Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 {"Action":["s3:DeleteObject","s3:GetObject","s3:PutObject"],"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/credentials/leases/*"}
 Lgtmoose-Workflow/ReviewBrokerFunctionServiceRole6DA21248 {"Action":["secretsmanager:DescribeSecret","secretsmanager:ListSecretVersionIds"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/provider/claude-??????"}
-Lgtmoose-Workflow/ReviewBrokerFunctionServiceRoleDefaultPolicy11F45FAA Roles -> ⟪Ref:ReviewBrokerFunctionServiceRole6DA21248⟫
-Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 Role -> ⟪GetAtt:ReviewPresignFunctionServiceRole66087CF1.Arn⟫
-Lgtmoose-Workflow/ReviewPresignFunctionServiceRole66087CF1 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+Lgtmoose-Workflow/ReviewBrokerFunctionServiceRoleDefaultPolicy11F45FAA Roles ["⟪Ref:ReviewBrokerFunctionServiceRole6DA21248⟫"]
+Lgtmoose-Workflow/ReviewBrokerLogs6D1DE8B7 DeletionPolicy "Retain"
+Lgtmoose-Workflow/ReviewBrokerLogs6D1DE8B7 UpdateReplacePolicy "Retain"
+Lgtmoose-Workflow/ReviewLogs53D2788C DeletionPolicy "Delete"
+Lgtmoose-Workflow/ReviewLogs53D2788C UpdateReplacePolicy "Delete"
+Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 Architectures ["arm64"]
+Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 Environment {"Variables":{"ARTIFACT_BUCKET":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫","LGTMOOSE_PRESIGNER_ROLE_ARN":"⟪GetAtt:ReviewPresignerRole6E78C811.Arn⟫","LGTMOOSE_PRESIGNER_SESSION_SECONDS":"3600","LGTMOOSE_URL_TTL_SECONDS":"3000"}}
+Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 LoggingConfig {"LogGroup":"⟪Ref:ReviewPresignLogs677868BF⟫"}
+Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 Role "⟪GetAtt:ReviewPresignFunctionServiceRole66087CF1.Arn⟫"
+Lgtmoose-Workflow/ReviewPresignFunctionServiceRole66087CF1 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
 Lgtmoose-Workflow/ReviewPresignFunctionServiceRole66087CF1 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Workflow/ReviewPresignFunctionServiceRole66087CF1 {"Action":"sts:AssumeRole","Effect":"Allow","Resource":"⟪GetAtt:ReviewPresignerRole6E78C811.Arn⟫"}
-Lgtmoose-Workflow/ReviewPresignFunctionServiceRoleDefaultPolicyB4BA5C5B Roles -> ⟪Ref:ReviewPresignFunctionServiceRole66087CF1⟫
+Lgtmoose-Workflow/ReviewPresignFunctionServiceRoleDefaultPolicyB4BA5C5B Roles ["⟪Ref:ReviewPresignFunctionServiceRole66087CF1⟫"]
+Lgtmoose-Workflow/ReviewPresignLogs677868BF DeletionPolicy "Delete"
+Lgtmoose-Workflow/ReviewPresignLogs677868BF UpdateReplacePolicy "Delete"
+Lgtmoose-Workflow/ReviewPresignerRole6E78C811 Description "Signs review batches' S3 URLs (assumed by the presign function)."
+Lgtmoose-Workflow/ReviewPresignerRole6E78C811 MaxSessionDuration 3600
 Lgtmoose-Workflow/ReviewPresignerRole6E78C811 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"AWS":"⟪GetAtt:ReviewPresignFunctionServiceRole66087CF1.Arn⟫"}}
-Lgtmoose-Workflow/ReviewPresignerRole6E78C811 {"Action":"s3:ListBucket","Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫"}
-Lgtmoose-Workflow/ReviewPresignerRole6E78C811 {"Action":["s3:GetObject","s3:PutObject"],"Effect":"Allow","Resource":"⟪Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn3B515032⟫/runs/*"}
-Lgtmoose-Workflow/ReviewPresignerRoleDefaultPolicy987C5FF8 Roles -> ⟪Ref:ReviewPresignerRole6E78C811⟫
-Lgtmoose-Workflow/ReviewStateMachineCFBDE53B RoleArn -> ⟪GetAtt:ReviewStateMachineRole5B365643.Arn⟫
+Lgtmoose-Workflow/ReviewPresignerRole6E78C811 {"Action":"s3:ListBucket","Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫"}
+Lgtmoose-Workflow/ReviewPresignerRole6E78C811 {"Action":["s3:GetObject","s3:PutObject"],"Effect":"Allow","Resource":"⟪GetAtt:Lgtmoose-Data/Artifacts82DD59A1.Arn⟫/runs/*"}
+Lgtmoose-Workflow/ReviewPresignerRoleDefaultPolicy987C5FF8 Roles ["⟪Ref:ReviewPresignerRole6E78C811⟫"]
+Lgtmoose-Workflow/ReviewStateMachineCFBDE53B DefinitionString "{\"StartAt\":\"Debounce\",\"States\":{\"Debounce\":{\"Type\":\"Wait\",\"Comment\":\"A newer push in the meantime stops this execution before it clones.\",\"SecondsPath\":\"$.debounceSeconds\",\"Next\":\"Prepare\"},\"Prepare\":{\"Next\":\"Superseded?\",\"Retry\":[{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":30,\"MaxAttempts\":2,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.error\",\"Next\":\"MarkFailed\"}],\"Type\":\"Task\",\"TimeoutSeconds\":1800,\"HeartbeatSeconds\":300,\"ResultPath\":\"$.prepared\",\"Resource\":\"arn:⟪Partition⟫:states:::ecs:runTask.waitForTaskToken\",\"Parameters\":{\"Cluster\":\"⟪GetAtt:ClusterEB0386A7.Arn⟫\",\"TaskDefinition\":\"LgtmooseWorkflowControlTaskFABAEC92\",\"NetworkConfiguration\":{\"AwsvpcConfiguration\":{\"Subnets\":[\"⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫\",\"⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫\"],\"SecurityGroups\":[\"⟪GetAtt:Lgtmoose-Network/ControlSgBD859011.GroupId⟫\"]}},\"Overrides\":{\"ContainerOverrides\":[{\"Name\":\"control\",\"Environment\":[{\"Name\":\"LGTMOOSE_EXECUTION_ARN\",\"Value.$\":\"$$.Execution.Id\"},{\"Name\":\"LGTMOOSE_COMMAND\",\"Value\":\"prepare\"},{\"Name\":\"LGTMOOSE_JOB\",\"Value.$\":\"States.JsonToString($$.Execution.Input)\"},{\"Name\":\"LGTMOOSE_TASK_TOKEN\",\"Value.$\":\"$$.Task.Token\"}]}]},\"LaunchType\":\"FARGATE\"}},\"Superseded?\":{\"Type\":\"Choice\",\"Choices\":[{\"Variable\":\"$.prepared.superseded\",\"BooleanEquals\":true,\"Next\":\"Superseded\"}],\"Default\":\"Batches\"},\"Batches\":{\"Type\":\"Map\",\"ResultPath\":null,\"Next\":\"PlanVerification\",\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.error\",\"Next\":\"MarkFailed\"}],\"ItemsPath\":\"$.prepared.batches\",\"ItemSelector\":{\"runId.$\":\"$.prepared.runId\",\"index.$\":\"$$.Map.Item.Value.index\"},\"ItemProcessor\":{\"ProcessorConfig\":{\"Mode\":\"INLINE\"},\"StartAt\":\"Stagger?\",\"States\":{\"Stagger?\":{\"Type\":\"Choice\",\"Choices\":[{\"Variable\":\"$.index\",\"NumericGreaterThan\":0,\"Next\":\"Stagger\"}],\"Default\":\"Attempt\"},\"Attempt\":{\"Type\":\"Parallel\",\"ResultPath\":null,\"Next\":\"CheckOutcome\",\"Retry\":[{\"ErrorEquals\":[\"Lgtmoose.CredentialBusy\",\"Lgtmoose.CredentialUnavailable\"],\"MaxAttempts\":0},{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":30,\"MaxAttempts\":2,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.error\",\"Next\":\"RecordFailed\"}],\"Branches\":[{\"StartAt\":\"Lease\",\"States\":{\"Lease\":{\"Next\":\"Presign\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2},{\"ErrorEquals\":[\"Lgtmoose.CredentialBusy\"],\"IntervalSeconds\":20,\"MaxAttempts\":99,\"BackoffRate\":1.5,\"MaxDelaySeconds\":120,\"JitterStrategy\":\"FULL\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":\"$.lease\",\"Resource\":\"⟪GetAtt:ReviewBrokerFunctionB8D6B66C.Arn⟫\",\"Parameters\":{\"action\":\"acquire\",\"providerId\":\"claude\",\"runId.$\":\"$.runId\",\"index.$\":\"$.index\",\"executionArn.$\":\"$$.Execution.Id\"}},\"Presign\":{\"Next\":\"Review\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2},{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":5,\"MaxAttempts\":3,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.attemptError\",\"Next\":\"ReleaseAfterFailure\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":\"$.presigned\",\"Resource\":\"⟪GetAtt:ReviewPresignFunctionC2BA5253.Arn⟫\",\"Parameters\":{\"runId.$\":\"$.runId\",\"index.$\":\"$.index\"}},\"Review\":{\"Next\":\"Release\",\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.attemptError\",\"Next\":\"ReleaseAfterFailure\"}],\"Type\":\"Task\",\"TimeoutSeconds\":2100,\"ResultPath\":null,\"Resource\":\"arn:⟪Partition⟫:states:::ecs:runTask.sync\",\"Parameters\":{\"Cluster\":\"⟪GetAtt:ClusterEB0386A7.Arn⟫\",\"TaskDefinition\":\"LgtmooseWorkflowSandboxclaudeTask118658A6\",\"NetworkConfiguration\":{\"AwsvpcConfiguration\":{\"Subnets\":[\"⟪Ref:Lgtmoose-Network/VpcsandboxSubnet1Subnet65919BD7⟫\"],\"SecurityGroups\":[\"⟪GetAtt:Lgtmoose-Network/SandboxSgC1B78FE4.GroupId⟫\"]}},\"Overrides\":{\"ContainerOverrides\":[{\"Name\":\"sandbox\",\"Environment\":[{\"Name\":\"LGTMOOSE_BATCH_URLS\",\"Value.$\":\"$.presigned.urls\"}]}]},\"LaunchType\":\"FARGATE\"}},\"Release\":{\"Next\":\"Released\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2},{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":5,\"MaxAttempts\":4,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":null,\"Next\":\"Released\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":null,\"Resource\":\"⟪GetAtt:ReviewBrokerFunctionB8D6B66C.Arn⟫\",\"Parameters\":{\"action\":\"release\",\"providerId\":\"claude\",\"runId.$\":\"$.runId\",\"index.$\":\"$.index\",\"lease.$\":\"$.lease\"}},\"Released\":{\"Type\":\"Pass\",\"End\":true},\"ReleaseAfterFailure\":{\"Next\":\"AttemptFailed\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2},{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":5,\"MaxAttempts\":4,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":null,\"Next\":\"AttemptFailed\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":null,\"Resource\":\"⟪GetAtt:ReviewBrokerFunctionB8D6B66C.Arn⟫\",\"Parameters\":{\"action\":\"release\",\"providerId\":\"claude\",\"runId.$\":\"$.runId\",\"index.$\":\"$.index\",\"lease.$\":\"$.lease\"}},\"AttemptFailed\":{\"Type\":\"Fail\",\"Error\":\"Lgtmoose.SandboxFailed\",\"Cause\":\"The sandbox attempt failed; its credential lease was given back.\"}}}]},\"Stagger\":{\"Type\":\"Wait\",\"Seconds\":30,\"Next\":\"Attempt\"},\"CheckOutcome\":{\"Next\":\"BatchDone\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2},{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":5,\"MaxAttempts\":3,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":null,\"Next\":\"OutcomeUnknown\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":\"$.outcome\",\"Resource\":\"⟪GetAtt:ReviewPresignFunctionC2BA5253.Arn⟫\",\"Parameters\":{\"action\":\"outcome\",\"runId.$\":\"$.runId\",\"index.$\":\"$.index\",\"providerId\":\"claude\",\"position\":1,\"last\":true}},\"BatchDone\":{\"Type\":\"Succeed\"},\"OutcomeUnknown\":{\"Type\":\"Succeed\"},\"RecordFailed\":{\"Next\":\"BatchFailed\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":null,\"Next\":\"BatchFailed\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":null,\"Resource\":\"⟪GetAtt:ReviewPresignFunctionC2BA5253.Arn⟫\",\"Parameters\":{\"action\":\"outcome\",\"runId.$\":\"$.runId\",\"index.$\":\"$.index\",\"providerId\":\"claude\",\"position\":1,\"last\":true,\"failed\":true}},\"BatchFailed\":{\"Type\":\"Pass\",\"Comment\":\"No output: the post step counts the batch as failed.\",\"End\":true}}},\"MaxConcurrency\":2},\"PlanVerification\":{\"Next\":\"Verify?\",\"Retry\":[{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":30,\"MaxAttempts\":2,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.error\",\"Next\":\"MarkFailed\"}],\"Type\":\"Task\",\"TimeoutSeconds\":1800,\"HeartbeatSeconds\":300,\"ResultPath\":\"$.verification\",\"Resource\":\"arn:⟪Partition⟫:states:::ecs:runTask.waitForTaskToken\",\"Parameters\":{\"Cluster\":\"⟪GetAtt:ClusterEB0386A7.Arn⟫\",\"TaskDefinition\":\"LgtmooseWorkflowControlTaskFABAEC92\",\"NetworkConfiguration\":{\"AwsvpcConfiguration\":{\"Subnets\":[\"⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫\",\"⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫\"],\"SecurityGroups\":[\"⟪GetAtt:Lgtmoose-Network/ControlSgBD859011.GroupId⟫\"]}},\"Overrides\":{\"ContainerOverrides\":[{\"Name\":\"control\",\"Environment\":[{\"Name\":\"LGTMOOSE_EXECUTION_ARN\",\"Value.$\":\"$$.Execution.Id\"},{\"Name\":\"LGTMOOSE_COMMAND\",\"Value\":\"verify\"},{\"Name\":\"LGTMOOSE_RUN_ID\",\"Value.$\":\"$.prepared.runId\"},{\"Name\":\"LGTMOOSE_TASK_TOKEN\",\"Value.$\":\"$$.Task.Token\"}]}]},\"LaunchType\":\"FARGATE\"}},\"Verify?\":{\"Type\":\"Choice\",\"Choices\":[{\"Variable\":\"$.verification.run\",\"BooleanEquals\":true,\"Next\":\"Verify\"}],\"Default\":\"Post\"},\"Post\":{\"End\":true,\"Retry\":[{\"ErrorEquals\":[\"ECS.AmazonECSException\",\"ECS.ServerException\"],\"IntervalSeconds\":30,\"MaxAttempts\":3,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"},{\"ErrorEquals\":[\"Lgtmoose.PostFailed\",\"States.HeartbeatTimeout\"],\"IntervalSeconds\":60,\"MaxAttempts\":3,\"BackoffRate\":2,\"JitterStrategy\":\"NONE\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.error\",\"Next\":\"MarkFailed\"}],\"Type\":\"Task\",\"TimeoutSeconds\":1800,\"HeartbeatSeconds\":300,\"ResultPath\":null,\"Resource\":\"arn:⟪Partition⟫:states:::ecs:runTask.waitForTaskToken\",\"Parameters\":{\"Cluster\":\"⟪GetAtt:ClusterEB0386A7.Arn⟫\",\"TaskDefinition\":\"LgtmooseWorkflowControlTaskFABAEC92\",\"NetworkConfiguration\":{\"AwsvpcConfiguration\":{\"Subnets\":[\"⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫\",\"⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫\"],\"SecurityGroups\":[\"⟪GetAtt:Lgtmoose-Network/ControlSgBD859011.GroupId⟫\"]}},\"Overrides\":{\"ContainerOverrides\":[{\"Name\":\"control\",\"Environment\":[{\"Name\":\"LGTMOOSE_EXECUTION_ARN\",\"Value.$\":\"$$.Execution.Id\"},{\"Name\":\"LGTMOOSE_COMMAND\",\"Value\":\"post\"},{\"Name\":\"LGTMOOSE_RUN_ID\",\"Value.$\":\"$.prepared.runId\"},{\"Name\":\"LGTMOOSE_TASK_TOKEN\",\"Value.$\":\"$$.Task.Token\"},{\"Name\":\"LGTMOOSE_POST_RETRY\",\"Value.$\":\"States.Format('{}', $$.State.RetryCount)\"},{\"Name\":\"LGTMOOSE_POST_ATTEMPTS\",\"Value\":\"4\"}]}]},\"LaunchType\":\"FARGATE\"}},\"Verify\":{\"Type\":\"Map\",\"ResultPath\":null,\"Next\":\"Post\",\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.error\",\"Next\":\"MarkFailed\"}],\"ItemsPath\":\"$.verification.batches\",\"ItemSelector\":{\"runId.$\":\"$.prepared.runId\",\"index.$\":\"$$.Map.Item.Value.index\"},\"ItemProcessor\":{\"ProcessorConfig\":{\"Mode\":\"INLINE\"},\"StartAt\":\"AttemptVerify\",\"States\":{\"AttemptVerify\":{\"Type\":\"Parallel\",\"ResultPath\":null,\"Next\":\"CheckOutcomeVerify\",\"Retry\":[{\"ErrorEquals\":[\"Lgtmoose.CredentialBusy\",\"Lgtmoose.CredentialUnavailable\"],\"MaxAttempts\":0},{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":30,\"MaxAttempts\":2,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.error\",\"Next\":\"RecordFailedVerify\"}],\"Branches\":[{\"StartAt\":\"LeaseVerify\",\"States\":{\"LeaseVerify\":{\"Next\":\"PresignVerify\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2},{\"ErrorEquals\":[\"Lgtmoose.CredentialBusy\"],\"IntervalSeconds\":20,\"MaxAttempts\":99,\"BackoffRate\":1.5,\"MaxDelaySeconds\":120,\"JitterStrategy\":\"FULL\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":\"$.lease\",\"Resource\":\"⟪GetAtt:ReviewBrokerFunctionB8D6B66C.Arn⟫\",\"Parameters\":{\"action\":\"acquire\",\"providerId\":\"claude\",\"runId.$\":\"$.runId\",\"index.$\":\"$.index\",\"executionArn.$\":\"$$.Execution.Id\"}},\"PresignVerify\":{\"Next\":\"ReviewVerify\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2},{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":5,\"MaxAttempts\":3,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.attemptError\",\"Next\":\"ReleaseAfterFailureVerify\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":\"$.presigned\",\"Resource\":\"⟪GetAtt:ReviewPresignFunctionC2BA5253.Arn⟫\",\"Parameters\":{\"runId.$\":\"$.runId\",\"index.$\":\"$.index\"}},\"ReviewVerify\":{\"Next\":\"ReleaseVerify\",\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.attemptError\",\"Next\":\"ReleaseAfterFailureVerify\"}],\"Type\":\"Task\",\"TimeoutSeconds\":2100,\"ResultPath\":null,\"Resource\":\"arn:⟪Partition⟫:states:::ecs:runTask.sync\",\"Parameters\":{\"Cluster\":\"⟪GetAtt:ClusterEB0386A7.Arn⟫\",\"TaskDefinition\":\"LgtmooseWorkflowSandboxclaudeTask118658A6\",\"NetworkConfiguration\":{\"AwsvpcConfiguration\":{\"Subnets\":[\"⟪Ref:Lgtmoose-Network/VpcsandboxSubnet1Subnet65919BD7⟫\"],\"SecurityGroups\":[\"⟪GetAtt:Lgtmoose-Network/SandboxSgC1B78FE4.GroupId⟫\"]}},\"Overrides\":{\"ContainerOverrides\":[{\"Name\":\"sandbox\",\"Environment\":[{\"Name\":\"LGTMOOSE_BATCH_URLS\",\"Value.$\":\"$.presigned.urls\"},{\"Name\":\"LGTMOOSE_MODEL\",\"Value\":\"opus\"}]}]},\"LaunchType\":\"FARGATE\"}},\"ReleaseVerify\":{\"Next\":\"ReleasedVerify\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2},{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":5,\"MaxAttempts\":4,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":null,\"Next\":\"ReleasedVerify\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":null,\"Resource\":\"⟪GetAtt:ReviewBrokerFunctionB8D6B66C.Arn⟫\",\"Parameters\":{\"action\":\"release\",\"providerId\":\"claude\",\"runId.$\":\"$.runId\",\"index.$\":\"$.index\",\"lease.$\":\"$.lease\"}},\"ReleasedVerify\":{\"Type\":\"Pass\",\"End\":true},\"ReleaseAfterFailureVerify\":{\"Next\":\"AttemptFailedVerify\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2},{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":5,\"MaxAttempts\":4,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":null,\"Next\":\"AttemptFailedVerify\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":null,\"Resource\":\"⟪GetAtt:ReviewBrokerFunctionB8D6B66C.Arn⟫\",\"Parameters\":{\"action\":\"release\",\"providerId\":\"claude\",\"runId.$\":\"$.runId\",\"index.$\":\"$.index\",\"lease.$\":\"$.lease\"}},\"AttemptFailedVerify\":{\"Type\":\"Fail\",\"Error\":\"Lgtmoose.SandboxFailed\",\"Cause\":\"The sandbox attempt failed; its credential lease was given back.\"}}}]},\"CheckOutcomeVerify\":{\"Next\":\"BatchDoneVerify\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2},{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":5,\"MaxAttempts\":3,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":null,\"Next\":\"OutcomeUnknownVerify\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":\"$.outcome\",\"Resource\":\"⟪GetAtt:ReviewPresignFunctionC2BA5253.Arn⟫\",\"Parameters\":{\"action\":\"outcome\",\"runId.$\":\"$.runId\",\"index.$\":\"$.index\",\"providerId\":\"claude\",\"position\":1,\"last\":true}},\"BatchDoneVerify\":{\"Type\":\"Succeed\"},\"OutcomeUnknownVerify\":{\"Type\":\"Succeed\"},\"RecordFailedVerify\":{\"Next\":\"BatchFailedVerify\",\"Retry\":[{\"ErrorEquals\":[\"Lambda.ClientExecutionTimeoutException\",\"Lambda.ServiceException\",\"Lambda.AWSLambdaException\",\"Lambda.SdkClientException\"],\"IntervalSeconds\":2,\"MaxAttempts\":6,\"BackoffRate\":2}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":null,\"Next\":\"BatchFailedVerify\"}],\"Type\":\"Task\",\"TimeoutSeconds\":60,\"ResultPath\":null,\"Resource\":\"⟪GetAtt:ReviewPresignFunctionC2BA5253.Arn⟫\",\"Parameters\":{\"action\":\"outcome\",\"runId.$\":\"$.runId\",\"index.$\":\"$.index\",\"providerId\":\"claude\",\"position\":1,\"last\":true,\"failed\":true}},\"BatchFailedVerify\":{\"Type\":\"Pass\",\"Comment\":\"No output: the post step counts the batch as failed.\",\"End\":true}}},\"MaxConcurrency\":2},\"MarkFailed\":{\"Next\":\"ReviewFailed\",\"Retry\":[{\"ErrorEquals\":[\"States.ALL\"],\"IntervalSeconds\":15,\"MaxAttempts\":3,\"BackoffRate\":2,\"JitterStrategy\":\"FULL\"}],\"Catch\":[{\"ErrorEquals\":[\"States.ALL\"],\"ResultPath\":\"$.failError\",\"Next\":\"ReviewFailed\"}],\"Type\":\"Task\",\"TimeoutSeconds\":1800,\"ResultPath\":null,\"Resource\":\"arn:⟪Partition⟫:states:::ecs:runTask.sync\",\"Parameters\":{\"Cluster\":\"⟪GetAtt:ClusterEB0386A7.Arn⟫\",\"TaskDefinition\":\"LgtmooseWorkflowControlTaskFABAEC92\",\"NetworkConfiguration\":{\"AwsvpcConfiguration\":{\"Subnets\":[\"⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫\",\"⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫\"],\"SecurityGroups\":[\"⟪GetAtt:Lgtmoose-Network/ControlSgBD859011.GroupId⟫\"]}},\"Overrides\":{\"ContainerOverrides\":[{\"Name\":\"control\",\"Environment\":[{\"Name\":\"LGTMOOSE_EXECUTION_ARN\",\"Value.$\":\"$$.Execution.Id\"},{\"Name\":\"LGTMOOSE_COMMAND\",\"Value\":\"fail\"},{\"Name\":\"LGTMOOSE_ERROR\",\"Value.$\":\"$.error.Error\"}]}]},\"LaunchType\":\"FARGATE\"}},\"ReviewFailed\":{\"Type\":\"Fail\",\"Error\":\"Lgtmoose.ReviewFailed\",\"Cause\":\"A step failed; the run is marked failed and nothing was posted.\"},\"Superseded\":{\"Type\":\"Succeed\",\"Comment\":\"A newer push has its own review.\"}}}"
+Lgtmoose-Workflow/ReviewStateMachineCFBDE53B DeletionPolicy "Delete"
+Lgtmoose-Workflow/ReviewStateMachineCFBDE53B LoggingConfiguration {"Destinations":[{"CloudWatchLogsLogGroup":{"LogGroupArn":"⟪GetAtt:ReviewLogs53D2788C.Arn⟫"}}],"IncludeExecutionData":false,"Level":"ERROR"}
+Lgtmoose-Workflow/ReviewStateMachineCFBDE53B RoleArn "⟪GetAtt:ReviewStateMachineRole5B365643.Arn⟫"
+Lgtmoose-Workflow/ReviewStateMachineCFBDE53B TracingConfiguration {"Enabled":false}
+Lgtmoose-Workflow/ReviewStateMachineCFBDE53B UpdateReplacePolicy "Delete"
 Lgtmoose-Workflow/ReviewStateMachineRole5B365643 trust {"Action":"sts:AssumeRole","Condition":{"ArnLike":{"aws:SourceArn":"arn:⟪Partition⟫:states:⟪Region⟫:⟪Account⟫:stateMachine:*"},"StringEquals":{"aws:SourceAccount":"⟪Account⟫"}},"Effect":"Allow","Principal":{"Service":"states.amazonaws.com"}}
 Lgtmoose-Workflow/ReviewStateMachineRole5B365643 {"Action":"ecs:RunTask","Effect":"Allow","Resource":"arn:⟪Select:1:Split:::⟪Ref:ControlTask1543F403⟫⟫:⟪Select:2:Split:::⟪Ref:ControlTask1543F403⟫⟫:⟪Select:3:Split:::⟪Ref:ControlTask1543F403⟫⟫:⟪Select:4:Split:::⟪Ref:ControlTask1543F403⟫⟫:⟪Select:0:Split:/:⟪Select:5:Split:::⟪Ref:ControlTask1543F403⟫⟫⟫/⟪Select:1:Split:/:⟪Select:5:Split:::⟪Ref:ControlTask1543F403⟫⟫⟫:*"}
 Lgtmoose-Workflow/ReviewStateMachineRole5B365643 {"Action":"ecs:RunTask","Effect":"Allow","Resource":"arn:⟪Select:1:Split:::⟪Ref:SandboxclaudeTask9636A4F9⟫⟫:⟪Select:2:Split:::⟪Ref:SandboxclaudeTask9636A4F9⟫⟫:⟪Select:3:Split:::⟪Ref:SandboxclaudeTask9636A4F9⟫⟫:⟪Select:4:Split:::⟪Ref:SandboxclaudeTask9636A4F9⟫⟫:⟪Select:0:Split:/:⟪Select:5:Split:::⟪Ref:SandboxclaudeTask9636A4F9⟫⟫⟫/⟪Select:1:Split:/:⟪Select:5:Split:::⟪Ref:SandboxclaudeTask9636A4F9⟫⟫⟫:*"}
@@ -202,22 +662,33 @@ Lgtmoose-Workflow/ReviewStateMachineRole5B365643 {"Action":"lambda:InvokeFunctio
 Lgtmoose-Workflow/ReviewStateMachineRole5B365643 {"Action":["ecs:DescribeTasks","ecs:StopTask"],"Effect":"Allow","Resource":"*"}
 Lgtmoose-Workflow/ReviewStateMachineRole5B365643 {"Action":["events:DescribeRule","events:PutRule","events:PutTargets"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:events:⟪Region⟫:⟪Account⟫:rule/StepFunctionsGetEventsForECSTaskRule"}
 Lgtmoose-Workflow/ReviewStateMachineRole5B365643 {"Action":["logs:CreateLogDelivery","logs:DeleteLogDelivery","logs:DescribeLogGroups","logs:DescribeResourcePolicies","logs:GetLogDelivery","logs:ListLogDeliveries","logs:PutResourcePolicy","logs:UpdateLogDelivery"],"Effect":"Allow","Resource":"*"}
-Lgtmoose-Workflow/ReviewStateMachineRoleDefaultPolicy556C04AC Roles -> ⟪Ref:ReviewStateMachineRole5B365643⟫
-Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 ExecutionRoleArn -> ⟪GetAtt:SandboxclaudeTaskExecutionRole30106E29.Arn⟫
-Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 TaskRoleArn -> ⟪GetAtt:SandboxclaudeTaskTaskRole77731BE5.Arn⟫
+Lgtmoose-Workflow/ReviewStateMachineRoleDefaultPolicy556C04AC Roles ["⟪Ref:ReviewStateMachineRole5B365643⟫"]
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 ContainerDefinitions [{"Environment":[{"Name":"LGTMOOSE_PROVIDER","Value":"claude"},{"Name":"LGTMOOSE_HARNESS","Value":"claude-code"},{"Name":"LGTMOOSE_AUTH","Value":"oauth-token"},{"Name":"HTTPS_PROXY","Value":"http://egress-proxy.lgtmoose.internal:3128"},{"Name":"NO_PROXY","Value":"localhost,127.0.0.1,::1,169.254.170.2,169.254.169.254,s3.⟪Region⟫.amazonaws.com,.s3.⟪Region⟫.amazonaws.com,secretsmanager.⟪Region⟫.amazonaws.com,logs.⟪Region⟫.amazonaws.com"},{"Name":"AWS_REGION","Value":"⟪Region⟫"},{"Name":"LGTMOOSE_MODEL","Value":"sonnet"},{"Name":"LGTMOOSE_FAST_MODEL","Value":"haiku"}],"Essential":true,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Hash⟫","LinuxParameters":{"Capabilities":{"Drop":["AUDIT_WRITE","CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","MKNOD","NET_BIND_SERVICE","NET_RAW","SETFCAP","SYS_CHROOT"]},"InitProcessEnabled":false},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:SandboxclaudeTaskLogsF810D711⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"sandbox"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":false,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"tmp"}],"Name":"sandbox","ReadonlyRootFilesystem":true,"Secrets":[{"Name":"LGTMOOSE_PROVIDER_CREDENTIAL","ValueFrom":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/provider/claude"}],"User":"0"}]
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 Cpu "2048"
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 EphemeralStorage {"SizeInGiB":30}
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 ExecutionRoleArn "⟪GetAtt:SandboxclaudeTaskExecutionRole30106E29.Arn⟫"
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 Family "LgtmooseWorkflowSandboxclaudeTask118658A6"
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 Memory "4096"
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 NetworkMode "awsvpc"
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 RequiresCompatibilities ["FARGATE"]
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 RuntimePlatform {"CpuArchitecture":"ARM64","OperatingSystemFamily":"LINUX"}
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 TaskRoleArn "⟪GetAtt:SandboxclaudeTaskTaskRole77731BE5.Arn⟫"
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 Volumes [{"Name":"work"},{"Name":"tmp"}]
 Lgtmoose-Workflow/SandboxclaudeTaskExecutionRole30106E29 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"}}
 Lgtmoose-Workflow/SandboxclaudeTaskExecutionRole30106E29 {"Action":"ecr:GetAuthorizationToken","Effect":"Allow","Resource":"*"}
 Lgtmoose-Workflow/SandboxclaudeTaskExecutionRole30106E29 {"Action":["ecr:BatchCheckLayerAvailability","ecr:BatchGetImage","ecr:GetDownloadUrlForLayer"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:ecr:⟪Region⟫:⟪Account⟫:repository/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫"}
 Lgtmoose-Workflow/SandboxclaudeTaskExecutionRole30106E29 {"Action":["logs:CreateLogStream","logs:PutLogEvents"],"Effect":"Allow","Resource":"⟪GetAtt:SandboxclaudeTaskLogsF810D711.Arn⟫"}
 Lgtmoose-Workflow/SandboxclaudeTaskExecutionRole30106E29 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/provider/claude-??????"}
-Lgtmoose-Workflow/SandboxclaudeTaskExecutionRoleDefaultPolicyBA50D97E Roles -> ⟪Ref:SandboxclaudeTaskExecutionRole30106E29⟫
+Lgtmoose-Workflow/SandboxclaudeTaskExecutionRoleDefaultPolicyBA50D97E Roles ["⟪Ref:SandboxclaudeTaskExecutionRole30106E29⟫"]
+Lgtmoose-Workflow/SandboxclaudeTaskLogsF810D711 DeletionPolicy "Delete"
+Lgtmoose-Workflow/SandboxclaudeTaskLogsF810D711 UpdateReplacePolicy "Delete"
 Lgtmoose-Workflow/SandboxclaudeTaskTaskRole77731BE5 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"}}
 Lgtmoose-Workflow/SchedulerRoleForTarget50cd8c9DBB3373 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Workflow/SchedulerRoleForTarget50cd8c9DBB3373 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:CredentialHealthFunctionE8B11447.Arn⟫","⟪GetAtt:CredentialHealthFunctionE8B11447.Arn⟫:*"]}
-Lgtmoose-Workflow/SchedulerRoleForTarget50cd8cDefaultPolicy301F39CF Roles -> ⟪Ref:SchedulerRoleForTarget50cd8c9DBB3373⟫
-Lgtmoose-Workflow/SchedulerRoleForTarget55debfDefaultPolicyDD3AE9D3 Roles -> ⟪Ref:SchedulerRoleForTarget55debfE07298B4⟫
+Lgtmoose-Workflow/SchedulerRoleForTarget50cd8cDefaultPolicy301F39CF Roles ["⟪Ref:SchedulerRoleForTarget50cd8c9DBB3373⟫"]
+Lgtmoose-Workflow/SchedulerRoleForTarget55debfDefaultPolicyDD3AE9D3 Roles ["⟪Ref:SchedulerRoleForTarget55debfE07298B4⟫"]
 Lgtmoose-Workflow/SchedulerRoleForTarget55debfE07298B4 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Workflow/SchedulerRoleForTarget55debfE07298B4 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:ReconcileFunction30829CB6.Arn⟫","⟪GetAtt:ReconcileFunction30829CB6.Arn⟫:*"]}
-Lgtmoose-Workflow/SchedulerRoleForTargetdad7bbDefaultPolicyEF789570 Roles -> ⟪Ref:SchedulerRoleForTargetdad7bbE7FDE99A⟫
+Lgtmoose-Workflow/SchedulerRoleForTargetdad7bbDefaultPolicyEF789570 Roles ["⟪Ref:SchedulerRoleForTargetdad7bbE7FDE99A⟫"]
 Lgtmoose-Workflow/SchedulerRoleForTargetdad7bbE7FDE99A trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Workflow/SchedulerRoleForTargetdad7bbE7FDE99A {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:LearningsSyncFunction65E7C305.Arn⟫","⟪GetAtt:LearningsSyncFunction65E7C305.Arn⟫:*"]}

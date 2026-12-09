@@ -25,7 +25,10 @@ import { environmentBytes } from "./lambda.js";
  * can read a verify environment. The runner's own access is NIC-1321's.
  */
 
-type Resources = Record<string, { Type: string; Properties?: Record<string, unknown> }>;
+type Resources = Record<
+  string,
+  { Type: string; Properties?: Record<string, unknown>; [attribute: string]: unknown }
+>;
 /** Where a stack's ARNs put the region and account as text. */
 interface Env {
   region: string;
@@ -37,6 +40,7 @@ type Templates = Record<
   {
     Resources: Resources;
     Transform?: unknown;
+    Conditions?: Record<string, unknown>;
     Outputs?: Record<string, { Value?: unknown; Export?: { Name?: unknown } }>;
     env?: Env;
   }
@@ -170,7 +174,7 @@ function conversationEnv(templates: Templates): Record<string, unknown> {
 /**
  * The identity types: the properties holding the documents whose statements their roles hold,
  * and for a policy, the one naming the roles it's attached to. Every other property, of these
- * and of any other type, is walked like any resource's.
+ * and of any other type, is in the snapshot as a resource setting.
  */
 const SCANNED: Record<string, { documents: string[]; roles?: string }> = {
   "AWS::IAM::Role": { documents: ["AssumeRolePolicyDocument", "Policies"] },
@@ -178,10 +182,10 @@ const SCANNED: Record<string, { documents: string[]; roles?: string }> = {
 };
 /**
  * Every other type the templates may hold, by what its IAM is. A type in neither list fails.
- * Whatever the type, every property is walked, and anything IAM-like goes in the snapshot.
+ * Whatever the type, every property but those `UNPINNED` lists is in the snapshot.
  */
 const OTHER_TYPES: Record<string, string[]> = {
-  "Nothing IAM-like in its properties but what the walk finds.": [
+  "Settings only: every one is in the snapshot.": [
     "AWS::ApiGatewayV2::Api",
     "AWS::ApiGatewayV2::Integration",
     "AWS::ApiGatewayV2::Route",
@@ -270,10 +274,21 @@ const isIntrinsic = (value: unknown): value is Record<string, unknown> =>
  * A value as plain text, from only the forms CDK writes: text, `Ref`, `Fn::GetAtt`,
  * `Fn::ImportValue`, `Fn::Sub` of pseudo parameters, `Fn::Join` and `Fn::Select` of
  * `Fn::Split`. Anything else is undefined: unrecognised. The stack's own region and account, as
- * text, read as pseudo parameters, so one snapshot fits any region.
+ * text, read as pseudo parameters, so one snapshot fits any region; an import reads as the
+ * value `exports` gives it, and an asset's hash as ⟪Hash⟫.
  */
-function canonical(value: unknown, env: Env | undefined): string | undefined {
-  let text = marked(value);
+function canonical(
+  value: unknown,
+  env: Env | undefined,
+  exports?: Map<string, string | undefined>,
+): string | undefined {
+  // An import reads as the value it imports, when that's known.
+  let text = marked(value)?.replace(
+    /⟪Import:([^⟪⟫]*)⟫/g,
+    (whole, name: string) => exports?.get(name) ?? whole,
+  );
+  // An asset's hash changes with its content, which is reviewed as code.
+  text = text?.replace(/\b[0-9a-f]{64}\b/g, intrinsic("Hash"));
   if (env !== undefined && /^\d{12}$/.test(env.account)) {
     text = text?.replaceAll(env.account, PSEUDO["AWS::AccountId"] ?? "");
   }
@@ -383,56 +398,41 @@ function target(value: unknown): string | undefined {
 
 /** A key naming a role, whose value must be a role in the templates. */
 const ROLE_KEY = /(roles?|credentials)(arn|name)?$/i;
-/** A key whose value may grant, bind or bound access: it goes in the snapshot. */
-const IAM_KEY = /polic|role|principal|boundary|permission/i;
 
-/** What a resource's properties say about IAM, by property path. */
-interface Walked {
-  /** Roles and instance profiles named, with the type each must be. */
-  references: { path: string; value: unknown; type: string }[];
-  /** Every other IAM-like value, whole. */
-  values: { path: string; value: unknown }[];
+/** A role or instance profile a resource names, by property path, with the type it must be. */
+interface Reference {
+  path: string;
+  value: unknown;
+  type: string;
 }
 
 /**
- * Every IAM-like value in a resource's properties, at any depth, but the paths `skip` names:
- * - under a key like `Role`, `RoleArn`, `Roles`, `CredentialsArn` or `DomainIAMRoleName`, a role;
- * - under `IamInstanceProfile` (its `Arn` or `Name` too), an instance profile;
- * - under any other key `IAM_KEY` matches, the value, whole;
- * - an object with a principal, whole: its action, source and condition with it.
+ * Every role or instance profile a resource's properties name, at any depth, but under the
+ * paths `skip` names: under a key like `Role`, `RoleArn`, `Roles`, `CredentialsArn` or
+ * `DomainIAMRoleName`, a role; under `IamInstanceProfile` (its `Arn` or `Name` too), a profile.
  */
-function walk(value: unknown, skip: (path: string) => boolean, path = "", found?: Walked): Walked {
-  const into = found ?? { references: [], values: [] };
+function references(value: unknown, skip: (path: string) => boolean, path = ""): Reference[] {
   if (Array.isArray(value)) {
-    value.forEach((item, i) => walk(item, skip, `${path}[${i}]`, into));
-    return into;
+    return value.flatMap((item, i) => references(item, skip, `${path}[${i}]`));
   }
-  if (value === null || typeof value !== "object" || isIntrinsic(value)) return into;
-  const entries = Object.entries(value);
-  if (entries.some(([key]) => /principal/i.test(key))) {
-    into.values.push({ path: path === "" ? "Properties" : path, value });
-    return into;
-  }
-  for (const [key, inner] of entries) {
+  if (value === null || typeof value !== "object" || isIntrinsic(value)) return [];
+  return Object.entries(value).flatMap(([key, inner]): Reference[] => {
     const at = path === "" ? key : `${path}.${key}`;
-    if (skip(at)) continue;
+    if (skip(at)) return [];
     if (ROLE_KEY.test(key)) {
-      for (const role of listed(inner)) {
-        into.references.push({ path: at, value: role, type: "AWS::IAM::Role" });
-      }
-    } else if (/^iaminstanceprofile$/i.test(key)) {
+      return listed(inner).map((role) => ({ path: at, value: role, type: "AWS::IAM::Role" }));
+    }
+    if (/^iaminstanceprofile$/i.test(key)) {
       const profiles =
         isIntrinsic(inner) || typeof inner !== "object" ? [inner] : Object.values(inner ?? {});
-      for (const profile of profiles) {
-        into.references.push({ path: at, value: profile, type: "AWS::IAM::InstanceProfile" });
-      }
-    } else if (IAM_KEY.test(key)) {
-      into.values.push({ path: at, value: inner });
-    } else {
-      walk(inner, skip, at, into);
+      return profiles.map((profile) => ({
+        path: at,
+        value: profile,
+        type: "AWS::IAM::InstanceProfile",
+      }));
     }
-  }
-  return into;
+    return references(inner, skip, at);
+  });
 }
 
 /** Every `Fn::ImportValue` in a value, at any depth. */
@@ -442,6 +442,17 @@ function imports(value: unknown): unknown[] {
   return Object.entries(value).flatMap(([key, inner]) =>
     key === "Fn::ImportValue" ? [inner] : imports(inner),
   );
+}
+
+/** Every logical ID a value refers to with `Ref` or `Fn::GetAtt`, at any depth. */
+function targets(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(targets);
+  if (value === null || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, inner]) => {
+    if (key === "Ref" && typeof inner === "string") return [inner];
+    if (key === "Fn::GetAtt" && Array.isArray(inner)) return [String(inner[0])];
+    return targets(inner);
+  });
 }
 
 /**
@@ -496,6 +507,94 @@ const ROLE_ARN = /:role\//;
 /** Whether a value writes out a role's ARN. */
 const writesRoleArn = (value: unknown) => texts(value).some((text) => ROLE_ARN.test(text));
 
+/**
+ * Properties left out of the snapshot, by type (`*` for every type), each with why it can't
+ * change who may do what. Every other property of every resource is in it.
+ */
+const UNPINNED: Record<string, Record<string, string>> = {
+  "*": {
+    Tags: "Labels only: no statement conditions on a resource's or principal's tags.",
+  },
+  "AWS::Lambda::Function": {
+    Code: "The code itself, reviewed as code; its asset hash changes with every edit.",
+    Description: "Text for people.",
+    Handler: "Which function in the code runs.",
+    MemorySize: "Capacity.",
+    Runtime: "The language version the code runs on.",
+    Timeout: "How long a run may take.",
+  },
+  "AWS::Lambda::LayerVersion": {
+    Content: "Code, as for a function's Code.",
+  },
+  "AWS::Logs::LogGroup": {
+    RetentionInDays: "How long logs are kept.",
+  },
+  "Custom::LogRetention": {
+    RetentionInDays: "How long logs are kept.",
+  },
+  // The statements are read on their own, held by the roles the policy is attached to.
+  "AWS::IAM::Policy": {
+    PolicyName: "A name only.",
+  },
+};
+
+/**
+ * Resource attributes besides `Type` and `Properties`: those in the snapshot, and those left out
+ * because they can't change what's deployed.
+ */
+const PINNED_ATTRIBUTES = [
+  "Condition",
+  "DeletionPolicy",
+  "UpdateReplacePolicy",
+  "CreationPolicy",
+  "UpdatePolicy",
+];
+const UNPINNED_ATTRIBUTES: Record<string, string> = {
+  DependsOn: "Orders creation only.",
+  Metadata: "CDK's construct paths and asset notes.",
+};
+
+/** What a value is read against: its stack's environment, and each export's value. */
+interface Context {
+  env: Env | undefined;
+  exports: Map<string, string | undefined>;
+}
+
+/**
+ * A property value for the snapshot, in its order: text and the intrinsics `canonical` reads as
+ * text, any other intrinsic as written with its parts rendered, object keys sorted. A policy
+ * document goes to `document`, a line per statement, and reads ⟪Statements⟫ here. Undefined
+ * when a literal imitates an intrinsic.
+ */
+function render(
+  value: unknown,
+  path: string,
+  context: Context,
+  document: (path: string, value: unknown) => void,
+): unknown {
+  if (typeof value === "number" || typeof value === "boolean" || value === null) return value;
+  if (typeof value === "string" || isIntrinsic(value)) {
+    const text = canonical(value, context.env, context.exports);
+    if (text !== undefined || typeof value === "string") return text;
+  }
+  if (Array.isArray(value)) {
+    const items = value.map((item, i) => render(item, `${path}[${i}]`, context, document));
+    return items.includes(undefined) ? undefined : items;
+  }
+  if (typeof value !== "object") return undefined;
+  if (!isIntrinsic(value) && "Statement" in value) {
+    document(path, value);
+    return intrinsic("Statements");
+  }
+  const entries = Object.keys(value)
+    .sort()
+    .map((key) => [
+      key,
+      render((value as Record<string, unknown>)[key], `${path}.${key}`, context, document),
+    ]);
+  return entries.some(([, inner]) => inner === undefined) ? undefined : Object.fromEntries(entries);
+}
+
 interface Scan {
   /** What the scan can't read, or doesn't allow whatever the snapshot says. */
   problems: string[];
@@ -504,47 +603,122 @@ interface Scan {
 }
 
 /**
- * The templates' whole IAM surface, as lines for the snapshot:
+ * Every resource's settings, as lines for the snapshot, with imports read as the values they
+ * import:
  * - each statement of a role's identity and trust policies, held by the role;
- * - each statement of a resource policy (a key, bucket or queue policy, a log group's or an
- *   endpoint's), held by the resource and its property;
- * - each role or instance profile a resource runs as or names: `<holder> <path> -> <target>`;
- * - each managed policy and permissions boundary: `<holder> managed|boundary <ARN>`;
- * - any other value under an IAM-like key, and any object with a principal, whole.
+ * - each statement of any other policy document (a key, bucket or queue policy...), held by the
+ *   resource and its property;
+ * - each other property, whole, but those `UNPINNED` lists;
+ * - each attribute in `PINNED_ATTRIBUTES`, a condition with the expression it names.
  *
  * And every problem, failing closed:
- * - a resource type that isn't in `SCANNED` or `GRANTS_NOTHING`, or a template `Transform`;
+ * - a resource type that isn't in `SCANNED` or `OTHER_TYPES`, or a `Transform` or
+ *   `Fn::Transform` anywhere;
+ * - an attribute it doesn't know, `Properties` that aren't a plain object, and a condition on IAM;
  * - a statement or value it doesn't recognise, and a managed policy outside its allow-list;
+ * - an import that no stack of the app exports;
  * - a role or instance profile that isn't one in the templates (a literal ARN, an import);
- * - outside IAM, and in any output, a role ARN written out; and outside IAM, an import that no
- *   stack of the app exports, or one that's a role or instance profile;
+ * - outside IAM, and in any output, a role ARN written out; and outside IAM, an import of what
+ *   is, or refers to, a role or instance profile;
  * - a policy attached to anything but roles in the templates;
  * - a custom resource whose handler isn't a Lambda in the templates.
  */
 function scan(templates: Templates): Scan {
   const problems: string[] = [];
   const keys: string[] = [];
-  // What each export of the app is: the type it references, if it's a resource.
-  const exported = new Map<unknown, string>();
-  for (const [stack, { Resources: resources, Outputs: outputs }] of Object.entries(templates)) {
+  // Each export of the app: where it is, and its value as the lines write it.
+  const exported = new Map<unknown, { stack: string; value: unknown }>();
+  const resolved = new Map<string, string | undefined>();
+  for (const [stack, { Resources: resources, Outputs: outputs, env }] of Object.entries(
+    templates,
+  )) {
     for (const [name, output] of Object.entries(outputs ?? {})) {
-      exported.set(output.Export?.Name, resources[target(output.Value) ?? ""]?.Type ?? "a value");
-      if (writesRoleArn(output.Value))
+      if (writesRoleArn(output.Value)) {
         problems.push(`${stack}/${name} (output): a role ARN written out`);
+      }
+      const exportName = output.Export?.Name;
+      if (exportName === undefined) continue;
+      exported.set(exportName, { stack, value: output.Value });
+      // What it refers to, named by its stack, as no other stack holds it.
+      const text = canonical(output.Value, env)?.replace(/⟪(Ref|GetAtt):/g, `⟪$1:${stack}/`);
+      if (typeof exportName === "string") resolved.set(exportName, text);
+      if (targets(output.Value).some((id) => resources[id] === undefined)) {
+        problems.push(`${stack}/${name} (output): a reference to what the template doesn't hold`);
+      }
     }
   }
-  for (const [stack, { Resources: resources, Transform, env }] of Object.entries(templates)) {
+  for (const [stack, template] of Object.entries(templates)) {
+    const { Resources: resources, Transform, Conditions: conditions, env } = template;
     if (Transform !== undefined) problems.push(`${stack}: a Transform, which changes the template`);
+    if (JSON.stringify(template).includes('"Fn::Transform"')) {
+      problems.push(`${stack}: an Fn::Transform, which changes the template`);
+    }
+    const context = { env, exports: resolved };
     for (const [id, resource] of Object.entries(resources)) {
-      const problem = (text: string) => problems.push(`${stack}/${id} (${resource.Type}): ${text}`);
-      const props = resource.Properties ?? {};
-      // A document's statements, each a line held by `held`. `once` reports a problem only for
-      // the first of the holders that share a document.
-      const reported = new Set<unknown>();
-      const addStatements = (held: string, document: unknown, once: boolean) => {
+      const holder = `${stack}/${id}`;
+      const problem = (text: string) => problems.push(`${holder} (${resource.Type}): ${text}`);
+      const isIam = resource.Type.startsWith("AWS::IAM::");
+      if (!KNOWN_TYPES.has(resource.Type)) problem("a type the scan doesn't know");
+      for (const [attribute, value] of Object.entries(resource)) {
+        if (attribute === "Type" || attribute === "Properties") continue;
+        if (attribute in UNPINNED_ATTRIBUTES) continue;
+        if (!PINNED_ATTRIBUTES.includes(attribute)) {
+          problem(`an attribute the scan doesn't know: ${attribute}`);
+          continue;
+        }
+        if (attribute === "Condition" && isIam) problem("a condition on IAM");
+        // A condition reads as the expression it names.
+        const named =
+          attribute === "Condition" ? { [String(value)]: conditions?.[String(value)] } : value;
+        const shape = render(named, attribute, context, () => problem(`a policy in ${attribute}`));
+        if (shape === undefined) problem(`a value it can't read in ${attribute}`);
+        else keys.push(`${holder} ${attribute} ${JSON.stringify(shape)}`);
+      }
+      const raw: unknown = resource.Properties ?? {};
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw) || isIntrinsic(raw)) {
+        problem("Properties that aren't a plain object");
+        continue;
+      }
+      const props = raw as Record<string, unknown>;
+      const scanned = SCANNED[resource.Type];
+      for (const { value, type } of references(
+        props,
+        // A Lambda function's environment variables are named by whoever wrote the function.
+        (path) => resource.Type === "AWS::Lambda::Function" && path === "Environment.Variables",
+      )) {
+        if (resources[target(value) ?? ""]?.Type !== type) {
+          problem(`not a ${type} in the templates: ${JSON.stringify(value)}`);
+        }
+      }
+      for (const name of imports(props)) {
+        const source = exported.get(name);
+        if (source === undefined) {
+          problem(`an import no stack of the app exports: ${JSON.stringify(name)}`);
+          continue;
+        }
+        const from = templates[source.stack]?.Resources ?? {};
+        const isRole = targets(source.value).some((ref) =>
+          /^AWS::IAM::(Role|InstanceProfile)$/.test(from[ref]?.Type ?? ""),
+        );
+        if (!isIam && isRole) {
+          problem(`an import of a role or instance profile: ${JSON.stringify(name)}`);
+        }
+      }
+      if (!isIam && writesRoleArn(props)) problem("a role ARN written out");
+      if (resource.Type.startsWith("Custom::") || resource.Type.endsWith("::CustomResource")) {
+        const token: unknown = props.ServiceToken;
+        const handler = "Fn::GetAtt" in Object(token) ? target(token) : undefined;
+        if (resources[handler ?? ""]?.Type !== "AWS::Lambda::Function") {
+          problem("a custom resource whose handler isn't a Lambda in the templates");
+        }
+      }
+      // A document's statements, each a line held by `held`. A problem in a document that
+      // several holders share is reported once.
+      const reported = new Set<string>();
+      const addStatements = (held: string, document: unknown) => {
         const statements = statementsOf(document);
         const report = (text: string) => {
-          if (!once || !reported.has(text)) problem(text);
+          if (!reported.has(text)) problem(text);
           reported.add(text);
         };
         if (typeof statements === "string") {
@@ -557,76 +731,20 @@ function scan(templates: Templates): Scan {
             report(odd);
             continue;
           }
-          const key = statementKey(held, statement, (value) => canonical(value, env));
+          const key = statementKey(held, statement, (value) => canonical(value, env, resolved));
           if (key === undefined) report(`an unrecognised value: ${JSON.stringify(statement)}`);
           else keys.push(key);
         }
       };
-      if (!KNOWN_TYPES.has(resource.Type)) problem("a type the scan doesn't know");
-      const scanned = SCANNED[resource.Type];
-      const walked = walk(
-        props,
-        (path) =>
-          // A Lambda function's environment variables are named by whoever wrote the function.
-          (resource.Type === "AWS::Lambda::Function" && path === "Environment.Variables") ||
-          // An identity type's documents are read below, as its roles hold them.
-          scanned?.documents.includes(path.replace(/\[\d+\]$/, "")) === true ||
-          (scanned !== undefined && /^(Policies\[\d+\]\.)?PolicyName$/.test(path)),
-      );
-      for (const { path, value, type } of walked.references) {
-        if (resources[target(value) ?? ""]?.Type !== type) {
-          problem(`not a ${type} in the templates: ${JSON.stringify(value)}`);
-        }
-        keys.push(`${stack}/${id} ${path} -> ${canonical(value, env) ?? JSON.stringify(value)}`);
-      }
-      for (const { path, value } of walked.values) {
-        const holder = `${stack}/${id}`;
-        const last = path.replace(/^.*\./, "");
-        if (last === "ManagedPolicyArns" || last === "PermissionsBoundary") {
-          const kind = last === "ManagedPolicyArns" ? "managed" : "boundary";
-          for (const arn of listed(value)) {
-            const text = canonical(arn, env);
-            if (text === undefined)
-              problem(`an unrecognised ${kind} policy: ${JSON.stringify(arn)}`);
-            else keys.push(`${holder} ${kind} ${text}`);
-            const name = text?.match(/^arn:⟪Partition⟫:iam::aws:policy\/(.+)$/)?.[1];
-            if (kind === "managed" && !ALLOWED_MANAGED_POLICIES.has(name ?? "")) {
-              problem(`a managed policy not on the allow-list: ${JSON.stringify(arn)}`);
-            }
-          }
-          continue;
-        }
-        const isDocument =
-          value !== null &&
-          typeof value === "object" &&
-          !isIntrinsic(value) &&
-          "Statement" in value;
-        if (isDocument) {
-          addStatements(`${holder} ${path}`, value, false);
-          continue;
-        }
-        const shape = normal(value, (leaf) =>
-          typeof leaf === "boolean" || typeof leaf === "number"
-            ? String(leaf)
-            : canonical(leaf, env),
+      const unpinned = { ...UNPINNED["*"], ...UNPINNED[resource.Type] };
+      for (const [key, value] of Object.entries(props)) {
+        if (key in unpinned || scanned?.documents.includes(key)) continue;
+        const shape = render(value, key, context, (path, document) =>
+          addStatements(`${holder} ${path}`, document),
         );
-        if (shape === undefined) problem(`an IAM-like value it can't read at ${path}`);
-        else keys.push(`${holder} ${path} ${JSON.stringify(shape)}`);
-      }
-      if (!resource.Type.startsWith("AWS::IAM::")) {
-        if (writesRoleArn(props)) problem("a role ARN written out");
-        for (const name of imports(props)) {
-          const type = exported.get(name);
-          if (type === undefined || type === "AWS::IAM::Role" || type.endsWith("InstanceProfile")) {
-            problem(`an import of a role, or from outside the app: ${JSON.stringify(name)}`);
-          }
-        }
-      }
-      if (resource.Type.startsWith("Custom::") || resource.Type.endsWith("::CustomResource")) {
-        const token: unknown = props.ServiceToken;
-        const handler = "Fn::GetAtt" in Object(token) ? target(token) : undefined;
-        if (resources[handler ?? ""]?.Type !== "AWS::Lambda::Function") {
-          problem("a custom resource whose handler isn't a Lambda in the templates");
+        if (shape === undefined) problem(`a value it can't read in ${key}`);
+        else if (shape !== intrinsic("Statements")) {
+          keys.push(`${holder} ${key} ${JSON.stringify(shape)}`);
         }
       }
       if (scanned === undefined) continue;
@@ -644,9 +762,15 @@ function scan(templates: Templates): Scan {
         ).map((document) => ({ document, trust: key === "AssumeRolePolicyDocument" })),
       );
       for (const { document, trust } of documents) {
-        for (const holder of holders) {
+        for (const role of holders) {
           // Who may assume a role reads apart from what the role may do.
-          addStatements(`${stack}/${holder ?? ""}${trust ? " trust" : ""}`, document, true);
+          addStatements(`${stack}/${role ?? ""}${trust ? " trust" : ""}`, document);
+        }
+      }
+      for (const arn of listed(props.ManagedPolicyArns)) {
+        const name = canonical(arn, env)?.match(/^arn:⟪Partition⟫:iam::aws:policy\/(.+)$/)?.[1];
+        if (!ALLOWED_MANAGED_POLICIES.has(name ?? "")) {
+          problem(`a managed policy not on the allow-list: ${JSON.stringify(arn)}`);
         }
       }
     }
@@ -696,13 +820,14 @@ const SNAPSHOTS = join(dirname(fileURLToPath(import.meta.url)), "__snapshots__")
 const snapshotPath = (name: string) => join(SNAPSHOTS, `iam-${name}.txt`);
 const HEADER = (name: string) =>
   [
-    `# The whole IAM surface the ${name} config deploys, from lib/verify-runs.test.ts. One line each:`,
-    "# - a statement, after the role holding it (stack/logical ID, then `trust` for its trust",
-    "#   policy) or the resource and property holding a resource policy;",
-    "# - a role or instance profile a resource names: `<resource> <property> -> <target>`;",
-    "# - a managed policy or permissions boundary: `<role> managed|boundary <ARN>`;",
-    "# - any other IAM-like value, or object with a principal, after its resource and property.",
-    "# The stack's region and account read ⟪Region⟫ and ⟪Account⟫. A diff here is an IAM change:",
+    `# Every resource setting the ${name} config deploys, from lib/verify-runs.test.ts.`,
+    "# One line each:",
+    "# - a policy statement, after the role holding it (stack/logical ID, then `trust` for its",
+    "#   trust policy), or after the resource and property holding any other policy document;",
+    "# - any other property, whole, after its resource, but the few `UNPINNED` lists;",
+    "# - a condition, deletion or update policy, after its resource.",
+    "# Imports read as the values they import, the stack's region and account as ⟪Region⟫ and",
+    "# ⟪Account⟫, and asset hashes as ⟪Hash⟫. A diff here is a change to what's deployed:",
     "# review it before updating with `vitest -u`.",
   ].join("\n");
 const snapshotText = (name: string, keys: string[]) => `${HEADER(name)}\n${keys.join("\n")}\n`;
@@ -882,23 +1007,28 @@ describe("verify runs in the stacks", () => {
       ),
     ]);
     // A second secret with the same name but its hash, read instead of the first.
-    expect(
-      after(
-        (s, id) =>
-          id.startsWith("MigrateFunctionServiceRoleDefaultPolicy") &&
-          says(s, "DatabaseSecretAttachmentE5D1B020"),
-        (s, copy) => {
-          const data = copy["Lgtmoose-Data"]?.Resources ?? {};
-          data.DatabaseSecretAttachment0BADF00D = structuredClone(
-            data.DatabaseSecretAttachmentE5D1B020 ?? { Type: "" },
-          );
-          s.Resource = { Ref: "DatabaseSecretAttachment0BADF00D" };
-        },
-      ),
-    ).toEqual({
-      added: [expect.stringContaining("⟪Ref:DatabaseSecretAttachment0BADF00D⟫")],
-      removed: [expect.stringContaining("⟪Ref:DatabaseSecretAttachmentE5D1B020⟫")],
-    });
+    const second = after(
+      (s, id) =>
+        id.startsWith("MigrateFunctionServiceRoleDefaultPolicy") &&
+        says(s, "DatabaseSecretAttachmentE5D1B020"),
+      (s, copy) => {
+        const data = copy["Lgtmoose-Data"]?.Resources ?? {};
+        data.DatabaseSecretAttachment0BADF00D = structuredClone(
+          data.DatabaseSecretAttachmentE5D1B020 ?? { Type: "" },
+        );
+        s.Resource = { Ref: "DatabaseSecretAttachment0BADF00D" };
+      },
+    );
+    expect(second.removed).toEqual([
+      expect.stringContaining("⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"),
+    ]);
+    expect(second.added).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^Lgtmoose-Data\/MigrateFunctionServiceRole.*⟪Ref:DatabaseSecretAttachment0BADF00D⟫/,
+        ),
+      ]),
+    );
     // A Deny, which narrows nothing, turned into an Allow; and a statement removed.
     expect(
       after(
@@ -915,7 +1045,7 @@ describe("verify runs in the stacks", () => {
     ).toEqual([expect.stringContaining("Lgtmoose-Api/GatewayFunctionServiceRole")]);
   });
 
-  it("pins what each resource runs as, managed policies, boundaries and resource policies", () => {
+  it("pins every setting: what each resource runs as, policies, ACLs, imports and conditions", () => {
     // The difference from a snapshot once `change` is made to a copy of the templates.
     const after = (templates: Templates, name: string, change: (copy: Templates) => void) => {
       const copy = structuredClone(templates);
@@ -941,10 +1071,10 @@ describe("verify runs in the stacks", () => {
     ).toEqual({
       added: [
         expect.stringMatching(
-          /^Lgtmoose-Workflow\/ConversationFunction[0-9A-F]+ Role -> ⟪GetAtt:ReviewBrokerFunctionServiceRole6DA21248\.Arn⟫$/,
+          /^Lgtmoose-Workflow\/ConversationFunction[0-9A-F]+ Role "⟪GetAtt:ReviewBrokerFunctionServiceRole6DA21248\.Arn⟫"$/,
         ),
       ],
-      removed: [expect.stringContaining("Role -> ⟪GetAtt:ConversationFunctionServiceRole")],
+      removed: [expect.stringContaining('Role "⟪GetAtt:ConversationFunctionServiceRole')],
     });
     // Another managed policy, and a permissions boundary, on the gateway's role.
     const aws = (name: string) => ({
@@ -962,9 +1092,27 @@ describe("verify runs in the stacks", () => {
         role.PermissionsBoundary = aws("AdministratorAccess");
       }).added.sort(),
     ).toEqual([
-      "Lgtmoose-Api/GatewayFunctionServiceRoleF00C07F4 boundary arn:⟪Partition⟫:iam::aws:policy/AdministratorAccess",
-      "Lgtmoose-Api/GatewayFunctionServiceRoleF00C07F4 managed arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole",
+      expect.stringMatching(/ManagedPolicyArns .*AWSLambdaVPCAccessExecutionRole/),
+      'Lgtmoose-Api/GatewayFunctionServiceRoleF00C07F4 PermissionsBoundary "arn:⟪Partition⟫:iam::aws:policy/AdministratorAccess"',
     ]);
+    // The artifacts bucket made public.
+    expect(
+      after(on, "lean", (copy) => {
+        resource(copy, "Lgtmoose-Data", "Artifacts82DD59A1").AccessControl = "PublicReadWrite";
+      }).added,
+    ).toEqual(['Lgtmoose-Data/Artifacts82DD59A1 AccessControl "PublicReadWrite"']);
+    // The export the grants on the artifacts bucket import, changed to every resource.
+    for (const value of ["*", "arn:aws:s3:::*"]) {
+      const widened = after(on, "lean", (copy) => {
+        const output = Object.values(copy["Lgtmoose-Data"]?.Outputs ?? {}).find(({ Export }) =>
+          String(Export?.Name).includes("Artifacts82DD59A1Arn"),
+        );
+        if (output === undefined) throw new Error("no artifacts export");
+        output.Value = value;
+      });
+      expect(widened.added.length, value).toBeGreaterThan(0);
+      expect(widened.added.join("\n"), value).toContain(`"Resource":${JSON.stringify(value)}`);
+    }
     // The handoff key's policy letting another role decrypt, without the handoff's condition.
     expect(
       after(shapes.personal, "personal", (copy) => {
@@ -981,8 +1129,8 @@ describe("verify runs in the stacks", () => {
         'PersonalHandoffKeyA6E05B4E KeyPolicy {"Action":"kms:Decrypt","Effect":"Allow"',
       ),
     ]);
-    // Any type: a log group's policy and a Lambda permission go in whole; a role named by name
-    // must be one in the templates; an IAM-like value it can't read fails.
+    // Any type: a log group's policy and a Lambda permission's settings go in; a role named by
+    // name must be one in the templates; a value it can't read fails.
     const found = scan(
       template({
         Logs: {
@@ -1002,23 +1150,63 @@ describe("verify runs in the stacks", () => {
         Domain: { Type: "AWS::SQS::Queue", Properties: { DomainIAMRoleName: "admin" } },
         Odd: {
           Type: "AWS::SQS::Queue",
-          Properties: { RedrivePolicy: { "Fn::If": ["C", "a", "b"] } },
+          Properties: { RedrivePolicy: { deadLetterTargetArn: "⟪Ref:Queue⟫" } },
         },
       }),
     );
     expect(found.keys).toEqual([
-      "Lgtmoose-Workflow/Domain DomainIAMRoleName -> admin",
-      'Lgtmoose-Workflow/Invoke Properties {"Action":"lambda:InvokeFunction","FunctionName":"f","Principal":"*"}',
+      'Lgtmoose-Workflow/Domain DomainIAMRoleName "admin"',
+      'Lgtmoose-Workflow/Invoke Action "lambda:InvokeFunction"',
+      'Lgtmoose-Workflow/Invoke FunctionName "f"',
+      'Lgtmoose-Workflow/Invoke Principal "*"',
       'Lgtmoose-Workflow/Logs ResourcePolicyDocument {"Action":"logs:PutLogEvents","Effect":"Allow","Principal":"*","Resource":"*"}',
     ]);
     expect(found.problems).toEqual([
       expect.stringContaining(
         'Domain (AWS::SQS::Queue): not a AWS::IAM::Role in the templates: "admin"',
       ),
-      expect.stringContaining(
-        "Odd (AWS::SQS::Queue): an IAM-like value it can't read at RedrivePolicy",
-      ),
+      expect.stringContaining("Odd (AWS::SQS::Queue): a value it can't read in RedrivePolicy"),
     ]);
+  });
+
+  it("fails on a condition on IAM, a transform, and an import from outside the app", () => {
+    // The control task's policy, deployed only when a condition holds.
+    const conditional = structuredClone(on);
+    const workflow = conditional["Lgtmoose-Workflow"];
+    const policy = Object.entries(workflow?.Resources ?? {}).find(([id]) =>
+      id.startsWith("ControlTaskTaskRoleDefaultPolicy"),
+    )?.[1];
+    if (workflow === undefined || policy === undefined) throw new Error("no control policy");
+    workflow.Conditions = { Never: { "Fn::Equals": ["a", "b"] } };
+    policy.Condition = "Never";
+    expect(scan(conditional).problems).toEqual([expect.stringContaining("a condition on IAM")]);
+    // A policy whose properties a macro writes at deploy time.
+    const transformed = template({
+      Holder: { Type: "AWS::IAM::Role", Properties: {} },
+      Grant: {
+        Type: "AWS::IAM::Policy",
+        Properties: { "Fn::Transform": { Name: "Macro", Parameters: {} } } as Record<
+          string,
+          unknown
+        >,
+      },
+    });
+    expect(scan(transformed).problems).toEqual([
+      expect.stringContaining("an Fn::Transform"),
+      expect.stringContaining("Properties that aren't a plain object"),
+    ]);
+    // A role's grant on an import no stack of the app exports.
+    expect(
+      scan(
+        changed(
+          on,
+          (s) => says(s, "github-webhook-secret"),
+          (s) => {
+            s.Resource = { "Fn::ImportValue": "Elsewhere" };
+          },
+        ),
+      ).problems,
+    ).toEqual([expect.stringContaining('an import no stack of the app exports: "Elsewhere"')]);
   });
 
   it("fails closed on a statement it can't read", () => {
@@ -1050,7 +1238,7 @@ describe("verify runs in the stacks", () => {
     expect(scanned(statement)).toEqual({
       problems: [],
       keys: [
-        "Lgtmoose-Workflow/Grant Roles -> ⟪Ref:Holder⟫",
+        'Lgtmoose-Workflow/Grant Roles ["⟪Ref:Holder⟫"]',
         `Lgtmoose-Workflow/Holder {"Action":"${get}","Effect":"Allow","Resource":"${secret("lgtmoose/github-app-??????")}"}`,
       ],
     });
@@ -1246,9 +1434,7 @@ describe("verify runs in the stacks", () => {
       },
     ]) {
       expect(problems({ Odd: resource }), JSON.stringify(resource)).toEqual([
-        expect.stringMatching(
-          /a role ARN written out|an import of a role, or from outside the app/,
-        ),
+        expect.stringMatching(/a role ARN written out|an import no stack of the app exports/),
       ]);
     }
     // A custom resource's own `Variables` are followed; only a Lambda's environment isn't.
@@ -1275,12 +1461,16 @@ describe("verify runs in the stacks", () => {
       },
     });
     expect(scan(exporting({ "Fn::GetAtt": ["lambda", "Arn"] })).problems).toEqual([]);
-    expect(scan(exporting({ "Fn::GetAtt": ["iamRole", "Arn"] })).problems).toEqual([
-      expect.stringContaining('an import of a role, or from outside the app: "SomeRoleArn"'),
-    ]);
-    expect(scan(exporting({ Ref: "profile" })).problems).toEqual([
-      expect.stringContaining('an import of a role, or from outside the app: "SomeRoleArn"'),
-    ]);
+    // A role or profile, also inside a one-item join.
+    for (const value of [
+      { "Fn::GetAtt": ["iamRole", "Arn"] },
+      { Ref: "profile" },
+      { "Fn::Join": ["", [{ "Fn::GetAtt": ["iamRole", "Arn"] }]] },
+    ]) {
+      expect(scan(exporting(value)).problems, JSON.stringify(value)).toEqual([
+        expect.stringContaining('an import of a role or instance profile: "SomeRoleArn"'),
+      ]);
+    }
     expect(scan(exporting(literalRole)).problems).toEqual([
       expect.stringContaining("Lgtmoose-Data/Out (output): a role ARN written out"),
     ]);
