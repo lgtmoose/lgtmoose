@@ -39,11 +39,11 @@ describe("buildApp", () => {
       expect.arrayContaining(Object.values(STACK_OUTPUTS.data)),
     );
     // The verify runner's outputs only with verify runs on (verify-runs.test.ts).
-    const { verifyRunnerTaskDefinitionArn, verifyRunnerSecurityGroupId, ...workflow } =
+    const { verifyRunTaskDefinitionArns, verifyRunnerSecurityGroupId, ...workflow } =
       STACK_OUTPUTS.workflow;
     const workflowOutputs = outputs(assembly.getStackByName(STACK_NAMES.workflow));
     expect(workflowOutputs).toEqual(expect.arrayContaining(Object.values(workflow)));
-    expect(workflowOutputs).not.toContain(verifyRunnerTaskDefinitionArn);
+    expect(workflowOutputs).not.toContain(verifyRunTaskDefinitionArns);
     expect(workflowOutputs).not.toContain(verifyRunnerSecurityGroupId);
     expect(outputs(assembly.getStackByName(STACK_NAMES.proxy))).toEqual([
       STACK_OUTPUTS.proxy.proxyUrl,

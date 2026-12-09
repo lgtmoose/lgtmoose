@@ -21,6 +21,7 @@ import {
 const ID = "11111111-2222-4333-8444-555555555555";
 const HEAD = "c".repeat(40);
 const SETUP: VerifyRunSetup = {
+  image: "node24",
   start: { commands: ["pnpm install --frozen-lockfile", "pnpm dev"] },
   ready: { url: "http://localhost:3000/health" },
   readyTimeoutMinutes: 10,
@@ -72,10 +73,15 @@ describe("runnerInput: a run's setup as the runner's input", () => {
     });
   });
 
-  it("blocks what the runner can't take yet: an image, or a ready URL off loopback", () => {
+  it("blocks a run recorded before base images, and a ready URL off loopback", () => {
+    // As `verify_runs` holds a run recorded with the earlier `start: { image }` or no `image`.
+    const recorded = "the run was recorded before `verify.image` named a base image";
+    expect(runnerInput({ ...SETUP, image: undefined } as never, DOCUMENT as never)).toEqual({
+      blocked: recorded,
+    });
     expect(
-      runnerInput({ ...SETUP, start: { image: "ghcr.io/acme/web:1" } }, DOCUMENT as never),
-    ).toEqual({ blocked: "the runner doesn't start an `image` yet, only `start` commands" });
+      runnerInput({ start: { image: "ghcr.io/acme/web:1" } } as never, DOCUMENT as never),
+    ).toEqual({ blocked: recorded });
     for (const url of ["https://localhost:3000/health", "http://api.staging.example.com/health"]) {
       expect(runnerInput({ ...SETUP, ready: { url } }, DOCUMENT as never)).toEqual({
         blocked: "the runner checks only an http ready URL on localhost for now",
@@ -152,7 +158,11 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
       { verifyRunId: ID, installationId: 7 },
     );
     // The run's own limit (20 minutes) and the start-up allowance (10), then it's stopped.
-    expect(prepared).toEqual({ run: true, polls: (30 * 60) / RUNNER_POLL_SECONDS });
+    expect(prepared).toEqual({
+      run: true,
+      image: "node24",
+      polls: (30 * 60) / RUNNER_POLL_SECONDS,
+    });
     expect(f.cloned).toEqual([
       expect.objectContaining({
         url: "https://github.com/acme/web.git",
@@ -236,10 +246,10 @@ describe("finishVerifyRun: never a pass while the environment isn't delivered", 
   });
 });
 
-describe("the runner's presigned URLs", () => {
-  it("are a GET for the checkout and the input and a PUT for the result, all the run's own", async () => {
+describe("the run task's presigned URLs", () => {
+  it("are GETs for the checkout and the input for fetch, a PUT for the result for the executor, all the run's own", async () => {
     const signed: string[] = [];
-    const { urls } = await verifyRunUrls(
+    const urls = await verifyRunUrls(
       {
         presign: async (method, key, ttl) => {
           signed.push(`${method} ${key} ${ttl}`);
@@ -254,7 +264,14 @@ describe("the runner's presigned URLs", () => {
       `GET runs/${ID}/verify-input.json 900`,
       `PUT runs/${ID}/verify-result.json 900`,
     ]);
-    expect(Object.keys(JSON.parse(urls))).toEqual(["checkout", "input", "result"]);
+    expect(Object.keys(urls)).toEqual(["fetch", "executor"]);
+    expect(JSON.parse(urls.fetch)).toEqual({
+      checkout: `https://bucket/runs/${ID}/checkout.tar.gz?sig`,
+      input: `https://bucket/runs/${ID}/verify-input.json?sig`,
+    });
+    expect(JSON.parse(urls.executor)).toEqual({
+      result: `https://bucket/runs/${ID}/verify-result.json?sig`,
+    });
     await expect(
       verifyRunUrls(
         { presign: async () => "" },

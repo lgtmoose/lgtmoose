@@ -2,13 +2,24 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runTask, type TaskDeps } from "./task.js";
+import { runExecutor, runFetch, type TaskDeps } from "./task.js";
 
 const URLS = {
   checkout: "https://bucket.s3.example/runs/r/checkout.tar.gz?X-Amz-Signature=a",
   input: "https://bucket.s3.example/runs/r/verify-input.json?X-Amz-Signature=b",
   result: "https://bucket.s3.example/runs/r/verify-result.json?X-Amz-Signature=c",
 };
+const FETCH_URLS = JSON.stringify({ checkout: URLS.checkout, input: URLS.input });
+const EXECUTOR_URLS = JSON.stringify({ result: URLS.result });
+
+const INPUT = JSON.stringify({
+  version: 1,
+  checkoutDir: "/work/checkout",
+  app: { setup: ["pnpm install"], start: "pnpm dev", baseUrl: "http://127.0.0.1:3000" },
+  ready: { port: 3000, timeoutMs: 60_000 },
+  env: {},
+  scenarios: { version: 1, scenarios: [] },
+});
 
 let dir: string;
 beforeEach(async () => {
@@ -18,14 +29,15 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function harness(options: { checkoutStatus?: number; writeResult?: boolean } = {}) {
+function harness(options: { checkoutStatus?: number; writeResult?: boolean; input?: string } = {}) {
   const requests: { method: string; url: string; body?: string }[] = [];
   const extracted: string[] = [];
-  const ran: { input: string }[] = [];
+  const ran: { input: string; appDir: string }[] = [];
   const paths = {
     checkout: join(dir, "checkout"),
     archive: join(dir, "checkout.tar.gz"),
     input: join(dir, "in", "input.json"),
+    app: join(dir, "run"),
     result: join(dir, "out", "result.json"),
   };
   const deps: TaskDeps = {
@@ -36,7 +48,7 @@ function harness(options: { checkoutStatus?: number; writeResult?: boolean } = {
         url,
         ...(typeof init?.body === "string" ? { body: init.body } : {}),
       });
-      if (url === URLS.input) return new Response('{"version":1}');
+      if (url === URLS.input) return new Response(options.input ?? INPUT);
       if (url === URLS.checkout) {
         return new Response("archive bytes", { status: options.checkoutStatus ?? 200 });
       }
@@ -46,8 +58,8 @@ function harness(options: { checkoutStatus?: number; writeResult?: boolean } = {
       extracted.push(await readFile(archive, "utf8"));
       expect(to).toBe(paths.checkout);
     },
-    runRunner: async (input, result) => {
-      ran.push({ input: await readFile(input, "utf8") });
+    runRunner: async (input, result, appDir) => {
+      ran.push({ input: await readFile(input, "utf8"), appDir });
       if (options.writeResult !== false) await writeFile(result, '{"status":"blocked"}\n');
       return 0;
     },
@@ -57,39 +69,70 @@ function harness(options: { checkoutStatus?: number; writeResult?: boolean } = {
   return { deps, requests, extracted, ran, paths };
 }
 
-describe("runTask: the checkout and input in through presigned GETs, the result out through a PUT", () => {
-  it("unpacks the checkout, runs on the input and uploads the result", async () => {
+describe("runFetch: the input and checkout in through presigned GETs, and the app's script", () => {
+  it("writes the input, unpacks the checkout and writes the start script, and runs nothing", async () => {
     const h = harness();
-    await expect(runTask(h.deps, JSON.stringify(URLS))).resolves.toBe(0);
+    await expect(runFetch(h.deps, FETCH_URLS)).resolves.toBe(0);
     expect(h.extracted).toEqual(["archive bytes"]);
-    expect(h.ran).toEqual([{ input: '{"version":1}' }]);
+    expect(h.ran).toEqual([]);
     expect(h.requests).toEqual([
       { method: "GET", url: URLS.input },
       { method: "GET", url: URLS.checkout },
-      { method: "PUT", url: URLS.result, body: '{"status":"blocked"}\n' },
     ]);
+    await expect(readFile(h.paths.input, "utf8")).resolves.toBe(INPUT);
+    const script = await readFile(join(h.paths.app, "start.sh"), "utf8");
+    expect(script).toContain("/bin/sh -c 'pnpm install'\n");
+    expect(script).toContain("exec /bin/sh -c 'pnpm dev'\n");
     // The archive doesn't stay beside the app.
     await expect(stat(h.paths.archive)).rejects.toThrow();
   });
 
-  it("still runs and uploads when the checkout can't be fetched: the runner blocks the run", async () => {
+  it("still succeeds when the checkout can't be fetched: the executor blocks the run", async () => {
     const h = harness({ checkoutStatus: 403 });
-    await expect(runTask(h.deps, JSON.stringify(URLS))).resolves.toBe(0);
+    await expect(runFetch(h.deps, FETCH_URLS)).resolves.toBe(0);
     expect(h.extracted).toEqual([]);
-    expect(h.ran).toHaveLength(1);
-    expect(h.requests.at(-1)).toMatchObject({ method: "PUT", url: URLS.result });
+    await expect(stat(join(h.paths.app, "start.sh"))).resolves.toBeDefined();
+  });
+
+  it("writes no script for an input the runner refuses, and still succeeds", async () => {
+    const h = harness({ input: '{"version":1}' });
+    await expect(runFetch(h.deps, FETCH_URLS)).resolves.toBe(0);
+    await expect(readFile(h.paths.input, "utf8")).resolves.toBe('{"version":1}');
+    await expect(stat(join(h.paths.app, "start.sh"))).rejects.toThrow();
+  });
+
+  it("refuses URLs that aren't the two it needs, the result's included, before fetching", async () => {
+    const h = harness();
+    await expect(runFetch(h.deps, JSON.stringify(URLS))).rejects.toThrow();
+    await expect(runFetch(h.deps, JSON.stringify({ input: URLS.input }))).rejects.toThrow();
+    expect(h.requests).toEqual([]);
+  });
+});
+
+describe("runExecutor: the run on fetch's input, and the result out through a PUT", () => {
+  it("runs on the input, watching the app's directory, and uploads the result", async () => {
+    const h = harness();
+    await runFetch(h.deps, FETCH_URLS);
+    h.requests.length = 0;
+    await expect(runExecutor(h.deps, EXECUTOR_URLS)).resolves.toBe(0);
+    expect(h.ran).toEqual([{ input: INPUT, appDir: h.paths.app }]);
+    expect(h.requests).toEqual([
+      { method: "PUT", url: URLS.result, body: '{"status":"blocked"}\n' },
+    ]);
   });
 
   it("uploads nothing and fails when the runner wrote no result", async () => {
     const h = harness({ writeResult: false });
-    await expect(runTask(h.deps, JSON.stringify(URLS))).resolves.toBe(1);
-    expect(h.requests.map((request) => request.method)).toEqual(["GET", "GET"]);
+    await runFetch(h.deps, FETCH_URLS);
+    h.requests.length = 0;
+    await expect(runExecutor(h.deps, EXECUTOR_URLS)).resolves.toBe(1);
+    expect(h.requests).toEqual([]);
   });
 
-  it("refuses URLs that aren't the three it needs, before fetching anything", async () => {
+  it("refuses anything but the result's URL, before running", async () => {
     const h = harness();
-    await expect(runTask(h.deps, JSON.stringify({ ...URLS, extra: URLS.input }))).rejects.toThrow();
-    await expect(runTask(h.deps, JSON.stringify({ checkout: URLS.checkout }))).rejects.toThrow();
-    expect(h.requests).toEqual([]);
+    await expect(runExecutor(h.deps, JSON.stringify(URLS))).rejects.toThrow();
+    await expect(runExecutor(h.deps, FETCH_URLS)).rejects.toThrow();
+    expect(h.ran).toEqual([]);
   });
 });

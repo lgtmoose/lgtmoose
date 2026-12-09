@@ -1,0 +1,231 @@
+import { ArnFormat, RemovalPolicy, Stack } from "aws-cdk-lib";
+import { CfnPullThroughCacheRule } from "aws-cdk-lib/aws-ecr";
+import {
+  Capability,
+  ContainerDependencyCondition,
+  ContainerImage,
+  type ContainerDefinition,
+  CpuArchitecture,
+  FargateTaskDefinition,
+  LinuxParameters,
+  LogDrivers,
+  OperatingSystemFamily,
+} from "aws-cdk-lib/aws-ecs";
+import { Effect, PolicyStatement, Role, ServicePrincipal } from "aws-cdk-lib/aws-iam";
+import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
+import { VERIFY_IMAGE_REGISTRY } from "@lgtmoose/config";
+import { Construct } from "constructs";
+
+/** The run task's containers, by name: the workflow's overrides name them. */
+export const VERIFY_CONTAINERS = { fetch: "fetch", app: "app", executor: "executor" } as const;
+
+/**
+ * Where the ECR pull-through cache keeps `verify.images` in the deployment's registry:
+ * `<registry>/lgtmoose-verify/<path on public.ecr.aws>`. One deployment per account and region,
+ * as the stack names are.
+ */
+export const VERIFY_IMAGE_CACHE_PREFIX = "lgtmoose-verify";
+
+/**
+ * The app container's command, under `/bin/sh -c`: the start script fetch wrote, its output in a
+ * log the executor reads, then its exit status (`APP_DIR` and `APP_FILES` in
+ * apps/verify-runner/src/app-container.ts).
+ */
+export const VERIFY_APP_COMMAND =
+  "/bin/sh /work/run/start.sh > /work/run/app.log 2>&1; echo $? > /work/run/app.exit";
+
+/** The app's user: not root, and the same uid as the runner's, which owns the checkout. */
+export const VERIFY_APP_USER = "10001:10001";
+
+/** The volumes, which go with the task, and where each container mounts them. */
+const VOLUMES = ["work", "input", "fetch-tmp", "app-tmp", "executor-tmp"] as const;
+
+/** A base image as the pull-through cache serves it: its path under the prefix, by digest. */
+export function pullThroughUri(stack: Stack, ref: string): string {
+  const [name = "", digest = ""] = ref.split("@");
+  const path = name.slice(`${VERIFY_IMAGE_REGISTRY}/`.length);
+  const tag = path.lastIndexOf(":");
+  const repository = tag > path.lastIndexOf("/") ? path.slice(0, tag) : path;
+  return `${stack.account}.dkr.ecr.${stack.region}.${stack.urlSuffix}/${VERIFY_IMAGE_CACHE_PREFIX}/${repository}@${digest}`;
+}
+
+export interface VerifyRunTasksProps {
+  /** `verify.images`: one task definition each. */
+  images: readonly { name: string; ref: string }[];
+  /** The verify runner's image, for fetch and the executor. */
+  runnerImage: ContainerImage;
+  /** Fetch's and the executor's proxy settings. */
+  environment: Record<string, string>;
+  retention: RetentionDays;
+}
+
+/**
+ * The verify run tasks (NIC-1358): one task definition per base image in `verify.images`, made
+ * at deploy, never at run time. Each has three containers on the task's localhost:
+ *
+ * - **fetch** (the runner image, not essential) downloads the input and the checkout with its
+ *   presigned GETs and writes the app's start script into /work.
+ * - **app** (the base image, uid 10001, no capabilities, not essential) starts once fetch
+ *   succeeded and runs the script with `/bin/sh`, logging to /work. It gets no presigned URL and
+ *   no log driver: its output reaches the run's result only through the executor's redaction.
+ * - **executor** (the runner image, essential) waits for the app to be ready, carries out the
+ *   scenarios and uploads the result with its presigned PUT. Its end ends the task.
+ *
+ * They share one task role, with no statements, and one execution role, which pulls the images
+ * (the base images through the ECR pull-through cache for ECR Public) and writes fetch's and the
+ * executor's logs. Every root filesystem is read-only; the volumes go with the task. The app
+ * mounts /work and its own /tmp, and never the input's volume.
+ */
+export class VerifyRunTasks extends Construct {
+  readonly taskRole: Role;
+  readonly executionRole: Role;
+  readonly tasks: { image: string; taskDefinition: FargateTaskDefinition }[];
+
+  constructor(scope: Construct, id: string, props: VerifyRunTasksProps) {
+    super(scope, id);
+    const stack = Stack.of(this);
+    // Docker Hub's pull-through cache needs a stored credential, so only ECR Public's.
+    new CfnPullThroughCacheRule(this, "ImageCache", {
+      ecrRepositoryPrefix: VERIFY_IMAGE_CACHE_PREFIX,
+      upstreamRegistryUrl: VERIFY_IMAGE_REGISTRY,
+    });
+    this.taskRole = new Role(this, "TaskRole", {
+      assumedBy: new ServicePrincipal("ecs-tasks.amazonaws.com"),
+    });
+    this.executionRole = new Role(this, "ExecutionRole", {
+      assumedBy: new ServicePrincipal("ecs-tasks.amazonaws.com"),
+    });
+    // A base image's first pull makes its repository under the prefix and imports it.
+    this.executionRole.addToPolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:BatchImportUpstreamImage",
+          "ecr:CreateRepository",
+          "ecr:GetDownloadUrlForLayer",
+        ],
+        resources: [
+          stack.formatArn({
+            service: "ecr",
+            resource: "repository",
+            resourceName: `${VERIFY_IMAGE_CACHE_PREFIX}/*`,
+            arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
+          }),
+        ],
+      }),
+    );
+    const logs = new LogGroup(this, "Logs", {
+      retention: props.retention,
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+    this.tasks = props.images.map(({ name, ref }) => ({
+      image: name,
+      taskDefinition: this.task(name, pullThroughUri(stack, ref), props, logs),
+    }));
+  }
+
+  private task(
+    name: string,
+    baseImage: string,
+    props: VerifyRunTasksProps,
+    logs: LogGroup,
+  ): FargateTaskDefinition {
+    const definition = new FargateTaskDefinition(this, `Task-${name}`, {
+      cpu: 2048,
+      memoryLimitMiB: 4096,
+      // The app's own install and build, and Chromium's profile.
+      ephemeralStorageGiB: 30,
+      // Images are built for ARM64; a base image needs an arm64 variant.
+      runtimePlatform: {
+        cpuArchitecture: CpuArchitecture.ARM64,
+        operatingSystemFamily: OperatingSystemFamily.LINUX,
+      },
+      taskRole: this.taskRole,
+      executionRole: this.executionRole,
+    });
+    for (const volume of VOLUMES) definition.addVolume({ name: volume });
+    const mount = (container: ContainerDefinition, points: [string, string, boolean][]) => {
+      for (const [sourceVolume, containerPath, readOnly] of points) {
+        container.addMountPoints({ sourceVolume, containerPath, readOnly });
+      }
+    };
+
+    // Fetch and the executor start as root, open their volumes and become uid 10001 with no
+    // capabilities (apps/verify-runner/entrypoint.sh), as the other tasks' entrypoints do.
+    const runner = (part: "fetch" | "executor", essential: boolean) => {
+      const linux = new LinuxParameters(this, `${name}-${part}-linux`, {
+        initProcessEnabled: false,
+      });
+      linux.dropCapabilities(
+        Capability.AUDIT_WRITE,
+        Capability.CHOWN,
+        Capability.DAC_OVERRIDE,
+        Capability.FOWNER,
+        Capability.FSETID,
+        Capability.KILL,
+        Capability.MKNOD,
+        Capability.NET_BIND_SERVICE,
+        Capability.NET_RAW,
+        Capability.SETFCAP,
+        Capability.SYS_CHROOT,
+      );
+      return definition.addContainer(VERIFY_CONTAINERS[part], {
+        image: props.runnerImage,
+        essential,
+        readonlyRootFilesystem: true,
+        user: "0",
+        linuxParameters: linux,
+        environment: { ...props.environment, LGTMOOSE_VERIFY_PART: part },
+        logging: LogDrivers.awsLogs({ streamPrefix: `${name}-${part}`, logGroup: logs }),
+      });
+    };
+
+    const fetch = runner("fetch", false);
+    mount(fetch, [
+      ["work", "/work", false],
+      ["input", "/verify-input", false],
+      ["fetch-tmp", "/tmp", false],
+      // Only so its entrypoint can open the app's /tmp to uid 10001.
+      ["app-tmp", "/app-tmp", false],
+    ]);
+
+    const appLinux = new LinuxParameters(this, `${name}-app-linux`, {
+      // An init as pid 1 reaps what the app's commands leave behind.
+      initProcessEnabled: true,
+    });
+    appLinux.dropCapabilities(Capability.ALL);
+    const app = definition.addContainer(VERIFY_CONTAINERS.app, {
+      image: ContainerImage.fromRegistry(baseImage),
+      essential: false,
+      readonlyRootFilesystem: true,
+      user: VERIFY_APP_USER,
+      linuxParameters: appLinux,
+      entryPoint: ["/bin/sh", "-c"],
+      command: [VERIFY_APP_COMMAND],
+      // The image's PATH; a home it can write.
+      environment: { HOME: "/tmp" },
+    });
+    mount(app, [
+      ["work", "/work", false],
+      ["app-tmp", "/tmp", false],
+    ]);
+    app.addContainerDependencies({
+      container: fetch,
+      condition: ContainerDependencyCondition.SUCCESS,
+    });
+
+    const executor = runner("executor", true);
+    mount(executor, [
+      ["work", "/work", true],
+      ["input", "/verify-input", true],
+      ["executor-tmp", "/tmp", false],
+    ]);
+    executor.addContainerDependencies(
+      { container: fetch, condition: ContainerDependencyCondition.SUCCESS },
+      { container: app, condition: ContainerDependencyCondition.START },
+    );
+    return definition;
+  }
+}

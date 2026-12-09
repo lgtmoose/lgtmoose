@@ -4,7 +4,12 @@ import { describe, it } from "node:test";
 import { changelogSection, releaseNotes } from "./release-notes.mjs";
 
 const digest = (c) => `sha256:${c.repeat(64)}`;
-const digests = { control: digest("a"), sandbox: digest("b"), egressProxy: digest("c") };
+const digests = {
+  control: digest("a"),
+  sandbox: digest("b"),
+  egressProxy: digest("c"),
+  verifyRunner: digest("d"),
+};
 
 const CHANGELOG = `# lgtmoose
 
@@ -53,6 +58,8 @@ describe("releaseNotes", () => {
     assert.match(notes, /source: "release",/);
     assert.match(notes, /version: "0\.2\.0",/);
     assert.match(notes, new RegExp(`egressProxy: "${digest("c")}",`));
+    assert.match(notes, new RegExp(`verifyRunner: "${digest("d")}",`));
+    assert.match(notes, new RegExp(`lgtmoose-verify-runner@${digest("d")}`));
     // Never a tag: the config pins digests.
     assert.doesNotMatch(notes, /lgtmoose-control:v0\.2\.0/);
   });

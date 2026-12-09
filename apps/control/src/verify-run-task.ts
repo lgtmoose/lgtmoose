@@ -12,10 +12,12 @@ import type { ControlDeps } from "./ports.js";
  *
  * 1. **Prepare** (`prepareVerifyRun`, control task): clones the run's head commit, packs it
  *    (without `.git`) into `runs/<id>/checkout.tar.gz` as the review path does, and writes the
- *    runner's input. A run that can't be given to the runner as it is today (an `image`, a ready
- *    URL off loopback, no scenarios for the head) is recorded `blocked` here and never starts.
+ *    runner's input. A run that can't be given to the runner as it is today (a ready URL off
+ *    loopback, no scenarios for the head) is recorded `blocked` here and never starts. It tells
+ *    the workflow the run's base image, by name.
  * 2. The presign Lambda signs a GET for the checkout and the input and a PUT for the result
- *    (`verifyRunUrls`), and the workflow starts the runner task with them.
+ *    (`verifyRunUrls`), and the workflow starts the run task of that base image (NIC-1358): the
+ *    GETs go to its fetch container, the PUT to its executor, and nothing to the app.
  * 3. **Finish** (`finishVerifyRun`, control task), after the task is stopped: records the run.
  *
  * The runner gets an empty environment: reading verify environments comes with NIC-1363. So no
@@ -62,8 +64,9 @@ export function runnerInput(
   setup: VerifyRunSetup,
   scenarios: ScenarioDocument,
 ): { input: Record<string, unknown>; totalTimeoutMs: number } | { blocked: string } {
-  if (!("commands" in setup.start)) {
-    return { blocked: "the runner doesn't start an `image` yet, only `start` commands" };
+  // A run recorded before `verify.image` named a base image (NIC-1358) has no image to run in.
+  if (typeof setup.image !== "string" || !("commands" in setup.start)) {
+    return { blocked: "the run was recorded before `verify.image` named a base image" };
   }
   const commands = setup.start.commands;
   const start = commands.at(-1);
@@ -136,8 +139,11 @@ export const verifyRunJobSchema = z.strictObject({
 
 export type VerifyRunJob = z.infer<typeof verifyRunJobSchema>;
 
-/** What prepare tells the workflow: whether to start the runner, and how often to look at it. */
-export type VerifyRunPrepared = { run: false } | { run: true; polls: number };
+/**
+ * What prepare tells the workflow: whether to start the run task, which base image's (its name
+ * in `verify.images`), and how often to look at it.
+ */
+export type VerifyRunPrepared = { run: false } | { run: true; image: string; polls: number };
 
 export async function prepareVerifyRun(
   deps: ControlDeps & { verifyRuns: VerifyRunStore },
@@ -185,7 +191,11 @@ export async function prepareVerifyRun(
   await deps.verifyRuns.settle(row.id, "running");
   const deadlineMs = made.totalTimeoutMs + RUNNER_START_ALLOWANCE_MS;
   deps.log("verify run prepared", { verifyRunId: row.id, deadlineMs });
-  return { run: true, polls: Math.ceil(deadlineMs / (RUNNER_POLL_SECONDS * 1000)) };
+  return {
+    run: true,
+    image: row.setup.image,
+    polls: Math.ceil(deadlineMs / (RUNNER_POLL_SECONDS * 1000)),
+  };
 }
 
 const resultSchema = z.object({

@@ -26,7 +26,10 @@ export function releaseImageRef(
   images: Extract<DeployConfig["images"], { source: "release" }>,
   key: ImageKey,
 ): string {
-  return `${images.registry}/${RELEASE_IMAGES[key]}@${images.digests[key]}`;
+  const digest = images.digests[key];
+  // The config check asks for the verify runner's digest whenever verify runs need it.
+  if (digest === undefined) throw new Error(`images.digests.${key} is needed for this deployment.`);
+  return `${images.registry}/${RELEASE_IMAGES[key]}@${digest}`;
 }
 
 /**

@@ -1,7 +1,7 @@
 # Releasing
 
 LGTMoose has one version, the `lgtmoose` package's (`apps/cli/package.json`). A release is a
-`v<version>` tag, the control, egress proxy and sandbox images published to GHCR, and a GitHub
+`v<version>` tag, the control, egress proxy, sandbox and verify runner images published to GHCR, and a GitHub
 release that lists each image's digest. No release has been cut yet.
 
 ## How changes become a release
@@ -28,7 +28,8 @@ arm64):
 
 1. Checks the tag matches `apps/cli/package.json`'s version.
 2. Builds the image and checks it starts (read-only, as in a task): the control image runs node
-   and git, the proxy runs node, the sandbox runs `claude` and `codex`. None of them has npm.
+   and git, the proxy runs node, the sandbox runs `claude` and `codex`, the verify runner runs
+   node and has Chromium's headless shell. None of them has npm.
 3. Scans it with Trivy. A fixable high or critical vulnerability fails the release, and nothing is
    pushed. Accepted ones are in `.trivyignore`, each with a reason and an expiry.
 4. Pushes it to `ghcr.io/<owner>/lgtmoose-<image>:<tag>` with an SBOM and BuildKit provenance,
@@ -65,6 +66,7 @@ release's images instead:
      source: "release",
      version: "0.1.0",
      digests: { control: "sha256:…", sandbox: "sha256:…", egressProxy: "sha256:…" },
+     // With verify runs on, also: verifyRunner: "sha256:…"
    },
    ```
 

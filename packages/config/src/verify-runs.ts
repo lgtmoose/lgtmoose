@@ -40,7 +40,7 @@ const verifyHost = hostname.refine((host) => !isGitHubHost(host), VERIFY_GITHUB_
  * Lambda gets them in one environment variable, and Lambda allows 4 KB for all of a function's
  * variables, so they're also held to `VERIFY_RUNS_ENV_MAX_BYTES` together.
  */
-export const VERIFY_RUNS_DEPLOY_LIMITS = { repos: 50, hosts: 20 } as const;
+export const VERIFY_RUNS_DEPLOY_LIMITS = { repos: 50, hosts: 20, images: 10 } as const;
 
 /**
  * The most bytes `VERIFY_RUNS_ENV`'s value may take, as `verifyRunsEnv` writes it: the names
@@ -54,6 +54,78 @@ const repoName = z
   .string()
   .regex(REPO_FULL_NAME, "use a repository as owner/name, such as acme/web")
   .refine((repo) => !/\/\.{1,2}$/.test(repo), "use a repository as owner/name, such as acme/web");
+
+/** A registry host's part: letters (either case), digits and inner hyphens, as Docker's. */
+const DOMAIN_PART = "[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?";
+/** A repository path's part: lower-case alphanumerics joined by `.`, `_`, `__` or hyphens. */
+const PATH_PART = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
+/**
+ * A registry: a host with a dot (`ghcr.io`), `localhost`, a bracketed IPv6 address (`[::1]`),
+ * each with an optional port, or any host with a port (`registry:5000`). Without one of those,
+ * Docker reads the first part as a path part.
+ */
+const DOMAIN = `(?:(?:${DOMAIN_PART}(?:\\.${DOMAIN_PART})+|localhost|\\[[A-Fa-f0-9:]+\\])(?::[0-9]+)?|${DOMAIN_PART}:[0-9]+)`;
+
+/** The most characters an image's name (registry and path, without tag or digest) takes. */
+export const IMAGE_NAME_MAX = 255;
+
+/**
+ * A container image reference by Docker's grammar, such as `ghcr.io/acme/web-verify:V1.0` or
+ * one pinned by digest: an optional registry, lower-case path parts, then an optional tag
+ * (`[A-Za-z0-9_.-]`, up to 128, not starting with `.` or `-`) and an optional sha256 digest.
+ */
+export const IMAGE_REFERENCE = new RegExp(
+  `^(?:${DOMAIN}/)?${PATH_PART}(?:/${PATH_PART})*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$`,
+);
+
+/** An image reference's name: without its digest and tag. */
+function imageName(reference: string): string {
+  const withoutDigest = reference.split("@")[0] ?? "";
+  const tag = withoutDigest.lastIndexOf(":");
+  return tag > withoutDigest.lastIndexOf("/") ? withoutDigest.slice(0, tag) : withoutDigest;
+}
+
+/** A base image's name in `verify.images`, which a repository's `verify.image` names. */
+export const VERIFY_IMAGE_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** The registry `verify.images` pull from, through the deployment's ECR pull-through cache. */
+export const VERIFY_IMAGE_REGISTRY = "public.ecr.aws";
+
+const imageNameSchema = z
+  .string()
+  .regex(VERIFY_IMAGE_NAME, "base image names are lowercase words, like node24");
+
+/**
+ * One of `verify.images`: a base image the deployment approves, by a name repositories use and a
+ * reference on ECR Public pinned by digest. Each gets its own runner task definition at deploy.
+ */
+const verifyImageSchema = z
+  .object({
+    name: imageNameSchema.describe(
+      "The name a repository's verify.image uses, such as node24: lowercase letters, digits and hyphens, up to 32.",
+    ),
+    ref: z
+      .string()
+      // The name, the tag and the digest at their longest.
+      .max(IMAGE_NAME_MAX + 1 + 128 + 72)
+      .regex(
+        IMAGE_REFERENCE,
+        "use an image reference, such as public.ecr.aws/docker/library/node:24-slim@sha256:...",
+      )
+      .refine(
+        (ref) => imageName(ref).startsWith(`${VERIFY_IMAGE_REGISTRY}/`),
+        `use an image on ${VERIFY_IMAGE_REGISTRY}: the runner pulls it through the deployment's ECR pull-through cache`,
+      )
+      .refine((ref) => /@sha256:[0-9a-f]{64}$/.test(ref), "pin the image by digest: @sha256:...")
+      .refine(
+        (ref) => imageName(ref).length <= IMAGE_NAME_MAX,
+        `an image's name, without its tag or digest, is at most ${IMAGE_NAME_MAX} characters`,
+      )
+      .describe(
+        "The image on public.ecr.aws, pinned by digest, such as public.ecr.aws/docker/library/node:24-slim@sha256:.... It must have an arm64 variant and /bin/sh.",
+      ),
+  })
+  .strict();
 
 /**
  * `verify` in lgtmoose.config.ts: whether this deployment runs verify runs at all, for which
@@ -82,6 +154,13 @@ export const verifyRunsDeploySchema = z
       .describe(
         "Egress hosts this deployment approves for verify environments: at most 20. A repository's verify.hosts must each be listed here. Exact hostnames; GitHub's are refused. On AWS, requests through the egress proxy to a same-region S3 bucket fail with 403 AccessDenied, because the proxy reaches S3 through the VPC's gateway endpoint, which allows only the deployment's artifact bucket and reads of ECR's image-layer bucket; the config doesn't reject such a host.",
       ),
+    images: z
+      .array(verifyImageSchema)
+      .max(VERIFY_RUNS_DEPLOY_LIMITS.images)
+      .default([])
+      .describe(
+        "Base images a verify run's start commands may run in: at most 10, each a name and an image on public.ecr.aws pinned by digest. A repository's verify.image names one. Each gets its own runner task definition. At least one when verify runs are enabled.",
+      ),
   })
   .strict()
   .superRefine((verify, ctx) => {
@@ -92,6 +171,24 @@ export const verifyRunsDeploySchema = z
         message: "list at least one repository (owner/name) when verify runs are enabled",
       });
     }
+    if (verify.enabled && verify.images.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["images"],
+        message: "list at least one base image when verify runs are enabled",
+      });
+    }
+    const seen = new Set<string>();
+    verify.images.forEach((image, index) => {
+      if (seen.has(image.name)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["images", index, "name"],
+          message: `base image names are unique: ${image.name} is listed twice`,
+        });
+      }
+      seen.add(image.name);
+    });
     // Off, the Lambda isn't given them.
     const bytes = new TextEncoder().encode(verifyRunsEnv(verify)).length;
     if (verify.enabled && bytes > VERIFY_RUNS_ENV_MAX_BYTES) {
@@ -105,11 +202,15 @@ export const verifyRunsDeploySchema = z
 
 export type VerifyRunsDeployConfig = z.output<typeof verifyRunsDeploySchema>;
 
-/** What the deployment allows when verify runs are on: the repositories and approved hosts. */
+/**
+ * What the deployment allows when verify runs are on: the repositories, approved hosts and the
+ * names of its base images (`verify.images`).
+ */
 export interface VerifyRunsPolicy {
   /** `owner/name`, lowercased. */
   repos: readonly string[];
   hosts: readonly string[];
+  images: readonly string[];
 }
 
 /** The deployment's verify-run policy, or undefined when verify runs are off (the default). */
@@ -121,6 +222,7 @@ export function verifyRunsPolicy(config: {
   return {
     repos: [...new Set(verify.repos.map((repo) => repo.toLowerCase()))],
     hosts: [...new Set(verify.hosts)],
+    images: [...new Set(verify.images.map((image) => image.name))],
   };
 }
 
@@ -155,10 +257,21 @@ export function verifyRunsEnv(policy: Pick<VerifyRunsPolicy, "repos" | "hosts">)
 }
 
 /**
+ * The variable that carries the base images' names to the conversation Lambda, joined by commas,
+ * beside `VERIFY_RUNS_ENV`: set only when verify runs are on. Not counted in
+ * `VERIFY_RUNS_ENV_MAX_BYTES`: at most 10 names of 32 characters.
+ */
+export const VERIFY_IMAGES_ENV = "LGTMOOSE_VERIFY_IMAGES";
+
+/**
  * `VERIFY_RUNS_ENV` read back: undefined when unset or empty (verify runs off). A value that
  * isn't a policy throws, so a broken deploy fails at start rather than being read as on or off.
+ * `images` is `VERIFY_IMAGES_ENV`'s value: left out (the control task), the policy names none.
  */
-export function readVerifyRunsEnv(value: string | undefined): VerifyRunsPolicy | undefined {
+export function readVerifyRunsEnv(
+  value: string | undefined,
+  images?: string,
+): VerifyRunsPolicy | undefined {
   const text = value?.trim() ?? "";
   if (text === "") return undefined;
   const parts = text.split(";");
@@ -172,41 +285,16 @@ export function readVerifyRunsEnv(value: string | undefined): VerifyRunsPolicy |
       `${VERIFY_RUNS_ENV} must be owner/name,...;host,... with at least one repository.`,
     );
   }
-  return verifyRunsPolicy({ verify: { enabled: true, ...result.data } });
+  const names = z.array(imageNameSchema).safeParse(list(images?.trim()));
+  if (!names.success) throw new Error(`${VERIFY_IMAGES_ENV} must be name,...`);
+  return {
+    ...verifyRunsPolicy({ verify: { enabled: true, ...result.data, images: [] } })!,
+    images: [...new Set(names.data)],
+  };
 }
 
 /** Hosts a ready URL may use without being listed: the app runs next to the check. */
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-/** A registry host's part: letters (either case), digits and inner hyphens, as Docker's. */
-const DOMAIN_PART = "[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?";
-/** A repository path's part: lower-case alphanumerics joined by `.`, `_`, `__` or hyphens. */
-const PATH_PART = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
-/**
- * A registry: a host with a dot (`ghcr.io`), `localhost`, a bracketed IPv6 address (`[::1]`),
- * each with an optional port, or any host with a port (`registry:5000`). Without one of those,
- * Docker reads the first part as a path part.
- */
-const DOMAIN = `(?:(?:${DOMAIN_PART}(?:\\.${DOMAIN_PART})+|localhost|\\[[A-Fa-f0-9:]+\\])(?::[0-9]+)?|${DOMAIN_PART}:[0-9]+)`;
-
-/** The most characters an image's name (registry and path, without tag or digest) takes. */
-export const IMAGE_NAME_MAX = 255;
-
-/**
- * A container image reference by Docker's grammar, such as `ghcr.io/acme/web-verify:V1.0` or
- * one pinned by digest: an optional registry, lower-case path parts, then an optional tag
- * (`[A-Za-z0-9_.-]`, up to 128, not starting with `.` or `-`) and an optional sha256 digest.
- */
-export const IMAGE_REFERENCE = new RegExp(
-  `^(?:${DOMAIN}/)?${PATH_PART}(?:/${PATH_PART})*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$`,
-);
-
-/** An image reference's name: without its digest and tag. */
-function imageName(reference: string): string {
-  const withoutDigest = reference.split("@")[0] ?? "";
-  const tag = withoutDigest.lastIndexOf(":");
-  return tag > withoutDigest.lastIndexOf("/") ? withoutDigest.slice(0, tag) : withoutDigest;
-}
 
 const readySchema = z.union([
   z
@@ -236,8 +324,8 @@ const readySchema = z.union([
 /**
  * The `verify:` block of `.lgtmoose.yaml` (NIC-1319). It's read from the tip of the PR's base
  * branch only, never from the PR itself, so a PR can't turn verify runs on or change how its own
- * run works. Its shape follows what a run is given (`verifyRunSetup`): start commands or an
- * image, a ready check and its timeout, an environment name and hosts.
+ * run works. Its shape follows what a run is given (`verifyRunSetup`): the base image, the start
+ * commands, a ready check and its timeout, an environment name and hosts.
  */
 export const verifyRunsRepoSchema = z
   .object({
@@ -253,23 +341,12 @@ export const verifyRunsRepoSchema = z
       )
       .min(1)
       .max(20)
-      .optional()
       .describe(
-        "Commands that build and start the app, in order, in the runner, each not blank. Give start or image, not both.",
+        "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names.",
       ),
-    image: z
-      .string()
-      // The name, the tag and the digest at their longest.
-      .max(IMAGE_NAME_MAX + 1 + 128 + 72)
-      .regex(IMAGE_REFERENCE, "use a container image reference, such as ghcr.io/acme/web-verify:1")
-      .refine(
-        (image) => imageName(image).length <= IMAGE_NAME_MAX,
-        `an image's name, without its tag or digest, is at most ${IMAGE_NAME_MAX} characters`,
-      )
-      .optional()
-      .describe(
-        "A container image that starts the app, instead of start. Pin it by digest where you can.",
-      ),
+    image: imageNameSchema.describe(
+      "The base image the start commands run in: the name of one of the deployment's verify.images, such as node24.",
+    ),
     ready: readySchema.describe(
       "How the runner knows the app is up: { url: <health URL> } or { port: <number> }, one of the two.",
     ),
@@ -313,19 +390,6 @@ export const verifyRunsRepoSchema = z
   })
   .strict()
   .superRefine((block, ctx) => {
-    if (block.start === undefined && block.image === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: [],
-        message: "give start (a list of commands) or image: neither is set",
-      });
-    } else if (block.start !== undefined && block.image !== undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["image"],
-        message: "give start or image, not both",
-      });
-    }
     if ("url" in block.ready && URL.canParse(block.ready.url)) {
       const host = new URL(block.ready.url).hostname;
       if (!LOOPBACK_HOSTS.has(host) && !block.hosts.includes(host)) {
@@ -341,13 +405,16 @@ export const verifyRunsRepoSchema = z
 export type VerifyRunsBlock = z.output<typeof verifyRunsRepoSchema>;
 
 /**
- * What a verify run is given, from a base branch's `verify:` block: how the app starts, how it's
+ * What a verify run is given, from a base branch's `verify:` block: the base image and the
+ * commands that start the app in it, how it's
  * known to be ready and for how long to wait, the environment's name, and the egress hosts. The
  * runner (NIC-1320) takes this shape; `branches` and `blocking` decide whether and how a run
  * counts, so they aren't part of it.
  */
 export interface VerifyRunSetup {
-  start: { commands: string[] } | { image: string };
+  /** The name of the base image the commands run in (one of `verify.images`). */
+  image: string;
+  start: { commands: string[] };
   ready: { url: string } | { port: number };
   readyTimeoutMinutes: number;
   environment: string;
@@ -356,8 +423,8 @@ export interface VerifyRunSetup {
 
 export function verifyRunSetup(block: VerifyRunsBlock): VerifyRunSetup {
   return {
-    start:
-      block.image === undefined ? { commands: [...(block.start ?? [])] } : { image: block.image },
+    image: block.image,
+    start: { commands: [...block.start] },
     ready: "url" in block.ready ? { url: block.ready.url } : { port: block.ready.port },
     readyTimeoutMinutes: block.timeout_minutes,
     environment: block.environment,

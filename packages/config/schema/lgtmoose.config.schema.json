@@ -272,7 +272,7 @@
       "default": {
         "source": "build"
       },
-      "description": "Where the control, egress proxy and sandbox images come from: build (from this checkout, the default) or release (a published release, pinned by digest).",
+      "description": "Where the control, egress proxy, sandbox and verify runner images come from: build (from this checkout, the default) or release (a published release, pinned by digest).",
       "oneOf": [
         {
           "type": "object",
@@ -324,6 +324,11 @@
                   "type": "string",
                   "pattern": "^sha256:[0-9a-f]{64}$",
                   "description": "The lgtmoose-egress-proxy image's digest."
+                },
+                "verifyRunner": {
+                  "description": "The lgtmoose-verify-runner image's digest. Needed only with verify runs enabled.",
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
                 }
               },
               "required": [
@@ -770,6 +775,33 @@
           "items": {
             "type": "string",
             "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$"
+          }
+        },
+        "images": {
+          "default": [],
+          "description": "Base images a verify run's start commands may run in: at most 10, each a name and an image on public.ecr.aws pinned by digest. A repository's verify.image names one. Each gets its own runner task definition. At least one when verify runs are enabled.",
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                "description": "The name a repository's verify.image uses, such as node24: lowercase letters, digits and hyphens, up to 32."
+              },
+              "ref": {
+                "type": "string",
+                "maxLength": 456,
+                "pattern": "^(?:(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+|localhost|\\[[A-Fa-f0-9:]+\\])(?::[0-9]+)?|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?:[0-9]+)\\/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$",
+                "description": "The image on public.ecr.aws, pinned by digest, such as public.ecr.aws/docker/library/node:24-slim@sha256:.... It must have an arm64 variant and /bin/sh."
+              }
+            },
+            "required": [
+              "name",
+              "ref"
+            ],
+            "additionalProperties": false
           }
         }
       },

@@ -16,7 +16,14 @@ const config = parseDeployConfig({
     { id: "bedrock", harness: "claude-code", auth: "bedrock" },
   ],
   access: { whenMissing: "notify" },
-  verify: { enabled: true, repos: ["acme/app"], hosts: ["api.staging.example.com"] },
+  verify: {
+    enabled: true,
+    repos: ["acme/app"],
+    hosts: ["api.staging.example.com"],
+    images: [
+      { name: "node24", ref: `public.ecr.aws/docker/library/node@sha256:${"a".repeat(64)}` },
+    ],
+  },
   dashboard: true,
 });
 
@@ -194,6 +201,8 @@ describe("the S3 gateway endpoint (NIC-1359)", () => {
     expect(ofType("AWS::IAM::ManagedPolicy")).toEqual([]);
   });
 
+  // A verify run's base image is pulled through the deployment's ECR pull-through cache
+  // (`lgtmoose-verify/`), so its layers come from ECR's layer bucket too.
   it("allows the layers of every task's image: all come from the deployment's ECR", () => {
     const images = ofType("AWS::ECS::TaskDefinition").flatMap(({ resource }) =>
       ((resource.Properties?.ContainerDefinitions ?? []) as { Image: unknown }[]).map(
@@ -202,7 +211,9 @@ describe("the S3 gateway endpoint (NIC-1359)", () => {
     );
     expect(images.length).toBeGreaterThan(0);
     for (const image of images) {
-      expect(JSON.stringify(image)).toMatch(/\.dkr\.ecr\..*\/cdk-[a-z0-9]+-container-assets-/);
+      expect(JSON.stringify(image)).toMatch(
+        /\.dkr\.ecr\..*\/(cdk-[a-z0-9]+-container-assets-|lgtmoose-verify\/)/,
+      );
     }
   });
 });

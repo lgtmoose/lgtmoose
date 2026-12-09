@@ -28,12 +28,19 @@ verify: {
   enabled: true,
   repos: ["acme/web"],
   hosts: ["api.staging.example.com"],
+  images: [
+    { name: "node24", ref: "public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:…" },
+  ],
 },
 ```
 
-Each repository's owner must be in `allowedOrgs`. Hosts are exact hostnames; GitHub's are refused. Then run `pnpm lgtmoose deploy`. The runner's image is built from the checkout, so verify runs need `images: { source: "build" }` (the default): a release doesn't publish a runner image yet, and the config check refuses `source: "release"` with verify runs on.
+Each repository's owner must be in `allowedOrgs`. Hosts are exact hostnames; GitHub's are refused. Then run `pnpm lgtmoose deploy`.
 
-The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes: the names joined by commas, with a semicolon between the two lists, so each name plus one byte, less one when there are hosts. Fifty repositories of 18 characters, such as `acme/web-dashboard`, and twenty hosts of 26 characters, such as `api-01.staging.example.com`, fit: 50 × 19 + 20 × 27 − 1 = 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 50 × 21 + 20 × 26 − 1 = 1569 bytes. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB. The control task gets the repositories alone in the same variable, so the planner writes [scenarios](#scenarios) only for them.
+`images` lists the base images a run's app may start in, at least one and at most 10. Each has a name, a lowercase word of up to 32 characters that repositories use in `verify.image`, and a reference on ECR Public (`public.ecr.aws`), pinned by digest (`@sha256:…`). The image must have an arm64 build, and `/bin/sh`. You approve each one: the pull request's code runs in it. Deploying makes one runner task definition per image, and the image is pulled through an ECR pull-through cache in your account (`lgtmoose-verify/…`). Docker Hub isn't offered: ECR's pull-through cache for it needs a Docker Hub credential stored in Secrets Manager. Many Docker Hub official images are mirrored on ECR Public, under `public.ecr.aws/docker/library/`.
+
+The runner's image is built from the checkout with `images: { source: "build" }` (the default). A release publishes it too, as `lgtmoose-verify-runner`; with `source: "release"` and verify runs on, give its digest in `images.digests.verifyRunner` ([Releasing](releasing.md)).
+
+The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes: the names joined by commas, with a semicolon between the two lists, so each name plus one byte, less one when there are hosts. Fifty repositories of 18 characters, such as `acme/web-dashboard`, and twenty hosts of 26 characters, such as `api-01.staging.example.com`, fit: 50 × 19 + 20 × 27 − 1 = 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 50 × 21 + 20 × 26 − 1 = 1569 bytes. The base images' names go in a second variable, `LGTMOOSE_VERIFY_IMAGES`, at most 10 × 33 bytes. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB. The control task gets the repositories alone in the same variable, so the planner writes [scenarios](#scenarios) only for them.
 
 Left out, or with `enabled: false`, the stacks and every command are as before. The review path is too: a `verify:` block at the base doesn't ask the verification planner for scenarios (see [Scenarios](#scenarios)). `@lgtmoose verify` only answers that verify runs aren't turned on, and the help list doesn't show it.
 
@@ -43,9 +50,10 @@ On the default branch, and on any other base branch pull requests target, add a 
 
 ```yaml
 verify:
+  image: node24
   start:
-    - pnpm install --frozen-lockfile
-    - pnpm dev
+    - node scripts/build.mjs
+    - node server.mjs
   ready:
     url: http://localhost:3000/health
   timeout_minutes: 10
@@ -57,8 +65,8 @@ verify:
 
 | Key               | What it is                                                                                                                                            |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `start`           | Commands that build and start the app, in order. Give `start` or `image`, not both.                                                                   |
-| `image`           | A container image that starts the app, instead of `start`. Pin it by digest where you can.                                                            |
+| `image`           | The base image the app starts in: a name from the deployment's `verify.images`.                                                                       |
+| `start`           | Commands that build and start the app in that image, in order.                                                                                        |
 | `ready`           | How the runner knows the app is up: `{ url: <health URL> }` or `{ port: <number> }`. A URL's host is `localhost`, `127.0.0.1`, `[::1]` or in `hosts`. |
 | `timeout_minutes` | How long the app may take to start and pass its ready check. 1 to 60; 10 by default.                                                                  |
 | `environment`     | The named environment the run gets. A name, never a value.                                                                                            |
@@ -68,7 +76,7 @@ verify:
 
 The block is read from the **tip of the pull request's base branch**, never from the pull request. A pull request that adds or edits `verify:` on its own branch doesn't turn verify runs on, and doesn't change how its own run works: the run uses the base branch's block, and the reply says so. An invalid block never fails a review; `@lgtmoose verify` names its bad keys (the first five, and how many more), or says the file isn't valid YAML, or isn't a file it can read (a directory, a submodule, a symlink out of the repository, or over 1 MB).
 
-When the base branch isn't the repository's default branch, the **default branch's** block, read at its tip, must list the base branch in `branches` too. The run is still set up by the base branch's block: its `start` or `image`, `ready`, `environment` and `hosts` describe the code on that branch, which can differ from the default branch's. The default branch only decides which branches may run at all. For a pull request against the default branch, both are the same block.
+When the base branch isn't the repository's default branch, the **default branch's** block, read at its tip, must list the base branch in `branches` too. The run is still set up by the base branch's block: its `image`, `start`, `ready`, `environment` and `hosts` describe the code on that branch, which can differ from the default branch's. The default branch only decides which branches may run at all. For a pull request against the default branch, both are the same block.
 
 ```yaml
 # On main, the default branch: pull requests against main and release may run.
@@ -119,7 +127,7 @@ Comment `@lgtmoose verify` on the pull request, with nothing after it: `@lgtmoos
 
 Otherwise the reply says which one didn't hold, and nothing is recorded. In shadow mode, the reply and the reaction are logged instead of posted, as for other commands.
 
-An accepted request is recorded in the `verify_runs` table: the head commit, the base branch and the commit its block was read at, who asked, the environment's name (never its values), what the run is given (start commands or image, the ready check and its timeout, and the hosts), whether it's blocking, and the status. One comment records one run, and starts it once, even if it's delivered again.
+An accepted request is recorded in the `verify_runs` table: the head commit, the base branch and the commit its block was read at, who asked, the environment's name (never its values), what the run is given (the base image and start commands, the ready check and its timeout, and the hosts), whether it's blocking, and the status. One comment records one run, and starts it once, even if it's delivered again.
 
 ### What a run does
 
@@ -127,13 +135,13 @@ On AWS the run is recorded as `queued`, and the conversation Lambda starts its e
 
 1. **Prepare.** The control task clones the head commit with the GitHub App's token, removes `.git`, and stores the checkout as `runs/<run>/checkout.tar.gz` in the artifact bucket, as a review does. It writes the runner's input beside it, and the run becomes `running`. The runner never clones and never holds a token.
 2. **The runner's URLs.** The presign Lambda signs a GET for the checkout, a GET for the input, and a PUT for the result (`runs/<run>/verify-result.json`), each for that run's object only, valid for 50 minutes. They're the runner task's only way into the bucket.
-3. **The runner.** The workflow starts the runner task with those URLs and nothing else. It downloads the checkout and the input, runs the app and the scenarios, and uploads its result. If ECS starts no task, for example for lack of capacity, the run is recorded as `blocked` with the reason "the runner task didn't start".
+3. **The runner.** The workflow picks the runner task definition for the run's base image, from a fixed list in its definition, and starts it with those URLs and nothing else: the two GETs go to the fetch container, the PUT to the executor ([The runner](#the-runner)). The fetch container downloads the checkout and the input, the app container runs the start commands, and the executor waits for the app to be ready, carries out the scenarios, and uploads the result. A run whose base image has no task definition, because the deployment no longer lists it, fails. If ECS starts no task, for example for lack of capacity, the run is recorded as `blocked` with the reason "the runner task didn't start".
 4. **The stop.** The workflow looks at the task every 30 seconds. When the task has stopped, when ECS no longer describes it, or when it outlives its time limit plus 10 minutes for its start, the workflow stops it (ECS `StopTask`). It stops it after every run, also one that ended on its own. It stops only the task its start returned: if a start is retried after a server error, or times out after ECS started a task, that other task is never looked at or stopped, and only the runner's own time limit ends it.
 5. **Finish.** The control task records the run from its result.
 
 The input the runner gets, from the base branch's block:
 
-- **The app.** The last `start` command starts the app; the ones before it run first, to completion. A block with `image` is recorded as `blocked`: the runner doesn't start images yet.
+- **The app.** The `start` commands run in the base image `image` names, in the checkout; the last one starts the app, and the ones before it run first, to completion. A run recorded before `image` named a base image is recorded as `blocked`. The app reaches no registry: installs that need one come later.
 - **Ready.** A `ready.url` must be `http` on `localhost`, `127.0.0.1` or `[::1]` for now; anything else is recorded as `blocked`. `ready.port` is checked on `127.0.0.1`. The ready wait is `timeout_minutes`, at most 30 for now; the whole run gets 10 more minutes for the scenarios, at most 40 in all.
 - **The scenarios** are the ones kept with the head's verification plan ([Scenarios](#scenarios)). A head with none is recorded as `blocked` and nothing starts.
 - **The environment is empty.** Reading verify environments comes later. Whether the named environment holds values can't be known without reading it, so no run can count: a run the runner completed is recorded as `blocked` ("environment not delivered"), and one it blocked itself keeps the runner's reason. A run is never recorded as passed. The result JSON is kept either way.
@@ -144,12 +152,16 @@ For a base branch that isn't the default branch, the row doesn't keep the defaul
 
 ## The runner
 
-With verify runs on, `pnpm lgtmoose deploy` adds the runner: a Fargate task that runs [`apps/verify-runner`](https://github.com/lgtmoose/lgtmoose/blob/main/apps/verify-runner/README.md), apart from the review sandboxes. Its image holds Node, git and Playwright's Chromium headless shell, and no package manager yet: how an app's install commands get one comes with starting runs.
+With verify runs on, `pnpm lgtmoose deploy` adds the runner: a Fargate task per base image, apart from the review sandboxes. Each task has three containers, which share the task's network (one `localhost`) and a `/work` volume:
 
-- **Its own task.** Its own task definition (`VerifyRunnerTaskDefinitionArn` in the Workflow stack's outputs), task role and execution role, shared with no other task. It runs in the sandbox subnets, which have no route to the internet, with its own security group (`VerifyRunnerSecurityGroupId`) and no public IP.
-- **No access.** Its task role has no permissions at all: no GitHub token, no model or provider credential, no database, no artifact bucket, and no secret, a verify environment included. Its execution role only pulls its image and writes its logs, and reads no secret. The checkout and the input reach it through the run's presigned GETs, and the result leaves through its presigned PUT ([What a run does](#what-a-run-does)).
-- **Limits.** 2 vCPU, 4 GiB of memory and 30 GiB of disk. The runner stops the app and exits when the input's `limits.totalTimeoutMs` runs out, and the task stops when it exits. The verify workflow also stops it from outside, after every run and when it outlives that limit, but only the task its start returned ([What a run does](#what-a-run-does)). An execution stopped by hand (StopExecution) doesn't stop its task: the runner's own limit still ends it. The root filesystem is read-only; `/work` and `/tmp` go with the task, so nothing persists from one run to the next.
-- **Its own egress.** Its security group reaches only its own egress proxy, the VPC endpoints (to pull its image and write logs) and S3 through the gateway endpoint. Nothing can connect to it. The verify egress proxy (`verify-egress-proxy.lgtmoose.internal`, `VerifyProxyUrl` in the Proxy stack's outputs) is the same proxy as the review sandboxes', run as a separate service with its own security group and its own allowlist: `verify.hosts`, exact names, on 443, and nothing else. The review proxy's model API hosts are never added to it automatically, and the config refuses GitHub's hosts in `verify.hosts`; it doesn't refuse a model API host you list there. It refuses every other host and logs it, counted as the `VerifyEgressBlocked` metric. Nothing from `verify.hosts` is added to the review proxy's allowlist, but a host you also list in `extraEgressHosts` is allowed by both. The runner can't reach the review proxy. With no `verify.hosts`, there's no verify proxy, and the runner has no way out at all.
+- **fetch** runs the runner image ([`apps/verify-runner`](https://github.com/lgtmoose/lgtmoose/blob/main/apps/verify-runner/README.md)). It downloads the checkout and the input with the run's two GETs, writes the app's start script to `/work/run`, and exits.
+- **app** runs the base image, as uid 10001 with every Linux capability dropped, once fetch has exited successfully. It runs the start script with `sh`, which runs the `start` commands in the checkout, and writes the app's output and exit code to `/work/run`. It's given no URL, and no proxy setting.
+- **executor** runs the runner image, with Node, git and Playwright's Chromium headless shell. It waits for the app to be ready, carries out the scenarios, and uploads the result with the run's PUT. The task stops when it exits.
+
+- **Its own task.** Its own task definitions (`VerifyRunTaskDefinitionArns` in the Workflow stack's outputs, a JSON map from base image name to task definition), task role and execution role, shared with no other task. It runs in the sandbox subnets, which have no route to the internet, with its own security group (`VerifyRunnerSecurityGroupId`) and no public IP.
+- **No access.** Its task role has no permissions at all: no GitHub token, no model or provider credential, no database, no artifact bucket, and no secret, a verify environment included. Its execution role only pulls its images, the base images through the pull-through cache, and writes its logs, and reads no secret. The checkout and the input reach it through the run's presigned GETs, and the result leaves through its presigned PUT ([What a run does](#what-a-run-does)).
+- **Limits.** 2 vCPU, 4 GiB of memory and 30 GiB of disk. The runner stops the app and exits when the input's `limits.totalTimeoutMs` runs out, and the task stops when it exits. The verify workflow also stops it from outside, after every run and when it outlives that limit, but only the task its start returned ([What a run does](#what-a-run-does)). An execution stopped by hand (StopExecution) doesn't stop its task: the runner's own limit still ends it. Every container's root filesystem is read-only; `/work` and each container's `/tmp` go with the task, so nothing persists from one run to the next. The executor mounts `/work` read-only.
+- **Its own egress.** Its security group reaches only its own egress proxy, the VPC endpoints (to pull its images and write logs) and S3 through the gateway endpoint. Nothing can connect to it. The verify egress proxy (`verify-egress-proxy.lgtmoose.internal`, `VerifyProxyUrl` in the Proxy stack's outputs) is the same proxy as the review sandboxes', run as a separate service with its own security group and its own allowlist: `verify.hosts`, exact names, on 443, and nothing else. The review proxy's model API hosts are never added to it automatically, and the config refuses GitHub's hosts in `verify.hosts`; it doesn't refuse a model API host you list there. It refuses every other host and logs it, counted as the `VerifyEgressBlocked` metric. Nothing from `verify.hosts` is added to the review proxy's allowlist, but a host you also list in `extraEgressHosts` is allowed by both. The runner can't reach the review proxy. With no `verify.hosts`, there's no verify proxy, and the runner has no way out at all.
 
 The proxy allows all of `verify.hosts` to every run. A run's own `hosts`, from its `verify:` block, are checked against that list when the run is accepted, but the network doesn't narrow a run to them. On AWS, requests through the egress proxy to a same-region S3 bucket fail with 403 AccessDenied, because the proxy reaches S3 through the VPC's gateway endpoint, which allows only the deployment's artifact bucket and reads of ECR's image-layer bucket; the config doesn't reject such a host.
 
@@ -172,8 +184,8 @@ How good the scenarios are isn't checked: a scenario that passes the format can 
 - **Off by default.** With verify runs off, no new role, permission, egress host, environment variable or runner resource is deployed. A CDK test checks that the stacks are then the same as before.
 - **No access from the review path.** No review task, control task or Lambda role can read `lgtmoose/verify/*`. The conversation Lambda only learns which repositories may ask, and the hosts the deployment approves. The control task only learns which repositories may ask.
 - **No access from the runner.** The runner's role can't read `lgtmoose/verify/*` either, or reach GitHub or the database: it has no permissions, and its security group reaches only its own proxy, the VPC endpoints and S3. It reaches a model API only if you list one in `verify.hosts`. CDK tests check each. In S3 it reaches only its run's three presigned URLs.
-- **The result is untrusted.** The app runs as the same user as the runner, in the same task, so it can reach the runner's result URL and write that run's result itself. Nothing reads more than the result's status and reason code, and no run counts as a pass yet; whatever turns results into findings has to treat them as untrusted evidence.
-- **Who starts a run.** Only the conversation Lambda may start the verify workflow (`states:StartExecution` on that state machine only), and only for a request it accepted. The workflow may start the control and runner tasks, look at and stop tasks in the cluster, and invoke the presign Lambda.
+- **The result is untrusted.** The app runs in its own container and is never given the presigned URLs, but it shares the task's network and `/work` with the executor, which drives it, and it could tamper with what the executor reads there, its own output included. Nothing reads more than the result's status and reason code, and no run counts as a pass yet; whatever turns results into findings has to treat them as untrusted evidence.
+- **Who starts a run.** Only the conversation Lambda may start the verify workflow (`states:StartExecution` on that state machine only), and only for a request it accepted. The workflow may start the control task and the runner task definitions, look at and stop tasks in the cluster, and invoke the presign Lambda.
 - **Branch tips decide.** The `verify:` block, its branches, its environment and its hosts are read from the tip of the base branch, and the default branch's block from its tip. A pull request can't change them for its own run.
 - **Forks never run,** nor does anyone without write access.
 - **The default branch says which branches may run.** Someone with write access can create a branch, give it a `verify:` block that lists itself, and open a pull request against it. That's refused unless the default branch's block lists the branch too, and changing the default branch is what branch protection and review cover. Protect the default branch with a ruleset that needs a review, and list there only branches that are protected the same way: the setup still comes from the base branch's own block, so whoever can push to a listed branch decides how its runs start.

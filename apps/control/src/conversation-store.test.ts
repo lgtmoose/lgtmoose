@@ -380,6 +380,7 @@ describe("drizzleConversationStore", () => {
       requestKey: "900",
       environment: "staging",
       setup: {
+        image: "node24",
         start: { commands: ["pnpm dev"] },
         ready: { port: 3000 },
         readyTimeoutMinutes: 10,

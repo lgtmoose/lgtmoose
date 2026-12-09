@@ -106,11 +106,13 @@ function isMissing(error: unknown): boolean {
  * Two calls per batch attempt from the map: presign its URLs (`presignBatch`), and after the
  * attempt, check its output for whether to try the next provider (`checkOutcome`). A third once
  * a batch on its author's credentials only ran out of them (`waitedOnAuthor`), and one per verify
- * run for its runner task (`verifyRunUrls`). All use the presigner role, which may read `runs/*`.
+ * run for its run task (`verifyRunUrls`). All use the presigner role, which may read `runs/*`.
  */
 export async function handler(
   event: PresignEvent | OutcomeEvent | WaitedOnAuthorEvent | VerifyRunUrlsEvent,
-): Promise<PresignResult | { fallback: boolean } | { recorded: true }> {
+): Promise<
+  PresignResult | { fallback: boolean } | { recorded: true } | { fetch: string; executor: string }
+> {
   const bucket = process.env.ARTIFACT_BUCKET;
   const roleArn = process.env.LGTMOOSE_PRESIGNER_ROLE_ARN;
   if (!bucket) throw new Error("ARTIFACT_BUCKET is not set.");
@@ -142,7 +144,7 @@ export async function handler(
     }[method]();
     return getSignedUrl(client, command, { expiresIn });
   };
-  // The verify workflow's runner task (NIC-1357).
+  // The verify workflow's run task (NIC-1357, NIC-1358).
   if ("action" in event && event.action === "verify-run") {
     return verifyRunUrls({ presign }, event, ttl);
   }

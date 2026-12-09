@@ -1,4 +1,4 @@
-import { ArnFormat, Duration, RemovalPolicy, Stack } from "aws-cdk-lib";
+import { ArnFormat, Aws, Duration, RemovalPolicy, Stack } from "aws-cdk-lib";
 import type { ISecurityGroup, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import type { ContainerDefinition, ICluster, TaskDefinition } from "aws-cdk-lib/aws-ecs";
 import { Effect, Policy, PolicyStatement } from "aws-cdk-lib/aws-iam";
@@ -7,6 +7,7 @@ import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
 import {
   Choice,
   Condition,
+  CustomState,
   DefinitionBody,
   Errors,
   Fail,
@@ -31,6 +32,7 @@ import {
 } from "aws-cdk-lib/aws-stepfunctions-tasks";
 import { Construct } from "constructs";
 import { CONTROL_STEP_TIMEOUT, TASK_HEARTBEAT } from "./review-workflow.js";
+import { VERIFY_CONTAINERS, type VerifyRunTasks } from "./verify-run-tasks.js";
 
 /** How often the workflow looks at the runner task (`RUNNER_POLL_SECONDS` in @lgtmoose/control). */
 export const RUNNER_POLL = Duration.seconds(30);
@@ -51,7 +53,8 @@ export interface VerifyWorkflowProps {
   control: { taskDefinition: TaskDefinition; container: ContainerDefinition };
   controlSubnets: SubnetSelection;
   controlSecurityGroup: ISecurityGroup;
-  runner: { taskDefinition: TaskDefinition; container: ContainerDefinition };
+  /** The run tasks, one per base image (NIC-1358). */
+  runner: VerifyRunTasks;
   /** The sandbox subnets: no route out but the endpoints and the verify proxy. */
   runnerSubnets: SubnetSelection;
   runnerSecurityGroup: ISecurityGroup;
@@ -68,7 +71,10 @@ export interface VerifyWorkflowProps {
  *    the runner's input under the run's keys, and says whether to start the runner and how many
  *    looks (`polls`, every `RUNNER_POLL`) its time limit and start-up allow.
  * 2. Presign (the presign Lambda): a GET for the checkout and the input, a PUT for the result.
- * 3. Start the runner task, in the sandbox subnets with the runner's security group. It's started
+ * 3. Start the run task of the run's base image (NIC-1358), in the sandbox subnets with the
+ *    runner's security group: fetch gets the GETs, the executor the PUT, and the app nothing. A
+ *    fixed map in the definition picks the task definition by the image name prepare gives; a
+ *    name with none runs finish with the reason "no run task for this base image". It's started
  *    request-response, so the workflow has its task ARN to stop it by. A start that gives no task
  *    runs finish with the reason "the runner task didn't start".
  * 4. Look at the task every `RUNNER_POLL` until it has stopped, ECS no longer describes it, or the
@@ -170,27 +176,44 @@ export class VerifyWorkflow extends Construct {
     });
     presign.addRetry({ errors: [Errors.ALL], maxAttempts: 3, ...retry });
 
-    const start = new EcsRunTask(this, "StartRunner", {
-      cluster: props.cluster,
-      taskDefinition: props.runner.taskDefinition,
-      launchTarget: new EcsFargateLaunchTarget(),
-      subnets: props.runnerSubnets,
-      securityGroups: [props.runnerSecurityGroup],
-      // The sandbox subnets have no route out; never give the runner a public address.
-      assignPublicIp: false,
-      integrationPattern: IntegrationPattern.REQUEST_RESPONSE,
-      containerOverrides: [
-        {
-          containerDefinition: props.runner.container,
-          environment: [
-            { name: "LGTMOOSE_VERIFY_URLS", value: JsonPath.stringAt("$.presigned.urls") },
-          ],
+    // CDK's EcsRunTask takes one task definition, so the start is written out as it writes it,
+    // with the task definition the run's base image picks.
+    const runnerSubnets = props.cluster.vpc.selectSubnets(props.runnerSubnets).subnetIds;
+    const urls = (name: string, path: string) => ({
+      Name: name,
+      Environment: [{ Name: "LGTMOOSE_VERIFY_URLS", "Value.$": path }],
+    });
+    const start = new CustomState(this, "StartRunner", {
+      stateJson: {
+        Type: "Task",
+        // Request-response: the workflow keeps the task's ARN, to stop it by.
+        Resource: `arn:${Aws.PARTITION}:states:::ecs:runTask`,
+        Parameters: {
+          Cluster: props.cluster.clusterArn,
+          "TaskDefinition.$": "$.runTask.arn",
+          LaunchType: "FARGATE",
+          NetworkConfiguration: {
+            AwsvpcConfiguration: {
+              Subnets: runnerSubnets,
+              SecurityGroups: [props.runnerSecurityGroup.securityGroupId],
+              // The sandbox subnets have no route out; never give the runner a public address.
+              AssignPublicIp: "DISABLED",
+            },
+          },
+          // The app container gets no URL.
+          Overrides: {
+            ContainerOverrides: [
+              urls(VERIFY_CONTAINERS.fetch, "$.presigned.fetch"),
+              urls(VERIFY_CONTAINERS.executor, "$.presigned.executor"),
+            ],
+          },
         },
-      ],
-      // The whole response: a RunTask that started nothing answers with no task, only a failure,
-      // and a selector naming the first task would fail the execution where no catch reaches.
-      resultPath: "$.runner",
-      taskTimeout: Timeout.duration(Duration.minutes(1)),
+        // The whole response: a RunTask that started nothing answers with no task, only a
+        // failure, and a selector naming the first task would fail the execution where no catch
+        // reaches.
+        ResultPath: "$.runner",
+        TimeoutSeconds: Duration.minutes(1).toSeconds(),
+      },
     });
     start.addRetry({ errors: ECS_START_ERRORS, maxAttempts: 3, ...retry });
 
@@ -257,9 +280,28 @@ export class VerifyWorkflow extends Construct {
           .otherwise(wait),
       );
 
-    for (const step of [prepare, presign, start]) {
+    for (const step of [prepare, presign]) {
       step.addCatch(finishFailed, { errors: [Errors.ALL], resultPath: "$.error" });
     }
+    start.addCatch(finishFailed, { errors: [Errors.ALL], resultPath: "$.error" });
+    // The fixed map from base image to run task: a Choice on prepare's `image`, a Pass each.
+    const pickTask = new Choice(this, "RunTask?");
+    props.runner.tasks.forEach(({ image, taskDefinition }, index) => {
+      pickTask.when(
+        Condition.stringEquals("$.prepared.image", image),
+        new Pass(this, `RunTask${index + 1}`, {
+          comment: image,
+          parameters: { arn: taskDefinition.taskDefinitionArn },
+          resultPath: "$.runTask",
+        }).next(start),
+      );
+    });
+    pickTask.otherwise(
+      new Pass(this, "NoRunTask", {
+        parameters: { Error: "no run task for this base image" },
+        resultPath: "$.error",
+      }).next(finishFailed),
+    );
     // A RunTask that started no task: recorded as blocked, with the reason, like a failed step.
     const notStarted = new Pass(this, "RunnerNotStarted", {
       parameters: { Error: "the runner task didn't start" },
@@ -268,9 +310,10 @@ export class VerifyWorkflow extends Construct {
     const started = new Choice(this, "RunnerStarted?")
       .when(Condition.isPresent(taskArn), firstLook.next(wait))
       .otherwise(notStarted);
+    start.next(started);
     const definition = prepare.next(
       new Choice(this, "Run?")
-        .when(Condition.booleanEquals("$.prepared.run", true), presign.next(start).next(started))
+        .when(Condition.booleanEquals("$.prepared.run", true), presign.next(pickTask))
         .otherwise(
           new Succeed(this, "NotRun", { comment: "Prepare recorded the run as blocked." }),
         ),
@@ -288,6 +331,25 @@ export class VerifyWorkflow extends Construct {
         // Inputs and outputs hold a task token and presigned URLs.
         includeExecutionData: false,
       },
+    });
+    // The start runs only the run tasks, and passes only their two roles. A policy of its own,
+    // beside the state machine's.
+    new Policy(this, "StartRunnerPolicy", {
+      roles: [this.stateMachine.role],
+      statements: [
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["ecs:RunTask"],
+          resources: props.runner.tasks.map(
+            ({ taskDefinition }) => taskDefinition.taskDefinitionArn,
+          ),
+        }),
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["iam:PassRole"],
+          resources: [props.runner.taskRole.roleArn, props.runner.executionRole.roleArn],
+        }),
+      ],
     });
     // Prepare reports through its task token, and checks whether its execution was stopped when
     // the token no longer counts. A policy of its own, so the control role's own is as before.

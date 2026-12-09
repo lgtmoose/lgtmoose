@@ -33,8 +33,8 @@ RUN node /app/node_modules/playwright/cli.js install --with-deps --only-shell ch
 
 # npm, npx, corepack and yarn come with the base image. As in the other images, they're removed,
 # with their bundled packages and those packages' advisories: the runner runs only node. How an
-# app's own install commands get a package manager comes with starting runs (`verify.image`, or
-# a cache by lockfile hash), not with this image.
+# app's own install commands get a package manager comes later, in the base image the app runs
+# in (`verify.image`), not with this image.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-v* \
   /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn \
   /usr/local/bin/yarnpkg \

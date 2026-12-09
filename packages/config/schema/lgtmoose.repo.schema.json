@@ -301,7 +301,6 @@
       "type": "object",
       "properties": {
         "start": {
-          "description": "Commands that build and start the app, in order, in the runner, each not blank. Give start or image, not both.",
           "minItems": 1,
           "maxItems": 20,
           "type": "array",
@@ -310,13 +309,13 @@
             "minLength": 1,
             "maxLength": 2000,
             "pattern": "\\S"
-          }
+          },
+          "description": "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names."
         },
         "image": {
-          "description": "A container image that starts the app, instead of start. Pin it by digest where you can.",
           "type": "string",
-          "maxLength": 456,
-          "pattern": "^(?:(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+|localhost|\\[[A-Fa-f0-9:]+\\])(?::[0-9]+)?|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?:[0-9]+)\\/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$"
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "description": "The base image the start commands run in: the name of one of the deployment's verify.images, such as node24."
         },
         "ready": {
           "anyOf": [
@@ -394,6 +393,8 @@
         }
       },
       "required": [
+        "start",
+        "image",
         "ready",
         "environment",
         "branches"

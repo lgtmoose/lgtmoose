@@ -7,6 +7,7 @@ import {
   type Scenario,
   type Step,
 } from "@lgtmoose/verify-scenarios";
+import type { AppContainer } from "./app-container.js";
 import { launchChromium, runScenario } from "./browser.js";
 import { RunnerInputSchema, envValuesOf, readyUrlOf, type RunnerInput } from "./input.js";
 import {
@@ -40,6 +41,11 @@ export interface RunOptions {
    * process group is still stopped, and the result marks what didn't finish as `aborted`.
    */
   signal?: AbortSignal;
+  /**
+   * The app runs in a container of its own (a verify run's task, NIC-1358), which ran the setup
+   * commands and the start command itself: the run then watches it instead of starting it.
+   */
+  appContainer?: AppContainer;
 }
 
 /** The message for a run a signal stopped. */
@@ -184,9 +190,11 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
   let app: RunningProcess | undefined;
   let browser: Browser | undefined;
   try {
-    for (const [index, command] of (input.app.setup ?? []).entries()) {
+    // In its own container, the app runs its setup commands itself.
+    const setup = options.appContainer === undefined ? (input.app.setup ?? []) : [];
+    for (const [index, command] of setup.entries()) {
       if (options.signal?.aborted) return blockAll("aborted", stopped);
-      log(r`setup ${index + 1}/${input.app.setup!.length}`);
+      log(r`setup ${index + 1}/${setup.length}`);
       const result = await runToCompletion(command, {
         cwd,
         env,
@@ -215,8 +223,9 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
     }
     if (options.signal?.aborted) return blockAll("aborted", stopped);
 
-    log("starting the app");
-    app = startProcess(input.app.start, { cwd, env, output });
+    log(options.appContainer === undefined ? "starting the app" : "watching the app's container");
+    app =
+      options.appContainer?.attach(output) ?? startProcess(input.app.start, { cwd, env, output });
     // The run's total time left can be shorter than the ready timeout. When that's what runs out,
     // the app wasn't too slow by its own limit: the run ran out of time.
     const left = Math.max(0, deadline - Date.now());

@@ -1,15 +1,19 @@
 #!/bin/sh
 # The verify runner's entrypoint, as infra/task-entrypoint.sh is the control and sandbox tasks':
-# Fargate mounts /tmp and /work owned by root, mode 755. Started as root, this opens them and
-# becomes uid 10001 with no capabilities. tini is then pid 1 and reaps the app's processes.
-# A container that is already uid 10001 (the image default) skips the drop.
+# Fargate mounts volumes owned by root, mode 755. Started as root, this opens the ones this
+# container may write and becomes uid 10001 with no capabilities. tini is then pid 1 and reaps
+# the app's processes. A container that is already uid 10001 (the image default) skips the drop.
 set -eu
-# Started by the verify workflow (NIC-1357), with presigned URLs: fetch the checkout and the
-# input, run, and upload the result. Otherwise the runner itself, on the arguments given.
+# A part of a verify run's task (NIC-1358), started by the verify workflow with presigned URLs:
+# fetch or the executor (task.js). Otherwise the runner itself, on the arguments given.
 MAIN=/app/dist/main.js
-if [ -n "${LGTMOOSE_VERIFY_URLS:-}" ]; then MAIN=/app/dist/task.js; fi
+if [ -n "${LGTMOOSE_VERIFY_PART:-}" ]; then MAIN=/app/dist/task.js; fi
 if [ "$(id -u)" = 0 ]; then
-  chmod 1777 /tmp /work
+  # /work and /tmp, and in fetch also the app container's /tmp (/app-tmp) and the input's volume.
+  # A volume mounted read-only (the executor's /work) is left as it is.
+  for dir in /tmp /work /app-tmp /verify-input; do
+    if [ -d "$dir" ] && [ -w "$dir" ]; then chmod 1777 "$dir"; fi
+  done
   exec /usr/bin/setpriv --reuid=10001 --regid=10001 --clear-groups \
     --inh-caps=-all --bounding-set=-all --no-new-privs \
     -- /usr/bin/tini -g -- /usr/local/bin/node "$MAIN" "$@"

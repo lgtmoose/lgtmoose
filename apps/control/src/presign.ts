@@ -232,7 +232,7 @@ export async function waitedOnAuthor(
   return { recorded: true };
 }
 
-/** The verify workflow's runner task (NIC-1357): its URLs. */
+/** The verify workflow's run task (NIC-1357): its URLs. */
 export const verifyRunUrlsEventSchema = z
   .object({ action: z.literal("verify-run"), verifyRunId: presignEventFields.shape.runId })
   .strict();
@@ -240,20 +240,23 @@ export const verifyRunUrlsEventSchema = z
 export type VerifyRunUrlsEvent = z.infer<typeof verifyRunUrlsEventSchema>;
 
 /**
- * The runner task's S3 access, for its `LGTMOOSE_VERIFY_URLS`: a GET for the head's checkout
- * and for the input, and a PUT for the result, all three under the run's own keys. The runner's
- * role has no S3 access, so these are all it can reach in the bucket.
+ * The run task's S3 access (NIC-1358): for the fetch container, a GET for the head's checkout and
+ * for the input; for the executor, a PUT for the result; all under the run's own keys, and the
+ * app container gets none. The task's role has no S3 access, so these are all it can reach in
+ * the bucket.
  */
 export async function verifyRunUrls(
   deps: Pick<PresignDeps, "presign">,
   event: VerifyRunUrlsEvent,
   expiresInSeconds: number,
-): Promise<{ urls: string }> {
+): Promise<{ fetch: string; executor: string }> {
   const keys = verifyRunKeys(verifyRunUrlsEventSchema.parse(event).verifyRunId);
   return {
-    urls: JSON.stringify({
+    fetch: JSON.stringify({
       checkout: await deps.presign("GET", keys.checkout, expiresInSeconds),
       input: await deps.presign("GET", keys.input, expiresInSeconds),
+    }),
+    executor: JSON.stringify({
       result: await deps.presign("PUT", keys.result, expiresInSeconds),
     }),
   };

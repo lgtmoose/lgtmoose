@@ -20,8 +20,12 @@ Exit codes:
 Screenshots go in `screenshots/` next to the result.
 
 This package is the executor. Its image (`Dockerfile`, with Playwright's Chromium headless
-shell) runs as the verify runner task, with its own roles, security group and egress proxy: see
-[the runner](../../docs/verify.md#the-runner). The verify workflow starts it with three presigned URLs (`src/task.ts`): a GET for the checkout, a GET for the input, and a PUT for the result.
+shell) runs twice in each verify runner task, beside the app's container, with its own roles,
+security group and egress proxy: see [the runner](../../docs/verify.md#the-runner). `src/task.ts`
+picks the part from `LGTMOOSE_VERIFY_PART`. `fetch` GETs the checkout and the input, and writes
+the app's start script to `/work/run`; the app's container runs it in the deployment's base
+image. `executor` watches the app's output and exit code there (`src/app-container.ts`), carries
+out the scenarios, and PUTs the result.
 
 ## Scenarios
 
