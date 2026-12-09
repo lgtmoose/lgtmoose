@@ -91,13 +91,27 @@ describe("prepareVerifyPlan", () => {
     expect(result.batch?.prompt).not.toContain("# Scenarios for verify runs");
   });
 
-  it("asks for scenarios for verify runs when the base has a verify block (NIC-1322)", async () => {
+  it("asks for scenarios for verify runs when the base has a verify block (NIC-1322) and the deployment lists the repository (NIC-1356)", async () => {
     const result = await prepareVerifyPlan(deps(store()), repo, prepared(true, true), {
       index: 4,
       answersOnly: false,
+      verifyRuns: { repos: ["acme/shop"], hosts: [] },
     });
     expect(result.batch?.prompt).toContain("# Scenarios for verify runs");
     expect(result.batch?.prompt).toContain("run_scenarios");
+  });
+
+  it("asks for none with verify runs off or the repository not listed (NIC-1356)", async () => {
+    for (const verifyRuns of [undefined, { repos: ["acme/web"], hosts: [] }]) {
+      const result = await prepareVerifyPlan(deps(store()), repo, prepared(true, true), {
+        index: 4,
+        answersOnly: false,
+        ...(verifyRuns === undefined ? {} : { verifyRuns }),
+      });
+      expect(result.batch?.prompt).toContain('- modified "src/total.ts"');
+      expect(result.batch?.prompt).not.toContain("# Scenarios for verify runs");
+      expect(result.batch?.prompt).not.toContain("run_scenarios");
+    }
   });
 
   it("reuses the head's plan, and a run that only answers replies never makes one", async () => {

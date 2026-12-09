@@ -33,9 +33,9 @@ verify: {
 
 Each repository's owner must be in `allowedOrgs`. Hosts are exact hostnames; GitHub's are refused. Then run `pnpm lgtmoose deploy`. The runner's image is built from the checkout, so verify runs need `images: { source: "build" }` (the default): a release doesn't publish a runner image yet, and the config check refuses `source: "release"` with verify runs on.
 
-The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes: the names joined by commas, with a semicolon between the two lists, so each name plus one byte, less one when there are hosts. Fifty repositories of 18 characters, such as `acme/web-dashboard`, and twenty hosts of 26 characters, such as `api-01.staging.example.com`, fit: 50 × 19 + 20 × 27 − 1 = 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 50 × 21 + 20 × 26 − 1 = 1569 bytes. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB.
+The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes: the names joined by commas, with a semicolon between the two lists, so each name plus one byte, less one when there are hosts. Fifty repositories of 18 characters, such as `acme/web-dashboard`, and twenty hosts of 26 characters, such as `api-01.staging.example.com`, fit: 50 × 19 + 20 × 27 − 1 = 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 50 × 21 + 20 × 26 − 1 = 1569 bytes. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB. The control task gets the repositories alone in the same variable, so the planner writes [scenarios](#scenarios) only for them.
 
-Left out, or with `enabled: false`, the stacks and every command are as before. The review path is too, except that a `verify:` block at the base still asks the verification planner for scenarios (see [Scenarios](#scenarios)), which nothing runs. `@lgtmoose verify` only answers that verify runs aren't turned on, and the help list doesn't show it.
+Left out, or with `enabled: false`, the stacks and every command are as before. The review path is too: a `verify:` block at the base doesn't ask the verification planner for scenarios (see [Scenarios](#scenarios)). `@lgtmoose verify` only answers that verify runs aren't turned on, and the help list doesn't show it.
 
 ### 2. The repository
 
@@ -138,7 +138,7 @@ Under docker compose, `docker compose --profile verify up -d` starts the verify 
 
 ## Scenarios
 
-The scenarios a run carries out are written by the verification planner, the same model call that writes the [verification plan](configuration.md). On a repository with `verify_plan.enabled: true` and a `verify:` block at the pull request's base, the planner also turns its plan into scenarios for the runner. It reads the diff, the conventions, the linked tickets' requirements (where the summary may show ticket text), the existing tests in the checkout and the plan it wrote. It runs in the review sandbox like the plan, never in the runner, and its spend is counted in the ledger as the planner's.
+The scenarios a run carries out are written by the verification planner, the same model call that writes the [verification plan](configuration.md). On a repository with `verify_plan.enabled: true` and a `verify:` block at the pull request's base, the planner also turns its plan into scenarios for the runner, but only when the deployment has verify runs on and lists the repository in `verify.repos`. Otherwise the planner isn't asked for scenarios, and the plan is as it was before scenarios existed: a repository can add its `verify:` block before the deployment lists it, without paying for scenarios nothing can run. It reads the diff, the conventions, the linked tickets' requirements (where the summary may show ticket text), the existing tests in the checkout and the plan it wrote. It runs in the review sandbox like the plan, never in the runner, and its spend is counted in the ledger as the planner's.
 
 The planner is a model reading the pull request, so its scenarios are untrusted:
 
@@ -151,7 +151,7 @@ How good the scenarios are isn't checked: a scenario that passes the format can 
 ## Security
 
 - **Off by default.** With verify runs off, no new role, permission, egress host, environment variable or runner resource is deployed. A CDK test checks that the stacks are then the same as before.
-- **No access from the review path.** No review task, control task or Lambda role can read `lgtmoose/verify/*`. The conversation Lambda only learns which repositories may ask, and the hosts the deployment approves.
+- **No access from the review path.** No review task, control task or Lambda role can read `lgtmoose/verify/*`. The conversation Lambda only learns which repositories may ask, and the hosts the deployment approves. The control task only learns which repositories may ask.
 - **No access from the runner.** The runner's role can't read `lgtmoose/verify/*` either, or reach GitHub or the database: it has no permissions, and its security group reaches only its own proxy, the VPC endpoints and S3. It reaches a model API only if you list one in `verify.hosts`. CDK tests check each.
 - **Branch tips decide.** The `verify:` block, its branches, its environment and its hosts are read from the tip of the base branch, and the default branch's block from its tip. A pull request can't change them for its own run.
 - **Forks never run,** nor does anyone without write access.

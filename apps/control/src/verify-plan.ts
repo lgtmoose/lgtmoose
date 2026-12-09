@@ -1,3 +1,4 @@
+import { verifyRunsAllowRepo, type VerifyRunsPolicy } from "@lgtmoose/config";
 import { verifyPlanSchema, type VerifyPlan } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import { batchOutputSchema, headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
@@ -16,8 +17,9 @@ import type { ArtifactStore } from "./ports.js";
  *   from the PR, the conventions and the linked tickets' text where the summary may show it. A
  *   run that only answers replies never makes one: it shows the head's plan, if there is one.
  * - **The sandbox** runs the planner on the fast tier, with the checkout, and writes a plan
- *   (`verifyPlanSchema`). On a repository whose base has a `verify:` block, the planner also
- *   writes scenarios for verify runs from that plan (NIC-1322). The sandbox screens them
+ *   (`verifyPlanSchema`). On a repository whose base has a `verify:` block, and that the
+ *   deployment lets run verify runs (`verify.repos`, NIC-1356), the planner also writes
+ *   scenarios for verify runs from that plan (NIC-1322). The sandbox screens them
  *   (`screenPlannedScenarios`): one that fails the scenario schema or the caps is dropped with a
  *   note and never run.
  * - **Post** (`verifyPlanFor`) reads the plan, keeps the first one made at this head for every
@@ -129,13 +131,20 @@ export async function verifyPlanPrompt(
 /**
  * The run's verification plan: nothing when the repository didn't opt in, the head's plan when
  * an earlier run made one, else a planner batch (index and prompt), unless `answersOnly`: a run
- * that only answers replies reuses a plan and never makes one.
+ * that only answers replies reuses a plan and never makes one. The planner is asked for
+ * scenarios only when `verifyRuns`, the deployment's policy, lists the repository (NIC-1356):
+ * with verify runs off, or the repository not listed, the base's `verify:` block is ignored.
  */
 export async function prepareVerifyPlan(
   deps: { store: ArtifactStore; log(message: string, fields?: Record<string, unknown>): void },
   repo: Repo,
   prepared: PreparedReview,
-  options: { index: number; answersOnly: boolean; tickets?: readonly PlannedTicket[] },
+  options: {
+    index: number;
+    answersOnly: boolean;
+    tickets?: readonly PlannedTicket[];
+    verifyRuns?: VerifyRunsPolicy;
+  },
 ): Promise<{ job?: VerifyPlanJob; batch?: { index: number; prompt: string } }> {
   if (!prepared.config.verify_plan.enabled) return {};
   const { target, pr } = prepared;
@@ -146,7 +155,11 @@ export async function prepareVerifyPlan(
     return { job: { plan: cached } };
   }
   if (options.answersOnly) return {};
-  const prompt = await verifyPlanPrompt(repo, prepared, options.tickets);
+  const runs = options.verifyRuns;
+  const listed = runs !== undefined && verifyRunsAllowRepo(runs, `${target.owner}/${target.repo}`);
+  const { conventions, verify } = prepared.config;
+  const config = { conventions, ...(listed && verify !== undefined ? { verify } : {}) };
+  const prompt = await verifyPlanPrompt(repo, { ...prepared, config }, options.tickets);
   return { job: { index: options.index }, batch: { index: options.index, prompt } };
 }
 

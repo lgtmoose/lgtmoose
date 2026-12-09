@@ -266,6 +266,8 @@ async function main(): Promise<void> {
         maxReplyJudgements: config.maxReplyJudgements,
         maxExplanations: config.maxExplanations,
         chain: config,
+        // The planner writes scenarios only for a repository verify runs may run (NIC-1356).
+        ...verifyRunsProp(verifyRunsPolicy(config)),
       },
       maxConcurrency: config.maxConcurrency,
       runnerAlive: async (id) => (await runners.live(staleMs)).has(id),

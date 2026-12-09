@@ -15,6 +15,8 @@ import {
   tierPrices,
   type RepoConfig,
   type Tier,
+  type VerifyRunsPolicy,
+  verifyRunsProp,
 } from "@lgtmoose/config";
 import {
   FINDING_LIMITS,
@@ -121,6 +123,11 @@ export interface PrepareSettings {
    * batches try (`personalCredentialFor`). Left out: none.
    */
   chain?: ChainConfig;
+  /**
+   * The deployment's verify-run policy (NIC-1356): the planner writes scenarios only for a
+   * repository it lists. Left out: verify runs are off, and it writes none.
+   */
+  verifyRuns?: VerifyRunsPolicy;
 }
 
 /**
@@ -2052,6 +2059,7 @@ export async function prepare(
                 ...(recheck === undefined ? [] : [recheck.index]),
               ) + 1,
             answersOnly: !planAsked && (answersOnly || claimsOnly),
+            ...verifyRunsProp(settings.verifyRuns),
             ...(planTickets === undefined ? {} : { tickets: planTickets }),
           });
     const planBatch = verifyPlan.batch;
