@@ -80,7 +80,7 @@ export const verifyRunsDeploySchema = z
       .max(VERIFY_RUNS_DEPLOY_LIMITS.hosts)
       .default([])
       .describe(
-        "Egress hosts this deployment approves for verify environments: at most 20. A repository's verify.hosts must each be listed here. Exact hostnames; GitHub's are refused.",
+        "Egress hosts this deployment approves for verify environments: at most 20. A repository's verify.hosts must each be listed here. Exact hostnames; GitHub's are refused. Requests through the egress proxy to a same-region S3 bucket fail with 403 AccessDenied, because the proxy reaches S3 through the VPC's gateway endpoint, which allows only the deployment's artifact bucket and reads of ECR's image-layer bucket; the config doesn't reject such a host.",
       ),
   })
   .strict()
