@@ -1,0 +1,350 @@
+import {
+  agentFindingsMarkdown,
+  blockerText,
+  countsNote,
+  decisionLine,
+  isOwnFinding,
+  type RunDecision,
+} from "@lgtmoose/core/agent-markdown";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { SignedOut, api, errorText, post } from "../api.js";
+import { PrLink, RouteLink, Table } from "../components.js";
+import {
+  answerRefusal,
+  answerState,
+  DECLINE_REASON_LIMIT,
+  declineReasonProblem,
+  findingsQuery,
+  severityLabel,
+} from "../format.js";
+import { usePage } from "../page.js";
+import type { Finding } from "../types.js";
+
+export interface FindingsReply {
+  findings: Finding[];
+  /** One PR's latest decision (NIC-1145): null when none is recorded; absent from an older API. */
+  decision?: RunDecision | null;
+}
+
+export function loadFindings(
+  repo: string | undefined,
+  pr: number | undefined,
+): Promise<FindingsReply> {
+  return api<FindingsReply>(`/api/findings${findingsQuery(repo, pr)}`);
+}
+
+type Answer = { outcome: "fixed" } | { outcome: "declined"; reason: string };
+
+/** An answer given on this page: a fixed one keeps when it was claimed, as the API records it. */
+type Answered = { outcome: "declined" } | { outcome: "fixed"; at: string };
+
+/**
+ * Fixed and Decline for one of LGTMoose's findings (NIC-1142). Fixed doesn't close it: the next
+ * review's recheck does, if the problem is gone. Decline asks for a reason and closes it at once.
+ * On success only this finding's row changes, never the whole page, so another finding's answer
+ * in flight, its message and a reason being typed are left alone.
+ */
+export function AnswerControls({
+  finding,
+  onAnswered,
+}: {
+  finding: Finding;
+  onAnswered: (outcome: Answer["outcome"]) => void;
+}): ReactNode {
+  const { reload } = usePage();
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [status, setStatus] = useState("");
+  // Every control for this finding, all held while either answer is being sent.
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<Answer["outcome"]>();
+  const reasonField = useRef<HTMLTextAreaElement>(null);
+
+  if (done !== undefined) {
+    return (
+      <div className="answer">
+        <p className="muted">
+          {done === "fixed"
+            ? "Fixed: waiting for recheck. The next review checks it again."
+            : "Declined: it no longer counts."}
+        </p>
+      </div>
+    );
+  }
+
+  const send = async (payload: Answer): Promise<void> => {
+    setBusy(true);
+    try {
+      const { status: code, body } = await post(
+        `/api/findings/${encodeURIComponent(finding.id)}/ack`,
+        payload,
+      );
+      if (code === 200) {
+        onAnswered(payload.outcome);
+        setDone(payload.outcome);
+        return;
+      }
+      setStatus(answerRefusal(code, typeof body.error === "string" ? body.error : undefined));
+    } catch (error) {
+      if (error instanceof SignedOut) {
+        await reload();
+        return;
+      }
+      setStatus(errorText(error));
+    }
+    setBusy(false);
+  };
+
+  // No maxlength: a pasted reason is never cut short. `declineReasonProblem` refuses one that's
+  // too long, by the same trimmed length the counter shows.
+  const length = reason.trim().length;
+  // Fixed only where a recheck can check it: the API refuses a claim on anything else.
+  const canClaim = finding.recheckable === true;
+  return (
+    <div className="answer">
+      <div>
+        {canClaim ? (
+          <button type="button" disabled={busy} onClick={() => void send({ outcome: "fixed" })}>
+            Fixed
+          </button>
+        ) : undefined}
+        {canClaim ? " " : undefined}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            flushSync(() => setOpen(true));
+            reasonField.current?.focus();
+          }}
+        >
+          Decline
+        </button>
+      </div>
+      <div className="decline" hidden={!open}>
+        <textarea
+          ref={reasonField}
+          rows={3}
+          aria-label="Why this isn't a problem"
+          placeholder="Why this isn't a problem"
+          value={reason}
+          disabled={busy}
+          onChange={(event) => setReason(event.target.value)}
+        />
+        <div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              const problem = declineReasonProblem(reason);
+              if (problem !== undefined) {
+                setStatus(problem);
+                return;
+              }
+              void send({ outcome: "declined", reason: reason.trim() });
+            }}
+          >
+            Send decline
+          </button>{" "}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setOpen(false);
+              setStatus("");
+            }}
+          >
+            Cancel
+          </button>{" "}
+          <span className="muted">
+            {length > DECLINE_REASON_LIMIT ? (
+              <span className="sev-blocking">{`${length} / ${DECLINE_REASON_LIMIT}: too long`}</span>
+            ) : (
+              `${length} / ${DECLINE_REASON_LIMIT}`
+            )}
+          </span>
+        </div>
+      </div>
+      <span role="status" className="muted">
+        {status}
+      </span>
+    </div>
+  );
+}
+
+/** Copies `text`; where the Clipboard API isn't allowed, shows it selected to copy by hand. */
+function CopyForAgent({ text, repo }: { text: () => string; repo: string }): ReactNode {
+  // A new object for each fallback, so a second click selects the text again.
+  const [said, setSaid] = useState<{ copied: true } | { fallback: string }>();
+  const area = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    // Filled here, as a plain field is, then selected: the text stays out of the markup.
+    if (said !== undefined && "fallback" in said && area.current !== null) {
+      area.current.value = said.fallback;
+      area.current.focus();
+      area.current.select();
+    }
+  }, [said]);
+  return (
+    <p>
+      <button
+        type="button"
+        onClick={() => {
+          const value = text();
+          const fallback = () => setSaid({ fallback: value });
+          if (navigator.clipboard === undefined) {
+            fallback();
+            return;
+          }
+          navigator.clipboard.writeText(value).then(
+            () => setSaid({ copied: true }),
+            () => fallback(),
+          );
+        }}
+      >
+        Copy for agent
+      </button>{" "}
+      <RouteLink route={{ page: "findings", repo }}>{`All of ${repo}`}</RouteLink>
+      {/* A div in the paragraph, as the page has always had: built in the DOM, never parsed. */}
+      <div role="status" className="muted">
+        {said !== undefined && "copied" in said ? "Copied." : undefined}
+        {said !== undefined && "fallback" in said ? (
+          <>
+            Select all and copy:
+            <textarea ref={area} rows={12} readOnly className="copy" />
+          </>
+        ) : undefined}
+      </div>
+    </p>
+  );
+}
+
+/** Why it can't close yet, and who can unblock it (NIC-1202): the CLI's words. */
+function FindingState({ finding }: { finding: Finding }): ReactNode {
+  const said = answerState(finding);
+  const blocker = finding.blocker === undefined ? undefined : blockerText(finding.blocker);
+  return (
+    <div>
+      {said === undefined ? undefined : <p className="muted">{said}</p>}
+      {blocker === undefined ? undefined : (
+        <p className="blocker">
+          <strong>Still open: </strong>
+          {blocker.why} <strong>Who can unblock it: </strong>
+          {blocker.unblock}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Open findings: everywhere, in one repository, or on one pull request, which can answer them. */
+export function Findings({
+  repo,
+  pr,
+  login,
+  reply,
+}: {
+  repo: string | undefined;
+  pr: number | undefined;
+  login: string;
+  reply: FindingsReply;
+}): ReactNode {
+  const { findings } = reply;
+  const onePr = repo !== undefined && pr !== undefined;
+  const knowsDecision = reply.decision !== undefined;
+  const decision = reply.decision ?? undefined;
+  // Answers given on this page, so Copy for agent matches what the page now shows without
+  // fetching the list again: a declined finding is left out, a fixed one is marked claimed.
+  const [answers, setAnswers] = useState<ReadonlyMap<string, Answered>>(new Map());
+  const answer = (finding: Finding) => (outcome: Answer["outcome"]) => {
+    const answered: Answered =
+      outcome === "fixed" ? { outcome, at: new Date().toISOString() } : { outcome };
+    setAnswers((before) => new Map(before).set(finding.id, answered));
+  };
+  const forAgent = (): Finding[] =>
+    findings.flatMap((finding) => {
+      const answered = answers.get(finding.id);
+      if (answered === undefined) return [finding];
+      if (answered.outcome === "declined") return [];
+      // As the API records it: the claim is now this person's, and no run has looked at it yet
+      // (NIC-1202), so the API gives no reason until one has.
+      const claimed: Finding = { ...finding, fixClaimedAt: answered.at, fixClaimedBy: login };
+      delete claimed.blocker;
+      return [claimed];
+    });
+  let heading = "Open findings";
+  if (onePr) heading = `Findings on ${repo}#${pr}`;
+  else if (repo !== undefined) heading = `Open findings in ${repo}`;
+  const note = onePr && knowsDecision ? countsNote(decision, findings) : undefined;
+  return (
+    <>
+      <h1>{heading}</h1>
+      {onePr && knowsDecision ? (
+        <p>
+          <strong>{decisionLine(decision)}</strong>{" "}
+          <RouteLink route={{ page: "runs", repo, pr }}>All runs</RouteLink>
+        </p>
+      ) : undefined}
+      {note === undefined ? undefined : <p className="muted">{note}</p>}
+      {onePr ? (
+        <CopyForAgent
+          repo={repo}
+          // The same markdown as `lgtmoose findings <repo>#<pr> --format md`.
+          text={() =>
+            agentFindingsMarkdown({
+              repo,
+              number: pr,
+              findings: forAgent(),
+              ...(knowsDecision ? { decision } : {}),
+            })
+          }
+        />
+      ) : undefined}
+      {onePr ? (
+        <p className="muted">
+          Fixed doesn't close a finding: the next review checks it again and closes it if the
+          problem is gone. Decline closes it at once, with your reason; a pull request's author
+          can't decline a blocking or protected finding. Answering needs write access to the
+          repository.
+        </p>
+      ) : undefined}
+      {findings.length === 0 ? (
+        <p className="muted">No open findings.</p>
+      ) : (
+        <Table
+          headings={["Severity", "Pull request", "Where", "Finding", "Raised by", ""]}
+          rows={findings.map((finding) => [
+            <span className={`sev-${finding.severity}`}>{severityLabel(finding.severity)}</span>,
+            // The PR view lists only LGTMoose's own, so only those link to it.
+            onePr || !isOwnFinding(finding) ? (
+              <PrLink repo={finding.repo} number={finding.number} />
+            ) : (
+              <span>
+                <PrLink repo={finding.repo} number={finding.number} />{" "}
+                <RouteLink route={{ page: "findings", repo: finding.repo, pr: finding.number }}>
+                  Just this PR
+                </RouteLink>
+              </span>
+            ),
+            finding.path === undefined
+              ? "—"
+              : `${finding.path}${finding.line === undefined ? "" : `:${finding.line}`}${finding.status === "outdated" ? " (changed since)" : ""}`,
+            <div>
+              <strong>{finding.title}</strong>
+              <span className="muted">{` (${finding.ruleCategory})`}</span>
+              <pre className="body">{finding.body}</pre>
+            </div>,
+            isOwnFinding(finding) ? "LGTMoose" : (finding.sourceLogin ?? finding.source),
+            <div>
+              {/* The earlier answer's line, which a new answer replaces. */}
+              {answers.has(finding.id) ? <div /> : <FindingState finding={finding} />}
+              {onePr && finding.canAnswer === true ? (
+                <AnswerControls finding={finding} onAnswered={answer(finding)} />
+              ) : undefined}
+            </div>,
+          ])}
+        />
+      )}
+    </>
+  );
+}
