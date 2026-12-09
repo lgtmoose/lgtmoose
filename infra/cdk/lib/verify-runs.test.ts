@@ -754,8 +754,10 @@ function scan(templates: Templates): Scan {
   const keys: string[] = [];
   // Each masked asset hash, with the properties that hold it.
   const hashes = new Map<string, string[]>();
-  // Each asset by hash, as its manifest names it, and the migrations directory's hash.
-  const assets = new Map<string, string>([[hashDirectory(MIGRATIONS_DIR), "migrations directory"]]);
+  // Each asset by hash, as its manifest names it, and the migrations directory's hash, named
+  // when the migrations resource holds it.
+  const assets = new Map<string, string>();
+  const migrationsHash = hashDirectory(MIGRATIONS_DIR);
   for (const { assets: listedAssets } of Object.values(templates)) {
     for (const [hash, name] of Object.entries(listedAssets ?? {}).sort(([, a], [, b]) =>
       a.localeCompare(b),
@@ -790,6 +792,10 @@ function scan(templates: Templates): Scan {
     if (Transform !== undefined) problems.push(`${stack}: a Transform, which changes the template`);
     if (JSON.stringify(template).includes('"Fn::Transform"')) {
       problems.push(`${stack}: an Fn::Transform, which changes the template`);
+    }
+    // § marks a masked hash in a line, so no value may hold one, split or whole.
+    if (JSON.stringify(template).includes("§")) {
+      problems.push(`${stack}: a value holding §, which marks a hash`);
     }
     const context = { env, exports: resolved };
     // The template's other sections, an entry a line: what a parameter, mapping, condition or
@@ -889,15 +895,22 @@ function scan(templates: Templates): Scan {
             continue;
           }
           const key = statementKey(held, statement, (value) => canonical(value, env, resolved));
-          if (key === undefined) report(`an unrecognised value: ${JSON.stringify(statement)}`);
-          else keys.push(key);
+          if (key === undefined) {
+            report(`an unrecognised value: ${JSON.stringify(statement)}`);
+            continue;
+          }
+          const textual = statementTextProblem(key.slice(held.length));
+          if (textual === undefined) keys.push(key);
+          else report(textual);
         }
       };
       const unpinned = { ...UNPINNED["*"], ...UNPINNED[resource.Type] };
-      if (JSON.stringify(props).includes("§")) problem("a value holding §, which marks a hash");
-      const masked = maskAssets(resource.Type, id, props, env, (hash, key) =>
-        hashes.set(hash, [...(hashes.get(hash) ?? []), `${holder} ${key}`]),
-      );
+      const masked = maskAssets(resource.Type, id, props, env, (hash, key) => {
+        hashes.set(hash, [...(hashes.get(hash) ?? []), `${holder} ${key}`]);
+        if (key === "migrationsHash" && hash === migrationsHash && !assets.has(hash)) {
+          assets.set(hash, `${stack}/migrations directory`);
+        }
+      });
       for (const [key, value] of Object.entries(masked)) {
         if (key in unpinned || scanned?.documents.includes(key)) continue;
         if (resource.Type === "AWS::StepFunctions::StateMachine" && key === "DefinitionString") {
@@ -960,10 +973,13 @@ function scan(templates: Templates): Scan {
       problems.push(`${holders.sort().join(", ")}: an asset hash no asset manifest lists`);
     }
   }
+  // Only a hash `maskAssets` masked and a manifest lists is labelled. Any other § is a problem
+  // above, so the scan fails whatever the line reads.
   const labelled = keys.map((key) =>
-    key.replace(/§([0-9a-f]{64})§/g, (_, hash: string) =>
-      intrinsic(`Asset:${assets.get(hash) ?? "unlisted"}`),
-    ),
+    key.replace(/§([0-9a-f]{64})§/g, (mark, hash: string) => {
+      const name = hashes.has(hash) ? assets.get(hash) : undefined;
+      return name === undefined ? mark : intrinsic(`Asset:${name}`);
+    }),
   );
   return { problems, keys: labelled.sort() };
 }
@@ -986,6 +1002,21 @@ function refs(value: unknown): string[] {
         : refs(body);
     return [...variables.filter((name) => !own.includes(name)), ...refs(locals)];
   });
+}
+
+const TAGS =
+  "a condition or policy variable on a resource's or principal's tags, which the snapshot leaves out";
+
+/**
+ * Why a statement's line, as `statementKey` writes it, can't be allowed, or undefined when it
+ * can. It reads the text the snapshot holds, with each `Fn::Join` and `Fn::Sub` already joined,
+ * so no pattern can be split across parts.
+ */
+function statementTextProblem(text: string): string | undefined {
+  if (/\$\{[^}]*(Resource|Principal)Tag\//i.test(text)) return TAGS;
+  // What a dynamic reference resolves to is read at deploy time, not from the templates.
+  if (text.includes("{{resolve:")) return "a dynamic reference";
+  return undefined;
 }
 
 /** Why a statement can't be read, or undefined when it can. */
@@ -1013,15 +1044,7 @@ function statementProblem(
   const conditionKeys = Object.values(
     (statement.Condition ?? {}) as Record<string, object>,
   ).flatMap((test) => Object.keys(test ?? {}));
-  const text = JSON.stringify(statement);
-  if (
-    conditionKeys.some((key) => /(Resource|Principal)Tag\//i.test(key)) ||
-    /\$\{[^}]*(Resource|Principal)Tag\//i.test(text)
-  ) {
-    return "a condition or policy variable on a resource's or principal's tags, which the snapshot leaves out";
-  }
-  // What a dynamic reference resolves to is read at deploy time, not from the templates.
-  if (text.includes("{{resolve:")) return "a dynamic reference";
+  if (conditionKeys.some((key) => /(Resource|Principal)Tag\//i.test(key))) return TAGS;
   // A parameter, or anything else the template doesn't hold, is set at deploy time.
   const outside = refs(statement).filter((ref) => PSEUDO[ref] === undefined && !(ref in resources));
   if (outside.length > 0)
@@ -1044,7 +1067,8 @@ const HEADER = (name: string) =>
     "# - each parameter, mapping, condition and rule, after its stack.",
     "# Imports read as the values they import, the stack's region and account as ⟪Region⟫ and",
     "# ⟪Account⟫, and an asset's hash, where CDK writes one, as ⟪Asset:<stack>/<its name>⟫,",
-    "# as the stack's asset manifest names it.",
+    "# as the stack's asset manifest names it; the migrations directory's hash as",
+    "# ⟪Asset:<stack>/migrations directory⟫.",
     "# A diff here is a change to what's deployed:",
     "# review it before updating with `vitest -u`.",
   ].join("\n");
@@ -1569,6 +1593,28 @@ describe("verify runs in the stacks", () => {
         expect.stringContaining("a value holding §, which marks a hash"),
       ]);
     }
+    // Outside any resource's properties too: a parameter's default against a condition, which
+    // would read alike whichever hash each held; and a mark split across a join.
+    const a = `§${"a".repeat(64)}§`;
+    const flipped = structuredClone(on);
+    const workflow = flipped["Lgtmoose-Workflow"];
+    const conversation = workflow?.Resources.ConversationFunction7337ABEA;
+    if (workflow === undefined || conversation === undefined) throw new Error("no workflow");
+    workflow.Parameters = { ...workflow.Parameters, P: { Type: "String", Default: a } };
+    workflow.Conditions = { C: { "Fn::Equals": [{ Ref: "P" }, `§${"b".repeat(64)}§`] } };
+    conversation.Condition = "C";
+    expect(scan(flipped).problems).toEqual([
+      "Lgtmoose-Workflow: a value holding §, which marks a hash",
+    ]);
+    const split = structuredClone(on);
+    gateway(split).Environment = {
+      Variables: { X: { "Fn::Join": ["", ["§", "a".repeat(64), "§"]] } },
+    };
+    expect(scan(split).problems).toEqual(["Lgtmoose-Api: a value holding §, which marks a hash"]);
+    // Nor is a mark `maskAssets` didn't make read as an asset.
+    expect(scan(flipped).keys).toContain(
+      `Lgtmoose-Workflow Conditions/C {"Fn::Equals":["⟪Ref:P⟫","§${"b".repeat(64)}§"]}`,
+    );
     // A hash in a statement is never masked.
     const resourced = (hash: string) =>
       diff(
@@ -1604,6 +1650,7 @@ describe("verify runs in the stacks", () => {
       ["${Img}", ["a parameter without a default: Img"]],
       [["${Img}:latest", {}], ["a parameter without a default: Img"]],
       [["${Img}", { Img: "x" }], []],
+      [["${X}", { X: { Ref: "Img" } }], ["a parameter without a default: Img"]],
       ["${!Img}", []],
     ] as const) {
       const subbed = structuredClone(on);
@@ -1688,6 +1735,17 @@ describe("verify runs in the stacks", () => {
         s.Condition = { StringEquals: { "aws:userid": "${aws:ResourceTag/owner}" } };
       }),
     ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
+    // Split across an Fn::Join, as the line reads them joined.
+    expect(
+      statementWith((s) => {
+        s.Resource = { "Fn::Join": ["", ["arn:aws:s3:::${aws:Princip", "alTag/team}/*"]] };
+      }),
+    ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
+    expect(
+      statementWith((s) => {
+        s.Resource = { "Fn::Join": ["", ["{{", "resolve:ssm:/somewhere}}"]] };
+      }),
+    ).toEqual([expect.stringContaining("a dynamic reference")]);
     for (const key of ["Resource", "Action"]) {
       expect(
         statementWith((s) => {

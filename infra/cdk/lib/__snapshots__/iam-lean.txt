@@ -8,7 +8,8 @@
 # - each parameter, mapping, condition and rule, after its stack.
 # Imports read as the values they import, the stack's region and account as ⟪Region⟫ and
 # ⟪Account⟫, and an asset's hash, where CDK writes one, as ⟪Asset:<stack>/<its name>⟫,
-# as the stack's asset manifest names it.
+# as the stack's asset manifest names it; the migrations directory's hash as
+# ⟪Asset:<stack>/migrations directory⟫.
 # A diff here is a change to what's deployed:
 # review it before updating with `vitest -u`.
 Lgtmoose-Api Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
@@ -280,7 +281,7 @@ Lgtmoose-Data/Migrations DeletionPolicy "Delete"
 Lgtmoose-Data/Migrations ServiceToken "⟪GetAtt:MigrateProviderframeworkonEvent252E0912.Arn⟫"
 Lgtmoose-Data/Migrations UpdateReplacePolicy "Delete"
 Lgtmoose-Data/Migrations databaseEndpoint "⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫"
-Lgtmoose-Data/Migrations migrationsHash "⟪Asset:migrations directory⟫"
+Lgtmoose-Data/Migrations migrationsHash "⟪Asset:Lgtmoose-Data/migrations directory⟫"
 Lgtmoose-Meta Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
 Lgtmoose-Meta Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
 Lgtmoose-Meta/Version6A868472 Description "Deployed LGTMoose version"
