@@ -119,4 +119,4 @@ These need a person, or a real repository with the App installed:
 - A full review on a real PR: clone, model call, posted review and check run.
 - The review-thread sync through GitHub's GraphQL API (resolving a thread on a real LGTMoose comment).
 - That the egress proxy lets the sandbox reach each provider's hosts and nothing else.
-- The Grok Build CLI tarball checksums, recorded when a Grok Build provider is first built.
+- The Grok Build CLI tarball checksums. Nothing in the repo records them: someone with access to downloads.cursor.com downloads each tarball and records its SHA-256 by hand in `GROK_BUILD_SHA256` (`packages/harness/src/version.ts`); the image build only checks them. While they're empty, a grok-build provider fails synth unless the deploy allows an unverified CLI (`LGTMOOSE_ALLOW_UNVERIFIED_GROK_BUILD=1`), which installs the CLI unverified.
