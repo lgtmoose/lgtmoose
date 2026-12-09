@@ -1751,8 +1751,8 @@ describe("generated files (NIC-1201)", () => {
     expect(report.dropped).toEqual([{ finding: onGenerated, reason: "misplaced" }]);
   });
 
-  it("skips what the base's package scripts write, as in partake-app#282 (no .gitattributes)", async () => {
-    // partake-app's layout: @repo/api-types writes openapi.json (fetched) and
+  it("skips what the base's package scripts write, as in a private repository (NIC-1201, no .gitattributes)", async () => {
+    // That repository's layout: @repo/api-types writes openapi.json (fetched) and
     // src/generated.d.ts (openapi-typescript); generated.d.ts imports nothing.
     const manifest = JSON.stringify({
       name: "@repo/api-types",
@@ -1771,9 +1771,9 @@ describe("generated files (NIC-1201)", () => {
         "packages/api-types/src/generated.d.ts": `${TYPES_HEADER}export interface paths {}\n`,
         "packages/schemas/src/operations/day-part.ts": "export const dayPart = 1;\n",
       },
-      "partake base",
+      "base",
     );
-    await git(work, "checkout", "--quiet", "-b", "partake-282");
+    await git(work, "checkout", "--quiet", "-b", "day-parts");
     headSha = await commit(
       {
         "packages/api-types/openapi.json":

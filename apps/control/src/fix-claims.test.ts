@@ -191,7 +191,7 @@ describe("checkedFixClaims (NIC-1201)", () => {
   });
 });
 
-describe("recheckOutcome on a claim on a skipped file (partake-app#282, NIC-1201)", () => {
+describe("recheckOutcome on a claim on a skipped file (a private repository's PR, NIC-1201)", () => {
   const GENERATED = "packages/api-types/src/generated.d.ts";
   const FIX = "packages/schemas/src/operations/day-part.ts";
   it("marks it checked once on an unnamed 'gone', though the generated file went unread", () => {
