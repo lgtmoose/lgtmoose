@@ -22,8 +22,8 @@ import { readBudgets } from "../spend.js";
 
 /**
  * The dashboard service under docker compose (NIC-1056): the page and the dashboard API on one
- * origin, as on AWS. It holds a database login that reads reviews and changes only sessions and
- * learnings' status (`ensureDashboardRole`), the App's OAuth client and its own signing key, in a
+ * origin, as on AWS. It holds a database login of its own (`ensureDashboardRole`), whose rights
+ * "The dashboard" in docs/compose.md lists, the App's OAuth client and its own signing key, in a
  * secrets directory of its own: never the App's private key, the webhook secret, a model
  * credential or the Docker socket.
  *
