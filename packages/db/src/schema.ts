@@ -1102,9 +1102,8 @@ export const learningSyncChecks = pgTable("learning_sync_checks", {
 });
 
 /**
- * A verify run's state (NIC-1247). Only `blocked` is written until the runner is deployed
- * (NIC-1321): an accepted `@lgtmoose verify` is recorded as waiting for a runner. The rest are
- * the runner's.
+ * A verify run's state (NIC-1247): queued when accepted, running once the runner starts, then
+ * passed, failed or blocked from its result.
  */
 export const verifyRunStatus = pgEnum("verify_run_status", [
   "queued",
