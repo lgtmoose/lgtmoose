@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fakeControls, renderPage, stubApi } from "../testing.js";
 import type { Setting } from "../types.js";
-import { SettingsPage } from "./settings.js";
+import { loadSettings, SettingsPage } from "./settings.js";
 
 const MONTHLY = "budgets.monthlyUsd";
 const RUNS = "budgets.perPullRequest.runsPerDay";
@@ -248,5 +248,69 @@ describe("a setting that is on or off", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
     // Its value and its default.
     expect(within(row(SHADOW)).getAllByText("true")).toHaveLength(2);
+  });
+});
+
+describe("when a stored override is invalid (NIC-1452)", () => {
+  const ERROR =
+    "the stored settings are invalid, so none can be shown: ✖ Too small (overrides stored: budgets.monthlyUsd, shadow)";
+  const STORED = ["budgets.monthlyUsd", "shadow"];
+
+  async function loaded() {
+    stubApi({ "GET /api/settings": { status: 409, body: { error: ERROR, stored: STORED } } });
+    return loadSettings();
+  }
+
+  it("shows the API's message and, for an owner, a Reset per stored override", async () => {
+    renderPage(<SettingsPage {...await loaded()} owner={true} login="ada" />);
+    expect(screen.getByRole("alert").textContent).toBe(ERROR);
+    expect(screen.getAllByRole("button", { name: "Reset to file" })).toHaveLength(2);
+    for (const key of STORED) expect(button(key, "Reset to file")).toBeTruthy();
+    expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
+  });
+
+  it("shows anyone else the message and the stored overrides, with no buttons", async () => {
+    renderPage(<SettingsPage {...await loaded()} owner={false} login="mo" />);
+    expect(screen.getByRole("alert").textContent).toBe(ERROR);
+    for (const key of STORED) expect(row(key)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("resets one with DELETE after a confirm, then loads the page again", async () => {
+    const data = await loaded();
+    const sent = stubApi({
+      "DELETE /api/settings/shadow": { body: { key: "shadow", value: true, source: "file" } },
+    });
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    const controls = fakeControls();
+    renderPage(<SettingsPage {...data} owner={true} login="ada" />, controls);
+    fireEvent.click(button("shadow", "Reset to file"));
+    await waitFor(() => expect(controls.reloads).toBe(1));
+    expect(confirm).toHaveBeenCalledWith("Reset shadow to the deploy file's value?");
+    expect(sent).toEqual([{ method: "DELETE", path: "/api/settings/shadow", body: undefined }]);
+  });
+
+  it("shows the API's refusal of a reset, and doesn't load again", async () => {
+    const data = await loaded();
+    stubApi({ "DELETE /api/settings/shadow": { status: 403, body: { error: "owners only" } } });
+    vi.stubGlobal("confirm", () => true);
+    const controls = fakeControls();
+    renderPage(<SettingsPage {...data} owner={true} login="ada" />, controls);
+    fireEvent.click(button("shadow", "Reset to file"));
+    expect((await within(row("shadow")).findByRole("alert")).textContent).toBe("owners only");
+    expect(controls.reloads).toBe(0);
+  });
+
+  it("shows the message of a failure that sends no stored keys, with no list", async () => {
+    stubApi({ "GET /api/settings": { status: 500, body: { error: "the database is down" } } });
+    renderPage(<SettingsPage {...await loadSettings()} owner={true} login="ada" />);
+    expect(screen.getByRole("alert").textContent).toBe("the database is down");
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("still fails the load, with the status, when the API sends no message", async () => {
+    stubApi({ "GET /api/settings": { status: 502, body: {} } });
+    await expect(loadSettings()).rejects.toThrow("The dashboard API answered 502.");
   });
 });

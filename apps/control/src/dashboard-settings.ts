@@ -20,6 +20,8 @@ import { budgetsWithOverrides } from "./spend.js";
  *
  * - `GET /api/settings`: every runtime setting's effective value, whether it comes from the
  *   deploy file or the database, its default and its description. Any member of an allowed org.
+ *   If a stored override is invalid, a 409 with zod's message (`error`) and the stored keys
+ *   of current settings (`stored`).
  * - `PUT /api/settings/{key}` with `{"value": …}` sets an override; `DELETE` removes it, so the
  *   file's value applies again. Only an owner of an allowed org, and with a token, only a token
  *   GitHub shows can administer orgs (NIC-1414). A `PUT` is checked against the merged config
@@ -106,10 +108,12 @@ async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<
   const applied = applyRuntimeSettings(fileConfig(deps), overrides);
   if (!applied.success) {
     // An override a later release's schema refuses: zod's message names it, so an owner can
-    // remove it, which is never refused.
-    const stored = rows.map((row) => row.key).join(", ");
+    // remove it, which is never refused. `stored` lists the overrides of current settings, for
+    // the page's Reset buttons: a key a later release dropped is ignored, and can't be unset here.
+    const keys = rows.map((row) => row.key);
     return json(409, {
-      error: `the stored settings are invalid, so none can be shown: ${applied.message} (overrides stored: ${stored}). Unset the invalid one, and the deploy config's value applies again`,
+      error: `the stored settings are invalid, so none can be shown: ${applied.message} (overrides stored: ${keys.join(", ")}). Unset the invalid one, and the deploy config's value applies again`,
+      stored: keys.filter(isRuntimeSettingKey),
     });
   }
   return json(200, {

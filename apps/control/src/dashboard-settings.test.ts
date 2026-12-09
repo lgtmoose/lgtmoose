@@ -261,6 +261,8 @@ describe("PUT and DELETE /api/settings/{key}", () => {
     expect(broken.status).toBe(409);
     expect(String(broken.body.error)).toMatch(/budgets\.monthlyUsd/);
     expect(String(broken.body.error)).toMatch(/budgets\.perRepoMonthlyUsd/);
+    // And as a list, for the dashboard's Reset buttons (NIC-1452).
+    expect(broken.body.stored).toEqual(["budgets.monthlyUsd", "budgets.perRepoMonthlyUsd"]);
     // A change is still checked against them.
     const put = await call(OWNER, "PUT", "/api/settings/budgets.verifyPerRepoMonthlyUsd", {
       value: 30,
@@ -281,6 +283,18 @@ describe("PUT and DELETE /api/settings/{key}", () => {
     expect(await entry("budgets.perRepoMonthlyUsd")).toMatchObject({ value: 40, source: "file" });
     expect(await db.select().from(settings)).toEqual([]);
     expect(await recorded()).toHaveLength(2);
+  });
+
+  it("leaves a key a later release dropped out of the 409's stored keys (NIC-1452)", async () => {
+    await db.insert(settings).values([
+      { key: "budgets.monthlyUsd", value: -1, updatedBy: "Olga" },
+      { key: "budgets.retiredUsd", value: 5, updatedBy: "Olga" },
+    ]);
+    const broken = await call(MEMBER, "GET", "/api/settings");
+    expect(broken.status).toBe(409);
+    // Its DELETE answers 404, so the page offers no Reset for it.
+    expect(broken.body.stored).toEqual(["budgets.monthlyUsd"]);
+    expect((await call(OWNER, "DELETE", "/api/settings/budgets.retiredUsd")).status).toBe(404);
   });
 });
 
