@@ -10,14 +10,15 @@ Read [The Docker socket](#the-docker-socket) before you run it.
 
 ## What runs
 
-| Service        | Does                                                                                                       | Reaches                                                                                                  |
-| -------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `gateway`      | Verifies GitHub's webhooks and queues jobs                                                                 | The internet (inbound, on `GATEWAY_PORT`), Postgres as a login that may only add jobs                    |
-| `runner`       | The dispatcher, the review workflow, prepare and post, `@lgtmoose` commands and replies, and the schedules | Postgres, GitHub, the secrets directory, the Docker socket                                               |
-| `dashboard`    | The [dashboard](dashboard.md)'s page and API, on one origin. Optional: the `dashboard` profile             | The internet (inbound, on `DASHBOARD_PORT`, and GitHub), Postgres as its own login, `secrets/dashboard/` |
-| `egress-proxy` | Lets sandboxes reach the model APIs in `LGTMOOSE_EGRESS_HOSTS`, and nothing else                           | The internet (outbound), the sandbox network                                                             |
-| sandboxes      | One per batch, started and removed by the runner: run the reviewer on that batch                           | The sandbox network only: the egress proxy is their one way out                                          |
-| `postgres`     | Jobs, runs, findings, learnings, artifacts                                                                 | The internal database network only                                                                       |
+| Service               | Does                                                                                                                        | Reaches                                                                                                  |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `gateway`             | Verifies GitHub's webhooks and queues jobs                                                                                  | The internet (inbound, on `GATEWAY_PORT`), Postgres as a login that may only add jobs                    |
+| `runner`              | The dispatcher, the review workflow, prepare and post, `@lgtmoose` commands and replies, and the schedules                  | Postgres, GitHub, the secrets directory, the Docker socket                                               |
+| `dashboard`           | The [dashboard](dashboard.md)'s page and API, on one origin. Optional: the `dashboard` profile                              | The internet (inbound, on `DASHBOARD_PORT`, and GitHub), Postgres as its own login, `secrets/dashboard/` |
+| `egress-proxy`        | Lets sandboxes reach the model APIs in `LGTMOOSE_EGRESS_HOSTS`, and nothing else                                            | The internet (outbound), the sandbox network                                                             |
+| `verify-egress-proxy` | Lets [verify runners](verify.md#the-runner) reach `LGTMOOSE_VERIFY_HOSTS`, and nothing else. Optional: the `verify` profile | The internet (outbound), the verify network                                                              |
+| sandboxes             | One per batch, started and removed by the runner: run the reviewer on that batch                                            | The sandbox network only: the egress proxy is their one way out                                          |
+| `postgres`            | Jobs, runs, findings, learnings, artifacts                                                                                  | The internal database network only                                                                       |
 
 On a schedule, the runners also:
 

@@ -70,7 +70,7 @@ import {
   type ReviewProvider,
 } from "./review-workflow.js";
 import { partialArnHidesName, secretArnPattern, secretId } from "./secret-ref.js";
-import { taskImage } from "./images.js";
+import { localImage, taskImage } from "./images.js";
 import { sandboxBuildArgs } from "./sandbox-image.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -194,6 +194,11 @@ export interface WorkflowStackProps extends StackProps {
    * access: no role here can read a verify environment.
    */
   verifyRuns?: VerifyRunsPolicy;
+  /**
+   * The verify runner (NIC-1321): its own security group, and the verify egress proxy's URL when
+   * `verify.hosts` lists any. Given only with verify runs on. Left out: no runner task.
+   */
+  verifyRunner?: { securityGroup: ISecurityGroup; proxyUrl?: string };
   /** How long a push's review waits for the next push (`reviewDebounceSeconds`). Left out: 60. */
   reviewDebounceSeconds?: number;
   /**
@@ -279,6 +284,8 @@ export class WorkflowStack extends Stack {
   /** Comment jobs the dispatcher forwards, for the conversation Lambda. */
   readonly conversationQueue: Queue;
   readonly conversationFunction: NodejsFunction;
+  /** The verify runner's task definition (NIC-1321), only with verify runs on. */
+  readonly verifyRunnerTaskDefinition: FargateTaskDefinition | undefined;
 
   constructor(scope: Construct, id: string, props: WorkflowStackProps) {
     super(scope, id, props);
@@ -648,6 +655,11 @@ export class WorkflowStack extends Stack {
     this.learningsSync(props, retention);
     this.conversationFunction = this.conversation(props, retention);
 
+    this.verifyRunnerTaskDefinition =
+      props.verifyRunner === undefined
+        ? undefined
+        : this.verifyRunner(props.verifyRunner, retention);
+
     const subnetIds = (selection: SubnetSelection) =>
       Fn.join(",", props.vpc.selectSubnets(selection).subnetIds);
     const out = STACK_OUTPUTS.workflow;
@@ -673,6 +685,47 @@ export class WorkflowStack extends Stack {
         ),
       ),
     });
+    if (this.verifyRunnerTaskDefinition !== undefined && props.verifyRunner !== undefined) {
+      new CfnOutput(this, out.verifyRunnerTaskDefinitionArn, {
+        value: this.verifyRunnerTaskDefinition.taskDefinitionArn,
+      });
+      new CfnOutput(this, out.verifyRunnerSecurityGroupId, {
+        value: props.verifyRunner.securityGroup.securityGroupId,
+      });
+    }
+  }
+
+  /**
+   * The verify runner (NIC-1321): the task that starts a pull request's own app and tests it
+   * (`apps/verify-runner`). It shares nothing with the review sandboxes but the cluster and the
+   * isolated subnets: its own task definition, task role and execution role, and its own security
+   * group, whose only way out is the verify egress proxy. Its task role has no statements at all,
+   * so it can't reach GitHub, a model API, the database, the artifact bucket or any secret, a
+   * verify environment included. Its execution role pulls the image and writes the logs, and
+   * reads no secret: no `secrets` are given to the container. Like every task here, it runs
+   * with a read-only root filesystem and writable volumes only at /work and /tmp, which go with
+   * the task: nothing persists from one run to the next. It must be started in `sandboxSubnets`
+   * with its security group and no public IP; the outputs give both.
+   */
+  private verifyRunner(
+    runner: NonNullable<WorkflowStackProps["verifyRunner"]>,
+    retention: RetentionDays,
+  ): FargateTaskDefinition {
+    const definition = this.taskDefinition("VerifyRunner", {
+      cpu: 2048,
+      memoryLimitMiB: 4096,
+      // The app's own install and build, and Chromium's profile.
+      ephemeralStorageGiB: 30,
+    });
+    this.container(definition, "verify-runner", {
+      image: localImage({ directory: REPO_ROOT, file: "apps/verify-runner/Dockerfile" }),
+      retention,
+      environment: {
+        ...(runner.proxyUrl === undefined ? {} : { HTTPS_PROXY: runner.proxyUrl }),
+        NO_PROXY: noProxy(this.region),
+      },
+    });
+    return definition;
   }
 
   /**

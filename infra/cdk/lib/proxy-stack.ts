@@ -12,7 +12,7 @@ import {
 } from "aws-cdk-lib/aws-ecs";
 import { FilterPattern, LogGroup, MetricFilter, RetentionDays } from "aws-cdk-lib/aws-logs";
 import { DnsRecordType, PrivateDnsNamespace } from "aws-cdk-lib/aws-servicediscovery";
-import type { Construct } from "constructs";
+import { Construct } from "constructs";
 import { STACK_OUTPUTS, type DeployConfig } from "@lgtmoose/config";
 import { taskImage } from "./images.js";
 import { PROXY_PORT, type Profile } from "./network-stack.js";
@@ -25,6 +25,10 @@ export const SERVICE_NAMESPACE = "lgtmoose.internal";
 export const PROXY_SERVICE_NAME = "egress-proxy";
 /** What sandbox tasks set HTTPS_PROXY (and https_proxy) to. */
 export const PROXY_URL = `http://${PROXY_SERVICE_NAME}.${SERVICE_NAMESPACE}:${PROXY_PORT}`;
+/** The verify egress proxy's name in that namespace (NIC-1321). */
+export const VERIFY_PROXY_SERVICE_NAME = "verify-egress-proxy";
+/** What verify runner tasks set HTTPS_PROXY to. */
+export const VERIFY_PROXY_URL = `http://${VERIFY_PROXY_SERVICE_NAME}.${SERVICE_NAMESPACE}:${PROXY_PORT}`;
 
 export interface ProxyStackProps extends StackProps {
   profile: Profile;
@@ -35,6 +39,23 @@ export interface ProxyStackProps extends StackProps {
   allowedHosts: readonly string[];
   /** Where the proxy image comes from (`images` in the deploy config). */
   images?: DeployConfig["images"];
+  /**
+   * Verify runs' own proxy (NIC-1321): `verify.hosts` only, for the network's verify proxy group.
+   * Left out (verify runs off, or no hosts): no verify proxy.
+   */
+  verify?: { allowedHosts: readonly string[]; securityGroup: ISecurityGroup };
+}
+
+/** Sorted, deduplicated exact hostnames, or an error: the proxy has no wildcards. */
+function exactHosts(allowedHosts: readonly string[]): string[] {
+  const hosts = [...new Set(allowedHosts)].sort();
+  if (hosts.length === 0) throw new Error("ProxyStack needs at least one allowed host");
+  for (const host of hosts) {
+    if (!/^[a-z0-9.-]+$/.test(host) || host.includes("..")) {
+      throw new Error(`Not an exact hostname for the egress allowlist: ${JSON.stringify(host)}`);
+    }
+  }
+  return hosts;
 }
 
 /**
@@ -42,7 +63,8 @@ export interface ProxyStackProps extends StackProps {
  * reach the internet. It allows `CONNECT host:443` for the allowlisted model APIs only, and logs
  * every refusal. Sandbox tasks find it at `PROXY_URL` through a Cloud Map private DNS name.
  *
- * lean runs one task; standard runs two, in different AZs.
+ * lean runs one task; standard runs two, in different AZs. With verify runs and `verify.hosts`,
+ * a second service, the verify egress proxy, allows those hosts only, at `VERIFY_PROXY_URL`.
  */
 export class ProxyStack extends Stack {
   /** Set sandbox tasks' HTTPS_PROXY to this. */
@@ -50,16 +72,14 @@ export class ProxyStack extends Stack {
   readonly namespace: PrivateDnsNamespace;
   readonly service: FargateService;
   readonly logGroup: LogGroup;
+  /** The verify egress proxy (NIC-1321), when there is one. */
+  readonly verifyService: FargateService | undefined;
+  /** Set verify runner tasks' HTTPS_PROXY to this, when there's a verify proxy. */
+  readonly verifyProxyUrl: string | undefined;
 
   constructor(scope: Construct, id: string, props: ProxyStackProps) {
     super(scope, id, props);
-    const hosts = [...new Set(props.allowedHosts)].sort();
-    if (hosts.length === 0) throw new Error("ProxyStack needs at least one allowed host");
-    for (const host of hosts) {
-      if (!/^[a-z0-9.-]+$/.test(host) || host.includes("..")) {
-        throw new Error(`Not an exact hostname for the egress allowlist: ${JSON.stringify(host)}`);
-      }
-    }
+    const hosts = exactHosts(props.allowedHosts);
 
     const cluster = new Cluster(this, "Cluster", { vpc: props.vpc });
     this.namespace = new PrivateDnsNamespace(this, "Namespace", {
@@ -68,17 +88,69 @@ export class ProxyStack extends Stack {
       description: "LGTMoose services inside the VPC",
     });
 
-    this.logGroup = new LogGroup(this, "Logs", { retention: RetentionDays.ONE_MONTH });
-    // Refusals as a metric, so a sandbox that keeps trying to reach somewhere else stands out.
-    new MetricFilter(this, "BlockedRequests", {
-      logGroup: this.logGroup,
-      metricNamespace: "LGTMoose",
+    const review = this.proxyService(this, {
+      cluster,
+      allowedHosts: hosts,
+      securityGroup: props.proxySecurityGroup,
+      serviceName: PROXY_SERVICE_NAME,
       metricName: "EgressBlocked",
+      // lean runs one task; standard runs two, in different AZs.
+      desiredCount: props.profile === "lean" ? 1 : 2,
+      images: props.images,
+    });
+    this.logGroup = review.logGroup;
+    this.service = review.service;
+
+    // Verify runs (NIC-1321): a proxy of their own, for verify.hosts only. It shares nothing with
+    // the review proxy but the image: not its allowlist, its security group or its name.
+    if (props.verify === undefined) {
+      this.verifyService = undefined;
+      this.verifyProxyUrl = undefined;
+    } else {
+      this.verifyService = this.proxyService(new Construct(this, "Verify"), {
+        cluster,
+        allowedHosts: exactHosts(props.verify.allowedHosts),
+        securityGroup: props.verify.securityGroup,
+        serviceName: VERIFY_PROXY_SERVICE_NAME,
+        metricName: "VerifyEgressBlocked",
+        // Verify runs are rare and advisory: one task in either profile.
+        desiredCount: 1,
+        images: props.images,
+      }).service;
+      this.verifyProxyUrl = VERIFY_PROXY_URL;
+      new CfnOutput(this, STACK_OUTPUTS.proxy.verifyProxyUrl, { value: VERIFY_PROXY_URL });
+    }
+
+    new CfnOutput(this, STACK_OUTPUTS.proxy.proxyUrl, { value: PROXY_URL });
+  }
+
+  /**
+   * One proxy service in `scope`: its task, log group, refusal metric and Cloud Map name. The
+   * review proxy's scope is the stack itself, so its logical IDs are as they were.
+   */
+  private proxyService(
+    scope: Construct,
+    options: {
+      cluster: Cluster;
+      allowedHosts: readonly string[];
+      securityGroup: ISecurityGroup;
+      serviceName: string;
+      metricName: string;
+      desiredCount: number;
+      images: DeployConfig["images"] | undefined;
+    },
+  ): { logGroup: LogGroup; service: FargateService } {
+    const logGroup = new LogGroup(scope, "Logs", { retention: RetentionDays.ONE_MONTH });
+    // Refusals as a metric, so a task that keeps trying to reach somewhere else stands out.
+    new MetricFilter(scope, "BlockedRequests", {
+      logGroup,
+      metricNamespace: "LGTMoose",
+      metricName: options.metricName,
       filterPattern: FilterPattern.stringValue("$.event", "=", "blocked"),
       metricValue: "1",
     });
 
-    const task = new FargateTaskDefinition(this, "Task", {
+    const task = new FargateTaskDefinition(scope, "Task", {
       cpu: 256,
       memoryLimitMiB: 512,
       runtimePlatform: {
@@ -87,14 +159,14 @@ export class ProxyStack extends Stack {
       },
     });
     task.addContainer("Proxy", {
-      image: taskImage(props.images ?? { source: "build" }, "egressProxy", {
+      image: taskImage(options.images ?? { source: "build" }, "egressProxy", {
         directory: PROXY_DIR,
       }),
-      environment: { ALLOWED_HOSTS: hosts.join(","), PORT: String(PROXY_PORT) },
+      environment: { ALLOWED_HOSTS: options.allowedHosts.join(","), PORT: String(PROXY_PORT) },
       portMappings: [{ containerPort: PROXY_PORT }],
       readonlyRootFilesystem: true,
       user: "node",
-      logging: LogDrivers.awsLogs({ logGroup: this.logGroup, streamPrefix: "egress-proxy" }),
+      logging: LogDrivers.awsLogs({ logGroup, streamPrefix: "egress-proxy" }),
       healthCheck: {
         command: [
           "CMD",
@@ -109,25 +181,24 @@ export class ProxyStack extends Stack {
       },
     });
 
-    this.service = new FargateService(this, "Service", {
-      cluster,
+    const service = new FargateService(scope, "Service", {
+      cluster: options.cluster,
       taskDefinition: task,
-      desiredCount: props.profile === "lean" ? 1 : 2,
+      desiredCount: options.desiredCount,
       vpcSubnets: { subnetType: SubnetType.PRIVATE_WITH_EGRESS },
-      securityGroups: [props.proxySecurityGroup],
+      securityGroups: [options.securityGroup],
       assignPublicIp: false,
       circuitBreaker: { rollback: true },
       // Keep the old task until the new one is healthy, so sandbox runs keep their way out.
       minHealthyPercent: 100,
       cloudMapOptions: {
         cloudMapNamespace: this.namespace,
-        name: PROXY_SERVICE_NAME,
+        name: options.serviceName,
         dnsRecordType: DnsRecordType.A,
         dnsTtl: Duration.seconds(10),
         containerPort: PROXY_PORT,
       },
     });
-
-    new CfnOutput(this, STACK_OUTPUTS.proxy.proxyUrl, { value: PROXY_URL });
+    return { logGroup, service };
   }
 }

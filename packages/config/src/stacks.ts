@@ -17,7 +17,11 @@ export const STACK_NAMES = {
 export const STACK_OUTPUTS = {
   api: { githubWebhookUrl: "GithubWebhookUrl" },
   /** The egress proxy's URL for sandbox tasks' HTTPS_PROXY, e.g. http://egress-proxy.lgtmoose.internal:3128. */
-  proxy: { proxyUrl: "ProxyUrl" },
+  proxy: {
+    proxyUrl: "ProxyUrl",
+    /** The verify egress proxy's URL (NIC-1321). Only with verify runs on and `verify.hosts`. */
+    verifyProxyUrl: "VerifyProxyUrl",
+  },
   data: {
     artifactBucketName: "ArtifactBucketName",
     databaseSecretArn: "DatabaseSecretArn",
@@ -35,6 +39,12 @@ export const STACK_OUTPUTS = {
     sandboxTaskDefinitionArns: "SandboxTaskDefinitionArns",
     /** The review state machine, for the dispatcher (NIC-812) to start executions of. */
     stateMachineArn: "StateMachineArn",
+    /**
+     * The verify runner's task definition and security group (NIC-1321), for starting it in the
+     * sandbox subnets. Only with verify runs on.
+     */
+    verifyRunnerTaskDefinitionArn: "VerifyRunnerTaskDefinitionArn",
+    verifyRunnerSecurityGroupId: "VerifyRunnerSecurityGroupId",
   },
   dashboard: {
     /** https://<id>.cloudfront.net, where people open the dashboard. */

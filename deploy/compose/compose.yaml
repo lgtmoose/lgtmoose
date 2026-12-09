@@ -20,6 +20,12 @@
 # - sandboxes:    started by the runner, one per batch, on the internal sandbox network only:
 #                 their one way out is the egress proxy. No socket, no GitHub token, no host path.
 # - postgres:     the internal database network only.
+# - verify-egress-proxy: the internet, for LGTMOOSE_VERIFY_HOSTS only, and the verify network.
+#                 Only with the `verify` profile (verify runs, NIC-1321). It shares no network,
+#                 allowlist or name with egress-proxy.
+# - verify runners: on the internal verify network only: their one way out is the verify egress
+#                 proxy. No socket, no GitHub token, no model credential, no database, no host
+#                 path. Their image is built with the `verify-build` profile.
 name: lgtmoose
 
 x-hardened: &hardened
@@ -158,6 +164,27 @@ services:
         aliases: [egress-proxy]
       egress: {}
 
+  # Verify runs (NIC-1321): their own egress proxy, for LGTMOOSE_VERIFY_HOSTS only, on their own
+  # internal network. Off unless started with the `verify` profile.
+  verify-egress-proxy:
+    <<: *hardened
+    image: lgtmoose-egress-proxy:local
+    profiles: [verify]
+    environment:
+      ALLOWED_HOSTS: ${LGTMOOSE_VERIFY_HOSTS:-}
+    networks:
+      verify:
+        aliases: [verify-egress-proxy]
+      egress: {}
+
+  # Built only, with the `verify-build` profile, never run by compose.
+  verify-runner:
+    build:
+      context: ../..
+      dockerfile: apps/verify-runner/Dockerfile
+    image: lgtmoose-verify-runner:local
+    profiles: [verify-build]
+
   # Built only, never run by compose: the runner starts one per batch.
   sandbox:
     build:
@@ -170,6 +197,11 @@ networks:
   # Sandboxes and the egress proxy. Internal: no route out but the proxy.
   sandbox:
     name: lgtmoose-sandbox
+    internal: true
+  # Verify runners and the verify egress proxy (NIC-1321). Internal: no route out but that
+  # proxy. Created only with the `verify` profile.
+  verify:
+    name: lgtmoose-verify
     internal: true
   # Postgres and the services that use it. Internal: Postgres has no route out.
   db:

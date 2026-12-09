@@ -31,14 +31,24 @@ With a personal provider (`credentials: "personal"`, or the deprecated `personal
 
 ## Verify runs
 
-[Verify runs](verify.md) start a pull request's own code, which LGTMoose otherwise never does, so they're off unless the deployment and the repository both opt in. The runner itself isn't built yet: an accepted `@lgtmoose verify` is recorded as `blocked` ("runner not deployed") and nothing runs.
+[Verify runs](verify.md) start a pull request's own code, which LGTMoose otherwise never does, so they're off unless the deployment and the repository both opt in. The [runner](verify.md#the-runner) is deployed with them, but nothing starts it yet: an accepted `@lgtmoose verify` is recorded as `blocked` ("runner not deployed") and nothing runs.
 
 - **Test or staging credentials only.** A verify environment's values are given to the pull request's own, unreviewed code, which can read them and send them to any host its environment allows. Never store production credentials in one. `lgtmoose verify env set` warns about this and asks before storing anything; with `--yes` (`-y`) it skips the question but still prints the warning.
-- **Off, nothing changes.** Without `verify.enabled` in `lgtmoose.config.ts`, the deployed stacks are the same as before: no role, permission, egress host or environment variable is added.
-- **The review path can't read environments.** They're stored as `lgtmoose/verify/<owner>/<repo>/<env>`, and no review task, control task or Lambda role may read them. The runner's own role comes with the runner.
+- **Off, nothing changes.** Without `verify.enabled` in `lgtmoose.config.ts`, the deployed stacks are the same as before: no role, permission, egress host, environment variable or runner resource is added.
+- **The review path can't read environments.** They're stored as `lgtmoose/verify/<owner>/<repo>/<env>`, and no review task, control task or Lambda role may read them. Nor can the runner's own role, which has no permissions at all.
 - **Values never reach output.** The CLI reads them from a file or a hidden prompt and never prints or logs them, and `list` shows variable names only: on AWS from the secret's tags, without reading its value; under docker compose it parses each file and drops the values, keeping only the names. `.lgtmoose.yaml` names an environment, never a value, and the `verify_runs` table records only that name.
 - **Who may start a run.** Only someone with write access, on a pull request from the same repository (never a fork), for a repository the deployment lists, on a base branch that both the base branch's own `verify:` block and the default branch's block list. Blocks are read from branch tips, so a pull request can't turn verify runs on or change its own run.
 - **The default branch gates branches; the base branch sets the run up.** Someone who can push a new branch can give it a block that lists itself, but it's refused until the default branch's block lists it, and changing the default branch is what its protection and review cover. The run's setup (start or image, ready check, environment, hosts) comes from the base branch's block, since it describes that branch's code. So list in the default branch's `verify.branches` only branches protected as the default branch is: whoever can push to one decides how its runs start, within the hosts the deployment approves.
+
+### Threat model: running untrusted code
+
+What a verify run executes is hostile until shown otherwise: the pull request's app, its install scripts and every dependency they pull in, with the environment's values in reach. The controls assume that code is trying to get out.
+
+- **Where it runs.** In the runner, a Fargate task of its own, apart from the review sandboxes: its own task definition, task role, execution role and security group. Fargate gives each task its own isolation boundary, sharing no kernel with other tasks; a container or kernel escape is outside what LGTMoose controls.
+- **Credentials.** The task role has no permissions, and the container is given no secret, so the code finds no AWS, GitHub, model or database credential in the task. The run's environment is the one credential it holds, which is why it must be for a test or staging system: assume the code reads every value and sends it to any host the environment allows.
+- **Egress.** Denied by default. The runner's security group reaches only its own egress proxy, the VPC endpoints for its image and logs, and S3 through the gateway endpoint. The proxy allows `verify.hosts` only, by exact name on 443, checks the TLS server name matches, and refuses private, loopback and metadata addresses. It isn't the review sandboxes' proxy, and theirs doesn't allow `verify.hosts`. With no `verify.hosts`, there's no proxy and no way out. Refusals are logged and counted (`VerifyEgressBlocked`).
+- **Nothing persists.** The root filesystem is read-only, the writable `/work` and `/tmp` go with the task, and the task stops when the runner exits, at the latest when the run's time limit runs out.
+- **What's left.** The proxy allows all of `verify.hosts` to every run, not only the hosts a run's own block lists. The S3 gateway endpoint takes requests to any bucket in the region, as it does for the review sandboxes, so code that brings its own credentials or a presigned URL could write there. DNS queries reach the VPC's resolver. Code with a listed host can send that host whatever the run holds.
 
 ## For operators
 

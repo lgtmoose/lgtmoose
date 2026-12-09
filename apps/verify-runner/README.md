@@ -19,8 +19,9 @@ Exit codes:
 
 Screenshots go in `screenshots/` next to the result.
 
-This package is only the executor. The isolated task it runs in, its network policy and the
-environment storage are separate work; until then nothing in LGTMOOSE calls it.
+This package is the executor. Its image (`Dockerfile`, with Playwright's Chromium headless
+shell) runs as the verify runner task, with its own roles, security group and egress proxy: see
+[the runner](../../docs/verify.md#the-runner). Nothing starts that task yet.
 
 ## Scenarios
 

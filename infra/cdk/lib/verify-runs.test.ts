@@ -8,6 +8,7 @@ import { CfnFunction } from "aws-cdk-lib/aws-lambda";
 import { AssetManifestArtifact } from "aws-cdk-lib/cx-api";
 import {
   VERIFY_RUNS_DEPLOY_LIMITS,
+  egressAllowlist,
   VERIFY_RUNS_ENV,
   VERIFY_RUNS_ENV_MAX_BYTES,
   parseDeployConfig,
@@ -20,11 +21,19 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { MIGRATIONS_DIR, hashDirectory } from "./data-stack.js";
 import { environmentBytes } from "./lambda.js";
+import { PROXY_PORT } from "./network-stack.js";
+import {
+  PROXY_SERVICE_NAME,
+  PROXY_URL,
+  VERIFY_PROXY_SERVICE_NAME,
+  VERIFY_PROXY_URL,
+} from "./proxy-stack.js";
 
 /**
- * Verify runs (NIC-1319) in the stacks. Off, the default, the conversation Lambda has no policy.
- * On, it's the only change: the Lambda learns which repositories may ask, and no role anywhere
- * can read a verify environment. The runner's own access is NIC-1321's.
+ * Verify runs (NIC-1319, NIC-1321) in the stacks. Off, the default, nothing of them is deployed.
+ * On, the conversation Lambda learns which repositories may ask, and the runner gets its own task
+ * definition, roles, security group and egress proxy; nothing else changes, and no role anywhere
+ * can read a verify environment.
  */
 
 type Resources = Record<
@@ -1242,6 +1251,42 @@ const ALLOWED_MANAGED_POLICIES = new Set([
 const text = (templates: Templates) =>
   JSON.stringify(Object.values(templates).map(({ assets: _assets, ...template }) => template));
 
+/** Whether a logical ID or output name is the verify runner's (NIC-1321). */
+const isRunnerPart = (name: string) => name.includes("Verify");
+
+/** The templates without the verify runner's resources and outputs. */
+function withoutRunner(templates: Templates): Templates {
+  const keep = <T>(entries: Record<string, T> | undefined) =>
+    entries === undefined
+      ? undefined
+      : Object.fromEntries(Object.entries(entries).filter(([name]) => !isRunnerPart(name)));
+  return Object.fromEntries(
+    Object.entries(templates).map(([stack, template]) => [
+      stack,
+      {
+        ...template,
+        Resources: keep(template.Resources) ?? {},
+        ...(template.Outputs === undefined ? {} : { Outputs: keep(template.Outputs) }),
+      },
+    ]),
+  );
+}
+
+/** Each stack's runner resources and outputs, by name without CDK's hash suffix. */
+function runnerParts(templates: Templates): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.entries(templates).flatMap(([stack, template]) => {
+      const names = [
+        ...Object.keys(template.Resources),
+        ...Object.keys(template.Outputs ?? {}),
+      ].filter(isRunnerPart);
+      return names.length === 0
+        ? []
+        : [[stack, names.map((name) => name.replace(/[0-9A-F]{8}$/, ""))]];
+    }),
+  );
+}
+
 /** A secret's ARN as `canonical` writes it. */
 const secret = (name: string) =>
   `arn:${PSEUDO["AWS::Partition"]}:secretsmanager:${PSEUDO["AWS::Region"]}:${PSEUDO["AWS::AccountId"]}:secret:${name}`;
@@ -1305,23 +1350,34 @@ describe("verify runs in the stacks", () => {
     expect(conversationEnv(off)).not.toHaveProperty(VERIFY_RUNS_ENV);
   });
 
-  it("on: the conversation Lambda gets the policy, and nothing else changes", () => {
+  it("on: the conversation Lambda gets the policy, the runner its own resources, and nothing else changes", () => {
     const env = conversationEnv(on);
     expect(readVerifyRunsEnv(String(env[VERIFY_RUNS_ENV]))).toEqual({ repos, hosts });
     const rest = Object.fromEntries(Object.entries(env).filter(([key]) => key !== VERIFY_RUNS_ENV));
     expect(rest).toEqual(conversationEnv(off));
-    // Apart from that variable, every stack is the same as with verify runs off.
-    const withoutPolicy = text(on).replace(
+    // Apart from that variable and the runner's own resources and outputs, every stack is the
+    // same as with verify runs off.
+    const withoutPolicy = text(withoutRunner(on)).replace(
       `,${JSON.stringify(VERIFY_RUNS_ENV)}:${JSON.stringify(String(env[VERIFY_RUNS_ENV]))}`,
       "",
     );
     expect(withoutPolicy).toBe(text(off));
+    expect(runnerParts(on)).toEqual({
+      "Lgtmoose-Network": expect.arrayContaining(["VerifyRunnerSg", "VerifyProxySg"]),
+      "Lgtmoose-Proxy": expect.arrayContaining(["VerifyTask", "VerifyService", "VerifyProxyUrl"]),
+      "Lgtmoose-Workflow": expect.arrayContaining([
+        "VerifyRunnerTask",
+        "VerifyRunnerTaskDefinitionArn",
+        "VerifyRunnerSecurityGroupId",
+      ]),
+    });
   });
 
   it("gives no role access to verify environments, and matches each IAM snapshot", async () => {
     const all = text(on);
     expect(all).not.toContain("lgtmoose/verify");
-    expect(all.split(HOST).length - 1).toBe(1);
+    // Once for the conversation Lambda, once for the verify proxy's allowlist.
+    expect(all.split(HOST).length - 1).toBe(2);
     const configs: [string, Templates][] = [
       ["off", off],
       ...ALL.map((shape): [string, Templates] => [shape, shapes[shape]]),
@@ -2497,5 +2553,218 @@ describe("verify runs in the stacks", () => {
       /Largest: LGTMOOSE_COMMAND_ALIASES \(\d+ bytes\).*\. Fewer commandAliases in lgtmoose\.config\.ts bring it under\./,
     );
     expect(message).not.toContain("verify.");
+  });
+});
+
+/** A stack's resources of one type, as [logical ID, resource] pairs. */
+const ofType = (templates: Templates, stack: string, type: string) =>
+  Object.entries(templates[stack]?.Resources ?? {}).filter(
+    ([, resource]) => resource.Type === type,
+  );
+
+/** The logical ID a `{ Ref }` or `{ Fn::GetAtt: [id, …] }` names, else undefined. */
+function idOf(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const ref = (value as { Ref?: unknown }).Ref;
+  if (typeof ref === "string") return ref;
+  const att = (value as { "Fn::GetAtt"?: unknown })["Fn::GetAtt"];
+  return Array.isArray(att) && typeof att[0] === "string" ? att[0] : undefined;
+}
+
+interface Container {
+  Name: string;
+  Environment?: { Name: string; Value: unknown }[];
+  Secrets?: unknown[];
+  ReadonlyRootFilesystem?: boolean;
+}
+const containerOf = (resource: Resources[string]) =>
+  (resource.Properties?.ContainerDefinitions as Container[] | undefined)?.[0];
+const envOf = (container: Container | undefined) =>
+  Object.fromEntries((container?.Environment ?? []).map(({ Name, Value }) => [Name, Value]));
+
+/** The runner's task definition in the Workflow stack. */
+function runnerTask(templates: Templates) {
+  const found = ofType(templates, "Lgtmoose-Workflow", "AWS::ECS::TaskDefinition").filter(
+    ([, resource]) => containerOf(resource)?.Name === "verify-runner",
+  );
+  if (found.length !== 1) throw new Error(`expected one runner task, found ${found.length}`);
+  const [[id, resource]] = found as [[string, Resources[string]]];
+  return {
+    id,
+    resource,
+    container: containerOf(resource),
+    taskRole: idOf(resource.Properties?.TaskRoleArn),
+    executionRole: idOf(resource.Properties?.ExecutionRoleArn),
+  };
+}
+
+/** Every statement of the IAM policies, in any stack, attached to a role in `stack`. */
+function attachedStatements(templates: Templates, stack: string, role: string): Statement[] {
+  return Object.entries(templates).flatMap(([name, template]) =>
+    Object.values(template.Resources)
+      .filter((r) => r.Type === "AWS::IAM::Policy" || r.Type === "AWS::IAM::ManagedPolicy")
+      .filter((r) =>
+        ((r.Properties?.Roles ?? []) as unknown[]).some(
+          (ref) =>
+            (name === stack && idOf(ref) === role) || JSON.stringify(ref).includes(`GetAtt${role}`),
+        ),
+      )
+      .flatMap(
+        (r) =>
+          (r.Properties?.PolicyDocument as { Statement: Statement[] } | undefined)?.Statement ?? [],
+      ),
+  );
+}
+
+/**
+ * The security group rules of one type in the Network stack whose group is `group`, as
+ * `<peer>:<from>-<to>`: the peer group's or prefix list lookup's logical ID without its hash, or
+ * the CIDR.
+ */
+function rulesOf(templates: Templates, type: string, group: string): string[] {
+  return ofType(templates, "Lgtmoose-Network", type)
+    .filter(([, rule]) => idOf(rule.Properties?.GroupId) === group)
+    .map(([, rule]) => {
+      const props = rule.Properties ?? {};
+      const peer =
+        idOf(props.DestinationSecurityGroupId) ??
+        idOf(props.DestinationPrefixListId) ??
+        idOf(props.SourceSecurityGroupId) ??
+        String(props.CidrIp);
+      return `${peer.replace(/[0-9A-F]{8}$/, "")}:${String(props.FromPort)}-${String(props.ToPort)}`;
+    })
+    .sort();
+}
+
+const groupId = (templates: Templates, prefix: string) => {
+  const found = ofType(templates, "Lgtmoose-Network", "AWS::EC2::SecurityGroup").find(([id]) =>
+    new RegExp(`^${prefix}[0-9A-F]{8}$`).test(id),
+  );
+  if (found === undefined) throw new Error(`no ${prefix}`);
+  return found[0];
+};
+
+describe("the verify runner (NIC-1321)", () => {
+  let noHosts: Templates;
+  beforeAll(() => {
+    noHosts = synth(parseDeployConfig({ ...base, verify: { enabled: true, repos, hosts: [] } }));
+  }, 120_000);
+
+  it("off: no runner resources, outputs, proxy or egress rule", () => {
+    // enabled: false gives no policy (packages/config), which is all the stacks read.
+    expect(runnerParts(off)).toEqual({});
+    expect(text(off)).not.toContain(VERIFY_PROXY_SERVICE_NAME);
+    expect(text(off)).not.toContain("verify-runner");
+  });
+
+  it.each(ALL)("%s: has its own task definition, task role and execution role", (shape) => {
+    const templates = shapes[shape];
+    const runner = runnerTask(templates);
+    expect(runner.taskRole).toMatch(/^VerifyRunnerTaskTaskRole[0-9A-F]{8}$/);
+    expect(runner.executionRole).toMatch(/^VerifyRunnerTaskExecutionRole[0-9A-F]{8}$/);
+    // No other task definition, in any stack, runs as either role.
+    const others = Object.values(templates).flatMap(({ Resources: resources }) =>
+      Object.entries(resources).filter(
+        ([id, resource]) => resource.Type === "AWS::ECS::TaskDefinition" && id !== runner.id,
+      ),
+    );
+    expect(others.length).toBeGreaterThan(0);
+    for (const [id, other] of others) {
+      expect(idOf(other.Properties?.TaskRoleArn), id).not.toBe(runner.taskRole);
+      expect(idOf(other.Properties?.ExecutionRoleArn), id).not.toBe(runner.executionRole);
+    }
+    // No secret, and only the proxy settings, in a read-only container.
+    expect(runner.container?.Secrets).toBeUndefined();
+    expect(Object.keys(envOf(runner.container)).sort()).toEqual(["HTTPS_PROXY", "NO_PROXY"]);
+    expect(envOf(runner.container).HTTPS_PROXY).toBe(VERIFY_PROXY_URL);
+    expect(VERIFY_PROXY_URL).not.toBe(PROXY_URL);
+    expect(runner.container?.ReadonlyRootFilesystem).toBe(true);
+  });
+
+  it.each(ALL)(
+    "%s: its task role holds no statement, so it can't reach GitHub, a model, the database or a verify environment",
+    (shape) => {
+      const templates = shapes[shape];
+      const { taskRole, executionRole } = runnerTask(templates);
+      if (taskRole === undefined || executionRole === undefined) throw new Error("no roles");
+      const role = templates["Lgtmoose-Workflow"]?.Resources[taskRole];
+      expect(Object.keys(role?.Properties ?? {}).sort()).toEqual([
+        "AssumeRolePolicyDocument",
+        "Tags",
+      ]);
+      expect(attachedStatements(templates, "Lgtmoose-Workflow", taskRole)).toEqual([]);
+      // The execution role pulls the image and writes the logs: nothing else, and no secret.
+      const execution = attachedStatements(templates, "Lgtmoose-Workflow", executionRole);
+      const actions = execution.flatMap((statement) => listed(statement.Action));
+      expect(actions.length).toBeGreaterThan(0);
+      for (const action of actions) expect(action).toMatch(/^(ecr|logs):/);
+      expect(
+        Object.keys(
+          templates["Lgtmoose-Workflow"]?.Resources[executionRole]?.Properties ?? {},
+        ).sort(),
+      ).toEqual(["AssumeRolePolicyDocument", "Tags"]);
+    },
+  );
+
+  it("its network reaches only the verify proxy, the VPC endpoints and S3, and nothing reaches it", () => {
+    const runner = groupId(on, "VerifyRunnerSg");
+    const proxy = groupId(on, "VerifyProxySg");
+    const group = on["Lgtmoose-Network"]?.Resources[runner];
+    // No inline rule: nothing to the internet, the database or the review proxy.
+    expect(group?.Properties?.SecurityGroupEgress).toBeUndefined();
+    expect(group?.Properties?.SecurityGroupIngress).toBeUndefined();
+    expect(rulesOf(on, "AWS::EC2::SecurityGroupEgress", runner)).toEqual([
+      "EndpointSg:443-443",
+      "S3PrefixListLookup:443-443",
+      `VerifyProxySg:${PROXY_PORT}-${PROXY_PORT}`,
+    ]);
+    expect(rulesOf(on, "AWS::EC2::SecurityGroupIngress", runner)).toEqual([]);
+    // Only the runner may use the verify proxy, and the runner no other group.
+    expect(rulesOf(on, "AWS::EC2::SecurityGroupIngress", proxy)).toEqual([
+      `VerifyRunnerSg:${PROXY_PORT}-${PROXY_PORT}`,
+    ]);
+    const fromRunner = ofType(on, "Lgtmoose-Network", "AWS::EC2::SecurityGroupIngress").filter(
+      ([, rule]) => idOf(rule.Properties?.SourceSecurityGroupId) === runner,
+    );
+    expect(fromRunner.map(([, rule]) => idOf(rule.Properties?.GroupId))).toEqual([proxy]);
+  });
+
+  it("the verify proxy allows verify.hosts only, and the review proxy none of them", () => {
+    const tasks = ofType(on, "Lgtmoose-Proxy", "AWS::ECS::TaskDefinition");
+    const allowed = Object.fromEntries(
+      tasks.map(([id, task]) => [
+        id.replace(/[0-9A-F]{8}$/, ""),
+        String(envOf(containerOf(task)).ALLOWED_HOSTS),
+      ]),
+    );
+    expect(allowed).toEqual({
+      Task: egressAllowlist(CONFIGS.lean).join(","),
+      VerifyTask: [...hosts].sort().join(","),
+    });
+    for (const host of hosts) expect(allowed.Task?.split(",")).not.toContain(host);
+    // Its own name and its own group.
+    const names = ofType(on, "Lgtmoose-Proxy", "AWS::ServiceDiscovery::Service").map(
+      ([, service]) => service.Properties?.Name,
+    );
+    expect(names).toHaveLength(2);
+    expect(names).toEqual(expect.arrayContaining([PROXY_SERVICE_NAME, VERIFY_PROXY_SERVICE_NAME]));
+    const [verifyService] = ofType(on, "Lgtmoose-Proxy", "AWS::ECS::Service").filter(([id]) =>
+      id.startsWith("Verify"),
+    );
+    expect(JSON.stringify(verifyService?.[1].Properties?.NetworkConfiguration)).toMatch(
+      /ExportsOutputFnGetAttVerifyProxySg[0-9A-F]{8}GroupId/,
+    );
+  });
+
+  it("with no verify.hosts: no verify proxy, and no way out but the endpoints and S3", () => {
+    expect(runnerParts(noHosts)["Lgtmoose-Proxy"]).toBeUndefined();
+    expect(text(noHosts)).not.toContain(VERIFY_PROXY_SERVICE_NAME);
+    expect(Object.keys(envOf(runnerTask(noHosts).container))).toEqual(["NO_PROXY"]);
+    const runner = groupId(noHosts, "VerifyRunnerSg");
+    expect(rulesOf(noHosts, "AWS::EC2::SecurityGroupEgress", runner)).toEqual([
+      "EndpointSg:443-443",
+      "S3PrefixListLookup:443-443",
+    ]);
+    expect(() => groupId(noHosts, "VerifyProxySg")).toThrow("no VerifyProxySg");
   });
 });
