@@ -12,7 +12,7 @@ const dist = process.argv[2] === undefined ? join(root, "dist") : resolve(proces
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 await build({
-  entryPoints: [join(root, "src/app.ts")],
+  entryPoints: [join(root, "src/main.tsx")],
   outfile: join(dist, "app.js"),
   bundle: true,
   format: "esm",
