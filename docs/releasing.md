@@ -90,10 +90,10 @@ is older. It never stops a deploy, and says so when it can't check (offline, say
   `GITHUB_TOKEN` does not start other workflows, so "Version packages" would have no checks and
   the `main` ruleset could not merge it. Create a GitHub App that is not the review App. Give it
   **Contents: Read and write** and **Pull requests: Read and write**, install it on this
-  repository, and store its id and private key as the repository secrets
-  `LGTMOOSE_RELEASE_APP_ID` and `LGTMOOSE_RELEASE_APP_PRIVATE_KEY`. The version job mints an
-  installation token from those secrets for this repository only, and it asks for only those two
-  permissions. Create the secrets before the next push to `main`, or that job fails and you run
+  repository. Store its Client ID as the repository variable `RELEASE_CLIENT_ID` and its private
+  key as the repository secret `LGTMOOSE_RELEASE_APP_PRIVATE_KEY`. The version job mints an
+  installation token from those for this repository only, and it asks for only those two
+  permissions. Create them before the next push to `main`, or that job fails and you run
   `pnpm changeset version` yourself in a pull request. The Actions setting that lets a workflow
   token open pull requests does not apply to this job.
 - **Protect `v*` tags** (Settings → Rules → New tag ruleset) so only maintainers can push them:
