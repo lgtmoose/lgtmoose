@@ -319,6 +319,8 @@ function staggeredStart(scope: Construct, batch: IChainable, seconds: number): I
 
 export class ReviewWorkflow extends Construct {
   readonly stateMachine: StateMachine;
+  /** Signs the sandbox tasks' S3 URLs, and the verify runner's (`VerifyWorkflow`, NIC-1357). */
+  readonly presignFunction: NodejsFunction;
 
   constructor(scope: Construct, id: string, props: ReviewWorkflowProps) {
     super(scope, id);
@@ -428,6 +430,7 @@ export class ReviewWorkflow extends Construct {
       );
     }
     presigner.grantAssumeRole(presignFunction.role!);
+    this.presignFunction = presignFunction;
     presignFunction.addEnvironment("LGTMOOSE_PRESIGNER_ROLE_ARN", presigner.roleArn);
     presignFunction.addEnvironment(
       "LGTMOOSE_PRESIGNER_SESSION_SECONDS",

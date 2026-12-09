@@ -21,6 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { MIGRATIONS_DIR, hashDirectory } from "./data-stack.js";
 import { environmentBytes } from "./lambda.js";
+import { RUNNER_POLL, VERIFY_RUNNER_DEADLINE } from "./verify-workflow.js";
 import { PROXY_PORT } from "./network-stack.js";
 import {
   PROXY_SERVICE_NAME,
@@ -1353,14 +1354,24 @@ describe("verify runs in the stacks", () => {
   it("on: the conversation Lambda gets the policy, the runner its own resources, and nothing else changes", () => {
     const env = conversationEnv(on);
     expect(readVerifyRunsEnv(String(env[VERIFY_RUNS_ENV]))).toEqual({ repos, hosts });
-    const rest = Object.fromEntries(Object.entries(env).filter(([key]) => key !== VERIFY_RUNS_ENV));
-    expect(rest).toEqual(conversationEnv(off));
-    // Apart from that variable and the runner's own resources and outputs, every stack is the
-    // same as with verify runs off.
-    const withoutPolicy = text(withoutRunner(on)).replace(
-      `,${JSON.stringify(VERIFY_RUNS_ENV)}:${JSON.stringify(String(env[VERIFY_RUNS_ENV]))}`,
-      "",
+    // And the verify workflow to start (NIC-1357).
+    expect(env.VERIFY_STATE_MACHINE_ARN).toEqual({
+      Ref: expect.stringMatching(/^VerifyWorkflowStateMachine[0-9A-F]{8}$/),
+    });
+    const rest = Object.fromEntries(
+      Object.entries(env).filter(
+        ([key]) => key !== VERIFY_RUNS_ENV && key !== "VERIFY_STATE_MACHINE_ARN",
+      ),
     );
+    expect(rest).toEqual(conversationEnv(off));
+    // Apart from those variables and the runner's and its workflow's own resources and outputs,
+    // every stack is the same as with verify runs off.
+    const withoutPolicy = text(withoutRunner(on))
+      .replace(
+        `,${JSON.stringify(VERIFY_RUNS_ENV)}:${JSON.stringify(String(env[VERIFY_RUNS_ENV]))}`,
+        "",
+      )
+      .replace(`,"VERIFY_STATE_MACHINE_ARN":${JSON.stringify(env.VERIFY_STATE_MACHINE_ARN)}`, "");
     expect(withoutPolicy).toBe(text(off));
     expect(runnerParts(on)).toEqual({
       "Lgtmoose-Network": expect.arrayContaining(["VerifyRunnerSg", "VerifyProxySg"]),
@@ -1369,6 +1380,9 @@ describe("verify runs in the stacks", () => {
         "VerifyRunnerTask",
         "VerifyRunnerTaskDefinitionArn",
         "VerifyRunnerSecurityGroupId",
+        "VerifyWorkflowStateMachine",
+        "VerifyWorkflowControlPolicy",
+        "VerifyStartPolicy",
       ]),
     });
   });
@@ -2766,5 +2780,97 @@ describe("the verify runner (NIC-1321)", () => {
       "S3PrefixListLookup:443-443",
     ]);
     expect(() => groupId(noHosts, "VerifyProxySg")).toThrow("no VerifyProxySg");
+  });
+});
+
+/** A state machine's definition, with each reference in it written as `⟪its logical ID⟫`. */
+function definitionOf(resource: Resources[string] | undefined): {
+  States: Record<string, Record<string, unknown>>;
+} {
+  const body = resource?.Properties?.DefinitionString as { "Fn::Join": [string, unknown[]] };
+  const text = body["Fn::Join"][1]
+    .map((part) => (typeof part === "string" ? part : `⟪${idOf(part) ?? "?"}⟫`))
+    .join("");
+  return JSON.parse(text) as { States: Record<string, Record<string, unknown>> };
+}
+
+describe("the verify workflow (NIC-1357)", () => {
+  const workflow = () => {
+    const [found, ...more] = ofType(
+      on,
+      "Lgtmoose-Workflow",
+      "AWS::StepFunctions::StateMachine",
+    ).filter(([id]) => id.startsWith("VerifyWorkflowStateMachine"));
+    if (found === undefined || more.length > 0) throw new Error("expected one verify workflow");
+    return { id: found[0], states: definitionOf(found[1]).States };
+  };
+
+  it("off: no verify workflow, and the conversation Lambda can't start one", () => {
+    expect(
+      ofType(off, "Lgtmoose-Workflow", "AWS::StepFunctions::StateMachine").map(([id]) => id),
+    ).not.toContainEqual(expect.stringContaining("Verify"));
+    expect(conversationEnv(off)).not.toHaveProperty("VERIFY_STATE_MACHINE_ARN");
+  });
+
+  it("starts the runner with only its presigned URLs, and stops it after every run", () => {
+    const { states } = workflow();
+    const start = states.StartRunner ?? {};
+    // Request-response: the workflow keeps the task's ARN, to stop it by.
+    expect(start.Resource).toMatch(/:states:::ecs:runTask$/);
+    expect(start.Parameters).toMatchObject({
+      TaskDefinition: runnerTask(on).resource.Properties?.Family,
+    });
+    expect(start.Parameters).toMatchObject({
+      Overrides: {
+        ContainerOverrides: [
+          {
+            Name: "verify-runner",
+            Environment: [{ Name: "LGTMOOSE_VERIFY_URLS", "Value.$": "$.presigned.urls" }],
+          },
+        ],
+      },
+    });
+    expect(states.Presign?.Parameters).toEqual({
+      action: "verify-run",
+      "verifyRunId.$": "$.verifyRunId",
+    });
+    // Whether the task stopped on its own or ran out its looks, the next state is the stop.
+    const done = states["RunnerDone?"] as { Choices: { Next: string }[]; Default: string };
+    expect(done.Choices.map((choice) => choice.Next)).toEqual(["StopRunner", "StopRunner"]);
+    expect(JSON.stringify(done.Choices[1])).toContain("$.prepared.polls");
+    expect(done.Default).toBe("WaitForRunner");
+    expect(states.WaitForRunner?.Seconds).toBe(RUNNER_POLL.toSeconds());
+    expect(states.LookAtRunner?.Catch).toEqual([
+      { ErrorEquals: ["States.ALL"], Next: "StopRunner", ResultPath: null },
+    ]);
+    expect(states.StopRunner).toMatchObject({
+      Resource: expect.stringMatching(/:states:::aws-sdk:ecs:stopTask$/),
+      Next: "Finish",
+    });
+  });
+
+  it("signs URLs that outlive the longest run, and only the conversation Lambda may start it", () => {
+    const presign = ofType(on, "Lgtmoose-Workflow", "AWS::Lambda::Function").find(([id]) =>
+      id.startsWith("ReviewPresignFunction"),
+    );
+    const variables = (
+      presign?.[1].Properties?.Environment as { Variables?: Record<string, unknown> } | undefined
+    )?.Variables;
+    const ttl = Number(variables?.LGTMOOSE_URL_TTL_SECONDS);
+    expect(ttl).toBeGreaterThanOrEqual(VERIFY_RUNNER_DEADLINE.toSeconds());
+    const { id } = workflow();
+    const starts = Object.entries(on).flatMap(([stack, template]) =>
+      Object.entries(template.Resources)
+        .filter(([, resource]) => resource.Type === "AWS::IAM::Policy")
+        .flatMap(([policy, resource]) =>
+          listed(
+            (resource.Properties?.PolicyDocument as { Statement?: unknown } | undefined)?.Statement,
+          )
+            .filter((statement) => JSON.stringify(statement).includes("states:StartExecution"))
+            .filter((statement) => JSON.stringify(statement).includes(id))
+            .map(() => `${stack}/${policy.replace(/[0-9A-F]{8}$/, "")}`),
+        ),
+    );
+    expect(starts).toEqual(["Lgtmoose-Workflow/VerifyStartPolicy"]);
   });
 });

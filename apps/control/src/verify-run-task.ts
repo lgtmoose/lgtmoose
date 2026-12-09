@@ -1,0 +1,228 @@
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { VerifyRunSetup } from "@lgtmoose/config";
+import { RUN_PREFIX, assertRunId, headKeys, runKeys } from "@lgtmoose/pipeline";
+import { plannedScenariosSchema, type ScenarioDocument } from "@lgtmoose/verify-scenarios";
+import { z } from "zod";
+import type { ControlDeps } from "./ports.js";
+
+/**
+ * A verify run in the verify workflow (NIC-1357). The conversation Lambda records an accepted
+ * `@lgtmoose verify` as `queued` and starts one execution for it. Then:
+ *
+ * 1. **Prepare** (`prepareVerifyRun`, control task): clones the run's head commit, packs it
+ *    (without `.git`) into `runs/<id>/checkout.tar.gz` as the review path does, and writes the
+ *    runner's input. A run that can't be given to the runner as it is today (an `image`, a ready
+ *    URL off loopback, no scenarios for the head) is recorded `blocked` here and never starts.
+ * 2. The presign Lambda signs a GET for the checkout and the input and a PUT for the result
+ *    (`verifyRunUrls`), and the workflow starts the runner task with them.
+ * 3. **Finish** (`finishVerifyRun`, control task), after the task is stopped: records the run.
+ *
+ * The runner gets an empty environment: reading verify environments comes with NIC-1363. So no
+ * run here can be known to have had its environment's values, and none is ever recorded as
+ * passed: a run the runner itself blocked keeps its reason, and every other one is `blocked`
+ * with `ENVIRONMENT_NOT_DELIVERED`. Its result JSON is kept with its artifacts either way.
+ */
+
+/** Why a run the runner completed is still blocked: it ran without its environment's values. */
+export const ENVIRONMENT_NOT_DELIVERED =
+  "environment not delivered: verify runs don't get their environment's values yet, so the result can't count";
+
+/** The run's objects, beside a review run's under `runs/<id>/` (the presigner may sign these). */
+export function verifyRunKeys(verifyRunId: string) {
+  const root = `${RUN_PREFIX}${assertRunId(verifyRunId)}/`;
+  return {
+    checkout: runKeys(verifyRunId).checkout,
+    input: `${root}verify-input.json`,
+    result: `${root}verify-result.json`,
+  };
+}
+
+/** Time for the scenarios once the app is ready. */
+const SCENARIO_TIME_MS = 10 * 60_000;
+/** The runner's longest ready wait (its input's `ready.timeoutMs`). */
+const MAX_READY_MS = 30 * 60_000;
+/**
+ * The longest a run's own limit may be: with the outside stop's start-up allowance, it stays
+ * within the presigned URLs' life (`VERIFY_RUNNER_DEADLINE` in the CDK app checks it).
+ */
+export const MAX_RUN_MS = 40 * 60_000;
+/** Image pull, checkout download and unpacking on top of the run's own limit. */
+export const RUNNER_START_ALLOWANCE_MS = 10 * 60_000;
+/** How often the workflow looks at the runner task (its Wait state, `RUNNER_POLL` in the CDK app). */
+export const RUNNER_POLL_SECONDS = 30;
+
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * The runner's input (apps/verify-runner, version 1) for a run's setup, or why the runner can't
+ * take it yet. `env` is always empty (see `ENVIRONMENT_NOT_DELIVERED`).
+ */
+export function runnerInput(
+  setup: VerifyRunSetup,
+  scenarios: ScenarioDocument,
+): { input: Record<string, unknown>; totalTimeoutMs: number } | { blocked: string } {
+  if (!("commands" in setup.start)) {
+    return { blocked: "the runner doesn't start an `image` yet, only `start` commands" };
+  }
+  const commands = setup.start.commands;
+  const start = commands.at(-1);
+  if (start === undefined) return { blocked: "`start` has no command" };
+  let baseUrl: string;
+  let ready: { url: string } | { port: number };
+  if ("url" in setup.ready) {
+    const url = new URL(setup.ready.url);
+    if (url.protocol !== "http:" || !LOOPBACK.has(url.hostname)) {
+      return { blocked: "the runner checks only an http ready URL on localhost for now" };
+    }
+    baseUrl = url.origin;
+    ready = { url: url.href };
+  } else {
+    baseUrl = `http://127.0.0.1:${setup.ready.port}`;
+    ready = { port: setup.ready.port };
+  }
+  const readyMs = Math.min(setup.readyTimeoutMinutes * 60_000, MAX_READY_MS);
+  const totalTimeoutMs = Math.min(readyMs + SCENARIO_TIME_MS, MAX_RUN_MS);
+  return {
+    totalTimeoutMs,
+    input: {
+      version: 1,
+      checkoutDir: "/work/checkout",
+      app: { setup: commands.slice(0, -1), start, baseUrl },
+      ready: { ...ready, timeoutMs: readyMs },
+      env: {},
+      scenarios,
+      limits: { totalTimeoutMs },
+    },
+  };
+}
+
+/** The scenarios kept with the head's plan (NIC-1322), or undefined when there are none. */
+export function storedScenarios(text: string | undefined): ScenarioDocument | undefined {
+  if (text === undefined) return undefined;
+  try {
+    const parsed = z
+      .object({ scenarios: plannedScenariosSchema.optional() })
+      .safeParse(JSON.parse(text));
+    const document = parsed.success ? parsed.data.scenarios?.document : undefined;
+    return document === undefined || document.scenarios.length === 0 ? undefined : document;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A recorded verify run, as the workflow's steps read it. */
+export interface VerifyRunRow {
+  id: string;
+  repo: string;
+  prNumber: number;
+  headSha: string;
+  setup: VerifyRunSetup;
+  status: "queued" | "running" | "passed" | "failed" | "blocked";
+}
+
+/** `verify_runs`, for the verify workflow. */
+export interface VerifyRunStore {
+  get(id: string): Promise<VerifyRunRow | undefined>;
+  /** Sets the status (and reason) of a run that's still `queued` or `running`; else nothing. */
+  settle(id: string, status: "running" | "blocked", reason?: string): Promise<void>;
+}
+
+/** What the workflow's execution is started with (`startVerifyRun` in the conversation Lambda). */
+export const verifyRunJobSchema = z.strictObject({
+  verifyRunId: z.uuid(),
+  installationId: z.number().int().positive(),
+});
+
+export type VerifyRunJob = z.infer<typeof verifyRunJobSchema>;
+
+/** What prepare tells the workflow: whether to start the runner, and how often to look at it. */
+export type VerifyRunPrepared = { run: false } | { run: true; polls: number };
+
+export async function prepareVerifyRun(
+  deps: ControlDeps & { verifyRuns: VerifyRunStore },
+  job: VerifyRunJob,
+): Promise<VerifyRunPrepared> {
+  const row = await deps.verifyRuns.get(job.verifyRunId);
+  if (row === undefined) throw new Error("No such verify run.");
+  if (row.status !== "queued" && row.status !== "running") return { run: false };
+  const blocked = async (reason: string): Promise<VerifyRunPrepared> => {
+    await deps.verifyRuns.settle(row.id, "blocked", reason);
+    deps.log("verify run blocked before it started", { verifyRunId: row.id, reason });
+    return { run: false };
+  };
+  const scenarios = storedScenarios(
+    await deps.store.getText(headKeys(row.repo, row.prNumber, row.headSha).verifyPlan),
+  );
+  if (scenarios === undefined) {
+    return blocked("no scenarios for this head: the verification planner wrote none");
+  }
+  const made = runnerInput(row.setup, scenarios);
+  if ("blocked" in made) return blocked(made.blocked);
+
+  const [owner, name] = row.repo.split("/") as [string, string];
+  const keys = verifyRunKeys(row.id);
+  const work = await deps.workDir();
+  try {
+    const checkout = join(work.dir, "checkout");
+    const github = await deps.github(job.installationId);
+    await deps.clone({
+      url: deps.cloneUrl(owner, name),
+      dir: checkout,
+      headSha: row.headSha,
+      token: await github.token(),
+      partial: false,
+    });
+    // The app gets its files, not the repository: nothing for it to fetch with.
+    await rm(join(checkout, ".git"), { recursive: true, force: true });
+    const archive = join(work.dir, "checkout.tar.gz");
+    await deps.archive(checkout, archive);
+    await deps.store.putFile(keys.checkout, archive, "application/gzip");
+  } finally {
+    await work.remove();
+  }
+  await deps.store.putText(keys.input, JSON.stringify(made.input));
+  await deps.verifyRuns.settle(row.id, "running");
+  const deadlineMs = made.totalTimeoutMs + RUNNER_START_ALLOWANCE_MS;
+  deps.log("verify run prepared", { verifyRunId: row.id, deadlineMs });
+  return { run: true, polls: Math.ceil(deadlineMs / (RUNNER_POLL_SECONDS * 1000)) };
+}
+
+const resultSchema = z.object({
+  status: z.enum(["completed", "blocked"]),
+  blocked: z.object({ reason: z.string().max(64) }).optional(),
+});
+
+/**
+ * Records how a run ended, once its task is stopped. `error` is the workflow's error name when a
+ * step failed. Only a run still `queued` or `running` changes.
+ */
+export async function finishVerifyRun(
+  deps: Pick<ControlDeps, "store" | "log"> & { verifyRuns: VerifyRunStore },
+  verifyRunId: string,
+  error?: string,
+): Promise<void> {
+  const text = await deps.store.getText(verifyRunKeys(verifyRunId).result);
+  let reason: string;
+  if (text === undefined) {
+    reason =
+      error === undefined
+        ? "the runner left no result"
+        : `the run failed (${error.slice(0, 100)}) and left no result`;
+  } else {
+    // The runner's output, written beside untrusted app code: only its status and reason code.
+    let parsed: z.infer<typeof resultSchema> | undefined;
+    try {
+      const read = resultSchema.safeParse(JSON.parse(text));
+      parsed = read.success ? read.data : undefined;
+    } catch {
+      parsed = undefined;
+    }
+    if (parsed === undefined) reason = "the runner's result couldn't be read";
+    else if (parsed.status === "blocked") {
+      reason = `the runner blocked the run (${parsed.blocked?.reason ?? "no reason given"})`;
+    } else reason = ENVIRONMENT_NOT_DELIVERED;
+  }
+  await deps.verifyRuns.settle(verifyRunId, "blocked", reason);
+  deps.log("verify run finished", { verifyRunId, reason });
+}

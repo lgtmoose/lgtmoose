@@ -476,7 +476,10 @@ export type ControlCommand =
       retry?: number;
     }
   | { command: "fail"; executionArn: string; error: string }
-  | { command: "verify"; executionArn: string; runId: string; taskToken: string };
+  | { command: "verify"; executionArn: string; runId: string; taskToken: string }
+  /** The verify workflow (NIC-1357): prepare a verify run, and record it once its task stopped. */
+  | { command: "verify-run-prepare"; executionArn: string; job: string; taskToken: string }
+  | { command: "verify-run-finish"; executionArn: string; verifyRunId: string; error?: string };
 
 export function readCommand(env: Env): ControlCommand {
   const need = (name: string): string => {
@@ -519,6 +522,22 @@ export function readCommand(env: Env): ControlCommand {
         runId: need("LGTMOOSE_RUN_ID"),
         taskToken: need("LGTMOOSE_TASK_TOKEN"),
       };
+    case "verify-run-prepare":
+      return {
+        command,
+        executionArn,
+        job: need("LGTMOOSE_JOB"),
+        taskToken: need("LGTMOOSE_TASK_TOKEN"),
+      };
+    case "verify-run-finish": {
+      const error = env.LGTMOOSE_ERROR?.trim();
+      return {
+        command,
+        executionArn,
+        verifyRunId: need("LGTMOOSE_VERIFY_RUN_ID"),
+        ...(error ? { error } : {}),
+      };
+    }
     default:
       throw new Error(`Unknown LGTMOOSE_COMMAND ${JSON.stringify(command.slice(0, 40))}.`);
   }

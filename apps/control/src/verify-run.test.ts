@@ -82,12 +82,15 @@ interface Options {
   /** The files the PR changes: a path, or a rename with its path before. */
   files?: (string | ChangedFile)[];
   shadow?: boolean;
+  /** Whether the deployment can start the run's workflow (NIC-1357); `fail` makes it throw. */
+  start?: boolean | "fail";
 }
 
 function fake(options: Options = {}) {
   const reactions: string[] = [];
   const replies: string[] = [];
   const recorded: VerifyRunRecord[] = [];
+  const started: { verifyRunId: string; installationId: number }[] = [];
   const logs: { message: string; fields?: Record<string, unknown> }[] = [];
   const read: string[] = [];
   const baseYaml = "baseYaml" in options ? options.baseYaml : BASE_YAML;
@@ -154,6 +157,7 @@ function fake(options: Options = {}) {
       decline: async () => false,
       recordVerifyRun: async (run) => {
         recorded.push(run);
+        return "11111111-2222-4333-8444-555555555555";
       },
     },
     learnings: memoryLearningStore(),
@@ -165,8 +169,16 @@ function fake(options: Options = {}) {
     shadow: options.shadow ?? false,
     log: (message, fields) => logs.push({ message, ...(fields === undefined ? {} : { fields }) }),
     ...(options.policy === undefined ? {} : { verifyRuns: options.policy }),
+    ...(options.start === undefined || options.start === false
+      ? {}
+      : {
+          startVerifyRun: async (run: { verifyRunId: string; installationId: number }) => {
+            if (options.start === "fail") throw new Error("StartExecution throttled");
+            started.push(run);
+          },
+        }),
   };
-  return { deps, reactions, replies, recorded, logs, read };
+  return { deps, reactions, replies, recorded, started, logs, read };
 }
 
 const answer = (replies: readonly string[]) =>
@@ -209,9 +221,9 @@ describe("@lgtmoose verify with verify runs on", () => {
     const f = fake({ policy: POLICY, body: "@lgtmoose help" });
     await handleConversation(f.deps, job());
     expect(f.replies[0]).toContain("`@lgtmoose verify`");
-    // As docs/commands.md says: recorded as blocked until the runner is deployed.
+    // As docs/commands.md says: it runs, but never counts as a pass yet (NIC-1357).
     expect(f.replies[0]).toContain(
-      "In this release the request is recorded as blocked until the runner is deployed: nothing runs.",
+      "It runs without the environment's values for now, so it's recorded as blocked, never as a pass.",
     );
   });
 
@@ -249,6 +261,27 @@ describe("@lgtmoose verify with verify runs on", () => {
     expect(f.read).toContain("tip@main");
     expect(f.read).toContain(`block@${BASE_TIP}`);
     expect(f.read).not.toContain(`block@${HEAD}`);
+  });
+
+  it("records a queued run and starts its workflow where the runner is deployed (NIC-1357)", async () => {
+    const f = fake({ policy: POLICY, start: true });
+    const result = await handleConversation(f.deps, job());
+    expect(result).toMatchObject({ ok: true, replied: true });
+    expect(f.recorded).toHaveLength(1);
+    expect(f.recorded[0]).toMatchObject({ headSha: HEAD, status: "queued" });
+    expect(f.recorded[0]).not.toHaveProperty("reason");
+    expect(f.started).toEqual([
+      { verifyRunId: "11111111-2222-4333-8444-555555555555", installationId: 7 },
+    ]);
+    expect(answer(f.replies)).toEqual([
+      "Verify run started for ccccccc with environment `staging`. It runs without the environment's values for now, so its result is recorded as blocked, never as a pass.",
+    ]);
+  });
+
+  it("replies nothing when the workflow can't be started, so the comment is handled again", async () => {
+    const f = fake({ policy: POLICY, start: "fail" });
+    await expect(handleConversation(f.deps, job())).rejects.toThrow("StartExecution throttled");
+    expect(f.replies).toEqual([]);
   });
 
   it("refuses a pull request from a fork, or whose fork is gone", async () => {

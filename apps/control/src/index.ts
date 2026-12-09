@@ -54,7 +54,7 @@ async function main(): Promise<void> {
   // (secrets, the database) so a cold start doesn't use it up. The step beats on from there.
   // A dead token means this attempt no longer counts (a retry has the step, or the execution
   // was stopped) and nothing has been done yet: stop now rather than race the retry.
-  if (command.command !== "fail") {
+  if ("taskToken" in command) {
     try {
       await sendHeartbeat(sfn, command.taskToken);
     } catch (error) {

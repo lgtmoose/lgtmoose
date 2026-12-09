@@ -38,11 +38,12 @@ import { NotAFile } from "./repo-config.js";
  * branch too: anyone with write access can push a branch with a `verify:` block listing itself,
  * but a change to the default branch is the one that branch protection and review cover.
  *
- * Until the runner is deployed (NIC-1321), an accepted request is recorded as a run that's
+ * An accepted request is recorded as `queued` and its verify workflow started (NIC-1357; see
+ * verify-run-task.ts). Where there's no workflow to start (docker compose), it's recorded as
  * `blocked` with the reason `VERIFY_RUNNER_NOT_DEPLOYED`, and nothing runs.
  */
 
-/** The reason an accepted request's run is blocked until the runner exists. */
+/** The reason an accepted request's run is blocked where no runner can be started. */
 export const VERIFY_RUNNER_NOT_DEPLOYED = "runner not deployed";
 
 /** What `verify` says with verify runs off: the deployment's default. */
@@ -63,8 +64,8 @@ export interface VerifyRunRecord {
   environment: string;
   setup: VerifyRunSetup;
   blocking: boolean;
-  status: "blocked";
-  reason: string;
+  status: "queued" | "blocked";
+  reason?: string;
 }
 
 export interface VerifyRunRequest {
@@ -90,8 +91,16 @@ export interface VerifyRunRequest {
    * and how many files GitHub listed (it lists `PULL_FILES_LISTED_MAX` at most).
    */
   files?: () => Promise<{ paths: readonly string[]; listed: number }>;
-  /** Records an accepted run. Optional: without it, the request can't be accepted. */
-  record?: (run: VerifyRunRecord) => Promise<void>;
+  /**
+   * Records an accepted run and returns its ID: the one already recorded for this request, on a
+   * redelivery. Optional: without it, the request can't be accepted.
+   */
+  record?: (run: VerifyRunRecord) => Promise<string>;
+  /**
+   * Starts the run's verify workflow (NIC-1357). Starting one that's already started does
+   * nothing. Optional: without it, the run is recorded `blocked`, as the runner can't start.
+   */
+  start?: (verifyRunId: string) => Promise<void>;
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
@@ -228,7 +237,8 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
       `This deployment can't record verify runs here, so nothing was run.${editsNote}`,
     );
   }
-  await request.record({
+  const { start } = request;
+  const id = await request.record({
     // As GitHub gave it: the store lowercases it, as it does every repository it keys on.
     repo,
     prNumber: request.prNumber,
@@ -240,9 +250,22 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     environment: block.environment,
     setup: verifyRunSetup(block),
     blocking: block.blocking,
-    status: "blocked",
-    reason: VERIFY_RUNNER_NOT_DEPLOYED,
+    ...(start === undefined
+      ? { status: "blocked", reason: VERIFY_RUNNER_NOT_DEPLOYED }
+      : { status: "queued" }),
   });
+  if (start !== undefined) {
+    // A failure throws, so the comment is handled again: the record is found, and the start is
+    // tried again.
+    await start(id);
+    return {
+      ok: true,
+      reply:
+        `Verify run started for ${pull.headSha.slice(0, 7)} with environment \`${block.environment}\`. ` +
+        "It runs without the environment's values for now, so its result is recorded as blocked, never as a pass." +
+        usesNote(editsConfig, base),
+    };
+  }
   return {
     ok: true,
     reply:

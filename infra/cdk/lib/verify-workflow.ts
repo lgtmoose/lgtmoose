@@ -1,0 +1,307 @@
+import { ArnFormat, Duration, RemovalPolicy, Stack } from "aws-cdk-lib";
+import type { ISecurityGroup, SubnetSelection } from "aws-cdk-lib/aws-ec2";
+import type { ContainerDefinition, ICluster, TaskDefinition } from "aws-cdk-lib/aws-ecs";
+import { Effect, Policy, PolicyStatement } from "aws-cdk-lib/aws-iam";
+import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
+import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
+import {
+  Choice,
+  Condition,
+  DefinitionBody,
+  Errors,
+  Fail,
+  IntegrationPattern,
+  JitterType,
+  JsonPath,
+  LogLevel,
+  Pass,
+  StateMachine,
+  Succeed,
+  TaskInput,
+  Timeout,
+  Wait,
+  WaitTime,
+} from "aws-cdk-lib/aws-stepfunctions";
+import {
+  CallAwsService,
+  EcsFargateLaunchTarget,
+  EcsRunTask,
+  LambdaInvoke,
+  type TaskEnvironmentVariable,
+} from "aws-cdk-lib/aws-stepfunctions-tasks";
+import { Construct } from "constructs";
+import { CONTROL_STEP_TIMEOUT, TASK_HEARTBEAT } from "./review-workflow.js";
+
+/** How often the workflow looks at the runner task (`RUNNER_POLL_SECONDS` in @lgtmoose/control). */
+export const RUNNER_POLL = Duration.seconds(30);
+
+/**
+ * The longest a runner task may take before the outside stop: its longest own limit and the
+ * start-up allowance (`MAX_RUN_MS` and `RUNNER_START_ALLOWANCE_MS` in @lgtmoose/control). The
+ * runner's presigned URLs must outlive it; a CDK test checks they do.
+ */
+export const VERIFY_RUNNER_DEADLINE = Duration.minutes(40 + 10);
+
+/** RunTask failing to start a task: no capacity, throttling. Safe to retry. */
+const ECS_START_ERRORS = ["ECS.AmazonECSException", "ECS.ServerException"];
+
+export interface VerifyWorkflowProps {
+  cluster: ICluster;
+  retention: RetentionDays;
+  control: { taskDefinition: TaskDefinition; container: ContainerDefinition };
+  controlSubnets: SubnetSelection;
+  controlSecurityGroup: ISecurityGroup;
+  runner: { taskDefinition: TaskDefinition; container: ContainerDefinition };
+  /** The sandbox subnets: no route out but the endpoints and the verify proxy. */
+  runnerSubnets: SubnetSelection;
+  runnerSecurityGroup: ISecurityGroup;
+  /** The review workflow's presign Lambda: its `verify-run` action signs the runner's URLs. */
+  presignFunction: NodejsFunction;
+}
+
+/**
+ * The verify workflow (NIC-1357), one execution per accepted `@lgtmoose verify`, started by the
+ * conversation Lambda with `{ verifyRunId, installationId }` (verify-run-task.ts in
+ * @lgtmoose/control):
+ *
+ * 1. Prepare (control task, waits for its task token): clones the head, stores the checkout and
+ *    the runner's input under the run's keys, and says whether to start the runner and how many
+ *    looks (`polls`, every `RUNNER_POLL`) its time limit and start-up allow.
+ * 2. Presign (the presign Lambda): a GET for the checkout and the input, a PUT for the result.
+ * 3. Start the runner task, in the sandbox subnets with the runner's security group. It's started
+ *    request-response, so the workflow has its task ARN to stop it by.
+ * 4. Look at the task every `RUNNER_POLL` until it has stopped or the polls run out.
+ * 5. Stop the task, whether it has stopped or not: the outside stop when it outlived its limit,
+ *    and a no-op when it ended on its own.
+ * 6. Finish (control task): records the run from its result.
+ *
+ * A step that fails for good runs finish with the error's name, then fails the execution.
+ */
+export class VerifyWorkflow extends Construct {
+  readonly stateMachine: StateMachine;
+
+  constructor(scope: Construct, id: string, props: VerifyWorkflowProps) {
+    super(scope, id);
+    const control = (
+      name: string,
+      environment: TaskEnvironmentVariable[],
+      pattern: IntegrationPattern,
+      resultPath: string,
+    ) =>
+      new EcsRunTask(this, name, {
+        cluster: props.cluster,
+        taskDefinition: props.control.taskDefinition,
+        launchTarget: new EcsFargateLaunchTarget(),
+        subnets: props.controlSubnets,
+        securityGroups: [props.controlSecurityGroup],
+        assignPublicIp: false,
+        integrationPattern: pattern,
+        containerOverrides: [
+          {
+            containerDefinition: props.control.container,
+            environment: [
+              { name: "LGTMOOSE_EXECUTION_ARN", value: JsonPath.stringAt("$$.Execution.Id") },
+              ...environment,
+            ],
+          },
+        ],
+        resultPath,
+        taskTimeout: Timeout.duration(CONTROL_STEP_TIMEOUT),
+        ...(pattern === IntegrationPattern.WAIT_FOR_TASK_TOKEN
+          ? { heartbeatTimeout: Timeout.duration(TASK_HEARTBEAT) }
+          : {}),
+      });
+    const retry = {
+      interval: Duration.seconds(15),
+      backoffRate: 2,
+      jitterStrategy: JitterType.FULL,
+    };
+
+    const prepare = control(
+      "Prepare",
+      [
+        { name: "LGTMOOSE_COMMAND", value: "verify-run-prepare" },
+        {
+          name: "LGTMOOSE_JOB",
+          value: JsonPath.jsonToString(JsonPath.objectAt("$$.Execution.Input")),
+        },
+        { name: "LGTMOOSE_TASK_TOKEN", value: JsonPath.taskToken },
+      ],
+      IntegrationPattern.WAIT_FOR_TASK_TOKEN,
+      "$.prepared",
+    );
+    prepare.addRetry({ errors: [Errors.ALL], maxAttempts: 2, ...retry });
+
+    const finishWith = (name: string, error?: string) => {
+      const step = control(
+        name,
+        [
+          { name: "LGTMOOSE_COMMAND", value: "verify-run-finish" },
+          { name: "LGTMOOSE_VERIFY_RUN_ID", value: JsonPath.stringAt("$.verifyRunId") },
+          ...(error === undefined ? [] : [{ name: "LGTMOOSE_ERROR", value: error }]),
+        ],
+        IntegrationPattern.RUN_JOB,
+        JsonPath.DISCARD,
+      );
+      step.addRetry({ errors: [Errors.ALL], maxAttempts: 3, ...retry });
+      return step;
+    };
+    const finish = finishWith("Finish");
+    // The error name only: an ECS task's cause describes the task, presigned URLs included.
+    const failed = new Fail(this, "VerifyRunFailed", {
+      error: "Lgtmoose.VerifyRunFailed",
+      cause: "A step failed; the run is recorded as blocked.",
+    });
+    const finishFailed = finishWith("FinishFailed", JsonPath.stringAt("$.error.Error"));
+    finishFailed.addCatch(failed, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
+    finishFailed.next(failed);
+
+    const presign = new LambdaInvoke(this, "Presign", {
+      lambdaFunction: props.presignFunction,
+      payload: TaskInput.fromObject({
+        action: "verify-run",
+        verifyRunId: JsonPath.stringAt("$.verifyRunId"),
+      }),
+      payloadResponseOnly: true,
+      resultPath: "$.presigned",
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
+    });
+    presign.addRetry({ errors: [Errors.ALL], maxAttempts: 3, ...retry });
+
+    const start = new EcsRunTask(this, "StartRunner", {
+      cluster: props.cluster,
+      taskDefinition: props.runner.taskDefinition,
+      launchTarget: new EcsFargateLaunchTarget(),
+      subnets: props.runnerSubnets,
+      securityGroups: [props.runnerSecurityGroup],
+      // The sandbox subnets have no route out; never give the runner a public address.
+      assignPublicIp: false,
+      integrationPattern: IntegrationPattern.REQUEST_RESPONSE,
+      containerOverrides: [
+        {
+          containerDefinition: props.runner.container,
+          environment: [
+            { name: "LGTMOOSE_VERIFY_URLS", value: JsonPath.stringAt("$.presigned.urls") },
+          ],
+        },
+      ],
+      // A RunTask that started nothing has no task here, and fails the state.
+      resultSelector: { "taskArn.$": "$.Tasks[0].TaskArn" },
+      resultPath: "$.runner",
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
+    });
+    start.addRetry({ errors: ECS_START_ERRORS, maxAttempts: 3, ...retry });
+
+    // Only tasks in this cluster: what the looks and the stop may name.
+    const tasks = Stack.of(this).formatArn({
+      service: "ecs",
+      resource: "task",
+      resourceName: `${props.cluster.clusterName}/*`,
+      arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
+    });
+    const firstLook = new Pass(this, "PollStart", {
+      parameters: { n: 0 },
+      resultPath: "$.poll",
+    });
+    const wait = new Wait(this, "WaitForRunner", { time: WaitTime.duration(RUNNER_POLL) });
+    const look = new CallAwsService(this, "LookAtRunner", {
+      service: "ecs",
+      action: "describeTasks",
+      parameters: {
+        Cluster: props.cluster.clusterArn,
+        Tasks: JsonPath.array(JsonPath.stringAt("$.runner.taskArn")),
+      },
+      iamResources: [tasks],
+      resultSelector: { "status.$": "$.Tasks[0].LastStatus" },
+      resultPath: "$.task",
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
+    });
+    look.addRetry({ errors: [Errors.ALL], maxAttempts: 3, ...retry });
+    const counted = new Pass(this, "PollCount", {
+      parameters: { "n.$": "States.MathAdd($.poll.n, 1)" },
+      resultPath: "$.poll",
+    });
+    const stop = new CallAwsService(this, "StopRunner", {
+      service: "ecs",
+      action: "stopTask",
+      parameters: {
+        Cluster: props.cluster.clusterArn,
+        Task: JsonPath.stringAt("$.runner.taskArn"),
+        Reason: "The verify run ended, or outlived its time limit.",
+      },
+      iamResources: [tasks],
+      resultPath: JsonPath.DISCARD,
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
+    });
+    stop.addRetry({ errors: [Errors.ALL], maxAttempts: 3, ...retry });
+    // A stop that can't be made still records the run; ECS ends the task at the runner's own limit.
+    stop.addCatch(finish, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
+    // Once its task is known, every way out stops it.
+    look.addCatch(stop, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
+    stop.next(finish);
+    finish.addCatch(failed, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
+    finish.next(new Succeed(this, "Recorded"));
+
+    wait
+      .next(look)
+      .next(counted)
+      .next(
+        new Choice(this, "RunnerDone?")
+          .when(Condition.stringEquals("$.task.status", "STOPPED"), stop)
+          .when(Condition.numberGreaterThanEqualsJsonPath("$.poll.n", "$.prepared.polls"), stop)
+          .otherwise(wait),
+      );
+
+    for (const step of [prepare, presign, start]) {
+      step.addCatch(finishFailed, { errors: [Errors.ALL], resultPath: "$.error" });
+    }
+    const definition = prepare.next(
+      new Choice(this, "Run?")
+        .when(
+          Condition.booleanEquals("$.prepared.run", true),
+          presign.next(start).next(firstLook).next(wait),
+        )
+        .otherwise(
+          new Succeed(this, "NotRun", { comment: "Prepare recorded the run as blocked." }),
+        ),
+    );
+
+    this.stateMachine = new StateMachine(this, "StateMachine", {
+      definitionBody: DefinitionBody.fromChainable(definition),
+      tracingEnabled: false,
+      logs: {
+        destination: new LogGroup(this, "Logs", {
+          retention: props.retention,
+          removalPolicy: RemovalPolicy.DESTROY,
+        }),
+        level: LogLevel.ERROR,
+        // Inputs and outputs hold a task token and presigned URLs.
+        includeExecutionData: false,
+      },
+    });
+    // Prepare reports through its task token, and checks whether its execution was stopped when
+    // the token no longer counts. A policy of its own, so the control role's own is as before.
+    new Policy(this, "ControlPolicy", {
+      roles: [props.control.taskDefinition.taskRole],
+      statements: [
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["states:SendTaskSuccess", "states:SendTaskFailure", "states:SendTaskHeartbeat"],
+          resources: [this.stateMachine.stateMachineArn],
+        }),
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["states:DescribeExecution"],
+          resources: [
+            Stack.of(this).formatArn({
+              service: "states",
+              resource: "execution",
+              resourceName: `${this.stateMachine.stateMachineName}:*`,
+              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+            }),
+          ],
+        }),
+      ],
+    });
+  }
+}

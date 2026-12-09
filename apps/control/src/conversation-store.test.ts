@@ -390,12 +390,14 @@ describe("drizzleConversationStore", () => {
       status: "blocked" as const,
       reason: "runner not deployed",
     };
-    await store.recordVerifyRun?.(run);
-    // A redelivery of the same comment records nothing new; another comment does.
-    await store.recordVerifyRun?.(run);
+    const first = await store.recordVerifyRun?.(run);
+    // A redelivery of the same comment records nothing new, and gets the first one's ID (to
+    // start its workflow again, NIC-1357); another comment records another run.
+    expect(await store.recordVerifyRun?.(run)).toBe(first);
     // The store lowercases the repository, so a redelivery in another case is the same run.
-    await store.recordVerifyRun?.({ ...run, repo: "acme/WEB" });
-    await store.recordVerifyRun?.({ ...run, requestKey: "review-5" });
+    expect(await store.recordVerifyRun?.({ ...run, repo: "acme/WEB" })).toBe(first);
+    const other = await store.recordVerifyRun?.({ ...run, requestKey: "review-5" });
+    expect(other).not.toBe(first);
     const rows = await db.select().from(verifyRuns).where(eq(verifyRuns.prNumber, 7));
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({
