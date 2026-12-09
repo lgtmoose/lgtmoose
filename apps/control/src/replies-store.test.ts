@@ -333,6 +333,18 @@ describe("drizzleReplyStore", () => {
       body: "@lgtmoose explain src/a.ts:1",
       kind: "explain_pr",
     });
+    // A second apart, in the order they were asked (NIC-1366): PGlite's clock counts in
+    // milliseconds, so rows added one after another can share a time, and a tie goes by ID.
+    for (const [commentId, second] of [
+      [21, 1],
+      [22, 2],
+      [23, 3],
+    ] as const) {
+      await db
+        .update(pendingReplies)
+        .set({ createdAt: new Date(Date.UTC(2026, 11, 1, 0, 0, second)) })
+        .where(eq(pendingReplies.githubCommentId, commentId));
+    }
     const run = await runOf(prId);
     expect((await replies.take(run, 10)).map((reply) => [reply.commentId, reply.kind])).toEqual([
       [21, undefined],
