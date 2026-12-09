@@ -120,7 +120,7 @@ jobs:
               ;;
             verify-runner)
               docker run --rm --read-only --tmpfs /tmp -e HOME=/tmp --entrypoint sh "$TAG" -c \
-                'node --version && npm --version && test -f /app/dist/main.js && ls -d /ms-playwright/chromium_headless_shell-*'
+                'node --version && ! command -v npm && test -f /app/dist/main.js && ls -d /ms-playwright/chromium_headless_shell-*'
               ;;
             gateway)
               docker run --detach --name gateway --read-only -p 3000:3000 \

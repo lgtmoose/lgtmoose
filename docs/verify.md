@@ -125,7 +125,7 @@ For a base branch that isn't the default branch, the row doesn't keep the defaul
 
 ## The runner
 
-With verify runs on, `pnpm lgtmoose deploy` adds the runner: a Fargate task that runs [`apps/verify-runner`](https://github.com/lgtmoose/lgtmoose/blob/main/apps/verify-runner/README.md), apart from the review sandboxes.
+With verify runs on, `pnpm lgtmoose deploy` adds the runner: a Fargate task that runs [`apps/verify-runner`](https://github.com/lgtmoose/lgtmoose/blob/main/apps/verify-runner/README.md), apart from the review sandboxes. Its image holds Node, git and Playwright's Chromium headless shell, and no package manager yet: how an app's install commands get one comes with starting runs.
 
 - **Its own task.** Its own task definition (`VerifyRunnerTaskDefinitionArn` in the Workflow stack's outputs), task role and execution role, shared with no other task. It runs in the sandbox subnets, which have no route to the internet, with its own security group (`VerifyRunnerSecurityGroupId`) and no public IP.
 - **No access.** Its task role has no permissions at all: no GitHub token, no model or provider credential, no database, no artifact bucket, and no secret, a verify environment included. Its execution role only pulls its image and writes its logs, and reads no secret. The run's environment and checkout reach it from whatever starts the run, which a later release adds.
