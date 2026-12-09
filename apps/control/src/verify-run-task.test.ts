@@ -230,12 +230,22 @@ describe("finishVerifyRun: records a blocked run, and leaves a completed one run
   };
 
   it("leaves a run the runner completed as it is: its result isn't read into a pass or a fail yet", async () => {
-    const completed = JSON.stringify({ status: "completed", summary: { pass: 3, fail: 0 } });
+    const completed = JSON.stringify({
+      version: 1,
+      status: "completed",
+      summary: { pass: 0, fail: 0, blocked: 0 },
+      scenarios: [],
+    });
     expect(await finish(completed)).toEqual([]);
   });
 
   it("keeps the runner's own reason for a run it blocked", async () => {
-    const blocked = JSON.stringify({ status: "blocked", blocked: { reason: "app_not_ready" } });
+    const blocked = JSON.stringify({
+      version: 1,
+      status: "blocked",
+      blocked: { reason: "app_not_ready", message: "The app didn't answer." },
+      scenarios: [{ id: "1", verdict: "blocked", reason: "app_not_ready" }],
+    });
     expect(await finish(blocked)).toEqual([
       { status: "blocked", reason: "the runner blocked the run (app_not_ready)" },
     ]);
@@ -248,6 +258,26 @@ describe("finishVerifyRun: records a blocked run, and leaves a completed one run
     expect(await finish("not json")).toEqual([
       { status: "blocked", reason: "the runner's result couldn't be read" },
     ]);
+  });
+
+  it("never reads a result that doesn't match the runner's result format as a pass", async () => {
+    const unreadable = [
+      // Only a status: no version or scenarios.
+      { status: "completed" },
+      { version: 2, status: "completed", scenarios: [] },
+      // A scenario that ran under an ID the scenario format doesn't allow.
+      {
+        version: 1,
+        status: "completed",
+        scenarios: [{ id: "Not An ID", verdict: "pass", steps: [], evidence: {} }],
+      },
+      { version: 1, status: "completed", scenarios: [{ id: "a", verdict: "maybe" }] },
+    ];
+    for (const result of unreadable) {
+      expect(await finish(JSON.stringify(result))).toEqual([
+        { status: "blocked", reason: "the runner's result couldn't be read" },
+      ]);
+    }
   });
 });
 

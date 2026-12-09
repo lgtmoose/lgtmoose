@@ -98,8 +98,8 @@ export interface OpenFinding {
   body: string;
   path: string | undefined;
   line: number | undefined;
-  /** Who raised it: LGTMoose, or another reviewer's login. */
-  source: "self" | "bot" | "human";
+  /** Who raised it: LGTMoose (a review, or a verify run), or another reviewer's login. */
+  source: "self" | "bot" | "human" | "verify";
   sourceLogin: string | undefined;
   /**
    * `open`, or `outdated` (its cited line has changed): only one pull request's list has those
@@ -156,7 +156,7 @@ export interface AnswerTarget {
   status: string;
   severity: "blocking" | "should_fix" | "nit";
   ruleCategory: string;
-  source: "self" | "bot" | "human";
+  source: "self" | "bot" | "human" | "verify";
   /** The pull request's author. */
   prAuthor: string;
   /**
@@ -374,6 +374,17 @@ export interface DashboardStore {
   ): Promise<{ monthUsd: number; repos: { repo: string; usd: number }[] }>;
 }
 
+/**
+ * LGTMoose's own findings, which a person answers from the dashboard or the CLI: a review's, and a
+ * verify run's (NIC-1323). Other reviewers' are answered on GitHub.
+ */
+const OURS = ["self", "verify"] as const;
+
+/** Whether a finding with this source is one of LGTMoose's own (`OURS`). */
+export function isOurs(source: string): boolean {
+  return (OURS as readonly string[]).includes(source);
+}
+
 const SEVERITY_ORDER = sql`case ${findings.severity} when 'blocking' then 0 when 'should_fix' then 1 else 2 end`;
 
 const iso = (value: Date | null): string | undefined => value?.toISOString();
@@ -497,11 +508,11 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
               ? open
               : and(inArray(findings.status, ["open", "outdated"]), visible),
             inRepos(repos),
-            // One PR's list is for answering: only ours, filtered before the limit, so other
-            // reviewers' findings can't push ours out.
+            // One PR's list is for answering: only ours (a review's or a verify run's), filtered
+            // before the limit, so other reviewers' findings can't push ours out.
             ...(number === undefined
               ? []
-              : [eq(pullRequests.number, number), eq(findings.source, "self")]),
+              : [eq(pullRequests.number, number), inArray(findings.source, [...OURS])]),
           ),
         )
         .orderBy(SEVERITY_ORDER, desc(findings.createdAt))

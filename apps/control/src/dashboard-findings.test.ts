@@ -1156,6 +1156,36 @@ describe("answering a finding with a token", () => {
       (await ack("00000000-0000-4000-8000-000000000000", WRITER, { outcome: "fixed" })).status,
     ).toBe(404);
   });
+
+  it("lists a verify finding (NIC-1323) for answering, and lets a person decline it, not claim a fix", async () => {
+    const verify = await finding({
+      source: "verify",
+      scenarioId: "checkout",
+      fingerprint: "verify:checkout",
+      ruleCategory: "verify",
+      path: null,
+      line: null,
+      side: null,
+    });
+    const listed = await handleDashboardRequest(
+      deps,
+      request(
+        "GET",
+        "/api/findings",
+        withToken(WRITER, { query: { repo: "acme/api", pr: "232" } }),
+      ),
+    );
+    const ids = (JSON.parse(listed.body) as { findings: { id: string }[] }).findings.map(
+      (entry) => entry.id,
+    );
+    expect(ids).toContain(verify);
+    // No line for a recheck to check: only a later verify run's pass closes it as fixed.
+    expect((await ack(verify, WRITER, { outcome: "fixed" })).status).toBe(409);
+    const declined = await ack(verify, WRITER, { outcome: "declined", reason: "flaky page" });
+    expect(declined.status).toBe(200);
+    const [row] = await db.select().from(findings).where(eq(findings.id, verify));
+    expect(row?.status).toBe("declined");
+  });
 });
 
 describe("review round 1 (NIC-1140)", () => {
