@@ -41,7 +41,7 @@ Then install the App on your repositories. Setup prints the App's handle, such a
 
 ## Documentation
 
-The docs are in [`docs/`](docs/index.md), and published to GitHub Pages from `main`.
+The docs are in [`docs/`](docs/index.md), and published to GitHub Pages from `main`. Each push to `main` also starts the site's docs build in lgtmoose/cloud (`.github/workflows/docs-dispatch.yml`).
 
 - [Architecture](docs/architecture.md): the components, how a review runs, and the security controls
 - [Configuration reference](docs/configuration.md), [Providers and auth](docs/credentials.md), [Rule packs](docs/rule-packs.md)
