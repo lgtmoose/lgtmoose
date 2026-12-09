@@ -291,6 +291,16 @@ describe("verify findings in Postgres", () => {
     expect(await events(row?.id ?? "")).toEqual([{ type: "raised", sha: HEAD }]);
   });
 
+  it("writes one raised event when a retried Finish step records the same run again", async () => {
+    const run = await verifyRun(HEAD);
+    await recordVerifyFindings(deps, run, read([failed("checkout")]));
+    await recordVerifyFindings(deps, run, read([failed("checkout")]));
+    const [row, ...rest] = await rows();
+    expect(rest).toEqual([]);
+    expect(row).toMatchObject({ status: "open", verifyRunId: run.id });
+    expect(await events(row?.id ?? "")).toEqual([{ type: "raised", sha: HEAD }]);
+  });
+
   it("closes it when a later run passes the same scenario ID, and opens it again if it fails", async () => {
     await recordVerifyFindings(deps, await verifyRun(HEAD), read([failed("checkout")]));
     // A renamed scenario is another ID: it closes nothing.
