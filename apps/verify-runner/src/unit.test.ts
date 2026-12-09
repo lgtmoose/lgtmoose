@@ -13,7 +13,7 @@ import {
   pendingEvidence,
   raw,
 } from "./browser.js";
-import { RunnerInputSchema } from "./input.js";
+import { RunnerInputSchema, envValuesOf } from "./input.js";
 import {
   MINIMAL_PATH,
   OutputBuffer,
@@ -1237,17 +1237,18 @@ describe("runVerify: old screenshots on an early return", () => {
 });
 
 describe("a redactor from hundreds of thousands of forms", () => {
-  /** 20 values of 32 KiB, each of distinct 8-character lines. */
-  const lineValues = () =>
-    Array.from({ length: 20 }, (_, v) =>
+  /** Values of 32 KiB, each of distinct 8-character lines. */
+  const lineValues = (count: number) =>
+    Array.from({ length: count }, (_, v) =>
       Array.from({ length: 3640 }, (_, i) => (v * 10_000 + i).toString(36).padStart(8, "q")).join(
         "\n",
       ),
     );
 
   it("builds, with every line and what an escape leaves of it matched", () => {
-    const values = lineValues();
-    // About 73k lines, and up to 3 remainders each: over 200k forms.
+    // 60 values: about 218k lines, more forms than can be passed as arguments even before what
+    // an escape leaves of each is added.
+    const values = lineValues(60);
     const redactor = createRedactor(values);
     const line = values[7]!.split("\n")[1234]!;
     expect(redactor.clean(`a ${line} b`)).toBe(`a ${REDACTED} b`);
@@ -1259,7 +1260,7 @@ describe("a redactor from hundreds of thousands of forms", () => {
   it("blocks an input it refuses as input_invalid, with such an env or one past the limits", async () => {
     const folder = mkdtempSync(join(tmpdir(), "verify-runner-env-"));
     try {
-      const big = Object.fromEntries(lineValues().map((value, i) => [`LINES_${i}`, value]));
+      const big = Object.fromEntries(lineValues(60).map((value, i) => [`LINES_${i}`, value]));
       // 250 variables, some over 32 KiB: refused, and only what a valid env may hold is read.
       const over = Object.fromEntries(
         Array.from({ length: 250 }, (_, i) => [`V_${i}`, "z".repeat(i % 2 ? 40 * 1024 : 64)]),
@@ -1273,6 +1274,66 @@ describe("a redactor from hundreds of thousands of forms", () => {
       rmSync(folder, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("matching an indented value", () => {
+  // 1000 lines of a YAML value, each indented 8 spaces: about 30 KB.
+  const yaml = Array.from(
+    { length: 1000 },
+    (_, i) =>
+      `        key-${String(i).padStart(4, "0")}: value-${(i * 7919).toString(16).padStart(6, "0")}`,
+  ).join("\n");
+
+  it("costs work linear in the text, however many lines share the indent", () => {
+    const redactor = createRedactor([yaml]);
+    const work = (size: number) => {
+      const { out, total } = cutWork(redactor, " ".repeat(size), 2 * size);
+      expect(out).toBe(" ".repeat(size));
+      return total;
+    };
+    // 64 and 128 KiB of spaces: twice the text, twice the work, and a few units of work a
+    // character, not one compare a character for each of the 1000 lines.
+    const half = work(64 * 1024);
+    const full = work(128 * 1024);
+    expect(full / half).toBeGreaterThan(1.5);
+    expect(full / half).toBeLessThan(2.5);
+    expect(full).toBeLessThanOrEqual(16 * 128 * 1024);
+  });
+
+  it("still finds each line where it's written with its indent", () => {
+    const redactor = createRedactor([yaml]);
+    const line = yaml.split("\n")[500]!;
+    expect(redactor.clean(`config:\n${line}\nnext: 1`)).toBe(
+      `config:\n        ${REDACTED}\nnext: 1`,
+    );
+    expect(redactor.clean(`config:\n${yaml}\n`)).toBe(`config:\n${REDACTED}\n`);
+  });
+});
+
+describe("envValuesOf", () => {
+  const env = (count: number, longest: number) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [`V_${i}`, i === 7 ? "x".repeat(longest) : `v${i}`]),
+    );
+
+  it("keeps every value of a valid env: 200 variables, one of exactly 32 KiB", () => {
+    const values = envValuesOf({ env: env(200, 32 * 1024) });
+    expect(values).toHaveLength(200);
+    expect(values[7]).toHaveLength(32 * 1024);
+    expect(values[199]).toBe("v199");
+    expect(RunnerInputSchema.shape.env.safeParse(env(200, 32 * 1024)).success).toBe(true);
+  });
+
+  it("reads no more than a valid env may hold", () => {
+    // The 201st variable, and a value one character too long, are left out.
+    expect(envValuesOf({ env: env(201, 10) })).toHaveLength(200);
+    expect(envValuesOf({ env: env(201, 10) })).not.toContain("v200");
+    const long = envValuesOf({ env: env(10, 32 * 1024 + 1) });
+    expect(long).toHaveLength(9);
+    expect(long).not.toContain("x".repeat(32 * 1024 + 1));
+    expect(envValuesOf({ env: { A: 1, B: "b-value" } })).toEqual(["b-value"]);
+    expect(envValuesOf({})).toEqual([]);
+  });
 });
 
 describe("a flood of control-string introducers", () => {
@@ -1652,17 +1713,37 @@ describe("every pass steps: about 3 MB through each", () => {
     60_000,
   );
 
-  it("steps inside one position of the text: thousands of forms with the same first characters", () => {
-    // 4 values of 1400 lines each, every line starting `shared`: each place the text holds
-    // `shared` is compared with all 5600, over 64 Ki characters of work.
-    const values = [0, 1, 2, 3].map((v) =>
-      Array.from({ length: 1400 }, (_, i) => `shared-${v}-${String(i).padStart(6, "0")}`).join(
-        "\n",
-      ),
-    );
-    const { steps } = cutWork(createRedactor(values), "shared-0-000001 ".repeat(50), 3000);
-    expect(Math.max(...steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
-  });
+  /**
+   * The work `cleanCut` counts for a text where each of `places` places starts with `shared`,
+   * with one form of each length in `lengths` starting there too.
+   */
+  const groupWork = (lengths: number[], places: number) => {
+    const value = lengths.map((length) => `shared${"y".repeat(length - 6)}`).join("\n");
+    const text = "sharedq ".repeat(places);
+    const { steps, total } = cutWork(createRedactor([value]), text, 3000);
+    return { steps, total, text };
+  };
+  const range = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+  it.each([
+    // Compared by the text there: each lookup reads that many characters.
+    ["forms of up to 32 characters", range(7, 32), (length: number) => length],
+    // Compared by hash: each lookup is one unit of work.
+    ["hashed forms, over 32 characters", range(33, 250), () => 1],
+  ])(
+    "counts each lookup in a group of forms that share their first characters: %s",
+    (_, lengths, cost) => {
+      const places = 2000;
+      const { steps, total, text } = groupWork(lengths, places);
+      // Every place looks up every length once, and that work is counted, so the checks between
+      // steps keep coming however many forms share a place.
+      const lookups = places * lengths.reduce((sum, length) => sum + cost(length), 0);
+      expect(total).toBeGreaterThanOrEqual(text.length + lookups);
+      expect(Math.max(...steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
+    },
+    60_000,
+  );
 
   it.each(cases)(
     "cleanCut stops at the step its deadline passes, in the middle: %s",

@@ -124,7 +124,7 @@ export interface Redactor {
  *   `return_to=` parameters do);
  * - base64-encoded, standard or URL-safe, at any alignment inside longer base64 text, and
  *   wrapped at 64 or 76 columns;
- * - for a multi-line value (a PEM key), line by line;
+ * - for a multi-line value (a PEM key), line by line, each line trimmed;
  * - trimmed, and with each run of whitespace inside it as any run of whitespace, so a value that
  *   an app trims, or that a page's text collapses (a tab shown as a space), is still matched. The
  *   trimmed value's base64 is matched too;
@@ -160,9 +160,13 @@ export function createRedactor(values: Iterable<string>): Redactor {
     const forms = [value, plain, JSON.stringify(value).slice(1, -1), value.trim()];
     forms.push(collapse(value), collapse(plain));
     if (value.includes("\n")) {
-      forms.push(
-        ...value.split(/\r?\n/).filter((line) => line.trim().length >= MIN_SUBSTRING_LENGTH),
-      );
+      // Each line trimmed: an indented value's lines would otherwise all start with the same
+      // spaces, one group for the matcher to look through at every indented place. A line as
+      // written, indent included, holds its trimmed form, so it's still found.
+      for (const line of value.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed.length >= MIN_SUBSTRING_LENGTH) forms.push(trimmed);
+      }
     }
     for (const form of forms) {
       if (form.trim() === "") continue;
@@ -586,27 +590,48 @@ function isToken(text: string, index: number): boolean {
 
 /**
  * Finds every occurrence of every form, overlapping ones included. Long forms are found anywhere,
- * by their first few characters and then compared whole; short forms only as a whole token. A
- * form longer than HASHED_FORM_LENGTH is compared by a hash of the text's prefixes, so each
- * comparison takes constant time and a long run of one character (a form of 4096 zeros in a page
- * of zeros) stays linear. Two hashes modulo primes near 2^26 make a false match about one in
- * 2^52; one would only redact more than it should.
+ * short forms only as a whole token.
+ *
+ * Long forms are grouped by their first 6 characters, and within a group by length. At each place
+ * in the text, the group of the 6 characters there is looked up, and then each of its lengths
+ * once: a form of up to HASHED_FORM_LENGTH characters by the text of that length there, in a set;
+ * a longer one by the hash of that stretch of the text (from the text's prefix hashes, in
+ * constant time), in a set of its forms' hashes. So a place costs one lookup per distinct length
+ * in its group, however many forms share it (a thousand lines of a YAML value, all starting with
+ * the same indent), and a long run of one character (a form of 4096 zeros in a page of zeros)
+ * stays linear. A hash match isn't compared again character by character, which would make that
+ * run quadratic: two hashes modulo primes near 2^26 make a false match about one in 2^52, and one
+ * would only redact more than it should.
  */
 type Finder = (text: string, onHit: (start: number, end: number) => void) => Steps<void>;
 
+/** The long forms that start with the same 6 characters. */
+interface Group {
+  /** Forms of up to HASHED_FORM_LENGTH characters, by length. */
+  plain: Map<number, Set<string>>;
+  /** Longer forms, hashed the first time the text holds the group's characters. */
+  unhashed: string[];
+  /** Their hashes (see `hashKey`), by length, with the powers for that length. */
+  hashed?: Map<number, { pow1: number; pow2: number; keys: Set<number> }>;
+}
+
 function matcher(long: Set<string>, short: Set<string>): Finder {
   const anchor = MIN_SUBSTRING_LENGTH;
-  // A long form's hash is made the first time the text holds its first characters, once for
-  // the redactor's life: most forms (a PEM key's base64 at each alignment) never come up, and
+  // A group's long forms are hashed the first time the text holds its characters, once for the
+  // redactor's life: most forms (a PEM key's base64 at each alignment) never come up, and
   // hashing them all up front was most of the time building a redactor took.
-  const byPrefix = new Map<string, { form: string; hash?: FormHash }[]>();
+  const groups = new Map<string, Group>();
   const longFirst = new Set<number>();
   for (const form of long) {
     const key = form.slice(0, anchor);
-    const entry: { form: string; hash?: FormHash } = { form };
-    const list = byPrefix.get(key);
-    if (list) list.push(entry);
-    else byPrefix.set(key, [entry]);
+    let group = groups.get(key);
+    if (!group) groups.set(key, (group = { plain: new Map(), unhashed: [] }));
+    if (form.length > HASHED_FORM_LENGTH) group.unhashed.push(form);
+    else {
+      const set = group.plain.get(form.length) ?? new Set<string>();
+      set.add(form);
+      group.plain.set(form.length, set);
+    }
     longFirst.add(form.charCodeAt(0));
   }
   const byLength = new Map<number, Set<string>>();
@@ -617,10 +642,25 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
     byLength.set(form.length, set);
     shortFirst.add(form.charCodeAt(0));
   }
+  /** Hashes a group's long forms, in steps. */
+  function* hashGroup(group: Group): Steps<void> {
+    const hashed = (group.hashed ??= new Map());
+    for (const form of group.unhashed) {
+      const hash = yield* formHash(form);
+      let entry = hashed.get(form.length);
+      if (!entry) {
+        entry = { pow1: hash.pow1, pow2: hash.pow2, keys: new Set() };
+        hashed.set(form.length, entry);
+      }
+      entry.keys.add(hashKey(hash.h1, hash.h2));
+    }
+    group.unhashed = [];
+  }
   return function* (text, onHit) {
     let prefixes: PrefixHashes | undefined;
-    // The work since the last step: characters passed since `mark`, and `extra` for the forms
-    // compared. A loop that stopped stepping would show as one long step.
+    // The work since the last step: characters passed since `mark`, and `extra` for the lookups,
+    // a short form's length for the text it reads, 1 for a hash. A loop that stopped stepping,
+    // or stopped counting, would show as one long step.
     let mark = 0;
     let extra = 0;
     for (let i = 0; i < text.length; i++) {
@@ -630,27 +670,30 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
         extra = 0;
       }
       const c = text.charCodeAt(i);
-      if (longFirst.has(c)) {
-        for (const entry of byPrefix.get(text.slice(i, i + anchor)) ?? []) {
-          const { form } = entry;
-          if (i + form.length > text.length) continue;
-          let same: boolean;
-          if (form.length > HASHED_FORM_LENGTH) {
-            if (!entry.hash || !prefixes) {
-              // Hashing reports its own steps: the work so far is a step first.
-              yield i - mark + extra;
-              mark = i;
-              extra = 0;
-              prefixes ??= yield* prefixHashes(text);
-              entry.hash ??= yield* formHash(form);
-            }
-            same = prefixes.matches(i, entry.hash);
-            extra += 1;
-          } else {
-            same = text.startsWith(form, i);
-            extra += form.length;
+      const group = longFirst.has(c) ? groups.get(text.slice(i, i + anchor)) : undefined;
+      if (group) {
+        for (const [length, forms] of group.plain) {
+          if (i + length > text.length) continue;
+          if (forms.has(text.slice(i, i + length))) onHit(i, i + length);
+          extra += length;
+          if (i - mark + extra >= STEP) {
+            yield i - mark + extra;
+            mark = i;
+            extra = 0;
           }
-          if (same) onHit(i, i + form.length);
+        }
+        if (group.unhashed.length > 0 || (group.hashed && !prefixes)) {
+          // Hashing reports its own steps: the work so far is a step first.
+          yield i - mark + extra;
+          mark = i;
+          extra = 0;
+          prefixes ??= yield* prefixHashes(text);
+          yield* hashGroup(group);
+        }
+        for (const [length, { pow1, pow2, keys }] of group.hashed ?? []) {
+          if (i + length > text.length) continue;
+          if (keys.has(prefixes!.key(i, length, pow1, pow2))) onHit(i, i + length);
+          extra += 1;
           if (i - mark + extra >= STEP) {
             yield i - mark + extra;
             mark = i;
@@ -674,6 +717,9 @@ const P1 = 67_108_859;
 const P2 = 67_108_837;
 const B1 = 131;
 const B2 = 137;
+
+/** Both hashes as one number: below 2^52, so exact. */
+const hashKey = (h1: number, h2: number) => h1 * P2 + h2;
 
 /** Two polynomial hashes of a form, and the base to the power of its length for each. */
 interface FormHash {
@@ -707,7 +753,8 @@ function* formHash(form: string): Steps<FormHash> {
 
 /** The same hashes of every prefix of a text, so any stretch's hash takes constant time. */
 interface PrefixHashes {
-  matches: (at: number, form: FormHash) => boolean;
+  /** The hash key (see `hashKey`) of `text[at, at + length)`, given the powers for that length. */
+  key: (at: number, length: number, pow1: number, pow2: number) => number;
 }
 
 function* prefixHashes(text: string): Steps<PrefixHashes> {
@@ -728,13 +775,8 @@ function* prefixHashes(text: string): Steps<PrefixHashes> {
   const stretch = (h: Int32Array, p: number, pow: number, at: number, end: number) =>
     (((h[end]! - ((h[at]! * pow) % p)) % p) + p) % p;
   return {
-    matches: (at, form) => {
-      const end = at + form.length;
-      return (
-        stretch(h1, P1, form.pow1, at, end) === form.h1 &&
-        stretch(h2, P2, form.pow2, at, end) === form.h2
-      );
-    },
+    key: (at, length, pow1, pow2) =>
+      hashKey(stretch(h1, P1, pow1, at, at + length), stretch(h2, P2, pow2, at, at + length)),
   };
 }
 

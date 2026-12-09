@@ -300,7 +300,7 @@ names no host, since the page chose it: it says a host the step needed was refus
       alignments inside longer base64, with the characters that also hold the bytes around the
       value left as they are, and wrapped at 64 or 76 columns, as `openssl base64` and `base64`
       write it;
-    - each line of a multi-line value;
+    - each line of a multi-line value, trimmed;
     - trimmed, and with each run of whitespace inside it matching any run of up to 8 whitespace
       characters, so a value with a trailing space or `\r` that the app trims, or a tab that a
       page's text shows as a space, is still caught. The trimmed value's base64 is matched too
@@ -363,15 +363,22 @@ names no host, since the page chose it: it says a host the step needed was refus
     `\uXXXX` escape escaped again, or a 4-byte character percent-encoded twice), and a space in
     a value for a run of up to 8 whitespace characters, each up to 36. The margin is counted from the forms themselves, base64
     included.
-  - **Long runs.** A form longer than 32 characters is compared by a hash of the text, so even a
-    value that repeats one character (4 KiB of zeros, in a page of zeros) is found in linear
-    time. A form's hash is made, in steps, the first time the text holds its first characters,
-    so the many forms that never come up (a PEM key's base64 at each alignment) cost nothing.
+  - **Cost per place.** Forms are grouped by their first 6 characters, and within a group by
+    length. Each place in the text looks up its group, then each length in it once: a form of up
+    to 32 characters by the text of that length there, a longer one by a hash of that stretch of
+    the text, in constant time. So a place costs one lookup per distinct length in its group,
+    not one compare per form: a value that repeats one character (4 KiB of zeros, in a page of
+    zeros) is found in linear time, and so is an indented value whose thousand lines start with
+    the same spaces (each line is matched trimmed, too). The work is linear in the text times
+    the number of distinct lengths in a group: distinct lengths that share a start add up fast,
+    so that's at most about 250 for one value of 32 KiB, and a few thousand for 200 of them. A group's
+    hashes are made, in steps, the first time the text holds its first characters, so the many
+    forms that never come up (a PEM key's base64 at each alignment) cost nothing.
   - **Any length.** The matcher is a plain multi-string search, not a regular expression, so a
     value of any length allowed (32 KiB) works, and no error can quote a value. Nothing takes one
-    argument per form, so hundreds of thousands of forms (200 PEM keys' lines, and what an escape
-    leaves of each) don't overflow the stack. Comparing the forms that share a place's first
-    characters counts as work too, so thousands of them still give the event loop a turn.
+    argument per form, so hundreds of thousands of forms (the lines of 200 values, and what an
+    escape leaves of each) don't overflow the stack. Each lookup counts as work, so a group of
+    many lengths still gives the event loop a turn.
   - **Not covered:** other encodings (hex, HTML entities, compression or encryption), a value the
     app deliberately transforms (reversed, or split across lines other than wrapped base64), a value percent-encoded and then
     backslash-escaped, so that the `%` itself is escaped (`secr\u002565tvalue`), escapes or percent
@@ -476,7 +483,9 @@ escape, what's left of a value or its base64 after an escape takes its first cha
 step of the output read doing more than 64 Ki characters of work (each pass reports the work it
 did since its last step, and about 3 MB is driven through each pass: the hashed path with a form
 longer than a step, percent decoding, unescaping twice, the collapsed view and rendering many
-matches; disabling any one pass's step fails a test), a redactor from over 200k forms, an input
+matches; disabling any one pass's step fails a test), a redactor from about 218k line forms before what an escape leaves of each, an indented value
+of 1000 lines matched in work linear in the text, each lookup in a group counted as work,
+`envValuesOf` keeping every value a valid input holds and no more, an input
 it refuses blocked as `input_invalid` with a huge `env`, a deadline seen at the first
 step past it, whichever step that is, the read's 20 ms pacing on a mocked clock and a signal seen
 at the next paced check, the reaper forgetting a group when its leader exits, `ready.port`, the caps on console
