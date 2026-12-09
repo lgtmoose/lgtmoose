@@ -1148,7 +1148,7 @@ export const verifyRuns = pgTable(
     status: verifyRunStatus("status").notNull(),
     /**
      * Why a blocked run is blocked, such as "runner not deployed". On a passed or failed run, the
-     * workflow's error when a step failed after the runner completed.
+     * workflow's error when a workflow step also failed.
      */
     reason: text("reason"),
     createdAt: createdAt(),

@@ -293,7 +293,7 @@ export function completedStatus(result: VerifyRunResult): {
  * Records how a run ended, once its task is stopped. `error` is the workflow's error name when a
  * step failed. Only a run still `queued` or `running` changes. A completed result records the
  * run's findings, then settles the run from them (`completedStatus`), with the workflow's error
- * as the reason when a step failed after the runner completed. Anything else settles it blocked.
+ * as the reason when a workflow step also failed. Anything else settles it blocked.
  */
 export async function finishVerifyRun(
   deps: Pick<ControlDeps, "store" | "log"> & {
@@ -336,9 +336,7 @@ async function settleCompleted(
   await recordVerifyFindings(deps, row, result);
   const settled = completedStatus(result);
   const failedStep =
-    error === undefined
-      ? undefined
-      : `a workflow step failed (${error.slice(0, 100)}) after the runner completed`;
+    error === undefined ? undefined : `a workflow step failed (${error.slice(0, 100)})`;
   const reason = [settled.reason, failedStep].filter((part) => part !== undefined).join("; ");
   await deps.verifyRuns.settle(row.id, settled.status, reason === "" ? undefined : reason);
   deps.log("verify run finished", {

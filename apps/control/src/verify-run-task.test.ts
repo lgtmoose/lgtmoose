@@ -281,18 +281,17 @@ describe("finishVerifyRun: settles the run from its result", () => {
     ]);
   });
 
-  it("keeps the workflow's error when a step failed after the runner completed", async () => {
+  it("keeps the workflow's error when a workflow step also failed", async () => {
     expect(await finish(completed([ran("home", "pass")]), "States.Timeout")).toEqual([
       {
         status: "passed",
-        reason: "a workflow step failed (States.Timeout) after the runner completed",
+        reason: "a workflow step failed (States.Timeout)",
       },
     ]);
     expect(await finish(completed([]), "States.TaskFailed")).toEqual([
       {
         status: "blocked",
-        reason:
-          "the runner ran no scenarios; a workflow step failed (States.TaskFailed) after the runner completed",
+        reason: "the runner ran no scenarios; a workflow step failed (States.TaskFailed)",
       },
     ]);
   });
