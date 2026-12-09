@@ -320,8 +320,15 @@
     {
       "idx": 45,
       "version": "7",
-      "when": 1796843033312,
-      "tag": "0046_verify_run_nonce",
+      "when": 1796841438265,
+      "tag": "0046_spend-kind",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1796844633039,
+      "tag": "0047_verify_run_nonce",
       "breakpoints": true
     }
   ]

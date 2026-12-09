@@ -490,7 +490,14 @@ export type ControlCommand =
   | { command: "verify"; executionArn: string; runId: string; taskToken: string }
   /** The verify workflow (NIC-1357): prepare a verify run, and record it once its task stopped. */
   | { command: "verify-run-prepare"; executionArn: string; job: string; taskToken: string }
-  | { command: "verify-run-finish"; executionArn: string; verifyRunId: string; error?: string };
+  | {
+      command: "verify-run-finish";
+      executionArn: string;
+      verifyRunId: string;
+      error?: string;
+      /** The run task's ARN, once one started: its time settles the run's compute (NIC-1381). */
+      taskArn?: string;
+    };
 
 export function readCommand(env: Env): ControlCommand {
   const need = (name: string): string => {
@@ -542,11 +549,13 @@ export function readCommand(env: Env): ControlCommand {
       };
     case "verify-run-finish": {
       const error = env.LGTMOOSE_ERROR?.trim();
+      const taskArn = env.LGTMOOSE_VERIFY_TASK_ARN?.trim();
       return {
         command,
         executionArn,
         verifyRunId: need("LGTMOOSE_VERIFY_RUN_ID"),
         ...(error ? { error } : {}),
+        ...(taskArn ? { taskArn } : {}),
       };
     }
     default:

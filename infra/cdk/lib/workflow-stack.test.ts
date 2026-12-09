@@ -691,7 +691,11 @@ describe("review state machine", () => {
       Environment: { Name: string; Value: unknown }[];
     }[];
     const env = Object.fromEntries((container?.Environment ?? []).map((e) => [e.Name, e.Value]));
-    expect(JSON.parse(String(env.LGTMOOSE_BUDGETS))).toEqual({ perPullRequest: {}, prices: {} });
+    expect(JSON.parse(String(env.LGTMOOSE_BUDGETS))).toEqual({
+      perPullRequest: {},
+      verifyPerRepoMonthlyUsd: 20,
+      prices: {},
+    });
     expect(Object.keys(resources).filter((id) => id.startsWith("BudgetAlarm"))).toEqual([]);
 
     const capped = buildApp(

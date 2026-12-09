@@ -83,9 +83,13 @@ export interface VerifyWorkflowProps {
  *    polls run out.
  * 5. Stop the task, whether it has stopped or not: the outside stop when it outlived its limit,
  *    and a no-op when it ended on its own.
- * 6. Finish (control task): deletes the run's input and records the run from its result.
+ * 6. Finish (control task): deletes the run's input, settles the run's reserved runner compute
+ *    at the task's time as ECS reports it, by the task's ARN (NIC-1381), then records the run
+ *    from its result.
  *
- * A step that fails for good runs finish with the error's name, then fails the execution.
+ * A step that fails for good runs finish with the error's name, then fails the execution. That
+ * finish names no task, so the run's reservation settles at 0. A task ECS started anyway (a start
+ * that timed out or was retried) isn't counted.
  */
 export class VerifyWorkflow extends Construct {
   readonly stateMachine: StateMachine;
@@ -142,13 +146,13 @@ export class VerifyWorkflow extends Construct {
     );
     prepare.addRetry({ errors: [Errors.ALL], maxAttempts: 2, ...retry });
 
-    const finishWith = (name: string, error?: string) => {
+    const finishWith = (name: string, more: TaskEnvironmentVariable[]) => {
       const step = control(
         name,
         [
           { name: "LGTMOOSE_COMMAND", value: "verify-run-finish" },
           { name: "LGTMOOSE_VERIFY_RUN_ID", value: JsonPath.stringAt("$.verifyRunId") },
-          ...(error === undefined ? [] : [{ name: "LGTMOOSE_ERROR", value: error }]),
+          ...more,
         ],
         IntegrationPattern.RUN_JOB,
         JsonPath.DISCARD,
@@ -156,13 +160,19 @@ export class VerifyWorkflow extends Construct {
       step.addRetry({ errors: [Errors.ALL], maxAttempts: 3, ...retry });
       return step;
     };
-    const finish = finishWith("Finish");
+    const taskArn = "$.runner.Tasks[0].TaskArn";
+    // Reached only once the task started: its time, as ECS reports it, settles the run's compute.
+    const finish = finishWith("Finish", [
+      { name: "LGTMOOSE_VERIFY_TASK_ARN", value: JsonPath.stringAt(taskArn) },
+    ]);
     // The error name only: an ECS task's cause describes the task, presigned URLs included.
     const failed = new Fail(this, "VerifyRunFailed", {
       error: "Lgtmoose.VerifyRunFailed",
       cause: "A step failed; the run is recorded as blocked.",
     });
-    const finishFailed = finishWith("FinishFailed", JsonPath.stringAt("$.error.Error"));
+    const finishFailed = finishWith("FinishFailed", [
+      { name: "LGTMOOSE_ERROR", value: JsonPath.stringAt("$.error.Error") },
+    ]);
     finishFailed.addCatch(failed, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
     finishFailed.next(failed);
 
@@ -226,7 +236,6 @@ export class VerifyWorkflow extends Construct {
       resourceName: `${props.cluster.clusterName}/*`,
       arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
     });
-    const taskArn = "$.runner.Tasks[0].TaskArn";
     const firstLook = new Pass(this, "PollStart", {
       parameters: { n: 0 },
       resultPath: "$.poll",
@@ -353,9 +362,12 @@ export class VerifyWorkflow extends Construct {
         }),
       ],
     });
-    // Prepare reports through its task token, checks whether its execution was stopped when the
-    // token no longer counts, and reads the run's environment secret (NIC-1398), under the verify
-    // environments' prefix only. A policy of its own, so the control role's own is as before.
+    // Prepare reports through its task token, and checks whether its execution was stopped when
+    // the token no longer counts. Prepare and finish price the run task's compute with the
+    // Pricing API (NIC-1381), which has no resource-level permissions; they read the task's
+    // times with the control role's own DescribeTasks. Prepare reads the run's environment secret
+    // (NIC-1398), under the verify environments' prefix only. A policy of its own, so the control
+    // role's own is as before.
     new Policy(this, "ControlPolicy", {
       roles: [props.control.taskDefinition.taskRole],
       statements: [
@@ -375,6 +387,11 @@ export class VerifyWorkflow extends Construct {
               arnFormat: ArnFormat.COLON_RESOURCE_NAME,
             }),
           ],
+        }),
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["pricing:GetProducts"],
+          resources: ["*"],
         }),
         new PolicyStatement({
           effect: Effect.ALLOW,

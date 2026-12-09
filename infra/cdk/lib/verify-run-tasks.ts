@@ -14,7 +14,7 @@ import {
 } from "aws-cdk-lib/aws-ecs";
 import { Effect, PolicyStatement, Role, ServicePrincipal } from "aws-cdk-lib/aws-iam";
 import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
-import { VERIFY_IMAGE_REGISTRY } from "@lgtmoose/config";
+import { VERIFY_IMAGE_REGISTRY, VERIFY_RUNNER_TASK_SIZE } from "@lgtmoose/config";
 import { Construct } from "constructs";
 
 /** The run task's containers, by name: the workflow's overrides name them. */
@@ -132,8 +132,9 @@ export class VerifyRunTasks extends Construct {
     logs: LogGroup,
   ): FargateTaskDefinition {
     const definition = new FargateTaskDefinition(this, `Task-${name}`, {
-      cpu: 2048,
-      memoryLimitMiB: 4096,
+      // The control task prices a run's compute by this size (NIC-1381).
+      cpu: VERIFY_RUNNER_TASK_SIZE.cpu,
+      memoryLimitMiB: VERIFY_RUNNER_TASK_SIZE.memoryMiB,
       // The app's own install and build, and Chromium's profile.
       ephemeralStorageGiB: 30,
       // Images are built for ARM64; a base image needs an arm64 variant.

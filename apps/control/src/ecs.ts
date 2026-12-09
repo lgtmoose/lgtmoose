@@ -20,6 +20,31 @@ export async function taskStatus(
   throw new Error(`DescribeTasks said nothing about ${taskArn}.`);
 }
 
+/** What ECS reports of when a task ran (NIC-1381), each time left out until it happens. */
+export interface TaskTimes {
+  /** When its image pull started: where Fargate starts billing. */
+  pullStartedAt?: Date;
+  startedAt?: Date;
+  stoppedAt?: Date;
+}
+
+/** An ECS task's times, as `DescribeTasks` reports them, or undefined when ECS doesn't know it. */
+export async function taskTimes(
+  client: Pick<ECSClient, "send">,
+  taskArn: string,
+): Promise<TaskTimes | undefined> {
+  const cluster = /:task\/([^/]+)\/[^/]+$/.exec(taskArn)?.[1];
+  if (cluster === undefined) throw new Error(`Not a task ARN with a cluster: ${taskArn}`);
+  const reply = await client.send(new DescribeTasksCommand({ cluster, tasks: [taskArn] }));
+  const task = reply.tasks?.find((candidate) => candidate.taskArn === taskArn);
+  if (task === undefined) return undefined;
+  return {
+    ...(task.pullStartedAt === undefined ? {} : { pullStartedAt: task.pullStartedAt }),
+    ...(task.startedAt === undefined ? {} : { startedAt: task.startedAt }),
+    ...(task.stoppedAt === undefined ? {} : { stoppedAt: task.stoppedAt }),
+  };
+}
+
 /**
  * This task's ARN, from the ECS task metadata endpoint (version 4), or undefined when not on
  * ECS. A review claim names it, so a later attempt can tell whether the claimer still runs.

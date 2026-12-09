@@ -1,5 +1,5 @@
 {
-  "id": "e52de28d-3228-4853-845c-5725d46ef38d",
+  "id": "ccce5a55-b5e9-4237-9a4c-ec1ea831b84b",
   "prevId": "85278beb-12c7-4f6c-8edb-c476d3ecf979",
   "version": "7",
   "dialect": "postgresql",
@@ -2973,6 +2973,13 @@
           "notNull": true,
           "default": false
         },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'model'"
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -3161,12 +3168,6 @@
         },
         "reason": {
           "name": "reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "nonce": {
-          "name": "nonce",
           "type": "text",
           "primaryKey": false,
           "notNull": false

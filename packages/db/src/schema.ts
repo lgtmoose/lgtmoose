@@ -946,8 +946,8 @@ export const spendLedger = pgTable(
   "spend_ledger",
   {
     /**
-     * The review run, or a bootstrap from review history (NIC-1080), which has no review run: so
-     * no foreign key. A row outlives its run, so a month's spend stays counted after the
+     * The review run, a bootstrap from review history (NIC-1080), which has no review run, or a
+     * verify run (`kind` `verify_compute`): so no foreign key. A row outlives its run, so a month's spend stays counted after the
      * retention sweep removes old runs.
      */
     runId: uuid("run_id").primaryKey(),
@@ -968,6 +968,12 @@ export const spendLedger = pgTable(
       .notNull()
       .default([]),
     settled: boolean("settled").notNull().default(false),
+    /**
+     * What the row pays for (NIC-1381): `model`, a run's model time, which the model caps count;
+     * or `verify_compute`, a verify run's runner task, which only the verify cap counts. Its run
+     * is a verify run then, its batches 0. Plain text, so a new kind needs no migration.
+     */
+    kind: text("kind").notNull().default("model"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

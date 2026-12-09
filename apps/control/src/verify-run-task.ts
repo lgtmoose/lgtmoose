@@ -11,6 +11,7 @@ import {
 import { z } from "zod";
 import type { ControlDeps } from "./ports.js";
 import { postVerifyRunComment, reasonCode, type VerifyRunEnd } from "./verify-comment.js";
+import { computeCostUsd, taskCostUsd, type VerifyCompute } from "./verify-compute.js";
 import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./verify-findings.js";
 
 /**
@@ -22,17 +23,21 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  *    review path does, and writes the runner's input, with the environment's values and a new
  *    nonce for the run (NIC-1398), which it records. A run that can't be given to the runner as
  *    it is today (a ready URL off loopback, no scenarios for the head, an environment that can't
- *    be read) is recorded `blocked` here and never starts. It tells the workflow the run's base
- *    image, by name.
+ *    be read) is recorded `blocked` here and never starts. So is one whose runner compute would
+ *    pass its repository's verify cap this month (NIC-1381): before the clone, it reserves the
+ *    run task's longest time (its limit and the start-up allowance) at the task's Fargate price
+ *    in the spend ledger. It tells the workflow the run's base image, by name.
  * 2. The presign Lambda signs a GET for the checkout and the input and a PUT for the result
  *    (`verifyRunUrls`), and the workflow starts the run task of that base image (NIC-1358), with
  *    no task role: the GETs go to its fetch container, the PUT to its executor, and nothing to
  *    the app. Only fetch and the executor mount the volume the input is downloaded to.
  * 3. **Finish** (`finishVerifyRun`, control task), after the task is stopped: deletes the run's
- *    input, and records a run that was blocked. A result without the run's nonce is blocked
- *    (`result_unverified`). For a run the runner completed, it records the findings and settles
- *    the run as passed, failed or blocked (NIC-1386). Its result JSON is kept with its artifacts
- *    either way.
+ *    input, and settles the run's reservation at the task's time as ECS reports it, from its
+ *    image pull to its stop, or at 0 when no task started. Never at the runner's own timing: the
+ *    PR's code runs in that task. Then it records a run that was blocked. A result without the
+ *    run's nonce is blocked (`result_unverified`). For a run the runner completed, it records the
+ *    findings and settles the run as passed, failed or blocked (NIC-1386). Its result JSON is
+ *    kept with its artifacts either way.
  *
  * A run that ends, at prepare or at finish, posts its own comment on the PR (NIC-1380,
  * `postVerifyRunComment`), once: only the call that settled it posts.
@@ -188,9 +193,13 @@ async function readEnvironment(
   }
 }
 
+/** Why a run whose runner compute would pass its repository's verify cap is blocked. */
+export const VERIFY_BUDGET_REACHED = "verify budget reached for this repository";
+
 export async function prepareVerifyRun(
   deps: ControlDeps & {
     verifyRuns: VerifyRunStore;
+    verifyCompute: VerifyCompute;
     /** The secret's string value, read with the control task's role. */
     readVerifyEnvironment: (secretName: string) => Promise<string>;
   },
@@ -222,6 +231,18 @@ export async function prepareVerifyRun(
       `the environment's secret couldn't be read (env_unreadable): ${environment.unreadable}`,
     );
   }
+  const deadlineMs = made.totalTimeoutMs + RUNNER_START_ALLOWANCE_MS;
+  if (deps.spend !== undefined) {
+    const costUsd = computeCostUsd(deadlineMs, await deps.verifyCompute.hourlyUsd());
+    const { reserved } = await deps.spend.store.reserveVerify(
+      row.id,
+      { repo: row.repo, prNumber: row.prNumber },
+      costUsd,
+      deps.spend.budgets.verifyPerRepoMonthlyUsd,
+      new Date(),
+    );
+    if (!reserved) return blocked(VERIFY_BUDGET_REACHED);
+  }
 
   const [owner, name] = row.repo.split("/") as [string, string];
   const keys = verifyRunKeys(row.id);
@@ -252,7 +273,6 @@ export async function prepareVerifyRun(
     keys.input,
     JSON.stringify({ ...made.input, env: environment.env, nonce }),
   );
-  const deadlineMs = made.totalTimeoutMs + RUNNER_START_ALLOWANCE_MS;
   deps.log("verify run prepared", { verifyRunId: row.id, deadlineMs });
   return {
     run: true,
@@ -356,25 +376,63 @@ export function completedStatus(result: VerifyRunResult): {
 export const RESULT_UNVERIFIED = "the result doesn't carry this run's nonce (result_unverified)";
 
 /**
+ * Settles a run's reserved runner compute (NIC-1381) at what ECS reports for `taskArn`, or at 0
+ * without one: the workflow names the task only once it saw one start, so a task started by a
+ * start step that then failed isn't counted. While ECS reports no stop, or
+ * can't be asked, the reservation stands. A run with no reservation is left as it is.
+ */
+async function settleCompute(
+  deps: Pick<ControlDeps, "log" | "spend"> & { verifyCompute: VerifyCompute },
+  verifyRunId: string,
+  taskArn: string | undefined,
+): Promise<void> {
+  if (deps.spend === undefined) return;
+  let costUsd: number | undefined = 0;
+  if (taskArn !== undefined) {
+    try {
+      const times = await deps.verifyCompute.taskTimes(taskArn);
+      costUsd =
+        times === undefined ? undefined : taskCostUsd(times, await deps.verifyCompute.hourlyUsd());
+    } catch (error) {
+      deps.log("verify run task times unread; its reservation stands", {
+        verifyRunId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+  }
+  if (costUsd === undefined) {
+    deps.log("verify run task not stopped or unknown; its reservation stands", { verifyRunId });
+    return;
+  }
+  await deps.spend.store.settle(verifyRunId, costUsd);
+}
+
+/**
  * Records how a run ended, once its task is stopped. `error` is the workflow's error name when a
- * step failed. First it deletes the run's input, which holds the environment's values (the
- * bucket's lifecycle rule is the backstop). Only a run still `queued` or `running` changes. A
- * result without the run's nonce settles it blocked (`RESULT_UNVERIFIED`), and touches no
- * findings. A completed result records the run's findings, then settles the run from them
+ * step failed. `taskArn` is the run task's, when one started. First it deletes the run's input,
+ * which holds the environment's values (the bucket's lifecycle rule is the backstop), and the
+ * task's time settles the run's reservation (`settleCompute`). Only a run still `queued` or
+ * `running` changes. A result without the run's nonce settles it blocked (`RESULT_UNVERIFIED`),
+ * and touches no findings. A completed result records the run's findings, then settles the run
+ * from them
  * (`completedStatus`), with the workflow's error as the reason when a workflow step also failed.
  * Anything else settles it blocked. The call that settles it posts the run's comment
  * (`postVerifyRunComment`).
  */
 export async function finishVerifyRun(
-  deps: Pick<ControlDeps, "store" | "log" | "github"> & {
+  deps: Pick<ControlDeps, "store" | "log" | "github" | "spend"> & {
     verifyRuns: VerifyRunStore;
     verifyFindings: VerifyFindingStore;
+    verifyCompute: VerifyCompute;
   },
   verifyRunId: string,
   error?: string,
+  taskArn?: string,
 ): Promise<void> {
   const keys = verifyRunKeys(verifyRunId);
   await deps.store.delete(keys.input);
+  await settleCompute(deps, verifyRunId, taskArn);
   const text = await deps.store.getText(keys.result);
   let reason: string;
   if (text === undefined) {
