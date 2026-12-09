@@ -74,13 +74,14 @@ describe("NetworkStack", () => {
       expect(rules.filter((rule) => rule.DestinationPrefixListId !== undefined)).toHaveLength(1);
     });
 
-    it("creates private interface endpoints for ECR, Secrets Manager and Logs, plus S3", () => {
+    it("creates private interface endpoints for ECR, Secrets Manager and Logs", () => {
       const { resources } = synth(profile);
       const endpoints = ofType(resources, "AWS::EC2::VPCEndpoint").map(([, r]) => r.Properties);
       const interfaces = endpoints.filter((e) => e?.VpcEndpointType === "Interface");
       expect(interfaces).toHaveLength(4);
       for (const endpoint of interfaces) expect(endpoint?.PrivateDnsEnabled).toBe(true);
-      expect(endpoints.filter((e) => e?.VpcEndpointType === "Gateway")).toHaveLength(1);
+      // The S3 gateway endpoint is the Data stack's, beside the bucket its policy names.
+      expect(endpoints.filter((e) => e?.VpcEndpointType === "Gateway")).toHaveLength(0);
     });
 
     it("lets everything in the VPC reach the interface endpoints over HTTPS", () => {

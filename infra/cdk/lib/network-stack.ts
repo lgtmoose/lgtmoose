@@ -1,7 +1,6 @@
 import { CfnOutput, Stack, type StackProps } from "aws-cdk-lib";
 import {
   AmazonLinuxCpuType,
-  GatewayVpcEndpointAwsService,
   InstanceClass,
   InstanceSize,
   InstanceType,
@@ -214,11 +213,8 @@ export class NetworkStack extends Stack {
       });
     }
 
-    // ECR image layers and the S3 batch files go through the free gateway endpoint.
-    vpc.addGatewayEndpoint("S3Endpoint", {
-      service: GatewayVpcEndpointAwsService.S3,
-      subnets: [{ subnetGroupName: "sandbox" }, { subnetGroupName: "app" }],
-    });
+    // ECR image layers and the S3 batch files go through the free gateway endpoint. The Data
+    // stack creates it, beside the artifact bucket its policy names (NIC-1359).
     const s3PrefixList = Peer.prefixList(this.s3PrefixListId());
     this.sandboxSecurityGroup.addEgressRule(
       s3PrefixList,
