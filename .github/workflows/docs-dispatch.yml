@@ -1,0 +1,59 @@
+name: Docs dispatch
+
+# Starts the site's docs build on every push to main (NIC-1379): it dispatches
+# .github/workflows/docs.yml in lgtmoose/cloud on its main, with `sha` set to the commit pushed.
+# Every push, not only docs/ changes: a page can link to any file in the repository.
+#
+# The token comes from the docs-dispatch GitHub App, installed only on lgtmoose/cloud with only
+# Actions: read and write. The owner stores its id as the repository variable
+# DOCS_DISPATCH_APP_ID and its private key as the secret DOCS_DISPATCH_APP_KEY. Without the
+# variable (a fork, say) the job skips with a notice. A missed dispatch is picked up by the
+# site's daily rebuild.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# A newer push replaces a queued dispatch; the site builds main's head either way.
+concurrency:
+  group: docs-dispatch
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    name: start the docs build
+    # Never on a fork: only this repository dispatches to lgtmoose/cloud.
+    if: github.repository == 'lgtmoose/lgtmoose'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the App is configured
+        id: configured
+        env:
+          APP_ID: ${{ vars.DOCS_DISPATCH_APP_ID }}
+        run: |
+          if [ -z "$APP_ID" ]; then
+            echo "::notice::DOCS_DISPATCH_APP_ID is not set; not starting the docs build."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      # Pinned by commit. The token is for lgtmoose/cloud only, with Actions write only: without
+      # the permission input it would inherit every permission the App has.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        if: steps.configured.outputs.ok == 'true'
+        id: token
+        with:
+          app-id: ${{ vars.DOCS_DISPATCH_APP_ID }}
+          private-key: ${{ secrets.DOCS_DISPATCH_APP_KEY }}
+          owner: lgtmoose
+          repositories: cloud
+          permission-actions: write
+      - name: Dispatch the docs workflow
+        if: steps.configured.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          gh api -X POST repos/lgtmoose/cloud/actions/workflows/docs.yml/dispatches \
+            -f ref=main -f "inputs[sha]=$GITHUB_SHA"
