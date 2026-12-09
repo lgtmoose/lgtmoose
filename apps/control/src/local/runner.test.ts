@@ -125,6 +125,8 @@ function setup(
     spend?: boolean;
     /** The budgets each execution reads as it starts (NIC-1408). */
     budgets?: () => Promise<Budgets>;
+    /** A push's wait, read as each batch of jobs is dispatched (NIC-1408). */
+    pushDebounceSeconds?: () => Promise<number>;
   } = {},
 ) {
   const prNumber = nextPr++;
@@ -200,9 +202,24 @@ function setup(
     dead,
     executions,
     dispatchStore: drizzleDispatchStore(db),
+    ...(options.pushDebounceSeconds === undefined
+      ? {}
+      : { pushDebounceSeconds: options.pushDebounceSeconds }),
     workflow: {
       control,
-      ...(options.budgets === undefined ? {} : { budgets: options.budgets }),
+      // Each execution's deps, with the budgets it reads as it starts (NIC-1408).
+      ...(options.budgets === undefined
+        ? {}
+        : {
+            forExecution: async () => {
+              const budgets = await options.budgets?.();
+              if (budgets === undefined || control.spend === undefined) throw new Error("no spend");
+              return {
+                control: { ...control, spend: { ...control.spend, budgets } },
+                settings: { model: "", batchTimeoutMs: 60_000 },
+              };
+            },
+          }),
       runBatch: options.runBatch ?? reviewer,
       settings: { model: "", batchTimeoutMs: 60_000 },
       maxConcurrency: 2,
@@ -340,6 +357,21 @@ describe("the compose runner", () => {
     await t.drain();
     const arn = t.executions.arnOf(executionNameFor(t.prNumber));
     expect(await t.executions.status(arn)).toBe("FAILED");
+  }, 60_000);
+
+  it("reads a push's wait as it dispatches, so an override applies to the next push (NIC-1408)", async () => {
+    let reads = 0;
+    const t = setup({
+      pushDebounceSeconds: async () => {
+        reads += 1;
+        return 0;
+      },
+    });
+    await t.deliver(t.job({ kind: "pr_updated" }));
+    await t.drain();
+    expect(reads).toBe(1);
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    expect(await t.executions.status(arn)).toBe("SUCCEEDED");
   }, 60_000);
 
   it("starts one review for a redelivered job", async () => {

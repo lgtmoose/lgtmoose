@@ -1,0 +1,187 @@
+import { describe, expect, it } from "vitest";
+import {
+  RUNTIME_READS,
+  readRuntimeFile,
+  readRuntimeFileJson,
+  runtimeWithOverrides,
+  ticketsWith,
+} from "./runtime-settings.js";
+
+/** Every section some component reads. */
+const ALL = [...new Set(Object.values(RUNTIME_READS).flat())];
+
+/** What the Workflow stack sets on the control task, for a deploy file with tickets on. */
+const controlEnv = {
+  LGTMOOSE_SHADOW: "false",
+  LGTMOOSE_MAX_REPLY_JUDGEMENTS: "7",
+  LGTMOOSE_MAX_EXPLANATIONS: "2",
+  LGTMOOSE_MAX_PENDING_LEARNINGS: "9",
+  LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD: "4",
+  LGTMOOSE_BUDGETS: JSON.stringify({ monthlyUsd: 100 }),
+  LGTMOOSE_TICKETS: "linear",
+  LGTMOOSE_TICKETS_SECRET_ID: "arn:tickets",
+  LGTMOOSE_TICKETS_MAX: "3",
+  LGTMOOSE_TICKETS_TEAMS: "ENG",
+  LGTMOOSE_TICKETS_PUBLIC_DETAILS: "false",
+};
+
+describe("readRuntimeFile", () => {
+  it("reads the deploy file's values from a task's variables", () => {
+    const runtime = runtimeWithOverrides(readRuntimeFile(controlEnv, RUNTIME_READS.control), {});
+    expect(runtime).toMatchObject({
+      shadow: false,
+      maxReplyJudgements: 7,
+      maxExplanations: 2,
+      learnings: { maxPendingPerAuthor: 9, repeatThreshold: 4 },
+      budgets: { monthlyUsd: 100 },
+      tickets: { provider: "linear", maxPerPullRequest: 3, detailsOnPublicRepos: false },
+    });
+  });
+
+  it("reads the reconciler's and the dispatcher's", () => {
+    const runtime = runtimeWithOverrides(
+      readRuntimeFile(
+        {
+          RECONCILE_LOOKBACK_HOURS: "6",
+          FEEDBACK_ACCEPTANCE_THRESHOLD: "0.3",
+          FEEDBACK_MIN_SAMPLES: "5",
+          FEEDBACK_MAX_COMMENTS: "0",
+          LGTMOOSE_REVIEW_DEBOUNCE_SECONDS: "0",
+          LGTMOOSE_COMMAND_HINT: "false",
+        },
+        ALL,
+      ),
+      {},
+    );
+    expect(runtime).toMatchObject({
+      reconcileLookbackHours: 6,
+      feedback: { acceptanceThreshold: 0.3, minSamples: 5, maxCommentsPerRun: 0 },
+      reviewDebounceSeconds: 0,
+      commandHint: false,
+    });
+  });
+
+  it("leaves the schema's defaults where a variable isn't set, shadow mode on", () => {
+    const runtime = runtimeWithOverrides(readRuntimeFile({}, ALL), {});
+    expect(runtime).toMatchObject({
+      shadow: true,
+      maxReplyJudgements: 10,
+      maxExplanations: 5,
+      commandHint: true,
+      reviewDebounceSeconds: 60,
+      reconcileLookbackHours: 24,
+      learnings: { maxPendingPerAuthor: 5, repeatThreshold: 2 },
+    });
+    expect(runtime.tickets).toBeUndefined();
+    expect(runtimeWithOverrides(readRuntimeFile({ LGTMOOSE_SHADOW: "no" }, ALL), {}).shadow).toBe(
+      true,
+    );
+  });
+
+  it("fails on a value the deploy schema refuses", () => {
+    expect(() =>
+      runtimeWithOverrides(readRuntimeFile({ RECONCILE_LOOKBACK_HOURS: "1.5" }, ALL), {}),
+    ).toThrow(/reconcileLookbackHours/);
+    expect(() =>
+      runtimeWithOverrides(readRuntimeFile({ FEEDBACK_ACCEPTANCE_THRESHOLD: "2" }, ALL), {}),
+    ).toThrow(/acceptanceThreshold/);
+  });
+});
+
+describe("RUNTIME_READS", () => {
+  it("lets an override fail only the components that read its section", () => {
+    const overrides = { "budgets.monthlyUsd": -1 };
+    expect(() =>
+      runtimeWithOverrides(readRuntimeFile({}, RUNTIME_READS.reconcile), overrides),
+    ).toThrow(/monthlyUsd/);
+    for (const reads of [RUNTIME_READS.dispatch, RUNTIME_READS.conversation]) {
+      expect(() => runtimeWithOverrides(readRuntimeFile({}, reads), overrides)).not.toThrow();
+    }
+  });
+});
+
+describe("runtimeWithOverrides", () => {
+  it("puts the overrides over the file's values", () => {
+    const runtime = runtimeWithOverrides(readRuntimeFile(controlEnv, RUNTIME_READS.control), {
+      shadow: true,
+      maxExplanations: 0,
+      "learnings.repeatThreshold": 3,
+      "tickets.maxPerPullRequest": 5,
+      "tickets.detailsOnPublicRepos": true,
+    });
+    expect(runtime).toMatchObject({
+      shadow: true,
+      maxExplanations: 0,
+      maxReplyJudgements: 7,
+      learnings: { maxPendingPerAuthor: 9, repeatThreshold: 3 },
+      tickets: { maxPerPullRequest: 5, detailsOnPublicRepos: true },
+    });
+  });
+
+  it("applies only the overrides in the sections the task was given", () => {
+    // Tickets are off for this task: their overrides can't fail it.
+    const runtime = runtimeWithOverrides(
+      { shadow: true },
+      { shadow: false, "tickets.maxPerPullRequest": 5, maxExplanations: -1 },
+    );
+    expect(runtime.shadow).toBe(false);
+    expect(runtime.tickets).toBeUndefined();
+    expect(runtime.maxExplanations).toBe(5);
+  });
+
+  it("fails on an invalid override, naming it", () => {
+    expect(() => runtimeWithOverrides(readRuntimeFile({}, ALL), { maxExplanations: 21 })).toThrow(
+      /The runtime settings are invalid.*maxExplanations/s,
+    );
+    expect(() => runtimeWithOverrides(readRuntimeFile({}, ALL), { shadow: "false" })).toThrow(
+      /shadow/,
+    );
+  });
+});
+
+describe("ticketsWith", () => {
+  it("takes the limit and the public-details switch from the runtime settings", () => {
+    const runtime = runtimeWithOverrides(readRuntimeFile(controlEnv, RUNTIME_READS.control), {
+      "tickets.maxPerPullRequest": 5,
+      "tickets.detailsOnPublicRepos": true,
+    });
+    expect(
+      ticketsWith(
+        {
+          provider: "linear",
+          secretArn: "arn:tickets",
+          maxPerPullRequest: 3,
+          teamKeys: ["ENG"],
+          detailsOnPublicRepos: false,
+        },
+        runtime,
+      ),
+    ).toEqual({
+      provider: "linear",
+      secretArn: "arn:tickets",
+      maxPerPullRequest: 5,
+      teamKeys: ["ENG"],
+      detailsOnPublicRepos: true,
+    });
+  });
+
+  it("keeps ticket coverage off", () => {
+    const runtime = runtimeWithOverrides(readRuntimeFile({}, ALL), {});
+    expect(ticketsWith(undefined, runtime)).toEqual({ provider: "none" });
+    expect(ticketsWith({ provider: "none" }, runtime)).toEqual({ provider: "none" });
+  });
+});
+
+describe("readRuntimeFileJson", () => {
+  it("reads the dashboard's copy of the file's values", () => {
+    expect(readRuntimeFileJson({ LGTMOOSE_RUNTIME_FILE: '{"shadow":false}' })).toEqual({
+      shadow: false,
+    });
+    expect(readRuntimeFileJson({})).toEqual({});
+  });
+
+  it("fails on anything but a JSON object", () => {
+    expect(() => readRuntimeFileJson({ LGTMOOSE_RUNTIME_FILE: "{" })).toThrow("valid JSON");
+    expect(() => readRuntimeFileJson({ LGTMOOSE_RUNTIME_FILE: "[]" })).toThrow("JSON object");
+  });
+});

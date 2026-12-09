@@ -10,6 +10,7 @@ import {
 import { json, type DashboardRequest, type DashboardResponse } from "./dashboard-http.js";
 import type { Asker } from "./dashboard-findings.js";
 import type { DashboardDeps } from "./dashboard.js";
+import { runtimeWithOverrides } from "./runtime-settings.js";
 import { budgetsWithOverrides } from "./spend.js";
 
 /**
@@ -58,9 +59,22 @@ export function isSettingsRequest(request: DashboardRequest): boolean {
   );
 }
 
-/** The deploy file's runtime sections, as the dashboard gets them (`LGTMOOSE_BUDGETS`). */
+/**
+ * The deploy file's runtime sections, as the dashboard gets them: `LGTMOOSE_BUDGETS` and
+ * `LGTMOOSE_RUNTIME_FILE` (`runtimeFileOf`).
+ */
 function fileConfig(deps: DashboardDeps) {
-  return { budgets: deps.budgets ?? budgetsSchema.parse({}) };
+  return { ...deps.runtimeFile, budgets: deps.budgets ?? budgetsSchema.parse({}) };
+}
+
+/**
+ * Whether reviews are in shadow mode (NIC-1141), with its override, read now: the dashboard
+ * counts unposted shadow findings only while they are.
+ */
+export async function effectiveShadow(deps: DashboardDeps): Promise<boolean> {
+  const file = { shadow: deps.runtimeFile?.shadow };
+  const overrides = deps.settings === undefined ? [] : await deps.settings.list();
+  return runtimeWithOverrides(file, asMap(overrides)).shadow;
 }
 
 /** The effective budgets: the file's with the overrides on top, read now. */

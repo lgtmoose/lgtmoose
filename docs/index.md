@@ -53,7 +53,7 @@ pnpm lgtmoose deploy
 
 Install the App on the repositories you want reviewed. Reviews start in shadow mode; when you've checked a few in the artifact bucket's `shadow/` folder, go live:
 
-1. Set `shadow: false` in `lgtmoose.config.ts` and deploy again.
+1. Set `shadow: false` in `lgtmoose.config.ts` and deploy again. Or, as an owner of an allowed org, turn it off without a redeploy with `pnpm lgtmoose settings set shadow false` or on the dashboard's Settings page ([Runtime settings](commands.md#runtime-settings-lgtmoose-settings)).
 2. On each PR that's still open from shadow mode, comment `@lgtmoose full review` once.
 
 Findings raised in shadow mode were never posted, so they have no comment anyone could see, reply to or resolve. The first live run on a PR retires those nobody answered: they stop counting towards its decision, and each summary says how many until a full review runs. The dashboard stops counting them too, including on PRs merged during shadow mode. A full review then raises any that are still there, this time posted. Retired findings stay in the database with the status `shadow`, for the shadow period's figures; they count as neither fixed nor declined.

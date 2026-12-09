@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { isBootstrapInput, postBootstrap, prepareBootstrap } from "../bootstrap.js";
 import { workflowJobSchema } from "../job.js";
-import type { Budgets } from "@lgtmoose/config";
 import type { ControlDeps } from "../ports.js";
 import { fail } from "../fail.js";
 import { post } from "../post.js";
@@ -75,10 +74,11 @@ export type BatchRunner = (batch: {
 export interface LocalWorkflowDeps {
   control: ControlDeps;
   /**
-   * The budgets an execution runs with, read as it starts (NIC-1408): the deploy file's with the
-   * runtime setting overrides on top, as each AWS task reads them. Left out, `control`'s.
+   * The deps and settings an execution runs with, read as it starts (NIC-1408): for the deploy
+   * file's runtime settings with the overrides on top, as each AWS task reads them. Left out,
+   * `control` and `settings`.
    */
-  budgets?: () => Promise<Budgets>;
+  forExecution?: () => Promise<{ control: ControlDeps; settings: PrepareSettings }>;
   executions: LocalExecutions;
   runBatch: BatchRunner;
   settings: PrepareSettings;
@@ -138,7 +138,7 @@ export async function runExecution(
   execution: { arn: string; input: unknown },
 ): Promise<void> {
   const { arn } = execution;
-  let { control } = deps;
+  let { control, settings } = deps;
   const attempts = deps.attempts ?? 3;
   const running = async () => (await deps.executions.status(arn)) === "RUNNING";
   const failRun = async (error: string, cause: string) => {
@@ -149,9 +149,9 @@ export async function runExecution(
     }
     await deps.executions.finish(arn, "FAILED", `${error}: ${cause}`);
   };
-  if (deps.budgets !== undefined && control.spend !== undefined) {
+  if (deps.forExecution !== undefined) {
     try {
-      control = { ...control, spend: { ...control.spend, budgets: await deps.budgets() } };
+      ({ control, settings } = await deps.forExecution());
     } catch (error) {
       await failRun(PREPARE_FAILED, message(error));
       return;
@@ -175,7 +175,7 @@ export async function runExecution(
     let prepared;
     try {
       prepared = await retried("prepare", () =>
-        prepareBootstrap(control, execution.input, deps.settings),
+        prepareBootstrap(control, execution.input, settings),
       );
     } catch (error) {
       await failRun(PREPARE_FAILED, message(error));
@@ -224,7 +224,7 @@ export async function runExecution(
 
   let prepared;
   try {
-    prepared = await retried("prepare", () => prepare(control, job, arn, deps.settings));
+    prepared = await retried("prepare", () => prepare(control, job, arn, settings));
   } catch (error) {
     await failRun(PREPARE_FAILED, message(error));
     return;
@@ -259,7 +259,7 @@ export async function runExecution(
   let verification: { batches: { index: number; person?: PersonBatch }[] } = { batches: [] };
   try {
     verification = await retried("verify", () =>
-      planVerification(control, prepared.runId, deps.settings),
+      planVerification(control, prepared.runId, settings),
     );
   } catch (error) {
     await failRun(VERIFY_FAILED, message(error));

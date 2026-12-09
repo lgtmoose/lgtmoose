@@ -22,19 +22,13 @@ describe("learnings sync handler", () => {
     expect(databasePool).not.toHaveBeenCalled();
   });
 
-  it("reads the allowed orgs and shadow mode", () => {
+  it("reads the allowed orgs", () => {
     const base = {
       DATABASE_SECRET_ARN: "arn:db",
       DATABASE_NAME: "lgtmoose",
       GITHUB_APP_SECRET_ARN: "arn:app",
       ALLOWED_ORGS: "acme, other",
     };
-    expect(readLearningsSyncEnv(base)).toMatchObject({
-      allowedOrgs: ["acme", "other"],
-      shadow: true,
-    });
-    expect(readLearningsSyncEnv({ ...base, LGTMOOSE_SHADOW: "false" })).toMatchObject({
-      shadow: false,
-    });
+    expect(readLearningsSyncEnv(base)).toMatchObject({ allowedOrgs: ["acme", "other"] });
   });
 });

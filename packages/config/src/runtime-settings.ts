@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { budgetsSchema } from "./budgets.js";
+import { checkReconcileLookback, deployConfigSchema, type DeployConfig } from "./deploy.js";
 
 /**
  * Runtime settings (NIC-1408): deploy config values an owner can change without a redeploy. The
@@ -31,12 +32,57 @@ export const RUNTIME_SETTING_KEYS = [
   "budgets.prices.deep.output",
   "budgets.prices.deep.cacheRead",
   "budgets.prices.deep.cacheWrite",
+  "shadow",
+  "maxReplyJudgements",
+  "maxExplanations",
+  "commandHint",
+  "reviewDebounceSeconds",
+  "reconcileLookbackHours",
+  "feedback.acceptanceThreshold",
+  "feedback.minSamples",
+  "feedback.maxCommentsPerRun",
+  "learnings.maxPendingPerAuthor",
+  "learnings.repeatThreshold",
+  "tickets.maxPerPullRequest",
+  "tickets.detailsOnPublicRepos",
 ] as const;
 
 export type RuntimeSettingKey = (typeof RUNTIME_SETTING_KEYS)[number];
 
-/** The deploy config's sections that hold runtime settings, with the deploy config's schemas. */
-export const runtimeConfigSchema = z.object({ budgets: budgetsSchema });
+const deploy = deployConfigSchema.shape;
+
+/**
+ * The deploy config's sections that hold runtime settings, with the deploy config's schemas and
+ * its cross-field rule on them. `reconcileIntervalMinutes` is here only for that rule: the
+ * schedule is infrastructure, so it can't be overridden.
+ */
+export const runtimeConfigSchema = z
+  .object({
+    budgets: budgetsSchema,
+    shadow: deploy.shadow,
+    maxReplyJudgements: deploy.maxReplyJudgements,
+    maxExplanations: deploy.maxExplanations,
+    commandHint: deploy.commandHint,
+    reviewDebounceSeconds: deploy.reviewDebounceSeconds,
+    reconcileIntervalMinutes: deploy.reconcileIntervalMinutes,
+    reconcileLookbackHours: deploy.reconcileLookbackHours,
+    feedback: deploy.feedback,
+    learnings: deploy.learnings,
+    tickets: deploy.tickets,
+  })
+  .superRefine(checkReconcileLookback);
+
+/**
+ * The deploy config's runtime sections but `budgets` (which goes as `LGTMOOSE_BUDGETS`), as the
+ * dashboard gets them (`RUNTIME_FILE_ENV`): the file's values that overrides go on top of.
+ */
+export function runtimeFileOf(config: DeployConfig): Record<string, unknown> {
+  const sections = Object.entries(runtimeConfigSchema.parse(config));
+  return Object.fromEntries(sections.filter(([section]) => section !== "budgets"));
+}
+
+/** The dashboard's variable holding `runtimeFileOf`, as JSON. */
+export const RUNTIME_FILE_ENV = "LGTMOOSE_RUNTIME_FILE";
 
 export type RuntimeConfig = z.output<typeof runtimeConfigSchema>;
 
@@ -83,6 +129,21 @@ export function applyRuntimeSettings(
   const parsed = runtimeConfigSchema.safeParse(merged);
   if (!parsed.success) return { success: false, message: z.prettifyError(parsed.error) };
   return { success: true, config: parsed.data };
+}
+
+/**
+ * `applyRuntimeSettings` for a task that reads only some runtime settings: `file` holds the
+ * sections it reads, and only the overrides in those sections apply. An override for a setting
+ * it doesn't read, or in a section it has off (`tickets` left out), can't fail it.
+ */
+export function applyRuntimeSettingsTo(
+  file: Readonly<Record<string, unknown>>,
+  overrides: Readonly<Record<string, unknown>>,
+): ReturnType<typeof applyRuntimeSettings> {
+  const read = Object.entries(overrides).filter(([key]) =>
+    Object.hasOwn(file, key.split(".")[0] ?? ""),
+  );
+  return applyRuntimeSettings(file, Object.fromEntries(read));
 }
 
 /** A runtime setting's description and default, from the schema's `.describe()` and default. */

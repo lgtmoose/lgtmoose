@@ -368,6 +368,24 @@ export const imagesSchema = z
     "Where the control, egress proxy, sandbox and verify runner images come from: build (from this checkout, the default) or release (a published release, pinned by digest).",
   );
 
+/**
+ * The reconciler's lookback must cover its interval. Also checked on the runtime settings
+ * (`runtimeConfigSchema`), where the lookback can be overridden and the interval can't.
+ */
+export function checkReconcileLookback(
+  config: { reconcileLookbackHours: number; reconcileIntervalMinutes: number },
+  ctx: z.RefinementCtx,
+): void {
+  if (config.reconcileLookbackHours * 60 < config.reconcileIntervalMinutes) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["reconcileLookbackHours"],
+      message:
+        "must cover at least reconcileIntervalMinutes, or webhooks missed between runs are never caught",
+    });
+  }
+}
+
 export const deployConfigSchema = z
   .object({
     region: z
@@ -840,14 +858,7 @@ export const deployConfigSchema = z
   })
   .strict()
   .superRefine((config, ctx) => {
-    if (config.reconcileLookbackHours * 60 < config.reconcileIntervalMinutes) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["reconcileLookbackHours"],
-        message:
-          "must cover at least reconcileIntervalMinutes, or webhooks missed between runs are never caught",
-      });
-    }
+    checkReconcileLookback(config, ctx);
     const seen = new Set<string>();
     config.providers.forEach((provider, index) => {
       if (seen.has(provider.id)) {

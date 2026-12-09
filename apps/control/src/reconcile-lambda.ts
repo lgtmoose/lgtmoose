@@ -29,18 +29,12 @@ import {
   type LearningStore,
 } from "@lgtmoose/learnings";
 import { STALE_RESERVATION_MS, postgresSpend, readSettingOverrides } from "@lgtmoose/db";
-import type { Budgets } from "@lgtmoose/config";
+import type { RuntimeConfig } from "@lgtmoose/config";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { databasePool, parseSecret, readSecret } from "./database.js";
 import { GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
-import {
-  firstSharedFor,
-  readBootstrapMaxCost,
-  readMaxPendingLearnings,
-  readReconcileEnv,
-  readRepeatThreshold,
-} from "./env.js";
+import { firstSharedFor, readBootstrapMaxCost, readReconcileEnv } from "./env.js";
 import { drizzleAnswerLearningStore, outcomeLearner } from "./outcome-learning-aws.js";
 import { learnFromAnswers, type AnswerLearningDeps } from "./finding-answers.js";
 import { collectFeedback, type FeedbackDeps } from "./feedback.js";
@@ -49,7 +43,8 @@ import { log } from "./log.js";
 import { metricsLine, reconcile, type ReconcileCounts, type ReconcileDeps } from "./reconcile.js";
 import { drizzleReconcileStore, githubReconcile, sqsReconcileQueue } from "./reconcile-aws.js";
 import { s3ArtifactStore } from "./s3-store.js";
-import { budgetsWithOverrides, readBudgets, settleStaleSpend, type SpendStore } from "./spend.js";
+import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
+import { settleStaleSpend, type SpendStore } from "./spend.js";
 
 /**
  * The reconciler Lambda, run on a schedule (EventBridge Scheduler). It runs in the VPC with the
@@ -71,16 +66,21 @@ type LambdaDeps = ReconcileDeps & {
   feedback: FeedbackDeps | undefined;
   /**
    * The spend ledger and the batch outputs (read-only), to settle runs post never reached
-   * (NIC-1079). Without a bucket, such runs settle at their estimate. The budgets are read on
-   * each run: the file's with the runtime setting overrides on top (NIC-1408).
+   * (NIC-1079). Without a bucket, such runs settle at their estimate.
    */
-  spend: { store: SpendStore; budgets: () => Promise<Budgets>; firstShared: number };
+  spend: { store: SpendStore; budgets: RuntimeConfig["budgets"]; firstShared: number };
   runOutputs: { getText(key: string): Promise<string | undefined> };
   /** Findings declined from the CLI or the dashboard, for outcome learning (NIC-1140). */
   answers: AnswerLearningDeps;
 };
 
-let deps: Promise<LambdaDeps> | undefined;
+/** The database, and the deps for a run's runtime settings (NIC-1408). */
+interface LambdaParts {
+  db: ReturnType<typeof drizzle>;
+  deps(runtime: RuntimeConfig): LambdaDeps;
+}
+
+let deps: Promise<LambdaParts> | undefined;
 
 /** Requests taken in per run, at most. */
 const REQUESTS_PER_RUN = 20;
@@ -119,7 +119,7 @@ export async function takeBootstrapRequests(
 }
 
 /** Built once per container: the pool outlives invocations. */
-function reconcileDeps(): Promise<LambdaDeps> {
+function reconcileDeps(): Promise<LambdaParts> {
   deps ??= (async () => {
     const env = readReconcileEnv(process.env);
     if ("missing" in env) {
@@ -141,25 +141,27 @@ function reconcileDeps(): Promise<LambdaDeps> {
     );
     const bucket = env.artifactBucket;
     const s3 = new S3Client({});
-    const maxPending = readMaxPendingLearnings(process.env);
-    const repeatThreshold = readRepeatThreshold(process.env);
-    const outcomes = outcomeLearner({
-      db,
-      learnings: drizzleLearningStore(db),
-      client: (installationId) =>
-        new GitHubClient({
-          token: installationTokenProvider({
-            ...app,
-            installationId,
+    const outcomesFor = (runtime: RuntimeConfig) =>
+      outcomeLearner({
+        db,
+        learnings: drizzleLearningStore(db),
+        client: (installationId) =>
+          new GitHubClient({
+            token: installationTokenProvider({
+              ...app,
+              installationId,
+              timeoutMs: GITHUB_TIMEOUT_MS,
+            }),
             timeoutMs: GITHUB_TIMEOUT_MS,
           }),
-          timeoutMs: GITHUB_TIMEOUT_MS,
-        }),
-      ...(maxPending === undefined ? {} : { maxPendingPerAuthor: maxPending }),
-      ...(repeatThreshold === undefined ? {} : { repeatThreshold }),
-      log,
-    });
-    const feedback: FeedbackDeps | undefined =
+        maxPendingPerAuthor: runtime.learnings.maxPendingPerAuthor,
+        repeatThreshold: runtime.learnings.repeatThreshold,
+        log,
+      });
+    const feedbackFor = (
+      runtime: RuntimeConfig,
+      outcomes: ReturnType<typeof outcomesFor>,
+    ): FeedbackDeps | undefined =>
       bucket === undefined
         ? undefined
         : {
@@ -176,9 +178,9 @@ function reconcileDeps(): Promise<LambdaDeps> {
               );
             },
             log,
-            maxComments: env.feedback.maxComments,
-            threshold: env.feedback.threshold,
-            minSamples: env.feedback.minSamples,
+            maxComments: runtime.feedback.maxCommentsPerRun,
+            threshold: runtime.feedback.acceptanceThreshold,
+            minSamples: runtime.feedback.minSamples,
             // A comment newly 👎'd may complete a repeated rejection (NIC-1081).
             onRejected: (comment) =>
               outcomes.rejected(comment.installationId, comment.repo, [
@@ -209,35 +211,38 @@ function reconcileDeps(): Promise<LambdaDeps> {
             maxCostUsd: readBootstrapMaxCost(process.env) ?? BOOTSTRAP_DEFAULTS.maxCostUsd,
             ...bootstrapRefusalOf(process.env),
           };
-    return {
-      feedback,
-      answers: {
-        store: drizzleAnswerLearningStore(db),
-        rejected: (installationId: number, repo: string, rejected) =>
-          outcomes.rejectedResults?.(installationId, repo, rejected) ??
-          outcomes.rejected(installationId, repo, rejected),
+    const forRuntime = (runtime: RuntimeConfig): LambdaDeps => {
+      const outcomes = outcomesFor(runtime);
+      return {
+        feedback: feedbackFor(runtime, outcomes),
+        answers: {
+          store: drizzleAnswerLearningStore(db),
+          rejected: (installationId: number, repo: string, rejected) =>
+            outcomes.rejectedResults?.(installationId, repo, rejected) ??
+            outcomes.rejected(installationId, repo, rejected),
+          log,
+        } satisfies AnswerLearningDeps,
+        ...(bootstraps === undefined ? {} : { bootstraps }),
+        spend: {
+          store: postgresSpend(db),
+          budgets: runtime.budgets,
+          firstShared: firstSharedFor(readChainConfig(process.env[PERSONAL_PROVIDERS_ENV])),
+        },
+        runOutputs:
+          bucket === undefined ? { getText: async () => undefined } : s3ArtifactStore(s3, bucket),
+        github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
+        store: drizzleReconcileStore(db),
+        learnings: drizzleLearningStore(db),
+        queue: sqsReconcileQueue(new SQSClient({}), env.jobQueueUrl),
+        allowedOrgs: env.allowedOrgs,
+        shadow: runtime.shadow,
+        lookbackMs: runtime.reconcileLookbackHours * 3_600_000,
         log,
-      } satisfies AnswerLearningDeps,
-      ...(bootstraps === undefined ? {} : { bootstraps }),
-      spend: {
-        store: postgresSpend(db),
-        budgets: async () =>
-          budgetsWithOverrides(readBudgets(process.env), await readSettingOverrides(db)),
-        firstShared: firstSharedFor(readChainConfig(process.env[PERSONAL_PROVIDERS_ENV])),
-      },
-      runOutputs:
-        bucket === undefined ? { getText: async () => undefined } : s3ArtifactStore(s3, bucket),
-      github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
-      store: drizzleReconcileStore(db),
-      learnings: drizzleLearningStore(db),
-      queue: sqsReconcileQueue(new SQSClient({}), env.jobQueueUrl),
-      allowedOrgs: env.allowedOrgs,
-      shadow: env.shadow,
-      lookbackMs: env.lookbackHours * 3_600_000,
-      log,
-      // The access gate: PRs turned away for credentials, queued again once they're stored.
-      ...(credentials === undefined ? {} : { credentials }),
+        // The access gate: PRs turned away for credentials, queued again once they're stored.
+        ...(credentials === undefined ? {} : { credentials }),
+      };
     };
+    return { db, deps: forRuntime };
   })().catch((error: unknown) => {
     // Try again on the next invocation rather than keep a failed setup.
     deps = undefined;
@@ -247,7 +252,14 @@ function reconcileDeps(): Promise<LambdaDeps> {
 }
 
 export async function handler(): Promise<ReconcileCounts> {
-  const ready = await reconcileDeps();
+  const parts = await reconcileDeps();
+  // Runtime settings (NIC-1408): read as each run starts, so a change applies to the next.
+  const ready = parts.deps(
+    runtimeWithOverrides(
+      readRuntimeFile(process.env, RUNTIME_READS.reconcile),
+      await readSettingOverrides(parts.db),
+    ),
+  );
   const counts = await reconcile(ready);
   // Learnings unused for 90 days are retired here too: a small, model-free upkeep step that
   // needs only the database. A failure is logged and counted, never thrown.
@@ -280,17 +292,10 @@ export async function handler(): Promise<ReconcileCounts> {
   // Spend caps (NIC-1079): runs a newer push stopped, or that failed after their batches ran,
   // are settled at what their batches reported. Logged, never thrown.
   try {
-    const budgets = await ready.spend.budgets();
-    await settleStaleSpend(
-      { ...ready.spend, budgets },
-      ready.runOutputs,
-      new Date(),
-      log,
-      STALE_RESERVATION_MS,
-    );
+    await settleStaleSpend(ready.spend, ready.runOutputs, new Date(), log, STALE_RESERVATION_MS);
   } catch (error) {
     counts.errors += 1;
-    log("reconcile: runtime settings unread", {
+    log("reconcile: stale spend not settled", {
       error: error instanceof Error ? error.message : String(error),
     });
   }

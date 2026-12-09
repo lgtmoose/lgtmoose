@@ -7,7 +7,9 @@ import {
   VERIFY_RUNS_ENV,
   readVerifyRunsEnv,
   verifyRunsProp,
+  type RuntimeConfig,
 } from "@lgtmoose/config";
+import { readSettingOverrides } from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -18,15 +20,9 @@ import { handleConversation, type ConversationDeps } from "./conversation.js";
 import { drizzleReplyStore } from "./replies-aws.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
 import { parseQueuedJob, type DispatchJob, type QueueRecord } from "./dispatch.js";
-import {
-  readCommandAliases,
-  readCommandHint,
-  readConversationEnv,
-  readMaxExplanations,
-  readMaxPendingLearnings,
-  readRepeatThreshold,
-} from "./env.js";
+import { readCommandAliases, readConversationEnv } from "./env.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
+import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
 
 /**
  * Starts a verify run's workflow (NIC-1357), when the Workflow stack set its state machine (only
@@ -55,23 +51,6 @@ function startVerifyRun(): Pick<ConversationDeps, "startVerifyRun"> {
   };
 }
 
-/** `learnings.maxPendingPerAuthor`, as the Workflow stack sets it; unset, the policy's default. */
-function maxPendingLearnings(): { maxPendingLearnings?: number } {
-  const limit = readMaxPendingLearnings(process.env);
-  return limit === undefined ? {} : { maxPendingLearnings: limit };
-}
-
-/** The same, as outcome learning takes it. */
-function maxPendingPerAuthor(): { maxPendingPerAuthor?: number } {
-  const limit = readMaxPendingLearnings(process.env);
-  return limit === undefined ? {} : { maxPendingPerAuthor: limit };
-}
-
-/** `learnings.repeatThreshold` (NIC-1081); unset, the default. */
-function repeatThreshold(): { repeatThreshold?: number } {
-  const threshold = readRepeatThreshold(process.env);
-  return threshold === undefined ? {} : { repeatThreshold: threshold };
-}
 import { log } from "./log.js";
 
 /**
@@ -111,10 +90,16 @@ const appSecretSchema = z.object({
   privateKey: z.string().min(1),
 });
 
-let deps: Promise<ConversationDeps> | undefined;
+/** The database, and the deps for an invocation's runtime settings. */
+interface ConversationParts {
+  db: ReturnType<typeof drizzle>;
+  deps(runtime: RuntimeConfig): ConversationDeps;
+}
+
+let deps: Promise<ConversationParts> | undefined;
 
 /** Built once per container: the pool outlives invocations. */
-function conversationDeps(): Promise<ConversationDeps> {
+function conversationDeps(): Promise<ConversationParts> {
   deps ??= (async () => {
     const env = readConversationEnv(process.env);
     if ("missing" in env) {
@@ -147,7 +132,7 @@ function conversationDeps(): Promise<ConversationDeps> {
       });
       return slugOnce;
     };
-    return {
+    const base = {
       async github(installationId: number) {
         const token = installationTokenProvider({
           appId: app.appId,
@@ -160,32 +145,10 @@ function conversationDeps(): Promise<ConversationDeps> {
       },
       store: drizzleConversationStore(db),
       learnings: drizzleLearningStore(db),
-      ...maxPendingLearnings(),
-      // An `ignore` may complete a repeated rejection (NIC-1081).
-      outcomes: outcomeLearner({
-        db,
-        learnings: drizzleLearningStore(db),
-        client: (installationId) =>
-          new GitHubClient({
-            token: installationTokenProvider({
-              appId: app.appId,
-              privateKey: app.privateKey,
-              installationId,
-              timeoutMs: GITHUB_TIMEOUT_MS,
-            }),
-            timeoutMs: GITHUB_TIMEOUT_MS,
-          }),
-        ...maxPendingPerAuthor(),
-        ...repeatThreshold(),
-        log,
-      }),
       replies: drizzleReplyStore(db),
-      maxExplanations: readMaxExplanations(process.env),
       commandAliases: readCommandAliases(process.env),
-      commandHint: readCommandHint(process.env),
       ...storedPlan(env.artifactBucket),
       queue: sqsJobQueue(new SQSClient({}), env.jobQueueUrl),
-      shadow: env.shadow,
       // The policy the Workflow stack sets only when verify runs are on (NIC-1319); unset, off.
       // With the base images' names (NIC-1358), which a run's `verify.image` must be one of.
       ...verifyRunsProp(
@@ -195,6 +158,34 @@ function conversationDeps(): Promise<ConversationDeps> {
       // Named-check overrides (NIC-1241), in the database.
       namedChecks: drizzleNamedCheckStore(db),
       log,
+    };
+    return {
+      db,
+      deps: (runtime: RuntimeConfig) => ({
+        ...base,
+        maxPendingLearnings: runtime.learnings.maxPendingPerAuthor,
+        // An `ignore` may complete a repeated rejection (NIC-1081).
+        outcomes: outcomeLearner({
+          db,
+          learnings: drizzleLearningStore(db),
+          client: (installationId) =>
+            new GitHubClient({
+              token: installationTokenProvider({
+                appId: app.appId,
+                privateKey: app.privateKey,
+                installationId,
+                timeoutMs: GITHUB_TIMEOUT_MS,
+              }),
+              timeoutMs: GITHUB_TIMEOUT_MS,
+            }),
+          maxPendingPerAuthor: runtime.learnings.maxPendingPerAuthor,
+          repeatThreshold: runtime.learnings.repeatThreshold,
+          log,
+        }),
+        maxExplanations: runtime.maxExplanations,
+        commandHint: runtime.commandHint,
+        shadow: runtime.shadow,
+      }),
     };
   })().catch((error: unknown) => {
     // Try again on the next invocation rather than keep a failed setup.
@@ -264,5 +255,11 @@ export async function conversationBatch(
 export async function handler(event: {
   Records: QueueRecord[];
 }): Promise<{ batchItemFailures: { itemIdentifier: string }[] }> {
-  return conversationBatch(await conversationDeps(), event.Records);
+  const parts = await conversationDeps();
+  // Runtime settings (NIC-1408): read as each invocation starts, so a change applies to the next.
+  const runtime = runtimeWithOverrides(
+    readRuntimeFile(process.env, RUNTIME_READS.conversation),
+    await readSettingOverrides(parts.db),
+  );
+  return conversationBatch(parts.deps(runtime), event.Records);
 }

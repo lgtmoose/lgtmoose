@@ -75,8 +75,11 @@ export interface RunnerDeps {
   maxExecutions: number;
   /** Where comment jobs go (`DispatchDeps.conversation`). */
   conversation?: DispatchDeps["conversation"];
-  /** How long a push's review waits (`DispatchDeps.pushDebounceSeconds`). */
-  pushDebounceSeconds?: number;
+  /**
+   * How long a push's review waits (`DispatchDeps.pushDebounceSeconds`), read as each batch of
+   * jobs is dispatched: a runtime setting (NIC-1408). Left out, the default.
+   */
+  pushDebounceSeconds?: () => Promise<number>;
   /** Jobs taken off the queue per tick. */
   batchSize?: number;
   /** How long a job is in flight before it's handed out again (SQS's visibility timeout). */
@@ -106,9 +109,6 @@ export function createRunner(deps: RunnerDeps) {
     // Comment jobs go to the conversation queue, which the entrypoint consumes; without one
     // (in tests) they're acknowledged and dropped, as on AWS.
     ...(deps.conversation === undefined ? {} : { conversation: deps.conversation }),
-    ...(deps.pushDebounceSeconds === undefined
-      ? {}
-      : { pushDebounceSeconds: deps.pushDebounceSeconds }),
     log: (message, fields) => deps.log(message, fields),
   };
 
@@ -121,7 +121,11 @@ export function createRunner(deps: RunnerDeps) {
       body: message.body,
       attributes: { MessageGroupId: message.groupId },
     }));
-    const { batchItemFailures } = await dispatchBatch(dispatchDeps, records);
+    const debounce = await deps.pushDebounceSeconds?.();
+    const { batchItemFailures } = await dispatchBatch(
+      debounce === undefined ? dispatchDeps : { ...dispatchDeps, pushDebounceSeconds: debounce },
+      records,
+    );
     const failed = new Set(batchItemFailures.map((failure) => failure.itemIdentifier));
     for (const message of messages) {
       if (!failed.has(String(message.id))) {

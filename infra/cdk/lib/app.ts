@@ -12,6 +12,7 @@ import {
   personalProviders,
   providerChain,
   roleProvider,
+  runtimeFileOf,
   sharedProviders,
   verifyRunsPolicy,
   verifyRunsProp,
@@ -193,7 +194,7 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
       artifactBucket: data.artifactBucket,
       allowedOrgs: config.allowedOrgs,
       budgets: config.budgets,
-      shadow: config.shadow,
+      runtimeFile: runtimeFileOf(config),
       ...(personal ? { personalProvidersEnv: chainConfigEnv(config) } : {}),
       logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
     });

@@ -214,10 +214,10 @@ describe("the Settings page (NIC-1408)", () => {
     expect(routeHash({ page: "settings" })).toBe("#/settings");
   });
 
-  it("groups a setting by its key up to the last dot", () => {
+  it("groups a setting by its key up to the last dot, and one with no dot as general", () => {
     expect(settingGroup("budgets.prices.fast.input")).toBe("budgets.prices.fast");
     expect(settingGroup("budgets.monthlyUsd")).toBe("budgets");
-    expect(settingGroup("top")).toBe("top");
+    expect(settingGroup("shadow")).toBe("general");
   });
 
   it("shows a value, and none as not set", () => {

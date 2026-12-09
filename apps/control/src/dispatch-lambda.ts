@@ -1,6 +1,7 @@
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
 import { SQSClient } from "@aws-sdk/client-sqs";
+import { readSettingOverrides } from "@lgtmoose/db";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { databasePool } from "./database.js";
 import {
@@ -13,6 +14,7 @@ import {
 import { dispatchBatch, type DispatchDeps, type QueueRecord } from "./dispatch.js";
 import { readDispatchEnv } from "./env.js";
 import { log } from "./log.js";
+import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
 
 /**
  * The dispatcher Lambda, fed by the job queue (FIFO, batches with partial failures). It runs in
@@ -20,10 +22,10 @@ import { log } from "./log.js";
  * Comment jobs are forwarded to the conversation queue, whose Lambda does hold one.
  */
 
-let deps: Promise<DispatchDeps> | undefined;
+let deps: Promise<{ db: ReturnType<typeof drizzle>; deps: DispatchDeps }> | undefined;
 
 /** Built once per container: the pool outlives invocations. */
-function dispatchDeps(): Promise<DispatchDeps> {
+function dispatchDeps(): Promise<{ db: ReturnType<typeof drizzle>; deps: DispatchDeps }> {
   deps ??= (async () => {
     const env = readDispatchEnv(process.env);
     if ("missing" in env) {
@@ -39,18 +41,19 @@ function dispatchDeps(): Promise<DispatchDeps> {
     // pool's error event would crash the process; the next query reconnects instead.
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     const sqs = new SQSClient({});
+    const db = drizzle({ client: pool });
     return {
-      executions: sfnExecutions(new SFNClient({}), env.stateMachineArn),
-      store: drizzleDispatchStore(drizzle({ client: pool })),
-      checksWaits: drizzleChecksWaits(drizzle({ client: pool })),
-      deadLetter: sqsDeadLetter(sqs, env.deadLetterQueueUrl),
-      ...(env.conversationQueueUrl === undefined
-        ? {}
-        : { conversation: sqsConversationQueue(sqs, env.conversationQueueUrl) }),
-      ...(env.pushDebounceSeconds === undefined
-        ? {}
-        : { pushDebounceSeconds: env.pushDebounceSeconds }),
-      log,
+      db,
+      deps: {
+        executions: sfnExecutions(new SFNClient({}), env.stateMachineArn),
+        store: drizzleDispatchStore(db),
+        checksWaits: drizzleChecksWaits(db),
+        deadLetter: sqsDeadLetter(sqs, env.deadLetterQueueUrl),
+        ...(env.conversationQueueUrl === undefined
+          ? {}
+          : { conversation: sqsConversationQueue(sqs, env.conversationQueueUrl) }),
+        log,
+      },
     };
   })().catch((error: unknown) => {
     // Try again on the next invocation rather than keep a failed setup.
@@ -63,5 +66,14 @@ function dispatchDeps(): Promise<DispatchDeps> {
 export async function handler(event: {
   Records: QueueRecord[];
 }): Promise<{ batchItemFailures: { itemIdentifier: string }[] }> {
-  return dispatchBatch(await dispatchDeps(), event.Records);
+  const { db, deps: ready } = await dispatchDeps();
+  // Runtime settings (NIC-1408): read as each invocation starts, so a change applies to the next.
+  const runtime = runtimeWithOverrides(
+    readRuntimeFile(process.env, RUNTIME_READS.dispatch),
+    await readSettingOverrides(db),
+  );
+  return dispatchBatch(
+    { ...ready, pushDebounceSeconds: runtime.reviewDebounceSeconds },
+    event.Records,
+  );
 }

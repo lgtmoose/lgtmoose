@@ -600,10 +600,13 @@ export function pullRequestUrl(repo: string, number: number): string | undefined
   return `https://github.com/${repo}/pull/${number}`;
 }
 
-/** A runtime setting's group: its key up to the last dot, such as `budgets.prices.fast`. */
+/**
+ * A runtime setting's group: its key up to the last dot, such as `budgets.prices.fast`. Keys
+ * with no dot, such as `shadow`, are "general".
+ */
 export function settingGroup(key: string): string {
   const dot = key.lastIndexOf(".");
-  return dot === -1 ? key : key.slice(0, dot);
+  return dot === -1 ? "general" : key.slice(0, dot);
 }
 
 /** A setting's value for the page: "not set" for none, JSON for anything that isn't a string. */

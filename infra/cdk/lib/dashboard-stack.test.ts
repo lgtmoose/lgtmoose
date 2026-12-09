@@ -8,6 +8,7 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import {
   FEEDBACK_REPORT_KEY,
   PERSON_SECRET_PREFIX,
+  RUNTIME_FILE_ENV,
   VERIFY_PLAN_KEY_PATTERN,
   SECRET_NAMES,
   STACK_OUTPUTS,
@@ -159,6 +160,17 @@ describe("DashboardStack", () => {
     expect(policies).not.toContain("lgtmoose/provider/");
     expect(policies).not.toContain('"sqs:');
     expect(policies).not.toContain('"Action":"secretsmanager:*"');
+  });
+
+  it("gives the API the deploy file's runtime settings, which overrides go on top of (NIC-1408)", () => {
+    const functions = template.findResources("AWS::Lambda::Function");
+    const variables = Object.values(functions)
+      .map((fn) => fn.Properties?.Environment?.Variables as Record<string, unknown> | undefined)
+      .find((vars) => vars?.[RUNTIME_FILE_ENV] !== undefined);
+    const file = JSON.parse(String(variables?.[RUNTIME_FILE_ENV])) as Record<string, unknown>;
+    expect(file).toMatchObject({ shadow: true, reconcileIntervalMinutes: 30, maxExplanations: 5 });
+    expect(file).not.toHaveProperty("budgets");
+    expect(variables).not.toHaveProperty("LGTMOOSE_SHADOW");
   });
 
   it("lets the API read the feedback report and the heads' verification plans, nothing else in the artifact bucket", () => {

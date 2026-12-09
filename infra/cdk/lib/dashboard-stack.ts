@@ -45,6 +45,7 @@ import {
   PERSON_RECOVERY_DAYS,
   PERSON_CREDENTIAL_TAGS,
   PERSON_SECRET_PREFIX,
+  RUNTIME_FILE_ENV,
   SECRET_NAMES,
   STACK_OUTPUTS,
   type DeployConfig,
@@ -103,10 +104,12 @@ export interface DashboardStackProps extends StackProps {
   budgets?: DeployConfig["budgets"];
   logRetention: RetentionDays;
   /**
-   * Whether reviews are in shadow mode. Once it's off, the dashboard stops counting findings raised
-   * in shadow mode that were never posted and nobody answered (NIC-1141). Defaults to on.
+   * The deploy config's other runtime sections (`runtimeFileOf`, NIC-1408): the values the
+   * Settings page shows and checks overrides against. Among them shadow mode: once it's off, the
+   * dashboard stops counting findings raised in shadow mode that were never posted and nobody
+   * answered (NIC-1141). Left out: the schema's defaults, shadow mode on.
    */
-  shadow?: boolean;
+  runtimeFile?: Record<string, unknown>;
   /**
    * The config's personal providers (`chainConfigEnv`, NIC-1230): the Contributors page shows a
    * row and a form for each. Left out: personal credentials off.
@@ -162,7 +165,7 @@ export class DashboardStack extends Stack {
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         // The spend caps, for the Usage page (NIC-1079).
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
-        LGTMOOSE_SHADOW: String(props.shadow ?? true),
+        [RUNTIME_FILE_ENV]: JSON.stringify(props.runtimeFile ?? {}),
         // The Contributors page (NIC-1231): whether stored tokens are used.
         LGTMOOSE_PERSONAL_CREDENTIALS: String(props.personalProvidersEnv !== undefined),
         ...(props.personalProvidersEnv === undefined
