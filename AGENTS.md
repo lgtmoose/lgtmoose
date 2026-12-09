@@ -26,7 +26,7 @@ A pull request is clean when two things hold:
 - a review round finds nothing in scope;
 - CI is green on the reviewed commit.
 
-A nit blocks only when it is in the pull request's own new code and has a concrete cost: wrong docs, a misleading name, or dead code.
+A nit blocks only when it is in the pull request's own new code and has a concrete cost: wrong docs, a misleading name, or dead code. Such a nit counts as in scope.
 
 ### Triage out-of-scope findings
 
@@ -43,7 +43,7 @@ In each of these cases, stop and report to the person who asked for the change. 
 
 - **Round 5:** after 5 review rounds on one pull request, report the remaining findings, whether each is in scope, and a recommendation: merge, narrow the scope, or split the pull request.
 - **New mechanism:** before a fix adds a new mechanism, such as a parser, an evaluator, a new matching scheme or a redesign. A new mechanism brings new code to review.
-- **Diff growth:** when the diff has grown by more than half since round 1.
+- **Diff growth:** when the lines changed in the diff (added plus removed) have grown by more than half since round 1.
 
 ### Prefer narrowing the claim
 
