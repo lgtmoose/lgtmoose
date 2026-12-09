@@ -10,8 +10,8 @@ export class OutOfTime extends Error {
  */
 export const STEP = 1 << 15;
 
-/** How often, in ms of work, `runStepsAsync` calls its `check`. */
-const SLICE_MS = 20;
+/** How often, in ms of work, a `paced` check runs. */
+export const SLICE_MS = 20;
 
 /**
  * Work done in steps: a generator that yields every STEP characters of work or so, and between
@@ -29,18 +29,25 @@ export function runSteps<T>(steps: Steps<T>, until = Infinity): T {
   }
 }
 
-/**
- * Runs `steps` to the end, calling `check` (which can yield, and throw) once SLICE_MS of work
- * has passed since the last call. The time counts across every pass, never from a pass's start.
- */
+/** Runs `steps` to the end, calling `check` (which can yield, and throw) after every step. */
 export async function runStepsAsync<T>(steps: Steps<T>, check: () => Promise<void>): Promise<T> {
-  let last = Date.now();
   for (;;) {
     const next = steps.next();
     if (next.done) return next.value;
-    if (Date.now() - last >= SLICE_MS) {
-      await check();
-      last = Date.now();
-    }
+    await check();
   }
+}
+
+/**
+ * `check`, run only once SLICE_MS has passed since it last ran. Every part of a long piece of
+ * work (decoding, each pass, each render) can call it as often as it likes: the time counts
+ * across all of them, never from the start of one.
+ */
+export function paced(check: () => Promise<void>): () => Promise<void> {
+  let last = Date.now();
+  return async () => {
+    if (Date.now() - last < SLICE_MS) return;
+    await check();
+    last = Date.now();
+  };
 }

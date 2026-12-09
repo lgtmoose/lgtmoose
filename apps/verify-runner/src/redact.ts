@@ -73,7 +73,8 @@ export interface Redactor {
    * plain text's length and a function that renders any part of it. The parts of the plain text
    * within `maxMatchLength` of where the text was cut can hold part of a value that ran past the
    * cut, so callers keep clear of them. The work is done in small steps, and `check` is called
-   * about every 20 ms of it: it can let other events in (a signal), and throw to stop the work.
+   * after each one (see `paced`): it can let other events in (a signal), and throw to stop the
+   * work.
    */
   prepare: (
     text: string,
@@ -320,8 +321,8 @@ export function cutBefore(ranges: readonly Range[], text: string, at: number): n
 /**
  * `text[from, to)` with each range replaced by `[REDACTED]`. A range that runs across `from` or
  * `to` is left out whole. With `most`, it stops once that many characters are written: from the
- * start, or keeping the end with `fromEnd`. The ranges must be merged and sorted. It yields every
- * STEP ranges it reads.
+ * start, or keeping the end with `fromEnd`. The ranges must be merged and sorted. It reads only
+ * the ranges it writes past (found by binary search), and yields every STEP of them.
  */
 function* renderSteps(
   text: string,
@@ -332,30 +333,23 @@ function* renderSteps(
 ): Steps<string> {
   const fromEnd = options.fromEnd === true;
   const most = options.most ?? Infinity;
-  let work = 0;
-  // The ranges inside [from, to): one that runs across either end is left out whole.
-  const inside: number[] = [];
-  for (let k = 0; k < ranges.length; k += 2) {
-    if (++work >= STEP) {
-      work = 0;
-      yield;
-    }
-    const start = ranges[k]!;
-    const end = ranges[k + 1]!;
-    if (end <= from) continue;
-    if (start >= to) break;
-    if (start < from) from = end;
-    else if (end > to) to = start;
-    else inside.push(start, end);
-  }
+  const start = (k: number) => ranges[2 * k]!;
+  const end = (k: number) => ranges[2 * k + 1]!;
+  // The ranges that touch [from, to): `first` is the first to end after `from`, `last` the last
+  // to start before `to`. One that runs across either end is left out whole.
+  let first = firstIndex(ranges.length / 2, (k) => end(k) > from);
+  let last = firstIndex(ranges.length / 2, (k) => start(k) >= to) - 1;
+  if (first <= last && start(first) < from) from = end(first++);
+  if (first <= last && end(last) > to) to = start(last--);
   if (from >= to) return "";
   const out: string[] = [];
   let length = 0;
-  const add = (start: number, end: number) => {
+  let work = 0;
+  const add = (a: number, b: number) => {
     const room = most - length;
     const part = fromEnd
-      ? text.slice(Math.max(start, end - room), end)
-      : text.slice(start, Math.min(end, start + room));
+      ? text.slice(Math.max(a, b - room), b)
+      : text.slice(a, Math.min(b, a + room));
     out.push(part);
     length += part.length;
   };
@@ -365,31 +359,43 @@ function* renderSteps(
   };
   if (!fromEnd) {
     let at = from;
-    for (let k = 0; k < inside.length && length < most; k += 2) {
+    for (let k = first; k <= last && length < most; k++) {
       if (++work >= STEP) {
         work = 0;
         yield;
       }
-      add(at, inside[k]!);
+      add(at, start(k));
       if (length < most) marker();
-      at = inside[k + 1]!;
+      at = end(k);
     }
     if (length < most && at < to) add(at, to);
     return out.join("");
   }
   // From the end: parts are made back to front, then put in order.
   let at = to;
-  for (let k = inside.length - 2; k >= 0 && length < most; k -= 2) {
+  for (let k = last; k >= first && length < most; k--) {
     if (++work >= STEP) {
       work = 0;
       yield;
     }
-    add(inside[k + 1]!, at);
+    add(end(k), at);
     if (length < most) marker();
-    at = inside[k]!;
+    at = start(k);
   }
   if (length < most && from < at) add(from, at);
   return out.reverse().join("");
+}
+
+/** The first of `count` indexes for which `test` holds, `test` being false then true; or `count`. */
+function firstIndex(count: number, test: (k: number) => boolean): number {
+  let low = 0;
+  let high = count;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (test(mid)) high = mid;
+    else low = mid + 1;
+  }
+  return low;
 }
 
 const NO_RANGES = new Int32Array(0);

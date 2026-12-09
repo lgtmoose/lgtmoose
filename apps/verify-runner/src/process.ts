@@ -1,6 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Command } from "./input.js";
+import { StringDecoder } from "node:string_decoder";
 import { OutOfTime, cutBefore, cutOutside, markerRanges, type Redactor } from "./redact.js";
+import { paced } from "./steps.js";
+import { Parts } from "./text.js";
 
 /**
  * The only PATH the app gets unless its environment sets one. Nothing else from the runner's own
@@ -122,7 +125,7 @@ export class OutputBuffer {
       if (Date.now() > until) throw new OutOfTime();
     };
     try {
-      return await this.read(check);
+      return await this.read(check, paced(check));
     } catch (error) {
       if (error instanceof Stopped)
         return `[... ${this.bytes} bytes not read: the run was stopped ...]`;
@@ -133,21 +136,25 @@ export class OutputBuffer {
     }
   }
 
-  private async read(check: () => Promise<void>): Promise<string> {
+  /**
+   * `check` lets other events in and stops the read; `step`, the same paced (see `paced`), is
+   * called inside the work, as often as it likes.
+   */
+  private async read(check: () => Promise<void>, step: () => Promise<void>): Promise<string> {
     const nothingDropped = this.bytes === this.headBytes + this.tailBytes;
     if (nothingDropped) {
       // One buffer, so a character split between head and tail decodes whole.
       const whole = Buffer.concat([...this.head, ...this.tail]);
       if (this.bytes > this.cap) {
-        const head = await this.window(whole, true, true, check);
-        const tail = await this.window(whole, false, true, check);
+        const head = await this.window(whole, true, true, check, step);
+        const tail = await this.window(whole, false, true, check, step);
         if (head.read + tail.read < whole.length) return this.join(head.text, tail.text);
       }
       // All of it is read as one (it's under the cap, or the windows meet): searched once, and
       // rendered once, or twice more for the two ends when it's over the cap once cleaned.
-      const text = whole.toString("utf8");
       await check();
-      const part = await this.redactor.prepare(text, check);
+      const text = await decode(whole, step);
+      const part = await this.redactor.prepare(text, step);
       const all = await part.render(0, part.length, { most: this.cap + 1 });
       if (all.length <= this.cap) return this.cutWhole(all);
       const most = this.half + 1;
@@ -156,8 +163,8 @@ export class OutputBuffer {
         await part.render(0, part.length, { most, fromEnd: true }),
       );
     }
-    const head = await this.window(Buffer.concat(this.head), true, false, check);
-    const tail = await this.window(Buffer.concat(this.tail), false, false, check);
+    const head = await this.window(Buffer.concat(this.head), true, false, check, step);
+    const tail = await this.window(Buffer.concat(this.tail), false, false, check, step);
     return this.join(head.text, tail.text);
   }
 
@@ -178,6 +185,7 @@ export class OutputBuffer {
     atStart: boolean,
     complete: boolean,
     check: () => Promise<void>,
+    step: () => Promise<void>,
   ): Promise<{ text: string; read: number }> {
     const margin = this.redactor.maxMatchLength;
     const most = this.half + 1;
@@ -189,9 +197,9 @@ export class OutputBuffer {
       // A UTF-8 continuation byte (10xxxxxx) is inside a character: move past it.
       if (atStart) while (to < raw.length && to > 0 && (raw[to]! & 0xc0) === 0x80) to--;
       else while (from > 0 && from < raw.length && (raw[from]! & 0xc0) === 0x80) from++;
-      const read = raw.subarray(from, to).toString("utf8");
+      const read = await decode(raw.subarray(from, to), step);
       const cutAtStart = !atStart && (from > 0 || !complete);
-      const part = await this.redactor.prepare(read, check, { startEdge: cutAtStart });
+      const part = await this.redactor.prepare(read, step, { startEdge: cutAtStart });
       const text = atStart
         ? await part.render(0, Math.max(0, part.length - margin), { most })
         : await part.render(Math.min(part.length, margin), part.length, { most, fromEnd: true });
@@ -233,6 +241,21 @@ export class OutputBuffer {
     );
     return `${keptHead}\n[... ${left} bytes dropped ...]\n${keptTail}`;
   }
+}
+
+/** Bytes decoded between two calls of a read's paced check. */
+const DECODE_CHUNK = 256 * 1024;
+
+/** `raw` decoded as UTF-8, as `toString` does, a chunk at a time, calling `step` after each. */
+async function decode(raw: Buffer, step: () => Promise<void>): Promise<string> {
+  const decoder = new StringDecoder("utf8");
+  const parts = new Parts();
+  for (let at = 0; at < raw.length; at += DECODE_CHUNK) {
+    parts.push(decoder.write(raw.subarray(at, at + DECODE_CHUNK)));
+    await step();
+  }
+  parts.push(decoder.end());
+  return parts.join();
 }
 
 /** How many bytes a UTF-16 code unit's character takes in UTF-8 (a pair counts as 4 at its start). */
