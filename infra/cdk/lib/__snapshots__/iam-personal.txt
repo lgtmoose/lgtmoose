@@ -282,6 +282,12 @@ Lgtmoose-Data/Migrations ServiceToken "⟪GetAtt:MigrateProviderframeworkonEvent
 Lgtmoose-Data/Migrations UpdateReplacePolicy "Delete"
 Lgtmoose-Data/Migrations databaseEndpoint "⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫"
 Lgtmoose-Data/Migrations migrationsHash "⟪Asset:Lgtmoose-Data/migrations directory⟫"
+Lgtmoose-Data/S3EndpointD570F362 PolicyDocument {"Action":"s3:*","Effect":"Allow","Principal":"*","Resource":["⟪GetAtt:Artifacts82DD59A1.Arn⟫","⟪GetAtt:Artifacts82DD59A1.Arn⟫/*"]}
+Lgtmoose-Data/S3EndpointD570F362 PolicyDocument {"Action":"s3:GetObject","Effect":"Allow","Principal":"*","Resource":"arn:⟪Partition⟫:s3:::prod-⟪Region⟫-starport-layer-bucket/*"}
+Lgtmoose-Data/S3EndpointD570F362 RouteTableIds ["⟪Ref:Lgtmoose-Network/VpcsandboxSubnet1RouteTableB9B1B649⟫","⟪Ref:Lgtmoose-Network/VpcsandboxSubnet2RouteTable86CB63EA⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet1RouteTable072E8E09⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet2RouteTableB76BFC59⟫"]
+Lgtmoose-Data/S3EndpointD570F362 ServiceName "com.amazonaws.⟪Region⟫.s3"
+Lgtmoose-Data/S3EndpointD570F362 VpcEndpointType "Gateway"
+Lgtmoose-Data/S3EndpointD570F362 VpcId "⟪Ref:Lgtmoose-Network/Vpc8378EB38⟫"
 Lgtmoose-Meta Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
 Lgtmoose-Meta Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
 Lgtmoose-Meta/Version6A868472 Description "Deployed LGTMoose version"
@@ -408,10 +414,6 @@ Lgtmoose-Network/VpcNatSecurityGroup8DA26EDC GroupDescription "Security Group fo
 Lgtmoose-Network/VpcNatSecurityGroup8DA26EDC SecurityGroupEgress [{"CidrIp":"0.0.0.0/0","Description":"Allow all outbound traffic by default","IpProtocol":"-1"}]
 Lgtmoose-Network/VpcNatSecurityGroup8DA26EDC SecurityGroupIngress [{"CidrIp":"⟪GetAtt:Vpc8378EB38.CidrBlock⟫","Description":"from ⟪GetAtt:Vpc8378EB38.CidrBlock⟫:ALL TRAFFIC","IpProtocol":"-1"}]
 Lgtmoose-Network/VpcNatSecurityGroup8DA26EDC VpcId "⟪Ref:Vpc8378EB38⟫"
-Lgtmoose-Network/VpcS3Endpoint4A3DE4B5 RouteTableIds ["⟪Ref:VpcsandboxSubnet1RouteTableB9B1B649⟫","⟪Ref:VpcsandboxSubnet2RouteTable86CB63EA⟫","⟪Ref:VpcappSubnet1RouteTable072E8E09⟫","⟪Ref:VpcappSubnet2RouteTableB76BFC59⟫"]
-Lgtmoose-Network/VpcS3Endpoint4A3DE4B5 ServiceName "com.amazonaws.⟪Region⟫.s3"
-Lgtmoose-Network/VpcS3Endpoint4A3DE4B5 VpcEndpointType "Gateway"
-Lgtmoose-Network/VpcS3Endpoint4A3DE4B5 VpcId "⟪Ref:Vpc8378EB38⟫"
 Lgtmoose-Network/VpcSecretsManagerEndpoint93E49F69 PrivateDnsEnabled true
 Lgtmoose-Network/VpcSecretsManagerEndpoint93E49F69 SecurityGroupIds ["⟪GetAtt:EndpointSg9223A863.GroupId⟫"]
 Lgtmoose-Network/VpcSecretsManagerEndpoint93E49F69 ServiceName "com.amazonaws.⟪Region⟫.secretsmanager"
