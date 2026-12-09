@@ -45,8 +45,9 @@ export interface VerifyFindingStore {
   ): Promise<{ pullRequestId: string; findings: OpenVerifyFinding[] } | undefined>;
   /**
    * Raises each as an open finding of `verifyRunId` at `severity`, keyed by its scenario ID: one
-   * already there and open or fixed is raised again, at this run's severity; one a person
-   * declined or resolved stays as it is.
+   * already there and fixed, or open from another run, is raised again, at this run's severity;
+   * one this run already left open (a retried Finish step) is skipped, with no second `raised`
+   * event; one a person declined or resolved stays as it is.
    */
   raiseVerifyFindings(
     pullRequestId: string,
