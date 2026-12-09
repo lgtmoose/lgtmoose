@@ -1,0 +1,101 @@
+/**
+ * The pieces every page is built from. Text is always a React text child, never parsed as HTML,
+ * so finding titles and bodies (model output and PR text) can't inject markup or script. Nothing
+ * in src/ builds HTML from a string; a test checks.
+ */
+import type { InputHTMLAttributes, ReactNode } from "react";
+import { pullRequestUrl, routeHash, type Route } from "./format.js";
+
+/** Only https: or same-page links; nothing that could run script. */
+const SAFE_HREF = /^(https:\/\/|#|\/)/;
+
+/** A link, without its `href` when that isn't an https: or same-page one. */
+export function A({
+  href,
+  rel,
+  children,
+}: {
+  href: string;
+  rel?: string;
+  children: ReactNode;
+}): ReactNode {
+  return (
+    <a href={SAFE_HREF.test(href) ? href : undefined} rel={rel}>
+      {children}
+    </a>
+  );
+}
+
+/** A link to another page of the dashboard. */
+export function RouteLink({ route, children }: { route: Route; children: string }): ReactNode {
+  return <A href={routeHash(route)}>{children}</A>;
+}
+
+/** A pull request's link on GitHub, or its number alone when it isn't a valid one. */
+export function PrLink({ repo, number }: { repo: string; number: number }): ReactNode {
+  const url = pullRequestUrl(repo, number);
+  return url === undefined ? (
+    `#${number}`
+  ) : (
+    <A href={url} rel="noopener noreferrer">{`${repo}#${number}`}</A>
+  );
+}
+
+/**
+ * A table with a header row; each cell is a node or text. Rows are keyed by position: a page's
+ * rows never change order while it's shown, since each load builds a new page.
+ */
+export function Table({
+  headings,
+  rows,
+}: {
+  headings: readonly string[];
+  rows: readonly (readonly ReactNode[])[];
+}): ReactNode {
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            {headings.map((heading, index) => (
+              <th key={index}>{heading}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((cells, row) => (
+            <tr key={row}>
+              {cells.map((cell, index) => (
+                <td key={index}>{cell}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** React's names for the HTML attributes `tokenInputAttributes` gives in their HTML spelling. */
+const REACT_NAMES: Readonly<Record<string, string>> = {
+  class: "className",
+  autocomplete: "autoComplete",
+  autocapitalize: "autoCapitalize",
+  autocorrect: "autoCorrect",
+  spellcheck: "spellCheck",
+};
+
+/**
+ * An input's attributes, from their HTML spelling to React's props: `required: ""` (present in
+ * HTML) is `required: true`, since React drops a boolean attribute whose value is "".
+ */
+export function inputProps(
+  attributes: Record<string, string>,
+): InputHTMLAttributes<HTMLInputElement> {
+  const props: Record<string, string | boolean> = {};
+  for (const [name, value] of Object.entries(attributes)) {
+    if (name === "required") props.required = true;
+    else props[REACT_NAMES[name] ?? name] = value;
+  }
+  return props;
+}

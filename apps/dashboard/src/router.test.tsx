@@ -1,0 +1,229 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "./router.js";
+import { stubApi } from "./testing.js";
+
+const ME = { login: "ada", orgs: ["acme"], repos: 1, writeRepos: 1, ownerOrgs: [], expiresAt: "" };
+const REPOS = {
+  repos: [{ repo: "acme/api", openFindings: 3, blocking: 1, lastRunAt: undefined }],
+};
+
+let nav: HTMLElement;
+let account: HTMLElement;
+
+/** index.html's header and main, with the app in them. */
+function start() {
+  nav = document.createElement("nav");
+  account = document.createElement("div");
+  const main = document.createElement("main");
+  document.body.append(nav, account, main);
+  return render(<App nav={nav} account={account} />, { container: main });
+}
+
+function go(hash: string) {
+  act(() => {
+    window.location.hash = hash;
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+}
+
+beforeEach(() => {
+  window.location.hash = "";
+});
+
+afterEach(() => {
+  cleanup();
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+describe("the router", () => {
+  it("shows Loading until the first page is loaded, then the page the hash names", async () => {
+    stubApi({ "GET /api/me": { body: ME }, "GET /api/repos": { body: REPOS } });
+    start();
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
+    expect(screen.getByText("acme/api")).toBeTruthy();
+    // The navigation and account, in the header's own elements.
+    expect([...nav.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([
+      "#/",
+      "#/findings",
+      "#/runs",
+      "#/learnings",
+      "#/bootstrap",
+      "#/usage",
+      "#/acceptance",
+      "#/contributors",
+    ]);
+    expect(account.textContent).toBe("ada Sign out");
+  });
+
+  it("loads the page a hash change names", async () => {
+    const sent = stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/repos": { body: REPOS },
+      "GET /api/runs?repo=acme%2Fapi&pr=7": { body: { runs: [] } },
+    });
+    start();
+    await screen.findByRole("heading", { name: "Repositories" });
+    go("#/runs?repo=acme/api&pr=7");
+    expect(await screen.findByRole("heading", { name: "Review runs on acme/api#7" })).toBeTruthy();
+    expect(sent.map((request) => request.path)).toContain("/api/runs?repo=acme%2Fapi&pr=7");
+  });
+
+  it("shows the sign-in, without the navigation, when the API says signed out", async () => {
+    stubApi({ "GET /api/me": { status: 401 } });
+    start();
+    expect(await screen.findByRole("link", { name: "Sign in with GitHub" })).toBeTruthy();
+    expect(nav.childElementCount).toBe(0);
+    expect(account.childElementCount).toBe(0);
+  });
+
+  it("shows the sign-in's error on #/signed-out without asking the API", async () => {
+    const sent = stubApi({});
+    window.location.hash = "#/signed-out?error=not-member";
+    start();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Your GitHub account isn't a member of an organization this LGTMoose reviews for.",
+    );
+    expect(sent).toEqual([]);
+  });
+
+  it("says what went wrong when a page can't load, and keeps the navigation", async () => {
+    stubApi({ "GET /api/me": { body: ME }, "GET /api/usage": { status: 500 } });
+    window.location.hash = "#/usage";
+    start();
+    expect((await screen.findByRole("alert")).textContent).toBe("The dashboard API answered 500.");
+    expect(nav.childElementCount).toBe(8);
+  });
+
+  it("drops a load another has overtaken", async () => {
+    let answerRepos: (value: Response) => void = () => undefined;
+    const fetch = vi.fn((path: string) => {
+      if (path === "/api/me") return Promise.resolve(Response.json(ME));
+      if (path === "/api/repos") return new Promise<Response>((resolve) => (answerRepos = resolve));
+      return Promise.resolve(Response.json({ report: null }));
+    });
+    vi.stubGlobal("fetch", fetch);
+    start();
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/repos", expect.anything()));
+    go("#/acceptance");
+    await screen.findByRole("heading", { name: "Acceptance by rule category" });
+    await act(async () => answerRepos(Response.json(REPOS)));
+    expect(screen.queryByRole("heading", { name: "Repositories" })).toBeNull();
+  });
+
+  it("signs out, then shows the sign-in", async () => {
+    const sent = stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/repos": { body: REPOS },
+      "POST /api/auth/logout": { body: {} },
+    });
+    const reload = vi.fn();
+    // A stand-in location: jsdom can't reload the page.
+    vi.stubGlobal("location", { hash: "", reload });
+    start();
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(sent.at(-1)).toMatchObject({ method: "POST", path: "/api/auth/logout" });
+    expect(window.location.hash).toBe("#/signed-out");
+  });
+});
+
+describe("a change's message on the contributors page", () => {
+  /** One person, you, with a Claude token stored. */
+  const contributors = () => ({
+    scope: "self",
+    ownerOrgs: [],
+    available: true,
+    enabled: true,
+    canChange: true,
+    manage: "dashboard",
+    lifetimeDays: 365,
+    warningDays: 330,
+    providers: [
+      {
+        providerId: "claude",
+        harness: "claude-code",
+        authMethods: ["oauth-token"],
+        forms: [{ auth: "oauth-token", warning: "Token warning." }],
+        cli: [],
+        removeCommand: "pnpm lgtmoose auth remove --mine --id claude",
+      },
+    ],
+    rows: [
+      {
+        login: "ada",
+        you: true,
+        bot: false,
+        token: "stored",
+        runsOn: "own",
+        credentials: [{ providerId: "claude", token: "stored", runsOn: "own" }],
+      },
+    ],
+  });
+  const STORE = "POST /api/me/credentials/claude";
+  const confirmBox = () => screen.getByRole("checkbox") as HTMLInputElement;
+
+  beforeEach(() => {
+    window.location.hash = "#/contributors";
+  });
+
+  async function store() {
+    const field = await screen.findByRole("textbox", { name: /Claude token/ });
+    fireEvent.change(field, { target: { value: "sk-ant-oat01-test" } });
+    fireEvent.click(confirmBox());
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+  }
+
+  it("shows what the API did above the page loaded again", async () => {
+    stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/contributors": { body: contributors() },
+      [STORE]: { body: {} },
+    });
+    start();
+    await store();
+    expect((await screen.findByText("Your token is stored.")).getAttribute("role")).toBe("status");
+    // A new page: the form is as new.
+    expect(confirmBox().checked).toBe(false);
+  });
+
+  it("doesn't show it on another page the person went to while it was sent", async () => {
+    let answer: () => void = () => undefined;
+    stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/contributors": { body: contributors() },
+      "GET /api/usage": {
+        body: {
+          days: 30,
+          providers: [],
+          cooldowns: [],
+          spend: { month: "2026-12", caps: {}, repos: [] },
+        },
+      },
+    });
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, init?: RequestInit) =>
+        path === "/api/me/credentials/claude"
+          ? new Promise<Response>((resolve) => (answer = () => resolve(Response.json({}))))
+          : stubbed(path, init),
+      ),
+    );
+    start();
+    await store();
+    act(() => {
+      window.location.hash = "#/usage";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await screen.findByRole("heading", { name: "Provider usage" });
+    await act(async () => answer());
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Provider usage" })).toBeTruthy(),
+    );
+    expect(screen.queryByText("Your token is stored.")).toBeNull();
+  });
+});

@@ -1,0 +1,258 @@
+/** What the dashboard API sends, as the pages read it. */
+import type { AgentFinding, RunOutcome } from "@lgtmoose/core/agent-markdown";
+import type { LearningStatus } from "./format.js";
+
+export interface Me {
+  login: string;
+  orgs: string[];
+  repos: number;
+  writeRepos: number;
+  ownerOrgs: string[];
+  expiresAt: string;
+}
+
+export interface Learning {
+  id: string;
+  status: LearningStatus;
+  kind: string;
+  category: string | undefined;
+  scope: string;
+  org: string;
+  repo: string | undefined;
+  text: string;
+  author: string;
+  sourceRepo: string;
+  sourcePr: number;
+  hits: number;
+  createdAt: string;
+  lastUsedAt: string | undefined;
+  retiredAt: string | undefined;
+}
+
+export interface ProviderUse {
+  providerId: string;
+  batches: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  limitHits: number;
+  fallbacks: number;
+}
+
+/** This month's estimated spend against the deploy config's caps (NIC-1079). */
+export interface Spend {
+  month: string;
+  caps: {
+    monthlyUsd?: number;
+    perRepoMonthlyUsd?: number;
+    prCostPerDayUsd?: number;
+    prRunsPerDay?: number;
+  };
+  /** Only for an owner of one of the deployment's orgs. */
+  deploymentUsd?: number;
+  repos: { repo: string; usd: number }[];
+}
+
+export interface Cooldown {
+  providerId: string;
+  until: string;
+  reason: string;
+}
+
+export interface CategoryReport {
+  category: string;
+  protected: boolean;
+  findings: number;
+  fixed: number;
+  declined: number;
+  disputed: number;
+  thumbsUp: number;
+  thumbsDown: number;
+  accepted: number;
+  rejected: number;
+  acceptance: number | null;
+  flagged: boolean;
+}
+
+export interface DeclinedFinding {
+  repo: string;
+  prNumber: number;
+  path: string;
+  line: number;
+  category: string;
+  severity: string;
+  title: string;
+}
+
+export interface FeedbackReport {
+  generatedAt: string;
+  windowDays: number;
+  threshold: number;
+  minSamples: number;
+  categories: CategoryReport[];
+  declined: DeclinedFinding[];
+}
+
+export interface RepoSummary {
+  repo: string;
+  openFindings: number;
+  blocking: number;
+  lastRunAt: string | undefined;
+}
+
+/** One finding as `/api/findings` lists it: the agent markdown's fields, and the page's. */
+export interface Finding extends AgentFinding {
+  source: "self" | "bot" | "human" | "verify";
+  sourceLogin: string | undefined;
+  /** Whether the page offers Fixed and Decline: a hint only, the answer route checks. */
+  canAnswer?: boolean;
+  /** Whether it can take Fixed: on a line of a file, either side, which a recheck can check. */
+  recheckable?: boolean;
+}
+
+export interface Run {
+  id: string;
+  repo: string;
+  number: number;
+  headSha: string;
+  kind: string;
+  status: string;
+  /** Why a turned-away run never reviewed (NIC-1221); absent for any other run. */
+  turnedAway?: string | undefined;
+  costUsd: number | undefined;
+  filesDone: number;
+  filesTotal: number | undefined;
+  /** The deployment's providers that ran it; never the PR author's own credential. */
+  providers: string[];
+  /**
+   * The PR author's personal providers that ran it on their credential (NIC-1335): only for org
+   * owners and the author.
+   */
+  personalProviders?: string[] | undefined;
+  /** Whether the author's credential ran batches `personalProviders` doesn't name. */
+  authorCredential?: boolean | undefined;
+  startedAt: string | undefined;
+  finishedAt: string | undefined;
+  createdAt: string;
+  /** What it decided (NIC-1145); absent for a run that decided nothing (covered, failed). */
+  decision?: RunOutcome | undefined;
+  blocking?: number | undefined;
+  shouldFix?: number | undefined;
+  nits?: number | undefined;
+  /** In shadow mode; absent for a run that decided nothing. */
+  shadow?: boolean | undefined;
+}
+
+export interface Bootstrap {
+  id: string;
+  repo: string;
+  status: string;
+  requestedBy: string;
+  prsRead: number;
+  commentsRead: number;
+  proposed: number;
+  costUsd: number;
+  capped: boolean;
+  error: string | undefined;
+  createdAt: string;
+  finishedAt: string | undefined;
+}
+
+export type BootstrapSource = { pr: number; commentId: number; path?: string } | { file: string };
+
+export interface BootstrapItem {
+  bootstrapId: string;
+  learning: Learning;
+  sources: BootstrapSource[];
+}
+
+/** One person's credential for one personal provider. Never a value: the API has none. */
+export interface CredentialStatus {
+  providerId: string;
+  /**
+   * Whether they've stored one: `unknown` when no user ID is recorded for them yet or it
+   * couldn't be checked, `unavailable` under docker compose, where the dashboard can't see them.
+   */
+  token: "stored" | "none" | "unknown" | "unavailable";
+  /** Whether their reviews run on it now; `unknown` where it can't be seen. */
+  runsOn: "own" | "shared" | "unknown" | "expired";
+  auth?: string;
+  storedAt?: string;
+  /** Only a Claude token from claude setup-token expires. */
+  expiresAt?: string;
+  expiry?: "ok" | "soon" | "expired";
+  lastUsedAt?: string;
+  lastUse?: { outcome: string; fellBackTo?: string; reason?: string };
+  coolingDownUntil?: string;
+  coolingDownReason?: string;
+}
+
+/** One person on the Contributors page (NIC-1231), with a status per personal provider. */
+export interface ContributorRow {
+  login: string;
+  userId?: number;
+  you: boolean;
+  bot: boolean;
+  lastReviewedAt?: string;
+  /** Over their providers: whether any is stored, and whether their reviews run on one. */
+  token: CredentialStatus["token"];
+  runsOn: CredentialStatus["runsOn"];
+  credentials: CredentialStatus[];
+}
+
+/** A personal provider, and what the page can take for it. */
+export interface ProviderForms {
+  providerId: string;
+  harness: string;
+  authMethods: string[];
+  /** The auth methods the form takes, each with the warning the CLI shows for it. */
+  forms: { auth: string; warning: string }[];
+  /** The ones stored with the CLI instead, such as a ChatGPT sign-in, and the command. */
+  cli: { auth: string; command: string }[];
+  removeCommand: string;
+}
+
+export interface Contributors {
+  scope: "owner" | "self";
+  ownerOrgs: string[];
+  available: boolean;
+  enabled: boolean;
+  canChange: boolean;
+  /** `cli` under docker compose: people manage their credentials with the CLI on the host. */
+  manage?: "dashboard" | "cli";
+  cliCommand?: string;
+  cliRemoveCommand?: string;
+  lifetimeDays: number;
+  warningDays: number;
+  /** How long a removed credential can be recovered (AWS). */
+  recoveryDays?: number;
+  providers?: ProviderForms[];
+  rows: ContributorRow[];
+  /** Your credentials for providers the config no longer has, to remove. */
+  orphaned?: OrphanedCredential[];
+}
+
+/** A credential you stored for a provider the config no longer has. */
+export interface OrphanedCredential {
+  providerId: string;
+  auth?: string;
+  storedAt?: string;
+  removeCommand: string;
+}
+
+/** What LGTMoose learned lately (NIC-1081): new learnings, and ones a decline wasn't covered by. */
+export interface LearningActivity {
+  days: number;
+  learned: Learning[];
+  notFollowed: (Learning & { notFollowed: number })[];
+}
+
+/**
+ * Open pull requests turned away because their author hasn't stored a personal credential, who
+ * opened each, and since when (`GET /api/contributors/waiting`, the access gate).
+ */
+export interface Waiting {
+  scope: "owner" | "self";
+  available: boolean;
+  pulls: { repo: string; number: number; author: string; since: string }[];
+}

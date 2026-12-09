@@ -1,0 +1,26 @@
+import { createContext, useContext } from "react";
+
+/**
+ * What a page can ask of the router around it. Each load replaces the page with a new one, so a
+ * page's own state (a reason being typed, a disabled button) lasts until the next load.
+ */
+export interface PageControls {
+  /** Loads the current location again, as a navigation would; resolves once it's done. */
+  reload: () => Promise<void>;
+  /** How many loads have started: a page's own load tells whether another ran meanwhile. */
+  renders: () => number;
+  /** Shows a message above the page now shown, until the next load replaces it. */
+  notify: (message: string) => void;
+}
+
+const PageContext = createContext<PageControls>({
+  reload: () => Promise.resolve(),
+  renders: () => 0,
+  notify: () => undefined,
+});
+
+export const PageProvider = PageContext.Provider;
+
+export function usePage(): PageControls {
+  return useContext(PageContext);
+}
