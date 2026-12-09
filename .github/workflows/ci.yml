@@ -18,11 +18,15 @@ concurrency:
 #
 # On pull requests, turbo runs only the packages the PR changes and the packages that depend on
 # them (`--affected`, compared with the base branch, so those jobs check out full history).
+# The checkout has `origin/main` but no local `main`, which is turbo's default base, so
+# TURBO_SCM_BASE and TURBO_SCM_HEAD name the PR's base and head commits instead.
 # Changing turbo.json or a file in its globalDependencies (the root package.json, tsconfig, .nvmrc,
 # pnpm-workspace.yaml, lint config, test Postgres image, this workflow) counts as changing
 # everything. Pushes to main always run every task, from a shallow checkout.
 env:
   AFFECTED: ${{ github.event_name == 'pull_request' && '--affected' || '' }}
+  TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+  TURBO_SCM_HEAD: ${{ github.event.pull_request.head.sha }}
 jobs:
   static:
     name: format, root lint, migrations
