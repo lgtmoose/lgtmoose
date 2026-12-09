@@ -123,6 +123,18 @@ An accepted request is recorded in the `verify_runs` table: the head commit, the
 
 For a base branch that isn't the default branch, the row doesn't keep the default branch's commit whose block listed the base branch. That check only decides whether the run may start; the run is set up entirely from the base branch's block, whose commit the row keeps. Keeping the other commit would need another database migration, so it's left for when the runner replaces these `blocked` rows.
 
+## Scenarios
+
+The scenarios a run carries out are written by the verification planner, the same model call that writes the [verification plan](configuration.md). On a repository with `verify_plan.enabled: true` and a `verify:` block at the pull request's base, the planner also turns its plan into scenarios for the runner. It reads the diff, the conventions, the linked tickets' requirements (where the summary may show ticket text), the existing tests in the checkout and the plan it wrote. It runs in the review sandbox like the plan, never in the runner, and its spend is counted in the ledger as the planner's.
+
+The planner is a model reading the pull request, so its scenarios are untrusted:
+
+- Each scenario is checked on its own against the scenario format: a fixed set of actions, elements found by role, label, text or test id, and paths on the app only. One that fails is dropped, with a note saying why, and never run. The checks run again when the output is read back, and the runner parses every scenario again before it carries one out. Model output is never run as code.
+- At most 8 scenarios of at most 20 steps each are kept, each with a short reason.
+- They're kept with the head's plan, for the head's verify runs.
+
+How good the scenarios are isn't checked: a scenario that passes the format can still miss the point of the change.
+
 ## Security
 
 - **Off by default.** With verify runs off, no new role, permission, egress host or environment variable is deployed.

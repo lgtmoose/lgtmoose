@@ -3,6 +3,7 @@ import type { Repo } from "@lgtmoose/git";
 import { batchOutputSchema, headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
 import { buildVerifyPlanPrompt, readConventionFilesAt, type PlannedTicket } from "@lgtmoose/roles";
 import { inline, renderVerifyPlan } from "@lgtmoose/summary";
+import type { PlannedScenarios } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
 import type { ArtifactStore } from "./ports.js";
 
@@ -15,10 +16,14 @@ import type { ArtifactStore } from "./ports.js";
  *   from the PR, the conventions and the linked tickets' text where the summary may show it. A
  *   run that only answers replies never makes one: it shows the head's plan, if there is one.
  * - **The sandbox** runs the planner on the fast tier, with the checkout, and writes a plan
- *   (`verifyPlanSchema`).
+ *   (`verifyPlanSchema`). On a repository whose base has a `verify:` block, the planner also
+ *   writes scenarios for verify runs from that plan (NIC-1322). The sandbox screens them
+ *   (`screenPlannedScenarios`): one that fails the scenario schema or the caps is dropped with a
+ *   note and never run.
  * - **Post** (`verifyPlanFor`) reads the plan, keeps the first one made at this head for every
  *   later run there, and hands it to `finishReview` for the summary. Nothing in the decision
- *   reads it.
+ *   reads it. The scenarios, checked again, are kept with that plan for the head's verify runs.
+ *   The planner's spend is counted like any batch's: they come from the same planner call.
  *
  * `@lgtmoose verify-plan` (NIC-1284) posts the head's plan as a comment (`verifyPlanReply`): the
  * conversation Lambda posts a stored one itself, and queues a plan-only run only when none is
@@ -101,7 +106,7 @@ export async function verifyPlanPrompt(
     pr: Pick<PreparedReview["pr"], "title" | "body" | "baseSha" | "headSha">;
     mergeBase: string;
     files: readonly { path: string; status: string }[];
-    config: Pick<PreparedReview["config"], "conventions">;
+    config: Pick<PreparedReview["config"], "conventions" | "verify">;
   },
   tickets?: readonly PlannedTicket[],
 ): Promise<string> {
@@ -116,6 +121,8 @@ export async function verifyPlanPrompt(
     files: prepared.files.map((file) => ({ path: file.path, status: file.status })),
     conventions: conventions.files,
     ...(tickets === undefined || tickets.length === 0 ? {} : { tickets }),
+    // Read at the base, so a pull request can't ask for scenarios by editing its own config.
+    ...(prepared.config.verify === undefined ? {} : { scenarios: true }),
   });
 }
 
@@ -144,20 +151,24 @@ export async function prepareVerifyPlan(
 }
 
 /**
- * A plan batch's plan from its output object: undefined when there's no output, it failed, or
- * it doesn't validate. The sandbox ran a model on PR content, so it's checked like any model
- * output.
+ * A plan batch's plan, and the scenarios for verify runs written with it, from its output
+ * object: undefined when there's no output, it failed, or it doesn't validate. The sandbox ran a
+ * model on PR content, so it's checked like any model output, the scenarios against the
+ * scenario schema.
  */
 async function readPlan(
   store: ArtifactStore,
   runId: string,
   index: number,
-): Promise<VerifyPlan | undefined> {
+): Promise<{ plan: VerifyPlan; scenarios?: PlannedScenarios } | undefined> {
   const text = await store.getText(runKeys(runId).batchOutput(index));
   if (text === undefined) return undefined;
   try {
     const parsed = batchOutputSchema.safeParse(JSON.parse(text));
-    return parsed.success && parsed.data.index === index ? parsed.data.plan : undefined;
+    if (!parsed.success || parsed.data.index !== index) return undefined;
+    const { plan, scenarios } = parsed.data;
+    if (plan === undefined) return undefined;
+    return { plan, ...(scenarios === undefined ? {} : { scenarios }) };
   } catch {
     return undefined;
   }
@@ -166,7 +177,8 @@ async function readPlan(
 /**
  * The run's verification plan for the summary: the head's, so every run at one head shows the
  * same plan. A plan this run made is kept for later runs at this head, unless another run kept
- * one first: then that one is shown.
+ * one first: then that one is shown. Scenarios for verify runs (NIC-1322) are kept with the plan
+ * they were written from, and only on a repository whose base has a `verify:` block.
  */
 export async function verifyPlanFor(
   store: ArtifactStore,
@@ -180,10 +192,15 @@ export async function verifyPlanFor(
   const key = headKeys(`${target.owner}/${target.repo}`, target.number, pr.headSha).verifyPlan;
   const kept = await cachedPlan(store, key);
   if (kept !== undefined) return kept;
-  const plan = await readPlan(store, runId, job.index);
-  if (plan === undefined) return undefined;
+  const made = await readPlan(store, runId, job.index);
+  if (made === undefined) return undefined;
+  const { plan } = made;
+  const scenarios = prepared.config.verify === undefined ? undefined : made.scenarios;
   try {
-    const created = await store.createText(key, JSON.stringify({ version: 1, plan }));
+    const created = await store.createText(
+      key,
+      JSON.stringify({ version: 1, plan, ...(scenarios === undefined ? {} : { scenarios }) }),
+    );
     if (created !== undefined) return plan;
   } catch {
     // A write racing another run's (a conflict, say), or one that failed: if a plan is kept
