@@ -185,7 +185,8 @@ function SettingEditor({
 
 /**
  * Reset to file for a stored override while the settings can't be listed: it removes the
- * override after a confirm (`DELETE`, which the API never checks), then loads the page again.
+ * override after a confirm (`DELETE`, which the API doesn't check against the other
+ * overrides), then loads the page again.
  */
 function ResetStored({ settingKey }: { settingKey: string }): ReactNode {
   const { reload } = usePage();
