@@ -7,8 +7,8 @@ name: Docs dispatch
 # The token comes from the docs-dispatch GitHub App, installed only on lgtmoose/cloud with only
 # Actions: read and write. The owner stores its id as the repository variable
 # DOCS_DISPATCH_APP_ID and its private key as the secret DOCS_DISPATCH_APP_KEY. Without the
-# variable (a fork, say) the job skips with a notice. A missed dispatch is picked up by the
-# site's daily rebuild.
+# variable the job skips with a notice; on a fork it doesn't run at all. A missed dispatch is
+# picked up by the site's daily rebuild.
 on:
   push:
     branches: [main]
