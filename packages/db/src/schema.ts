@@ -1146,7 +1146,10 @@ export const verifyRuns = pgTable(
     /** `verify.blocking` at the base: whether a failure would block the merge. */
     blocking: boolean("blocking").notNull(),
     status: verifyRunStatus("status").notNull(),
-    /** Why a blocked run is blocked, such as "runner not deployed". */
+    /**
+     * Why a blocked run is blocked, such as "runner not deployed". On a passed or failed run, the
+     * workflow's error when a workflow step also failed.
+     */
     reason: text("reason"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readCommand } from "./env.js";
 import type { ControlDeps } from "./ports.js";
 import { verifyRunUrls } from "./presign.js";
+import type { VerifyFindingStore } from "./verify-findings.js";
 import {
   RUNNER_POLL_SECONDS,
   finishVerifyRun,
@@ -216,27 +217,92 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
   });
 });
 
-describe("finishVerifyRun: records a blocked run, and leaves a completed one running", () => {
-  const finish = async (result: string | undefined, error?: string) => {
+describe("finishVerifyRun: settles the run from its result", () => {
+  const finishWith = async (row: VerifyRunRow, result: string | undefined, error?: string) => {
     const objects = new Map<string, string>();
     if (result !== undefined) objects.set(verifyRunKeys(ID).result, result);
-    const runs = fakeStore(ROW);
+    const runs = fakeStore(row);
+    const recorded: { failed: string[]; passed: string[] }[] = [];
+    const verifyFindings: VerifyFindingStore = {
+      openVerifyFindings: async () => ({
+        pullRequestId: "pull",
+        findings: [{ id: "f-old", scenarioId: "home", verifyRunId: "earlier" }],
+      }),
+      raiseVerifyFindings: async (_pull, _run, _head, raised) => {
+        recorded.push({ failed: raised.map((finding) => finding.scenarioId), passed: [] });
+      },
+      closeVerifyFindings: async (ids) => {
+        recorded.push({ failed: [], passed: [...ids] });
+      },
+    };
     await finishVerifyRun(
-      { ...fakeDeps(objects).deps, verifyRuns: runs.store },
+      { ...fakeDeps(objects).deps, verifyRuns: runs.store, verifyFindings },
       ID,
       ...(error === undefined ? [] : [error]),
     );
-    return runs.settled;
+    return { settled: runs.settled, recorded };
   };
+  const finish = async (result: string | undefined, error?: string) =>
+    (await finishWith({ ...ROW, status: "running" }, result, error)).settled;
 
-  it("leaves a run the runner completed as it is: its result isn't read into a pass or a fail yet", async () => {
-    const completed = JSON.stringify({
+  const ran = (id: string, verdict: "pass" | "fail") => ({
+    id,
+    verdict,
+    steps: [],
+    evidence: { consoleErrors: [], failedRequests: [] },
+  });
+  const completed = (scenarios: unknown[]) =>
+    JSON.stringify({
       version: 1,
       status: "completed",
       summary: { pass: 0, fail: 0, blocked: 0 },
-      scenarios: [],
+      scenarios,
     });
-    expect(await finish(completed)).toEqual([]);
+
+  it("records a completed run's findings, then settles it failed when a scenario failed", async () => {
+    const { settled, recorded } = await finishWith(
+      { ...ROW, status: "running" },
+      completed([ran("home", "pass"), ran("cart", "fail")]),
+    );
+    expect(recorded).toEqual([
+      { failed: ["cart"], passed: [] },
+      { failed: [], passed: ["f-old"] },
+    ]);
+    expect(settled).toEqual([{ status: "failed" }]);
+  });
+
+  it("settles it passed only when every scenario passed", async () => {
+    expect(await finish(completed([ran("home", "pass")]))).toEqual([{ status: "passed" }]);
+    expect(
+      await finish(completed([ran("home", "pass"), { id: "cart", verdict: "blocked" }])),
+    ).toEqual([{ status: "blocked", reason: "1 of 2 scenarios couldn't run" }]);
+    expect(await finish(completed([]))).toEqual([
+      { status: "blocked", reason: "the runner ran no scenarios" },
+    ]);
+  });
+
+  it("keeps the workflow's error when a workflow step also failed", async () => {
+    expect(await finish(completed([ran("home", "pass")]), "States.Timeout")).toEqual([
+      {
+        status: "passed",
+        reason: "a workflow step failed (States.Timeout)",
+      },
+    ]);
+    expect(await finish(completed([]), "States.TaskFailed")).toEqual([
+      {
+        status: "blocked",
+        reason: "the runner ran no scenarios; a workflow step failed (States.TaskFailed)",
+      },
+    ]);
+  });
+
+  it("records nothing again for a run that's already settled", async () => {
+    const { settled, recorded } = await finishWith(
+      { ...ROW, status: "failed" },
+      completed([ran("cart", "fail")]),
+    );
+    expect(recorded).toEqual([]);
+    expect(settled).toEqual([]);
   });
 
   it("keeps the runner's own reason for a run it blocked", async () => {
