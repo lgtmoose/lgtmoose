@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { SignedOut, api, errorText, send } from "../api.js";
+import { ApiError, SignedOut, api, errorText, send } from "../api.js";
 import { Table } from "../components.js";
 import { settingGroup, settingSource, settingValue } from "../format.js";
 import { usePage } from "../page.js";
@@ -14,10 +14,32 @@ import type { Setting } from "../types.js";
 
 export interface SettingsData {
   settings: Setting[];
+  /**
+   * Why the API couldn't list them (its `error`), and the stored overrides' keys when one is
+   * invalid (its 409's `stored`; NIC-1452).
+   */
+  failed?: { error: string; stored: string[] };
 }
 
-export function loadSettings(): Promise<SettingsData> {
-  return api<SettingsData>("/api/settings");
+export async function loadSettings(): Promise<SettingsData> {
+  try {
+    return await api<SettingsData>("/api/settings");
+  } catch (error) {
+    if (!(error instanceof ApiError) || typeof error.body.error !== "string") throw error;
+    const stored = Array.isArray(error.body.stored) ? error.body.stored : [];
+    return {
+      settings: [],
+      failed: {
+        error: error.body.error,
+        stored: stored.filter((key): key is string => typeof key === "string"),
+      },
+    };
+  }
+}
+
+/** The API's refusal of a change: its `error`, or its status. */
+function refusal(status: number, body: Record<string, unknown>): string {
+  return typeof body.error === "string" ? body.error : `The dashboard API answered ${status}.`;
 }
 
 /** The settings in groups by key prefix, in the API's order. */
@@ -67,9 +89,7 @@ function SettingEditor({
     try {
       const { status, body } = await send(method, path, method === "PUT" ? { value } : undefined);
       if (status !== 200) {
-        setMessage(
-          typeof body.error === "string" ? body.error : `The dashboard API answered ${status}.`,
-        );
+        setMessage(refusal(status, body));
         return;
       }
       const source = body.source === "database" ? "database" : "file";
@@ -163,15 +183,85 @@ function SettingEditor({
   );
 }
 
-/** Every runtime setting by group; owners get a field per setting to change it. */
+/**
+ * Reset to file for a stored override while the settings can't be listed: it removes the
+ * override after a confirm (`DELETE`, which the API never checks), then loads the page again.
+ */
+function ResetStored({ settingKey }: { settingKey: string }): ReactNode {
+  const { reload } = usePage();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+
+  const reset = async (): Promise<void> => {
+    if (!window.confirm(`Reset ${settingKey} to the deploy file's value?`)) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const path = `/api/settings/${encodeURIComponent(settingKey)}`;
+      const { status, body } = await send("DELETE", path);
+      if (status !== 200) {
+        setMessage(refusal(status, body));
+        return;
+      }
+      await reload();
+    } catch (error) {
+      if (error instanceof SignedOut) {
+        await reload();
+        return;
+      }
+      setMessage(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <button type="button" disabled={busy} onClick={() => void reset()}>
+        Reset to file
+      </button>
+      {message === "" ? undefined : (
+        <pre className="body" role="alert">
+          {message}
+        </pre>
+      )}
+    </>
+  );
+}
+
+/**
+ * Every runtime setting by group; owners get a field per setting to change it. When the API
+ * can't list them, its message instead, with each stored override and, for an owner, its Reset.
+ */
 export function SettingsPage({
   settings: initial,
+  failed,
   owner,
   login,
 }: SettingsData & { owner: boolean; login: string }): ReactNode {
   const [settings, setSettings] = useState(initial);
   const changed = (updated: Setting): void =>
     setSettings((now) => now.map((each) => (each.key === updated.key ? updated : each)));
+  if (failed !== undefined) {
+    return (
+      <>
+        <h1>Settings</h1>
+        <pre className="body" role="alert">
+          {failed.error}
+        </pre>
+        {owner ? undefined : <p role="note">Only org owners can change settings.</p>}
+        {failed.stored.length === 0 ? undefined : (
+          <Table
+            headings={["Stored override", ...(owner ? ["Change"] : [])]}
+            rows={failed.stored.map((key) => [
+              <code>{key}</code>,
+              ...(owner ? [<ResetStored settingKey={key} />] : []),
+            ])}
+          />
+        )}
+      </>
+    );
+  }
   return (
     <>
       <h1>Settings</h1>

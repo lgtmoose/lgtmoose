@@ -6,13 +6,28 @@
 /** The API answered 401: the page shows the sign-in instead. */
 export class SignedOut extends Error {}
 
+/** The API answered another error: its status, and its JSON body (`{}` if it sent none). */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+
+  constructor(status: number, body: Record<string, unknown>) {
+    super(`The dashboard API answered ${status}.`);
+    this.status = status;
+    this.body = body;
+  }
+}
+
 export async function api<T>(path: string): Promise<T> {
   const response = await fetch(path, {
     credentials: "same-origin",
     headers: { accept: "application/json" },
   });
   if (response.status === 401) throw new SignedOut();
-  if (!response.ok) throw new Error(`The dashboard API answered ${response.status}.`);
+  if (!response.ok) {
+    const body = (await response.json().catch(() => undefined)) as Record<string, unknown> | null;
+    throw new ApiError(response.status, body ?? {});
+  }
   return (await response.json()) as T;
 }
 

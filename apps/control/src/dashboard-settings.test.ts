@@ -261,6 +261,8 @@ describe("PUT and DELETE /api/settings/{key}", () => {
     expect(broken.status).toBe(409);
     expect(String(broken.body.error)).toMatch(/budgets\.monthlyUsd/);
     expect(String(broken.body.error)).toMatch(/budgets\.perRepoMonthlyUsd/);
+    // And as a list, for the dashboard's Reset buttons (NIC-1452).
+    expect(broken.body.stored).toEqual(["budgets.monthlyUsd", "budgets.perRepoMonthlyUsd"]);
     // A change is still checked against them.
     const put = await call(OWNER, "PUT", "/api/settings/budgets.verifyPerRepoMonthlyUsd", {
       value: 30,
