@@ -170,3 +170,17 @@ select {
   padding-left: 12px;
   white-space: pre-wrap;
 }
+
+/* A runtime setting's field and buttons (NIC-1408). */
+.setting-form {
+  white-space: nowrap;
+}
+
+.setting-form input {
+  font: inherit;
+  width: 8em;
+}
+
+.setting-form pre.body {
+  color: var(--blocking);
+}
