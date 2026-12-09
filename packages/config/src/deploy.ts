@@ -890,6 +890,16 @@ export const deployConfigSchema = z
         });
       }
     }
+    // The verify runner's image (NIC-1321) is built from the checkout: a release doesn't
+    // publish one yet.
+    if (config.verify?.enabled === true && config.images.source === "release") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["verify", "enabled"],
+        message:
+          'a release has no verify runner image yet: use images: { source: "build" } with verify runs',
+      });
+    }
     // A verify run's repository must be one this deployment reviews at all. Off, none runs.
     const orgs = new Set(config.allowedOrgs.map((org) => org.toLowerCase()));
     const verifyRepos = config.verify?.enabled === true ? config.verify.repos : [];

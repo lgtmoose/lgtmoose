@@ -107,7 +107,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check the compose file
         working-directory: deploy/compose
-        run: docker compose --env-file .env.example config --quiet
+        run: |
+          docker compose --env-file .env.example config --quiet
+          docker compose --profile verify --profile verify-build --env-file .env.example config --quiet
       - name: Pull the test image
         run: docker pull "$LGTMOOSE_TEST_IMAGE"
       - uses: ./.github/actions/setup

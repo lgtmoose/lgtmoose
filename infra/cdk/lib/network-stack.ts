@@ -34,6 +34,11 @@ export interface NetworkStackProps extends StackProps {
    * personal provider, NIC-1230): their sandboxes decrypt their handoffs with KMS.
    */
   kmsEndpoint?: boolean;
+  /**
+   * Verify runs (NIC-1321): the runner's own security group, and with `egress`, the verify
+   * egress proxy's. Left out: neither exists.
+   */
+  verifyRuns?: { egress: boolean };
 }
 
 /** Port the egress proxy (NIC-813) listens on. */
@@ -110,6 +115,16 @@ export class NetworkStack extends Stack {
   readonly proxySecurityGroup: ISecurityGroup;
   /** Where sandbox tasks run. */
   readonly sandboxSubnets: SubnetSelection;
+  /**
+   * Verify runner tasks (NIC-1321), apart from the sandbox tasks. Outbound only to the verify
+   * proxy, the interface endpoints and S3. Only with `verifyRuns`.
+   */
+  readonly verifyRunnerSecurityGroup: ISecurityGroup | undefined;
+  /**
+   * The verify egress proxy. Accepts verify runner tasks on PROXY_PORT and sends HTTPS out. Only
+   * with `verifyRuns.egress`.
+   */
+  readonly verifyProxySecurityGroup: ISecurityGroup | undefined;
 
   constructor(scope: Construct, id: string, props: NetworkStackProps) {
     super(scope, id, props);
@@ -204,11 +219,41 @@ export class NetworkStack extends Stack {
       service: GatewayVpcEndpointAwsService.S3,
       subnets: [{ subnetGroupName: "sandbox" }, { subnetGroupName: "app" }],
     });
+    const s3PrefixList = Peer.prefixList(this.s3PrefixListId());
     this.sandboxSecurityGroup.addEgressRule(
-      Peer.prefixList(this.s3PrefixListId()),
+      s3PrefixList,
       Port.tcp(443),
       "S3 through the gateway endpoint",
     );
+
+    // Verify runs (NIC-1321) run a pull request's own code, so they get groups of their own:
+    // nothing a sandbox may reach is open to them, the review proxy included.
+    if (props.verifyRuns === undefined) {
+      this.verifyRunnerSecurityGroup = undefined;
+      this.verifyProxySecurityGroup = undefined;
+    } else {
+      const runner = this.securityGroup("VerifyRunnerSg", "verify runner tasks");
+      // The endpoints already accept the whole VPC, so the runner's group needs only its own rule.
+      runner.addEgressRule(
+        endpointSecurityGroup,
+        Port.tcp(443),
+        "Image pulls and logs through VPC endpoints",
+      );
+      runner.addEgressRule(s3PrefixList, Port.tcp(443), "S3 through the gateway endpoint");
+      this.verifyRunnerSecurityGroup = runner;
+      if (props.verifyRuns.egress) {
+        const proxy = this.securityGroup("VerifyProxySg", "verify egress proxy");
+        proxy.addEgressRule(Peer.anyIpv4(), Port.tcp(443), "HTTPS to verify.hosts");
+        runner.connections.allowTo(
+          proxy,
+          Port.tcp(PROXY_PORT),
+          "verify.hosts through the verify egress proxy",
+        );
+        this.verifyProxySecurityGroup = proxy;
+      } else {
+        this.verifyProxySecurityGroup = undefined;
+      }
+    }
 
     new CfnOutput(this, "VpcId", { value: vpc.vpcId });
     new CfnOutput(this, "SandboxSecurityGroupId", {

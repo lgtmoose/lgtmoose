@@ -25,6 +25,8 @@ const DNS: Record<string, string[]> = {
   "github.com": ["140.82.112.3"],
   "rebind.example.com": ["160.79.104.10", "169.254.169.254"],
   "internal.example.com": ["10.0.1.7"],
+  "api.staging.example.com": ["160.79.104.20"],
+  "other.staging.example.com": ["160.79.104.21"],
 };
 
 async function listen(server: {
@@ -290,6 +292,37 @@ describe("egress proxy", () => {
     expect(status).toBe(200);
     await new Promise((resolve) => socket.once("close", resolve));
   });
+});
+
+// The verify egress proxy (NIC-1321) is this proxy with the deployment's verify.hosts as its
+// allowlist, and nothing else: no model API and no GitHub host.
+describe("verify egress proxy", () => {
+  beforeEach(async () => {
+    proxy.closeAllConnections();
+    await new Promise((resolve) => proxy.close(resolve));
+    await startProxy({ allowedHosts: ["api.staging.example.com"] });
+  });
+
+  it("tunnels to a listed host", async () => {
+    const { status, socket } = await connectThrough("api.staging.example.com:443");
+    expect(status).toBe(200);
+    const hello = clientHello("api.staging.example.com");
+    expect(await echo(socket, hello)).toEqual(hello);
+    socket.destroy();
+    expect(dialed).toEqual([{ address: "160.79.104.20", port: 443 }]);
+  });
+
+  it.each(["other.staging.example.com", "api.anthropic.com", "github.com"])(
+    "refuses %s, which isn't listed",
+    async (host) => {
+      const { status } = await connectThrough(`${host}:443`);
+      expect(status).toBe(403);
+      expect(dialed).toEqual([]);
+      expect(logs).toContainEqual(
+        expect.objectContaining({ event: "blocked", reason: "not_allowed", host }),
+      );
+    },
+  );
 });
 
 describe("isPublicAddress", () => {

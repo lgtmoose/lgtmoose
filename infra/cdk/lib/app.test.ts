@@ -38,9 +38,16 @@ describe("buildApp", () => {
     expect(outputs(assembly.getStackByName(STACK_NAMES.data))).toEqual(
       expect.arrayContaining(Object.values(STACK_OUTPUTS.data)),
     );
-    expect(outputs(assembly.getStackByName(STACK_NAMES.workflow))).toEqual(
-      expect.arrayContaining(Object.values(STACK_OUTPUTS.workflow)),
-    );
+    // The verify runner's outputs only with verify runs on (verify-runs.test.ts).
+    const { verifyRunnerTaskDefinitionArn, verifyRunnerSecurityGroupId, ...workflow } =
+      STACK_OUTPUTS.workflow;
+    const workflowOutputs = outputs(assembly.getStackByName(STACK_NAMES.workflow));
+    expect(workflowOutputs).toEqual(expect.arrayContaining(Object.values(workflow)));
+    expect(workflowOutputs).not.toContain(verifyRunnerTaskDefinitionArn);
+    expect(workflowOutputs).not.toContain(verifyRunnerSecurityGroupId);
+    expect(outputs(assembly.getStackByName(STACK_NAMES.proxy))).toEqual([
+      STACK_OUTPUTS.proxy.proxyUrl,
+    ]);
   });
 
   it("synthesizes every stack in the configured region", () => {

@@ -63,6 +63,10 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
 
   // Any personal provider, the deprecated personal Claude one too (NIC-1230).
   const personal = personalProviders(config).length > 0;
+  // Verify runs (NIC-1319, NIC-1321): undefined while they're off, and then nothing of them is
+  // deployed. On, the runner gets its own groups, and its own proxy when there are hosts.
+  const verifyRuns = verifyRunsPolicy(config);
+  const verifyEgress = verifyRuns !== undefined && verifyRuns.hosts.length > 0;
   const meta = new MetaStack(app, STACK_NAMES.meta, {
     env,
     version: LGTMOOSE_VERSION,
@@ -72,6 +76,7 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     env,
     profile: config.profile,
     kmsEndpoint: personal,
+    ...(verifyRuns === undefined ? {} : { verifyRuns: { egress: verifyEgress } }),
   });
   const data = new DataStack(app, STACK_NAMES.data, {
     env,
@@ -99,6 +104,14 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     proxySecurityGroup: network.proxySecurityGroup,
     allowedHosts: egressAllowlist(config),
     images: config.images,
+    ...(verifyEgress && network.verifyProxySecurityGroup !== undefined
+      ? {
+          verify: {
+            allowedHosts: verifyRuns.hosts,
+            securityGroup: network.verifyProxySecurityGroup,
+          },
+        }
+      : {}),
   });
 
   // With only personal providers there's no shared chain: the reviewer's model is its first
@@ -139,7 +152,15 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     commandAliases: config.commandAliases,
     commandHint: config.commandHint,
     // Verify runs (NIC-1319): only when the deployment turned them on.
-    ...verifyRunsProp(verifyRunsPolicy(config)),
+    ...verifyRunsProp(verifyRuns),
+    ...(network.verifyRunnerSecurityGroup === undefined
+      ? {}
+      : {
+          verifyRunner: {
+            securityGroup: network.verifyRunnerSecurityGroup,
+            ...(proxy.verifyProxyUrl === undefined ? {} : { proxyUrl: proxy.verifyProxyUrl }),
+          },
+        }),
     budgets: config.budgets,
     reviewDebounceSeconds: config.reviewDebounceSeconds,
     embeddings: config.learnings.embeddings,

@@ -60,6 +60,11 @@ export function taskImage(
       platform: Platform.LINUX_ARM64,
     });
   }
+  return localImage(local);
+}
+
+/** An image built from this checkout, for arm64, whatever `images` says. */
+export function localImage(local: LocalBuild): ContainerImage {
   return ContainerImage.fromAsset(local.directory, {
     ...(local.file === undefined ? {} : { file: local.file }),
     platform: Platform.LINUX_ARM64,

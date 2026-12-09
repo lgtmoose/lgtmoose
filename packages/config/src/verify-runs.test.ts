@@ -137,6 +137,25 @@ describe("verify in lgtmoose.config.ts", () => {
     ]);
   });
 
+  it("refuses a release's images when on: a release has no verify runner image yet", () => {
+    const digest = (c: string) => `sha256:${c.repeat(64)}`;
+    const images = {
+      source: "release" as const,
+      version: "0.1.0",
+      digests: { control: digest("a"), sandbox: digest("b"), egressProxy: digest("c") },
+    };
+    expect(
+      deployIssues({ ...minimal, images, verify: { enabled: true, repos: ["acme/web"] } }),
+    ).toEqual([
+      {
+        path: "verify.enabled",
+        message:
+          'a release has no verify runner image yet: use images: { source: "build" } with verify runs',
+      },
+    ]);
+    expect(configIssues({ ...minimal, images, verify: { enabled: false } })).toEqual([]);
+  });
+
   it("checks allowedOrgs only when verify runs are on", () => {
     expect(configIssues({ ...minimal, verify: { enabled: false, repos: ["other/web"] } })).toEqual(
       [],
