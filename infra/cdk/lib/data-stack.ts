@@ -13,6 +13,8 @@ import {
   type StackProps,
 } from "aws-cdk-lib";
 import {
+  GatewayVpcEndpoint,
+  GatewayVpcEndpointAwsService,
   InstanceClass,
   InstanceSize,
   InstanceType,
@@ -21,6 +23,7 @@ import {
   type ISecurityGroup,
   type Vpc,
 } from "aws-cdk-lib/aws-ec2";
+import { PolicyStatement, StarPrincipal } from "aws-cdk-lib/aws-iam";
 import { RetentionDays } from "aws-cdk-lib/aws-logs";
 import { Alarm, ComparisonOperator, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
 import {
@@ -67,6 +70,15 @@ export const DATABASE_SIZES = {
   { instanceSize: InstanceSize; multiAz: boolean; backupDays: number }
 >;
 
+/**
+ * The S3 bucket ECR keeps image layers in, which a task pulling its image from ECR reads through
+ * the S3 gateway endpoint. Named by the ECR docs:
+ * https://docs.aws.amazon.com/AmazonECR/latest/userguide/vpc-endpoints.html#ecr-minimum-s3-perms
+ */
+export function ecrLayerBucketObjects(stack: Stack): string {
+  return `arn:${stack.partition}:s3:::prod-${stack.region}-starport-layer-bucket/*`;
+}
+
 /** Free storage below which the standard profile alarms (storage autoscales up to 100 GiB). */
 export const FREE_STORAGE_ALARM_BYTES = 2 * 1024 ** 3;
 
@@ -92,8 +104,8 @@ export interface DataStackProps extends StackProps {
 }
 
 /**
- * State for LGTMoose: Postgres with pgvector, the artifact bucket, and references to the
- * secrets that `lgtmoose setup` and `lgtmoose auth` create.
+ * State for LGTMoose: Postgres with pgvector, the artifact bucket, the VPC's S3 gateway endpoint,
+ * and references to the secrets that `lgtmoose setup` and `lgtmoose auth` create.
  *
  * - lean: RDS PostgreSQL 18 on db.t4g.micro, single AZ, 7 days of backups
  * - standard: RDS PostgreSQL 18 on db.t4g.small with a Multi-AZ standby, 14 days of backups,
@@ -115,6 +127,8 @@ export class DataStack extends Stack {
   readonly databaseSecret: ISecret;
   readonly databaseSecurityGroup: ISecurityGroup;
   readonly artifactBucket: Bucket;
+  /** S3 for the sandbox and app subnets: the artifact bucket and ECR's image layers only. */
+  readonly s3Endpoint: GatewayVpcEndpoint;
   readonly githubAppSecret: ISecret;
   /** Provider id → its credential secret. Bedrock providers have none. */
   readonly providerSecrets: ReadonlyMap<string, ISecret>;
@@ -224,6 +238,8 @@ export class DataStack extends Stack {
       autoDeleteObjects: purge,
     });
 
+    this.s3Endpoint = this.addS3Endpoint(props.vpc, this.artifactBucket);
+
     this.githubAppSecret = Secret.fromSecretNameV2(this, "GithubAppSecret", SECRET_NAMES.githubApp);
     this.providerSecrets = new Map(
       props.providers
@@ -247,6 +263,40 @@ export class DataStack extends Stack {
       value: this.databaseSecret.secretArn,
     });
     new CfnOutput(this, STACK_OUTPUTS.data.databaseIdentifier, { value: this.databaseIdentifier });
+  }
+
+  /**
+   * The VPC's S3 gateway endpoint (NIC-1359), on the sandbox and app subnets' routes. Sandbox and
+   * verify runner tasks have no other way to S3; control tasks and Lambdas reach it through here
+   * too. Its policy allows the artifact bucket and ECR's layer bucket only, so nothing in those
+   * subnets reaches another bucket in the region this way: not anonymously, and not with
+   * another account's credentials or presigned URL. What each caller may do in the artifact
+   * bucket is still up to its role. It's here rather than in the Network stack because the
+   * policy names the bucket, and the Network stack can't refer to this one.
+   */
+  private addS3Endpoint(vpc: Vpc, bucket: Bucket): GatewayVpcEndpoint {
+    const endpoint = new GatewayVpcEndpoint(this, "S3Endpoint", {
+      vpc,
+      service: GatewayVpcEndpointAwsService.S3,
+      subnets: [{ subnetGroupName: "sandbox" }, { subnetGroupName: "app" }],
+    });
+    endpoint.addToPolicy(
+      new PolicyStatement({
+        sid: "ArtifactBucket",
+        principals: [new StarPrincipal()],
+        actions: ["s3:*"],
+        resources: [bucket.bucketArn, bucket.arnForObjects("*")],
+      }),
+    );
+    endpoint.addToPolicy(
+      new PolicyStatement({
+        sid: "EcrImageLayers",
+        principals: [new StarPrincipal()],
+        actions: ["s3:GetObject"],
+        resources: [ecrLayerBucketObjects(this)],
+      }),
+    );
+    return endpoint;
   }
 
   /** Standard only: the database is busy or running out of room. */
