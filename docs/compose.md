@@ -190,10 +190,17 @@ What it can do:
   approves or retires a learning (`status`, `updated_at` and `retired_at` on `learnings`, and a
   new `learning_events` row). It can ask for a [bootstrap from review history](learning.md#starting-with-your-history)
   (SELECT and INSERT on `learning_bootstraps`, and SELECT on `learning_bootstrap_items`), but not
-  change one once asked. It reads the feedback report through a view of that one artifact:
-  not the `artifacts` table, which holds transcripts and run data. It can answer a finding for
+  change one once asked. It reads two kinds of artifact, each through a view of just those
+  artifacts: the feedback report (`dashboard_feedback_report`), and each head's verification
+  plan for [`lgtmoose plan`](commands.md#the-verification-plan-outside-github-lgtmoose-plan)
+  (`dashboard_verify_plans`). It can't read the `artifacts` table, which holds transcripts and
+  run data. Of `learning_events` it reads only `learning_id`, `type` and `created_at`, for
+  which learnings weren't followed, and of `finding_events` only `finding_id`, `type`, `human`
+  and `created_at`, for whether a finding raised in shadow mode was answered since: not who did
+  what, nor what they said. It can answer a finding for
   [`lgtmoose findings ack`](commands.md#findings-outside-github-lgtmoose-findings) only through
-  two SECURITY DEFINER functions, `lgtmoose_claim_fix` and `lgtmoose_decline_finding`, which
+  two SECURITY DEFINER functions, `lgtmoose_claim_fix` and `lgtmoose_decline_finding` (and its
+  older three-argument version, for a dashboard still on the old code during a deploy), which
   allow just those transitions on LGTMoose's own open or outdated findings; it can't write
   `findings` or `finding_events` itself. It reads and changes the runtime setting overrides in
   `settings` for [`lgtmoose settings`](commands.md#runtime-settings-lgtmoose-settings), and adds their records to `setting_events`,
