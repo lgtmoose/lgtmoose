@@ -87,7 +87,9 @@ its App ID, private key and webhook secret), and a credential for each provider.
    ```
 
    The runner refuses to start when `LGTMOOSE_EGRESS_HOSTS` doesn't match the config, so a
-   provider added later can't fail every review quietly.
+   provider added later can't fail every review quietly. Nothing checks `LGTMOOSE_VERIFY_HOSTS`
+   (for [verify runs](verify.md)) against the config's `verify.hosts`, so keep the two the same
+   yourself; the config's refusal of GitHub's hosts doesn't apply to it.
 
 4. Build and start it:
 

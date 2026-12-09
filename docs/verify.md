@@ -134,7 +134,7 @@ With verify runs on, `pnpm lgtmoose deploy` adds the runner: a Fargate task that
 
 The proxy allows all of `verify.hosts` to every run. A run's own `hosts`, from its `verify:` block, are checked against that list when the run is accepted, but the network doesn't narrow a run to them.
 
-Under docker compose, `docker compose --profile verify up -d` starts the verify egress proxy on its own internal network, `lgtmoose-verify`, with `LGTMOOSE_VERIFY_HOSTS` as its allowlist, and `docker compose --profile verify-build build` builds the runner's image. Neither starts without its profile.
+Under docker compose, `docker compose --profile verify up -d` starts the verify egress proxy on its own internal network, `lgtmoose-verify`, with `LGTMOOSE_VERIFY_HOSTS` as its allowlist, and `docker compose --profile verify-build build` builds the runner's image. Neither starts without its profile. Nothing checks `LGTMOOSE_VERIFY_HOSTS` against `verify.hosts`, so keep the two the same yourself; the config's refusal of GitHub's hosts doesn't apply to it.
 
 ## Scenarios
 
