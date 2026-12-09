@@ -94,6 +94,18 @@ describe("drizzleReplyStore", () => {
     expect(
       await replies.add({ ...base, prNumber: 999, findingId: a, commentId: 4, body: "x" }),
     ).toBe(false);
+    // A second apart, in the order they were added (NIC-1371): PGlite's clock counts in
+    // milliseconds, so rows added one after another can share a time, and a tie goes by ID.
+    for (const [commentId, second] of [
+      [1, 1],
+      [2, 2],
+      [3, 3],
+    ] as const) {
+      await db
+        .update(pendingReplies)
+        .set({ createdAt: new Date(Date.UTC(2026, 11, 1, 0, 0, second)) })
+        .where(eq(pendingReplies.githubCommentId, commentId));
+    }
 
     const run = await runOf(prId);
     const taken = await replies.take(run, 10);
