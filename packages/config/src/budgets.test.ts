@@ -109,3 +109,11 @@ describe("tierPrices", () => {
     expect(prices.fast).toEqual(DEFAULT_TIER_PRICES.fast);
   });
 });
+
+describe("budgets.verifyPerRepoMonthlyUsd", () => {
+  it("caps verify runs' runner compute at 20 USD a repository a month unless set", () => {
+    expect(deploy({}).verifyPerRepoMonthlyUsd).toBe(20);
+    expect(deploy({ verifyPerRepoMonthlyUsd: 5 }).verifyPerRepoMonthlyUsd).toBe(5);
+    expect(() => deploy({ verifyPerRepoMonthlyUsd: -1 })).toThrow();
+  });
+});

@@ -37,6 +37,12 @@ export const DEFAULT_TIER_PRICES: Readonly<Record<Tier, TierPrice>> = {
  */
 export const DEFAULT_BATCH_TOKENS = { input: 60_000, output: 6_000 } as const;
 
+/**
+ * The most a repository's verify runs (NIC-1381) may spend on runner compute per UTC calendar
+ * month, in USD, unless the deploy config sets `budgets.verifyPerRepoMonthlyUsd`.
+ */
+const DEFAULT_VERIFY_PER_REPO_MONTHLY_USD = 20;
+
 const usd = z.number().min(0).max(1_000_000);
 const perMillion = z.number().min(0).max(10_000);
 
@@ -78,6 +84,11 @@ export const budgetsSchema = z
       .optional()
       .describe(
         "Most estimated model cost for the whole deployment per UTC calendar month, in USD.",
+      ),
+    verifyPerRepoMonthlyUsd: usd
+      .default(DEFAULT_VERIFY_PER_REPO_MONTHLY_USD)
+      .describe(
+        "Most runner compute for verify runs per repository per UTC calendar month, in USD, at Fargate list prices. A verify run that would pass it is blocked. Model spend doesn't count toward it, nor it toward the model caps.",
       ),
     prices: z
       .object(

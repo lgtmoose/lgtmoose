@@ -1,7 +1,8 @@
 import { ECSClient } from "@aws-sdk/client-ecs";
+import { PricingClient } from "@aws-sdk/client-pricing";
 import { SFNClient } from "@aws-sdk/client-sfn";
 import { awsControlDeps } from "./aws.js";
-import { currentTaskArn, taskStatus } from "./ecs.js";
+import { currentTaskArn, taskStatus, taskTimes } from "./ecs.js";
 import { describeStatus, errorName, isDeadToken, sendHeartbeat } from "./sfn.js";
 import {
   readBootstrapMaxCost,
@@ -17,6 +18,7 @@ import {
 } from "./env.js";
 import { runCommand } from "./run.js";
 import { readBudgets } from "./spend.js";
+import { cachedHourlyUsd, fargatePrices } from "./verify-compute.js";
 
 /**
  * `learnings.maxPendingPerAuthor`, `learnings.repeatThreshold` and
@@ -80,6 +82,13 @@ async function main(): Promise<void> {
     ...maxPending(),
   });
   const ecs = new ECSClient({});
+  // The Pricing API's endpoint is in us-east-1, whatever the deployment's region.
+  const pricing = new PricingClient({
+    region: "us-east-1",
+    maxAttempts: 2,
+    requestHandler: { connectionTimeout: 5_000, requestTimeout: 10_000 },
+  });
+  const region = process.env.AWS_REGION?.trim() || process.env.AWS_DEFAULT_REGION?.trim();
   try {
     await runCommand(
       {
@@ -88,6 +97,16 @@ async function main(): Promise<void> {
         heartbeat: (token) => sendHeartbeat(sfn, token),
         taskArn: () => currentTaskArn(process.env),
         taskStatus: (arn) => taskStatus(ecs, arn),
+        verifyCompute: {
+          hourlyUsd: cachedHourlyUsd(
+            async () => {
+              if (!region) throw new Error("The task has no AWS_REGION.");
+              return fargatePrices(pricing, region);
+            },
+            (message, fields) => deps.log(message, fields),
+          ),
+          taskTimes: (arn) => taskTimes(ecs, arn),
+        },
       },
       command,
       settings,

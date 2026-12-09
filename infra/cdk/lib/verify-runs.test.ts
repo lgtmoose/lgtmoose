@@ -3200,6 +3200,33 @@ describe("the verify workflow (NIC-1357)", () => {
     }
   });
 
+  it("names the started task to Finish, never to FinishFailed, and lets the control task read prices", () => {
+    const { states } = workflow();
+    // Finish settles the run's compute at the task's time as ECS reports it (NIC-1381).
+    expect(JSON.stringify(states.Finish?.Parameters)).toContain(
+      '{"Name":"LGTMOOSE_VERIFY_TASK_ARN","Value.$":"$.runner.Tasks[0].TaskArn"}',
+    );
+    expect(JSON.stringify(states.FinishFailed?.Parameters)).not.toContain(
+      "LGTMOOSE_VERIFY_TASK_ARN",
+    );
+    const pricing = statementsIn(on).filter(({ statement }) =>
+      listed(statement.Action).includes("pricing:GetProducts"),
+    );
+    expect(pricing.map(({ id }) => id.replace(/[0-9A-F]{8}$/, ""))).toEqual([
+      "VerifyWorkflowControlPolicy",
+    ]);
+    expect(pricing[0]?.statement).toEqual({
+      Action: "pricing:GetProducts",
+      Effect: "Allow",
+      Resource: "*",
+    });
+    expect(
+      statementsIn(off).some(({ statement }) =>
+        listed(statement.Action).includes("pricing:GetProducts"),
+      ),
+    ).toBe(false);
+  });
+
   it("signs URLs that outlive the longest run, and only the conversation Lambda may start it", () => {
     const presign = ofType(on, "Lgtmoose-Workflow", "AWS::Lambda::Function").find(([id]) =>
       id.startsWith("ReviewPresignFunction"),

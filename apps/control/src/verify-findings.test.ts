@@ -428,6 +428,7 @@ describe("verify findings in Postgres", () => {
           })) as never,
           verifyRuns: drizzleVerifyRunStore(db),
           verifyFindings: store,
+          verifyCompute: { hourlyUsd: async () => 1, taskTimes: async () => undefined },
         },
         id,
       );

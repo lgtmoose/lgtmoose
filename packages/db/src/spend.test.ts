@@ -248,4 +248,46 @@ describe("postgresSpend", () => {
     expect(totals.monthUsd).toBeGreaterThan(1.25);
     expect((await spend.monthTotals([], NOW)).repos.size).toBe(0);
   });
+
+  it("reserves a verify run's runner compute against its repository's verify cap only", async () => {
+    const target = { repo: "Acme/Compute", prNumber: 21 };
+    const first = "11111111-0000-4000-8000-000000000001";
+    const second = "11111111-0000-4000-8000-000000000002";
+    const third = "11111111-0000-4000-8000-000000000003";
+    expect(await spend.reserveVerify(first, target, 0.3, 0.5, NOW)).toEqual({
+      reserved: true,
+      repoMonthUsd: 0,
+    });
+    // A retried prepare keeps its reservation, past the cap or not.
+    expect(await spend.reserveVerify(first, target, 0.3, 0.1, NOW)).toEqual({
+      reserved: true,
+      repoMonthUsd: 0.3,
+    });
+    // Another run would pass the cap: nothing is reserved for it.
+    expect(await spend.reserveVerify(second, target, 0.3, 0.5, NOW)).toEqual({
+      reserved: false,
+      repoMonthUsd: 0.3,
+    });
+    // Settled at the task's real time, the headroom comes back.
+    await spend.settle(first, 0.1);
+    expect(await spend.reserveVerify(second, target, 0.3, 0.5, NOW)).toEqual({
+      reserved: true,
+      repoMonthUsd: 0.1,
+    });
+    // Another repository has a month of its own.
+    expect(
+      (await spend.reserveVerify(third, { repo: "acme/other", prNumber: 1 }, 0.3, 0.5, NOW))
+        .reserved,
+    ).toBe(true);
+
+    // The model caps, the batch history and the reconciler never see these rows.
+    expect(await spend.snapshot(target, NOW)).toMatchObject({
+      prDayRuns: 0,
+      prDayUsd: 0,
+      repoMonthUsd: 0,
+    });
+    expect((await spend.monthTotals(["acme/compute"], NOW)).repos.has("acme/compute")).toBe(false);
+    const stale = await spend.unsettled(new Date(Date.now() + 60_000), 1000);
+    expect(stale.some((row) => [first, second, third].includes(row.runId))).toBe(false);
+  });
 });
