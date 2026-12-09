@@ -98,7 +98,8 @@ export interface VerifyWorkflowProps {
  *    reports it, by the task's ARN (NIC-1381), then records the run from its result.
  *
  * A step that fails for good runs finish with the error's name, then fails the execution. That
- * finish names no task, as the workflow knows of none, so the run's reservation settles at 0.
+ * finish names no task, so the run's reservation settles at 0. A task ECS started anyway (a start
+ * that timed out or was retried) isn't counted.
  */
 export class VerifyWorkflow extends Construct {
   readonly stateMachine: StateMachine;

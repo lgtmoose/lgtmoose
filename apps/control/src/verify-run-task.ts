@@ -331,7 +331,8 @@ export function completedStatus(result: VerifyRunResult): {
 
 /**
  * Settles a run's reserved runner compute (NIC-1381) at what ECS reports for `taskArn`, or at 0
- * without one: the workflow names the task only once one started. While ECS reports no stop, or
+ * without one: the workflow names the task only once it saw one start, so a task started by a
+ * start step that then failed isn't counted. While ECS reports no stop, or
  * can't be asked, the reservation stands. A run with no reservation is left as it is.
  */
 async function settleCompute(
