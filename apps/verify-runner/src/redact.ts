@@ -128,21 +128,26 @@ export interface Redactor {
  * - trimmed, and with each run of whitespace inside it as any run of whitespace, so a value that
  *   an app trims, or that a page's text collapses (a tab shown as a space), is still matched. The
  *   trimmed value's base64 is matched too;
- * - each of the long forms above (base64 included) also without the first characters an escape
- *   right before it took: an escape such as `ESC [`, or ESC alone, written right before a form
- *   reads its first characters as its own (see `escapeRemainders`).
+ * - without the first characters an escape right before it took (an escape such as `ESC [`, or
+ *   ESC alone, written right before a form reads its first characters as its own; see
+ *   `escapeRemainders`): the value as it is, made plain, JSON-escaped, trimmed and collapsed,
+ *   its lines, and its base64. Not its percent-encoded or backslash-escaped forms, which are
+ *   matched by decoding the text, not as forms.
  *
  * Values shorter than 6 characters are matched only as a whole token, and only as they are or
  * once decoded. What isn't covered: other encodings (hex, HTML entities, compression), text that
  * was percent-encoded and then backslash-escaped (the `%` itself escaped), escapes and percent
  * encoding nested deeper than above, a value an app deliberately transforms, a short value right
  * against a long one, a value split by an escape that takes one of its characters as its own
- * (`ESC` right before a letter inside it), an escape or invisible character itself encoded
+ * (`ESC` right before a letter inside it), the first characters an escape takes from a value's
+ * percent-encoded or backslash-escaped form, an escape or invisible character itself encoded
  * inside a value, and text inside images (screenshots). Text escaped and then percent-encoded is
  * caught: percent decoding comes first.
  *
  * Matching is a plain multi-string search, not a regular expression, so no value, however long,
- * can make building the redactor fail, and no error can quote a value.
+ * can make building the redactor fail, and no error can quote a value. Nothing is passed as one
+ * argument per form, so hundreds of thousands of forms (a PEM key's lines) can't overflow the
+ * stack.
  */
 export function createRedactor(values: Iterable<string>): Redactor {
   const long = new Set<string>();
@@ -169,22 +174,27 @@ export function createRedactor(values: Iterable<string>): Redactor {
       for (const core of base64Cores(encoded)) long.add(core);
     }
   }
+  // The margin, before the remainders below: each is the end of a form, so it takes up no more
+  // than its form. A plain loop: there can be hundreds of thousands of forms (a PEM key's
+  // lines), too many to pass as arguments.
+  let maxMatchLength = 0;
+  for (const set of [long, short]) {
+    for (const form of set) maxMatchLength = Math.max(maxMatchLength, matchSpan(form));
+  }
   // Every long form, also without the first characters an escape written right before it takes
   // as its own (see `escapeRemainders`): the value, its plain, JSON, trimmed and collapsed forms,
-  // its lines, and its base64. A remainder is shorter than its form, so the margin stays.
-  // A copy: what's added isn't read again, so no remainder is cut twice.
+  // its lines, and its base64. Each form is read once, as the set holds it once; what's added
+  // isn't read again (a copy is iterated), so no remainder is cut twice.
   const longForms = Array.from(long);
   for (const form of longForms) for (const rest of escapeRemainders(form)) long.add(rest);
   const find = matcher(long, short);
   // Forms with a space: only these can match where whitespace was collapsed, or `+` decoded.
-  const spaced = [...long, ...short].filter((form) => form.includes(" "));
+  const spacedLong = new Set<string>();
+  const spacedShort = new Set<string>();
+  for (const form of long) if (form.includes(" ")) spacedLong.add(form);
+  for (const form of short) if (form.includes(" ")) spacedShort.add(form);
   const findSpaced =
-    spaced.length === 0
-      ? undefined
-      : matcher(
-          new Set(spaced.filter((f) => f.length >= MIN_SUBSTRING_LENGTH)),
-          new Set(spaced.filter((f) => f.length < MIN_SUBSTRING_LENGTH)),
-        );
+    spacedLong.size + spacedShort.size === 0 ? undefined : matcher(spacedLong, spacedShort);
   const none = long.size === 0 && short.size === 0;
 
   // Every match, in every view, marked on the text as it's found (see `Hits`), so the memory is
@@ -232,9 +242,6 @@ export function createRedactor(values: Iterable<string>): Redactor {
     const ranges = yield* rangeSteps(plain);
     return { plain, ranges };
   }
-
-  const forms = [...long, ...short];
-  const maxMatchLength = forms.length === 0 ? 0 : Math.max(...forms.map(matchSpan));
 
   /** `cleanCut`, in steps. */
   function* cutSteps(value: string, max: number, complete: boolean): Steps<string> {
@@ -589,11 +596,14 @@ type Finder = (text: string, onHit: (start: number, end: number) => void) => Ste
 
 function matcher(long: Set<string>, short: Set<string>): Finder {
   const anchor = MIN_SUBSTRING_LENGTH;
+  // A long form's hash is made the first time the text holds its first characters, once for
+  // the redactor's life: most forms (a PEM key's base64 at each alignment) never come up, and
+  // hashing them all up front was most of the time building a redactor took.
   const byPrefix = new Map<string, { form: string; hash?: FormHash }[]>();
   const longFirst = new Set<number>();
   for (const form of long) {
     const key = form.slice(0, anchor);
-    const entry = form.length > HASHED_FORM_LENGTH ? { form, hash: formHash(form) } : { form };
+    const entry: { form: string; hash?: FormHash } = { form };
     const list = byPrefix.get(key);
     if (list) list.push(entry);
     else byPrefix.set(key, [entry]);
@@ -609,20 +619,43 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
   }
   return function* (text, onHit) {
     let prefixes: PrefixHashes | undefined;
-    // The work since the last step: a loop that stopped stepping would show as one long step.
+    // The work since the last step: characters passed since `mark`, and `extra` for the forms
+    // compared. A loop that stopped stepping would show as one long step.
     let mark = 0;
+    let extra = 0;
     for (let i = 0; i < text.length; i++) {
-      if (i - mark >= STEP) {
-        yield i - mark;
+      if (i - mark + extra >= STEP) {
+        yield i - mark + extra;
         mark = i;
+        extra = 0;
       }
       const c = text.charCodeAt(i);
       if (longFirst.has(c)) {
-        for (const { form, hash } of byPrefix.get(text.slice(i, i + anchor)) ?? []) {
+        for (const entry of byPrefix.get(text.slice(i, i + anchor)) ?? []) {
+          const { form } = entry;
           if (i + form.length > text.length) continue;
-          if (hash && !prefixes) prefixes = yield* prefixHashes(text);
-          const same = hash ? prefixes!.matches(i, hash) : text.startsWith(form, i);
+          let same: boolean;
+          if (form.length > HASHED_FORM_LENGTH) {
+            if (!entry.hash || !prefixes) {
+              // Hashing reports its own steps: the work so far is a step first.
+              yield i - mark + extra;
+              mark = i;
+              extra = 0;
+              prefixes ??= yield* prefixHashes(text);
+              entry.hash ??= yield* formHash(form);
+            }
+            same = prefixes.matches(i, entry.hash);
+            extra += 1;
+          } else {
+            same = text.startsWith(form, i);
+            extra += form.length;
+          }
           if (same) onHit(i, i + form.length);
+          if (i - mark + extra >= STEP) {
+            yield i - mark + extra;
+            mark = i;
+            extra = 0;
+          }
         }
       }
       if (shortFirst.has(c) && !isToken(text, i - 1)) {
@@ -633,7 +666,7 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
         }
       }
     }
-    yield text.length - mark;
+    yield text.length - mark + extra;
   };
 }
 
@@ -651,18 +684,24 @@ interface FormHash {
   pow2: number;
 }
 
-function formHash(form: string): FormHash {
+function* formHash(form: string): Steps<FormHash> {
   let h1 = 0;
   let h2 = 0;
   let pow1 = 1;
   let pow2 = 1;
+  let mark = 0;
   for (let i = 0; i < form.length; i++) {
+    if (i - mark >= STEP) {
+      yield i - mark;
+      mark = i;
+    }
     const c = form.charCodeAt(i);
     h1 = (h1 * B1 + c) % P1;
     h2 = (h2 * B2 + c) % P2;
     pow1 = (pow1 * B1) % P1;
     pow2 = (pow2 * B2) % P2;
   }
+  yield form.length - mark;
   return { length: form.length, h1, h2, pow1, pow2 };
 }
 

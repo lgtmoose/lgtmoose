@@ -1236,6 +1236,45 @@ describe("runVerify: old screenshots on an early return", () => {
   });
 });
 
+describe("a redactor from hundreds of thousands of forms", () => {
+  /** 20 values of 32 KiB, each of distinct 8-character lines. */
+  const lineValues = () =>
+    Array.from({ length: 20 }, (_, v) =>
+      Array.from({ length: 3640 }, (_, i) => (v * 10_000 + i).toString(36).padStart(8, "q")).join(
+        "\n",
+      ),
+    );
+
+  it("builds, with every line and what an escape leaves of it matched", () => {
+    const values = lineValues();
+    // About 73k lines, and up to 3 remainders each: over 200k forms.
+    const redactor = createRedactor(values);
+    const line = values[7]!.split("\n")[1234]!;
+    expect(redactor.clean(`a ${line} b`)).toBe(`a ${REDACTED} b`);
+    expect(redactor.clean(`a ${String.fromCharCode(0x1b)}[${line} b`)).toBe(`a ${REDACTED} b`);
+    // The longest form is the collapsed value: a newline in it as a space stands for up to 8.
+    expect(redactor.maxMatchLength).toBe(36 * values[0]!.length + 252 * 3639);
+  });
+
+  it("blocks an input it refuses as input_invalid, with such an env or one past the limits", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "verify-runner-env-"));
+    try {
+      const big = Object.fromEntries(lineValues().map((value, i) => [`LINES_${i}`, value]));
+      // 250 variables, some over 32 KiB: refused, and only what a valid env may hold is read.
+      const over = Object.fromEntries(
+        Array.from({ length: 250 }, (_, i) => [`V_${i}`, "z".repeat(i % 2 ? 40 * 1024 : 64)]),
+      );
+      for (const env of [big, over]) {
+        const result = await runVerify({ version: 1, env }, { outputDir: folder });
+        expect(result.blocked?.reason).toBe("input_invalid");
+        expect(JSON.stringify(result)).not.toMatch(/z{40}|q{4}/);
+      }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
 describe("a flood of control-string introducers", () => {
   const MiB = 1024 * 1024;
   const value = Array.from({ length: 32 * 1024 }, (_, i) =>
@@ -1565,6 +1604,90 @@ describe("OutputBuffer: cuts that fall inside escapes", () => {
       }
     }
   });
+});
+
+describe("every pass steps: about 3 MB through each", () => {
+  const MB = 3 * 1024 * 1024;
+  const fill = (unit: string) => unit.repeat(Math.ceil(MB / unit.length));
+  // A 32 KiB value, so cleanCut's margin (and the text it reads) is over a megabyte.
+  const wide = Array.from({ length: 32 * 1024 }, (_, i) =>
+    String.fromCharCode(97 + ((i * 11) % 26)),
+  ).join("");
+  // A value whose base64 is longer than a step: hashed when the text first holds it.
+  const emoji = String.fromCodePoint(0x1f600).repeat(16 * 1024);
+  const backslash = String.fromCharCode(92);
+  const cases: [string, string[], () => string][] = [
+    [
+      "the hashed path: a form longer than a step, and the text's prefix hashes",
+      [emoji, wide],
+      () => fill(`${Buffer.from(emoji).toString("base64")} `),
+    ],
+    ["percent decoding: runs of %41", ["percent-value-1", wide], () => fill("%41")],
+    [
+      "unescaping twice, mapped through the first view: \\u0041",
+      ["escaped-value-1", wide],
+      () => fill(`${backslash}${backslash}u0041`),
+    ],
+    ["the whitespace-collapsed view: runs of tabs", ["spaced value 1", wide], () => fill("ab\t")],
+    // Over 64 Ki matches, so rendering them is many steps too.
+    ["rendering many matches", ["match-value-1", wide], () => fill("match-value-1 ")],
+  ];
+
+  it.each(cases)(
+    "no step does more than MAX_STEP_WORK: %s",
+    async (_, values, make) => {
+      const text = make();
+      const steps: number[] = [];
+      const check = async (work: number) => {
+        steps.push(work);
+      };
+      const part = await createRedactor(values).prepare(text, check);
+      expect(part.length).toBeGreaterThan(0);
+      // Rendered whole, from the start and from the end.
+      await part.render(0, part.length);
+      await part.render(0, part.length, { fromEnd: true });
+      expect(Math.max(...steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
+      expect(steps.reduce((a, b) => a + b, 0)).toBeGreaterThan(text.length);
+    },
+    60_000,
+  );
+
+  it("steps inside one position of the text: thousands of forms with the same first characters", () => {
+    // 4 values of 1400 lines each, every line starting `shared`: each place the text holds
+    // `shared` is compared with all 5600, over 64 Ki characters of work.
+    const values = [0, 1, 2, 3].map((v) =>
+      Array.from({ length: 1400 }, (_, i) => `shared-${v}-${String(i).padStart(6, "0")}`).join(
+        "\n",
+      ),
+    );
+    const { steps } = cutWork(createRedactor(values), "shared-0-000001 ".repeat(50), 3000);
+    expect(Math.max(...steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
+  });
+
+  it.each(cases)(
+    "cleanCut stops at the step its deadline passes, in the middle: %s",
+    (_, values, make) => {
+      const redactor = createRedactor(values);
+      const text = make();
+      const all = cutWork(redactor, text, 3000).steps.length;
+      const at = Math.ceil(all / 2);
+      const start = Date.now();
+      const steps: number[] = [];
+      const now = vi
+        .spyOn(Date, "now")
+        .mockImplementation(() => (steps.length >= at ? start + 1 : start));
+      try {
+        expect(() =>
+          redactor.cleanCut(text, 3000, { until: start, onStep: (work) => steps.push(work) }),
+        ).toThrow(OutOfTime);
+      } finally {
+        now.mockRestore();
+      }
+      expect(steps).toHaveLength(at);
+      expect(Math.max(...steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
+    },
+    60_000,
+  );
 });
 
 describe("prepare: a long text of escapes and values", () => {

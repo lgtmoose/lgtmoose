@@ -86,6 +86,9 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
 }
 
 async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Promise<Draft> {
+  // The input is checked first, and the redactor built from the values it may validly hold (see
+  // `envValuesOf`), so an env past the limits is refused as `input_invalid`.
+  const parsed = RunnerInputSchema.safeParse(rawInput);
   const redactor = createRedactor(envValuesOf(rawInput));
   const r = redactor.tag;
   const log = (line: string) => options.log?.(line);
@@ -102,7 +105,6 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
     });
   }
 
-  const parsed = RunnerInputSchema.safeParse(rawInput);
   if (!parsed.success) {
     const errors = parsed.error.issues
       .slice(0, 20)

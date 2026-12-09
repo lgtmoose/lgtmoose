@@ -31,6 +31,10 @@ const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/, "must be a va
 // NUL can't be passed to a process, and Node's error for it quotes the whole value. These
 // messages never quote the value, so a refused input can't leak it.
 const noNul = (value: string) => !value.includes("\0");
+
+/** The most variables `env` may have, and the longest value. */
+const MAX_ENV_VARIABLES = 200;
+const MAX_ENV_VALUE = 32 * 1024;
 const NO_NUL = "must not contain NUL characters";
 
 const Command = z.union([
@@ -94,14 +98,11 @@ export const RunnerInputSchema = z
       }),
     /** The app's whole environment, besides PATH. Every value is redacted from the result. */
     env: z
-      .record(
-        EnvName,
-        z
-          .string()
-          .max(32 * 1024)
-          .refine(noNul, NO_NUL),
-      )
-      .refine((env) => Object.keys(env).length <= 200, "must have at most 200 variables"),
+      .record(EnvName, z.string().max(MAX_ENV_VALUE).refine(noNul, NO_NUL))
+      .refine(
+        (env) => Object.keys(env).length <= MAX_ENV_VARIABLES,
+        `must have at most ${MAX_ENV_VARIABLES} variables`,
+      ),
     /** A scenario document (see @lgtmoose/verify-scenarios). Each scenario is parsed on its own. */
     scenarios: z.unknown(),
     limits: z
@@ -142,12 +143,19 @@ export type RunnerInput = z.infer<typeof RunnerInputSchema>;
 export type Command = z.infer<typeof Command>;
 
 /**
- * Every string value under `env` in an input, read before the input is validated, so even an
- * input that's refused never has its values echoed.
+ * The string values under `env` in an input, valid or not, so even an input that's refused
+ * never has its values echoed. Only as many, and only as long, as a valid input may hold: the
+ * redactor is built from these, and an env past the limits mustn't make building it slow or
+ * fail. A refused input's errors never quote a value (see `NO_NUL`), so the values past the
+ * limits have nothing to be redacted from.
  */
 export function envValuesOf(raw: unknown): string[] {
   if (raw === null || typeof raw !== "object" || !("env" in raw)) return [];
   const env = raw.env;
   if (env === null || typeof env !== "object") return [];
-  return Object.values(env).filter((value): value is string => typeof value === "string");
+  const values: string[] = [];
+  for (const value of Object.values(env).slice(0, MAX_ENV_VARIABLES)) {
+    if (typeof value === "string" && value.length <= MAX_ENV_VALUE) values.push(value);
+  }
+  return values;
 }

@@ -266,7 +266,10 @@ names no host, since the page chose it: it says a host the step needed was refus
   user, so it can read the runner's environment (`/proc/<pid>/environ`) and the input file, which
   holds every `env` value; and Chromium runs without its own sandbox. Isolating the app from the
   runner needs a separate user or the runner's container (NIC-1321). An `env` value, a command or an
-  argv holding NUL is refused as `input_invalid`, with a message that doesn't quote it. Node's own
+  argv holding NUL is refused as `input_invalid`, with a message that doesn't quote it. The input
+  is checked before the redactor is built, and the redactor of a refused input reads only as many
+  `env` values, and only as long, as a valid input may hold, so an `env` past the limits is
+  refused as `input_invalid` too. Node's own
   spawn errors, which can quote a value, are never written: the runner says what went wrong in its
   own words.
 - **Redaction.** Every `env` value is replaced with `[REDACTED]` in what the runner writes. That
@@ -362,9 +365,13 @@ names no host, since the page chose it: it says a host the step needed was refus
     included.
   - **Long runs.** A form longer than 32 characters is compared by a hash of the text, so even a
     value that repeats one character (4 KiB of zeros, in a page of zeros) is found in linear
-    time.
+    time. A form's hash is made, in steps, the first time the text holds its first characters,
+    so the many forms that never come up (a PEM key's base64 at each alignment) cost nothing.
   - **Any length.** The matcher is a plain multi-string search, not a regular expression, so a
-    value of any length allowed (32 KiB) works, and no error can quote a value.
+    value of any length allowed (32 KiB) works, and no error can quote a value. Nothing takes one
+    argument per form, so hundreds of thousands of forms (200 PEM keys' lines, and what an escape
+    leaves of each) don't overflow the stack. Comparing the forms that share a place's first
+    characters counts as work too, so thousands of them still give the event loop a turn.
   - **Not covered:** other encodings (hex, HTML entities, compression or encryption), a value the
     app deliberately transforms (reversed, or split across lines other than wrapped base64), a value percent-encoded and then
     backslash-escaped, so that the `%` itself is escaped (`secr\u002565tvalue`), escapes or percent
@@ -467,7 +474,10 @@ control-string introducers read in linear time (twice the text, twice the work),
 anywhere inside a CSI sequence or an OSC 8 link at either end of the output, a value split by an
 escape, what's left of a value or its base64 after an escape takes its first characters, no
 step of the output read doing more than 64 Ki characters of work (each pass reports the work it
-did since its last step, so a pass that stopped stepping fails it), a deadline seen at the first
+did since its last step, and about 3 MB is driven through each pass: the hashed path with a form
+longer than a step, percent decoding, unescaping twice, the collapsed view and rendering many
+matches; disabling any one pass's step fails a test), a redactor from over 200k forms, an input
+it refuses blocked as `input_invalid` with a huge `env`, a deadline seen at the first
 step past it, whichever step that is, the read's 20 ms pacing on a mocked clock and a signal seen
 at the next paced check, the reaper forgetting a group when its leader exits, `ready.port`, the caps on console
 errors and failed requests and their dropped counts, page errors, each step option (`expect_url` by
