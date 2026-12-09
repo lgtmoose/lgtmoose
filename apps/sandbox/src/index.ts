@@ -1,23 +1,17 @@
 import { spawn } from "node:child_process";
-import { accessSync, constants, createWriteStream, statSync } from "node:fs";
+import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
-import {
-  AgentSdkHarness,
-  ClaudeCodeHarness,
-  CodexHarness,
-  GrokBuildHarness,
-  type Harness,
-} from "@lgtmoose/harness";
+import type { Harness } from "@lgtmoose/harness";
 import { KMSClient } from "@aws-sdk/client-kms";
 import { runSandboxBatch } from "./batch.js";
 import { keyHandoffOpener, kmsHandoffOpener } from "./handoff.js";
 import { dropSymlinks } from "./checkout.js";
 import { credentialEnv, harnessEnv, personalHarnessEnv } from "./credential.js";
 import { readSandboxEnv } from "./env.js";
+import { buildHarness } from "./harness.js";
 import { localBatchFetch } from "./local-io.js";
 
 /** Writable volumes on the task; the root filesystem is read-only. */
@@ -36,22 +30,6 @@ function extract(archive: string, dir: string): Promise<void> {
       );
     }, reject);
   });
-}
-
-/** The first executable named `name` on `path`, if any. */
-function onPath(name: string, path: string | undefined): string | undefined {
-  for (const dir of (path ?? "").split(":")) {
-    if (dir === "") continue;
-    const candidate = join(dir, name);
-    try {
-      accessSync(candidate, constants.X_OK);
-      if (!statSync(candidate).isFile()) continue;
-      return candidate;
-    } catch {
-      // Not here.
-    }
-  }
-  return undefined;
 }
 
 function log(message: string, fields: Record<string, unknown> = {}): void {
@@ -105,21 +83,7 @@ async function main(): Promise<void> {
         // credentials: the task role may decrypt handoffs.
         const harnessVars =
           providerVars ?? personalHarnessEnv(process.env, env.harness, handedOver);
-        const options = { transcripts, env: harnessVars, tmpRoot: TMP };
-        // Claude Code's and the Agent SDK's `--effort` per tier; the other harnesses have none.
-        const effort = env.effort === undefined ? {} : { effort: env.effort };
-        if (env.harness === "codex") return new CodexHarness({ ...options, onAuthRefreshed });
-        if (env.harness === "grok-build") return new GrokBuildHarness(options);
-        if (env.harness === "agent-sdk") {
-          // The image's pinned claude (CLAUDE_CODE_VERSION), which the SDK version tracks.
-          // Never the SDK's bundled binary, whose version the policy wasn't checked against.
-          const claude = onPath("claude", process.env.PATH);
-          if (claude === undefined) {
-            throw new Error("The agent-sdk harness needs the image's claude on PATH.");
-          }
-          return new AgentSdkHarness({ ...options, ...effort, binaryPath: claude });
-        }
-        return new ClaudeCodeHarness({ ...options, ...effort });
+        return buildHarness(env, harnessVars, transcripts, onAuthRefreshed, TMP);
       },
       workDir: WORK,
       ...(env.model === undefined ? {} : { model: env.model }),

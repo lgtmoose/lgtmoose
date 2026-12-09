@@ -1,0 +1,55 @@
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type * as HarnessModule from "@lgtmoose/harness";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildHarness } from "./harness.js";
+
+// The harnesses keep their options private, so this records what each Claude harness was built
+// with and still builds the real one.
+const built = vi.hoisted(() => [] as { id: string; options: { effort?: unknown } }[]);
+vi.mock("@lgtmoose/harness", async (importOriginal) => {
+  const real = await importOriginal<typeof HarnessModule>();
+  class ClaudeCodeHarness extends real.ClaudeCodeHarness {
+    constructor(options: ConstructorParameters<typeof real.ClaudeCodeHarness>[0]) {
+      super(options);
+      built.push({ id: this.id, options });
+    }
+  }
+  class AgentSdkHarness extends real.AgentSdkHarness {
+    constructor(options: ConstructorParameters<typeof real.AgentSdkHarness>[0]) {
+      super(options);
+      built.push({ id: this.id, options });
+    }
+  }
+  return { ...real, ClaudeCodeHarness, AgentSdkHarness };
+});
+
+const transcripts: HarnessModule.TranscriptStore = { put: () => Promise.resolve() };
+const noRefresh = () => Promise.resolve();
+const dirs: string[] = [];
+
+afterEach(async () => {
+  built.length = 0;
+  vi.unstubAllEnvs();
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+/** A directory holding an executable `claude`, for the agent-sdk harness's PATH lookup. */
+async function claudeOnPath(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "lgtmoose-sandbox-harness-"));
+  dirs.push(dir);
+  await writeFile(join(dir, "claude"), "#!/bin/sh\n");
+  await chmod(join(dir, "claude"), 0o755);
+  return dir;
+}
+
+describe("buildHarness", () => {
+  it.each(["claude-code", "agent-sdk"])("passes the provider's effort to %s", async (harness) => {
+    vi.stubEnv("PATH", await claudeOnPath());
+    const effort = { fast: "medium", standard: "max" } as const;
+    const result = buildHarness({ harness, effort }, {}, transcripts, noRefresh, tmpdir());
+    expect(result.id).toBe(harness);
+    expect(built).toEqual([{ id: harness, options: expect.objectContaining({ effort }) }]);
+  });
+});
