@@ -1348,28 +1348,6 @@ const says = (statement: Statement, ...parts: string[]) =>
 
 const get = "secretsmanager:GetSecretValue";
 
-/** A role's inline statements (`Policies`). */
-const inlineStatements = (role: Resources[string] | undefined): Statement[] =>
-  listed(role?.Properties?.Policies).flatMap((policy) =>
-    listed((policy as { PolicyDocument?: { Statement?: unknown } }).PolicyDocument?.Statement),
-  ) as Statement[];
-
-/**
- * The runner task roles (NIC-1363) in the Workflow stack, by the repository whose environments
- * their one statement reads.
- */
-function runnerRoles(templates: Templates): Map<string, string> {
-  const roles = new Map<string, string>();
-  for (const [id, resource] of Object.entries(templates["Lgtmoose-Workflow"]?.Resources ?? {})) {
-    if (resource.Type !== "AWS::IAM::Role" || !id.startsWith("VerifyWorkflowRunnerRole")) continue;
-    const repo = /secret:lgtmoose\/verify\/([^"]+)\/\*"/.exec(
-      JSON.stringify(inlineStatements(resource)),
-    )?.[1];
-    if (repo === undefined || roles.has(repo)) throw new Error(`${id}: no repository of its own`);
-    roles.set(repo, id);
-  }
-  return roles;
-}
 const literalRole = "arn:aws:iam::123456789012:role/admin";
 const imported = { "Fn::ImportValue": "SomeRoleArn" };
 
@@ -1428,7 +1406,6 @@ describe("verify runs in the stacks", () => {
         "VerifyRunImageCache",
         "VerifyRunTasknode24",
         "VerifyRunTaskpython312",
-        "VerifyRunTaskRole",
         "VerifyRunExecutionRole",
         "VerifyRunTaskDefinitionArns",
         "VerifyRunnerSecurityGroupId",
@@ -1441,41 +1418,24 @@ describe("verify runs in the stacks", () => {
   });
 
   it.each(ALL)(
-    "%s: gives each repository's runner role access to its own verify environments, and no other role any",
+    "%s: lets only the control task read verify environments, and only under their prefix",
     (shape) => {
       const templates = shapes[shape];
-      const roles = runnerRoles(templates);
-      expect([...roles.keys()].sort()).toEqual([...repos].sort());
-      // Every mention of a verify environment, in any stack, is one of these roles' statements.
-      expect(text(templates).split("lgtmoose/verify").length - 1).toBe(repos.length);
-      for (const [repo, id] of roles) {
-        const role = templates["Lgtmoose-Workflow"]?.Resources[id];
-        expect(Object.keys(role?.Properties ?? {}).sort()).toEqual([
-          "AssumeRolePolicyDocument",
-          "Policies",
-          "Tags",
-        ]);
-        expect(
-          listed((role?.Properties?.AssumeRolePolicyDocument as Statement | undefined)?.Statement),
-        ).toEqual([
-          {
-            Action: "sts:AssumeRole",
-            Effect: "Allow",
-            Principal: { Service: "ecs-tasks.amazonaws.com" },
-          },
-        ]);
-        // One statement: read the secrets under the repository's own prefix, and nothing else.
-        const [statement, ...more] = inlineStatements(role);
-        expect(more).toEqual([]);
-        expect(Object.keys(statement ?? {}).sort()).toEqual(["Action", "Effect", "Resource"]);
-        expect(statement).toMatchObject({ Action: get, Effect: "Allow" });
-        expect(JSON.stringify(statement?.Resource)).toMatch(
-          new RegExp(
-            `:secretsmanager:[a-z0-9-]+:${ACCOUNT}:secret:lgtmoose/verify/${repo}/\\*"\\]\\]\\}$`,
-          ),
-        );
-        expect(attachedStatements(templates, "Lgtmoose-Workflow", id)).toEqual([]);
-      }
+      // Prepare reads the run's environment (NIC-1398); no runner role or task role does.
+      const reading = statementsIn(templates).filter(({ statement }) =>
+        JSON.stringify(statement.Resource ?? null).includes("lgtmoose/verify"),
+      );
+      expect(text(templates).split("lgtmoose/verify").length - 1).toBe(1);
+      expect(reading.map(({ id }) => id.replace(/[0-9A-F]{8}$/, ""))).toEqual([
+        "VerifyWorkflowControlPolicy",
+      ]);
+      const [{ statement } = { statement: undefined }] = reading;
+      expect(statement).toMatchObject({ Action: get, Effect: "Allow" });
+      expect(JSON.stringify(statement?.Resource)).toMatch(
+        new RegExp(`:secretsmanager:[a-z0-9-]+:${ACCOUNT}:secret:lgtmoose/verify/\\*"\\]\\]\\}$`),
+      );
+      const policy = templates["Lgtmoose-Workflow"]?.Resources[reading[0]?.id ?? ""];
+      expect(JSON.stringify(policy?.Properties?.Roles)).toContain("ControlTaskTaskRole");
     },
   );
 
@@ -2733,7 +2693,6 @@ function runTasks(templates: Templates) {
         id,
         resource,
         containers,
-        taskRole: idOf(resource.Properties?.TaskRoleArn),
         executionRole: idOf(resource.Properties?.ExecutionRoleArn),
       };
     });
@@ -2800,7 +2759,7 @@ describe("the verify runner (NIC-1321)", () => {
   });
 
   it.each(ALL)(
-    "%s: a run task per base image, its own task role and execution role, shared with no other task",
+    "%s: a run task per base image, with no task role and its own execution role, shared with no other task",
     (shape) => {
       const templates = shapes[shape];
       const tasks = runTasks(templates);
@@ -2809,13 +2768,16 @@ describe("the verify runner (NIC-1321)", () => {
         "VerifyRunTaskpython312",
       ]);
       const [first] = tasks;
-      expect(first?.taskRole).toMatch(/^VerifyRunTaskRole[0-9A-F]{8}$/);
       expect(first?.executionRole).toMatch(/^VerifyRunExecutionRole[0-9A-F]{8}$/);
+      // No task role (NIC-1398): ECS gives no container in the task AWS credentials.
       for (const task of tasks) {
-        expect(task.taskRole).toBe(first?.taskRole);
+        expect(task.resource.Properties).not.toHaveProperty("TaskRoleArn");
         expect(task.executionRole).toBe(first?.executionRole);
       }
-      // No other task definition, in any stack, runs as either role.
+      expect(
+        ofType(templates, "Lgtmoose-Workflow", "AWS::IAM::Role").map(([id]) => id),
+      ).not.toContainEqual(expect.stringMatching(/^VerifyRun.*TaskRole/));
+      // No other task definition, in any stack, runs as its execution role.
       const ids = new Set(tasks.map(({ id }) => id));
       const others = Object.values(templates).flatMap(({ Resources: resources }) =>
         Object.entries(resources).filter(
@@ -2824,7 +2786,6 @@ describe("the verify runner (NIC-1321)", () => {
       );
       expect(others.length).toBeGreaterThan(0);
       for (const [id, other] of others) {
-        expect(idOf(other.Properties?.TaskRoleArn), id).not.toBe(first?.taskRole);
         expect(idOf(other.Properties?.ExecutionRoleArn), id).not.toBe(first?.executionRole);
       }
     },
@@ -2900,18 +2861,11 @@ describe("the verify runner (NIC-1321)", () => {
   });
 
   it.each(ALL)(
-    "%s: its task role holds no statement, so it can't reach GitHub, a model, the database or a verify environment",
+    "%s: its execution role only pulls the images and writes the logs, and reads no secret",
     (shape) => {
       const templates = shapes[shape];
-      const [{ taskRole, executionRole } = { taskRole: undefined, executionRole: undefined }] =
-        runTasks(templates);
-      if (taskRole === undefined || executionRole === undefined) throw new Error("no roles");
-      const role = templates["Lgtmoose-Workflow"]?.Resources[taskRole];
-      expect(Object.keys(role?.Properties ?? {}).sort()).toEqual([
-        "AssumeRolePolicyDocument",
-        "Tags",
-      ]);
-      expect(attachedStatements(templates, "Lgtmoose-Workflow", taskRole)).toEqual([]);
+      const [{ executionRole } = { executionRole: undefined }] = runTasks(templates);
+      if (executionRole === undefined) throw new Error("no execution role");
       // The execution role pulls the images and writes the logs: nothing else, and no secret.
       const execution = attachedStatements(templates, "Lgtmoose-Workflow", executionRole);
       const actions = execution.flatMap((statement) => listed(statement.Action));
@@ -3042,7 +2996,7 @@ describe("the verify workflow (NIC-1357)", () => {
     expect(conversationEnv(off)).not.toHaveProperty("VERIFY_STATE_MACHINE_ARN");
   });
 
-  it("starts the base image's run task with its presigned URLs and its secret's name, none to the app, as the role picked for it, and stops it after every run", () => {
+  it("starts the base image's run task with its presigned URLs, none to the app, with no task role, and stops it after every run", () => {
     const { states } = workflow();
     const start = states.StartRunner ?? {};
     // Request-response: the workflow keeps the task's ARN, to stop it by.
@@ -3052,15 +3006,13 @@ describe("the verify workflow (NIC-1357)", () => {
       LaunchType: "FARGATE",
       NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: "DISABLED" } },
     });
+    // Fetch gets the GETs and only the executor the result's PUT; the app nothing, and no
+    // container a task role.
     expect((start.Parameters as Record<string, unknown>).Overrides).toEqual({
-      "TaskRoleArn.$": "$.runnerRole.arn",
       ContainerOverrides: [
         {
           Name: "fetch",
-          Environment: [
-            { Name: "LGTMOOSE_VERIFY_URLS", "Value.$": "$.presigned.fetch" },
-            { Name: "LGTMOOSE_VERIFY_SECRET", "Value.$": "$.prepared.secret" },
-          ],
+          Environment: [{ Name: "LGTMOOSE_VERIFY_URLS", "Value.$": "$.presigned.fetch" }],
         },
         {
           Name: "executor",
@@ -3123,53 +3075,23 @@ describe("the verify workflow (NIC-1357)", () => {
     });
   });
 
-  it("picks each repository's own role from a fixed map, and may pass only those and the execution role", () => {
+  it("picks the run task right after presigning, and may pass only the run tasks' execution role", () => {
     const { states } = workflow();
-    const roles = runnerRoles(on);
-    expect(states.Presign?.Next).toBe("RunnerRole?");
-    const pick = states["RunnerRole?"] as {
-      Choices: { Variable: string; StringEquals: string; Next: string }[];
-      Default: string;
-    };
-    expect(pick.Choices.map((choice) => choice.StringEquals).sort()).toEqual([...repos].sort());
-    for (const choice of pick.Choices) {
-      expect(choice.Variable).toBe("$.prepared.repo");
-      expect(states[choice.Next]).toEqual({
-        Type: "Pass",
-        Comment: choice.StringEquals,
-        Parameters: { arn: `⟪${roles.get(choice.StringEquals)}⟫` },
-        ResultPath: "$.runnerRole",
-        // Then the base image's run task.
-        Next: "RunTask?",
-      });
-    }
-    // A repository with no role: recorded as blocked, with the reason, and nothing starts.
-    expect(pick.Default).toBe("NoRunnerRole");
-    expect(states.NoRunnerRole).toEqual({
-      Type: "Pass",
-      Parameters: { Error: "no runner role for this repository" },
-      ResultPath: "$.error",
-      Next: "FinishFailed",
-    });
-    // Only the start's own policy may pass a runner role: these, and the execution role. Never
-    // the task definitions' own task role.
-    const [{ taskRole, executionRole } = { taskRole: undefined, executionRole: undefined }] =
-      runTasks(on);
-    const runnerRoleIds = new Set([...roles.values(), taskRole, executionRole]);
+    expect(states.Presign?.Next).toBe("RunTask?");
+    expect(Object.keys(states)).not.toContain("RunnerRole?");
+    const [{ executionRole } = { executionRole: undefined }] = runTasks(on);
+    if (executionRole === undefined) throw new Error("no execution role");
     const passing = statementsIn(on)
       .filter(({ statement }) => listed(statement.Action).includes("iam:PassRole"))
       .filter(({ statement }) =>
-        listed(statement.Resource).some((resource) => runnerRoleIds.has(idOf(resource) ?? "")),
+        listed(statement.Resource).some((resource) => idOf(resource) === executionRole),
       );
     expect(passing.map(({ id }) => id.replace(/[0-9A-F]{8}$/, ""))).toEqual([
       "VerifyWorkflowStartRunnerPolicy",
     ]);
-    if (executionRole === undefined) throw new Error("no execution role");
-    expect(
-      listed(passing[0]?.statement.Resource)
-        .map((resource) => idOf(resource) ?? "?")
-        .sort(),
-    ).toEqual([executionRole, ...roles.values()].sort());
+    expect(listed(passing[0]?.statement.Resource).map((resource) => idOf(resource))).toEqual([
+      executionRole,
+    ]);
   });
 
   it("records a start that gave no task as blocked, through FinishFailed", () => {

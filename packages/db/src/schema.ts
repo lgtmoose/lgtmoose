@@ -1157,6 +1157,11 @@ export const verifyRuns = pgTable(
      * workflow's error when a workflow step also failed.
      */
     reason: text("reason"),
+    /**
+     * A random value prepare puts in the runner's input (NIC-1398): finish takes only a result
+     * that carries it. Null until prepare.
+     */
+    nonce: text("nonce"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

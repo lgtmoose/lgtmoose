@@ -1,0 +1,1 @@
+ALTER TABLE "verify_runs" ADD COLUMN "nonce" text;

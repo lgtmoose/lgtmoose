@@ -11,6 +11,7 @@ import type { SpendStore } from "./spend.js";
 import type { VerifyCompute } from "./verify-compute.js";
 import type { VerifyFindingStore } from "./verify-findings.js";
 import {
+  RESULT_UNVERIFIED,
   RUNNER_POLL_SECONDS,
   VERIFY_BUDGET_REACHED,
   finishVerifyRun,
@@ -95,17 +96,29 @@ describe("runnerInput: a run's setup as the runner's input", () => {
 
 function fakeStore(row: VerifyRunRow | undefined) {
   const settled: { status: string; reason?: string }[] = [];
+  const begun: string[] = [];
   let status = row?.status;
+  let nonce = row?.nonce;
   const store: VerifyRunStore = {
-    get: async (id) => (id === row?.id && status !== undefined ? { ...row, status } : undefined),
+    get: async (id) =>
+      id === row?.id && status !== undefined
+        ? { ...row, status, ...(nonce === undefined ? {} : { nonce }) }
+        : undefined,
     settle: async (_id, next, reason) => {
       settled.push({ status: next, ...(reason === undefined ? {} : { reason }) });
       const changed = status === "queued" || status === "running";
       if (changed) status = next;
       return changed;
     },
+    begin: async (_id, next) => {
+      begun.push(next);
+      if (status === "queued" || status === "running") {
+        status = "running";
+        nonce = next;
+      }
+    },
   };
-  return { store, settled };
+  return { store, settled, begun };
 }
 
 /** No spend ledger in these deps, so nothing asks for a price or a task's times. */
@@ -126,12 +139,20 @@ afterEach(async () => {
   await rm(work, { recursive: true, force: true });
 });
 
-function fakeDeps(objects: Map<string, string>) {
+const SECRET = "lgtmoose/verify/acme/web/staging";
+const VALUES = { API_KEY: "test-key-123", BASE: "https://api.staging.example.com" };
+
+function fakeDeps(
+  objects: Map<string, string>,
+  secret: () => Promise<string> = async () => JSON.stringify(VALUES),
+) {
   const comments: { installationId: number; target: unknown; body: string }[] = [];
   const logged: string[] = [];
   const cloned: unknown[] = [];
   const archived: string[][] = [];
   const files: string[] = [];
+  const deleted: string[] = [];
+  const secretsRead: string[] = [];
   const deps = {
     store: {
       getText: async (key: string) => objects.get(key),
@@ -141,6 +162,14 @@ function fakeDeps(objects: Map<string, string>) {
       putFile: async (key: string) => {
         files.push(key);
       },
+      delete: async (key: string) => {
+        deleted.push(key);
+        objects.delete(key);
+      },
+    },
+    readVerifyEnvironment: async (name: string) => {
+      secretsRead.push(name);
+      return secret();
     },
     github: async (installationId: number) => ({
       token: async () => `token-${installationId}`,
@@ -164,8 +193,11 @@ function fakeDeps(objects: Map<string, string>) {
       logged.push(message);
     },
     verifyCompute: NO_COMPUTE,
-  } as unknown as ControlDeps & { verifyCompute: VerifyCompute };
-  return { deps, cloned, archived, files, comments, logged };
+  } as unknown as ControlDeps & {
+    verifyCompute: VerifyCompute;
+    readVerifyEnvironment: (name: string) => Promise<string>;
+  };
+  return { deps, cloned, archived, files, comments, logged, deleted, secretsRead };
 }
 
 const ROW: VerifyRunRow = {
@@ -189,14 +221,11 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
       { verifyRunId: ID, installationId: 7 },
     );
     // The run's own limit (20 minutes) and the start-up allowance (10), then it's stopped. The
-    // workflow picks the run task by `image`, the repository's task role by `repo`, and fetch
-    // reads `secret`.
+    // workflow picks the run task by `image`.
     expect(prepared).toEqual({
       run: true,
       image: "node24",
       polls: (30 * 60) / RUNNER_POLL_SECONDS,
-      repo: "acme/web",
-      secret: "lgtmoose/verify/acme/web/staging",
     });
     expect(f.cloned).toEqual([
       expect.objectContaining({
@@ -207,22 +236,88 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
     ]);
     expect(f.archived).toEqual([["package.json"]]);
     expect(f.files).toEqual([`runs/${ID}/checkout.tar.gz`]);
-    // The input never holds the environment's values: the runner task reads them.
+    // The input holds the environment's values, read here, and the nonce it recorded.
+    expect(f.secretsRead).toEqual([SECRET]);
     const input = JSON.parse(objects.get(verifyRunKeys(ID).input) ?? "{}");
-    expect(input.env).toEqual({});
+    expect(input.env).toEqual(VALUES);
     expect(input.scenarios).toEqual(DOCUMENT);
-    expect(runs.settled).toEqual([{ status: "running" }]);
+    expect(runs.begun).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]);
+    expect(input.nonce).toBe(runs.begun[0]);
+    expect(runs.settled).toEqual([]);
   });
 
-  it("names the role and the secret by the repository lowercased, as the stacks do", async () => {
-    const objects = new Map([[headKeys("Acme/Web", 12, HEAD).verifyPlan, PLAN]]);
-    const runs = fakeStore({ ...ROW, repo: "Acme/Web" });
-    await expect(
-      prepareVerifyRun(
+  it("gives each run a nonce of its own", async () => {
+    const nonces: string[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+      const runs = fakeStore(ROW);
+      await prepareVerifyRun(
         { ...fakeDeps(objects).deps, verifyRuns: runs.store },
         { verifyRunId: ID, installationId: 7 },
+      );
+      nonces.push(...runs.begun);
+    }
+    expect(new Set(nonces).size).toBe(2);
+  });
+
+  it("reads the secret by the repository lowercased, as the stacks name it", async () => {
+    const objects = new Map([[headKeys("Acme/Web", 12, HEAD).verifyPlan, PLAN]]);
+    const runs = fakeStore({ ...ROW, repo: "Acme/Web" });
+    const f = fakeDeps(objects);
+    await prepareVerifyRun(
+      { ...f.deps, verifyRuns: runs.store },
+      { verifyRunId: ID, installationId: 7 },
+    );
+    expect(f.secretsRead).toEqual([SECRET]);
+  });
+
+  it("blocks the run as env_unreadable, naming only the AWS error, when the secret can't be read", async () => {
+    const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+    const denied = Object.assign(new Error(`no access to ${SECRET}`), {
+      name: "AccessDeniedException",
+    });
+    const f = fakeDeps(objects, () => Promise.reject(denied));
+    const runs = fakeStore(ROW);
+    await expect(
+      prepareVerifyRun(
+        { ...f.deps, verifyRuns: runs.store },
+        { verifyRunId: ID, installationId: 7 },
       ),
-    ).resolves.toMatchObject({ repo: "acme/web", secret: "lgtmoose/verify/acme/web/staging" });
+    ).resolves.toEqual({ run: false });
+    expect(runs.settled).toEqual([
+      {
+        status: "blocked",
+        reason: "the environment's secret couldn't be read (env_unreadable): AccessDeniedException",
+      },
+    ]);
+    // Nothing is cloned or written, and the run never starts.
+    expect(f.cloned).toEqual([]);
+    expect(objects.has(verifyRunKeys(ID).input)).toBe(false);
+    expect(runs.begun).toEqual([]);
+    expect(f.comments).toEqual([
+      expect.objectContaining({ body: expect.stringContaining("env_unreadable") }),
+    ]);
+  });
+
+  it("blocks a secret that isn't a JSON object of strings, and never quotes it", async () => {
+    for (const value of ["not json test-key-123", '["test-key-123"]', '{"API_KEY":123456}']) {
+      const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+      const f = fakeDeps(objects, async () => value);
+      const runs = fakeStore(ROW);
+      await expect(
+        prepareVerifyRun(
+          { ...f.deps, verifyRuns: runs.store },
+          { verifyRunId: ID, installationId: 7 },
+        ),
+      ).resolves.toEqual({ run: false });
+      const [settled] = runs.settled;
+      expect(settled?.reason).toMatch(
+        /^the environment's secret couldn't be read \(env_unreadable\): /,
+      );
+      expect(settled?.reason).not.toContain("test-key-123");
+      expect(settled?.reason).not.toContain("123456");
+      expect(f.cloned).toEqual([]);
+    }
   });
 
   it("blocks a run with no scenarios for its head, and clones nothing", async () => {
@@ -402,10 +497,20 @@ describe("finishVerifyRun: settles the run's runner compute at the time ECS repo
 });
 
 describe("finishVerifyRun: settles the run from its result", () => {
-  const finishWith = async (row: VerifyRunRow, result: string | undefined, error?: string) => {
+  const NONCE = "f".repeat(64);
+  const finishWith = async (
+    row: VerifyRunRow,
+    result: string | undefined,
+    error?: string,
+    options: { nonce?: string } = { nonce: NONCE },
+  ) => {
     const objects = new Map<string, string>();
     if (result !== undefined) objects.set(verifyRunKeys(ID).result, result);
-    const runs = fakeStore(row);
+    objects.set(verifyRunKeys(ID).input, "{}");
+    const runs = fakeStore({
+      ...row,
+      ...(options.nonce === undefined ? {} : { nonce: options.nonce }),
+    });
     const recorded: { failed: string[]; passed: string[] }[] = [];
     const verifyFindings: VerifyFindingStore = {
       openVerifyFindings: async () => ({
@@ -425,7 +530,13 @@ describe("finishVerifyRun: settles the run from its result", () => {
       ID,
       ...(error === undefined ? [] : [error]),
     );
-    return { settled: runs.settled, recorded, comments: f.comments, logged: f.logged };
+    return {
+      settled: runs.settled,
+      recorded,
+      comments: f.comments,
+      logged: f.logged,
+      deleted: f.deleted,
+    };
   };
   const finish = async (result: string | undefined, error?: string) =>
     (await finishWith({ ...ROW, status: "running" }, result, error)).settled;
@@ -436,13 +547,19 @@ describe("finishVerifyRun: settles the run from its result", () => {
     steps: [],
     evidence: { consoleErrors: [], failedRequests: [] },
   });
-  const completed = (scenarios: unknown[]) =>
-    JSON.stringify({
-      version: 1,
-      status: "completed",
-      summary: { pass: 0, fail: 0, blocked: 0 },
-      scenarios,
-    });
+  // As the executor uploads it: with the run's nonce.
+  const signed = (result: object, nonce: string | undefined = NONCE) =>
+    JSON.stringify({ ...result, ...(nonce === undefined ? {} : { nonce }) });
+  const completed = (scenarios: unknown[], nonce?: string) =>
+    signed(
+      {
+        version: 1,
+        status: "completed",
+        summary: { pass: 0, fail: 0, blocked: 0 },
+        scenarios,
+      },
+      ...(nonce === undefined ? [] : [nonce]),
+    );
 
   it("records a completed run's findings, then settles it failed when a scenario failed", async () => {
     const { settled, recorded } = await finishWith(
@@ -454,6 +571,35 @@ describe("finishVerifyRun: settles the run from its result", () => {
       { failed: [], passed: ["f-old"] },
     ]);
     expect(settled).toEqual([{ status: "failed" }]);
+  });
+
+  it("deletes the run's input, which holds the environment's values, whatever the result", async () => {
+    for (const result of [completed([ran("home", "pass")]), undefined]) {
+      const { deleted } = await finishWith({ ...ROW, status: "running" }, result);
+      expect(deleted).toEqual([verifyRunKeys(ID).input]);
+    }
+  });
+
+  it("blocks a result with a wrong or missing nonce, and touches no findings", async () => {
+    const failing = [ran("home", "pass"), ran("cart", "fail")];
+    for (const [result, nonce] of [
+      [completed(failing, "0".repeat(64)), NONCE],
+      [JSON.stringify({ version: 1, status: "completed", scenarios: failing }), NONCE],
+      // A run prepare never gave a nonce takes no result.
+      [completed(failing), undefined],
+    ] as const) {
+      const { settled, recorded, comments } = await finishWith(
+        { ...ROW, status: "running" },
+        result,
+        undefined,
+        nonce === undefined ? {} : { nonce },
+      );
+      expect(settled).toEqual([{ status: "blocked", reason: RESULT_UNVERIFIED }]);
+      expect(recorded).toEqual([]);
+      expect(comments).toEqual([
+        expect.objectContaining({ body: expect.stringContaining("result_unverified") }),
+      ]);
+    }
   });
 
   it("posts the run's comment once it's settled, as the PR's installation", async () => {
@@ -518,7 +664,7 @@ describe("finishVerifyRun: settles the run from its result", () => {
   });
 
   it("keeps the runner's own reason for a run it blocked", async () => {
-    const blocked = JSON.stringify({
+    const blocked = signed({
       version: 1,
       status: "blocked",
       blocked: { reason: "app_not_ready", message: "The app didn't answer." },
@@ -530,7 +676,7 @@ describe("finishVerifyRun: settles the run from its result", () => {
   });
 
   it("keeps a runner reason only as a reason code: the result is untrusted", async () => {
-    const blocked = JSON.stringify({
+    const blocked = signed({
       version: 1,
       status: "blocked",
       blocked: { reason: "@team see http://x" },
@@ -567,7 +713,7 @@ describe("finishVerifyRun: settles the run from its result", () => {
       { version: 1, status: "completed", scenarios: [{ id: "a", verdict: "maybe" }] },
     ];
     for (const result of unreadable) {
-      expect(await finish(JSON.stringify(result))).toEqual([
+      expect(await finish(signed(result))).toEqual([
         { status: "blocked", reason: "the runner's result couldn't be read" },
       ]);
     }

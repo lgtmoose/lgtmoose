@@ -1264,6 +1264,12 @@ export async function awsControlDeps(
       ...(options.commandAliases === undefined ? {} : { commandAliases: options.commandAliases }),
       ...(options.firstShared === undefined ? {} : { firstShared: options.firstShared }),
     }),
+    // A verify run's environment (NIC-1398), read here in prepare: the run task has no role.
+    readVerifyEnvironment: async (name) => {
+      const { SecretString } = await secrets.send(new GetSecretValueCommand({ SecretId: name }));
+      // `lgtmoose verify env set` stores a string; anything else isn't an environment.
+      return SecretString ?? "";
+    },
     // The access gate describes people's secrets, never reads them.
     authorCredentials: awsAuthorCredentials((command) => secrets.send(command)),
     ...(options.dashboardOriginParameter === undefined
