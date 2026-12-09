@@ -316,6 +316,13 @@
       "when": 1796832878150,
       "tag": "0045_verify-findings",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796841438265,
+      "tag": "0046_spend-kind",
+      "breakpoints": true
     }
   ]
 }

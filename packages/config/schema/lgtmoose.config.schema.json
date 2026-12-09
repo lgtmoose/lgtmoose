@@ -386,6 +386,13 @@
           "minimum": 0,
           "maximum": 1000000
         },
+        "verifyPerRepoMonthlyUsd": {
+          "default": 20,
+          "description": "Most runner compute for verify runs per repository per UTC calendar month, in USD, at Fargate list prices. A verify run that would pass it is blocked. Model spend doesn't count toward it, nor it toward the model caps.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000000
+        },
         "prices": {
           "description": "USD per million tokens by model tier, for the cost estimate. Unset fields keep the defaults (Claude list prices).",
           "default": {},

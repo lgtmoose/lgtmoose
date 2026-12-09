@@ -1,15 +1,18 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { VerifyRunSetup } from "@lgtmoose/config";
+import { budgetsSchema, type VerifyRunSetup } from "@lgtmoose/config";
 import { headKeys } from "@lgtmoose/pipeline";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readCommand } from "./env.js";
 import type { ControlDeps } from "./ports.js";
 import { verifyRunUrls } from "./presign.js";
+import type { SpendStore } from "./spend.js";
+import type { VerifyCompute } from "./verify-compute.js";
 import type { VerifyFindingStore } from "./verify-findings.js";
 import {
   RUNNER_POLL_SECONDS,
+  VERIFY_BUDGET_REACHED,
   finishVerifyRun,
   prepareVerifyRun,
   runnerInput,
@@ -105,6 +108,16 @@ function fakeStore(row: VerifyRunRow | undefined) {
   return { store, settled };
 }
 
+/** No spend ledger in these deps, so nothing asks for a price or a task's times. */
+const NO_COMPUTE: VerifyCompute = {
+  hourlyUsd: async () => {
+    throw new Error("not priced");
+  },
+  taskTimes: async () => {
+    throw new Error("no task");
+  },
+};
+
 let work: string;
 beforeEach(async () => {
   work = await mkdtemp(join(tmpdir(), "verify-run-task-"));
@@ -150,7 +163,8 @@ function fakeDeps(objects: Map<string, string>) {
     log: (message: string) => {
       logged.push(message);
     },
-  } as unknown as ControlDeps;
+    verifyCompute: NO_COMPUTE,
+  } as unknown as ControlDeps & { verifyCompute: VerifyCompute };
   return { deps, cloned, archived, files, comments, logged };
 }
 
@@ -248,6 +262,142 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
     ).resolves.toEqual({ run: false });
     expect(runs.settled).toEqual([]);
     expect(f.comments).toEqual([]);
+  });
+});
+
+/** A spend ledger that records the verify reservations and settlements it's asked for. */
+function fakeSpend(reserved: boolean, capUsd = 20) {
+  const calls: unknown[][] = [];
+  const store = {
+    reserveVerify: async (...args: unknown[]) => {
+      calls.push(["reserve", ...args.slice(0, 4)]);
+      return { reserved, repoMonthUsd: 0 };
+    },
+    settle: async (runId: string, costUsd: number) => {
+      calls.push(["settle", runId, costUsd]);
+      return undefined;
+    },
+  } as unknown as SpendStore;
+  return {
+    calls,
+    spend: { store, budgets: budgetsSchema.parse({ verifyPerRepoMonthlyUsd: capUsd }) },
+  };
+}
+
+describe("prepareVerifyRun: the run's runner compute against its repository's verify cap", () => {
+  const compute = (hourlyUsd: number): VerifyCompute => ({
+    hourlyUsd: async () => hourlyUsd,
+    taskTimes: async () => undefined,
+  });
+
+  it("reserves the run task's limit and start-up allowance at its price before the clone", async () => {
+    const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+    const f = fakeDeps(objects);
+    const ledger = fakeSpend(true, 5);
+    const prepared = await prepareVerifyRun(
+      {
+        ...f.deps,
+        spend: ledger.spend,
+        verifyCompute: compute(0.6),
+        verifyRuns: fakeStore(ROW).store,
+      },
+      { verifyRunId: ID, installationId: 7 },
+    );
+    expect(prepared).toMatchObject({ run: true });
+    // 20 minutes of the run's own limit and 10 of start-up, at 0.60 USD an hour.
+    expect(ledger.calls).toEqual([
+      ["reserve", ID, { repo: "acme/web", prNumber: 12 }, expect.closeTo(0.3, 6), 5],
+    ]);
+    expect(f.cloned).toHaveLength(1);
+  });
+
+  it("blocks a run that would pass the cap, says so on the PR, and clones nothing", async () => {
+    const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+    const f = fakeDeps(objects);
+    const runs = fakeStore(ROW);
+    const prepared = await prepareVerifyRun(
+      {
+        ...f.deps,
+        spend: fakeSpend(false).spend,
+        verifyCompute: compute(0.6),
+        verifyRuns: runs.store,
+      },
+      { verifyRunId: ID, installationId: 7 },
+    );
+    expect(prepared).toEqual({ run: false });
+    expect(runs.settled).toEqual([{ status: "blocked", reason: VERIFY_BUDGET_REACHED }]);
+    expect(f.cloned).toEqual([]);
+    expect(f.comments).toEqual([
+      expect.objectContaining({
+        body: expect.stringContaining("Why: verify budget reached for this repository."),
+      }),
+    ]);
+  });
+});
+
+describe("finishVerifyRun: settles the run's runner compute at the time ECS reports", () => {
+  const TASK = "arn:aws:ecs:eu-west-1:123456789012:task/lgtmoose/abc";
+  const finishCompute = async (taskArn: string | undefined, compute: Partial<VerifyCompute>) => {
+    const ledger = fakeSpend(true);
+    const runs = fakeStore({ ...ROW, status: "running" });
+    const f = fakeDeps(new Map());
+    const verifyFindings = {} as VerifyFindingStore;
+    await finishVerifyRun(
+      {
+        ...f.deps,
+        spend: ledger.spend,
+        verifyRuns: runs.store,
+        verifyFindings,
+        verifyCompute: { ...NO_COMPUTE, hourlyUsd: async () => 0.6, ...compute },
+      },
+      ID,
+      undefined,
+      taskArn,
+    );
+    return { calls: ledger.calls, settled: runs.settled, logged: f.logged };
+  };
+
+  it("from the task's image pull to its stop, then records the run", async () => {
+    const asked: string[] = [];
+    const { calls, settled } = await finishCompute(TASK, {
+      taskTimes: async (arn) => {
+        asked.push(arn);
+        return {
+          pullStartedAt: new Date("2026-12-01T10:00:00Z"),
+          startedAt: new Date("2026-12-01T10:02:00Z"),
+          stoppedAt: new Date("2026-12-01T10:15:00Z"),
+        };
+      },
+    });
+    expect(asked).toEqual([TASK]);
+    expect(calls).toEqual([["settle", ID, expect.closeTo(0.15, 6)]]);
+    expect(settled).toEqual([{ status: "blocked", reason: "the runner left no result" }]);
+  });
+
+  it("at 0 when no task started, and at 0 for a task that stopped before it pulled", async () => {
+    expect((await finishCompute(undefined, {})).calls).toEqual([["settle", ID, 0]]);
+    const unpulled = await finishCompute(TASK, {
+      taskTimes: async () => ({ stoppedAt: new Date("2026-12-01T10:15:00Z") }),
+    });
+    expect(unpulled.calls).toEqual([["settle", ID, 0]]);
+  });
+
+  it("leaves the reservation while ECS reports no stop, doesn't know the task, or can't be asked", async () => {
+    const running = await finishCompute(TASK, {
+      taskTimes: async () => ({ startedAt: new Date("2026-12-01T10:00:00Z") }),
+    });
+    const unknown = await finishCompute(TASK, { taskTimes: async () => undefined });
+    const failed = await finishCompute(TASK, {
+      taskTimes: async () => {
+        throw new Error("throttled");
+      },
+    });
+    for (const { calls, settled } of [running, unknown, failed]) {
+      expect(calls).toEqual([]);
+      // The run is still recorded.
+      expect(settled).toEqual([{ status: "blocked", reason: "the runner left no result" }]);
+    }
+    expect(failed.logged).toContain("verify run task times unread; its reservation stands");
   });
 });
 
@@ -482,6 +632,20 @@ describe("the control task's verify-run commands", () => {
       executionArn: "arn:x",
       verifyRunId: ID,
       error: "States.Timeout",
+    });
+    // Finish after the run task started names it, for its time.
+    expect(
+      readCommand({
+        LGTMOOSE_COMMAND: "verify-run-finish",
+        LGTMOOSE_EXECUTION_ARN: "arn:x",
+        LGTMOOSE_VERIFY_RUN_ID: ID,
+        LGTMOOSE_VERIFY_TASK_ARN: "arn:aws:ecs:eu-west-1:1:task/c/t",
+      }),
+    ).toEqual({
+      command: "verify-run-finish",
+      executionArn: "arn:x",
+      verifyRunId: ID,
+      taskArn: "arn:aws:ecs:eu-west-1:1:task/c/t",
     });
   });
 });

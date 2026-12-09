@@ -81,6 +81,18 @@ export interface SpendStore {
     now: Date,
     decide: (snapshot: SpendSnapshot) => T,
   ): Promise<{ snapshot: SpendSnapshot; decision: T }>;
+  /**
+   * Reserves a verify run's runner compute (NIC-1381) if the repository's month stays within
+   * `capUsd` with it, under the same lock (`reserveVerify` in @lgtmoose/db). Only the verify
+   * cap counts these rows.
+   */
+  reserveVerify(
+    runId: string,
+    target: { repo: string; prNumber: number },
+    costUsd: number,
+    capUsd: number,
+    now: Date,
+  ): Promise<{ reserved: boolean; repoMonthUsd: number }>;
   settle(
     runId: string,
     costUsd: number,

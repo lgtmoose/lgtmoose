@@ -1,0 +1,1 @@
+ALTER TABLE "spend_ledger" ADD COLUMN "kind" text DEFAULT 'model' NOT NULL;

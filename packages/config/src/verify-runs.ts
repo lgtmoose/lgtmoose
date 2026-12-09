@@ -14,6 +14,12 @@ import { hostname, isGitHubHost } from "./hosts.js";
  * a config file only ever names an environment.
  */
 
+/**
+ * The verify run task's Fargate size (NIC-1358): the CDK app sizes each run task by it, and the
+ * control task prices a run's runner compute by it (NIC-1381).
+ */
+export const VERIFY_RUNNER_TASK_SIZE = { cpu: 2048, memoryMiB: 4096 } as const;
+
 /** A repository as `owner/name`. Compared without case, as GitHub does. */
 export const REPO_FULL_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 

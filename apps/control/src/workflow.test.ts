@@ -5260,6 +5260,7 @@ function memorySpend(spent: Partial<SpendSnapshot> = {}, lastCapped?: string) {
   });
   const store: SpendStore = {
     snapshot: async () => snapshot(),
+    reserveVerify: async () => ({ reserved: true, repoMonthUsd: 0 }),
     async reserve(runId, _target, _now, decide) {
       const seen = snapshot();
       const decision = decide(seen);

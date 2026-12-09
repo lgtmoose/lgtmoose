@@ -51,6 +51,7 @@ One per install, in your checkout. `lgtmoose setup` writes it; `lgtmoose deploy`
 | `budgets.perPullRequest.costPerDayUsd` | number, 0 to 1000000 |  | Most estimated model cost per PR per UTC day, in USD. |
 | `budgets.perRepoMonthlyUsd` | number, 0 to 1000000 |  | Most estimated model cost per repository per UTC calendar month, in USD. |
 | `budgets.monthlyUsd` | number, 0 to 1000000 |  | Most estimated model cost for the whole deployment per UTC calendar month, in USD. |
+| `budgets.verifyPerRepoMonthlyUsd` | number, 0 to 1000000 | `20` | Most runner compute for verify runs per repository per UTC calendar month, in USD, at Fargate list prices. A verify run that would pass it is blocked. Model spend doesn't count toward it, nor it toward the model caps. |
 | `budgets.prices` | object | `{}` | USD per million tokens by model tier, for the cost estimate. Unset fields keep the defaults (Claude list prices). |
 | `budgets.prices.fast` | object |  | This tier's prices, in USD per million tokens. |
 | `budgets.prices.fast.input` | number, 0 to 10000 |  | USD per million input tokens. |

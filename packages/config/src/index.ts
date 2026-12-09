@@ -187,6 +187,7 @@ export {
   VERIFY_RUNS_DEPLOY_LIMITS,
   VERIFY_RUNS_ENV,
   VERIFY_RUNS_ENV_MAX_BYTES,
+  VERIFY_RUNNER_TASK_SIZE,
   VERIFY_VARIABLE_NAME,
   parseVerifyEnvironmentValue,
   readVerifyRunsEnv,

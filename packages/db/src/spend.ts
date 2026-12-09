@@ -12,7 +12,15 @@ import type { Database } from "./usage.js";
  * dispatched, so it stands for spend that happened (or is happening) even when the run never
  * gets to post, such as one a newer push stopped. The post step settles a run; the reconciler
  * settles those post never reached (`unsettled`), at what their batches reported.
+ *
+ * A verify run's runner task (NIC-1381) has rows of its own kind (`VERIFY_COMPUTE`), which only
+ * the verify cap counts: every read for the model caps, the history and the reconciler takes
+ * `MODEL` rows only.
  */
+
+/** A row's `kind`: a run's model time, or a verify run's runner task. */
+export const MODEL = "model";
+export const VERIFY_COMPUTE = "verify_compute";
 
 /**
  * How old an unsettled reservation is before the reconciler settles it: longer than a run's
@@ -86,7 +94,7 @@ async function snapshotOf(db: Database, target: SpendTarget, now: Date): Promise
       prDayRuns: sql<number>`count(*) filter (where ${spendLedger.repo} = ${repo} and ${spendLedger.prNumber} = ${target.prNumber} and ${spendLedger.day} = ${day})`,
     })
     .from(spendLedger)
-    .where(eq(spendLedger.month, month));
+    .where(and(eq(spendLedger.month, month), eq(spendLedger.kind, MODEL)));
   const [history] = await db
     .select({
       cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)`,
@@ -95,6 +103,7 @@ async function snapshotOf(db: Database, target: SpendTarget, now: Date): Promise
     .from(spendLedger)
     .where(
       and(
+        eq(spendLedger.kind, MODEL),
         eq(spendLedger.settled, true),
         gt(spendLedger.createdAt, new Date(now.getTime() - HISTORY_MS)),
       ),
@@ -228,8 +237,58 @@ export function postgresSpend(db: Database) {
       });
     },
     /**
-     * Settles a run at what its batches reported. Repeating it (a retried post) writes the same
-     * cost again. Returns the run's reserved estimate and its row, or undefined without one.
+     * Reserves a verify run's runner task (NIC-1381) at `costUsd`, if the repository's verify
+     * compute this month stays within `capUsd` with it, under the spend lock. A run that already
+     * has its reservation (a retried prepare) keeps it, whatever the cap. `repoMonthUsd` is the
+     * repository's verify compute this month before this call.
+     */
+    async reserveVerify(
+      runId: string,
+      target: SpendTarget,
+      costUsd: number,
+      capUsd: number,
+      now: Date,
+    ): Promise<{ reserved: boolean; repoMonthUsd: number }> {
+      return db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${LOCK_KEY}, 0))`);
+        const repo = target.repo.toLowerCase();
+        const { month, day } = spendPeriod(now);
+        const [totals] = await tx
+          .select({ repoMonthUsd: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)` })
+          .from(spendLedger)
+          .where(
+            and(
+              eq(spendLedger.kind, VERIFY_COMPUTE),
+              eq(spendLedger.repo, repo),
+              eq(spendLedger.month, month),
+            ),
+          );
+        const repoMonthUsd = money(totals?.repoMonthUsd);
+        const [mine] = await tx
+          .select({ runId: spendLedger.runId })
+          .from(spendLedger)
+          .where(eq(spendLedger.runId, runId));
+        if (mine !== undefined) return { reserved: true, repoMonthUsd };
+        if (repoMonthUsd + costUsd > capUsd) return { reserved: false, repoMonthUsd };
+        await tx
+          .insert(spendLedger)
+          .values({
+            runId,
+            repo,
+            prNumber: target.prNumber,
+            month,
+            day,
+            costUsd: costUsd.toFixed(4),
+            batches: 0,
+            kind: VERIFY_COMPUTE,
+          })
+          .onConflictDoNothing({ target: spendLedger.runId });
+        return { reserved: true, repoMonthUsd };
+      });
+    },
+    /**
+     * Settles a run at what its batches reported, or a verify run at its runner task's time.
+     * Repeating it (a retried post) writes the same cost again. Returns the run's reserved estimate and its row, or undefined without one.
      */
     async settle(
       runId: string,
@@ -274,7 +333,13 @@ export function postgresSpend(db: Database) {
           dispatched: spendLedger.dispatched,
         })
         .from(spendLedger)
-        .where(and(eq(spendLedger.settled, false), lt(spendLedger.createdAt, before)))
+        .where(
+          and(
+            eq(spendLedger.kind, MODEL),
+            eq(spendLedger.settled, false),
+            lt(spendLedger.createdAt, before),
+          ),
+        )
         .orderBy(asc(spendLedger.createdAt))
         .limit(limit);
       return rows.map((row) => ({
@@ -321,7 +386,7 @@ export function postgresSpend(db: Database) {
       const [all] = await db
         .select({ cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)` })
         .from(spendLedger)
-        .where(eq(spendLedger.month, month));
+        .where(and(eq(spendLedger.month, month), eq(spendLedger.kind, MODEL)));
       const lowered = [...new Set(repos.map((repo) => repo.toLowerCase()))];
       const rows =
         lowered.length === 0
@@ -332,7 +397,13 @@ export function postgresSpend(db: Database) {
                 cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)`,
               })
               .from(spendLedger)
-              .where(and(eq(spendLedger.month, month), inArray(spendLedger.repo, lowered)))
+              .where(
+                and(
+                  eq(spendLedger.month, month),
+                  eq(spendLedger.kind, MODEL),
+                  inArray(spendLedger.repo, lowered),
+                ),
+              )
               .groupBy(spendLedger.repo);
       return {
         monthUsd: money(all?.cost),

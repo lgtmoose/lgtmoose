@@ -70,7 +70,7 @@ Every attempt is recorded in the `provider_usage` table (tokens, cost where the 
 
 ## Spend caps
 
-`budgets` in the deploy config sets hard limits on model spend. Every cap is optional: with none set, nothing is capped, but each run's estimated cost is still recorded.
+`budgets` in the deploy config sets hard limits on model spend. Every model cap is optional: with none set, nothing is capped, but each run's estimated cost is still recorded. Verify runs' runner compute has a budget of its own ([Runner compute](verify.md#runner-compute)).
 
 ```ts
 // lgtmoose.config.ts
@@ -169,7 +169,7 @@ A one-hour prompt cache (`ENABLE_PROMPT_CACHING_1H_BEDROCK` on Claude Code 2.1.3
 - **`learnings.embeddings`**: `none` (the default) ranks learnings by keywords with no calls; `bedrock` or `openai` add an embeddings call per batch, and when a learning is first ranked.
 - **`tickets`**: off unless set. With Linear, each linked ticket (up to `maxPerPullRequest`, 3 by default) costs one fast-tier run per commit reviewed, plus a Linear API call. See [Ticket coverage](tickets.md).
 - **`verify_plan`** (in `.lgtmoose.yaml`): off unless a repository opts in. One fast-tier run per head commit reviewed; later runs at that head reuse its plan.
-- **`budgets`**: hard caps on model spend per PR, per repository and per month (above).
+- **`budgets`**: hard caps on model spend per PR, per repository and per month (above). `budgets.verifyPerRepoMonthlyUsd` caps verify runs' runner compute per repository per month, 20 USD by default; see [Runner compute](verify.md#runner-compute).
 - **`.lgtmoose.yaml`**: `skip` globs keep files out of the review, so they cost nothing; `budgets` lowers the repository's caps.
 - **`review.trigger` and `review.on_push`** in `.lgtmoose.yaml`: review only when a PR is ready (a label, a command or a trusted agent), and only once unless asked again. A PR with ten work-in-progress pushes then costs one or two reviews instead of ten. A run that waits costs one short control task and no model time. See [When reviews run](commands.md#when-reviews-run).
 - **`review.wait_for_checks`** in `.lgtmoose.yaml`: review only once the PR's CI passes, so a push whose tests fail costs no model time. A run that reads the checks and waits costs one short control task. See [Waiting for CI](commands.md#waiting-for-ci).

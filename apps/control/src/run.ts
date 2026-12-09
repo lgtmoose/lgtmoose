@@ -9,6 +9,7 @@ import { countAttempt, post } from "./post.js";
 import { prepare } from "./prepare.js";
 import { isDeadToken } from "./sfn.js";
 import { planVerification } from "./verify.js";
+import type { VerifyCompute } from "./verify-compute.js";
 import { finishVerifyRun, prepareVerifyRun, verifyRunJobSchema } from "./verify-run-task.js";
 
 /** The task-token error for a prepare step that failed, as the state machine's catch sees it. */
@@ -43,6 +44,11 @@ export interface StepDeps extends ControlDeps {
   taskArn(): Promise<string | undefined>;
   /** An ECS task's last status, or MISSING: whether a review claim's holder still runs. */
   taskStatus(taskArn: string): Promise<string>;
+  /**
+   * A verify run's runner compute (NIC-1381): its price and its task's times. Left out, the
+   * verify workflow's steps fail.
+   */
+  verifyCompute?: VerifyCompute;
 }
 
 /** What `confirmedStatus` says when every check failed. */
@@ -326,14 +332,16 @@ export async function runCommand(
       await fail(deps, executionArn, command.error);
       return;
     case "verify-run-prepare": {
-      const { verifyRuns } = deps;
-      if (verifyRuns === undefined) throw new Error("This deployment records no verify runs.");
+      const { verifyRuns, verifyCompute } = deps;
+      if (verifyRuns === undefined || verifyCompute === undefined) {
+        throw new Error("This deployment records no verify runs.");
+      }
       let output;
       let failure: unknown;
       try {
         const job = verifyRunJobSchema.parse(JSON.parse(command.job));
         output = await withHeartbeat(deps, executionArn, command.taskToken, () =>
-          prepareVerifyRun({ ...deps, verifyRuns }, job),
+          prepareVerifyRun({ ...deps, verifyRuns, verifyCompute }, job),
         );
       } catch (error) {
         if (error instanceof StepAbandoned) return gaveUp(deps, executionArn);
@@ -354,14 +362,15 @@ export async function runCommand(
       return;
     }
     case "verify-run-finish": {
-      const { verifyRuns, verifyFindings } = deps;
-      if (verifyRuns === undefined || verifyFindings === undefined) {
+      const { verifyRuns, verifyFindings, verifyCompute } = deps;
+      if (verifyRuns === undefined || verifyFindings === undefined || verifyCompute === undefined) {
         throw new Error("This deployment records no verify runs.");
       }
       await finishVerifyRun(
-        { ...deps, verifyRuns, verifyFindings },
+        { ...deps, verifyRuns, verifyFindings, verifyCompute },
         command.verifyRunId,
         command.error,
+        command.taskArn,
       );
       return;
     }
