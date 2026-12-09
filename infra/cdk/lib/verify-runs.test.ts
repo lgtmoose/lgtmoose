@@ -2860,7 +2860,11 @@ describe("the verify runner (NIC-1321)", () => {
       const cache = execution.find((statement) =>
         listed(statement.Action).includes("ecr:BatchImportUpstreamImage"),
       );
-      expect(listed(cache?.Action).sort()).toEqual([
+      expect(
+        listed(cache?.Action)
+          .map(String)
+          .toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual([
         "ecr:BatchCheckLayerAvailability",
         "ecr:BatchGetImage",
         "ecr:BatchImportUpstreamImage",
