@@ -1309,7 +1309,7 @@ describe("review round 1 (NIC-1140)", () => {
     expect(row?.fixClaimedAt).not.toBeNull();
   });
 
-  it("takes fix claims on both partake-app#282 findings (NIC-1201)", async () => {
+  it("takes fix claims on both findings from a private repository's PR (NIC-1201)", async () => {
     // 4435809a: on the old side of the generated types (refused before: not RIGHT).
     const onTypes = await finding({
       severity: "blocking",

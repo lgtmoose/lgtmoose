@@ -18,7 +18,7 @@ function diff(path: string): FileDiff {
   };
 }
 
-/** partake-app's `packages/api-types/package.json` scripts (partake-app#282). */
+/** A private repository's `packages/api-types/package.json` scripts (NIC-1201). */
 const API_TYPES = {
   codegen: "openapi-typescript ./openapi.json -o ./src/generated.d.ts",
   "codegen:fetch":

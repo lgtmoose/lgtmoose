@@ -236,7 +236,7 @@ describe("fixedByRecheck", () => {
   });
 });
 
-// Partake 3: a recheck that doesn't run took nobody's place, so nobody waits on its limit.
+// Review finding 3: a recheck that doesn't run took nobody's place, so nobody waits on its limit.
 describe("recheckNotRun (NIC-1202)", () => {
   it("says why its targets weren't rechecked, and turns its own limit into the same", () => {
     const blockers = new Map<string, FindingBlocker>([
@@ -459,7 +459,7 @@ describe("workspace package imports (NIC-1201)", () => {
 });
 
 /**
- * partake-app#282 (NIC-1201), as the repository has it: two blocking findings on files
+ * A private repository's PR (NIC-1201), as that repository has it: two blocking findings on files
  * `@repo/api-types` generates (`src/generated.d.ts`, which imports nothing, and `openapi.json`,
  * which its `codegen:fetch` script downloads), both fixed in
  * `packages/schemas/src/operations/day-part.ts`, a package that doesn't import `@repo/api-types`.
@@ -467,7 +467,7 @@ describe("workspace package imports (NIC-1201)", () => {
  * verdict naming the schema file, which a review read, closes them. On main neither was ever
  * rechecked: a claim was picked by the same related-file rules as the rest.
  */
-describe("partake-app#282: findings on generated files, fixed in another package", () => {
+describe("NIC-1201: findings on generated files, fixed in another package", () => {
   const RAISED = "1".repeat(40);
   const FIXED_AT = "2".repeat(40);
   const HEAD = "3".repeat(40);
@@ -1176,7 +1176,7 @@ describe("claimed findings (NIC-1201)", () => {
         expect(blockers).toEqual({ w1: { reason: "history_gone" } });
       });
 
-      // Partake 2: recheck_limit only when the limit kept it out this run, or it would promise
+      // Review finding 2: recheck_limit only when the limit kept it out this run, or it would promise
       // the front of the next run for ever.
       it("says the history couldn't be read when git couldn't say where the commit is", async () => {
         for (const failure of [{ inHistory: "error" as const }, { fetchFails: true }]) {
@@ -1185,7 +1185,7 @@ describe("claimed findings (NIC-1201)", () => {
         }
       });
 
-      // Partake 1: a commit that's simply not here (force-pushed away) is gone, not unread.
+      // Review finding 1: a commit that's simply not here (force-pushed away) is gone, not unread.
       it("says history_gone for a commit that isn't here at all", async () => {
         const { blockers } = await considered(
           [guarded],
@@ -1239,7 +1239,7 @@ describe("claimed findings (NIC-1201)", () => {
       });
     });
 
-    // Partake 8: with no plan to say what closes, a "gone" verdict wasn't applied.
+    // Review finding 8: with no plan to say what closes, a "gone" verdict wasn't applied.
     it("says a fix wasn't applied when no plan decided what closes", () => {
       const target = { ...entry({ findingId: "u1" }), related: ["src/pay/fix.ts"] };
       const gone = [{ id: "F1", confirmed: false, reason: "Fixed in src/pay/fix.ts." }];
@@ -1256,7 +1256,7 @@ describe("claimed findings (NIC-1201)", () => {
       });
     });
 
-    // Partake: a build that cut some and then gave up ran no recheck, so its cuts wait on nothing.
+    // Review finding: a build that cut some and then gave up ran no recheck, so its cuts wait on nothing.
     it("doesn't leave recheck_limit on those it cut when it then can't build a recheck", async () => {
       const route = record({ id: "r1", fingerprint: "fp-r1", path: ROUTE, line: 2 });
       const handler = { ...handlerFinding, raisedAtSha: RAISED };
