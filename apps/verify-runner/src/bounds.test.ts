@@ -1,7 +1,8 @@
 // How much memory and time reading the app's output takes, at its worst: a long value whose
 // margin keeps megabytes at each end, and short values that match on nearly every token. This
 // file runs in a process of its own (vitest's default pool), so the peak RSS it reads is this
-// test's. The bounds are a few times what a run takes, so they don't fail on a slow machine.
+// test's. The memory bound is a few times what a run takes; the time bound only catches a
+// catastrophe, so neither fails on a slow or busy machine.
 import { describe, expect, it } from "vitest";
 import { OutputBuffer } from "./process.js";
 import { REDACTED, createRedactor } from "./redact.js";
@@ -33,7 +34,9 @@ describe("OutputBuffer: memory and time on a large log", () => {
       [long, "1", "x", "0"],
       (i) => `1 x 0 1 x 0 ${i} 1 x 0\n`,
     );
-    expect(ms).toBeLessThan(10_000);
+    // Only a catastrophe: it takes about a second. Steps and linear work are checked in
+    // unit.test.ts without a clock.
+    expect(ms).toBeLessThan(60_000);
     expect(grew).toBeLessThan(768 * MiB);
     expect(out).toMatch(/bytes dropped/);
     expect(out.startsWith(`${REDACTED} ${REDACTED}`)).toBe(true);

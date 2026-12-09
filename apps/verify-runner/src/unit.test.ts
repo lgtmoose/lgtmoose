@@ -33,6 +33,19 @@ import { runVerify } from "./run.js";
 import { cartScenario, inputFor } from "./test-helpers.js";
 
 const KEY = "top secret/key-ABCDEFGHIJKLMNOP";
+
+/**
+ * The most work one step may do (see `Steps`): a pass yields every STEP (32 Ki) characters, and
+ * a run of plain text read at once adds at most 32 Ki more; decoding takes 64 KiB a step.
+ */
+const MAX_STEP_WORK = 64 * 1024;
+
+/** The work `cleanCut` does, step by step. */
+function cutWork(redactor: ReturnType<typeof createRedactor>, text: string, max: number) {
+  const steps: number[] = [];
+  const out = redactor.cleanCut(text, max, { onStep: (work) => steps.push(work) });
+  return { out, steps, total: steps.reduce((a, b) => a + b, 0) };
+}
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz";
 
 /** Every way the tests expect a value to be written, encoded or not. */
@@ -330,12 +343,10 @@ describe("createRedactor: hostile values and text", () => {
   it("reads only the start of a huge text when it cleans and cuts it", () => {
     const redactor = createRedactor([KEY]);
     const huge = `${"x".repeat(990)}${KEY}${"y".repeat(48 * 1024 * 1024)}`;
-    const started = Date.now();
-    const out = redactor.cleanCut(huge, 1000);
-    // Reading all 48 MiB takes many seconds; a short window takes milliseconds. The bound leaves
-    // room for a slow machine.
-    expect(Date.now() - started).toBeLessThan(2000);
+    const { out, total } = cutWork(redactor, huge, 1000);
     expect(out).toBe(`${"x".repeat(990)}${REDACTED}…`);
+    // Work for the window read (the cap and the margin, a few views of it), not for 48 MiB.
+    expect(total).toBeLessThan(64 * (1000 + redactor.maxMatchLength));
   });
 
   it("cuts before a value that runs across the cut, never through it", () => {
@@ -615,18 +626,13 @@ describe("OutputBuffer: bounded memory and time", () => {
       expect(outputEndBytes(MiB, redactor)).toBeLessThanOrEqual(5.5 * MiB);
       const buffer = new OutputBuffer(MiB, redactor);
       const before = process.memoryUsage().heapUsed;
-      const started = Date.now();
-      let slowestWrite = 0;
-      for (let i = 0; i < 256; i++) {
-        const at = Date.now();
-        buffer.write(flood);
-        slowestWrite = Math.max(slowestWrite, Date.now() - at);
-      }
-      const out = await buffer.text();
-      // A write only copies bytes, so it never holds up the event loop (a signal is handled).
-      expect(slowestWrite).toBeLessThan(100);
-      expect(Date.now() - started).toBeLessThan(10_000);
+      for (let i = 0; i < 256; i++) buffer.write(flood);
+      let total = 0;
+      const out = await buffer.text({ onStep: (work) => (total += work) });
       expect(process.memoryUsage().heapUsed - before).toBeLessThan(512 * MiB);
+      // The work is bounded by what the ends keep, not by the 256 MiB written: each end is read
+      // in windows that double, each decoded, made plain and searched a few times.
+      expect(total).toBeLessThan(64 * outputEndBytes(MiB, redactor));
       expect(out).toMatch(/bytes dropped/);
       expect(out.includes(value.slice(0, 12))).toBe(false);
     },
@@ -639,11 +645,12 @@ describe("OutputBuffer: bounded memory and time", () => {
     const chunk = Buffer.from(
       Array.from({ length: 1000 }, (_, i) => `GET /api/items/${i} 200 3ms user=alice\n`).join(""),
     );
-    const started = Date.now();
     while (buffer.bytes < 100 * MiB) buffer.write(chunk);
-    const out = await buffer.text();
-    expect(Date.now() - started).toBeLessThan(3000);
+    let total = 0;
+    const out = await buffer.text({ onStep: (work) => (total += work) });
     expect(out).toMatch(/^GET \/api\/items\/0 200/);
+    // Bounded by what the ends keep, not by the 100 MiB written.
+    expect(total).toBeLessThan(64 * outputEndBytes(64 * 1024, redactor));
   }, 30_000);
 
   it("reads a bounded window of a page full of invisible characters", () => {
@@ -656,10 +663,11 @@ describe("OutputBuffer: bounded memory and time", () => {
     // The value runs across the end of what `cleanCut` reads at most, past the margin, and
     // 32 Mi characters follow.
     const page = `${"x".repeat(2000)}${filler(MAX_CLEAN_WINDOW - 2008)}${secret}${filler(32 * 1024 * 1024)}`;
-    const started = Date.now();
-    const out = redactor.cleanCut(page, 3000);
-    // About a second for 4 Mi characters read; the whole page takes over 20.
-    expect(Date.now() - started).toBeLessThan(8000);
+    const { out, total, steps } = cutWork(redactor, page, 3000);
+    // Work for at most MAX_CLEAN_WINDOW and the margin read, a few times, not for 36 Mi
+    // characters; and none of it in one long step.
+    expect(total).toBeLessThan(16 * (MAX_CLEAN_WINDOW + redactor.maxMatchLength));
+    expect(Math.max(...steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
     // The plain text is shorter than the cap, so the window grew to its most. The value is in
     // the margin at the end of the plain text read, so it's left out, and so is the margin.
     expect(out).toMatch(/^x+…$/);
@@ -770,12 +778,20 @@ describe("clean: a terminal escape at or inside a value", () => {
 });
 
 describe("the redactor's matcher: long runs of one character", () => {
-  it("matches a 4 KiB value of zeros in 256 KiB of zeros quickly", () => {
-    const redactor = createRedactor(["0".repeat(4096)]);
-    const started = Date.now();
-    const out = redactor.text("0".repeat(256 * 1024));
-    expect(Date.now() - started).toBeLessThan(1000);
-    expect(out.startsWith(REDACTED)).toBe(true);
+  it("matches a 4 KiB value of zeros in 256 KiB of zeros by hash, never by comparing it", () => {
+    const form = "0".repeat(4096);
+    const redactor = createRedactor([form]);
+    // Comparing the form at each of 256 Ki positions would read it whole each time: 1 Gi
+    // characters. A hash compares in constant time.
+    const startsWith = vi.spyOn(String.prototype, "startsWith");
+    try {
+      const out = redactor.text("0".repeat(256 * 1024));
+      expect(out.startsWith(REDACTED)).toBe(true);
+      const compared = startsWith.mock.calls.filter(([what]) => what.length >= 4096);
+      expect(compared).toEqual([]);
+    } finally {
+      startsWith.mockRestore();
+    }
   });
 });
 
@@ -1217,15 +1233,21 @@ describe("a flood of control-string introducers", () => {
     ["ESC ]", `${ESC}]`],
     ["ESC P", `${ESC}P`],
   ])(
-    "is read in linear time: 4 Mi characters of %s",
+    "is read in linear time: 2 and 4 Mi characters of %s",
     (_, introducer) => {
       const redactor = createRedactor([KEY]);
-      const flood = introducer.repeat((4 * MiB) / introducer.length);
-      const started = Date.now();
-      // About a second; quadratic, 4 Mi characters of U+0090 took over a minute.
-      expect(redactor.cleanCut(flood, 3000)).toBe("");
-      expect(Date.now() - started).toBeLessThan(10_000);
+      const work = (size: number) => {
+        const result = cutWork(redactor, introducer.repeat(size / introducer.length), 3000);
+        expect(result.out).toBe("");
+        expect(Math.max(...result.steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
+        return result.total;
+      };
+      // Twice the text, twice the work: about 2, where quadratic would be about 4.
+      const ratio = work(4 * MiB) / work(2 * MiB);
+      expect(ratio).toBeGreaterThan(1.5);
+      expect(ratio).toBeLessThan(2.5);
     },
+    // Only a catastrophe: quadratic, 4 Mi characters of U+0090 took over a minute.
     60_000,
   );
 
@@ -1244,14 +1266,25 @@ describe("a flood of control-string introducers", () => {
     ["a flood of U+0090", () => String.fromCharCode(0x90).repeat(4 * MiB)],
     ["short values on every token", dense],
   ])(
-    "stops cleanCut soon after its deadline, inside a long view: %s",
+    "stops cleanCut at the first step past its deadline, inside a long view: %s",
     (_, make) => {
       const redactor = createRedactor([value, "1", "x", "0"]);
       const text = make();
-      const started = Date.now();
-      expect(() => redactor.cleanCut(text, 3000, { until: started + 20 })).toThrow(OutOfTime);
-      // A few ms past the deadline; one view of this text takes hundreds.
-      expect(Date.now() - started).toBeLessThan(120);
+      // Past the deadline once the first step is done.
+      const start = Date.now();
+      let calls = 0;
+      const now = vi.spyOn(Date, "now").mockImplementation(() => (calls++ < 1 ? start : start + 1));
+      const steps: number[] = [];
+      try {
+        expect(() =>
+          redactor.cleanCut(text, 3000, { until: start, onStep: (work) => steps.push(work) }),
+        ).toThrow(OutOfTime);
+      } finally {
+        now.mockRestore();
+      }
+      // One step of work, not a whole view of 4 Mi characters.
+      expect(steps).toHaveLength(1);
+      expect(steps[0]).toBeLessThanOrEqual(MAX_STEP_WORK);
     },
     30_000,
   );
@@ -1264,22 +1297,24 @@ describe("a flood of control-string introducers", () => {
     async (_, chunk) => {
       const buffer = new OutputBuffer(MiB, createRedactor([value, "1", "x", "0"]));
       while (buffer.bytes < 20 * MiB) buffer.write(chunk);
-      // The longest the event loop waits for a turn while the output is read: how long a
-      // signal can wait to be seen.
-      let longest = 0;
-      let last = Date.now();
+      // Turns of the event loop while the output is read, and the work of each step between
+      // them: with `onStep`, the read lets other events in after every step.
+      let turns = 0;
       let reading = true;
       const tick = () => {
-        const now = Date.now();
-        longest = Math.max(longest, now - last);
-        last = now;
+        turns++;
         if (reading) setImmediate(tick);
       };
       setImmediate(tick);
-      await buffer.text();
+      const steps: number[] = [];
+      await buffer.text({ onStep: (work) => steps.push(work) });
       reading = false;
-      // About 40 ms; without steps inside a view, one took 400.
-      expect(longest).toBeLessThan(150);
+      // No step holds the thread for more than MAX_STEP_WORK characters (a whole view did,
+      // before), and every step gave the event loop a turn.
+      expect(Math.max(...steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
+      expect(turns).toBeGreaterThanOrEqual(steps.length);
+      // The steps cover the read: at least every byte kept, once.
+      expect(steps.reduce((a, b) => a + b, 0)).toBeGreaterThan(2 * 5 * MiB);
     },
     30_000,
   );
@@ -1289,15 +1324,19 @@ describe("a flood of control-string introducers", () => {
     const chunk = Buffer.from(String.fromCharCode(0x90).repeat(256 * 1024));
     while (buffer.bytes < 20 * MiB) buffer.write(chunk);
     const controller = new AbortController();
-    let abortedAt = 0;
-    const timer = setTimeout(() => {
-      abortedAt = Date.now();
-      controller.abort();
-    }, 100);
-    const out = await buffer.text({ signal: controller.signal });
-    clearTimeout(timer);
-    expect(abortedAt).toBeGreaterThan(0);
-    expect(Date.now() - abortedAt).toBeLessThan(150);
+    // The signal comes in the middle of the read, after 20 steps; the read stops at the next
+    // check, right after that step.
+    let steps = 0;
+    let after = 0;
+    const out = await buffer.text({
+      signal: controller.signal,
+      onStep: () => {
+        if (controller.signal.aborted) after++;
+        if (++steps === 20) controller.abort();
+      },
+    });
+    expect(steps).toBe(20);
+    expect(after).toBe(0);
     expect(out).toBe(`[... ${buffer.bytes} bytes not read: the run was stopped ...]`);
   }, 30_000);
 });
@@ -1488,26 +1527,25 @@ describe("OutputBuffer: cuts that fall inside escapes", () => {
 });
 
 describe("prepare: a long text of escapes and values", () => {
-  it("calls check often all through: 3 MB of escapes, each before a value", async () => {
+  it("checks after every step, and no step is long: 3 MB of escapes before values", async () => {
     const ESC = String.fromCharCode(0x1b);
     const unit = `${ESC}[0mdb-password-1 `;
     const text = unit.repeat(Math.ceil((3 * 1024 * 1024) / unit.length));
     const redactor = createRedactor(["db-password-1"]);
-    let last = Date.now();
-    let longest = 0;
-    const check = async () => {
-      const now = Date.now();
-      longest = Math.max(longest, now - last);
+    // The work of each step: the check runs after every one.
+    const steps: number[] = [];
+    const check = async (work: number) => {
+      steps.push(work);
       await new Promise<void>((resolve) => setImmediate(resolve));
-      last = Date.now();
     };
     const part = await redactor.prepare(text, check);
     const out = await part.render(0, part.length);
-    longest = Math.max(longest, Date.now() - last);
     expect(out.startsWith(`${REDACTED} ${REDACTED} `)).toBe(true);
     expect(out).not.toContain("password");
-    // About 25 ms; one pass that never yields takes several hundred.
-    expect(longest).toBeLessThan(100);
+    // No step does more than MAX_STEP_WORK characters of work, across the sanitize pass, the
+    // search and the render; and the steps cover the text, every character at least once.
+    expect(Math.max(...steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
+    expect(steps.reduce((a, b) => a + b, 0)).toBeGreaterThan(text.length);
   }, 30_000);
 });
 

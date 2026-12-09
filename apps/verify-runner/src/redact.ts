@@ -1,4 +1,11 @@
-import { OutOfTime, STEP as STEP_CHARS, runSteps, runStepsAsync, type Steps } from "./steps.js";
+import {
+  OutOfTime,
+  STEP as STEP_CHARS,
+  runSteps,
+  runStepsAsync,
+  type Check,
+  type Steps,
+} from "./steps.js";
 import { sanitize, sanitizeSteps, type SanitizeOptions } from "./text.js";
 
 // A module-local copy: hot loops read it on every character, and a test runner can turn an
@@ -76,11 +83,7 @@ export interface Redactor {
    * after each one (see `paced`): it can let other events in (a signal), and throw to stop the
    * work.
    */
-  prepare: (
-    text: string,
-    check: () => Promise<void>,
-    options?: SanitizeOptions,
-  ) => Promise<PreparedText>;
+  prepare: (text: string, check: Check, options?: SanitizeOptions) => Promise<PreparedText>;
   /**
    * `clean`, cut to at most `max` characters (plus the `…` that marks a cut), never through a
    * `[REDACTED]` marker. Only the first `max + maxMatchLength` characters are read, more while
@@ -88,12 +91,13 @@ export interface Redactor {
    * stops `maxMatchLength` short of the end of the plain text read. So a huge page text costs no
    * more than a short one, and a value running across the cut is never shown in part. With
    * `complete: false`, `value` is only the start of the text. Past `until` (epoch ms) it throws
-   * `OutOfTime`, and nothing of the text may be shown.
+   * `OutOfTime`, and nothing of the text may be shown. `onStep`, for tests, sees the work of each
+   * step (see `Steps`).
    */
   cleanCut: (
     value: string,
     max: number,
-    options?: { complete?: boolean; until?: number },
+    options?: { complete?: boolean; until?: number; onStep?: (work: number) => void },
   ) => string;
   /**
    * The longest stretch of plain text one value can take up in any form it's matched in, through
@@ -194,12 +198,12 @@ export function createRedactor(values: Iterable<string>): Redactor {
           view.map ? view.map.ends[end - 1]! : end,
         );
       });
-      yield;
     }
-    function* search(views: Iterable<DecodedView | undefined>): Steps<void> {
+    function* search(views: Iterable<DecodedView | number>): Steps<void> {
       for (const item of views) {
-        if (item === undefined) {
-          yield;
+        // Work making a view: a step of its own.
+        if (typeof item === "number") {
+          yield item;
           continue;
         }
         const { view, spacedOnly } = item;
@@ -266,7 +270,7 @@ export function createRedactor(values: Iterable<string>): Redactor {
       };
     },
     cleanCut: (value, max, options = {}) =>
-      runSteps(cutSteps(value, max, options.complete !== false), options.until),
+      runSteps(cutSteps(value, max, options.complete !== false), options.until, options.onStep),
     maxMatchLength,
     tag: (strings, ...values) =>
       strings.reduce((out, part, i) => {
@@ -361,28 +365,30 @@ function* renderSteps(
     let at = from;
     for (let k = first; k <= last && length < most; k++) {
       if (++work >= STEP) {
+        yield work;
         work = 0;
-        yield;
       }
       add(at, start(k));
       if (length < most) marker();
       at = end(k);
     }
     if (length < most && at < to) add(at, to);
+    yield work;
     return out.join("");
   }
   // From the end: parts are made back to front, then put in order.
   let at = to;
   for (let k = last; k >= first && length < most; k--) {
     if (++work >= STEP) {
+      yield work;
       work = 0;
-      yield;
     }
     add(end(k), at);
     if (length < most) marker();
     at = start(k);
   }
   if (length < most && from < at) add(from, at);
+  yield work;
   return out.reverse().join("");
 }
 
@@ -422,7 +428,7 @@ class Hits {
     let count = 0;
     let end = -1;
     for (let i = 0; i < reach.length; i++) {
-      if ((i & (STEP - 1)) === STEP - 1) yield;
+      if ((i & (STEP - 1)) === STEP - 1) yield STEP;
       const to = reach[i]!;
       if (to <= i) continue;
       if (end >= 0 && i <= end) {
@@ -432,11 +438,12 @@ class Hits {
         end = to;
       }
     }
+    yield rest(reach.length);
     const merged = new Int32Array(count * 2);
     let k = -1;
     end = -1;
     for (let i = 0; i < reach.length; i++) {
-      if ((i & (STEP - 1)) === STEP - 1) yield;
+      if ((i & (STEP - 1)) === STEP - 1) yield STEP;
       const to = reach[i]!;
       if (to <= i) continue;
       if (end >= 0 && i <= end) {
@@ -446,6 +453,7 @@ class Hits {
         merged[++k] = end = to;
       }
     }
+    yield rest(reach.length);
     return merged;
   }
 }
@@ -465,7 +473,7 @@ function* wrappedBase64View(text: string): Steps<View | undefined> {
   let copied = 0;
   let run = 0;
   for (let i = 0; i < text.length; i++) {
-    if ((i & (STEP - 1)) === STEP - 1) yield;
+    if ((i & (STEP - 1)) === STEP - 1) yield STEP;
     const code = text.charCodeAt(i);
     if (isBase64(code)) {
       run++;
@@ -473,14 +481,15 @@ function* wrappedBase64View(text: string): Steps<View | undefined> {
     }
     if (code === 10 && isWrapWidth(run) && isBase64(text.charCodeAt(i + 1))) {
       out ??= new ViewBuilder(text.length);
-      out.copy(text, copied, i);
+      yield* copySteps(out, text, copied, i);
       copied = i + 1;
       // The next line's run starts after the break.
     }
     run = 0;
   }
+  yield rest(text.length);
   if (!out) return undefined;
-  out.copy(text, copied, text.length);
+  yield* copySteps(out, text, copied, text.length);
   return out.view();
 }
 
@@ -578,7 +587,7 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
   return function* (text, onHit) {
     let prefixes: PrefixHashes | undefined;
     for (let i = 0; i < text.length; i++) {
-      if ((i & (STEP - 1)) === STEP - 1) yield;
+      if ((i & (STEP - 1)) === STEP - 1) yield STEP;
       const c = text.charCodeAt(i);
       if (longFirst.has(c)) {
         for (const { form, hash } of byPrefix.get(text.slice(i, i + anchor)) ?? []) {
@@ -596,6 +605,7 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
         }
       }
     }
+    yield rest(text.length);
   };
 }
 
@@ -638,11 +648,12 @@ function* prefixHashes(text: string): Steps<PrefixHashes> {
   const h1 = new Int32Array(text.length + 1);
   const h2 = new Int32Array(text.length + 1);
   for (let i = 0; i < text.length; i++) {
-    if ((i & (STEP - 1)) === STEP - 1) yield;
+    if ((i & (STEP - 1)) === STEP - 1) yield STEP;
     const c = text.charCodeAt(i);
     h1[i + 1] = (h1[i]! * B1 + c) % P1;
     h2[i + 1] = (h2[i]! * B2 + c) % P2;
   }
+  yield rest(text.length);
   const stretch = (h: Int32Array, p: number, pow: number, at: number, end: number) =>
     (((h[end]! - ((h[at]! * pow) % p)) % p) + p) % p;
   return {
@@ -669,6 +680,22 @@ interface ViewMap {
 interface View {
   text: string;
   map?: ViewMap;
+}
+
+/**
+ * The work since a pass's last step, for the step that ends it, when the pass steps every STEP
+ * characters by index. Every pass reports all its work this way, so a loop that stopped stepping
+ * would show as one long step.
+ */
+const rest = (length: number) => length & (STEP - 1);
+
+/** `out.copy(text, from, to)` a step at a time: a step for each STEP characters. */
+function* copySteps(out: ViewBuilder, text: string, from: number, to: number): Steps<void> {
+  for (let at = from; at < to; at += STEP) {
+    const end = Math.min(to, at + STEP);
+    out.copy(text, at, end);
+    if (end - at === STEP) yield STEP;
+  }
 }
 
 /** Builds a view's text and map one character at a time. */
@@ -748,7 +775,7 @@ const ESCAPED = /\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[\\/"'bfnrt])/;
  * the text has something it would change, and one at a time, so only a few are held at once.
  * `spacedOnly`: only a form with a space can match there differently (`+` decoded as a space).
  */
-function* decodedViews(text: string): Generator<DecodedView | undefined, void, undefined> {
+function* decodedViews(text: string): Generator<DecodedView | number, void, undefined> {
   let last: View = { text };
   yield { view: last };
   for (let n = 0; n < 2 && ESCAPED.test(last.text); n++) {
@@ -780,10 +807,11 @@ function* through(inner: View, outer: View): Steps<View> {
   const { starts, ends } = inner.map!;
   const mapped = { starts: new Int32Array(starts.length), ends: new Int32Array(ends.length) };
   for (let i = 0; i < starts.length; i++) {
-    if ((i & (STEP - 1)) === STEP - 1) yield;
+    if ((i & (STEP - 1)) === STEP - 1) yield STEP;
     mapped.starts[i] = outer.map.starts[starts[i]!]!;
     mapped.ends[i] = outer.map.ends[ends[i]! - 1]!;
   }
+  yield rest(starts.length);
   return { text: inner.text, map: mapped };
 }
 
@@ -798,17 +826,21 @@ function* collapsedView(text: string): Steps<View> {
   const out = new ViewBuilder(text.length);
   const run = /\s{1,8}/g;
   let i = 0;
-  let count = 0;
+  let work = 0;
   for (let match = run.exec(text); match; match = run.exec(text)) {
-    if (++count === STEP) {
-      count = 0;
-      yield;
-    }
-    out.copy(text, i, match.index);
+    yield* copySteps(out, text, i, match.index);
     out.push(" ", match.index, match.index + match[0].length);
+    // A gap of STEP or more was counted by `copySteps`, all but its last part.
+    const gap = match.index - i;
+    work += (gap >= STEP ? gap % STEP : gap) + match[0].length;
     i = match.index + match[0].length;
+    if (work >= STEP) {
+      yield work;
+      work = 0;
+    }
   }
-  out.copy(text, i, text.length);
+  yield* copySteps(out, text, i, text.length);
+  yield work;
   return out.view();
 }
 
@@ -819,16 +851,20 @@ function* percentDecoded(text: string, plusIsSpace: boolean): Steps<View> {
   const out = new ViewBuilder(text.length);
   const special = plusIsSpace ? /[%+]/g : /%/g;
   let i = 0;
-  let next = STEP;
+  let mark = 0;
+  let found = -1;
   while (i < text.length) {
-    if (i >= next) {
-      next = i + STEP;
-      yield;
+    if (i - mark >= STEP) {
+      yield i - mark;
+      mark = i;
     }
-    // Characters up to the next `%` (or `+`) stand for themselves.
-    special.lastIndex = i;
-    const stop = special.exec(text)?.index ?? text.length;
-    if (stop > i) {
+    // Characters up to the next `%` (or `+`) stand for themselves, copied a step at a time.
+    if (found < i) {
+      special.lastIndex = i;
+      found = special.exec(text)?.index ?? text.length;
+    }
+    if (found > i) {
+      const stop = Math.min(found, i + STEP);
       out.copy(text, i, stop);
       i = stop;
       continue;
@@ -852,6 +888,7 @@ function* percentDecoded(text: string, plusIsSpace: boolean): Steps<View> {
       i += 1;
     }
   }
+  yield i - mark;
   return out.view();
 }
 
@@ -870,16 +907,20 @@ function* unescaped(text: string): Steps<View> {
   const out = new ViewBuilder(text.length);
   const escape = /\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|([\\/"'bfnrt]))/y;
   let i = 0;
-  let nextStep = STEP;
+  let mark = 0;
+  let found = -1;
   while (i < text.length) {
-    if (i >= nextStep) {
-      nextStep = i + STEP;
-      yield;
+    if (i - mark >= STEP) {
+      yield i - mark;
+      mark = i;
     }
-    // Characters up to the next backslash stand for themselves.
-    const next = text.indexOf("\\", i);
-    const stop = next === -1 ? text.length : next;
-    if (stop > i) {
+    // Characters up to the next backslash stand for themselves, copied a step at a time.
+    if (found < i) {
+      const next = text.indexOf("\\", i);
+      found = next === -1 ? text.length : next;
+    }
+    if (found > i) {
+      const stop = Math.min(found, i + STEP);
       out.copy(text, i, stop);
       i = stop;
       continue;
@@ -899,6 +940,7 @@ function* unescaped(text: string): Steps<View> {
       i += 1;
     }
   }
+  yield i - mark;
   return out.view();
 }
 

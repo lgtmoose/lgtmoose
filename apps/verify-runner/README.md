@@ -344,13 +344,14 @@ names no host, since the page chose it: it says a host the step needed was refus
     taken out to that end. Where the window starts at a cut (the tail's start), what's left of a
     control string before its end, or of a CSI sequence, is taken out too, so a cut shows no part
     of an escape and no part of a link's target. Output that's read whole (under the cap, or where the two ends meet) is searched
-    once too. The work is done in small steps: every 20 ms or so it yields to other events, so a
-    signal is seen within about that long. The read has 15 seconds. A stop signal that arrives
+    once too. The work is done in small steps of at most 64 Ki characters each (decoding, making
+    the text plain, each search, the render), and the read yields to other events once 20 ms
+    have passed since it last did, on one clock for the whole read, so a signal is seen within
+    about that long. The read has 15 seconds. A stop signal that arrives
     while it reads, or the end of that time, stops it: then none of the output is shown, only a
     line that says how many bytes weren't read and why. A signal that came before the read
     doesn't stop it. 20 MB of output with a 32 KiB value and short values on every token reads in
-    about a second, with a few hundred megabytes at most (a test holds it to 10 seconds and
-    768 MB). A flood of escape or control-string introducers is read in linear time: 4 Mi
+    about a second, with a few hundred megabytes at most (a test holds it to 768 MB). A flood of escape or control-string introducers is read in linear time: 4 Mi
     characters of U+0090 take about a second.
     Output that strips to almost nothing (a flood of control characters), or a margin larger than
     an end keeps (values hundreds of kilobytes long in total), shows less than the cap.
@@ -460,10 +461,10 @@ seeded fuzz test of redaction (random values, ASCII, Cyrillic, CJK and emoji, 21
 inside values, short values as tokens of their own, filler, caps, chunked output, and megabytes of
 output with values where bytes are dropped; what it checks decodes percent encoding, escapes and
 base64 at every alignment), a bound on the memory and time a large log takes to read, floods of
-control-string introducers read in linear time, cuts that fall anywhere inside a CSI sequence or an
-OSC 8 link at either end of the output, a value split by an escape, 3 MB of escapes before values
-read with a check every 20 ms or so, a deadline and a signal seen within a fraction of a
-second, the reaper forgetting a group when its leader exits, `ready.port`, the caps on console
+control-string introducers read in linear time (twice the text, twice the work), cuts that fall
+anywhere inside a CSI sequence or an OSC 8 link at either end of the output, a value split by an
+escape, no step of the output read doing more than 64 Ki characters of work, a deadline seen at
+the first step past it and a signal at the next check, the reaper forgetting a group when its leader exits, `ready.port`, the caps on console
 errors and failed requests and their dropped counts, page errors, each step option (`expect_url` by
 prefix, `wait_for` hidden and detached, `press` on a target, a full-page screenshot), private
 screenshots, only the runner's own old screenshots removed from a reused folder (on early returns

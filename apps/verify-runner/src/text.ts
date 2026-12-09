@@ -80,8 +80,8 @@ export function* sanitizeSteps(text: string, options: SanitizeOptions = {}): Ste
   let work = 0;
   while (i < n) {
     if (work >= STEP) {
+      yield work;
       work = 0;
-      yield;
     }
     if (state === GROUND) {
       PLAIN.lastIndex = i;
@@ -153,6 +153,9 @@ export function* sanitizeSteps(text: string, options: SanitizeOptions = {}): Ste
         break;
     }
   }
+  // What the pass did since its last step: reported, so a pass that stopped stepping would show
+  // as one long step.
+  yield work;
   return out.join();
 }
 
@@ -170,7 +173,7 @@ export function* sanitizeSteps(text: string, options: SanitizeOptions = {}): Ste
 function* edgeEnd(text: string): Steps<number> {
   let newline = false;
   for (let i = 0; i < text.length; i++) {
-    if ((i & (STEP - 1)) === STEP - 1) yield;
+    if ((i & (STEP - 1)) === STEP - 1) yield STEP;
     const c = text.charCodeAt(i);
     if (c === 10) newline = true;
     else if (c === ST || c === CAN || c === SUB || (c === BEL && !newline)) return i + 1;

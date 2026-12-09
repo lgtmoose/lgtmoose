@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import type { Command } from "./input.js";
 import { StringDecoder } from "node:string_decoder";
 import { OutOfTime, cutBefore, cutOutside, markerRanges, type Redactor } from "./redact.js";
-import { paced } from "./steps.js";
+import { STEP, paced, type Check } from "./steps.js";
 import { Parts } from "./text.js";
 
 /**
@@ -114,8 +114,14 @@ export class OutputBuffer {
    * reads (one that came before still lets it read), or once `until` (epoch ms) has passed; then
    * it shows none of the output, only a line that says why, since what it hadn't cleaned can't
    * be shown.
+   *
+   * With `onStep`, for tests: it's called after every step with the work that step did (see
+   * `Steps`), and the read then yields after every step instead of every 20 ms, so how much work
+   * one turn of the event loop holds can be seen without a clock.
    */
-  async text(options: { until?: number; signal?: AbortSignal } = {}): Promise<string> {
+  async text(
+    options: { until?: number; signal?: AbortSignal; onStep?: (work: number) => void } = {},
+  ): Promise<string> {
     const until = options.until ?? Infinity;
     const { signal } = options;
     const abortedBefore = signal?.aborted === true;
@@ -125,7 +131,14 @@ export class OutputBuffer {
       if (Date.now() > until) throw new OutOfTime();
     };
     try {
-      return await this.read(check, paced(check));
+      const { onStep } = options;
+      const step: Check = onStep
+        ? (work) => {
+            onStep(work);
+            return check();
+          }
+        : paced(check);
+      return await this.read(check, step);
     } catch (error) {
       if (error instanceof Stopped)
         return `[... ${this.bytes} bytes not read: the run was stopped ...]`;
@@ -140,7 +153,7 @@ export class OutputBuffer {
    * `check` lets other events in and stops the read; `step`, the same paced (see `paced`), is
    * called inside the work, as often as it likes.
    */
-  private async read(check: () => Promise<void>, step: () => Promise<void>): Promise<string> {
+  private async read(check: () => Promise<void>, step: Check): Promise<string> {
     const nothingDropped = this.bytes === this.headBytes + this.tailBytes;
     if (nothingDropped) {
       // One buffer, so a character split between head and tail decodes whole.
@@ -185,7 +198,7 @@ export class OutputBuffer {
     atStart: boolean,
     complete: boolean,
     check: () => Promise<void>,
-    step: () => Promise<void>,
+    step: Check,
   ): Promise<{ text: string; read: number }> {
     const margin = this.redactor.maxMatchLength;
     const most = this.half + 1;
@@ -243,16 +256,17 @@ export class OutputBuffer {
   }
 }
 
-/** Bytes decoded between two calls of a read's paced check. */
-const DECODE_CHUNK = 256 * 1024;
+/** Bytes decoded in one step: as much work as a step of the redactor's. */
+const DECODE_CHUNK = 2 * STEP;
 
 /** `raw` decoded as UTF-8, as `toString` does, a chunk at a time, calling `step` after each. */
-async function decode(raw: Buffer, step: () => Promise<void>): Promise<string> {
+async function decode(raw: Buffer, step: Check): Promise<string> {
   const decoder = new StringDecoder("utf8");
   const parts = new Parts();
   for (let at = 0; at < raw.length; at += DECODE_CHUNK) {
-    parts.push(decoder.write(raw.subarray(at, at + DECODE_CHUNK)));
-    await step();
+    const chunk = raw.subarray(at, at + DECODE_CHUNK);
+    parts.push(decoder.write(chunk));
+    await step(chunk.length);
   }
   parts.push(decoder.end());
   return parts.join();
