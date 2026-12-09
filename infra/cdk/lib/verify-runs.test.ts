@@ -2846,10 +2846,21 @@ describe("the verify workflow (NIC-1357)", () => {
       action: "verify-run",
       "verifyRunId.$": "$.verifyRunId",
     });
-    // Whether the task stopped on its own or ran out its looks, the next state is the stop.
+    // Whether ECS no longer describes the task, it stopped on its own or it ran out its looks,
+    // the next state is the stop.
     const done = states["RunnerDone?"] as { Choices: { Next: string }[]; Default: string };
-    expect(done.Choices.map((choice) => choice.Next)).toEqual(["StopRunner", "StopRunner"]);
-    expect(JSON.stringify(done.Choices[1])).toContain("$.prepared.polls");
+    expect(done.Choices.map((choice) => choice.Next)).toEqual([
+      "StopRunner",
+      "StopRunner",
+      "StopRunner",
+    ]);
+    expect(done.Choices[0]).toEqual({
+      Variable: "$.task.Tasks[0]",
+      IsPresent: false,
+      Next: "StopRunner",
+    });
+    expect(JSON.stringify(done.Choices[1])).toContain("$.task.Tasks[0].LastStatus");
+    expect(JSON.stringify(done.Choices[2])).toContain("$.prepared.polls");
     expect(done.Default).toBe("WaitForRunner");
     expect(states.WaitForRunner?.Seconds).toBe(RUNNER_POLL.toSeconds());
     expect(states.LookAtRunner?.Catch).toEqual([
@@ -2859,6 +2870,34 @@ describe("the verify workflow (NIC-1357)", () => {
       Resource: expect.stringMatching(/:states:::aws-sdk:ecs:stopTask$/),
       Next: "Finish",
     });
+  });
+
+  it("records a start that gave no task as blocked, through FinishFailed", () => {
+    const { states } = workflow();
+    // No selector on the start or the look: one naming a task that isn't there would fail the
+    // execution where no catch reaches it, and leave the run running.
+    expect(states.StartRunner).not.toHaveProperty("ResultSelector");
+    expect(states.StartRunner?.Next).toBe("RunnerStarted?");
+    expect(states.LookAtRunner).not.toHaveProperty("ResultSelector");
+    expect(states["RunnerStarted?"]).toEqual({
+      Type: "Choice",
+      Choices: [{ Variable: "$.runner.Tasks[0].TaskArn", IsPresent: true, Next: "PollStart" }],
+      Default: "RunnerNotStarted",
+    });
+    expect(states.RunnerNotStarted).toEqual({
+      Type: "Pass",
+      Parameters: { Error: "the runner task didn't start" },
+      ResultPath: "$.error",
+      Next: "FinishFailed",
+    });
+    // FinishFailed hands that reason to the control task, which records the run as blocked.
+    expect(JSON.stringify(states.FinishFailed?.Parameters)).toContain(
+      '{"Name":"LGTMOOSE_ERROR","Value.$":"$.error.Error"}',
+    );
+    expect(states.FinishFailed?.Next).toBe("VerifyRunFailed");
+    for (const name of ["LookAtRunner", "StopRunner"]) {
+      expect(JSON.stringify(states[name]?.Parameters)).toContain("$.runner.Tasks[0].TaskArn");
+    }
   });
 
   it("signs URLs that outlive the longest run, and only the conversation Lambda may start it", () => {

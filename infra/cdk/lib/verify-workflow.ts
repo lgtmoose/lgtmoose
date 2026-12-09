@@ -69,8 +69,10 @@ export interface VerifyWorkflowProps {
  *    looks (`polls`, every `RUNNER_POLL`) its time limit and start-up allow.
  * 2. Presign (the presign Lambda): a GET for the checkout and the input, a PUT for the result.
  * 3. Start the runner task, in the sandbox subnets with the runner's security group. It's started
- *    request-response, so the workflow has its task ARN to stop it by.
- * 4. Look at the task every `RUNNER_POLL` until it has stopped or the polls run out.
+ *    request-response, so the workflow has its task ARN to stop it by. A start that gives no task
+ *    runs finish with the reason "the runner task didn't start".
+ * 4. Look at the task every `RUNNER_POLL` until it has stopped, ECS no longer describes it, or the
+ *    polls run out.
  * 5. Stop the task, whether it has stopped or not: the outside stop when it outlived its limit,
  *    and a no-op when it ended on its own.
  * 6. Finish (control task): records the run from its result.
@@ -185,8 +187,8 @@ export class VerifyWorkflow extends Construct {
           ],
         },
       ],
-      // A RunTask that started nothing has no task here, and fails the state.
-      resultSelector: { "taskArn.$": "$.Tasks[0].TaskArn" },
+      // The whole response: a RunTask that started nothing answers with no task, only a failure,
+      // and a selector naming the first task would fail the execution where no catch reaches.
       resultPath: "$.runner",
       taskTimeout: Timeout.duration(Duration.minutes(1)),
     });
@@ -199,6 +201,7 @@ export class VerifyWorkflow extends Construct {
       resourceName: `${props.cluster.clusterName}/*`,
       arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
     });
+    const taskArn = "$.runner.Tasks[0].TaskArn";
     const firstLook = new Pass(this, "PollStart", {
       parameters: { n: 0 },
       resultPath: "$.poll",
@@ -209,10 +212,10 @@ export class VerifyWorkflow extends Construct {
       action: "describeTasks",
       parameters: {
         Cluster: props.cluster.clusterArn,
-        Tasks: JsonPath.array(JsonPath.stringAt("$.runner.taskArn")),
+        Tasks: JsonPath.array(JsonPath.stringAt(taskArn)),
       },
       iamResources: [tasks],
-      resultSelector: { "status.$": "$.Tasks[0].LastStatus" },
+      // The whole response, as for the start: a task ECS no longer knows comes back as a failure.
       resultPath: "$.task",
       taskTimeout: Timeout.duration(Duration.minutes(1)),
     });
@@ -226,7 +229,7 @@ export class VerifyWorkflow extends Construct {
       action: "stopTask",
       parameters: {
         Cluster: props.cluster.clusterArn,
-        Task: JsonPath.stringAt("$.runner.taskArn"),
+        Task: JsonPath.stringAt(taskArn),
         Reason: "The verify run ended, or outlived its time limit.",
       },
       iamResources: [tasks],
@@ -247,7 +250,9 @@ export class VerifyWorkflow extends Construct {
       .next(counted)
       .next(
         new Choice(this, "RunnerDone?")
-          .when(Condition.stringEquals("$.task.status", "STOPPED"), stop)
+          // A task ECS no longer describes is stopped too, as far as the workflow can tell.
+          .when(Condition.isNotPresent("$.task.Tasks[0]"), stop)
+          .when(Condition.stringEquals("$.task.Tasks[0].LastStatus", "STOPPED"), stop)
           .when(Condition.numberGreaterThanEqualsJsonPath("$.poll.n", "$.prepared.polls"), stop)
           .otherwise(wait),
       );
@@ -255,12 +260,17 @@ export class VerifyWorkflow extends Construct {
     for (const step of [prepare, presign, start]) {
       step.addCatch(finishFailed, { errors: [Errors.ALL], resultPath: "$.error" });
     }
+    // A RunTask that started no task: recorded as blocked, with the reason, like a failed step.
+    const notStarted = new Pass(this, "RunnerNotStarted", {
+      parameters: { Error: "the runner task didn't start" },
+      resultPath: "$.error",
+    }).next(finishFailed);
+    const started = new Choice(this, "RunnerStarted?")
+      .when(Condition.isPresent(taskArn), firstLook.next(wait))
+      .otherwise(notStarted);
     const definition = prepare.next(
       new Choice(this, "Run?")
-        .when(
-          Condition.booleanEquals("$.prepared.run", true),
-          presign.next(start).next(firstLook).next(wait),
-        )
+        .when(Condition.booleanEquals("$.prepared.run", true), presign.next(start).next(started))
         .otherwise(
           new Succeed(this, "NotRun", { comment: "Prepare recorded the run as blocked." }),
         ),
