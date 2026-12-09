@@ -278,11 +278,15 @@ names no host, since the page chose it: it says a host the step needed was refus
 - **Only the given environment.** The app and its setup commands get exactly `env`, plus
   `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` when `env` doesn't set one.
   Nothing from the runner's own environment is passed to them. Chromium is launched with an empty
-  environment too. This keeps values out by accident, not by force: the app runs as the runner's own
-  user, so it can read the runner's environment (`/proc/<pid>/environ`) and the input file, which
-  holds every `env` value; and Chromium runs without its own sandbox. Isolating the app from the
-  runner needs a separate user or the runner's container (NIC-1321). An `env` value, a command or an
-  argv holding NUL is refused as `input_invalid`, with a message that doesn't quote it. The input
+  environment too. Run on its own, this keeps values out by accident, not by force: the runner
+  starts the app as its own user, so the app can read the runner's environment
+  (`/proc/<pid>/environ`) and the input file, which holds every `env` value; and Chromium runs
+  without its own sandbox. In a verify run task the app runs in its own container instead
+  (NIC-1358): it mounts only `/work` and its own `/tmp`, never the volume the input is downloaded
+  to, and gets the `env` values from the start script fetch writes, on top of its base image's
+  environment. It still shares the task's network and `/work` with the executor (see
+  [Security](../../docs/verify.md#security)). An `env` value, a command or an argv holding NUL
+  is refused as `input_invalid`, with a message that doesn't quote it. The input
   is checked before the redactor is built, and the redactor of a refused input reads only as many
   `env` values, and only as long, as a valid input may hold, so an `env` past the limits is
   refused as `input_invalid` too. Node's own
