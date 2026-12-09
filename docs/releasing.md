@@ -105,8 +105,7 @@ is older. It never stops a deploy, and says so when it can't check (offline, say
 
 Tag v0.1.0 once M1–M6's acceptance criteria pass. Open now:
 
-- [ ] NIC-853: the AWS smoke test passes on a real account (needs the account set up, see
-      [smoke-test.md](smoke-test.md)).
+- [x] NIC-853: the AWS smoke test passes on a real account ([smoke-test.md](smoke-test.md)).
 - [ ] NIC-848: the pilot rollout on real repositories.
 - [x] NIC-840: the dashboard: sign-in, open findings, review runs, the learnings queue (approve and reject), provider usage and acceptance by rule category.
 - [ ] NIC-843: the docker compose deployment is built ([compose.md](compose.md)); it still needs a real run on a host, like the AWS smoke test.

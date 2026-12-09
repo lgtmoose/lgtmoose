@@ -2,7 +2,7 @@
 
 A self-hosted, open-source AI pull request reviewer. Fork it, deploy it to your own AWS account, and teach it by tagging its GitHub App in review comments. The docs write that handle as `@lgtmoose`; yours is your App's name, such as `@lgtmoose-acme`, unless you add `lgtmoose` as an alias (see [Commands](docs/commands.md#your-apps-handle)).
 
-> **Status: alpha.** LGTMoose hasn't been run in production yet, its end-to-end smoke test on a real AWS account hasn't passed, and the first tagged release (v0.1.0) is still to come. Reviews run in shadow mode by default: they're recorded, not posted. Setup is in [docs/](docs/); report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+> **Status: alpha.** LGTMoose runs in production on AWS for a pilot organisation, and its end-to-end smoke test on a real AWS account has passed. Reviews run in shadow mode by default: they're recorded, not posted, until a deployment sets `shadow: false`. The first tagged release (v0.1.0) is still to come: it's tagged once the open items in the [release checklist](docs/releasing.md#checklist-for-v010) are done. Setup is in [docs/](docs/); report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 - **Reviews every PR** as a GitHub App: inline comments, a summary, a status label and a check run. Plain code, not the model, decides whether to approve.
 - **Learns from your team.** `@lgtmoose learn: …` and declined findings become scoped learnings, stored in your database, and only people with write access can make them take effect. On a new install, it can start from your past code reviews: `lgtmoose learnings bootstrap` proposes your team's conventions for you to approve.
