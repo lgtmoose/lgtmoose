@@ -20,6 +20,7 @@ import {
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { bootstrapRefusalOf } from "./bootstrap-start.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
+import { readRuntimeFileJson } from "./runtime-settings.js";
 import { readBudgets } from "./spend.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
 import { log } from "./log.js";
@@ -49,8 +50,6 @@ export interface DashboardEnv {
   allowedOrgs: string[];
   /** Where the feedback report is (`FEEDBACK_REPORT_KEY`); the Lambda may read that key only. */
   artifactBucket: string;
-  /** `LGTMOOSE_SHADOW`: reviews are in shadow mode. Anything but "false" is on (NIC-1141). */
-  shadow: boolean;
   /** `LGTMOOSE_PERSONAL_CREDENTIALS`: reviews use people's own tokens. Only "true" is on. */
   personalCredentials: boolean;
   /**
@@ -88,7 +87,6 @@ export function readDashboardEnv(
     originParameterName: value("ORIGIN_PARAMETER_NAME"),
     allowedOrgs,
     artifactBucket: value("ARTIFACT_BUCKET"),
-    shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
     personalCredentials: env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true",
     ...personalProvidersEnv(env),
   };
@@ -145,7 +143,9 @@ function dashboardDeps(): Promise<DashboardDeps> {
     let oauth: { clientId: string; clientSecret: string } | undefined;
     const db = drizzle({ client: pool });
     return {
-      store: drizzleDashboardStore(db, { live: !env.shadow }),
+      store: drizzleDashboardStore(db),
+      // Shadow mode (NIC-1141) as each request reads it, with its runtime override (NIC-1408).
+      storeFor: (options: { live: boolean }) => drizzleDashboardStore(db, options),
       learnings: drizzleLearningStore(db),
       bootstraps: {
         store: drizzleBootstrapStore(db),
@@ -198,6 +198,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
       },
       github: githubDashboard({ timeoutMs: 8000 }),
       budgets: readBudgets(process.env),
+      runtimeFile: readRuntimeFileJson(process.env),
       // Runtime settings (NIC-1408): the overrides, read on each request that needs them.
       settings: postgresSettings(db),
       async oauthClient() {

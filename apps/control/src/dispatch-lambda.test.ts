@@ -1,7 +1,15 @@
+import type * as Db from "@lgtmoose/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const databasePool = vi.fn();
 vi.mock("./database.js", () => ({ databasePool }));
+const readSettingOverrides = vi.fn();
+vi.mock("@lgtmoose/db", async (actual) => ({
+  ...(await actual<typeof Db>()),
+  readSettingOverrides,
+}));
+const dispatchBatch = vi.fn();
+vi.mock("./dispatch.js", () => ({ dispatchBatch }));
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -18,5 +26,23 @@ describe("dispatcher handler", () => {
       "Missing environment variables: STATE_MACHINE_ARN",
     );
     expect(databasePool).not.toHaveBeenCalled();
+  });
+
+  it("waits the overridden reviewDebounceSeconds, read as each invocation starts (NIC-1408)", async () => {
+    vi.stubEnv("DATABASE_SECRET_ARN", "arn:secret");
+    vi.stubEnv("DATABASE_NAME", "lgtmoose");
+    vi.stubEnv("STATE_MACHINE_ARN", "arn:sfn");
+    vi.stubEnv("DEAD_LETTER_QUEUE_URL", "https://sqs/dlq");
+    vi.stubEnv("LGTMOOSE_REVIEW_DEBOUNCE_SECONDS", "60");
+    databasePool.mockResolvedValue({ on: vi.fn() });
+    dispatchBatch.mockResolvedValue({ batchItemFailures: [] });
+    const { handler } = await import("./dispatch-lambda.js");
+
+    readSettingOverrides.mockResolvedValueOnce({ reviewDebounceSeconds: 5 });
+    await handler({ Records: [] });
+    readSettingOverrides.mockResolvedValueOnce({});
+    await handler({ Records: [] });
+
+    expect(dispatchBatch.mock.calls.map(([deps]) => deps.pushDebounceSeconds)).toEqual([5, 60]);
   });
 });

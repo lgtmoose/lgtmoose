@@ -217,33 +217,6 @@ describe("readControlEnv", () => {
   });
 });
 
-describe("readDispatchEnv: the push wait", () => {
-  const vars = {
-    STATE_MACHINE_ARN: "arn:sm",
-    DEAD_LETTER_QUEUE_URL: "https://sqs/dlq",
-    DATABASE_SECRET_ARN: "arn:secret",
-    DATABASE_NAME: "lgtmoose",
-  };
-
-  it("reads LGTMOOSE_REVIEW_DEBOUNCE_SECONDS, and leaves it out when unset", () => {
-    expect(readDispatchEnv({ ...vars, LGTMOOSE_REVIEW_DEBOUNCE_SECONDS: " 300 " })).toMatchObject({
-      pushDebounceSeconds: 300,
-    });
-    expect(readDispatchEnv({ ...vars, LGTMOOSE_REVIEW_DEBOUNCE_SECONDS: "0" })).toMatchObject({
-      pushDebounceSeconds: 0,
-    });
-    expect(readDispatchEnv(vars)).not.toHaveProperty("pushDebounceSeconds");
-  });
-
-  it("refuses a wait that isn't 0 to 1800 whole seconds", () => {
-    for (const value of ["-1", "1801", "1.5", "soon"]) {
-      expect(() => readDispatchEnv({ ...vars, LGTMOOSE_REVIEW_DEBOUNCE_SECONDS: value })).toThrow(
-        /0 to 1800/,
-      );
-    }
-  });
-});
-
 describe("readDispatchEnv", () => {
   it("reads the dispatcher's variables, trimmed, or names the missing ones", () => {
     expect(
@@ -274,44 +247,17 @@ describe("readReconcileEnv", () => {
     ALLOWED_ORGS: " acme, beta ,",
   };
 
-  it("reads the reconciler's variables, in shadow mode unless told otherwise", () => {
+  it("reads the reconciler's variables and the artifact bucket", () => {
     expect(readReconcileEnv(env)).toEqual({
       jobQueueUrl: "https://sqs/jobs.fifo",
       databaseSecretArn: "arn:db",
       databaseName: "lgtmoose",
       githubAppSecretArn: "arn:app",
       allowedOrgs: ["acme", "beta"],
-      shadow: true,
-      lookbackHours: 24,
-      feedback: { threshold: 0.5, minSamples: 3, maxComments: 100 },
     });
-    expect(
-      readReconcileEnv({ ...env, LGTMOOSE_SHADOW: "false", RECONCILE_LOOKBACK_HOURS: "6" }),
-    ).toMatchObject({ shadow: false, lookbackHours: 6 });
-    expect(() => readReconcileEnv({ ...env, RECONCILE_LOOKBACK_HOURS: "1.5" })).toThrow(
-      "RECONCILE_LOOKBACK_HOURS",
-    );
-  });
-
-  it("reads the feedback settings and the artifact bucket", () => {
-    expect(
-      readReconcileEnv({
-        ...env,
-        ARTIFACT_BUCKET: "artifacts",
-        FEEDBACK_ACCEPTANCE_THRESHOLD: "0.3",
-        FEEDBACK_MIN_SAMPLES: "5",
-        FEEDBACK_MAX_COMMENTS: "0",
-      }),
-    ).toMatchObject({
+    expect(readReconcileEnv({ ...env, ARTIFACT_BUCKET: "artifacts" })).toMatchObject({
       artifactBucket: "artifacts",
-      feedback: { threshold: 0.3, minSamples: 5, maxComments: 0 },
     });
-    expect(() => readReconcileEnv({ ...env, FEEDBACK_ACCEPTANCE_THRESHOLD: "2" })).toThrow(
-      "FEEDBACK_ACCEPTANCE_THRESHOLD",
-    );
-    expect(() => readReconcileEnv({ ...env, FEEDBACK_MIN_SAMPLES: "0" })).toThrow(
-      "FEEDBACK_MIN_SAMPLES",
-    );
   });
 
   it("names missing variables, and an allowed-orgs list with no org in it", () => {

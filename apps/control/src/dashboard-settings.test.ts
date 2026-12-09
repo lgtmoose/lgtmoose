@@ -73,6 +73,8 @@ const deps: DashboardDeps = {
   allowedOrgs: ["acme"],
   // The deploy file's budgets, as `LGTMOOSE_BUDGETS` gives them.
   budgets: budgetsSchema.parse({ monthlyUsd: 100, perRepoMonthlyUsd: 40 }),
+  // The file's other runtime sections, as `LGTMOOSE_RUNTIME_FILE` gives them: tickets off.
+  runtimeFile: { shadow: true, maxExplanations: 3, reconcileIntervalMinutes: 120 },
   settings: postgresSettings(db),
   now: () => NOW,
   log: (message, fields) => logged.push({ message, ...(fields === undefined ? {} : { fields }) }),
@@ -328,5 +330,68 @@ describe("with the dashboard's session", () => {
     const put = await member("PUT", "/api/settings/budgets.perRepoMonthlyUsd", { value: 60 });
     expect(put.status).toBe(403);
     expect((await member("GET", "/api/settings")).status).toBe(200);
+  });
+});
+
+describe("settings that aren't budgets (NIC-1408)", () => {
+  it("lists them with the file's values and the schema's defaults", async () => {
+    expect(await entry("shadow")).toMatchObject({ value: true, source: "file", default: true });
+    expect(await entry("maxExplanations")).toMatchObject({ value: 3, default: 5 });
+    expect(await entry("reconcileLookbackHours")).toMatchObject({ value: 24, default: 24 });
+    expect(await entry("feedback.minSamples")).toMatchObject({ value: 3, default: 3 });
+    // Ticket coverage is off in the file.
+    expect(await entry("tickets.detailsOnPublicRepos")).toMatchObject({
+      value: null,
+      default: false,
+    });
+  });
+
+  it("sets a boolean, recorded like any change, and refuses a string for it", async () => {
+    const put = await call(OWNER, "PUT", "/api/settings/shadow", { value: false });
+    expect(put).toEqual({ status: 200, body: { key: "shadow", value: false, source: "database" } });
+    expect(await recorded()).toEqual([
+      { key: "shadow", oldValue: null, newValue: false, changedBy: "Olga", source: "token" },
+    ]);
+    const refused = await call(OWNER, "PUT", "/api/settings/commandHint", { value: "false" });
+    expect(refused.status).toBe(400);
+    expect(String(refused.body.error)).toMatch(/commandHint/);
+  });
+
+  it("checks the lookback against the file's reconcile interval", async () => {
+    // The file's interval is 120 minutes: an hour doesn't cover it.
+    const refused = await call(OWNER, "PUT", "/api/settings/reconcileLookbackHours", { value: 1 });
+    expect(refused.status).toBe(400);
+    expect(String(refused.body.error)).toMatch(/reconcileIntervalMinutes/);
+    const put = await call(OWNER, "PUT", "/api/settings/reconcileLookbackHours", { value: 2 });
+    expect(put.status).toBe(200);
+  });
+
+  it("refuses a ticket setting while the file has ticket coverage off", async () => {
+    const refused = await call(OWNER, "PUT", "/api/settings/tickets.maxPerPullRequest", {
+      value: 5,
+    });
+    expect(refused.status).toBe(400);
+    expect(String(refused.body.error)).toMatch(/tickets\.provider/);
+    expect(await db.select().from(settings)).toEqual([]);
+  });
+
+  it("reads shadow mode as each request starts, for the findings it counts", async () => {
+    const asked: boolean[] = [];
+    const counting: DashboardDeps = {
+      ...deps,
+      storeFor: (options) => {
+        asked.push(options.live);
+        return drizzleDashboardStore(db, options);
+      },
+    };
+    const read = () =>
+      handleDashboardRequest(
+        counting,
+        request("GET", "/api/settings", { headers: { [TOKEN_HEADER]: MEMBER } }),
+      );
+    await read();
+    await call(OWNER, "PUT", "/api/settings/shadow", { value: false });
+    await read();
+    expect(asked).toEqual([false, true]);
   });
 });

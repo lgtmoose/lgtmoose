@@ -950,7 +950,7 @@ describe("reconciler", () => {
     });
   });
 
-  it("runs one at a time in the VPC, with the allowed orgs and shadow mode", () => {
+  it("runs one at a time in the VPC, with the allowed orgs, shadow mode and its interval", () => {
     const [, fn] = reconciler();
     expect(fn.Properties.VpcConfig).toBeDefined();
     expect(fn.Properties.ReservedConcurrentExecutions).toBe(1);
@@ -959,6 +959,7 @@ describe("reconciler", () => {
       ALLOWED_ORGS: "lgtmoose",
       LGTMOOSE_SHADOW: "true",
       RECONCILE_LOOKBACK_HOURS: "24",
+      RECONCILE_INTERVAL_MINUTES: "30",
     });
   });
 

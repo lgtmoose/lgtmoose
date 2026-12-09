@@ -52,6 +52,7 @@ import {
 import { listWaiting, type WaitingStore } from "./dashboard-waiting.js";
 import {
   effectiveBudgets,
+  effectiveShadow,
   handleSettingsRequest,
   isSettingsRequest,
   type SettingsStore,
@@ -108,6 +109,16 @@ export interface DashboardDeps {
    * Left out: none.
    */
   budgets?: Budgets;
+  /**
+   * The deploy config's other runtime sections (`runtimeFileOf`, NIC-1408), as the file sets
+   * them: what the Settings page shows without an override. Left out, the schema's defaults.
+   */
+  runtimeFile?: Record<string, unknown>;
+  /**
+   * The store for shadow mode as it is now (`live`: out of it), when shadow mode can be
+   * overridden: each request uses it in place of `store`. Left out, `store` is used as is.
+   */
+  storeFor?(options: { live: boolean }): DashboardStore;
   /**
    * Runtime setting overrides (NIC-1408), put over the file's values when a request reads them.
    * Left out, the file's values apply and the settings routes answer 404.
@@ -635,9 +646,14 @@ async function acceptance(
 
 /** Handles one request to `/api/*`. */
 export async function handleDashboardRequest(
-  deps: DashboardDeps,
+  given: DashboardDeps,
   request: DashboardRequest,
 ): Promise<DashboardResponse> {
+  // Shadow mode is a runtime setting (NIC-1408): read as each request starts.
+  const deps =
+    given.storeFor === undefined
+      ? given
+      : { ...given, store: given.storeFor({ live: !(await effectiveShadow(given)) }) };
   const route = `${request.method} ${request.path}`;
   if (route === "GET /api/auth/login") return login(deps);
   if (route === `GET ${CALLBACK_PATH}`) return callback(deps, request);

@@ -10,8 +10,6 @@ import {
   type VerifyRunsPolicy,
 } from "@lgtmoose/config";
 import { firstSharedPosition } from "@lgtmoose/pipeline";
-import { DEFAULT_ACCEPTANCE_THRESHOLD, DEFAULT_MIN_SAMPLES } from "@lgtmoose/core";
-import { DEFAULT_MAX_FEEDBACK_COMMENTS } from "./feedback.js";
 import { DEFAULT_MAX_EXPLANATIONS } from "./explain.js";
 import { DEFAULT_MAX_REPLY_JUDGEMENTS } from "./replies.js";
 
@@ -72,22 +70,6 @@ export interface DispatchEnv {
   databaseName: string;
   /** `CONVERSATION_QUEUE_URL`: where comment jobs go. Unset, they're dropped as before. */
   conversationQueueUrl?: string;
-  /** `LGTMOOSE_REVIEW_DEBOUNCE_SECONDS` (`reviewDebounceSeconds`): a push's wait. Unset: 60. */
-  pushDebounceSeconds?: number;
-}
-
-/**
- * `LGTMOOSE_REVIEW_DEBOUNCE_SECONDS`: how long a push's review waits for the next push, 0 to
- * 1800 seconds. Unset or blank: the default. Anything else is a setup error.
- */
-export function readDebounceSeconds(env: Env): number | undefined {
-  const value = env.LGTMOOSE_REVIEW_DEBOUNCE_SECONDS?.trim();
-  if (!value) return undefined;
-  const seconds = Number(value);
-  if (!Number.isInteger(seconds) || seconds < 0 || seconds > 1800) {
-    throw new Error("LGTMOOSE_REVIEW_DEBOUNCE_SECONDS must be a whole number from 0 to 1800.");
-  }
-  return seconds;
 }
 
 /** Reads the dispatcher's settings, or says which variables are missing (blank counts). */
@@ -100,12 +82,7 @@ export function readDispatchEnv(env: Env): DispatchEnv | { missing: string[] } {
   });
   if ("missing" in read) return read;
   const conversationQueueUrl = env.CONVERSATION_QUEUE_URL?.trim();
-  const pushDebounceSeconds = readDebounceSeconds(env);
-  return {
-    ...read,
-    ...(conversationQueueUrl ? { conversationQueueUrl } : {}),
-    ...(pushDebounceSeconds === undefined ? {} : { pushDebounceSeconds }),
-  };
+  return { ...read, ...(conversationQueueUrl ? { conversationQueueUrl } : {}) };
 }
 
 /** What the conversation Lambda reads from its environment, set by the Workflow stack. */
@@ -115,8 +92,6 @@ export interface ConversationEnv {
   databaseSecretArn: string;
   databaseName: string;
   githubAppSecretArn: string;
-  /** Nothing is written to GitHub in shadow mode. Anything but "false" is on. */
-  shadow: boolean;
   /**
    * `ARTIFACT_BUCKET`: where `verify-plan` reads a head's stored plan (NIC-1284). Without it,
    * `verify-plan` replies that the plan couldn't be read.
@@ -134,11 +109,7 @@ export function readConversationEnv(env: Env): ConversationEnv | { missing: stri
   });
   if ("missing" in read) return read;
   const artifactBucket = env.ARTIFACT_BUCKET?.trim();
-  return {
-    ...read,
-    shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
-    ...(artifactBucket ? { artifactBucket } : {}),
-  };
+  return { ...read, ...(artifactBucket ? { artifactBucket } : {}) };
 }
 
 /** What the reconciler Lambda reads from its environment, set by the Workflow stack. */
@@ -150,22 +121,14 @@ export interface ReconcileEnv {
   githubAppSecretArn: string;
   /** GitHub orgs or users whose repositories may be reviewed. */
   allowedOrgs: string[];
-  /** Labels are left alone in shadow mode. Anything but "false" is on. */
-  shadow: boolean;
-  /** `RECONCILE_LOOKBACK_HOURS`: reviews are queued only for PRs updated this recently. */
-  lookbackHours: number;
   /** `ARTIFACT_BUCKET`: where the feedback report goes. Without it, none is written. */
   artifactBucket?: string;
-  /** Feedback signals (NIC-841): `FEEDBACK_*`. */
-  feedback: { threshold: number; minSamples: number; maxComments: number };
   /**
    * `STATE_MACHINE_ARN`: the review workflow, which bootstraps from review history run on
    * (NIC-1080). Without it, none are started.
    */
   stateMachineArn?: string;
 }
-
-export const DEFAULT_RECONCILE_LOOKBACK_HOURS = 24;
 
 /** Reads the reconciler's settings, or says which variables are missing (blank counts). */
 export function readReconcileEnv(env: Env): ReconcileEnv | { missing: string[] } {
@@ -182,36 +145,11 @@ export function readReconcileEnv(env: Env): ReconcileEnv | { missing: string[] }
     .map((org) => org.trim())
     .filter((org) => org.length > 0);
   if (allowedOrgs.length === 0) return { missing: ["ALLOWED_ORGS"] };
-  const lookback = env.RECONCILE_LOOKBACK_HOURS?.trim();
-  const lookbackHours = lookback ? Number(lookback) : DEFAULT_RECONCILE_LOOKBACK_HOURS;
-  if (!Number.isSafeInteger(lookbackHours) || lookbackHours <= 0) {
-    throw new Error("RECONCILE_LOOKBACK_HOURS must be a whole number of hours.");
-  }
-  const threshold = Number(
-    env.FEEDBACK_ACCEPTANCE_THRESHOLD?.trim() || DEFAULT_ACCEPTANCE_THRESHOLD,
-  );
-  if (!(threshold >= 0 && threshold <= 1)) {
-    throw new Error("FEEDBACK_ACCEPTANCE_THRESHOLD must be a number from 0 to 1.");
-  }
-  const whole = (name: string, fallback: number, min: number) => {
-    const value = Number(env[name]?.trim() || fallback);
-    if (!Number.isSafeInteger(value) || value < min) {
-      throw new Error(`${name} must be a whole number of at least ${min}.`);
-    }
-    return value;
-  };
   const artifactBucket = env.ARTIFACT_BUCKET?.trim();
   return {
     ...read,
     allowedOrgs,
-    shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
-    lookbackHours,
     ...(artifactBucket ? { artifactBucket } : {}),
-    feedback: {
-      threshold,
-      minSamples: whole("FEEDBACK_MIN_SAMPLES", DEFAULT_MIN_SAMPLES, 1),
-      maxComments: whole("FEEDBACK_MAX_COMMENTS", DEFAULT_MAX_FEEDBACK_COMMENTS, 0),
-    },
     ...(env.STATE_MACHINE_ARN?.trim() ? { stateMachineArn: env.STATE_MACHINE_ARN.trim() } : {}),
   };
 }
@@ -222,7 +160,6 @@ export interface LearningsSyncEnv {
   databaseName: string;
   githubAppSecretArn: string;
   allowedOrgs: string[];
-  shadow: boolean;
 }
 
 export function readLearningsSyncEnv(env: Env): LearningsSyncEnv | { missing: string[] } {
@@ -238,7 +175,7 @@ export function readLearningsSyncEnv(env: Env): LearningsSyncEnv | { missing: st
     .map((org) => org.trim())
     .filter((org) => org.length > 0);
   if (allowedOrgs.length === 0) return { missing: ["ALLOWED_ORGS"] };
-  return { ...read, allowedOrgs, shadow: env.LGTMOOSE_SHADOW?.trim() !== "false" };
+  return { ...read, allowedOrgs };
 }
 
 /** How the review runs, from the deploy config. The Workflow stack sets these on the task. */
@@ -358,20 +295,6 @@ export function readReviewSettings(env: Env): ReviewSettings {
 }
 
 /**
- * The most pending learnings one author may have in an org, from
- * `LGTMOOSE_MAX_PENDING_LEARNINGS` (`learnings.maxPendingPerAuthor`). Unset: the policy's default.
- */
-export function readMaxPendingLearnings(env: Env): number | undefined {
-  const value = env.LGTMOOSE_MAX_PENDING_LEARNINGS?.trim() ?? "";
-  if (value === "") return undefined;
-  const limit = Number(value);
-  if (!Number.isSafeInteger(limit) || limit < 1) {
-    throw new Error("LGTMOOSE_MAX_PENDING_LEARNINGS must be a whole number of at least 1.");
-  }
-  return limit;
-}
-
-/**
  * The cost cap of one bootstrap from review history, in USD, from
  * `LGTMOOSE_BOOTSTRAP_MAX_COST_USD` (`learnings.bootstrapMaxCostUsd`, NIC-1080). Unset: the default.
  */
@@ -383,21 +306,6 @@ export function readBootstrapMaxCost(env: Env): number | undefined {
     throw new Error("LGTMOOSE_BOOTSTRAP_MAX_COST_USD must be a number of dollars, 0 or more.");
   }
   return cap;
-}
-
-/**
- * On how many PRs a pattern must be rejected before a learning is proposed, from
- * `LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD` (`learnings.repeatThreshold`, NIC-1081). Unset: the
- * default, 2.
- */
-export function readRepeatThreshold(env: Env): number | undefined {
-  const value = env.LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD?.trim() ?? "";
-  if (value === "") return undefined;
-  const threshold = Number(value);
-  if (!Number.isSafeInteger(threshold) || threshold < 2) {
-    throw new Error("LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD must be a whole number of at least 2.");
-  }
-  return threshold;
 }
 
 /**

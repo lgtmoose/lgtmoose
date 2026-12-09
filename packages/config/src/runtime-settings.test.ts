@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { budgetsSchema } from "./budgets.js";
+import { deployConfigSchema } from "./deploy.js";
 import {
   RUNTIME_SETTING_KEYS,
   applyRuntimeSettings,
+  applyRuntimeSettingsTo,
   isRuntimeSettingKey,
+  runtimeFileOf,
   runtimeSettingInfo,
   settingAt,
 } from "./runtime-settings.js";
@@ -72,5 +75,85 @@ describe("runtime setting keys", () => {
       settingAt({ budgets: { prices: { deep: { input: 4 } } } }, "budgets.prices.deep.input"),
     ).toBe(4);
     expect(settingAt({}, "budgets.monthlyUsd")).toBeUndefined();
+  });
+});
+
+describe("settings that aren't budgets", () => {
+  it("checks the deploy schema's cross-field rule: the lookback covers the interval", () => {
+    const file = { reconcileIntervalMinutes: 120 };
+    const short = applyRuntimeSettings(file, { reconcileLookbackHours: 1 });
+    expect(short.success).toBe(false);
+    if (!short.success) expect(short.message).toMatch(/reconcileIntervalMinutes/);
+    expect(applyRuntimeSettings(file, { reconcileLookbackHours: 2 }).success).toBe(true);
+    // The interval is infrastructure: never overridden.
+    expect(isRuntimeSettingKey("reconcileIntervalMinutes")).toBe(false);
+  });
+
+  it("refuses a ticket setting with ticket coverage off, and applies it with coverage on", () => {
+    expect(applyRuntimeSettings({}, { "tickets.maxPerPullRequest": 5 }).success).toBe(false);
+    const on = applyRuntimeSettings(
+      { tickets: { provider: "linear", teamKeys: ["ENG"] } },
+      { "tickets.maxPerPullRequest": 5, "tickets.detailsOnPublicRepos": true },
+    );
+    if (!on.success) throw new Error(on.message);
+    expect(on.config.tickets).toEqual({
+      provider: "linear",
+      maxPerPullRequest: 5,
+      teamKeys: ["ENG"],
+      detailsOnPublicRepos: true,
+    });
+  });
+
+  it("checks booleans and ranges as the deploy file's are", () => {
+    expect(applyRuntimeSettings({}, { shadow: "false" }).success).toBe(false);
+    expect(applyRuntimeSettings({}, { reviewDebounceSeconds: 1801 }).success).toBe(false);
+    expect(applyRuntimeSettings({}, { "feedback.acceptanceThreshold": 1.5 }).success).toBe(false);
+    expect(applyRuntimeSettings({}, { "learnings.repeatThreshold": 1 }).success).toBe(false);
+    const applied = applyRuntimeSettings({}, { shadow: false, "learnings.repeatThreshold": 3 });
+    if (!applied.success) throw new Error(applied.message);
+    expect(applied.config.shadow).toBe(false);
+    expect(applied.config.learnings).toMatchObject({ repeatThreshold: 3, maxPendingPerAuthor: 5 });
+  });
+
+  it("gives a section's settings the file's other values in it", () => {
+    const applied = applyRuntimeSettings(
+      { feedback: { acceptanceThreshold: 0.3, minSamples: 5, maxCommentsPerRun: 10 } },
+      { "feedback.minSamples": 8 },
+    );
+    if (!applied.success) throw new Error(applied.message);
+    expect(applied.config.feedback).toEqual({
+      acceptanceThreshold: 0.3,
+      minSamples: 8,
+      maxCommentsPerRun: 10,
+    });
+  });
+});
+
+describe("applyRuntimeSettingsTo", () => {
+  it("applies only the overrides in the file's sections", () => {
+    const applied = applyRuntimeSettingsTo(
+      { shadow: true },
+      { shadow: false, "tickets.maxPerPullRequest": 5, maxExplanations: -1 },
+    );
+    if (!applied.success) throw new Error(applied.message);
+    expect(applied.config.shadow).toBe(false);
+    expect(applied.config.maxExplanations).toBe(5);
+  });
+});
+
+describe("runtimeFileOf", () => {
+  it("is the deploy config's runtime sections but budgets, interval included", () => {
+    const config = deployConfigSchema.parse({
+      allowedOrgs: ["acme"],
+      providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+      shadow: false,
+      reconcileIntervalMinutes: 60,
+      budgets: { monthlyUsd: 100 },
+    });
+    const file = runtimeFileOf(config);
+    expect(file).toMatchObject({ shadow: false, reconcileIntervalMinutes: 60, maxExplanations: 5 });
+    expect(file).not.toHaveProperty("budgets");
+    expect(file).not.toHaveProperty("providers");
+    expect(file).not.toHaveProperty("tickets");
   });
 });

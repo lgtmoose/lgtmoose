@@ -35,10 +35,15 @@ function draftOf(value: unknown): string {
   return value === null || value === undefined ? "" : settingValue(value);
 }
 
+/** Whether a setting is on or off: its value, or its default, is a boolean. */
+function isSwitch(setting: Setting): boolean {
+  return typeof (setting.value ?? setting.default) === "boolean";
+}
+
 /**
- * One setting's number field (every runtime setting is a number: USD, prices or counts), Save
- * and, for an override, Reset to file. While a request is out, its controls are disabled; the
- * API's refusal shows under them.
+ * One setting's field, Save and, for an override, Reset to file: a checkbox for a setting that
+ * is on or off, a number field for the rest (USD, prices, counts and seconds). While a request
+ * is out, its controls are disabled; the API's refusal shows under them.
  */
 function SettingEditor({
   setting,
@@ -51,6 +56,7 @@ function SettingEditor({
 }): ReactNode {
   const { reload } = usePage();
   const [draft, setDraft] = useState(draftOf(setting.value));
+  const [checked, setChecked] = useState(setting.value === true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const path = `/api/settings/${encodeURIComponent(setting.key)}`;
@@ -77,6 +83,7 @@ function SettingEditor({
         ...(source === "database" ? { updatedBy: login, updatedAt: new Date().toISOString() } : {}),
       };
       setDraft(draftOf(updated.value));
+      setChecked(updated.value === true);
       changed(updated);
     } catch (error) {
       if (error instanceof SignedOut) {
@@ -90,6 +97,10 @@ function SettingEditor({
   };
 
   const save = (): void => {
+    if (isSwitch(setting)) {
+      void request("PUT", checked);
+      return;
+    }
     const number = Number(draft);
     if (draft.trim() === "" || !Number.isFinite(number)) {
       setMessage("Enter a number.");
@@ -107,14 +118,24 @@ function SettingEditor({
         save();
       }}
     >
-      <input
-        type="number"
-        step="any"
-        aria-label={label}
-        value={draft}
-        disabled={busy}
-        onChange={(event) => setDraft(event.target.value)}
-      />{" "}
+      {isSwitch(setting) ? (
+        <input
+          type="checkbox"
+          aria-label={label}
+          checked={checked}
+          disabled={busy}
+          onChange={(event) => setChecked(event.target.checked)}
+        />
+      ) : (
+        <input
+          type="number"
+          step="any"
+          aria-label={label}
+          value={draft}
+          disabled={busy}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+      )}{" "}
       <button type="submit" disabled={busy}>
         Save
       </button>

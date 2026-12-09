@@ -9,6 +9,7 @@ import {
   planModelChecks,
   verifyRunsPolicy,
   verifyRunsProp,
+  type RuntimeConfig,
 } from "@lgtmoose/config";
 import {
   ensureDashboardRole,
@@ -50,7 +51,13 @@ import { drizzleLearningSyncStore, githubLearningsSync } from "../learnings-sync
 import { log } from "../log.js";
 import { metricsLine, reconcile } from "../reconcile.js";
 import { drizzleReconcileStore, githubReconcile } from "../reconcile-aws.js";
-import { budgetsWithOverrides, settleStaleSpend } from "../spend.js";
+import {
+  RUNTIME_READS,
+  runtimeWithOverrides,
+  sectionsOf,
+  ticketsWith,
+} from "../runtime-settings.js";
+import { settleStaleSpend } from "../spend.js";
 import { firstSharedFor } from "../env.js";
 import { drizzleReplyStore } from "../replies-aws.js";
 import { ticketSourceFor } from "../tickets.js";
@@ -158,34 +165,47 @@ async function main(): Promise<void> {
     },
     secret,
   });
-  const tickets = ticketSourceFor(settings.tickets, secret);
   // People's own tokens (NIC-1230) in a subdirectory of their own, which the dashboard shares for
   // its token form (NIC-1231): `<secrets dir>/person` unless set.
   const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
-  // Runtime settings (NIC-1408): the file's budgets with the overrides on top, read as each
-  // execution and each reconcile starts, so a change applies to the next one.
-  const runtimeBudgets = async () =>
-    budgetsWithOverrides(config.budgets, await readSettingOverrides(db));
-  const control = {
-    ...controlDepsFor({
-      app,
-      db,
-      store,
-      // Prepare and post report back to Step Functions only on AWS.
-      tokens: { succeed: async () => undefined, fail: async () => undefined },
-      shadow: config.shadow,
-      embedder,
-      ...(tickets === undefined ? {} : { tickets }),
-      maxPendingLearnings: config.learnings.maxPendingPerAuthor,
-      bootstrapMaxCostUsd: config.learnings.bootstrapMaxCostUsd,
-      repeatThreshold: config.learnings.repeatThreshold,
-      budgets: config.budgets,
-      commandAliases: config.commandAliases,
-      firstShared: firstSharedFor(config),
-    }),
-    // The access gate: whether a person's secret file is there, never its value.
-    authorCredentials: composeAuthorCredentials(personDir),
+  // Runtime settings (NIC-1408): the file's with the overrides on top, read as each execution,
+  // dispatch, conversation batch and scheduled run starts, so a change applies to the next one.
+  const runtime = async (reads: readonly string[]) =>
+    runtimeWithOverrides(sectionsOf(config, reads), await readSettingOverrides(db));
+  const controlFor = (values: RuntimeConfig) => {
+    const tickets = ticketSourceFor(ticketsWith(settings.tickets, values), secret);
+    return {
+      ...controlDepsFor({
+        app,
+        db,
+        store,
+        // Prepare and post report back to Step Functions only on AWS.
+        tokens: { succeed: async () => undefined, fail: async () => undefined },
+        shadow: values.shadow,
+        embedder,
+        ...(tickets === undefined ? {} : { tickets }),
+        maxPendingLearnings: values.learnings.maxPendingPerAuthor,
+        bootstrapMaxCostUsd: config.learnings.bootstrapMaxCostUsd,
+        repeatThreshold: values.learnings.repeatThreshold,
+        budgets: values.budgets,
+        commandAliases: config.commandAliases,
+        firstShared: firstSharedFor(config),
+      }),
+      // The access gate: whether a person's secret file is there, never its value.
+      authorCredentials: composeAuthorCredentials(personDir),
+    };
   };
+  // For what doesn't start an execution, such as failing one a stopped runner left.
+  const control = controlFor(runtimeWithOverrides(config, {}));
+  const reviewSettings = (values: RuntimeConfig) => ({
+    model: settings.reviewerModel,
+    batchTimeoutMs: BATCH_TIMEOUT_MS,
+    maxReplyJudgements: values.maxReplyJudgements,
+    maxExplanations: values.maxExplanations,
+    chain: config,
+    // The planner writes scenarios only for a repository verify runs may run (NIC-1356).
+    ...verifyRunsProp(verifyRunsPolicy(config)),
+  });
 
   const docker = new Docker(
     socketTransport(process.env.DOCKER_SOCKET?.trim() || "/var/run/docker.sock"),
@@ -261,20 +281,15 @@ async function main(): Promise<void> {
     dispatchStore: drizzleDispatchStore(db),
     checksWaits: drizzleChecksWaits(db),
     conversation: queueSender(conversations),
-    pushDebounceSeconds: config.reviewDebounceSeconds,
+    pushDebounceSeconds: async () => (await runtime(RUNTIME_READS.dispatch)).reviewDebounceSeconds,
     workflow: {
       control,
-      budgets: runtimeBudgets,
-      runBatch,
-      settings: {
-        model: settings.reviewerModel,
-        batchTimeoutMs: BATCH_TIMEOUT_MS,
-        maxReplyJudgements: config.maxReplyJudgements,
-        maxExplanations: config.maxExplanations,
-        chain: config,
-        // The planner writes scenarios only for a repository verify runs may run (NIC-1356).
-        ...verifyRunsProp(verifyRunsPolicy(config)),
+      async forExecution() {
+        const values = await runtime(RUNTIME_READS.control);
+        return { control: controlFor(values), settings: reviewSettings(values) };
       },
+      runBatch,
+      settings: reviewSettings(runtimeWithOverrides(config, {})),
       maxConcurrency: config.maxConcurrency,
       runnerAlive: async (id) => (await runners.live(staleMs)).has(id),
       attempts: 3,
@@ -303,42 +318,45 @@ async function main(): Promise<void> {
     });
     return slugOnce;
   };
-  const conversationDeps = {
-    async github(installationId: number) {
-      const token = installationTokenProvider({
-        ...app,
-        installationId,
-        timeoutMs: GITHUB_TIMEOUT_MS,
-      });
-      return githubConversation(
-        new GitHubClient({ token, timeoutMs: GITHUB_TIMEOUT_MS }),
-        slug,
-        log,
-      );
-    },
-    store: drizzleConversationStore(db),
-    learnings: drizzleLearningStore(db),
-    maxPendingLearnings: config.learnings.maxPendingPerAuthor,
-    // An `ignore` may complete a repeated rejection (NIC-1081).
-    ...(control.outcomes === undefined ? {} : { outcomes: control.outcomes }),
-    replies: drizzleReplyStore(db),
-    maxExplanations: config.maxExplanations,
-    commandAliases: config.commandAliases,
-    commandHint: config.commandHint,
-    // `verify-plan` posts a head's stored plan (NIC-1284).
-    storedPlan: (key: string) => store.getText(key),
-    // Verify runs (NIC-1319): only when the deployment turned them on.
-    ...verifyRunsProp(verifyRunsPolicy(config)),
-    queue: sender,
-    shadow: config.shadow,
-    // Named-check overrides (NIC-1241).
-    namedChecks: drizzleNamedCheckStore(db),
-    log,
+  const conversationDeps = (values: RuntimeConfig) => {
+    const { outcomes } = controlFor(values);
+    return {
+      async github(installationId: number) {
+        const token = installationTokenProvider({
+          ...app,
+          installationId,
+          timeoutMs: GITHUB_TIMEOUT_MS,
+        });
+        return githubConversation(
+          new GitHubClient({ token, timeoutMs: GITHUB_TIMEOUT_MS }),
+          slug,
+          log,
+        );
+      },
+      store: drizzleConversationStore(db),
+      learnings: drizzleLearningStore(db),
+      maxPendingLearnings: values.learnings.maxPendingPerAuthor,
+      // An `ignore` may complete a repeated rejection (NIC-1081).
+      ...(outcomes === undefined ? {} : { outcomes }),
+      replies: drizzleReplyStore(db),
+      maxExplanations: values.maxExplanations,
+      commandAliases: config.commandAliases,
+      commandHint: values.commandHint,
+      // `verify-plan` posts a head's stored plan (NIC-1284).
+      storedPlan: (key: string) => store.getText(key),
+      // Verify runs (NIC-1319): only when the deployment turned them on.
+      ...verifyRunsProp(verifyRunsPolicy(config)),
+      queue: sender,
+      shadow: values.shadow,
+      // Named-check overrides (NIC-1241).
+      namedChecks: drizzleNamedCheckStore(db),
+      log,
+    };
   };
 
   // The scheduled Lambdas.
   const credentialsAgain = reconcileCredentials(config, composeAuthorCredentials(personDir));
-  const reconcileDeps = {
+  const reconcileDeps = (values: RuntimeConfig) => ({
     github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
     store: drizzleReconcileStore(db),
     queue: {
@@ -348,8 +366,8 @@ async function main(): Promise<void> {
       ) => sender.sendWith(job, options),
     },
     allowedOrgs: config.allowedOrgs,
-    shadow: config.shadow,
-    lookbackMs: config.reconcileLookbackHours * 3_600_000,
+    shadow: values.shadow,
+    lookbackMs: values.reconcileLookbackHours * 3_600_000,
     log,
     // The access gate: PRs turned away for credentials, queued again once they're stored.
     ...(credentialsAgain === undefined ? {} : { credentials: credentialsAgain }),
@@ -365,21 +383,23 @@ async function main(): Promise<void> {
       // Only personal providers: nothing to run a bootstrap's batches on.
       ...bootstrapRefusalFor(config),
     },
-  };
+  });
   const reconcileOnce = async () => {
-    const counts = await reconcile(reconcileDeps);
+    const values = await runtime(RUNTIME_READS.reconcile);
+    const { outcomes } = controlFor(values);
+    const counts = await reconcile(reconcileDeps(values));
     counts.learningsRetired = await retireUnusedLearnings(drizzleLearningStore(db));
     const feedback = await collectFeedback({
       store: drizzleFeedbackStore(db),
       github: githubFeedback(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
       putReport: (key, body) => store.putText(key, body),
       log,
-      maxComments: config.feedback.maxCommentsPerRun,
-      threshold: config.feedback.acceptanceThreshold,
-      minSamples: config.feedback.minSamples,
+      maxComments: values.feedback.maxCommentsPerRun,
+      threshold: values.feedback.acceptanceThreshold,
+      minSamples: values.feedback.minSamples,
       // A comment newly 👎'd may complete a repeated rejection (NIC-1081).
       onRejected: (comment) =>
-        control.outcomes?.rejected(comment.installationId, comment.repo, [
+        outcomes?.rejected(comment.installationId, comment.repo, [
           { findingId: comment.findingId },
         ]) ?? Promise.resolve(),
     });
@@ -387,7 +407,6 @@ async function main(): Promise<void> {
     counts.categoriesFlagged = feedback.categoriesFlagged;
     counts.errors += feedback.errors;
     // Findings declined from the CLI or the dashboard (NIC-1140): outcome learning.
-    const outcomes = control.outcomes;
     if (outcomes !== undefined) {
       await learnFromAnswers({
         store: drizzleAnswerLearningStore(db),
@@ -404,9 +423,8 @@ async function main(): Promise<void> {
     }
     // Spend caps (NIC-1079): settle runs post never reached, from their batches' outputs.
     try {
-      const budgets = await runtimeBudgets();
       await settleStaleSpend(
-        { store: postgresSpend(db), budgets, firstShared: firstSharedFor(config) },
+        { store: postgresSpend(db), budgets: values.budgets, firstShared: firstSharedFor(config) },
         store,
         new Date(),
         log,
@@ -414,22 +432,22 @@ async function main(): Promise<void> {
       );
     } catch (error) {
       counts.errors += 1;
-      log("reconcile: runtime settings unread", {
+      log("reconcile: stale spend not settled", {
         error: error instanceof Error ? error.message : String(error),
       });
     }
     process.stdout.write(`${metricsLine(counts, new Date())}\n`);
   };
   // The learnings sync PR (NIC-838), run daily as on AWS.
-  const learningsSync = {
+  const learningsSync = async () => ({
     github: githubLearningsSync(app, { timeoutMs: GITHUB_TIMEOUT_MS, log }),
     store: drizzleLearningSyncStore(db),
     learnings: drizzleLearningStore(db),
     allowedOrgs: config.allowedOrgs,
     commandAliases: config.commandAliases,
-    shadow: config.shadow,
+    shadow: (await runtime(RUNTIME_READS.learningsSync)).shadow,
     log,
-  };
+  });
   // The runner holds every provider's key already, so it checks API-key models too (NIC-1121).
   const modelChecks = planModelChecks(config).checks;
   // Compose refuses Bedrock providers (`localSettings`), so there's never a Bedrock model here.
@@ -503,7 +521,12 @@ async function main(): Promise<void> {
     scheduled("reconcile", config.reconcileIntervalMinutes * 60_000, reconcileOnce, 60_000),
     scheduled("credential health", 6 * 3_600_000, health, 30_000),
     // Daily, as on AWS: a repository with the sync on is checked every 30 days (`SYNC_INTERVAL_MS`).
-    scheduled("learnings sync", 24 * 3_600_000, () => syncLearnings(learningsSync), 10 * 60_000),
+    scheduled(
+      "learnings sync",
+      24 * 3_600_000,
+      async () => syncLearnings(await learningsSync()),
+      10 * 60_000,
+    ),
     scheduled(
       "retention sweep",
       24 * 3_600_000,
@@ -528,8 +551,8 @@ async function main(): Promise<void> {
   while (!stopping) {
     try {
       await runner.tick();
-      await consumeConversations(conversations, (records) =>
-        conversationBatch(conversationDeps, records),
+      await consumeConversations(conversations, async (records) =>
+        conversationBatch(conversationDeps(await runtime(RUNTIME_READS.conversation)), records),
       );
     } catch (error) {
       log("tick failed", { error: error instanceof Error ? error.message : String(error) });

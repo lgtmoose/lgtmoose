@@ -184,3 +184,69 @@ describe("the settings page", () => {
     expect(within(row(MONTHLY)).queryByRole("alert")).toBeNull();
   });
 });
+
+describe("a setting that is on or off", () => {
+  const SHADOW = "shadow";
+  const DETAILS = "tickets.detailsOnPublicRepos";
+  const switches = (): Setting[] => [
+    {
+      key: SHADOW,
+      value: true,
+      source: "file",
+      default: true,
+      description: "Record reviews instead of posting them.",
+    },
+    // Ticket coverage is off in the file: no value, a boolean default.
+    {
+      key: DETAILS,
+      value: null,
+      source: "file",
+      default: false,
+      description: "Show ticket text on public repositories.",
+    },
+    ...settings(),
+  ];
+  const checkbox = (key: string) => within(row(key)).getByRole("checkbox") as HTMLInputElement;
+
+  it("gets a checkbox holding its value, under general for a key with no dot", () => {
+    renderPage(<SettingsPage settings={switches()} owner={true} login="ada" />);
+    expect(screen.getAllByRole("heading", { level: 2 })[0]?.textContent).toBe("general");
+    expect(checkbox(SHADOW).checked).toBe(true);
+    expect(checkbox(DETAILS).checked).toBe(false);
+    expect(within(row(SHADOW)).queryByRole("spinbutton")).toBeNull();
+    // Numbers keep their number field.
+    expect(field(MONTHLY).value).toBe("100");
+  });
+
+  it("saves true or false with PUT", async () => {
+    const sent = stubApi({
+      [`PUT /api/settings/${SHADOW}`]: { body: { key: SHADOW, value: false, source: "database" } },
+    });
+    renderPage(<SettingsPage settings={switches()} owner={true} login="ada" />);
+    fireEvent.click(checkbox(SHADOW));
+    fireEvent.click(button(SHADOW, "Save"));
+    await waitFor(() => expect(within(row(SHADOW)).getByText("false")).toBeTruthy());
+    expect(sent).toEqual([
+      { method: "PUT", path: `/api/settings/${SHADOW}`, body: { value: false } },
+    ]);
+    expect(checkbox(SHADOW).checked).toBe(false);
+    expect(button(SHADOW, "Reset to file")).toBeTruthy();
+  });
+
+  it("shows the API's refusal, such as for tickets with coverage off", async () => {
+    const refusal = "✖ Invalid option\n  → at tickets.provider";
+    stubApi({ [`PUT /api/settings/${DETAILS}`]: { status: 400, body: { error: refusal } } });
+    renderPage(<SettingsPage settings={switches()} owner={true} login="ada" />);
+    fireEvent.click(checkbox(DETAILS));
+    fireEvent.click(button(DETAILS, "Save"));
+    expect((await within(row(DETAILS)).findByRole("alert")).textContent).toBe(refusal);
+    expect(checkbox(DETAILS).checked).toBe(true);
+  });
+
+  it("shows a non-owner no checkbox", () => {
+    renderPage(<SettingsPage settings={switches()} owner={false} login="mo" />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    // Its value and its default.
+    expect(within(row(SHADOW)).getAllByText("true")).toHaveLength(2);
+  });
+});

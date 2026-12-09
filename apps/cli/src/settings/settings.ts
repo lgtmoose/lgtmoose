@@ -19,16 +19,17 @@ export const SETTINGS_HELP = `Usage:
   ${CLI} settings set <key> <value>
   ${CLI} settings unset <key>
 
-Runtime settings (the deploy config's budgets for now), changed without a redeploy, through the
-deployment's dashboard API. The deploy config stays the default; a value set here overrides it
-until it's unset. The next review, post, verify or reconcile task uses the change; one already
-running doesn't.
+Runtime settings (budgets, shadow mode, the reply and explain limits, the push wait, the
+reconciler's lookback, and the feedback, learnings and ticket limits), changed without a redeploy,
+through the deployment's dashboard API. The deploy config stays the default; a value set here
+overrides it until it's unset. Work that starts after the change uses it (the next review step,
+comment, push or reconcile run); work already running doesn't.
 
   list          Every runtime setting: its value, and whether it comes from the deploy config
                 (file) or was set here (database).
   get <key>     One setting, with its default and what it does.
-  set <k> <v>   Override a setting. <value> is JSON: 250, or 0.5. It's checked against the
-                deploy config's schema, and refused if invalid.
+  set <k> <v>   Override a setting. <value> is JSON: 250, 0.5 or false. It's checked against
+                the deploy config's schema and rules, and refused if invalid.
   unset <key>   Remove the override: the deploy config's value applies again.
 
 Reading needs membership of an allowed org; changing needs an owner of one. Every change is

@@ -1,4 +1,9 @@
-import { PERSONAL_PROVIDERS_ENV, SECRET_NAMES, readChainConfig } from "@lgtmoose/config";
+import {
+  PERSONAL_PROVIDERS_ENV,
+  SECRET_NAMES,
+  readChainConfig,
+  runtimeFileOf,
+} from "@lgtmoose/config";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { postgresSettings } from "@lgtmoose/db";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -71,11 +76,12 @@ async function main(): Promise<void> {
   const settings =
     configPath === undefined || configPath === "" ? undefined : await readLocalSettings(configPath);
   const budgets = settings === undefined ? readBudgets(process.env) : settings.config.budgets;
-  // Live (shadow off): findings raised in shadow mode and never posted stop counting (NIC-1141).
-  const shadow =
+  // The file's other runtime settings (NIC-1408), shadow mode among them: once it's off, findings
+  // raised in shadow mode and never posted stop counting (NIC-1141).
+  const runtimeFile =
     settings === undefined
-      ? process.env.LGTMOOSE_SHADOW?.trim() !== "false"
-      : settings.config.shadow;
+      ? { shadow: process.env.LGTMOOSE_SHADOW?.trim() !== "false" }
+      : runtimeFileOf(settings.config);
   // The personal providers the page shows a row for (NIC-1230).
   const chain =
     settings === undefined ? readChainConfig(process.env[PERSONAL_PROVIDERS_ENV]) : settings.config;
@@ -95,7 +101,8 @@ async function main(): Promise<void> {
   const db = drizzle({ client: pool });
 
   const deps: DashboardDeps = {
-    store: drizzleDashboardStore(db, { live: !shadow }),
+    store: drizzleDashboardStore(db),
+    storeFor: (options) => drizzleDashboardStore(db, options),
     learnings: drizzleLearningStore(db),
     bootstraps: {
       store: drizzleBootstrapStore(db),
@@ -136,6 +143,7 @@ async function main(): Promise<void> {
     origin: async () => origin,
     allowedOrgs,
     budgets,
+    runtimeFile,
     // Runtime settings (NIC-1408): the overrides, read on each request that needs them.
     settings: postgresSettings(db),
     now: () => new Date(),

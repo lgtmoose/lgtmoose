@@ -1018,6 +1018,8 @@ export class WorkflowStack extends Stack {
         ALLOWED_ORGS: props.allowedOrgs.join(","),
         LGTMOOSE_SHADOW: String(props.shadow),
         RECONCILE_LOOKBACK_HOURS: String(props.reconcileLookbackHours),
+        // The schedule's interval, which an overridden lookback must cover (NIC-1408).
+        RECONCILE_INTERVAL_MINUTES: String(props.reconcileIntervalMinutes),
         // Spend caps' prices, to settle runs post never reached (NIC-1079).
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
         // Where a batch's shared attempts start, after its personal providers' (NIC-1230).

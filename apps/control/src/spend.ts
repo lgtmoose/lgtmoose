@@ -1,6 +1,6 @@
 import {
   DEFAULT_TIER_PRICES,
-  applyRuntimeSettings,
+  applyRuntimeSettingsTo,
   budgetsSchema,
   estimateCost,
   tierPrices,
@@ -143,7 +143,7 @@ export function budgetsWithOverrides(
   file: Budgets,
   overrides: Readonly<Record<string, unknown>>,
 ): Budgets {
-  const applied = applyRuntimeSettings({ budgets: file }, overrides);
+  const applied = applyRuntimeSettingsTo({ budgets: file }, overrides);
   if (!applied.success) throw new Error(`The runtime settings are invalid: ${applied.message}`);
   return applied.config.budgets;
 }

@@ -30,7 +30,7 @@ import {
   readSettingOverrides,
   reviewRuns,
 } from "@lgtmoose/db";
-import { budgetsSchema, type Budgets } from "@lgtmoose/config";
+import { budgetsSchema, type Budgets, type RuntimeConfig } from "@lgtmoose/config";
 import { cloneAtSha, githubCloneUrl } from "@lgtmoose/git";
 import { githubPullReader } from "@lgtmoose/pipeline";
 import { graphQlThreadReader, resolveReviewThread } from "./threads.js";
@@ -80,7 +80,7 @@ import { s3ArtifactStore } from "./s3-store.js";
 import { drizzleChecksWaits } from "./dispatch-aws.js";
 import { drizzleNamedCheckStore } from "./named-checks-aws.js";
 import { drizzleVerifyFindingStore, drizzleVerifyRunStore } from "./verify-runs-aws.js";
-import { budgetsWithOverrides } from "./spend.js";
+import { runtimeWithOverrides, ticketsWith } from "./runtime-settings.js";
 
 export { s3ArtifactStore };
 
@@ -1176,17 +1176,15 @@ function log(message: string, fields: Record<string, unknown> = {}): void {
 export async function awsControlDeps(
   env: ControlEnv,
   options: {
-    shadow: boolean;
-    embeddings?: EmbeddingsSettings;
-    tickets?: TicketSettings;
-    maxPendingLearnings?: number;
-    bootstrapMaxCostUsd?: number;
-    repeatThreshold?: number;
     /**
-     * The deploy config's `budgets` (`LGTMOOSE_BUDGETS`), with the runtime setting overrides
-     * put on top here, once the database is open (NIC-1408). Left out: the file sets no caps.
+     * The deploy file's runtime settings (`readRuntimeFile`), with the overrides put on top
+     * here, once the database is open (NIC-1408): `runtime` in the result.
      */
-    budgets?: Budgets;
+    runtimeFile: Record<string, unknown>;
+    embeddings?: EmbeddingsSettings;
+    /** The provider and its key's secret; the runtime settings give the rest. */
+    tickets?: TicketSettings;
+    bootstrapMaxCostUsd?: number;
     /** `commandAliases` (`LGTMOOSE_COMMAND_ALIASES`), for check runs that name the handle. */
     commandAliases?: readonly string[];
     /**
@@ -1197,7 +1195,7 @@ export async function awsControlDeps(
     /** Where a batch's shared attempts start (`firstSharedFor`). Left out, 1. */
     firstShared?: number;
   },
-): Promise<ControlDeps & { close(): Promise<void> }> {
+): Promise<ControlDeps & { runtime: RuntimeConfig; close(): Promise<void> }> {
   const secrets = new SecretsManagerClient({});
   const app = parseSecret(
     appSecretSchema,
@@ -1221,10 +1219,7 @@ export async function awsControlDeps(
   const store = s3ArtifactStore(new S3Client({}), env.artifactBucket);
   const db = drizzle({ client: pool });
   // Runtime settings (NIC-1408): read once, as the task starts, so a change applies to the next.
-  const budgets = budgetsWithOverrides(
-    options.budgets ?? budgetsSchema.parse({}),
-    await readSettingOverrides(db),
-  );
+  const runtime = runtimeWithOverrides(options.runtimeFile, await readSettingOverrides(db));
   const bedrock = new BedrockRuntimeClient({});
   const embedder = await embedderFor(options.embeddings ?? { provider: "none" }, {
     bedrock: () => async (modelId, body) => {
@@ -1246,7 +1241,7 @@ export async function awsControlDeps(
     },
   });
   // Ticket coverage: the provider's key is read here, in the control task, on first use only.
-  const tickets = ticketSourceFor(options.tickets ?? { provider: "none" }, async (arn) => {
+  const tickets = ticketSourceFor(ticketsWith(options.tickets, runtime), async (arn) => {
     const { SecretString } = await secrets.send(new GetSecretValueCommand({ SecretId: arn }));
     if (!SecretString) throw new Error(`Secret ${arn} has no string value.`);
     return SecretString;
@@ -1258,19 +1253,15 @@ export async function awsControlDeps(
       db,
       store,
       tokens: sfnTaskTokens(new SFNClient({})),
-      shadow: options.shadow,
+      shadow: runtime.shadow,
       embedder,
       ...(tickets === undefined ? {} : { tickets }),
-      ...(options.maxPendingLearnings === undefined
-        ? {}
-        : { maxPendingLearnings: options.maxPendingLearnings }),
+      maxPendingLearnings: runtime.learnings.maxPendingPerAuthor,
       ...(options.bootstrapMaxCostUsd === undefined
         ? {}
         : { bootstrapMaxCostUsd: options.bootstrapMaxCostUsd }),
-      ...(options.repeatThreshold === undefined
-        ? {}
-        : { repeatThreshold: options.repeatThreshold }),
-      budgets,
+      repeatThreshold: runtime.learnings.repeatThreshold,
+      budgets: runtime.budgets,
       ...(options.commandAliases === undefined ? {} : { commandAliases: options.commandAliases }),
       ...(options.firstShared === undefined ? {} : { firstShared: options.firstShared }),
     }),
@@ -1285,6 +1276,7 @@ export async function awsControlDeps(
     ...(options.dashboardOriginParameter === undefined
       ? {}
       : { dashboardUrl: dashboardOrigin(options.dashboardOriginParameter) }),
+    runtime,
     close: () => pool.end(),
   };
 }

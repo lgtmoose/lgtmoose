@@ -11,33 +11,12 @@ import {
   readControlEnv,
   firstSharedFor,
   readEmbeddingsSettings,
-  readMaxPendingLearnings,
-  readRepeatThreshold,
   readReviewSettings,
   readTicketSettings,
 } from "./env.js";
 import { runCommand } from "./run.js";
-import { readBudgets } from "./spend.js";
+import { RUNTIME_READS, readRuntimeFile } from "./runtime-settings.js";
 import { cachedHourlyUsd, fargatePrices } from "./verify-compute.js";
-
-/**
- * `learnings.maxPendingPerAuthor`, `learnings.repeatThreshold` and
- * `learnings.bootstrapMaxCostUsd`, as the Workflow stack sets them; unset, the defaults.
- */
-function maxPending(): {
-  maxPendingLearnings?: number;
-  repeatThreshold?: number;
-  bootstrapMaxCostUsd?: number;
-} {
-  const limit = readMaxPendingLearnings(process.env);
-  const threshold = readRepeatThreshold(process.env);
-  const cap = readBootstrapMaxCost(process.env);
-  return {
-    ...(limit === undefined ? {} : { maxPendingLearnings: limit }),
-    ...(threshold === undefined ? {} : { repeatThreshold: threshold }),
-    ...(cap === undefined ? {} : { bootstrapMaxCostUsd: cap }),
-  };
-}
 
 /**
  * Entry point of the control task. The review state machine starts it once per step, with
@@ -69,17 +48,17 @@ async function main(): Promise<void> {
       process.stderr.write(`early heartbeat failed: ${errorName(error) ?? "unknown"}\n`);
     }
   }
+  const cap = readBootstrapMaxCost(process.env);
   const deps = await awsControlDeps(env, {
-    shadow: settings.shadow,
+    runtimeFile: readRuntimeFile(process.env, RUNTIME_READS.control),
     embeddings: readEmbeddingsSettings(process.env),
     tickets: readTicketSettings(process.env),
-    budgets: readBudgets(process.env),
+    ...(cap === undefined ? {} : { bootstrapMaxCostUsd: cap }),
     commandAliases: readCommandAliases(process.env),
     ...(process.env.LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER?.trim()
       ? { dashboardOriginParameter: process.env.LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER.trim() }
       : {}),
     firstShared: firstSharedFor(settings.chain),
-    ...maxPending(),
   });
   const ecs = new ECSClient({});
   // The Pricing API's endpoint is in us-east-1, whatever the deployment's region.
@@ -109,7 +88,12 @@ async function main(): Promise<void> {
         },
       },
       command,
-      settings,
+      {
+        ...settings,
+        shadow: deps.runtime.shadow,
+        maxReplyJudgements: deps.runtime.maxReplyJudgements,
+        maxExplanations: deps.runtime.maxExplanations,
+      },
     );
   } finally {
     await deps.close();

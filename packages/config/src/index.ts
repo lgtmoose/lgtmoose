@@ -15,9 +15,12 @@ export {
 } from "./budgets.js";
 export { ConfigError, type ConfigIssue } from "./errors.js";
 export {
+  RUNTIME_FILE_ENV,
   RUNTIME_SETTING_KEYS,
   applyRuntimeSettings,
+  applyRuntimeSettingsTo,
   isRuntimeSettingKey,
+  runtimeFileOf,
   runtimeConfigSchema,
   runtimeSettingInfo,
   settingAt,

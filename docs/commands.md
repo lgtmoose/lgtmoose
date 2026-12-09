@@ -283,18 +283,27 @@ It uses the same token, the same access rules and the same dashboard URL as `lgt
 
 ## Runtime settings: `lgtmoose settings`
 
-`lgtmoose settings` (NIC-1408) changes runtime settings without a redeploy. For now these are the deploy config's [`budgets`](costs.md#spend-caps), each field by its dotted key, such as `budgets.monthlyUsd`. Infrastructure settings, which CDK needs when it deploys, stay in the deploy config only.
+`lgtmoose settings` (NIC-1408) changes runtime settings without a redeploy, each by its dotted key in the deploy config, such as `budgets.monthlyUsd`. These are:
+
+- every field of [`budgets`](costs.md#spend-caps);
+- `shadow`, `maxReplyJudgements`, `maxExplanations`, `commandHint`, `reviewDebounceSeconds` and `reconcileLookbackHours`;
+- `feedback.acceptanceThreshold`, `feedback.minSamples` and `feedback.maxCommentsPerRun`;
+- `learnings.maxPendingPerAuthor` and `learnings.repeatThreshold`;
+- `tickets.maxPerPullRequest` and `tickets.detailsOnPublicRepos`, only while the deploy config turns ticket coverage on (`tickets` with a `provider`): with it off, they're refused.
+
+Infrastructure settings, which CDK needs when it deploys (such as `reconcileIntervalMinutes`, `batchStaggerSeconds`, `maxConcurrency` and `learnings.embeddings`), stay in the deploy config only. So do lists and objects (`access`, `roles`, `commandAliases`, `tickets.teamKeys`), and `learnings.bootstrapMaxCostUsd`, which `lgtmoose learnings bootstrap` reads from your local deploy config.
 
 ```bash
 pnpm lgtmoose settings list
 pnpm lgtmoose settings get budgets.perRepoMonthlyUsd
 pnpm lgtmoose settings set budgets.perRepoMonthlyUsd 200
 pnpm lgtmoose settings unset budgets.perRepoMonthlyUsd
+pnpm lgtmoose settings set shadow false
 ```
 
 - The deploy config stays the default. `set` stores an override in the database; `unset` removes it, and the deploy config's value applies again. `list` says which applies to each setting: `file` or `database`.
-- The value is JSON, such as `200` or `0.5`. It's checked against the deploy config's schema with every other override applied, and refused with the schema's message when it's invalid.
-- Each control task (prepare, post, verify, reconcile) and the dashboard read the settings when they start, so a change applies to the next task, not to one already running. Under docker compose, a change applies to the next review run.
+- The value is JSON, such as `200`, `0.5` or `false`. It's checked against the deploy config's schema and its rules with every other override applied, and refused with the schema's message when it's invalid. For example, `reconcileLookbackHours` must cover the deploy config's `reconcileIntervalMinutes`. The reconciler checks this rule again as each run starts, against the deployed interval, and fails if the lookback doesn't cover it, for example after a redeploy with a longer interval.
+- Each part of LGTMoose reads the settings when its work starts, so a change applies to work that starts after it, not to work already running: each control task (prepare, post, verify), each run of the reconciler and the learnings sync, each batch of webhook jobs the dispatcher takes (`reviewDebounceSeconds`), each batch of comments the conversation Lambda takes, and each dashboard request. Under docker compose the same holds for each review run, batch of jobs or comments, and scheduled run.
 - Reading needs membership of an allowed org; changing needs an owner of one. Every change is recorded in the database's `setting_events` table, in the same transaction as the change, with the key, the override before and after (empty for none, or for an unset), who made it, and whether they used the dashboard or a token. It's also logged (`dashboard setting changed`, in the dashboard's logs) with who made it, the key, and the old and new value. There's no page or API that shows the history yet.
 - An override stays when the deploy config changes. If the schema of a later release refuses a stored override, tasks fail until an owner unsets it, and `list` and `get` fail too, with the schema's message naming the setting and every stored override. To recover, `unset` each override the message names: an unset is never checked against the other overrides, so it always works, and the deploy config's value applies again. Then `set` it again with a value the new schema takes, if you still want one. A `set` is checked against every override, so it's refused until the invalid ones are gone.
 

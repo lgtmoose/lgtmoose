@@ -1,0 +1,126 @@
+import { RUNTIME_FILE_ENV, applyRuntimeSettingsTo, type RuntimeConfig } from "@lgtmoose/config";
+import { readCommandHint, type TicketSettings } from "./env.js";
+import { readBudgets } from "./spend.js";
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+/**
+ * The runtime settings a task runs with (NIC-1408): `file` (the deploy file's values) with the
+ * overrides in its sections on top, read from the database as the task, run or invocation
+ * starts. Invalid overrides fail it, rather than running on values an owner didn't choose.
+ */
+export function runtimeWithOverrides(
+  file: Readonly<Record<string, unknown>>,
+  overrides: Readonly<Record<string, unknown>>,
+): RuntimeConfig {
+  const applied = applyRuntimeSettingsTo(file, overrides);
+  if (!applied.success) throw new Error(`The runtime settings are invalid: ${applied.message}`);
+  return applied.config;
+}
+
+/**
+ * The runtime config's sections each component reads. Only their overrides apply to it, so one
+ * that a later release made invalid fails only the components that read it.
+ */
+export const RUNTIME_READS = {
+  control: ["budgets", "shadow", "maxReplyJudgements", "maxExplanations", "learnings", "tickets"],
+  conversation: ["shadow", "maxExplanations", "commandHint", "learnings"],
+  dispatch: ["reviewDebounceSeconds"],
+  reconcile: [
+    "budgets",
+    "shadow",
+    "reconcileIntervalMinutes",
+    "reconcileLookbackHours",
+    "feedback",
+    "learnings",
+  ],
+  learningsSync: ["shadow"],
+} as const;
+
+/** `file`'s sections among `sections`. */
+export function sectionsOf(
+  file: Readonly<Record<string, unknown>>,
+  sections: readonly string[],
+): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(file).filter(([section]) => sections.includes(section)));
+}
+
+/**
+ * The deploy file's runtime settings in `sections`, as the Workflow stack sets them in each
+ * task's and Lambda's environment. `tickets` only with ticket coverage on, so its overrides apply
+ * only then.
+ */
+export function readRuntimeFile(env: Env, sections: readonly string[]): Record<string, unknown> {
+  const number = (name: string): number | undefined => {
+    const value = env[name]?.trim();
+    return value ? Number(value) : undefined;
+  };
+  return sectionsOf(
+    {
+      budgets: readBudgets(env),
+      // Shadow mode is the safe side: only an explicit "false" posts to GitHub.
+      shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
+      maxReplyJudgements: number("LGTMOOSE_MAX_REPLY_JUDGEMENTS"),
+      maxExplanations: number("LGTMOOSE_MAX_EXPLANATIONS"),
+      commandHint: readCommandHint(env),
+      reviewDebounceSeconds: number("LGTMOOSE_REVIEW_DEBOUNCE_SECONDS"),
+      // Not overridable: the deployed schedule, so the lookback rule is checked against it.
+      reconcileIntervalMinutes: number("RECONCILE_INTERVAL_MINUTES"),
+      reconcileLookbackHours: number("RECONCILE_LOOKBACK_HOURS"),
+      feedback: {
+        acceptanceThreshold: number("FEEDBACK_ACCEPTANCE_THRESHOLD"),
+        minSamples: number("FEEDBACK_MIN_SAMPLES"),
+        maxCommentsPerRun: number("FEEDBACK_MAX_COMMENTS"),
+      },
+      learnings: {
+        maxPendingPerAuthor: number("LGTMOOSE_MAX_PENDING_LEARNINGS"),
+        repeatThreshold: number("LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD"),
+      },
+      ...(env.LGTMOOSE_TICKETS?.trim() === "linear"
+        ? {
+            tickets: {
+              provider: "linear",
+              maxPerPullRequest: number("LGTMOOSE_TICKETS_MAX"),
+              detailsOnPublicRepos: env.LGTMOOSE_TICKETS_PUBLIC_DETAILS?.trim() === "true",
+            },
+          }
+        : {}),
+    },
+    sections,
+  );
+}
+
+/** Ticket coverage with the runtime settings' limit and public-details switch. Off stays off. */
+export function ticketsWith(
+  tickets: TicketSettings | undefined,
+  runtime: RuntimeConfig,
+): TicketSettings {
+  if (tickets === undefined || tickets.provider === "none" || runtime.tickets === undefined) {
+    return tickets ?? { provider: "none" };
+  }
+  return {
+    ...tickets,
+    maxPerPullRequest: runtime.tickets.maxPerPullRequest,
+    detailsOnPublicRepos: runtime.tickets.detailsOnPublicRepos,
+  };
+}
+
+/**
+ * `LGTMOOSE_RUNTIME_FILE` (`runtimeFileOf`): the deploy file's runtime sections but `budgets`, as
+ * JSON, which the Dashboard stack sets. Unset or empty: the schema's defaults. Anything but a JSON
+ * object fails the Lambda at start, rather than showing values the file doesn't set.
+ */
+export function readRuntimeFileJson(env: Env): Record<string, unknown> {
+  const text = env[RUNTIME_FILE_ENV]?.trim() ?? "";
+  if (text === "") return {};
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error(`${RUNTIME_FILE_ENV} isn't valid JSON.`);
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`${RUNTIME_FILE_ENV} isn't a JSON object.`);
+  }
+  return value as Record<string, unknown>;
+}

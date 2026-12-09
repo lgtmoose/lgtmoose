@@ -1,4 +1,5 @@
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { readSettingOverrides } from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
@@ -11,6 +12,7 @@ import {
 } from "./learnings-sync.js";
 import { drizzleLearningSyncStore, githubLearningsSync } from "./learnings-sync-aws.js";
 import { log } from "./log.js";
+import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
 
 /**
  * The learnings sync Lambda (NIC-838), run daily on its own schedule, so it never holds up the
@@ -31,10 +33,13 @@ const appSecretSchema = z.object({
   privateKey: z.string().min(1),
 });
 
-let deps: Promise<LearningsSyncDeps> | undefined;
+/** The database, and every dep but shadow mode, which each run reads (NIC-1408). */
+type SyncParts = { db: ReturnType<typeof drizzle>; deps: Omit<LearningsSyncDeps, "shadow"> };
+
+let deps: Promise<SyncParts> | undefined;
 
 /** Built once per container: the pool outlives invocations. */
-function syncDeps(): Promise<LearningsSyncDeps> {
+function syncDeps(): Promise<SyncParts> {
   deps ??= (async () => {
     const env = readLearningsSyncEnv(process.env);
     if ("missing" in env) {
@@ -51,14 +56,16 @@ function syncDeps(): Promise<LearningsSyncDeps> {
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     const db = drizzle({ client: pool });
     return {
-      github: githubLearningsSync(app, { timeoutMs: GITHUB_TIMEOUT_MS, log }),
-      store: drizzleLearningSyncStore(db),
-      learnings: drizzleLearningStore(db),
-      allowedOrgs: env.allowedOrgs,
-      commandAliases: readCommandAliases(process.env),
-      shadow: env.shadow,
-      budgetMs: SYNC_BUDGET_MS,
-      log,
+      db,
+      deps: {
+        github: githubLearningsSync(app, { timeoutMs: GITHUB_TIMEOUT_MS, log }),
+        store: drizzleLearningSyncStore(db),
+        learnings: drizzleLearningStore(db),
+        allowedOrgs: env.allowedOrgs,
+        commandAliases: readCommandAliases(process.env),
+        budgetMs: SYNC_BUDGET_MS,
+        log,
+      },
     };
   })().catch((error: unknown) => {
     // Try again on the next invocation rather than keep a failed setup.
@@ -69,5 +76,11 @@ function syncDeps(): Promise<LearningsSyncDeps> {
 }
 
 export async function handler(): Promise<LearningsSyncCounts> {
-  return syncLearnings(await syncDeps());
+  const { db, deps: ready } = await syncDeps();
+  // Runtime settings (NIC-1408): read as each run starts, so a change applies to the next.
+  const runtime = runtimeWithOverrides(
+    readRuntimeFile(process.env, RUNTIME_READS.learningsSync),
+    await readSettingOverrides(db),
+  );
+  return syncLearnings({ ...ready, shadow: runtime.shadow });
 }
