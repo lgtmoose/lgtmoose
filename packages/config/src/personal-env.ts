@@ -2,7 +2,6 @@ import { z } from "zod";
 import {
   AUTH_METHODS,
   CREDENTIAL_SCOPES,
-  EFFORT_LEVELS,
   HARNESSES,
   ROLES,
   TIERS,
@@ -47,7 +46,6 @@ const providerSchema = z.object({
   concurrency: z.number().int().min(1).optional(),
   models: tiers.optional(),
   thinkingTokens: z.partialRecord(z.enum(TIERS), z.number().int()).optional(),
-  effort: z.partialRecord(z.enum(TIERS), z.enum(EFFORT_LEVELS)).optional(),
 });
 
 const chainConfigSchema = z.object({
