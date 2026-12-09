@@ -292,9 +292,9 @@ const isIntrinsic = (value: unknown): value is Record<string, unknown> =>
   /^(Ref|Fn::.*)$/.test(Object.keys(value)[0] ?? "");
 
 /**
- * A value as plain text, from only the forms CDK writes: text, `Ref`, `Fn::GetAtt`,
- * `Fn::ImportValue`, `Fn::Sub` of pseudo parameters, `Fn::Join` and `Fn::Select` of
- * `Fn::Split`. Anything else is undefined: unrecognised. The stack's own region and account, as
+ * A value as plain text, from only these forms: text, `Ref`, `Fn::GetAtt`, `Fn::ImportValue`,
+ * and `Fn::Join`, `Fn::Split`, `Fn::Select`, `Fn::Sub` and `Fn::Base64` as `marked` reads them.
+ * Anything else is undefined: unrecognised. The stack's own region and account, as
  * text, read as pseudo parameters, so one snapshot fits any region; an import reads as the
  * value `exports` gives it.
  */
@@ -317,9 +317,28 @@ function canonical(
   return text;
 }
 
-/** `canonical` before the region and account are written as pseudo parameters. */
+/** Text with no intrinsic in it: what CloudFormation writes as is. */
+const isPlain = (text: unknown): boolean => typeof text === "string" && !/[⟪⟫]/.test(text);
+
+/**
+ * `canonical` before the region and account are written as pseudo parameters. Each function
+ * whose inputs are all plain text is evaluated, as CloudFormation would: `Fn::Join`, `Fn::Split`,
+ * `Fn::Select`, `Fn::Sub` and `Fn::Base64`. Only what's known at deploy time alone (`Ref`,
+ * `Fn::GetAtt`, `Fn::ImportValue`, a pseudo parameter, and an `Fn::Select` of an `Fn::Split` of
+ * one) stays an intrinsic, so no text check meets an intrinsic it could have read through.
+ */
 function marked(value: unknown): string | undefined {
+  const evaluated = evaluate(value);
+  return typeof evaluated === "string" ? evaluated : undefined;
+}
+
+/** A value as `marked` writes it, or as a list of those for `Fn::Split` of plain text. */
+function evaluate(value: unknown): string | string[] | undefined {
   if (typeof value === "string") return LITERAL.test(value) ? value : undefined;
+  if (Array.isArray(value)) {
+    const items = value.map(marked);
+    return items.every((item) => item !== undefined) ? (items as string[]) : undefined;
+  }
   if (!isIntrinsic(value)) return undefined;
   if (typeof value.Ref === "string") {
     return PSEUDO[value.Ref] ?? intrinsic(`Ref:${value.Ref}`);
@@ -330,25 +349,68 @@ function marked(value: unknown): string | undefined {
   }
   const imported = value["Fn::ImportValue"];
   if (typeof imported === "string") return intrinsic(`Import:${imported}`);
-  const sub = value["Fn::Sub"];
-  if (typeof sub === "string" && LITERAL.test(sub)) {
-    // Only pseudo parameters: a `${Resource}` or `${Variable}` isn't something this reads.
-    const names = [...sub.matchAll(/\$\{([^}]*)\}/g)].map((match) => match[1] ?? "");
-    if (!names.every((name) => PSEUDO[name] !== undefined)) return undefined;
-    return sub.replace(/\$\{([^}]*)\}/g, (_, name: string) => PSEUDO[name] ?? "");
-  }
+  if ("Fn::Sub" in value) return substituted(value["Fn::Sub"]);
   const join = value["Fn::Join"];
-  if (Array.isArray(join) && join[0] === "" && Array.isArray(join[1])) {
-    const parts = (join[1] as unknown[]).map(marked);
-    return parts.some((part) => part === undefined) ? undefined : parts.join("");
+  if (Array.isArray(join) && join.length === 2 && typeof join[0] === "string") {
+    const parts = evaluate(join[1]);
+    if (!Array.isArray(parts)) return undefined;
+    // An ARN built from references joins with nothing between; any other join, of plain text.
+    return join[0] === "" || parts.every(isPlain) ? parts.join(join[0]) : undefined;
   }
+  const split = value["Fn::Split"];
+  if (Array.isArray(split) && split.length === 2 && typeof split[0] === "string") {
+    const whole = evaluate(split[1]);
+    return typeof whole === "string" && isPlain(whole) && split[0] !== ""
+      ? whole.split(split[0])
+      : undefined;
+  }
+  const base64 = value["Fn::Base64"];
+  if (base64 !== undefined) {
+    const text = evaluate(base64);
+    return typeof text === "string" && isPlain(text)
+      ? Buffer.from(text).toString("base64")
+      : undefined;
+  }
+  const select = value["Fn::Select"];
+  if (Array.isArray(select) && select.length === 2) {
+    return selected(select[0], select[1]);
+  }
+  return undefined;
+}
+
+/** `Fn::Sub`, with its own variables and pseudo parameters, `${!Text}` as `${Text}`. */
+function substituted(sub: unknown): string | undefined {
+  const [body, map] = Array.isArray(sub) ? sub : [sub, {}];
+  if (typeof body !== "string" || !LITERAL.test(body)) return undefined;
+  if (map === null || typeof map !== "object" || Array.isArray(map)) return undefined;
+  const own = Object.fromEntries(
+    Object.entries(map as Record<string, unknown>).map(([name, inner]) => [name, marked(inner)]),
+  );
+  let unread = false;
+  const text = body.replace(/\$\{([^}]*)\}/g, (_, name: string) => {
+    if (name.startsWith("!")) return `\${${name.slice(1)}}`;
+    // A `${Resource}` or a parameter isn't something this reads.
+    const found = own[name] ?? PSEUDO[name];
+    if (found === undefined) unread = true;
+    return found ?? "";
+  });
+  return unread ? undefined : text;
+}
+
+/** `Fn::Select`: an item of a list or of plain text split, or an intrinsic of a split reference. */
+function selected(index: unknown, list: unknown): string | undefined {
+  let at = -1;
+  if (typeof index === "number") at = index;
+  else if (typeof index === "string" && /^\d+$/.test(index)) at = Number(index);
+  if (!Number.isInteger(at) || at < 0) return undefined;
+  const items = evaluate(list);
+  if (Array.isArray(items)) return items[at];
   // An ARN's part, as CDK takes a task definition's family from its ARN.
-  const [index, list] = (value["Fn::Select"] ?? []) as unknown[];
   const [delimiter, whole] = ((list as Record<string, unknown> | undefined)?.["Fn::Split"] ??
     []) as unknown[];
   const inner = marked(whole);
-  if (typeof index === "number" && typeof delimiter === "string" && inner !== undefined) {
-    return intrinsic(`Select:${index}:Split:${delimiter}:${inner}`);
+  if (typeof delimiter === "string" && inner !== undefined && !isPlain(inner)) {
+    return intrinsic(`Select:${at}:Split:${delimiter}:${inner}`);
   }
   return undefined;
 }
@@ -587,7 +649,8 @@ function render(
   document: (path: string, value: unknown) => void,
 ): unknown {
   if (typeof value === "number" || typeof value === "boolean" || value === null) return value;
-  if (typeof value === "string" || isIntrinsic(value)) {
+  // A Base64 reads as what it encodes, such as an instance's user data, not as its encoding.
+  if ((typeof value === "string" || isIntrinsic(value)) && !("Fn::Base64" in Object(value))) {
     const text = canonical(value, context.env, context.exports);
     if (text !== undefined || typeof value === "string") return text;
   }
@@ -1009,13 +1072,19 @@ const TAGS =
 
 /**
  * Why a statement's line, as `statementKey` writes it, can't be allowed, or undefined when it
- * can. It reads the text the snapshot holds, with each `Fn::Join` and `Fn::Sub` already joined,
- * so no pattern can be split across parts.
+ * can. It reads the text the snapshot holds, where `canonical` has evaluated every function of
+ * plain text (`Fn::Join`, `Fn::Split`, `Fn::Select`, `Fn::Sub`, `Fn::Base64`), and reads it
+ * again with each reference left taken out, so no pattern can be split across parts.
  */
 function statementTextProblem(text: string): string | undefined {
-  if (/\$\{[^}]*(Resource|Principal)Tag\//i.test(text)) return TAGS;
+  // Read as written, and with each intrinsic left (a reference) taken out, so no pattern can
+  // straddle one.
+  let bare = text;
+  while (/⟪[^⟪⟫]*⟫/.test(bare)) bare = bare.replace(/⟪[^⟪⟫]*⟫/g, "");
+  const either = (pattern: RegExp) => pattern.test(text) || pattern.test(bare);
+  if (either(/\$\{[^}]*(Resource|Principal)Tag\//i)) return TAGS;
   // What a dynamic reference resolves to is read at deploy time, not from the templates.
-  if (text.includes("{{resolve:")) return "a dynamic reference";
+  if (either(/\{\{resolve:/)) return "a dynamic reference";
   return undefined;
 }
 
@@ -1735,6 +1804,62 @@ describe("verify runs in the stacks", () => {
         s.Condition = { StringEquals: { "aws:userid": "${aws:ResourceTag/owner}" } };
       }),
     ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
+    // Split across an Fn::Join, or built with Fn::Select, Fn::Split and Fn::Base64: the line
+    // reads them evaluated.
+    const piece = (index: number, text: string) => ({
+      "Fn::Select": [index, { "Fn::Split": ["|", text] }],
+    });
+    expect(
+      statementWith((s) => {
+        s.Resource = {
+          "Fn::Join": ["", ["arn:aws:s3:::", piece(0, "${aws:Principal|x"), "Tag/team}/*"]],
+        };
+      }),
+    ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
+    expect(
+      statementWith((s) => {
+        s.Resource = { "Fn::Join": ["", [piece(1, "x|{{reso"), "lve:ssm:/somewhere}}"]] };
+      }),
+    ).toEqual([expect.stringContaining("a dynamic reference")]);
+    expect(
+      statementWith((s) => {
+        s.Condition = {
+          StringEquals: {
+            "aws:userid": { "Fn::Join": ["", [piece(0, "${aws:Resource|y"), "Tag/owner}"]] },
+          },
+        };
+      }),
+    ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
+    // Nested: a Select of a list holding a Select of a split of a Base64's input, decoded.
+    const encoded = Buffer.from("x").toString("base64");
+    expect(
+      statementWith((s) => {
+        s.Resource = {
+          "Fn::Join": [
+            "",
+            [
+              {
+                "Fn::Select": [
+                  1,
+                  ["a", piece(0, "${aws:PrincipalTag/team}|z"), { "Fn::Base64": "x" }],
+                ],
+              },
+            ],
+          ],
+        };
+      }),
+    ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
+    expect(canonical({ "Fn::Select": [2, ["a", "b", { "Fn::Base64": "x" }]] }, undefined)).toBe(
+      encoded,
+    );
+    // A pattern around a reference, which reads as an intrinsic, is read with it taken out.
+    expect(
+      statementWith((s) => {
+        s.Resource = {
+          "Fn::Join": ["", ["arn:aws:s3:::${aws:Princip", { Ref: "AWS::Region" }, "alTag/t}"]],
+        };
+      }),
+    ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
     // Split across an Fn::Join, as the line reads them joined.
     expect(
       statementWith((s) => {
@@ -1789,12 +1914,20 @@ describe("verify runs in the stacks", () => {
         `Lgtmoose-Workflow/Holder {"Action":"${get}","Effect":"Allow","Resource":"${secret("lgtmoose/github-app-??????")}"}`,
       ],
     });
+    // A function of what it can read reads as its value.
+    expect(
+      scanned({
+        ...statement,
+        Resource: { "Fn::Select": [1, [arn("a"), arn("lgtmoose/github-app-??????")]] },
+      }).keys,
+    ).toEqual(scanned(statement).keys);
     for (const odd of [
       // Intrinsics it doesn't recognise, in Action, Resource or Effect, and parameters.
       { Effect: "Allow", Action: { "Fn::If": ["C", get, "s3:GetObject"] }, Resource: "*" },
       { Effect: "Allow", Action: get, Resource: { "Fn::If": ["C", arn("a"), arn("b")] } },
       { Effect: "Allow", Action: get, Resource: { "Fn::Sub": "arn:aws:secretsmanager:${Name}" } },
-      { Effect: "Allow", Action: get, Resource: { "Fn::Select": [0, [arn("a"), arn("b")]] } },
+      { Effect: "Allow", Action: get, Resource: { "Fn::Select": [0, { "Fn::GetAZs": "" }] } },
+      { Effect: "Allow", Action: get, Resource: { "Fn::Select": [2, [arn("a"), arn("b")]] } },
       { Effect: { "Fn::If": ["C", "Allow", "Deny"] }, Action: get, Resource: "*" },
       { Effect: "Allow", Action: get, Resource: { Ref: "SecretArnParameter" } },
       { "Fn::If": ["C", { Effect: "Allow", Action: get, Resource: "*" }, {}] },
