@@ -103,6 +103,11 @@ export const RunnerInputSchema = z
         (env) => Object.keys(env).length <= MAX_ENV_VARIABLES,
         `must have at most ${MAX_ENV_VARIABLES} variables`,
       ),
+    /**
+     * The verify run's nonce (NIC-1398), from prepare. The runner doesn't use it: the run task's
+     * executor copies it into the result it uploads.
+     */
+    nonce: z.string().max(128).optional(),
     /** A scenario document (see @lgtmoose/verify-scenarios). Each scenario is parsed on its own. */
     scenarios: z.unknown(),
     limits: z

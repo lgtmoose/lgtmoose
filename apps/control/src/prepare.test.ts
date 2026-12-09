@@ -326,6 +326,7 @@ function harness(setup: Setup = {}) {
       replaceText: async () => undefined,
       getTagged: async () => undefined,
       deleteIfMatch: async () => undefined,
+      delete: async (key) => void objects.delete(key),
     },
     runs: runStore,
     findings: findingStore,

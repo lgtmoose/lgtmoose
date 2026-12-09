@@ -14,7 +14,6 @@ export type BlockedReason =
   | "scenarios_invalid"
   | "scenario_invalid"
   | "env_missing"
-  | "env_unreadable"
   | "checkout_missing"
   | "setup_failed"
   | "app_exited"
@@ -107,6 +106,8 @@ export interface VerifyResult {
   /** The app's stdout and stderr (setup commands included). Untrusted, capped, never a verdict. */
   appOutput: { untrusted: true; text: string; bytes: number; truncated: boolean };
   timing: { startedAt: string; readyMs?: number; totalMs: number };
+  /** The input's nonce, which the run task's executor adds as it uploads the result (NIC-1398). */
+  nonce?: string;
 }
 
 export function emptyEvidence(): ScenarioResult["evidence"] {

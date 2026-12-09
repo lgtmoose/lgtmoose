@@ -33,7 +33,14 @@ export function drizzleVerifyRunStore(db: Db, now: () => Date = () => new Date()
         status: row.status,
         blocking: row.blocking,
         ...(found.installationId === null ? {} : { installationId: found.installationId }),
+        ...(row.nonce === null ? {} : { nonce: row.nonce }),
       };
+    },
+    async begin(id, nonce) {
+      await db
+        .update(verifyRuns)
+        .set({ status: "running", nonce, updatedAt: now() })
+        .where(and(eq(verifyRuns.id, id), inArray(verifyRuns.status, ["queued", "running"])));
     },
     async settle(id, status, reason) {
       const rows = await db

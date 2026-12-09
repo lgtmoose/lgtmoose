@@ -413,11 +413,20 @@ describe("verify findings in Postgres", () => {
   it("records a completed run's findings when it finishes, settles the run, and posts once", async () => {
     const objects = new Map<string, string>();
     const posted: { installationId: number; number: number; body: string }[] = [];
-    const finish = (id: string, scenarios: unknown[]) => {
-      objects.set(verifyRunKeys(id).result, stored(scenarios));
+    const runs = drizzleVerifyRunStore(db);
+    // Prepare records the nonce; the executor copies it into the result.
+    const finish = async (id: string, scenarios: unknown[], nonce = `nonce-${id}`) => {
+      await runs.begin(id, `nonce-${id}`);
+      objects.set(
+        verifyRunKeys(id).result,
+        JSON.stringify({ ...JSON.parse(stored(scenarios)), nonce }),
+      );
       return finishVerifyRun(
         {
-          store: { getText: async (key: string) => objects.get(key) } as never,
+          store: {
+            getText: async (key: string) => objects.get(key),
+            delete: async (key: string) => void objects.delete(key),
+          } as never,
           log: () => undefined,
           github: (async (installationId: number) => ({
             conversation: {
@@ -426,7 +435,7 @@ describe("verify findings in Postgres", () => {
               },
             },
           })) as never,
-          verifyRuns: drizzleVerifyRunStore(db),
+          verifyRuns: runs,
           verifyFindings: store,
           verifyCompute: { hourlyUsd: async () => 1, taskTimes: async () => undefined },
         },
@@ -435,6 +444,12 @@ describe("verify findings in Postgres", () => {
     };
     const status = async (id: string) =>
       (await db.select().from(verifyRuns).where(eq(verifyRuns.id, id)))[0]?.status;
+    // A result that isn't this run's: blocked, and no finding is raised.
+    const forged = await verifyRun(HEAD);
+    await finish(forged.id, [failed("checkout")], "nonce-other");
+    expect(await status(forged.id)).toBe("blocked");
+    expect(await rows()).toEqual([]);
+    posted.length = 0;
     const first = await verifyRun(HEAD);
     await finish(first.id, [failed("checkout"), passed("login")]);
     expect(await status(first.id)).toBe("failed");
