@@ -17,15 +17,29 @@ export async function api<T>(path: string): Promise<T> {
 }
 
 /** A change the API makes: same origin, JSON, and the session cookie. */
-export async function post(
+export function post(
   path: string,
   payload: Record<string, unknown> = {},
 ): Promise<{ status: number; body: Record<string, unknown> }> {
+  return send("POST", path, payload);
+}
+
+/**
+ * A change with another method (`PUT`, `DELETE`), as `post` sends one; `DELETE` has no body.
+ */
+export async function send(
+  method: "POST" | "PUT" | "DELETE",
+  path: string,
+  payload?: Record<string, unknown>,
+): Promise<{ status: number; body: Record<string, unknown> }> {
   const response = await fetch(path, {
-    method: "POST",
+    method,
     credentials: "same-origin",
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify(payload),
+    headers: {
+      accept: "application/json",
+      ...(payload === undefined ? {} : { "content-type": "application/json" }),
+    },
+    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
   });
   if (response.status === 401) throw new SignedOut();
   const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;

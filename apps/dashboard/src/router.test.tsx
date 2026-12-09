@@ -114,6 +114,32 @@ describe("the router", () => {
     expect(screen.queryByRole("heading", { name: "Repositories" })).toBeNull();
   });
 
+  it("links Settings only for an org owner, and shows anyone else the values only", async () => {
+    const SETTINGS = {
+      settings: [
+        { key: "budgets.monthlyUsd", value: 100, source: "file", default: null, description: "" },
+      ],
+    };
+    stubApi({
+      "GET /api/me": { body: { ...ME, ownerOrgs: ["acme"] } },
+      "GET /api/repos": { body: REPOS },
+    });
+    start();
+    await screen.findByRole("heading", { name: "Repositories" });
+    expect(nav.querySelector('a[href="#/settings"]')?.textContent).toBe("Settings");
+    cleanup();
+    document.body.replaceChildren();
+    // A member who isn't an owner, at the page's address.
+    stubApi({ "GET /api/me": { body: ME }, "GET /api/settings": { body: SETTINGS } });
+    window.location.hash = "#/settings";
+    start();
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
+    expect(nav.querySelector('a[href="#/settings"]')).toBeNull();
+    expect(screen.getByRole("note").textContent).toBe("Only org owners can change settings.");
+    expect(screen.getByText("budgets.monthlyUsd")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
   it("signs out, then shows the sign-in", async () => {
     const sent = stubApi({
       "GET /api/me": { body: ME },

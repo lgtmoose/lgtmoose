@@ -256,3 +256,19 @@ export interface Waiting {
   available: boolean;
   pulls: { repo: string; number: number; author: string; since: string }[];
 }
+
+/**
+ * One runtime setting (NIC-1408) as `GET /api/settings` lists it: its effective value, and
+ * whether that comes from the deploy file or an override in the database, with who set it when.
+ */
+export interface Setting {
+  key: string;
+  /** `null` when neither the file nor an override sets it, and the schema has no default. */
+  value: unknown;
+  source: "file" | "database";
+  /** The schema's default, which applies when the deploy file leaves the setting out. */
+  default: unknown;
+  description: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}

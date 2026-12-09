@@ -39,6 +39,9 @@ import {
   reviewCommentUrl,
   routeHash,
   runProvidersLabel,
+  settingGroup,
+  settingSource,
+  settingValue,
   severityLabel,
   signInMessage,
 } from "./format.js";
@@ -202,6 +205,35 @@ describe("labels", () => {
     expect(pullRequestUrl("acme/api", 3)).toBe("https://github.com/acme/api/pull/3");
     expect(pullRequestUrl('acme/api"><x', 3)).toBeUndefined();
     expect(pullRequestUrl("acme/api", -1)).toBeUndefined();
+  });
+});
+
+describe("the Settings page (NIC-1408)", () => {
+  it("has its own route", () => {
+    expect(parseRoute("#/settings")).toEqual({ page: "settings" });
+    expect(routeHash({ page: "settings" })).toBe("#/settings");
+  });
+
+  it("groups a setting by its key up to the last dot", () => {
+    expect(settingGroup("budgets.prices.fast.input")).toBe("budgets.prices.fast");
+    expect(settingGroup("budgets.monthlyUsd")).toBe("budgets");
+    expect(settingGroup("top")).toBe("top");
+  });
+
+  it("shows a value, and none as not set", () => {
+    expect(settingValue(0.5)).toBe("0.5");
+    expect(settingValue(null)).toBe("not set");
+    expect(settingValue("text")).toBe("text");
+    expect(settingValue(true)).toBe("true");
+  });
+
+  it("says where a value comes from", () => {
+    expect(settingSource({ source: "file" })).toBe("from the deploy file");
+    const updatedAt = "2026-12-01T10:00:00Z";
+    expect(settingSource({ source: "database", updatedBy: "olga", updatedAt })).toBe(
+      `set by olga on ${new Date(updatedAt).toLocaleDateString()}`,
+    );
+    expect(settingSource({ source: "database", updatedAt: "nonsense" })).toBe("set");
   });
 });
 

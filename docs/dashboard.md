@@ -1,6 +1,6 @@
 # Dashboard
 
-The dashboard shows open findings, review runs, learnings, provider usage and acceptance by rule category for the repositories you can see on GitHub. You can answer findings, and approve and reject learnings, there. Members of the organizations in `allowedOrgs` sign in with GitHub; nobody else can.
+The dashboard shows open findings, review runs, learnings, provider usage and acceptance by rule category for the repositories you can see on GitHub. You can answer findings, approve and reject learnings, and, as an org owner, change runtime settings there. Members of the organizations in `allowedOrgs` sign in with GitHub; nobody else can.
 
 It's deployed by default as the `Lgtmoose-Dashboard` stack. Set `dashboard: false` in `lgtmoose.config.ts` to leave it out. With [docker compose](compose.md), it's the `dashboard` service: see [The dashboard](compose.md#the-dashboard) there for setting it up.
 
@@ -24,6 +24,7 @@ The stack's outputs `DashboardUrl` and `OAuthCallbackUrl` hold the same URLs.
 | Usage              | Each provider's batches, tokens, cost, limit hits and fallbacks in your repositories over the last 30 days, this month's estimated spend against the [spend caps](costs.md#spend-caps), and the providers sitting out a cooldown now                                                      |
 | Acceptance         | The [feedback report](feedback.md)'s acceptance by rule category, and its declined findings in your repositories                                                                                                                                                                          |
 | Contributors       | Who opened a pull request LGTMoose reviewed, and, per personal provider, whether their reviews run on their own credential; and a form per provider to add, replace or remove your own. See [Contributors and your own credentials](#contributors-and-your-own-credentials)               |
+| Settings           | The [runtime settings](commands.md#runtime-settings-lgtmoose-settings), such as the spend caps: each one's value, where it comes from and its default. Org owners can change them and reset them to the deploy file's value. See [Runtime settings](#runtime-settings)                    |
 
 Findings, runs and repositories can be filtered to one repository. Findings' and learnings' text is shown as plain text, never rendered as HTML or Markdown.
 
@@ -68,6 +69,14 @@ The dashboard learns your access when you sign in: the repositories listing GitH
 
 - Usage counts batches in your repositories only. This month's spend is shown per repository, against `budgets.perRepoMonthlyUsd`; the deployment's total, against `budgets.monthlyUsd`, only to an owner of one of the deployment's orgs. A repository's own lower caps in `.lgtmoose.yaml` aren't shown. Cooldowns apply to every review in the deployment, so everyone signed in sees them.
 - The acceptance numbers per category cover every repository LGTMoose reviews, as the reconciler's report does; the dashboard can't split them by repository. Its list of declined findings shows only those in your repositories. Without a report yet (the reconciler writes one each day), the page says so.
+
+### Runtime settings
+
+The **Settings** page lists the [runtime settings](commands.md#runtime-settings-lgtmoose-settings), grouped by their key up to the last dot (`budgets`, `budgets.perPullRequest`, `budgets.prices.fast` and so on). Each row shows the key, its description, the value that applies now, where it comes from ("from the deploy file", or "set by octocat on 12/9/2026" for an override stored in the database, from this page or `lgtmoose settings set`), and the schema's default, which applies when the deploy file leaves the setting out. "not set" means neither the deploy file nor an override sets it, and the schema has no default: for a cap, nothing is capped; for a price, the built-in list price applies (see [How the cost is estimated](costs.md#how-the-cost-is-estimated)).
+
+- **Owners** of an org in `allowedOrgs`, as GitHub said at sign-in, see the page in the navigation, with a number field per setting (every runtime setting is a number today: USD, prices or counts). **Save** sends the new value (`PUT /api/settings/{key}`); the API checks it against the deploy config's schema with every other override applied, and the page shows its message under the field when it refuses. **Reset to file**, on a setting that has an override, removes it after you confirm (`DELETE /api/settings/{key}`), so the deploy file's value applies again. Only the row you changed updates.
+- **Everyone else** signed in can open `#/settings` and read the same list, with no fields: the page says only org owners can change settings, and the API refuses a change from anyone else.
+- A change applies to work that starts after it, as with `lgtmoose settings`. There's no history on the page yet: each change is recorded in `setting_events` and in the dashboard's logs (`dashboard setting changed`).
 
 ### Contributors and your own credentials
 

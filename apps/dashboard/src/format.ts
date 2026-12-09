@@ -12,6 +12,8 @@ export type Route =
   | { page: "bootstrap" }
   /** Who opened reviewed PRs, and their own Claude tokens (NIC-1231). */
   | { page: "contributors" }
+  /** Runtime settings (NIC-1408): changed by org owners, read by everyone else. */
+  | { page: "settings" }
   | { page: "signed-out"; error: string | undefined };
 
 export type LearningStatus = "pending" | "active" | "retired";
@@ -60,6 +62,8 @@ export function parseRoute(hash: string): Route {
       return { page: "bootstrap" };
     case "/contributors":
       return { page: "contributors" };
+    case "/settings":
+      return { page: "settings" };
     case "/signed-out":
       return { page: "signed-out", error: params.get("error") ?? undefined };
     default:
@@ -74,7 +78,8 @@ export function routeHash(route: Route): string {
     route.page === "usage" ||
     route.page === "acceptance" ||
     route.page === "bootstrap" ||
-    route.page === "contributors"
+    route.page === "contributors" ||
+    route.page === "settings"
   ) {
     return `#/${route.page}`;
   }
@@ -593,4 +598,30 @@ export function reviewCommentUrl(
 export function pullRequestUrl(repo: string, number: number): string | undefined {
   if (!REPO.test(repo) || !Number.isSafeInteger(number) || number <= 0) return undefined;
   return `https://github.com/${repo}/pull/${number}`;
+}
+
+/** A runtime setting's group: its key up to the last dot, such as `budgets.prices.fast`. */
+export function settingGroup(key: string): string {
+  const dot = key.lastIndexOf(".");
+  return dot === -1 ? key : key.slice(0, dot);
+}
+
+/** A setting's value for the page: "not set" for none, JSON for anything that isn't a string. */
+export function settingValue(value: unknown): string {
+  if (value === null || value === undefined) return "not set";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** Where a setting's value comes from, such as "set by octocat on 12/9/2026". */
+export function settingSource(setting: {
+  source: string;
+  updatedBy?: string | undefined;
+  updatedAt?: string | undefined;
+}): string {
+  if (setting.source !== "database") return "from the deploy file";
+  const by = setting.updatedBy === undefined ? "" : ` by ${setting.updatedBy}`;
+  const date = setting.updatedAt === undefined ? undefined : new Date(setting.updatedAt);
+  const on =
+    date === undefined || Number.isNaN(date.getTime()) ? "" : ` on ${date.toLocaleDateString()}`;
+  return `set${by}${on}`;
 }

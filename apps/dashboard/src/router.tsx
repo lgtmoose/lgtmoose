@@ -12,6 +12,7 @@ import { Findings, loadFindings } from "./views/findings.js";
 import { Learnings, loadLearnings } from "./views/learnings.js";
 import { loadRepos, Repos } from "./views/repos.js";
 import { loadRuns, Runs } from "./views/runs.js";
+import { loadSettings, SettingsPage } from "./views/settings.js";
 import { SignIn } from "./views/sign-in.js";
 import { loadUsage, Usage } from "./views/usage.js";
 
@@ -45,12 +46,17 @@ async function loadPage(route: Exclude<Route, { page: "signed-out" }>, me: Me): 
       return <BootstrapPage data={await loadBootstrap()} />;
     case "contributors":
       return <ContributorsPage {...await loadContributors()} />;
+    case "settings":
+      return (
+        <SettingsPage {...await loadSettings()} owner={me.ownerOrgs.length > 0} login={me.login} />
+      );
     default:
       return <Repos {...await loadRepos()} />;
   }
 }
 
-function Nav(): ReactNode {
+/** The navigation; Settings only for an owner of an allowed org, who can change them. */
+function Nav({ me }: { me: Me }): ReactNode {
   return (
     <>
       <RouteLink route={{ page: "repos" }}>Repositories</RouteLink>
@@ -61,6 +67,9 @@ function Nav(): ReactNode {
       <RouteLink route={{ page: "usage" }}>Usage</RouteLink>
       <RouteLink route={{ page: "acceptance" }}>Acceptance</RouteLink>
       <RouteLink route={{ page: "contributors" }}>Contributors</RouteLink>
+      {me.ownerOrgs.length > 0 ? (
+        <RouteLink route={{ page: "settings" }}>Settings</RouteLink>
+      ) : undefined}
     </>
   );
 }
@@ -155,7 +164,7 @@ export function App({ nav, account }: { nav: Element; account: Element }): React
 
   return (
     <PageProvider value={controls}>
-      {createPortal(me === undefined ? undefined : <Nav />, nav)}
+      {createPortal(me === undefined ? undefined : <Nav me={me} />, nav)}
       {createPortal(me === undefined ? undefined : <Account me={me} />, account)}
       {shown.notice === undefined ? undefined : <p role="status">{shown.notice}</p>}
       {/* A new page for each load: nothing typed or held on the last one carries over. */}

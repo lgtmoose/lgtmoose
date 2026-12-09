@@ -1,0 +1,186 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fakeControls, renderPage, stubApi } from "../testing.js";
+import type { Setting } from "../types.js";
+import { SettingsPage } from "./settings.js";
+
+const MONTHLY = "budgets.monthlyUsd";
+const RUNS = "budgets.perPullRequest.runsPerDay";
+
+function settings(): Setting[] {
+  return [
+    {
+      key: MONTHLY,
+      value: 100,
+      source: "file",
+      default: null,
+      description: "Most estimated model cost for the whole deployment per month, in USD.",
+    },
+    {
+      key: "budgets.verifyPerRepoMonthlyUsd",
+      value: 50,
+      source: "database",
+      default: 20,
+      description: "Most runner compute for verify runs per repository per month, in USD.",
+      updatedBy: "olga",
+      updatedAt: "2026-12-01T10:00:00Z",
+    },
+    {
+      key: RUNS,
+      value: null,
+      source: "file",
+      default: null,
+      description: "Most review runs that call a model, per PR per UTC day.",
+    },
+  ];
+}
+
+function row(key: string): HTMLElement {
+  return screen.getByText(key).closest("tr") as HTMLElement;
+}
+
+function field(key: string): HTMLInputElement {
+  return within(row(key)).getByRole("spinbutton") as HTMLInputElement;
+}
+
+function button(key: string, name: string): HTMLButtonElement {
+  return within(row(key)).getByRole("button", { name }) as HTMLButtonElement;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("the settings page", () => {
+  it("groups settings by key prefix, with each one's value, source and default", () => {
+    renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />);
+    expect(
+      screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
+    ).toEqual(["budgets", "budgets.perPullRequest"]);
+    const cells = (key: string) =>
+      [...row(key).querySelectorAll("td")].slice(0, 5).map((cell) => cell.textContent);
+    expect(cells(MONTHLY)).toEqual([
+      MONTHLY,
+      "Most estimated model cost for the whole deployment per month, in USD.",
+      "100",
+      "from the deploy file",
+      "not set",
+    ]);
+    const date = new Date("2026-12-01T10:00:00Z").toLocaleDateString();
+    expect(cells("budgets.verifyPerRepoMonthlyUsd").slice(2)).toEqual([
+      "50",
+      `set by olga on ${date}`,
+      "20",
+    ]);
+    // A number field, holding the value; Reset only where an override is set.
+    expect(field(MONTHLY).value).toBe("100");
+    expect(field(RUNS).value).toBe("");
+    expect(within(row(MONTHLY)).queryByRole("button", { name: "Reset to file" })).toBeNull();
+    expect(button("budgets.verifyPerRepoMonthlyUsd", "Reset to file")).toBeTruthy();
+  });
+
+  it("shows a non-owner the values, why they can't change them, and no form", () => {
+    renderPage(<SettingsPage settings={settings()} owner={false} login="mo" />);
+    expect(screen.getByRole("note").textContent).toBe("Only org owners can change settings.");
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Change" })).toBeNull();
+    expect(within(row(MONTHLY)).getByText("100")).toBeTruthy();
+  });
+
+  it("saves a value with PUT, and updates only that row", async () => {
+    const sent = stubApi({
+      [`PUT /api/settings/${MONTHLY}`]: {
+        body: { key: MONTHLY, value: 250, source: "database" },
+      },
+    });
+    const controls = fakeControls();
+    renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />, controls);
+    fireEvent.change(field(MONTHLY), { target: { value: "250" } });
+    fireEvent.click(button(MONTHLY, "Save"));
+    await waitFor(() => expect(within(row(MONTHLY)).getByText("250")).toBeTruthy());
+    expect(sent).toEqual([
+      { method: "PUT", path: `/api/settings/${MONTHLY}`, body: { value: 250 } },
+    ]);
+    const date = new Date().toLocaleDateString();
+    expect(within(row(MONTHLY)).getByText(`set by ada on ${date}`)).toBeTruthy();
+    expect(button(MONTHLY, "Reset to file")).toBeTruthy();
+    // The other rows are as they were, and the page wasn't loaded again.
+    expect(within(row(RUNS)).getByText("from the deploy file")).toBeTruthy();
+    expect(controls.reloads).toBe(0);
+  });
+
+  it("shows the API's validation message in the row, and keeps what was typed", async () => {
+    const refusal = "✖ Too small: expected number to be >=0\n  → at budgets.monthlyUsd";
+    stubApi({ [`PUT /api/settings/${MONTHLY}`]: { status: 400, body: { error: refusal } } });
+    renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />);
+    fireEvent.change(field(MONTHLY), { target: { value: "-5" } });
+    fireEvent.click(button(MONTHLY, "Save"));
+    const alert = await within(row(MONTHLY)).findByRole("alert");
+    expect(alert.textContent).toBe(refusal);
+    expect(field(MONTHLY).value).toBe("-5");
+    expect(within(row(MONTHLY)).getByText("100")).toBeTruthy();
+    expect(button(MONTHLY, "Save").disabled).toBe(false);
+  });
+
+  it("doesn't send an empty number", () => {
+    const sent = stubApi({});
+    renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />);
+    fireEvent.click(button(RUNS, "Save"));
+    expect(within(row(RUNS)).getByRole("alert").textContent).toBe("Enter a number.");
+    expect(sent).toEqual([]);
+  });
+
+  it("resets to the file's value with DELETE after a confirm", async () => {
+    const key = "budgets.verifyPerRepoMonthlyUsd";
+    const sent = stubApi({
+      [`DELETE /api/settings/${key}`]: { body: { key, value: 20, source: "file" } },
+    });
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />);
+    // Cancelled: nothing sent.
+    fireEvent.click(button(key, "Reset to file"));
+    expect(confirm).toHaveBeenCalledWith(`Reset ${key} to the deploy file's value?`);
+    expect(sent).toEqual([]);
+    confirm.mockReturnValue(true);
+    fireEvent.click(button(key, "Reset to file"));
+    await waitFor(() => expect(within(row(key)).getByText("from the deploy file")).toBeTruthy());
+    expect(sent).toEqual([{ method: "DELETE", path: `/api/settings/${key}`, body: undefined }]);
+    expect(field(key).value).toBe("20");
+    expect(within(row(key)).queryByRole("button", { name: "Reset to file" })).toBeNull();
+  });
+
+  it("disables only that row's controls while its request is out", async () => {
+    let answer: (value: Response) => void = () => undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
+    );
+    const key = "budgets.verifyPerRepoMonthlyUsd";
+    renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />);
+    fireEvent.change(field(key), { target: { value: "60" } });
+    fireEvent.click(button(key, "Save"));
+    expect(field(key).disabled).toBe(true);
+    expect(button(key, "Save").disabled).toBe(true);
+    expect(button(key, "Reset to file").disabled).toBe(true);
+    expect(field(MONTHLY).disabled).toBe(false);
+    expect(button(MONTHLY, "Save").disabled).toBe(false);
+    await act(async () => answer(Response.json({ key, value: 60, source: "database" })));
+    expect(field(key).disabled).toBe(false);
+    expect(button(key, "Save").disabled).toBe(false);
+  });
+
+  it("loads the page again on 401, which shows the sign-in", async () => {
+    stubApi({ [`PUT /api/settings/${MONTHLY}`]: { status: 401 } });
+    const controls = fakeControls();
+    renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />, controls);
+    fireEvent.change(field(MONTHLY), { target: { value: "5" } });
+    fireEvent.click(button(MONTHLY, "Save"));
+    await waitFor(() => expect(controls.reloads).toBe(1));
+    expect(within(row(MONTHLY)).queryByRole("alert")).toBeNull();
+  });
+});
