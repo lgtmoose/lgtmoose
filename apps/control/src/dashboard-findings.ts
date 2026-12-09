@@ -14,7 +14,7 @@ import {
   type DashboardResponse,
 } from "./dashboard-http.js";
 import type { DashboardDeps } from "./dashboard.js";
-import { AnswerRefusedError, decisionReply, type AnswerTarget } from "./dashboard-store.js";
+import { AnswerRefusedError, decisionReply, isOurs, type AnswerTarget } from "./dashboard-store.js";
 import { runForViewer } from "./dashboard-contributors.js";
 import {
   authorMayDeclineBlocking,
@@ -484,7 +484,7 @@ export async function answerFinding(
   const access = target === undefined ? "none" : await asker.access(target.repo);
   if (target === undefined || access === "none") return json(404, { error: "no such finding" });
   if (access === "membership-unreadable") return json(403, { error: MEMBERSHIP_UNREADABLE });
-  if (target.source !== "self") {
+  if (!isOurs(target.source)) {
     return json(409, { error: "only LGTMoose's own findings are answered here" });
   }
   if (access === "token-read-only") {
