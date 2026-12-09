@@ -22,8 +22,9 @@ import pg from "pg";
  * - answering a finding (NIC-1140): EXECUTE on `lgtmoose_claim_fix` and
  *   `lgtmoose_decline_finding`, SECURITY DEFINER functions that allow only those transitions on
  *   LGTMoose's own open or outdated findings. No write on `findings` or `finding_events`.
- * - runtime settings (NIC-1408): reading and changing the overrides in `settings`. Only an owner
- *   of an allowed org may change one, as `changeSetting` decides from GitHub.
+ * - runtime settings (NIC-1408): reading and changing the overrides in `settings`, and INSERT
+ *   on `setting_events`, each change's record (no read, update or delete). Only an owner of an
+ *   allowed org may change one, as `changeSetting` decides from GitHub.
  *
  * Nothing else: not the job queue, executions, artifacts, feedback rows or any delete but its
  * own sessions'. The runner calls this after the migrations, as `ensureGatewayRole`, so the
@@ -86,6 +87,7 @@ export async function ensureDashboardRole(
   // Runtime settings (NIC-1408): the overrides, read for the effective config and changed by
   // owners. Changes take an advisory lock, which needs no grant.
   await client.query(`grant select, insert, update, delete on table settings to ${name}`);
+  await client.query(`grant insert on table setting_events to ${name}`);
   // What the learnings page counts (NIC-1081): which learning, what happened, and when. Not who.
   await client.query(
     `grant select (learning_id, type, created_at) on table learning_events to ${name}`,

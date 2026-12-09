@@ -48,5 +48,6 @@ export {
   postgresSettings,
   readSettingOverrides,
   type PostgresSettings,
+  type SettingChanger,
   type StoredSetting,
 } from "./settings.js";

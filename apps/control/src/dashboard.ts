@@ -660,7 +660,7 @@ export async function handleDashboardRequest(
   const { session } = current;
   // Runtime settings (NIC-1408): read by members, changed by owners, as GitHub said at sign-in.
   if (isSettingsRequest(request)) {
-    return handleSettingsRequest(deps, sessionAsker(session), request);
+    return handleSettingsRequest(deps, sessionAsker(session), "session", request);
   }
   const action = request.method === "POST" ? LEARNING_ACTION.exec(request.path) : null;
   if (action?.[1] !== undefined && (action[2] === "approve" || action[2] === "reject")) {

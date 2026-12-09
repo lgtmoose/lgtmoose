@@ -22,8 +22,9 @@ import { budgetsWithOverrides } from "./spend.js";
  * - `PUT /api/settings/{key}` with `{"value": …}` sets an override; `DELETE` removes it, so the
  *   file's value applies again. Only an owner of an allowed org. The change is checked against
  *   the merged config before it's stored, and refused with zod's message if it's invalid.
- * - Every change is logged (`dashboard setting changed`) with who, the key, and the effective
- *   value before and after.
+ * - Every change is recorded in `setting_events` (in the same transaction, with the overrides
+ *   before and after, who, and whether by session or token) and logged (`dashboard setting
+ *   changed`) with who, the key, and the effective value before and after.
  *
  * With the session, writes come from the dashboard's own origin, as every write does; the CLI
  * sends a GitHub token instead (`dashboard-findings.ts`), and GitHub says what the person's role
@@ -36,7 +37,7 @@ export interface SettingsStore {
   change(
     key: string,
     value: unknown,
-    login: string,
+    who: { login: string; source: "session" | "token" },
     check: (overrides: Record<string, unknown>) => string | undefined,
   ): Promise<{ refused: string } | { before: { value: unknown } | undefined }>;
 }
@@ -110,6 +111,7 @@ async function changeSetting(
   deps: DashboardDeps,
   store: SettingsStore,
   asker: Asker,
+  source: "session" | "token",
   key: string,
   body: string | undefined,
 ): Promise<DashboardResponse> {
@@ -132,7 +134,8 @@ async function changeSetting(
   }
   const file = fileConfig(deps);
   let after: unknown;
-  const changed = await store.change(key, value, asker.login, (overrides) => {
+  const who = { login: asker.login, source };
+  const changed = await store.change(key, value, who, (overrides) => {
     const applied = applyRuntimeSettings(file, overrides);
     if (!applied.success) return applied.message;
     after = settingAt(applied.config, key);
@@ -157,10 +160,14 @@ async function changeSetting(
   });
 }
 
-/** `GET /api/settings`, `PUT` and `DELETE /api/settings/{key}`, with the session or a token. */
+/**
+ * `GET /api/settings`, `PUT` and `DELETE /api/settings/{key}`, with the session or a token:
+ * `source` says which, for the change's record in `setting_events`.
+ */
 export async function handleSettingsRequest(
   deps: DashboardDeps,
   asker: Asker,
+  source: "session" | "token",
   request: DashboardRequest,
 ): Promise<DashboardResponse> {
   const store = deps.settings;
@@ -174,5 +181,5 @@ export async function handleSettingsRequest(
   const key = SETTING_PATH.exec(request.path)?.[1] ?? "";
   // A PUT without a body is a bad request, never a removal.
   const body = request.method === "PUT" ? (request.body ?? "") : undefined;
-  return changeSetting(deps, store, asker, key, body);
+  return changeSetting(deps, store, asker, source, key, body);
 }

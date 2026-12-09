@@ -613,7 +613,7 @@ export async function handleTokenRequest(
   try {
     const asker = await tokenAsker(deps, token.trim());
     if ("status" in asker) return asker;
-    if (settings) return await handleSettingsRequest(deps, asker, request);
+    if (settings) return await handleSettingsRequest(deps, asker, "token", request);
     if (answer?.[1] !== undefined) return await answerFinding(deps, asker, answer[1], request.body);
     if (runs) return await runsForToken(deps, asker, request.query);
     if (plan) return await planForToken(deps, asker, request.query);
