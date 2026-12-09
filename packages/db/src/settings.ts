@@ -1,12 +1,19 @@
 import { asc, eq, sql } from "drizzle-orm";
-import { settings } from "./schema.js";
+import { settingEvents, settings } from "./schema.js";
 import type { Database } from "./usage.js";
 
 /**
  * Runtime setting overrides (NIC-1408). Read once when a task starts, with one query; no cache.
  * A change is checked against every override at once and stored under a transaction-scoped
  * advisory lock, so two changes made together can't each pass against a merge without the other.
+ * Each change is recorded in `setting_events` in the same transaction.
  */
+
+/** Who changes a setting, and how they were signed in. */
+export interface SettingChanger {
+  login: string;
+  source: "session" | "token";
+}
 
 /** One stored override. */
 export interface StoredSetting {
@@ -27,13 +34,14 @@ export function postgresSettings(db: Database) {
     },
     /**
      * Sets (`value` given) or removes (`value` undefined) the override for `key`, if `check`,
-     * given every override as it would be after the change, returns no refusal. Returns the
-     * override before the change, or the refusal, and stores nothing then.
+     * given every override as it would be after the change, returns no refusal, and records the
+     * change in `setting_events`. Returns the override before the change, or the refusal, and
+     * stores nothing then.
      */
     async change(
       key: string,
       value: unknown,
-      login: string,
+      who: SettingChanger,
       check: (overrides: Record<string, unknown>) => string | undefined,
     ): Promise<{ refused: string } | { before: StoredSetting | undefined }> {
       return db.transaction(async (tx) => {
@@ -45,6 +53,7 @@ export function postgresSettings(db: Database) {
         if (value !== undefined) overrides[key] = value;
         const refused = check(overrides);
         if (refused !== undefined) return { refused };
+        const login = who.login;
         if (value === undefined) {
           await tx.delete(settings).where(eq(settings.key, key));
         } else {
@@ -56,7 +65,15 @@ export function postgresSettings(db: Database) {
               set: { value, updatedBy: login, updatedAt: new Date() },
             });
         }
-        return { before: rows.find((row) => row.key === key) };
+        const before = rows.find((row) => row.key === key);
+        await tx.insert(settingEvents).values({
+          key,
+          oldValue: before?.value ?? null,
+          newValue: value ?? null,
+          changedBy: login,
+          source: who.source,
+        });
+        return { before };
       });
     },
   };

@@ -1,7 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { budgetsSchema } from "@lgtmoose/config";
-import { postgresSettings, settings } from "@lgtmoose/db";
+import { postgresSettings, settingEvents, settings } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { drizzle } from "drizzle-orm/pglite";
@@ -102,7 +102,19 @@ beforeEach(async () => {
   clearTokenCache();
   logged.length = 0;
   await db.delete(settings);
+  await db.delete(settingEvents);
 });
+
+const recorded = () =>
+  db
+    .select({
+      key: settingEvents.key,
+      oldValue: settingEvents.oldValue,
+      newValue: settingEvents.newValue,
+      changedBy: settingEvents.changedBy,
+      source: settingEvents.source,
+    })
+    .from(settingEvents);
 
 describe("GET /api/settings", () => {
   it("lists every budgets setting with its value, source, default and description", async () => {
@@ -145,6 +157,16 @@ describe("PUT and DELETE /api/settings/{key}", () => {
       message: "dashboard setting changed",
       fields: { login: "Olga", key: "budgets.monthlyUsd", old: 100, new: 250, source: "database" },
     });
+    // And recorded in `setting_events`, as a change made with a token.
+    expect(await recorded()).toEqual([
+      {
+        key: "budgets.monthlyUsd",
+        oldValue: null,
+        newValue: 250,
+        changedBy: "Olga",
+        source: "token",
+      },
+    ]);
   });
 
   it("puts the file's value back when an owner removes the override, and logs it", async () => {
@@ -167,6 +189,7 @@ describe("PUT and DELETE /api/settings/{key}", () => {
     });
     expect(fraction.status).toBe(400);
     expect(await db.select().from(settings)).toEqual([]);
+    expect(await recorded()).toEqual([]);
     expect(logged).toEqual([]);
   });
 
@@ -228,6 +251,15 @@ describe("with the dashboard's session", () => {
     const owner = await signedIn(["acme"]);
     const put = await owner("PUT", "/api/settings/budgets.perRepoMonthlyUsd", { value: 60 });
     expect(put.status).toBe(200);
+    expect(await recorded()).toEqual([
+      {
+        key: "budgets.perRepoMonthlyUsd",
+        oldValue: null,
+        newValue: 60,
+        changedBy: "Olga",
+        source: "session",
+      },
+    ]);
     const usage = await owner("GET", "/api/usage");
     expect(JSON.parse(usage.body)).toMatchObject({
       spend: { caps: { monthlyUsd: 100, perRepoMonthlyUsd: 60 } },

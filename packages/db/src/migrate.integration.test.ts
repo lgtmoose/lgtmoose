@@ -80,6 +80,7 @@ describe.skipIf(adminUrl === undefined)("runMigrations on Postgres", () => {
       "pull_request_dispatches",
       "pull_requests",
       "review_runs",
+      "setting_events",
       "settings",
       "spend_ledger",
       "verify_runs",
