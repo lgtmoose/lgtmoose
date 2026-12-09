@@ -54,8 +54,8 @@ const yieldToEvents = () => new Promise<void>((resolve) => setImmediate(resolve)
  * only copies bytes. The work is done once, when the text is read: each end is decoded in a
  * window that grows (doubling) until its cleaned text, less the redactor's margin where the
  * window stopped or bytes were dropped, holds half the cap, or until it holds the whole end. The
- * window is searched whole (see `Redactor.cleanPart`), so a value cut off at its edge, which no
- * form matches any more, is never shown in part. Each end is then cut to half the cap, never
+ * window is made plain and searched whole (see `Redactor.prepare`), so a value cut off at its
+ * edge, which no form matches any more, is never shown in part. Each end is then cut to half the cap, never
  * through a `[REDACTED]` marker. The text shown is at most the cap, plus the line that counts what
  * was left out.
  */
@@ -139,8 +139,8 @@ export class OutputBuffer {
       // One buffer, so a character split between head and tail decodes whole.
       const whole = Buffer.concat([...this.head, ...this.tail]);
       if (this.bytes > this.cap) {
-        const head = await this.window(whole, true, check);
-        const tail = await this.window(whole, false, check);
+        const head = await this.window(whole, true, true, check);
+        const tail = await this.window(whole, false, true, check);
         if (head.read + tail.read < whole.length) return this.join(head.text, tail.text);
       }
       // All of it is read as one (it's under the cap, or the windows meet): searched once, and
@@ -148,16 +148,16 @@ export class OutputBuffer {
       const text = whole.toString("utf8");
       await check();
       const part = await this.redactor.prepare(text, check);
-      const all = await part(0, text.length, { most: this.cap + 1 });
+      const all = await part.render(0, part.length, { most: this.cap + 1 });
       if (all.length <= this.cap) return this.cutWhole(all);
       const most = this.half + 1;
       return this.join(
-        await part(0, text.length, { most }),
-        await part(0, text.length, { most, fromEnd: true }),
+        await part.render(0, part.length, { most }),
+        await part.render(0, part.length, { most, fromEnd: true }),
       );
     }
-    const head = await this.window(Buffer.concat(this.head), true, check);
-    const tail = await this.window(Buffer.concat(this.tail), false, check);
+    const head = await this.window(Buffer.concat(this.head), true, false, check);
+    const tail = await this.window(Buffer.concat(this.tail), false, false, check);
     return this.join(head.text, tail.text);
   }
 
@@ -165,12 +165,18 @@ export class OutputBuffer {
    * The start (or end) of `raw`, cleaned, less the margin where the window stopped: read until
    * that holds half the cap or the window holds all of `raw`. Only about half the cap is
    * rendered. Returns how many raw bytes were read. A window that stops short stops at a
-   * character boundary, so it never decodes half a character. `raw` ends (or starts) where bytes
-   * were dropped, so the margin is kept there too.
+   * character boundary, so it never decodes half a character. Unless `complete`, `raw` ends (or
+   * starts) where bytes were dropped, so the margin is kept there too.
+   *
+   * The window is made plain before it's searched or cut, so a cut is made in plain text and
+   * can't fall inside an escape. Where the window was cut at its end, an escape or control
+   * string cut short there is taken out to the end; where it was cut at its start, what's left of
+   * one is taken out too (see `SanitizeOptions.startEdge`).
    */
   private async window(
     raw: Buffer,
     atStart: boolean,
+    complete: boolean,
     check: () => Promise<void>,
   ): Promise<{ text: string; read: number }> {
     const margin = this.redactor.maxMatchLength;
@@ -184,10 +190,11 @@ export class OutputBuffer {
       if (atStart) while (to < raw.length && to > 0 && (raw[to]! & 0xc0) === 0x80) to--;
       else while (from > 0 && from < raw.length && (raw[from]! & 0xc0) === 0x80) from++;
       const read = raw.subarray(from, to).toString("utf8");
-      const part = await this.redactor.prepare(read, check);
+      const cutAtStart = !atStart && (from > 0 || !complete);
+      const part = await this.redactor.prepare(read, check, { startEdge: cutAtStart });
       const text = atStart
-        ? await part(0, Math.max(0, read.length - margin), { most })
-        : await part(Math.min(read.length, margin), read.length, { most, fromEnd: true });
+        ? await part.render(0, Math.max(0, part.length - margin), { most })
+        : await part.render(Math.min(part.length, margin), part.length, { most, fromEnd: true });
       if (size >= raw.length || Buffer.byteLength(text) >= this.half) return { text, read: size };
       size = Math.min(raw.length, size * 2);
     }

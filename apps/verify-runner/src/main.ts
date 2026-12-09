@@ -9,23 +9,14 @@
 // could be written. A result is written in every case but the last.
 import { chmod, mkdir, open, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { EXIT_CODES, exitCodeFor } from "./exit-codes.js";
 import { killAllProcessGroups } from "./process.js";
-import type { VerifyResult } from "./result.js";
 import { runVerify } from "./run.js";
-
-const EXIT_CODES = { written: 0, noResult: 1, inputRefused: 2, stopped: 3 } as const;
 
 /** An input file bigger than this is refused before it's parsed. */
 const MAX_INPUT_BYTES = 4 * 1024 * 1024;
 
 const STOP_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
-
-function exitCodeFor(result: VerifyResult): number {
-  // A stop signal comes first, whatever else blocked the run.
-  if (result.stopped || result.blocked?.reason === "aborted") return EXIT_CODES.stopped;
-  if (result.blocked?.reason === "input_invalid") return EXIT_CODES.inputRefused;
-  return EXIT_CODES.written;
-}
 
 async function main(argv: string[]): Promise<number> {
   const [inputPath, resultPath] = argv;
@@ -65,7 +56,7 @@ async function main(argv: string[]): Promise<number> {
   process.stderr.write(
     `verify-runner: ${result.status}: ${result.summary.pass} pass, ${result.summary.fail} fail, ${result.summary.blocked} blocked\n`,
   );
-  return exitCodeFor(result);
+  return exitCodeFor(result, controller.signal);
 }
 
 /** The file's text, or undefined when it's longer than `max` bytes. Reads at most `max + 1`. */

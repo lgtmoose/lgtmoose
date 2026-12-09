@@ -69,11 +69,14 @@ export async function runVerify(rawInput: unknown, options: RunOptions): Promise
     // A last resort, for a bug in the runner itself (redaction included): a result built from
     // nothing but the runner's own words, so it can't quote a value.
     const kind = error instanceof Error ? error.name : "unknown error";
+    const stopped = options.signal?.aborted === true;
+    // As `finish` does for every other reason: a stop is noted beside it.
+    const message = `The runner failed (${kind}).${stopped ? ` ${STOPPED}` : ""}`;
     return {
       version: RESULT_VERSION,
       status: "blocked",
-      blocked: { reason: "runner_error", message: `The runner failed (${kind}).` },
-      ...(options.signal?.aborted ? { stopped: true as const } : {}),
+      blocked: { reason: "runner_error", message },
+      ...(stopped ? { stopped: true as const } : {}),
       summary: { pass: 0, fail: 0, blocked: 0 },
       scenarios: [],
       appOutput: { untrusted: true, text: "", bytes: 0, truncated: false },

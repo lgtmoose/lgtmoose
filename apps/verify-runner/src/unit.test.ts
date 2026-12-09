@@ -25,15 +25,10 @@ import {
   spawnReaper,
   startProcess,
 } from "./process.js";
-import {
-  MAX_CLEAN_WINDOW,
-  MAX_STRIPPED_RUN,
-  OutOfTime,
-  REDACTED,
-  createRedactor,
-} from "./redact.js";
+import { MAX_CLEAN_WINDOW, OutOfTime, REDACTED, createRedactor } from "./redact.js";
+import { EXIT_CODES, exitCodeFor } from "./exit-codes.js";
 import { sanitize } from "./text.js";
-import { emptyEvidence } from "./result.js";
+import { emptyEvidence, type VerifyResult } from "./result.js";
 import { runVerify } from "./run.js";
 import { cartScenario, inputFor } from "./test-helpers.js";
 
@@ -665,9 +660,10 @@ describe("OutputBuffer: bounded memory and time", () => {
     const out = redactor.cleanCut(page, 3000);
     // About a second for 4 Mi characters read; the whole page takes over 20.
     expect(Date.now() - started).toBeLessThan(8000);
-    // Stripping leaves less than the cap, so the window grew to its most. The value runs across
-    // where what's shown stops (the margin short of where reading stopped), so it's left out.
-    expect(out).toBe(`${"x".repeat(2000)}…`);
+    // The plain text is shorter than the cap, so the window grew to its most. The value is in
+    // the margin at the end of the plain text read, so it's left out, and so is the margin.
+    expect(out).toMatch(/^x+…$/);
+    expect(out.length).toBe(2000 + secret.length - redactor.maxMatchLength + 1);
   }, 30_000);
 });
 
@@ -757,12 +753,19 @@ describe("clean: a terminal escape at or inside a value", () => {
 
   it.each([
     ["directly before it", `a ${ESC}[${value} b`],
-    ["splitting it", `a Kx9f${ESC}[Q2mZ7pL4wR8t b`],
     ["with parameters, directly before it", `a ${ESC}[31${value} b`],
     ["after a whole escape, before it", `a ${ESC}[K${value} b`],
   ])("redacts the value with an escape %s, and keeps the marker whole", (_, text) => {
     const out = createRedactor([value]).clean(text);
     expect(out).toBe(`a ${REDACTED} b`);
+  });
+
+  it("joins a value an escape splits, but not one whose character the escape took", () => {
+    const redactor = createRedactor([value]);
+    expect(redactor.clean(`a Kx9f${ESC}[0mQ2mZ7pL4wR8t b`)).toBe(`a ${REDACTED} b`);
+    // Not covered (README): `ESC [` reads `Q` as its final character, and the rest is joined
+    // without it. Only an app that writes a broken escape into a value does this.
+    expect(redactor.clean(`a Kx9f${ESC}[Q2mZ7pL4wR8t b`)).toBe("a Kx9f2mZ7pL4wR8t b");
   });
 });
 
@@ -1070,24 +1073,46 @@ describe("createRedactor: line-wrapped base64", () => {
   });
 });
 
-describe("createRedactor: a run of stripped characters inside a value", () => {
+describe("createRedactor: line breaks joined only inside wrapped base64", () => {
+  it("leaves a value split across ordinary lines as it is, beside a wrapped block", () => {
+    const redactor = createRedactor(["splitsecret"]);
+    const block = `${"QUJD".repeat(19)}\n${"QUJD".repeat(19)}\nQUJD\n`;
+    // Not covered (README): the value split across lines isn't joined, though base64 is.
+    expect(redactor.clean(`${block}split\nsecret`)).toBe(`${block}split\nsecret`);
+    expect(redactor.clean(`${block}splitsecret`)).toBe(`${block}${REDACTED}`);
+  });
+});
+
+describe("createRedactor: a value split by what the plain text leaves out", () => {
   const secret = "stripped-run-secret";
   const ZWSP = String.fromCodePoint(0x200b);
+  const ESC = String.fromCharCode(0x1b);
 
-  it("matches across a run up to MAX_STRIPPED_RUN, and counts it in the margin", () => {
+  it("joins a run of invisible characters of any length first", () => {
     const redactor = createRedactor([secret]);
-    const run = ZWSP.repeat(MAX_STRIPPED_RUN);
+    const run = ZWSP.repeat(100_000);
     expect(redactor.clean(`a ${secret.slice(0, 9)}${run}${secret.slice(9)} b`)).toBe(
       `a ${REDACTED} b`,
     );
-    expect(redactor.maxMatchLength).toBeGreaterThanOrEqual(36 * secret.length + MAX_STRIPPED_RUN);
+    // The margin counts only plain text, so a run inside a value doesn't widen it.
+    expect(redactor.maxMatchLength).toBeLessThan(36 * 4 * secret.length);
   });
 
-  it("treats a longer run as a break, so reading stays bounded", () => {
-    const redactor = createRedactor([secret]);
-    const run = ZWSP.repeat(MAX_STRIPPED_RUN + 1);
-    // Not covered (README): the halves are shown, the run is stripped.
-    expect(redactor.clean(`${secret.slice(0, 9)}${run}${secret.slice(9)}`)).toBe(secret);
+  it("joins a value split by escapes and control strings", () => {
+    const redactor = createRedactor(["db-password"]);
+    expect(redactor.clean(`a db-pa${ESC}[0mssword b`)).toBe(`a ${REDACTED} b`);
+    expect(redactor.clean(`a db-pa${ESC}[38;5;196m${ESC}]8;;x${ESC}\\ssword b`)).toBe(
+      `a ${REDACTED} b`,
+    );
+    // Encoded and split: joined, then decoded.
+    expect(redactor.clean(`a db%2Dpa${ESC}[0mssword b`)).toBe(`a ${REDACTED} b`);
+  });
+
+  it("matches what's left of a value whose first characters an escape took", () => {
+    const redactor = createRedactor(["Kabcdefghijklmnop", "12;3mqrstuvwxyz"]);
+    expect(redactor.clean(`a ${ESC}[Kabcdefghijklmnop b`)).toBe(`a ${REDACTED} b`);
+    expect(redactor.clean(`a ${ESC}Kabcdefghijklmnop b`)).toBe(`a ${REDACTED} b`);
+    expect(redactor.clean(`a ${ESC}[12;3mqrstuvwxyz b`)).toBe(`a ${REDACTED} b`);
   });
 });
 
@@ -1100,11 +1125,10 @@ describe("cleanCut: a cap of 0", () => {
 });
 
 describe("reading in time", () => {
-  it("throws OutOfTime from cleanCut and cleanPart past their deadline", () => {
+  it("throws OutOfTime from cleanCut past its deadline", () => {
     const redactor = createRedactor([KEY]);
     const until = Date.now() - 1;
     expect(() => redactor.cleanCut(`a ${KEY}`, 100, { until })).toThrow(OutOfTime);
-    expect(() => redactor.cleanPart(`a ${KEY}`, 0, 5, { until })).toThrow(OutOfTime);
   });
 
   it("shows no output, only why, once the time is up", async () => {
@@ -1283,13 +1307,11 @@ describe("clean: a value inside a control string", () => {
   const BEL = String.fromCharCode(7);
   const secret = "link-target-secret";
 
-  it("replaces the whole OSC 8 link around a value in its target", () => {
+  it("takes out the whole OSC 8 link, with a value in its target, before searching", () => {
     const redactor = createRedactor([secret]);
     for (const end of [BEL, `${ESC}\\`, String.fromCharCode(0x9c)]) {
       const link = `${ESC}]8;;http://example.invalid/?token=${secret}&next=1${end}`;
-      expect(redactor.clean(`see ${link}the docs${ESC}]8;;${end} now`)).toBe(
-        `see ${REDACTED}the docs now`,
-      );
+      expect(redactor.clean(`see ${link}the docs${ESC}]8;;${end} now`)).toBe("see the docs now");
     }
   });
 
@@ -1306,20 +1328,20 @@ describe("clean: a value inside a control string", () => {
     expect(redactor.clean(text)).toBe(`docs${REDACTED}!`);
   });
 
-  it("replaces a window title that holds a value, and leaves other text alone", () => {
+  it("takes out a window title that holds a value, and leaves other text alone", () => {
     const redactor = createRedactor([secret]);
     const title = `${String.fromCharCode(0x9d)}0;job ${secret} running${BEL}`;
-    expect(redactor.clean(`a ${title}b`)).toBe(`a ${REDACTED}b`);
+    expect(redactor.clean(`a ${title}b`)).toBe("a b");
     expect(redactor.clean(`a ${secret} ${ESC}]0;title${BEL}b`)).toBe(`a ${REDACTED} b`);
   });
 });
 
-describe("cleanPart: an escape cut at the edge", () => {
+describe("cleanCut: an escape cut at the edge", () => {
   it("leaves no stray [ where the cut falls inside an escape", () => {
-    const redactor = createRedactor(["Kabcdefghijklmnop"]);
-    const text = "start \x1B[Kabcdefghijklmnop and more";
-    expect(redactor.cleanPart(text, 0, 10)).toBe("start ");
-    expect(createRedactor([]).cleanPart("start \x1B[1;3", 0, 13)).toBe("start ");
+    const options = { complete: false };
+    expect(createRedactor([]).cleanCut("start \x1B[1;3", 100, options)).toBe("start …");
+    expect(createRedactor([]).cleanCut("start \x1B", 100, options)).toBe("start …");
+    expect(createRedactor([]).cleanCut("start \x1B]8;;http://x", 100, options)).toBe("start …");
   });
 });
 
@@ -1371,6 +1393,176 @@ describe("the reaper forgets a group", () => {
           // Already gone.
         }
       }
+    }
+  });
+});
+
+describe("sanitize: control strings and their ends", () => {
+  const ESC = String.fromCharCode(0x1b);
+  const BEL = String.fromCharCode(7);
+  const ST = `${ESC}\\`;
+
+  it("reads a BEL inside a DCS, SOS, PM or APC string as part of it, and only ST as its end", () => {
+    for (const introducer of ["P", "X", "^", "_"]) {
+      expect(sanitize(`a ${ESC}${introducer}q${BEL}hidden payload${ST}b`)).toBe("a b");
+    }
+    for (const introducer of [0x90, 0x98, 0x9e, 0x9f]) {
+      const text = `a ${String.fromCharCode(introducer)}q${BEL}hidden${String.fromCharCode(0x9c)}b`;
+      expect(sanitize(text)).toBe("a b");
+    }
+    // An OSC string does end at BEL.
+    expect(sanitize(`a ${ESC}]0;title${BEL}b`)).toBe("a b");
+  });
+
+  it("ends a control string at CAN or SUB, or at an ESC that isn't ST", () => {
+    expect(sanitize(`a ${ESC}]0;title${String.fromCharCode(0x18)}b`)).toBe("a b");
+    expect(sanitize(`a ${ESC}Pq data${ESC}[31mb`)).toBe("a b");
+  });
+
+  it("takes out an escape or string the end of the text cuts short", () => {
+    for (const cut of [ESC, `${ESC}[`, `${ESC}[38;5;19`, `${ESC}]8;;http://example.invalid/`]) {
+      expect(sanitize(`ok ${cut}`)).toBe("ok ");
+    }
+  });
+
+  it("takes out the rest of an escape or control string at a cut start", () => {
+    const startEdge = { startEdge: true };
+    expect(sanitize("8;5;196mred", startEdge)).toBe("red");
+    expect(sanitize("[38;5;196mred", startEdge)).toBe("red");
+    expect(sanitize(`example.invalid/target${ST}link`, startEdge)).toBe("link");
+    expect(sanitize(`example.invalid/target${BEL}link`, startEdge)).toBe("link");
+    // A BEL after a newline is a bell, not the end of a string.
+    expect(sanitize(`\nline${BEL} text`, startEdge)).toBe("\nline text");
+  });
+});
+
+describe("OutputBuffer: cuts that fall inside escapes", () => {
+  const ESC = String.fromCharCode(0x1b);
+  const ST = `${ESC}\\`;
+  const colored = `${ESC}[38;5;196mab${ESC}[0m`;
+  const target = `http://example.invalid/${"t".repeat(5000)}`;
+  const linked = `${ESC}]8;;${target}${ST}ab${ESC}]8;;${ST}`;
+
+  /** What's shown, less the line that counts what was dropped. */
+  const shown = (out: string) => out.replace(/\n\[\.\.\. \d+ bytes dropped \.\.\.\]\n/, "");
+
+  it.each([
+    // A window's first read is 4 KiB: about 480 characters of this once plain, so with half the
+    // cap near that, all of a window is shown, the start of the tail's included.
+    ["a CSI sequence", colored, 4000, [64, 936, 944, 952, 960, 968]],
+    ["an OSC 8 link with a long target", linked, 40, [64]],
+  ])("leaves no part of %s at either end, wherever the cut falls", async (_, unit, count, caps) => {
+    for (const cap of caps) {
+      for (let pad = 0; pad < unit.length; pad += unit === colored ? 1 : 97) {
+        const buffer = new OutputBuffer(cap, createRedactor([]));
+        // Padding at both ends moves both cuts: the head's from the start, the tail's from the
+        // end.
+        buffer.write(Buffer.from(`${"a".repeat(pad)}${unit.repeat(count)}${"b".repeat(pad)}`));
+        expect(buffer.truncated).toBe(true);
+        const out = shown(await buffer.text());
+        expect(out).toMatch(/^[ab]+$/);
+      }
+    }
+  });
+
+  it("leaves none where bytes were dropped between the ends", async () => {
+    for (const unit of [colored, linked]) {
+      const buffer = new OutputBuffer(1024, createRedactor([]));
+      const chunk = Buffer.from(unit.repeat(Math.ceil(64_000 / unit.length)));
+      while (buffer.bytes < 3 * 1024 * 1024) buffer.write(chunk.subarray(0, chunk.length - 7));
+      const out = shown(await buffer.text());
+      expect(out).toMatch(/^[ab]+$/);
+    }
+  });
+
+  it("leaves none at the end of a cleanCut read", () => {
+    const redactor = createRedactor([]);
+    for (const unit of [colored, linked]) {
+      const text = unit.repeat(3);
+      for (let end = 0; end <= text.length; end += unit === colored ? 1 : 89) {
+        const out = redactor.cleanCut(text.slice(0, end), 10_000, { complete: false });
+        expect(out).toMatch(/^[ab]*…$/);
+      }
+    }
+  });
+});
+
+describe("prepare: a long text of escapes and values", () => {
+  it("calls check often all through: 3 MB of escapes, each before a value", async () => {
+    const ESC = String.fromCharCode(0x1b);
+    const unit = `${ESC}[0mdb-password-1 `;
+    const text = unit.repeat(Math.ceil((3 * 1024 * 1024) / unit.length));
+    const redactor = createRedactor(["db-password-1"]);
+    let last = Date.now();
+    let longest = 0;
+    const check = async () => {
+      const now = Date.now();
+      longest = Math.max(longest, now - last);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      last = Date.now();
+    };
+    const part = await redactor.prepare(text, check);
+    const out = await part.render(0, part.length);
+    longest = Math.max(longest, Date.now() - last);
+    expect(out.startsWith(`${REDACTED} ${REDACTED} `)).toBe(true);
+    expect(out).not.toContain("password");
+    // About 25 ms; one pass that never yields takes several hundred.
+    expect(longest).toBeLessThan(100);
+  }, 30_000);
+});
+
+describe("exitCodeFor", () => {
+  const result = (parts: Partial<VerifyResult>): VerifyResult => ({
+    version: 1,
+    status: "completed",
+    summary: { pass: 1, fail: 0, blocked: 0 },
+    scenarios: [],
+    appOutput: { untrusted: true, text: "", bytes: 0, truncated: false },
+    timing: { startedAt: new Date(0).toISOString(), totalMs: 1 },
+    ...parts,
+  });
+
+  it("exits as stopped for a signal that came while the result was written", () => {
+    const controller = new AbortController();
+    expect(exitCodeFor(result({}), controller.signal)).toBe(EXIT_CODES.written);
+    controller.abort();
+    expect(exitCodeFor(result({}), controller.signal)).toBe(EXIT_CODES.stopped);
+  });
+
+  it("exits as stopped for a stop the result records, whatever else blocked it", () => {
+    const signal = new AbortController().signal;
+    const blocked = { reason: "input_invalid", message: "x" } as const;
+    expect(exitCodeFor(result({ status: "blocked", blocked }), signal)).toBe(
+      EXIT_CODES.inputRefused,
+    );
+    expect(exitCodeFor(result({ status: "blocked", blocked, stopped: true }), signal)).toBe(
+      EXIT_CODES.stopped,
+    );
+  });
+});
+
+describe("runVerify: the runner's own failure", () => {
+  it.each([
+    ["notes a stop beside it", true],
+    ["has no note without a stop", false],
+  ])("%s", async (_, aborted) => {
+    const folder = mkdtempSync(join(tmpdir(), "verify-runner-failure-"));
+    try {
+      // A directory where an old screenshot would be: removing it fails, inside the runner.
+      mkdirSync(join(folder, "screenshots", "01-01-old.png"), { recursive: true });
+      writeFileSync(join(folder, "screenshots", "01-01-old.png", "kept"), "x");
+      const controller = new AbortController();
+      if (aborted) controller.abort();
+      const result = await runVerify({}, { outputDir: folder, signal: controller.signal });
+      expect(result.blocked?.reason).toBe("runner_error");
+      expect(result.blocked?.message).toMatch(
+        aborted
+          ? /^The runner failed \(\w+\)\. The run was stopped\.$/
+          : /^The runner failed \(\w+\)\.$/,
+      );
+      expect(result.stopped).toBe(aborted ? true : undefined);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
     }
   });
 });

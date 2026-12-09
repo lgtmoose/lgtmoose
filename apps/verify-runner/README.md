@@ -229,8 +229,10 @@ other scenario is listed as blocked with that reason.
 
 When a stop signal was received at any point, the result has `"stopped": true` and the runner
 exits 3, whatever else happened. A run that wasn't blocked is blocked as `aborted`. A run already
-blocked for another reason (a setup command that failed as the signal came) keeps that reason,
-and its message ends with "The run was stopped."
+blocked for another reason (a setup command that failed as the signal came, or the runner's own
+failure, `runner_error`) keeps that reason, and its message ends with "The run was stopped." A
+signal that arrives once the result is made, while it's written, still makes the runner exit 3,
+though the result doesn't record it.
 
 **`host_refused`.** A refusal is a connection refused, a proxy or tunnel failure, or a name that
 didn't resolve (`net::ERR_NAME_NOT_RESOLVED`, which is how a network without DNS for a host refuses
@@ -300,33 +302,36 @@ names no host, since the page chose it: it says a host the step needed was refus
       characters, so a value with a trailing space or `\r` that the app trims, or a tab that a
       page's text shows as a space, is still caught. The trimmed value's base64 is matched too
       (a trimmed password sent as Basic auth).
-  - **One search, on the original text.** Page and app text is searched as it is and decoded in
-    every way above. It's also searched, as it is only, with controls, terminal escapes and
-    invisible characters taken out; with only each escape's introducer (`ESC`, `ESC [`, CSI)
-    taken out; and with the line breaks of wrapped base64 taken out. Every view maps back to the
-    original text, so every match, in every view, is a range of the original. Each match is
-    marked over the original as it's found (4 bytes a character, however many matches there
-    are), and the marks are applied once, then the text between them is stripped. A match inside
-    a control string (a value in an OSC 8 link's target, or in a window title) is widened to the
-    whole string, so nothing it carries shows beside the marker. A run of more than 2048 stripped
-    characters counts as a break that no value matches across. So a value split
-    by a zero-width character or a terminal escape is caught, a value an escape runs into (`ESC [`
-    directly before `K...`, where the `K` would end the escape) is replaced whole with the escape,
-    and a value that holds another value (a database URL and its port) is caught whole even when
-    it's split: no match is applied before the others are found. Overlapping values are replaced
-    as one stretch. A step's `detail` is cleaned before its whitespace is collapsed, so a
-    character that is stripped (U+FEFF, U+2028) never shows as a space inside a value.
+  - **Plain text first, then one search.** Page and app text is made plain before anything
+    searches or cuts it, in one pass: terminal escapes and control strings go whole, with what
+    they carry, and so do controls and invisible characters (see "The app's output is untrusted"
+    below). Detection, redaction and cuts then work on the plain text only, and nothing maps a
+    match back to the original. So a value split by a zero-width character or a terminal escape
+    (`db-pa`, `ESC [0m`, `ssword`) is joined before it's searched and caught, even when it's
+    encoded too; a hidden payload, such as an OSC 8 link's target or a window title, never reaches
+    the output, a value in it included; and a cut can't fall inside an escape. The plain text is
+    searched as it is and decoded in every way above, and with the line breaks of wrapped base64
+    joined: only inside a block, after exactly 64 or 76 base64 characters at the end of a line and
+    before another. Each match is marked over the plain text as it's found (4 bytes a character,
+    however many matches there are), and the marks are applied once. So a value that holds
+    another value (a database URL and its port) is caught whole even when it's split: no match is
+    applied before the others are found. Overlapping values are replaced as one stretch. An
+    escape written right before a value can read the value's first characters as its own (`ESC [`
+    directly before `K...`, where the `K` ends the escape): what's left of the value is matched
+    too. A step's `detail` is cleaned before its whitespace is collapsed, so a character that is
+    stripped (U+FEFF, U+2028) never shows as a space inside a value.
   - **One margin.** The longest stretch of text one value can take up, in any form (see below), is
     the margin. Where reading stopped short of the end of a text, part of a value can run past
     it, and no form matches that part any more. So what's shown always stops that margin short of
     where reading stopped (where bytes of the app's output were dropped, too), and a value that
-    runs across where it stops is left out whole. The margin is counted in the original text, so
-    a short value such as `1` beside a long one doesn't change it.
+    runs across where it stops is left out whole. The margin is counted in the plain text, so
+    nothing that was taken out (a run of invisible characters inside a value) counts, and a short
+    value such as `1` beside a long one doesn't change it.
   - **Caps.** Text shown is at most its cap (plus the `…` or the line that marks a cut), even when
     redaction made it longer than the cap, and a cut never goes through a `[REDACTED]` marker: it
     moves back before one.
-  - **Page text.** `cleanCut` reads the cap plus the margin, more while stripping leaves less than
-    the cap, but never more than 4 Mi characters plus the margin. So a page that logs megabytes
+  - **Page text.** `cleanCut` reads the cap plus the margin, more while the plain text is shorter
+    than the cap, but never more than 4 Mi characters plus the margin. So a page that logs megabytes
     costs no more than one that logs a line.
   - **The app's output.** Each end of the output keeps a fixed number of raw bytes: half the cap,
     the margin in bytes (up to 4 MiB), and 1 MiB of slack for output that redaction or stripping
@@ -334,8 +339,11 @@ names no host, since the page chose it: it says a host the step needed was refus
     copies bytes, so a flood of output can't exhaust memory or hold up a signal. The output is
     read once the app and the browser have been stopped. Each end is read in a window that
     doubles until its cleaned text, less the margin, holds half the cap, or until it holds the
-    whole end. Each window is searched whole, once; then only as much of it is rendered as the
-    cut needs. Output that's read whole (under the cap, or where the two ends meet) is searched
+    whole end. Each window is made plain, then searched whole, once; then only as much of it is
+    rendered as the cut needs. An escape or control string that the window's end cuts short is
+    taken out to that end. Where the window starts at a cut (the tail's start), what's left of a
+    control string before its end, or of a CSI sequence, is taken out too, so a cut shows no part
+    of an escape and no part of a link's target. Output that's read whole (under the cap, or where the two ends meet) is searched
     once too. The work is done in small steps: every 20 ms or so it yields to other events, so a
     signal is seen within about that long. The read has 15 seconds. A stop signal that arrives
     while it reads, or the end of that time, stops it: then none of the output is shown, only a
@@ -348,8 +356,7 @@ names no host, since the page chose it: it says a host the step needed was refus
     an end keeps (values hundreds of kilobytes long in total), shows less than the cap.
   - **The longest form.** A character of a value can stand for up to 36 characters of text (a
     `\uXXXX` escape escaped again, or a 4-byte character percent-encoded twice), and a space in
-    a value for a run of up to 8 whitespace characters, each up to 36; and a value can hold a run
-    of up to 2048 stripped characters. The margin is counted from the forms themselves, base64
+    a value for a run of up to 8 whitespace characters, each up to 36. The margin is counted from the forms themselves, base64
     included.
   - **Long runs.** A form longer than 32 characters is compared by a hash of the text, so even a
     value that repeats one character (4 KiB of zeros, in a page of zeros) is found in linear
@@ -357,14 +364,13 @@ names no host, since the page chose it: it says a host the step needed was refus
   - **Any length.** The matcher is a plain multi-string search, not a regular expression, so a
     value of any length allowed (32 KiB) works, and no error can quote a value.
   - **Not covered:** other encodings (hex, HTML entities, compression or encryption), a value the
-    app deliberately transforms (reversed, split across lines), a value percent-encoded and then
+    app deliberately transforms (reversed, or split across lines other than wrapped base64), a value percent-encoded and then
     backslash-escaped, so that the `%` itself is escaped (`secr\u002565tvalue`), escapes or percent
     encoding nested deeper than listed above (escaped three times, percent-encoded three times, or
     escaped twice inside percent encoding), a short value inside a longer word or written right
     against a long value (`<long value>1`, where the `1` isn't a whole token), the base64 of a short
-    value, a value with a run of more than 2048 stripped characters inside it, a value both encoded
-    (escaped, percent-encoded, base64) and split by an escape or an invisible character, and an
-    escape or invisible character that is itself encoded inside a value (`\u200b` or `%E2%80%8B` for
+    value, a value split by an escape that reads one of its characters as its own (`ESC` written
+    right before a letter inside the value), and an escape or invisible character that is itself encoded inside a value (`\u200b` or `%E2%80%8B` for
     a zero-width space, a surrogate pair split around an escape). A value escaped and then
     percent-encoded (`%5Cu0065`) is caught. Redaction is a guard against accidental leaks, not
     against an app that's trying to leak.
@@ -380,7 +386,8 @@ names no host, since the page chose it: it says a host the step needed was refus
 - **The app's output is untrusted.** Its stdout and stderr are capped (the first and last halves of
   `limits.maxAppOutputBytes` are kept, cut by bytes at a character boundary), and stripped of
   terminal escapes (OSC sequences, such as a title or an OSC 8 hyperlink, and DCS, SOS, PM and APC
-  strings go whole, with what they carry), C0 and C1 controls, and invisible characters: every
+  strings go whole, with what they carry: an OSC string ends at BEL or ST, and the others only at
+  ST, so a BEL inside one is part of what it carries; one the text cuts short goes to the end), C0 and C1 controls, and invisible characters: every
   format character (bidirectional, zero-width, the soft hyphen, tag characters, annotation marks),
   every default-ignorable character (the variation selectors, U+FE0F included, so an emoji shows in
   its default style; the combining grapheme joiner; the Mongolian free variation selectors; Hangul
@@ -453,7 +460,9 @@ seeded fuzz test of redaction (random values, ASCII, Cyrillic, CJK and emoji, 21
 inside values, short values as tokens of their own, filler, caps, chunked output, and megabytes of
 output with values where bytes are dropped; what it checks decodes percent encoding, escapes and
 base64 at every alignment), a bound on the memory and time a large log takes to read, floods of
-control-string introducers read in linear time, a deadline and a signal seen within a fraction of a
+control-string introducers read in linear time, cuts that fall anywhere inside a CSI sequence or an
+OSC 8 link at either end of the output, a value split by an escape, 3 MB of escapes before values
+read with a check every 20 ms or so, a deadline and a signal seen within a fraction of a
 second, the reaper forgetting a group when its leader exits, `ready.port`, the caps on console
 errors and failed requests and their dropped counts, page errors, each step option (`expect_url` by
 prefix, `wait_for` hidden and detached, `press` on a target, a full-page screenshot), private

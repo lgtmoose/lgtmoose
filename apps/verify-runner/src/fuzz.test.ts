@@ -213,7 +213,7 @@ function decodedForms(text: string): string[] {
     ...once.map((t) => unescape(percent(unescape(percent(t))))),
     ...base64Decoded(text),
     ...base64Decoded(percent(text)),
-  ].map(sanitize);
+  ].map((t) => sanitize(t));
 }
 
 const isTokenChar = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_]/.test(c);
