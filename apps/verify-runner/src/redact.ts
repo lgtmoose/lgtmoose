@@ -1,5 +1,9 @@
-import { OutOfTime, STEP, runSteps, runStepsAsync, type Steps } from "./steps.js";
+import { OutOfTime, STEP as STEP_CHARS, runSteps, runStepsAsync, type Steps } from "./steps.js";
 import { sanitize, sanitizeSteps, type SanitizeOptions } from "./text.js";
+
+// A module-local copy: hot loops read it on every character, and a test runner can turn an
+// imported binding into a property read.
+const STEP = STEP_CHARS;
 
 export { OutOfTime };
 

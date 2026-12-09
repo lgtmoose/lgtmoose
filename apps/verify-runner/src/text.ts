@@ -1,4 +1,8 @@
-import { STEP, runSteps, type Steps } from "./steps.js";
+import { STEP as STEP_CHARS, runSteps, type Steps } from "./steps.js";
+
+// A module-local copy: hot loops read it on every character, and a test runner can turn an
+// imported binding into a property read.
+const STEP = STEP_CHARS;
 
 // Untrusted text is made plain before anything else reads it. What's taken out can make text
 // read differently from what it holds:
